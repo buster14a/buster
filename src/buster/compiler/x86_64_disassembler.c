@@ -177,7 +177,14 @@ BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_trailing_forms[BUSTER_X86_OPE
 BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_trailing_registers[BUSTER_X86_OPERAND_REGISTERS][32];
 BUSTER_X86_SHARED BUSTER_BAKED X86DecodeTrailing x86_decode_literal[17][512];
 BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_sib_fields[17][256];
-static X86DecodeResult x86_disassemble(const uint8_t* source, uint64_t size, X86Decoded* output, uint64_t capacity);
+// The ordinary compiler units use the driver's decoder and its baked tables.
+// A standalone benchmark owns its local tables and decodes against them.
+#ifdef BUSTER_HOME_DRIVER
+#define BUSTER_X86_DECODE_ENTRY BUSTER_HOME_DRIVER
+#else
+#define BUSTER_X86_DECODE_ENTRY static
+#endif
+BUSTER_X86_DECODE_ENTRY X86DecodeResult x86_disassemble(const uint8_t* source, uint64_t size, X86Decoded* output, uint64_t capacity);
 BUSTER_X86_SHARED BUSTER_BAKED bool x86_decode_initialized;
 BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_entry_count;
 
@@ -1834,7 +1841,7 @@ static inline X86Decoded x86_decode_placed_fields(const uint8_t* bytes, uint32_t
 // Decodes `source[0, size)` into at most `capacity` records, a window at a time: the length pass (x86_decode_lengths)
 // chains up to 16 instruction starts through the hints, and the lane decoder (x86_decode_lanes) decodes them in one
 // pass; the next window starts after the last instruction decoded.
-static X86DecodeResult x86_disassemble(const uint8_t* source, uint64_t size, X86Decoded* output, uint64_t capacity)
+BUSTER_X86_DECODE_ENTRY X86DecodeResult x86_disassemble(const uint8_t* source, uint64_t size, X86Decoded* output, uint64_t capacity)
 {
     X86DecodeResult result = {0};
     if (!x86_decode_initialized || size > UINT32_MAX || (size != 0 && source == 0) || (capacity != 0 && output == 0))
