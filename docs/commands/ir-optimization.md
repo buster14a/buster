@@ -18,8 +18,7 @@ requirements. [Command index](README.md).
   begin it), through the same steps, and its per-callee limits and caller-only
   rewrite); `test-ir-optimize` also runs
   #175's hand-written `tests/ir/optimize/*.ir` before/after pairs in the text form
-  through the parser, the pass (GVN's fixtures also through its scalar twin,
-  which must remove no more), the canonical printer and the independent
+  through the parser, the pass, the canonical printer and the independent
   executor (`--print-text` prints them for review).
   #1729's join chains (arms of distinct constants, of the parameter's sums and
   of one constant, meeting at one phi) run through the optimizer against the
@@ -43,7 +42,7 @@ requirements. [Command index](README.md).
   row once. [Its guide](../../docs/ir-memory-value-numbering.md) has the rules,
   the vector phases and the measurements.
 - #139's acceptance on real C: `test-ir-source --passes` runs every pass
-  (GVN also by its scalar twin) on every function of c-testsuite's subset, the
+  on every function of c-testsuite's subset, the
   frozen `sqlite3.c` and musl in the correctness list, and
   `benchmark-ir-source --passes` times them on the 9700X ([the IR
   guide](ir.md)). The C driver's `--tier1-passes=LIST` turns each pass of
@@ -413,15 +412,41 @@ bytes/effects and pure shapes; the deliberately uninlined helper caller keeps
 its semantic check. The older scalar pattern fixtures keep their original
 output target.
 
-On the compiler's own lexer by `--tier1`, `c_tokenize` went from 30.20 to
-14.62 instructions per byte on a 9,076-byte file (clang -O2: 3.06), every
-instruction counted; the record is
-[buster-performance's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-vector-lexer-breakdown-1344-2026-11-14).
-At that revision the remaining true constants still built below `rsp`,
-except those whose quadwords were one value: a `mov` and a `vpbroadcastq` at
-EVEX targets (13.46 instructions per byte). #2744 subsequently added literal
-pool loads for the other vector constants. These historical lexer measurements
-are not measurements of #3641's runtime construction change.
+In the November 14 census, against main `ca2bd994`, this change took
+`c_tokenize` from 30.20 to 14.62 instructions per byte on a 9,076-byte file
+(clang -O2: 3.06), with every instruction of one call counted. The quadword
+splat rule, a `mov` and a `vpbroadcastq` at EVEX targets, reduced that to
+13.46. These are historical results for #2742, retained in the
+[measurement record](https://github.com/buster14a/buster-performance/tree/6a1fcbc6beb4e842ef4a16510049d94477e145f6/docs/measurements/tier1-vector-lexer-breakdown-1344-2026-11-14),
+not measurements of current main or a reproduction of #1344's original
+Clang -O3 comparison.
+
+Those revisions still built general vector constants below `rsp`. #2794
+subsequently replaced that construction with the
+[literal pool](../tier1-selection.md#the-literal-pool-2744): general vector
+constants are no longer constructed by storing their words below `rsp`. #2790 also enabled
+[vector-only value numbering and LICM](#vector-and-mask-values-by-default-2781)
+by default. The reconstruction of runtime scalar lanes from local vector
+initializers is described above (#3641).
+
+## Mask round trips (#1344)
+
+The C intrinsic interfaces carry a comparison's mask as an integer before a
+masked consumer converts it back. Tier 1's existing identity pass now forwards
+an exact `m8`, `m16`, `m32` or `m64` value through a bitcast to an integer and
+back to the same mask type. The existing forwarding map and dead-code pass
+remove the conversions when they have no other users. An observable integer
+use keeps its conversion; integer computation and changes of mask width are
+not treated as this identity.
+
+`test-ir-optimize` checks all four mask widths through the independent IR
+interpreter, including retained integer uses and conversions that change the
+bits. `tests/driver/tier1_patterns.c` compiles real compare-to-blend and
+compare-to-compress chains strictly with Tier 1 and `--verify`, compares them
+with a Clang-built byte model, and requires no general-register/opmask moves
+in the pure chains. A shared mask still returns its integer bits with one
+opmask-to-general-register move. The native cases cover every mask bit,
+unaligned buffers, integer XOR and narrowing followed by zero extension.
 
 ## Register-class aggregates in registers (#3311)
 
@@ -567,12 +592,16 @@ at most four non-constant rows, each join takes at most four selects, and the
 moved rows' cost plus two per select is at most eight. Since #2842 a join's
 `f32` and `f64` phis convert too, their rows constants, copies, selects,
 bitcasts, negations and proven loads, none of which raises a floating
-exception; floating arithmetic, comparisons and conversions keep their arm's
-branch. These are policy bounds, not timings; [the design](../ir-optimization.md#scalar-if-conversion-1382) has
+exception. Integer-to-floating conversions move when their entire source range
+fits the target's precision: through `i16` for `f32`, through `i32` for `f64`,
+or a wider input with a qualifying zero/sign extension of those widths. A sign
+extension only proves a signed conversion's range; looking through a zero
+extension changes the proof to unsigned. Unproven conversions, floating
+arithmetic and comparisons keep their arm's branch. These are policy bounds, not timings; [the design](../ir-optimization.md#scalar-if-conversion-1382) has
 the rules.
 
 `test-ir-optimize` runs `ir_if_convert_test.c`: complete SSA verification,
-independent execution before/after cleanup, every result folded into a frozen
+independent execution before/after cleanup, randomized results folded into a frozen
 digest (#2924), the scans (conditional branches, barriers, keys' filter)
 against their definitions on random columns, every guarded candidate-scan tail, multi-phi edge polarity, both triangle
 orientations, sequential, nested and three-predecessor regions over rounds,
@@ -582,7 +611,9 @@ refusal of unsafe or expensive speculation, the reload and truth fixtures,
 addition, a subtraction, a multiplication, a division and a dead comparison
 refused, a floating load speculated behind the head's integer access of its
 bytes and refused past them or volatile, drawing their trials from a stream of
-their own),
+their own), exact integer-to-floating conversions through both triangle
+orientations and a diamond (including extension chains and unsigned
+reinterpretations that must keep their branch),
 a running maximum kept as a branch (and converted with a constant bound), and
 the loop's conditional sum sunk below its addition.
 The reload fixtures reuse a reload, speculate it behind a store or a fence, and
@@ -603,7 +634,9 @@ kernels, the six double comparisons, `!(a < b)` and `!(a == b)`, the float
 comparisons `<`, `!(a > b)` and `!=`, a mixed width, a triangle, sequential and
 nested clamps, a magnitude, a reused load and a nested choice) are compiled at
 x86-64, x86-64-v3 and x86-64-v4 and run against clang -O0 on NaNs, signed
-zeros, infinities and both conditions; their decoded code has its blends
+zeros, infinities and both conditions. Under an integer condition, two private
+floating literals use an integer conditional move on their bits and a single
+transfer to the floating register. The other selections use blends
 (`kmovw` and `vpblendmq` under k1 at x86-64-v4 for an integer condition, at
 either width, `cmps*` and `pand` otherwise) and no branch but a loop's, the
 nested clamp's outer test and those of an unproven load and a division.

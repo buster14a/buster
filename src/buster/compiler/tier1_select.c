@@ -1328,12 +1328,44 @@ static uint16_t tier1_select_packed_fma_form(uint32_t lane, uint32_t width, uint
     return form;
 }
 
-// Packed cvtdq2ps, cvtudq2ps, cvttps2dq and cvttps2udq (#2806), i32 and f32. Unsigned forms are AVX-512's.
-static uint16_t tier1_select_packed_convert_form(uint32_t op, uint32_t width, uint32_t encoding)
+// Same-width integer/float lane conversions (#2806). Signed i32/f32 forms have SSE and VEX encodings; unsigned dwords
+// and all i64/f64 forms are EVEX's. The target's exact-form allow-list also requires AVX512DQ for the qwords, and
+// AVX512VL for the 16- and 32-byte EVEX forms. Keep the lane kind through selection: vector storage width alone cannot
+// distinguish the dword instruction from the qword instruction.
+static uint16_t tier1_select_packed_convert_form(uint32_t op, uint32_t lane, uint32_t width, uint32_t encoding)
 {
     const bool evex = encoding == BUSTER_TIER1_ENCODING_EVEX || width >= 64;
     uint16_t form = X86_FORM_NONE;
-    if (op == IR_SITOFP)
+    if (lane == IR_SIMD_LANE_F64 && evex)
+    {
+        static const uint16_t forms[4][3] =
+        {
+            {
+                X86_FORM_VCVTQQ2PD_X_XM128,
+                X86_FORM_VCVTQQ2PD_Y_YM256,
+                X86_FORM_VCVTQQ2PD_Z_ZM512,
+            },
+            {
+                X86_FORM_VCVTUQQ2PD_X_XM128,
+                X86_FORM_VCVTUQQ2PD_Y_YM256,
+                X86_FORM_VCVTUQQ2PD_Z_ZM512,
+            },
+            {
+                X86_FORM_VCVTTPD2QQ_X_XM128,
+                X86_FORM_VCVTTPD2QQ_Y_YM256,
+                X86_FORM_VCVTTPD2QQ_Z_ZM512,
+            },
+            {
+                X86_FORM_VCVTTPD2UQQ_X_XM128,
+                X86_FORM_VCVTTPD2UQQ_Y_YM256,
+                X86_FORM_VCVTTPD2UQQ_Z_ZM512,
+            },
+        };
+        const uint32_t operation = op == IR_SITOFP ? 0 : op == IR_UITOFP ? 1 : op == IR_FPTOSI ? 2 : op == IR_FPTOUI ? 3 : 4;
+        const uint32_t index = width == 16 ? 0 : width == 32 ? 1 : width == 64 ? 2 : 3;
+        form = operation < 4 && index < 3 ? forms[operation][index] : X86_FORM_NONE;
+    }
+    else if (lane == IR_SIMD_LANE_F32 && op == IR_SITOFP)
     {
         form = width >= 64 ? X86_FORM_VCVTDQ2PS_Z_ZM512 :
                evex && width == 32 ? X86_FORM_VCVTDQ2PS_Y_YM256_EVEX :
@@ -1342,11 +1374,11 @@ static uint16_t tier1_select_packed_convert_form(uint32_t op, uint32_t width, ui
                encoding == BUSTER_TIER1_ENCODING_VEX ? X86_FORM_VCVTDQ2PS_X_XM128 :
                width == 16 ? X86_FORM_CVTDQ2PS_X_XM128 : X86_FORM_NONE;
     }
-    else if (op == IR_UITOFP && (evex || width >= 64))
+    else if (lane == IR_SIMD_LANE_F32 && op == IR_UITOFP && evex)
     {
         form = width >= 64 ? X86_FORM_VCVTUDQ2PS_Z_ZM512 : width == 32 ? X86_FORM_VCVTUDQ2PS_Y_YM256 : X86_FORM_VCVTUDQ2PS_X_XM128;
     }
-    else if (op == IR_FPTOSI)
+    else if (lane == IR_SIMD_LANE_F32 && op == IR_FPTOSI)
     {
         form = width >= 64 ? X86_FORM_VCVTTPS2DQ_Z_ZM512 :
                evex && width == 32 ? X86_FORM_VCVTTPS2DQ_Y_YM256_EVEX :
@@ -1355,7 +1387,7 @@ static uint16_t tier1_select_packed_convert_form(uint32_t op, uint32_t width, ui
                encoding == BUSTER_TIER1_ENCODING_VEX ? X86_FORM_VCVTTPS2DQ_X_XM128 :
                width == 16 ? X86_FORM_CVTTPS2DQ_X_XM128 : X86_FORM_NONE;
     }
-    else if (op == IR_FPTOUI && (evex || width >= 64))
+    else if (lane == IR_SIMD_LANE_F32 && op == IR_FPTOUI && evex)
     {
         form = width >= 64 ? X86_FORM_VCVTTPS2UDQ_Z_ZM512 : width == 32 ? X86_FORM_VCVTTPS2UDQ_Y_YM256 : X86_FORM_VCVTTPS2UDQ_X_XM128;
     }
@@ -3221,7 +3253,7 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
     {
         const uint32_t encoding = tier1_select_holes_encoding(holes);
         tier1_select_append(&result, (X86Instruction){
-            .form = tier1_select_packed_convert_form(holes->operation, width, encoding),
+            .form = tier1_select_packed_convert_form(holes->operation, holes->source_width, width, encoding),
             .reg = tier1_select_vector_register(destination),
             .rm = tier1_select_vector_register(holes->left),
             .mode = BUSTER_X86_REGISTER_DIRECT,
@@ -5922,35 +5954,42 @@ struct Tier1SelectAddress
     bool rip;
 };
 
-// A register-register LEA can encode one operand's multiplication in its SIB byte (#2700). Both operations have
-// the addition's width, so wrapping the product before the addition gives the same low 32 or 64 bits.
-static void tier1_select_product_index(const Tier1SelectForest* forest, uint32_t node, Tier1SelectPattern* lea)
+// A shift or a power-of-two multiply can supply the SIB scale. The addition's width preserves the low 32 or 64 bits.
+static bool tier1_select_scaled_index(const Tier1SelectForest* forest, uint32_t node, uint32_t product, uint32_t base, Tier1SelectPattern* lea)
 {
     const IrFunction* function = forest->function;
-    for (uint32_t side = 0; side < 2; side += 1)
+    const uint32_t op = function->op[product];
+    bool scaled = false;
+    if ((op == IR_MUL || op == IR_SHL) && tier1_select_tree_child(forest, node, product))
     {
-        const uint32_t product = lea->values[1 - side];
-        if (function->op[product] == IR_MUL && tier1_select_tree_child(forest, node, product))
+        uint32_t index = function->a[product];
+        uint32_t factor = function->b[product];
+        if (op == IR_MUL && function->op[factor] != IR_CONST)
         {
-            uint32_t index = function->a[product];
-            uint32_t factor = function->b[product];
-            if (function->op[factor] != IR_CONST)
+            factor = index;
+            index = function->b[product];
+        }
+        uint64_t value = 0;
+        if (tier1_select_constant(function, factor, &value))
+        {
+            const uint64_t scale = op == IR_MUL ? tier1_select_log2(value) : value;
+            scaled = scale >= 1 && scale <= 3;
+            if (scaled)
             {
-                factor = index;
-                index = function->b[product];
-            }
-            uint64_t value = 0;
-            if (tier1_select_constant(function, factor, &value) && (value == 2 || value == 4 || value == 8))
-            {
-                lea->values[0] = lea->values[side];
+                lea->values[0] = base;
                 lea->values[1] = index;
-                lea->scale = (uint8_t)tier1_select_log2(value);
+                lea->scale = (uint8_t)scale;
                 tier1_select_fold(forest, node, product, lea);
                 tier1_select_fold(forest, node, factor, lea);
-                break;
             }
         }
     }
+    return scaled;
+}
+
+static bool tier1_select_sum_index(const Tier1SelectForest* forest, uint32_t node, uint32_t left, uint32_t right, Tier1SelectPattern* lea)
+{
+    return tier1_select_scaled_index(forest, node, right, left, lea) || tier1_select_scaled_index(forest, node, left, right, lea);
 }
 
 // An address's index through single-use I64 arithmetic in its block, at most BUSTER_TIER1_SELECT_WALK nodes: additions
@@ -6547,15 +6586,16 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         }
         else if (vector_width != 0 && (op == IR_SITOFP || op == IR_UITOFP || op == IR_FPTOSI || op == IR_FPTOUI))
         {
-            const bool formed = tier1_select_packed_convert_form(op, vector_width, BUSTER_TIER1_ENCODING_EVEX) != X86_FORM_NONE ||
-                                tier1_select_packed_convert_form(op, vector_width, BUSTER_TIER1_ENCODING_VEX) != X86_FORM_NONE ||
-                                tier1_select_packed_convert_form(op, vector_width, BUSTER_TIER1_ENCODING_SSE) != X86_FORM_NONE;
+            const uint32_t lane = function->flags[node];
+            const bool formed = tier1_select_packed_convert_form(op, lane, vector_width, BUSTER_TIER1_ENCODING_EVEX) != X86_FORM_NONE ||
+                                tier1_select_packed_convert_form(op, lane, vector_width, BUSTER_TIER1_ENCODING_VEX) != X86_FORM_NONE ||
+                                tier1_select_packed_convert_form(op, lane, vector_width, BUSTER_TIER1_ENCODING_SSE) != X86_FORM_NONE;
             if (formed)
             {
                 base.rule = TIER1_RULE_VECTOR_CONVERT;
                 base.width = (uint8_t)vector_width;
                 base.operation = (uint8_t)op;
-                base.source_width = function->flags[node];
+                base.source_width = (uint8_t)lane;
                 base.values[0] = a;
                 base.intrinsic_cost = 1;
                 tier1_select_add_candidate(forest, node, &candidates, base);
@@ -7515,7 +7555,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             lea.intrinsic_cost = 1;
             if (function->op[b] == IR_MUL || function->op[a] == IR_MUL)
             {
-                tier1_select_product_index(forest, node, &lea);
+                tier1_select_sum_index(forest, node, a, b, &lea);
             }
             tier1_select_add_candidate(forest, node, &candidates, lea);
         }
@@ -7547,6 +7587,20 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
                 folded.rule = TIER1_RULE_LEA_ADD;
                 folded.displacement = (int32_t)immediate;
                 folded.intrinsic_cost = 1;
+                if (folded.displacement != 0 && tier1_select_tree_child(forest, node, other))
+                {
+                    if (function->op[other] == IR_ADD)
+                    {
+                        if (tier1_select_sum_index(forest, node, function->a[other], function->b[other], &folded))
+                        {
+                            tier1_select_fold(forest, node, other, &folded);
+                        }
+                    }
+                    else
+                    {
+                        tier1_select_scaled_index(forest, node, other, BUSTER_IR_NONE, &folded);
+                    }
+                }
                 tier1_select_add_candidate(forest, node, &candidates, folded);
             }
         }
@@ -7582,9 +7636,15 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             {
                 Tier1SelectPattern folded = base;
                 folded.rule = TIER1_RULE_LEA_SHIFT;
-                folded.values[0] = other_node;
+                const bool displaced = shift != 0 && have_constant && constant == other_node && immediate != 0 && tier1_select_immediate_fits(width, immediate);
+                folded.displacement = displaced ? (int32_t)immediate : 0;
+                folded.values[0] = displaced ? BUSTER_IR_NONE : other_node;
                 folded.values[1] = function->a[shift_node];
                 folded.scale = (uint8_t)shift;
+                if (displaced)
+                {
+                    tier1_select_fold(forest, node, other_node, &folded);
+                }
                 folded.intrinsic_cost = 1;
                 tier1_select_fold(forest, node, shift_node, &folded);
                 tier1_select_fold(forest, node, function->b[shift_node], &folded);
@@ -8815,15 +8875,17 @@ static X86Instruction tier1_select_memory_holes(const Tier1SelectPattern* patter
 {
     const uint32_t index = pattern->values[first + 1];
     const bool rip = pattern->rip && pattern->stack_object != BUSTER_IR_NONE;
+    const bool index_only = pattern->stack_object == BUSTER_IR_NONE && pattern->values[first] == BUSTER_IR_NONE && index != BUSTER_IR_NONE;
     const X86Instruction result =
     {
         .displacement = pattern->displacement,
         // A frame object's base is the frame's base register, which the consumer sets at emission with the object's
         // offset (tier1_emit_cfg.c): until then the stack pointer's, as the object's lea's is. A symbol's operand is
         // rip-relative (#2573), whose displacement the consumer moves into its reference's addend.
-        .rm = pattern->stack_object != BUSTER_IR_NONE ? (rip ? 0 : X86_REGISTER_RSP) : registers[pattern->values[first]],
+        .rm = pattern->stack_object != BUSTER_IR_NONE ? (rip ? 0 : X86_REGISTER_RSP) : index_only ? 0 : registers[pattern->values[first]],
         .index = index == BUSTER_IR_NONE || rip ? 0 : registers[index],
-        .mode = rip ? BUSTER_X86_MEMORY_RIP : index == BUSTER_IR_NONE ? BUSTER_X86_MEMORY_BASE : (uint8_t)BUSTER_X86_MEMORY_BASE_INDEX(pattern->scale),
+        .mode = rip ? BUSTER_X86_MEMORY_RIP : index == BUSTER_IR_NONE ? BUSTER_X86_MEMORY_BASE :
+                index_only ? (uint8_t)BUSTER_X86_MEMORY_INDEX(pattern->scale) : (uint8_t)BUSTER_X86_MEMORY_BASE_INDEX(pattern->scale),
     };
     return result;
 }

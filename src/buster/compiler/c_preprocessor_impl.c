@@ -11,10 +11,9 @@ static void pp_diagnostic_resolve_ranges(Preprocessor* pp, bool resolve);
 static void pp_collect_diagnostic(Preprocessor* pp, PPSeverity severity, uint64_t position, uint32_t location, uint32_t origin, const PPDiagnosticNote* note, const PPOutputDiagnosticNote* source_notes, uint32_t source_note_count, const PPDiagnosticSourceNote* placed_notes, uint32_t placed_note_count, const char* format, va_list arguments);
 static void* pp_array_small(Preprocessor* pp, bool* reserved, uint64_t count, uint64_t size, uint64_t small);
 static PPMacroId pp_new_macro(Preprocessor* pp, IdentId name);
-static void pp_scan_body_scalar(const uint8_t* kinds, const uint32_t* values, uint32_t begin, uint32_t end, bool* pastes, bool* hashes, bool* va_opt);
 static uint32_t pp_start_with_splices(const uint8_t* bytes, uint32_t start, bool trigraphs);
 static void pp_continue_relex(Preprocessor* pp, uint32_t file_context, uint32_t begin, uint32_t expansion_end);
-static void pp_directive(Preprocessor* pp, PPContext* context);
+static void pp_directive(Preprocessor* pp, PPContext* context, bool file_run);
 static void pp_finish_invocation(Preprocessor* pp);
 static void pp_close_builtin(Preprocessor* pp, bool closed);
 static void pp_start_stream(Preprocessor* pp);
@@ -206,6 +205,7 @@ typedef enum PPWarning
     PP_WARNING_UNUSED_MACROS,
     PP_WARNING_GNU_LINE_MARKER,
     PP_WARNING_FORTIFY_SOURCE,
+    PP_WARNING_EMBEDDED_DIRECTIVE,
     // A warning of no group (poisoning an existing macro, a character constant too long for its type), and an extension
     // of no group (a C90 macro name with no whitespace after it before a character outside its basic set): only -w,
     // -Wno-everything, -Werror and an extension's -pedantic-errors map it, its flag "[-Werror]" where promoted.
@@ -260,6 +260,7 @@ static const PPWarningKind pp_warnings[BUSTER_PP_WARNINGS] =
     { "unused-macros", NULL, NULL, false, false, false, false },
     { "gnu-line-marker", NULL, "gnu pedantic", true, false, false, false },
     { "fortify-source", NULL, NULL, false, true, true, false },
+    { "embedded-directive", NULL, "pedantic", true, false, false, false },
     { NULL, NULL, NULL, false, true, false, false },
     { NULL, NULL, NULL, true, true, false, false },
 };
@@ -1001,6 +1002,20 @@ static __attribute__((noinline, cold)) void pp_diagnostic_macro_change(Preproces
     }
 }
 
+// Publish the current definition and record visibility for the two names used by checker diagnostics.
+BUSTER_INLINE void pp_record_macro(Preprocessor* pp, IdentId name, PPMacroId id)
+{
+    pp->macro_of[name] = id;
+    pp->macro_epoch += 1;
+    const uint64_t bit = UINT64_C(1) << (name % 64);
+    uint64_t* word = &pp->is_macro[name / 64];
+    *word = id != 0 ? *word | bit : *word & ~bit;
+    if (!pp->options.no_history && (name == C_NAME_FALSE || intern_length(pp->table, name) == 4))
+    {
+        pp_diagnostic_macro_change(pp, name, id);
+    }
+}
+
 // Sets `name`'s macro (0 for none: a poisoned name then gets its own record back, as pp_poison makes it).
 static void pp_set_macro(Preprocessor* pp, IdentId name, PPMacroId macro)
 {
@@ -1011,20 +1026,7 @@ static void pp_set_macro(Preprocessor* pp, IdentId name, PPMacroId macro)
         pp->macros[id].flags = BUSTER_PP_MACRO_BUILTIN;
         pp->macros[id].builtin = (uint8_t)PP_BUILTIN_POISONED;
     }
-    pp->macro_of[name] = id;
-    pp->macro_epoch += 1;
-    if (id != 0)
-    {
-        pp->is_macro[name / 64] |= 1ull << (name % 64);
-    }
-    else
-    {
-        pp->is_macro[name / 64] &= ~(1ull << (name % 64));
-    }
-    if (!pp->options.no_history)
-    {
-        pp_diagnostic_macro_change(pp, name, id);
-    }
+    pp_record_macro(pp, name, id);
 }
 
 // Records a -dD or -dI directive (PPOutputEvent) before the next output token, after the include exits recorded so far,
@@ -1068,13 +1070,13 @@ static __attribute__((noinline, cold)) void pp_output_event(Preprocessor* pp, ui
 }
 
 // A new macro record (id from 1). Returns 0 and a fatal error if there are too many.
-static PPMacroId pp_new_macro(Preprocessor* pp, IdentId name)
+BUSTER_INLINE PPMacroId pp_append_macro(Preprocessor* pp, const PPMacro* macro)
 {
     PPMacroId result = 0;
     if (pp->macro_count < (BUSTER_PP_MAX_MACROS >> pp->capacity_shift))
     {
         result = pp->macro_count;
-        pp->macros[result] = (PPMacro){ .name = name };
+        pp->macros[result] = *macro;
         pp->macro_count += 1;
     }
     else
@@ -1082,6 +1084,12 @@ static PPMacroId pp_new_macro(Preprocessor* pp, IdentId name)
         pp_diagnose(pp, PP_SEVERITY_FATAL, 0, "too many macro definitions");
     }
     return result;
+}
+
+static PPMacroId pp_new_macro(Preprocessor* pp, IdentId name)
+{
+    const PPMacro macro = { .name = name };
+    return pp_append_macro(pp, &macro);
 }
 
 static void pp_define_builtin(Preprocessor* pp, IdentId name, PPBuiltin builtin, bool function_like)
@@ -1412,45 +1420,6 @@ static bool pp_same_definition(const Preprocessor* pp, const PPMacro* a, const P
         result = pp_same_file_token(pp, a_data, ai, b_data, bi) && (i == 0 || pp_file_space(a_data, ai) == pp_file_space(b_data, bi));
     }
     return result;
-}
-
-static void pp_scan_body_vector(const uint8_t* kinds, const uint32_t* values, uint32_t begin, uint32_t end, bool* pastes, bool* hashes, bool* va_opt)
-{
-    uint64_t found_pastes = 0;
-    uint64_t found_hashes = 0;
-    uint64_t found_va_opt = 0;
-    for (uint32_t t = begin; t < end; t += 64)
-    {
-        const __mmask64 lanes = _bzhi_u64(~0ull, end - t < 64 ? end - t : 64);
-        const __m512i kind = _mm512_and_si512(_mm512_maskz_loadu_epi8(lanes, kinds + t), _mm512_set1_epi8(0x7F));
-        found_pastes |= _mm512_mask_cmpeq_epi8_mask(lanes, kind, _mm512_set1_epi8(C_TOKEN_HASHHASH));
-        found_hashes |= _mm512_mask_cmpeq_epi8_mask(lanes, kind, _mm512_set1_epi8(C_TOKEN_HASH));
-        // An identifier's value is its id; another token's is its end, which may equal __VA_OPT__'s id.
-        const uint64_t identifiers = _mm512_mask_cmpeq_epi8_mask(lanes, kind, _mm512_set1_epi8(C_TOKEN_RAW_IDENTIFIER));
-        for (uint32_t j = 0; j < 4 && (identifiers >> (16 * j)) != 0; j += 1)
-        {
-            const __mmask16 named = (__mmask16)(identifiers >> (16 * j));
-            const __m512i ids = _mm512_maskz_loadu_epi32(named, values + t + 16 * j);
-            found_va_opt |= _mm512_mask_cmpeq_epi32_mask(named, ids, _mm512_set1_epi32(C_NAME_VA_OPT));
-        }
-    }
-    *pastes = found_pastes != 0;
-    *hashes = found_hashes != 0;
-    *va_opt = found_va_opt != 0;
-}
-
-// pp_scan_body_vector's scalar twin.
-static void pp_scan_body_scalar(const uint8_t* kinds, const uint32_t* values, uint32_t begin, uint32_t end, bool* pastes, bool* hashes, bool* va_opt)
-{
-    *pastes = false;
-    *hashes = false;
-    *va_opt = false;
-    for (uint32_t t = begin; t < end; t += 1)
-    {
-        *pastes |= (kinds[t] & 0x7F) == C_TOKEN_HASHHASH;
-        *hashes |= (kinds[t] & 0x7F) == C_TOKEN_HASH;
-        *va_opt |= (kinds[t] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && values[t] == C_NAME_VA_OPT;
-    }
 }
 
 // Where clang reports token t of a definition's line, [.., end): the token, or the line's end if t is past its last.
@@ -1916,22 +1885,26 @@ BUSTER_INLINE bool pp_define_parameters(Preprocessor* pp, const PPFileData* data
     return result;
 }
 
-// The frequent empty and one-name lists need neither a duplicate scan nor the general grammar loop. Only complete,
-// valid shapes take this path; variadics and every malformed list keep the ordered reader and its first diagnostic.
+// Recognize complete (), (name), (...) and (name, ...) lists before entering the general parameter reader.
 BUSTER_INLINE bool pp_define_parameters_tiny(const PPFileData* data, PPMacro* macro, uint32_t open, uint32_t end)
 {
     const uint32_t first = open + 1;
-    const uint8_t kind = first < end ? data->kinds[first] & 0x7F : C_TOKEN_UNKNOWN;
+    const uint32_t count = end - first;
+    const uint8_t kind = count ? data->kinds[first] & 0x7f : C_TOKEN_UNKNOWN;
     const bool named = kind == C_TOKEN_RAW_IDENTIFIER;
-    const bool result = kind == C_TOKEN_R_PAREN || (named && first + 1 < end && (data->kinds[first + 1] & 0x7F) == C_TOKEN_R_PAREN);
-    if (result)
+    const bool one = named && count >= 2 && (data->kinds[first + 1] & 0x7f) == C_TOKEN_R_PAREN;
+    const bool variadic = (kind == C_TOKEN_ELLIPSIS && count >= 2 && (data->kinds[first + 1] & 0x7f) == C_TOKEN_R_PAREN) ||
+                          (named && count >= 4 && (data->kinds[first + 1] & 0x7f) == C_TOKEN_COMMA &&
+                           (data->kinds[first + 2] & 0x7f) == C_TOKEN_ELLIPSIS && (data->kinds[first + 3] & 0x7f) == C_TOKEN_R_PAREN);
+    const bool complete = kind == C_TOKEN_R_PAREN || one || variadic;
+    if (complete)
     {
-        macro->flags |= BUSTER_PP_MACRO_FUNCTION;
+        macro->flags |= BUSTER_PP_MACRO_FUNCTION | (variadic ? BUSTER_PP_MACRO_VARIADIC : 0);
         macro->parameters_begin = first;
-        macro->parameter_count = named;
-        macro->body_begin = first + 1 + named;
+        macro->parameter_count = named + variadic;
+        macro->body_begin = first + (variadic ? (named ? 4 : 2) : 1 + named);
     }
-    return result;
+    return complete;
 }
 
 // The feature-test macros clang's isFeatureTestMacro lists (#2222, pp_reserved_macro_check), each its length and bytes.
@@ -2272,6 +2245,158 @@ static __attribute__((noinline, cold)) void pp_defined_live(Preprocessor* pp, ui
     }
 }
 
+// Classify replacement operators. A locally validated stringize or optional argument needs no second pass.
+static void pp_scan_definition_body(const PPFileData* data, const PPMacro* macro, bool* paste, bool* hash, bool* opt)
+{
+    const uint32_t begin = macro->body_begin;
+    const uint32_t end = macro->body_end;
+    uint32_t found_paste = 0;
+    uint32_t found_hash = 0;
+    uint32_t found_opt = 0;
+    for (uint32_t t = begin; t < end;)
+    {
+        const uint32_t left = end - t;
+        uint32_t count = 64;
+        uint64_t hashes;
+        uint64_t optional;
+        if (left >= 64)
+        {
+            const __m512i kinds = _mm512_and_si512(_mm512_loadu_si512(data->kinds + t), _mm512_set1_epi8(0x7f));
+            hashes = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(C_TOKEN_HASH));
+            found_paste |= _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(C_TOKEN_HASHHASH)) != 0;
+            const uint64_t named = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(C_TOKEN_RAW_IDENTIFIER));
+            optional = 0;
+            if (named != 0)
+            {
+                // Saturation to a byte is exact for this name comparison. Restore the token order after lane-local packs.
+                _Static_assert(C_NAME_VA_OPT > 0 && C_NAME_VA_OPT < UINT8_MAX, "optional name lies within the saturation limits");
+                const uint32_t* values = data->values + t;
+                const __m512i ab = _mm512_packs_epi32(_mm512_loadu_si512(values), _mm512_loadu_si512(values + 16));
+                const __m512i cd = _mm512_packs_epi32(_mm512_loadu_si512(values + 32), _mm512_loadu_si512(values + 48));
+                const __m512i order = _mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+                const __m512i ids = _mm512_permutexvar_epi32(order, _mm512_packus_epi16(ab, cd));
+                optional = _mm512_mask_cmpeq_epi8_mask(named, ids, _mm512_set1_epi8(C_NAME_VA_OPT));
+            }
+        }
+        else if (left > 16)
+        {
+            // The first and last complete identifier vectors can overlap. Each matching bit still names its original token.
+            count = left;
+            const __mmask64 active = _bzhi_u64(UINT64_MAX, count);
+            const __m512i kinds = _mm512_and_si512(_mm512_maskz_loadu_epi8(active, data->kinds + t), _mm512_set1_epi8(0x7f));
+            hashes = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(C_TOKEN_HASH));
+            found_paste |= _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(C_TOKEN_HASHHASH)) != 0;
+            const uint64_t named = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(C_TOKEN_RAW_IDENTIFIER));
+            optional = 0;
+            if (named != 0)
+            {
+                const uint32_t* const ids = data->values + t;
+                const __m512i name = _mm512_set1_epi32(C_NAME_VA_OPT);
+                optional = _mm512_cmpeq_epi32_mask(_mm512_loadu_si512(ids), name);
+                {
+                    const uint32_t last = count - 16;
+                    optional |= (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(ids + last), name) << last;
+                    if (count > 32)
+                    {
+                        optional |= (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(ids + 16), name) << 16;
+                        if (count > 48)
+                        {
+                            optional |= (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(ids + 32), name) << 32;
+                        }
+                    }
+                }
+                optional &= named;
+            }
+        }
+        else
+        {
+            count = left;
+            const __mmask16 active = (__mmask16)_bzhi_u32(UINT16_MAX, count);
+            const __m128i kinds = _mm_and_si128(_mm_maskz_loadu_epi8(active, data->kinds + t), _mm_set1_epi8(0x7f));
+            const __mmask16 identifiers = _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(C_TOKEN_RAW_IDENTIFIER));
+            const __m512i ids = _mm512_maskz_loadu_epi32(active, data->values + t);
+            optional = _mm512_mask_cmpeq_epi32_mask(identifiers, ids, _mm512_set1_epi32(C_NAME_VA_OPT));
+            hashes = _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(C_TOKEN_HASH));
+            found_paste |= _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(C_TOKEN_HASHHASH));
+        }
+        if (hashes | optional)
+        {
+            if (hashes != 0 && macro->parameter_count == 1 && (macro->flags & BUSTER_PP_MACRO_VARIADIC) == 0)
+            {
+                const IdentId formal = data->values[macro->parameters_begin];
+                for (uint64_t todo = hashes; todo != 0; todo &= todo - 1u)
+                {
+                    const uint32_t token = t + (uint32_t)__builtin_ctzll(todo);
+                    if (end - token > 1 && (data->kinds[token + 1] & 0x7f) == C_TOKEN_RAW_IDENTIFIER && data->values[token + 1] == formal)
+                    {
+                        hashes &= hashes - 1u;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+            found_hash |= hashes != 0;
+
+            if (optional != 0 && (macro->flags & BUSTER_PP_MACRO_VARIADIC) != 0)
+            {
+                for (uint64_t todo = optional; todo != 0; todo &= todo - 1u)
+                {
+                    const uint32_t token = t + (uint32_t)__builtin_ctzll(todo);
+                    if (end - token > 3 && (data->kinds[token + 1] & 0x7f) == C_TOKEN_L_PAREN &&
+                        (data->kinds[token + 2] & 0x7f) == C_TOKEN_RAW_IDENTIFIER && data->values[token + 2] != C_NAME_VA_OPT &&
+                        (data->kinds[token + 3] & 0x7f) == C_TOKEN_R_PAREN)
+                    {
+                        optional &= optional - 1u;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+            found_opt |= optional != 0;
+        }
+        t += count;
+    }
+    *paste = found_paste != 0;
+    *hash = found_hash != 0;
+    *opt = found_opt != 0;
+}
+
+// Preserve Clang's diagnostic order for marked definitions.
+static __attribute__((noinline)) bool pp_define_marked(Preprocessor* pp, const PPFileData* data, PPMacro* macro,
+                                                        const PPParameterIndex* parameters, bool hashes, bool va_opt)
+{
+    bool valid = true;
+    const uint32_t base = macro->base;
+    const uint32_t end = macro->body_end;
+    const bool variadic = (macro->flags & BUSTER_PP_MACRO_VARIADIC) != 0;
+    for (uint32_t t = macro->body_begin; va_opt && !variadic && t < macro->body_end; t += 1)
+    {
+        if ((data->kinds[t] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && data->values[t] == C_NAME_VA_OPT)
+        {
+            pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, pp_define_location(pp, data, base, t, end), "__VA_OPT__ can only appear in the expansion of a variadic macro");
+        }
+    }
+    if ((data->kinds[macro->body_begin] & 0x7F) == C_TOKEN_HASHHASH)
+    {
+        pp_diagnose(pp, PP_SEVERITY_ERROR, pp_define_location(pp, data, base, macro->body_begin, end), "'##' cannot appear at start of macro expansion");
+        valid = false;
+    }
+    // A function-like macro with a '#' or __VA_OPT__ gets the whole check: clang reads __VA_OPT__ in any
+    // function-like macro (with a warning in one that isn't variadic, where its content is never used).
+    const bool to_check = hashes || va_opt;
+    valid = valid && (!to_check || !(macro->flags & BUSTER_PP_MACRO_FUNCTION) || pp_check_replacement_list(pp, data, macro, parameters));
+    if (valid && (data->kinds[macro->body_end - 1] & 0x7F) == C_TOKEN_HASHHASH)
+    {
+        pp_diagnose(pp, PP_SEVERITY_ERROR, pp_define_location(pp, data, base, macro->body_end - 1, end), "'##' cannot appear at end of macro expansion");
+        valid = false;
+    }
+    return valid;
+}
+
 // #define, on the line [begin, end) of a file's tokens (the name's token first), read in the range at `base`. Its
 // constraints (C 6.10.4) are checked as clang checks them, in its order, and reported where and as it reports them.
 static void pp_define(Preprocessor* pp, uint32_t data_index, uint32_t base, uint32_t begin, uint32_t end)
@@ -2330,36 +2455,12 @@ static void pp_define(Preprocessor* pp, uint32_t data_index, uint32_t base, uint
             bool pastes;
             bool hashes;
             bool va_opt;
-            if (BUSTER_VECTOR_PATH(pp->vectorized))
-            {
-                pp_scan_body_vector(data->kinds, data->values, macro.body_begin, macro.body_end, &pastes, &hashes, &va_opt);
-            }
-            else
-            {
-                pp_scan_body_scalar(data->kinds, data->values, macro.body_begin, macro.body_end, &pastes, &hashes, &va_opt);
-            }
+            pp_scan_definition_body(data, &macro, &pastes, &hashes, &va_opt);
             macro.flags |= pastes ? BUSTER_PP_MACRO_PASTES : 0;
-            const bool variadic = (macro.flags & BUSTER_PP_MACRO_VARIADIC) != 0;
-            for (uint32_t t = macro.body_begin; va_opt && !variadic && t < macro.body_end; t += 1)
+            const bool bad_end = pastes && ((data->kinds[macro.body_begin] & 0x7f) == C_TOKEN_HASHHASH || (data->kinds[macro.body_end - 1] & 0x7f) == C_TOKEN_HASHHASH);
+            if (bad_end || hashes || va_opt)
             {
-                if ((data->kinds[t] & 0x7F) == C_TOKEN_RAW_IDENTIFIER && data->values[t] == C_NAME_VA_OPT)
-                {
-                    pp_diagnose_group(pp, PP_WARNING_VARIADIC_MACROS, pp_define_location(pp, data, base, t, end), "__VA_OPT__ can only appear in the expansion of a variadic macro");
-                }
-            }
-            if ((data->kinds[macro.body_begin] & 0x7F) == C_TOKEN_HASHHASH)
-            {
-                pp_diagnose(pp, PP_SEVERITY_ERROR, pp_define_location(pp, data, base, macro.body_begin, end), "'##' cannot appear at start of macro expansion");
-                valid = false;
-            }
-            // A function-like macro with a '#' or __VA_OPT__ gets the whole check: clang reads __VA_OPT__ in any
-            // function-like macro (with a warning in one that isn't variadic, where its content is never used).
-            const bool to_check = hashes || va_opt;
-            valid = valid && (!to_check || !(macro.flags & BUSTER_PP_MACRO_FUNCTION) || pp_check_replacement_list(pp, data, &macro, parameters));
-            if (valid && (data->kinds[macro.body_end - 1] & 0x7F) == C_TOKEN_HASHHASH)
-            {
-                pp_diagnose(pp, PP_SEVERITY_ERROR, pp_define_location(pp, data, base, macro.body_end - 1, end), "'##' cannot appear at end of macro expansion");
-                valid = false;
+                valid = pp_define_marked(pp, data, &macro, parameters, hashes, va_opt);
             }
         }
         if (valid)
@@ -2387,11 +2488,10 @@ static void pp_define(Preprocessor* pp, uint32_t data_index, uint32_t base, uint
                     pp_diagnose_note(pp, severity, location, &note, "'%.*s' macro redefined%s", (int)intern_length(pp->table, name), intern_bytes(pp->table, name), flag);
                 }
             }
-            const PPMacroId id = pp_new_macro(pp, name);
+            const PPMacroId id = pp_append_macro(pp, &macro);
             if (id != 0)
             {
-                pp->macros[id] = macro;
-                pp_set_macro(pp, name, id);
+                pp_record_macro(pp, name, id);
                 if (BUSTER_UNLIKELY(pp->options.dump_defines))
                 {
                     pp_output_event(pp, PP_OUTPUT_DEFINE, location, id, 0, false, 0);
@@ -2868,12 +2968,37 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn_name(Preproces
 {
     UnicodeNameDiagnosis diagnosis;
     unicode_name_diagnose(name, length, true, &diagnosis);
+    const uint32_t origin = pp->diagnostic_origin;
+    const PPDiagnosticRange range = pp_diagnostic_offset_range(pp, location, origin, offset, length, false);
     PPDiagnosticSourceNote notes[BUSTER_UNICODE_NAME_NOTES];
     for (uint32_t n = 0; n < diagnosis.note_count; n += 1)
     {
-        notes[n] = (PPDiagnosticSourceNote){ pp_spelling_offset_location(pp, location, offset + diagnosis.notes[n].offset), pp->diagnostic_origin, diagnosis.notes[n].message };
+        notes[n] = (PPDiagnosticSourceNote){ pp_spelling_offset_location(pp, location, offset + diagnosis.notes[n].offset), origin, diagnosis.notes[n].message };
+        if (diagnosis.notes[n].replacement[0] != 0)
+        {
+            notes[n].ranges[0] = range;
+            notes[n].range_count = 1;
+            notes[n].fixits[0] = (PPDiagnosticFixIt)
+            {
+                .range = pp_diagnostic_offset_range(pp, location, origin, offset, length, true),
+                .text = diagnosis.notes[n].replacement,
+            };
+            notes[n].fixit_count = 1;
+        }
     }
+    const uint32_t saved_ranges = pp->diagnostic_range_count;
+    const bool saved_spans = pp->diagnostic_spans;
+    const bool saved_arguments = pp->diagnostic_arguments;
+    if (saved_ranges < BUSTER_PP_DIAGNOSTIC_RANGES)
+    {
+        pp->diagnostic_ranges[pp->diagnostic_range_count++] = range;
+    }
+    pp->diagnostic_spans = true;
+    pp->diagnostic_arguments = false;
     pp_diagnose_notes(pp, PP_SEVERITY_ERROR, pp_spelling_offset_location(pp, location, offset), notes, diagnosis.note_count, "%s", diagnosis.error);
+    pp->diagnostic_range_count = saved_ranges;
+    pp->diagnostic_spans = saved_spans;
+    pp->diagnostic_arguments = saved_arguments;
 }
 
 // The error clang gives of a UCN's character below U+00A0, at `location`, outside a literal and before C23 in one
@@ -2949,7 +3074,7 @@ static __attribute__((noinline, cold)) void pp_diagnose_ucn(Preprocessor* pp, co
 // `data`, at `base`: as clang's tryReadNamedUCN, a name that isn't exactly Unicode's is an error at the name, with a note
 // where it is one loosely, whose character clang reads it as; then as tryReadUCN, that character (or the exact name's)
 // below U+00A0 is an error at the backslash. Cold: a file's bad named UCNs alone.
-static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* pp, const PPFileData* data, uint32_t base, uint32_t offset)
+static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* pp, const PPFileData* data, uint32_t base, uint32_t offset, bool skipped)
 {
     const ScalarLexer lexer = pp_file_lexer(pp->refine_flags, data);
     uint8_t name[BUSTER_PP_NAMED_UCN_NAME_BYTES];
@@ -2962,25 +3087,40 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* 
         uint32_t code_point = 0;
         const bool exact = length < sizeof(name) && unicode_name_strict(name, shown, &code_point);
         bool found = exact;
-        if (exact)
+        if (exact && !skipped)
         {
             // -pedantic's (#1447), at the backslash, before its character's error.
             pp_diagnose_group(pp, PP_WARNING_DELIMITED_ESCAPE, base + offset, "named escape sequences are a Clang extension");
         }
-        if (!exact)
+        if (!exact && !skipped)
         {
             UnicodeNameDiagnosis diagnosis;
             unicode_name_diagnose(name, shown, false, &diagnosis);
             const uint32_t location = base + (uint32_t)start;
+            const PPDiagnosticRange range = pp_diagnostic_offset_range(pp, location, 0, 0, (uint32_t)length, false);
+            const uint32_t saved_ranges = pp->diagnostic_range_count;
+            if (saved_ranges < BUSTER_PP_DIAGNOSTIC_RANGES)
+            {
+                pp->diagnostic_ranges[pp->diagnostic_range_count++] = range;
+            }
             if (diagnosis.note_count != 0)
             {
-                const PPDiagnosticNote note = { .location = location, .message = diagnosis.notes[0].message };
+                const PPDiagnosticNote note =
+                {
+                    .location = location,
+                    .message = diagnosis.notes[0].message,
+                    .ranges = { range },
+                    .range_count = 1,
+                    .fixits = { { .range = range, .text = diagnosis.notes[0].replacement } },
+                    .fixit_count = diagnosis.notes[0].replacement[0] != 0 ? 1 : 0,
+                };
                 pp_diagnose_note(pp, PP_SEVERITY_ERROR, location, &note, "%s", diagnosis.error);
             }
             else
             {
                 pp_diagnose(pp, PP_SEVERITY_ERROR, location, "%s", diagnosis.error);
             }
+            pp->diagnostic_range_count = saved_ranges;
             found = diagnosis.loose;
             code_point = diagnosis.loose_code_point;
         }
@@ -2992,9 +3132,9 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* 
 }
 
 // Read only the exceptional errors in this consumed file-token range. Macro definitions diagnose once when read,
-// never each time expanded. Excluded group bodies never call this; directive lines still do. Header queries defer
-// it until their opaque spans are known.
-static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end)
+// never each time expanded. A skipped range takes only hard errors of a decoded UCN's character: its malformed-name
+// diagnostics and extension warnings stay suppressed. Header queries defer this until their opaque spans are known.
+static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, bool skipped)
 {
     const PPFileData* data = &pp->datas[context->data];
     uint32_t low = 0;
@@ -3015,10 +3155,10 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
         {
             opaque = start >= span->begin && start < span->end;
         }
-        if (!opaque)
+        if (!opaque && (!skipped || error.kind == BUSTER_PP_UCN_ERROR || error.kind == BUSTER_PP_NAMED_UCN_ERROR))
         {
             const uint32_t saved_position = pp->diagnostic_position;
-            if (pp->diagnostic_run_first != BUSTER_PP_NONE)
+            if (!skipped && pp->diagnostic_run_first != BUSTER_PP_NONE)
             {
                 pp->diagnostic_position = pp->diagnostic_run_first + error.token - begin;
             }
@@ -3061,7 +3201,7 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                 }
                 case BUSTER_PP_NAMED_UCN_ERROR:
                 case BUSTER_PP_NAMED_UCN_EXTENSION:
-                    pp_diagnose_named_ucn(pp, data, pp->ranges[context->range].base, error.offset);
+                    pp_diagnose_named_ucn(pp, data, pp->ranges[context->range].base, error.offset, skipped);
                     break;
                 case BUSTER_PP_NAMED_UCN_INCOMPLETE:
                     pp_diagnose_group(pp, PP_WARNING_UNICODE, location, "incomplete universal character name; treating as '\\' followed by identifier");
@@ -3096,7 +3236,17 @@ BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context
 {
     if (pp->datas[context->data].raw_error_count != 0)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end);
+        pp_read_raw_errors_slow(pp, context, begin, end, false);
+    }
+}
+
+// A skipped group's raw lexer still rejects basic, control and surrogate UCNs (#1447). Read the sparse exceptional
+// records, without walking its tokens or publishing the warnings that raw lexing suppresses.
+BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end)
+{
+    if (pp->datas[context->data].raw_error_count != 0 && begin < end)
+    {
+        pp_read_raw_errors_slow(pp, context, begin, end, true);
     }
 }
 
@@ -4911,7 +5061,12 @@ static void pp_scan_arguments(const uint8_t* kinds, uint32_t open, uint32_t limi
             if (variadic)
             {
                 const uint32_t room = parameter_count - 1 > separator_count ? parameter_count - 1 - separator_count : 0;
-                top = _pdep_u64(_bzhi_u64(~0ull, room), top);
+                // All separators in a packet fit when at least 64 named parameters remain.
+                // BZHI reads only the low byte of its index, so passing 256 would erase them.
+                if (room < 64)
+                {
+                    top = _pdep_u64(_bzhi_u64(~0ull, room), top);
+                }
             }
             // A loop per argument, not per token.
             overflow = separator_count + (uint32_t)__builtin_popcountll(top) > BUSTER_PP_FAST_SEPARATORS;
@@ -5472,7 +5627,15 @@ static void pp_collect_step(Preprocessor* pp)
         else if (context->next_directive < data->directive_count)
         {
             const uint32_t d = context->next_directive;
-            const char* rejected = invocation->builtin || !pp->in_macro_arguments ? 0 : pp_embedded_directive_name(data->directive_kind[d]);
+            const bool embedded = !invocation->builtin && pp->in_macro_arguments;
+            const char* rejected = embedded ? pp_embedded_directive_name(data->directive_kind[d]) : NULL;
+            if (embedded && rejected == NULL && (pp->conditional_count == context->conditional_base || !pp->conditionals[pp->conditional_count - 1].skipping))
+            {
+                // Clang diagnoses at the name, or at the end of the line for a null directive.
+                const uint32_t name = data->directive_hash[d] + 1;
+                const uint32_t location = name < data->directive_end[d] ? base + data->starts[name] : pp_line_end_location(pp, data, base, name - 1);
+                pp_diagnose_group(pp, PP_WARNING_EMBEDDED_DIRECTIVE, location, "embedding a directive within macro arguments has undefined behavior");
+            }
             if (rejected != 0)
             {
                 // At the directive's name, as clang reports it.
@@ -5484,7 +5647,7 @@ static void pp_collect_step(Preprocessor* pp)
             else
             {
                 // Undefined behavior that clang allows, and warns about only with -pedantic (-Wembedded-directive).
-                pp_directive(pp, context);
+                pp_directive(pp, context, false);
             }
         }
         else if (pp->context_count > 1)
@@ -8878,7 +9041,7 @@ static void pp_step_file(Preprocessor* pp, PPContext* context)
             pp_resolve_keywords_range(pp, pp->keywords_resolved, pp->output.count);
             pp->keywords_resolved = pp->output.count;
         }
-        pp_directive(pp, context);
+        pp_directive(pp, context, true);
     }
     else
     {
@@ -9370,7 +9533,7 @@ static const char* pp_conditional_name(uint8_t kind)
 // The notes of the directives a skip passes over (PPFileData.note_*), from directive `from` (not included) to `to`
 // (the next directive of the group, or the directive count for a skip to the end of the file): what clang reports as
 // it skips them, at their names.
-static void pp_report_skipped(Preprocessor* pp, const PPContext* context, const PPFileData* data, uint32_t from, uint32_t to)
+static void pp_report_skipped(Preprocessor* pp, const PPContext* context, const PPFileData* data, uint32_t from, uint32_t to, uint32_t begin)
 {
     uint32_t low = 0;
     uint32_t high = data->note_count;
@@ -9385,6 +9548,9 @@ static void pp_report_skipped(Preprocessor* pp, const PPContext* context, const 
     {
         const uint32_t d = data->note_directives[last];
         const uint8_t notes = data->note_kinds[last];
+        const uint32_t name_token = data->directive_hash[d] + 1;
+        pp_read_skipped_ucns(pp, context, begin, name_token);
+        begin = name_token;
         const uint32_t name = pp_token_location(pp, context, data, data->directive_hash[d] + 1);
         const char* spelling = pp_conditional_name(data->directive_kind[d]);
         if ((notes & BUSTER_PP_NOTE_ELIFDEF) != 0 && pp->options.language.standard < 2023)
@@ -9396,6 +9562,7 @@ static void pp_report_skipped(Preprocessor* pp, const PPContext* context, const 
             pp_diagnose(pp, PP_SEVERITY_ERROR, name, "#%s after #else", spelling);
         }
     }
+    pp_read_skipped_ucns(pp, context, begin, context->position);
     // A skip to the end leaves the groups opened inside it open, which are unterminated, innermost (last) first.
     for (uint32_t i = last; to == data->directive_count && i > low; i -= 1)
     {
@@ -9419,6 +9586,7 @@ static uint32_t pp_skip_relexed_group(Preprocessor* pp, const PPContext* context
     const bool valid = capacity == 0 || (openers != 0 && seen_else != 0);
     uint32_t next = BUSTER_PP_NONE;
     uint32_t depth = 0;
+    uint32_t begin = context->position;
     if (!valid)
     {
         pp_diagnose(pp, PP_SEVERITY_FATAL, 0, "out of memory checking a re-lexed condition");
@@ -9430,6 +9598,9 @@ static uint32_t pp_skip_relexed_group(Preprocessor* pp, const PPContext* context
         const bool branch = kind == PP_DIRECTIVE_ELIF || kind == PP_DIRECTIVE_ELIFDEF || kind == PP_DIRECTIVE_ELIFNDEF || kind == PP_DIRECTIVE_ELSE;
         const bool closes = kind == PP_DIRECTIVE_ENDIF;
         next = depth == 0 && (branch || closes) ? e : BUSTER_PP_NONE;
+        const uint32_t end = data->directive_hash[e] + (next == BUSTER_PP_NONE ? 1 : 0);
+        pp_read_skipped_ucns(pp, context, begin, end);
+        begin = end;
         if (opens)
         {
             openers[depth] = e;
@@ -9455,6 +9626,10 @@ static uint32_t pp_skip_relexed_group(Preprocessor* pp, const PPContext* context
             depth -= 1;
         }
     }
+    if (valid && next == BUSTER_PP_NONE)
+    {
+        pp_read_skipped_ucns(pp, context, begin, data->token_count);
+    }
     for (uint32_t i = depth; next == BUSTER_PP_NONE && i > 0; i -= 1)
     {
         pp_diagnose(pp, PP_SEVERITY_ERROR, pp_token_location(pp, context, data, data->directive_hash[openers[i - 1]] + 1), "unterminated conditional directive");
@@ -9467,6 +9642,7 @@ static uint32_t pp_skip_relexed_group(Preprocessor* pp, const PPContext* context
 static void pp_skip_group(Preprocessor* pp, PPContext* context, uint32_t d)
 {
     const PPFileData* data = &pp->datas[context->data];
+    const uint32_t begin = context->position;
     const uint32_t next = context->hidden_directives ? pp_skip_relexed_group(pp, context, data) : data->directive_next[d];
     if (next == BUSTER_PP_NONE)
     {
@@ -9482,9 +9658,9 @@ static void pp_skip_group(Preprocessor* pp, PPContext* context, uint32_t d)
     {
         pp->conditionals[pp->conditional_count - 1].skipping = true;
     }
-    if (!context->hidden_directives && data->note_count != 0)
+    if (!context->hidden_directives && (data->note_count != 0 || data->raw_error_count != 0))
     {
-        pp_report_skipped(pp, context, data, d, context->next_directive);
+        pp_report_skipped(pp, context, data, d, context->next_directive, begin);
     }
 }
 
@@ -9820,6 +9996,19 @@ static void pp_report_macro_name(Preprocessor* pp, const PPFileData* data, uint3
     }
 }
 
+// Clang's CheckEndOfDirective comments out extra file tokens when the language accepts line comments. Macro
+// expansions have no such edit, even where the extra token was an argument; an ignored warning keeps no hint.
+static __attribute__((noinline, cold)) void pp_diagnose_extra_tokens(Preprocessor* pp, uint32_t location, const char* directive)
+{
+    const uint32_t saved_fixits = pp->diagnostic_fixit_count;
+    if (pp->diagnostic_origin == 0 && (pp->options.language.standard >= 1999 || pp->options.language.gnu))
+    {
+        pp_diagnostic_fixit_characters(pp, location, 0, "//");
+    }
+    pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, location, "extra tokens at end of #%s directive", directive);
+    pp->diagnostic_fixit_count = saved_fixits;
+}
+
 // The conditional directives (C 6.10.2), at directive d. Their structure is reported at the directive's name and
 // extra tokens at the first of them, where clang reports them, and in clang's order.
 static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uint8_t kind)
@@ -9846,7 +10035,7 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
             }
             else if (hash + 3 < end)
             {
-                pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, pp_token_location(pp, context, data, hash + 3), "extra tokens at end of #%s directive", kind == PP_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
+                pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), kind == PP_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
             }
             const bool defined = named && pp_is_defined(pp, data->values[hash + 2]);
             if (defined)
@@ -9890,7 +10079,7 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
                 }
                 else if (hash + 3 < end)
                 {
-                    pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, pp_token_location(pp, context, data, hash + 3), "extra tokens at end of #%s directive", pp_conditional_name(kind));
+                    pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 3), pp_conditional_name(kind));
                 }
                 const bool defined = named && pp_is_defined(pp, data->values[hash + 2]);
                 pp_apply_condition(pp, context, d, kind, named && (kind == PP_DIRECTIVE_ELIFDEF ? defined : !defined));
@@ -9904,7 +10093,7 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
             const bool extra = hash + 2 < end && !(open && group->taken && group->skipping);
             if (extra && !entering)
             {
-                pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, pp_token_location(pp, context, data, hash + 2), "extra tokens at end of #else directive");
+                pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 2), "else");
             }
             if (!open)
             {
@@ -9919,7 +10108,7 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
                 }
                 if (extra && entering)
                 {
-                    pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, pp_token_location(pp, context, data, hash + 2), "extra tokens at end of #else directive");
+                    pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 2), "else");
                 }
                 group->seen_else = true;
                 if (group->taken)
@@ -9934,7 +10123,7 @@ static void pp_conditional(Preprocessor* pp, PPContext* context, uint32_t d, uin
         case PP_DIRECTIVE_ENDIF:
             if (hash + 2 < end)
             {
-                pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, pp_token_location(pp, context, data, hash + 2), "extra tokens at end of #endif directive");
+                pp_diagnose_extra_tokens(pp, pp_token_location(pp, context, data, hash + 2), "endif");
             }
             if (!open)
             {
@@ -9955,12 +10144,18 @@ static bool pp_alphanumeric(uint8_t c)
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
-// The file a #include, #include_next or #import (`kind`) at `location` in the context's file names, written at
 // A header name's highlighted range (#2376), clang's FilenameRange: the name written at `location` as it was, from its
-// '"' or '<' to its closing one on the same line, as characters; none for a name a macro made (`origin`).
-static void pp_diagnostic_header_range(Preprocessor* pp, uint32_t location, uint32_t origin)
+// '"' or '<' to its closing one on the same line, as characters. Forwarded arguments keep their written name; a macro
+// body or generated name has no editable spelling. Returns the character count, or zero without a written range.
+static uint32_t pp_diagnostic_header_length(const Preprocessor* pp, uint32_t location, uint32_t origin)
 {
-    const uint32_t range = location != 0 && origin == 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
+    PPRangePlace place = { location, origin };
+    for (uint32_t depth = 0; pp_range_argument(place) && depth < BUSTER_PP_RANGE_DEPTH; depth += 1)
+    {
+        place = pp_range_spelling(pp, place);
+    }
+    const uint32_t range = location != 0 && place.origin == 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
+    uint32_t result = 0;
     if (range != BUSTER_PP_NONE && pp->ranges[range].file != BUSTER_PP_NONE)
     {
         const uint8_t* bytes = pp->ranges[range].bytes;
@@ -9975,11 +10170,77 @@ static void pp_diagnostic_header_range(Preprocessor* pp, uint32_t location, uint
         }
         if (closer != 0 && end < length && bytes[end] == closer)
         {
-            pp_diagnostic_range_characters(pp, location, end + 1 - start);
+            result = end + 1 - start;
         }
+    }
+    return result;
+}
+
+static uint32_t pp_diagnostic_header_range(Preprocessor* pp, uint32_t location, uint32_t origin)
+{
+    const uint32_t length = pp_diagnostic_header_length(pp, location, origin);
+    if (length != 0 && pp->diagnostic_range_count < BUSTER_PP_DIAGNOSTIC_RANGES)
+    {
+        pp->diagnostic_ranges[pp->diagnostic_range_count++] = (PPDiagnosticRange)
+        {
+            .begin = location,
+            .begin_origin = origin,
+            .end = location,
+            .end_origin = origin,
+            .end_length = length,
+        };
+    }
+    return length;
+}
+
+// An include recovery replaces the complete written header name, delimiters included. Its scratch text lives through
+// publication or collection; the diagnostic owns the latter's copy. A macro body's spelling is never replaced.
+static __attribute__((noinline, cold)) void pp_diagnostic_header_fixit(Preprocessor* pp, uint32_t location, uint32_t origin, const uint8_t* name, uint32_t length, bool angled, Arena* arena)
+{
+    const uint32_t removed = pp_diagnostic_header_length(pp, location, origin);
+    pp_diagnostic_range_characters(pp, location, removed);
+    char* text = removed != 0 ? arena_push(arena, (uint64_t)length + 3, 1) : NULL;
+    if (text != NULL)
+    {
+        text[0] = angled ? '<' : '"';
+        memcpy(text + 1, name, length);
+        text[length + 1] = angled ? '>' : '"';
+        text[length + 2] = 0;
+        pp_diagnostic_fixit_characters(pp, location, removed, text);
     }
 }
 
+// An angled name assembled from a macro's body is a generated header token in Clang. Retain its spelling only when a
+// diagnostic needs it, with the original first token's history as its parent. A name written in a forwarded argument
+// keeps that argument's editable source instead. Repeated diagnostics for this include share the generated spelling.
+static __attribute__((noinline, cold)) PPSource pp_diagnostic_header_source(Preprocessor* pp, PPSource source, const uint8_t* name, uint32_t length, bool angled)
+{
+    const uint32_t kind = source.origin & ~BUSTER_PP_ORIGIN_INDEX;
+    const uint32_t index = (source.origin & BUSTER_PP_ORIGIN_INDEX) - 1;
+    const bool generated = kind == BUSTER_PP_ORIGIN_GENERATED && pp->generated[index].kind == PP_GENERATED_HEADER;
+    if (angled && source.origin != 0 && !generated && pp_diagnostic_header_length(pp, source.location, source.origin) == 0 && !pp->fatal)
+    {
+        Scratch scratch = scratch_begin(0);
+        uint8_t* text = arena_push(scratch.arena, (uint64_t)length + 2, 1);
+        if (text != NULL)
+        {
+            text[0] = '<';
+            memcpy(text + 1, name, length);
+            text[length + 1] = '>';
+            const uint32_t location = pp_scratch_clean(pp, text, length + 2);
+            const uint32_t origin = location != 0 ? pp_history_generated(pp, PP_GENERATED_HEADER, location, source.location, NULL, 0) : 0;
+            if (origin != 0)
+            {
+                pp->generated[(origin & BUSTER_PP_ORIGIN_INDEX) - 1].expansion = source.origin;
+                source = (PPSource){ location, origin };
+            }
+        }
+        scratch_end(scratch);
+    }
+    return source;
+}
+
+// The file a #include, #include_next or #import (`kind`) at `location` in the context's file names, written at
 // `name_location` (with `name_origin`, the history of a name a macro made): entered, unless #import read it. As
 // clang's HandleHeaderIncludeOrImport goes: an empty name is an error; a name that ends in a space or a dot is
 // nonportable; an #include in an assume_nonnull or arc_cf_code_audited region is an error, which ends the region. A
@@ -9992,6 +10253,7 @@ static void pp_include_file(Preprocessor* pp, PPContext* context, uint8_t kind, 
 {
     const uint32_t saved_origin = pp->diagnostic_origin;
     pp->diagnostic_origin = name_origin;
+    PPSource diagnosis = { name_location, name_origin };
     uint32_t file = BUSTER_PP_NONE;
     uint32_t found_in = BUSTER_PP_NONE;
     if (BUSTER_UNLIKELY(pp->options.dump_includes) && length != 0)
@@ -10007,7 +10269,9 @@ static void pp_include_file(Preprocessor* pp, PPContext* context, uint8_t kind, 
     {
         if (name[length - 1] == ' ' || name[length - 1] == '.')
         {
-            pp_diagnose_group(pp, PP_WARNING_NONPORTABLE_INCLUDE_PATH, name_location, "non-portable path to file '%.*s'; specified path contains trailing %s", (int)length, (const char*)name,
+            diagnosis = pp_diagnostic_header_source(pp, diagnosis, name, length, angled);
+            pp->diagnostic_origin = diagnosis.origin;
+            pp_diagnose_group(pp, PP_WARNING_NONPORTABLE_INCLUDE_PATH, diagnosis.location, "non-portable path to file '%.*s'; specified path contains trailing %s", (int)length, (const char*)name,
                         name[length - 1] == ' ' ? "whitespace" : "dot");
         }
         pp->diagnostic_origin = 0;
@@ -10019,17 +10283,25 @@ static void pp_include_file(Preprocessor* pp, PPContext* context, uint8_t kind, 
                 pp->region_locations[region] = 0;
             }
         }
-        pp->diagnostic_origin = name_origin;
+        pp->diagnostic_origin = diagnosis.origin;
         const bool next = kind == PP_DIRECTIVE_INCLUDE_NEXT && pp->include_depth != 0;
-        file = pp_find_include(pp, name, length, angled, next, context->file, context->search_index, &found_in, name_location);
+        file = pp_find_include(pp, name, length, angled, next, context->file, context->search_index, &found_in, diagnosis.location);
+        if (file == BUSTER_PP_NONE && !pp->fatal)
+        {
+            diagnosis = pp_diagnostic_header_source(pp, diagnosis, name, length, angled);
+            pp->diagnostic_origin = diagnosis.origin;
+        }
         if (file == BUSTER_PP_NONE && angled && !pp->fatal)
         {
-            file = pp_find_include(pp, name, length, false, next, context->file, context->search_index, &found_in, name_location);
+            file = pp_find_include(pp, name, length, false, next, context->file, context->search_index, &found_in, diagnosis.location);
             if (file != BUSTER_PP_NONE)
             {
-                pp_diagnostic_header_range(pp, name_location, name_origin);
-                pp_diagnose(pp, PP_SEVERITY_ERROR, name_location, "'%.*s' file not found with <angled> include; use \"quotes\" instead", (int)length, (const char*)name);
+                Scratch scratch = scratch_begin(0);
+                pp_diagnostic_header_fixit(pp, diagnosis.location, diagnosis.origin, name, length, false, scratch.arena);
+                pp_diagnose(pp, PP_SEVERITY_ERROR, diagnosis.location, "'%.*s' file not found with <angled> include; use \"quotes\" instead", (int)length, (const char*)name);
+                pp_diagnostic_fixits_clear(pp);
                 pp_diagnostic_ranges_clear(pp);
+                scratch_end(scratch);
             }
         }
         uint32_t first = 0;
@@ -10044,17 +10316,24 @@ static void pp_include_file(Preprocessor* pp, PPContext* context, uint8_t kind, 
         }
         if (file == BUSTER_PP_NONE && last - first != length && !pp->fatal)
         {
-            file = pp_find_include(pp, name + first, last - first, angled, next, context->file, context->search_index, &found_in, name_location);
+            file = pp_find_include(pp, name + first, last - first, angled, next, context->file, context->search_index, &found_in, diagnosis.location);
             if (file != BUSTER_PP_NONE)
             {
-                pp_diagnose(pp, PP_SEVERITY_ERROR, name_location, "'%.*s' file not found, did you mean '%.*s'?", (int)length, (const char*)name, (int)(last - first),
+                Scratch scratch = scratch_begin(0);
+                pp_diagnostic_header_fixit(pp, diagnosis.location, diagnosis.origin, name + first, last - first, angled, scratch.arena);
+                pp_diagnose(pp, PP_SEVERITY_ERROR, diagnosis.location, "'%.*s' file not found, did you mean '%.*s'?", (int)length, (const char*)name, (int)(last - first),
                             (const char*)name + first);
+                pp_diagnostic_fixits_clear(pp);
+                pp_diagnostic_ranges_clear(pp);
+                scratch_end(scratch);
             }
         }
         if (file == BUSTER_PP_NONE && !pp->fatal)
         {
-            pp_diagnostic_header_range(pp, name_location, name_origin);
-            pp_diagnose(pp, PP_SEVERITY_FATAL, name_location, "'%.*s' file not found", (int)length, (const char*)name);
+            const bool arguments = pp->diagnostic_arguments;
+            pp->diagnostic_arguments |= pp_diagnostic_header_range(pp, diagnosis.location, diagnosis.origin) != 0 && diagnosis.origin != 0;
+            pp_diagnose(pp, PP_SEVERITY_FATAL, diagnosis.location, "'%.*s' file not found", (int)length, (const char*)name);
+            pp->diagnostic_arguments = arguments;
             pp_diagnostic_ranges_clear(pp);
         }
     }
@@ -10144,7 +10423,7 @@ static void pp_finish_include(Preprocessor* pp)
         if (extra)
         {
             pp->diagnostic_origin = extra_origin;
-            pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, extra_location, "extra tokens at end of #%s directive", pp_include_name(capture.directive_kind));
+            pp_diagnose_extra_tokens(pp, extra_location, pp_include_name(capture.directive_kind));
         }
         pp->diagnostic_origin = saved_origin;
         pp_include_file(pp, context, capture.directive_kind, name, length, angled, capture.location, name_location, name_origin);
@@ -10257,7 +10536,7 @@ static void pp_include(Preprocessor* pp, PPContext* context, uint32_t d, uint8_t
         const uint64_t next = pp_skip_blanks(&lexer, stop);
         if (next < data->length && data->bytes[next] != '\n' && data->bytes[next] != '\r')
         {
-            pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, base + (uint32_t)next, "extra tokens at end of #%s directive", pp_include_name(kind));
+            pp_diagnose_extra_tokens(pp, base + (uint32_t)next, pp_include_name(kind));
         }
         // The file goes on past the line as clang lexes it (pp_resume_after), before the header is entered.
         uint32_t relex;
@@ -10617,7 +10896,11 @@ static void pp_apply_line(Preprocessor* pp, PPContext* context, uint32_t d, cons
     }
     if (valid && !marker && begin + 2 < stop)
     {
-        pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, location, "extra tokens at end of #line directive");
+        const PPToken extra = pp_stack_token(tokens, begin + 2);
+        const uint32_t saved_origin = pp->diagnostic_origin;
+        pp->diagnostic_origin = extra.origin;
+        pp_diagnose_extra_tokens(pp, extra.location, "line");
+        pp->diagnostic_origin = saved_origin;
     }
     if (!valid && !name_reported && !flags_reported)
     {
@@ -11225,7 +11508,11 @@ static void pp_ident(Preprocessor* pp, const PPTokens* tokens, uint32_t begin, u
     {
         if (begin + 1 < end)
         {
-            pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, tokens->locations[begin + 1], "extra tokens at end of #ident directive");
+            const PPToken extra = pp_stack_token(tokens, begin + 1);
+            const uint32_t saved_origin = pp->diagnostic_origin;
+            pp->diagnostic_origin = extra.origin;
+            pp_diagnose_extra_tokens(pp, extra.location, "ident");
+            pp->diagnostic_origin = saved_origin;
         }
         pp_emit_pragma(pp, tokens, begin, begin + 1, C_NAME_IDENT, location, false);
     }
@@ -11352,7 +11639,25 @@ static void pp_pragma_run(Preprocessor* pp, PPPragmaKind kind, const PPTokens* n
         {
             if (begin < end)
             {
-                pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, generated ? tokens->locations[begin] : location, "extra tokens at end of #pragma once directive");
+                const PPToken extra = pp_stack_token(tokens, begin);
+                const uint32_t saved_fixits = pp->diagnostic_fixit_count;
+                const uint32_t before_origin = pp->diagnostic_origin;
+                pp->diagnostic_origin = extra.origin;
+                if (generated && (pp->options.language.standard >= 1999 || pp->options.language.gnu))
+                {
+                    PPRangePlace place = { extra.location, extra.origin };
+                    for (uint32_t depth = 0; place.origin != 0 && depth < BUSTER_PP_RANGE_DEPTH; depth += 1)
+                    {
+                        place = pp_range_expansion(pp, place, true);
+                    }
+                    if (place.origin == 0)
+                    {
+                        pp_diagnostic_fixit_characters(pp, place.location, 0, "//");
+                    }
+                }
+                pp_diagnose_extra_tokens(pp, extra.location, "pragma once");
+                pp->diagnostic_origin = before_origin;
+                pp->diagnostic_fixit_count = saved_fixits;
             }
             if (file != BUSTER_PP_NONE && file != pp->main_file)
             {
@@ -11360,7 +11665,8 @@ static void pp_pragma_run(Preprocessor* pp, PPPragmaKind kind, const PPTokens* n
             }
             else
             {
-                pp_diagnose_group(pp, PP_WARNING_PRAGMA_ONCE_OUTSIDE_HEADER, diagnostic_location, "#pragma once in main file");
+                const uint32_t once_location = names_begin < operands ? names->locations[names_begin] : diagnostic_location;
+                pp_diagnose_group(pp, PP_WARNING_PRAGMA_ONCE_OUTSIDE_HEADER, once_location, "#pragma once in main file");
             }
         } break;
         case PP_PRAGMA_QUIET:
@@ -11591,7 +11897,6 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
 {
     const uint32_t d = context->next_directive;
     const PPFileData* data = &pp->datas[context->data];
-    const uint32_t data_index = context->data;
     const uint32_t hash = data->directive_hash[d];
     const uint32_t end = data->directive_end[d];
     const uint8_t kind = data->directive_kind[d];
@@ -11624,9 +11929,7 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
     switch (kind)
     {
         case PP_DIRECTIVE_NULL:
-            break;
-        case PP_DIRECTIVE_DEFINE:
-            pp_define(pp, data_index, base, hash + 2, end);
+        case PP_DIRECTIVE_DEFINE: // Already handled by pp_directive.
             break;
         case PP_DIRECTIVE_UNDEF:
             // As clang: the name, then the line's end, then whether it undefines a builtin.
@@ -11643,7 +11946,7 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
                     pp_reserved_macro_name(pp, data, name, name_location, false);
                     if (hash + 3 < end)
                     {
-                        pp_diagnose_group(pp, PP_WARNING_EXTRA_TOKENS, pp_define_location(pp, data, base, hash + 3, end), "extra tokens at end of #undef directive");
+                        pp_diagnose_extra_tokens(pp, pp_define_location(pp, data, base, hash + 3, end), "undef");
                     }
                     const PPMacroId previous = pp->macro_of[name];
                     if (previous != 0 && pp->macros[previous].unused != 0)
@@ -11725,7 +12028,7 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
         case PP_DIRECTIVE_UNKNOWN:
             if (!pp->options.assembly)
             {
-                pp_diagnose(pp, PP_SEVERITY_ERROR, location, "invalid preprocessing directive");
+                pp_diagnose(pp, PP_SEVERITY_ERROR, hash + 1 < end ? pp_token_location(pp, context, data, hash + 1) : location, "invalid preprocessing directive");
             }
             break;
     }
@@ -11733,11 +12036,41 @@ static void pp_prepared_directive(Preprocessor* pp, PPContext* context)
 
 // Only a directive the main loop is executing can establish an active opaque message. Skipped lines retain their
 // original lexing; a recovery failure is fatal and never dispatches the incomplete prepared directive.
-static void pp_directive(Preprocessor* pp, PPContext* context)
+static void pp_directive(Preprocessor* pp, PPContext* context, bool file_run)
 {
     const uint32_t directive = context->next_directive;
     const PPFileData* data = &pp->datas[context->data];
     const uint8_t kind = data->directive_kind[directive];
+    if (kind == PP_DIRECTIVE_DEFINE)
+    {
+        const uint32_t base = pp->ranges[context->range].base;
+        // Definitions emit no ordinary tokens and leave this file active. Argument collection still needs to
+        // visit each directive separately to enforce the rules for embedded directives.
+        const bool uninterrupted = file_run && (pp->stream_count | pp->limit_count | pp->capture_count) == 0;
+        const bool inspect = (data->raw_error_count | data->unterminated_comment | pp->poison_count) != 0;
+        uint32_t d = directive;
+        do
+        {
+            const uint32_t hash = data->directive_hash[d];
+            const uint32_t end = data->directive_end[d];
+            if (inspect)
+            {
+                pp_read_directive_comment(pp, context, d);
+                pp_read_raw_errors(pp, context, hash, end);
+            }
+            context->position = end;
+            d += 1;
+            context->next_directive = d;
+            pp->statistics.directives += pp->options.timing;
+            if (inspect && pp->poison_count != 0)
+            {
+                pp_check_poison_range(pp, data, base, 0, hash + 1, end, BUSTER_PP_NONE, true);
+            }
+            pp_define(pp, context->data, base, hash + 2, end);
+        } while (uninterrupted && !pp->fatal && d < data->directive_count && context->position == data->directive_hash[d] &&
+                 data->directive_kind[d] == PP_DIRECTIVE_DEFINE);
+        return;
+    }
     const bool text = kind == PP_DIRECTIVE_ERROR || kind == PP_DIRECTIVE_WARNING;
     // Only a header name's line can need the raw or comment repairs (pp_recover_direct_raw and
     // pp_recover_direct_header_comment test the kind first themselves).
@@ -13762,6 +14095,13 @@ BUSTER_PREPROCESSOR_ENTRY bool pp_build_predefines(const PPOptions* options, Are
     return ok;
 }
 
+// The builtin __FLT_EVAL_METHOD__'s value with --predefines, whose file doesn't define it (clang's -dM leaves it out), as
+// pp_run_prelude_macros takes it: the direct path defines it from this (#3577).
+BUSTER_PREPROCESSOR_ENTRY uint32_t pp_predefines_eval_method(const PPOptions* options)
+{
+    return predefines_eval_method(&options->predefines);
+}
+
 // A file that isn't on disk (the predefines, the command line, the forced includes' lines), at a name in angle brackets,
 // and what it is for line markers: clang's predefines are a system header, and the rest of its <built-in> buffer, the
 // command line's and the forced includes', isn't. Returns its PPFile.
@@ -14194,8 +14534,6 @@ static bool pp_initialize_once(Preprocessor* pp, const PPOptions* options, Inter
     pp->history_quiet = options->quiet;
     pp->options.no_history |= pp->history_deferred;
     const PPPrepare prepare = pp_prepare_options(options);
-    // pp_define's body scan by its scalar arm (PPOptions.scalar).
-    pp->vectorized = BUSTER_VECTOR_PATH(!options->scalar);
     pp->drop_argument_comments = prepare.comments == 1;
     pp->refine_flags = prepare.refine_flags;
     pp->split_kinds = prepare.split_kinds;
