@@ -5003,6 +5003,13 @@ static BUSTER_DIRECT_HOT bool fast_pp_run_calls(FastPP* pp, FastTok* out_replace
                         break;
                     }
                 }
+                else if (__builtin_expect(at.kind == FTOK_HASH && (at.flags & BUSTER_FTOK_BOL) != 0, 0))
+                {
+                    // A line's first '#' starts a directive among the arguments (#3717): C leaves it undefined, and
+                    // the full pipeline acts on it or refuses it. The unit leaves.
+                    fast_pp_bail(pp, "directive inside macro arguments");
+                    break;
+                }
                 else
                 {
                     if (pp->exp_used < pp->exp_cap) { pp->exp_buf[pp->exp_used++] = at; }
@@ -7443,6 +7450,8 @@ static inline void fast_pp_emit_soa(FastPP* pp, FastTok tok)
 
 // AVX-512 64-byte balanced-paren skipper for 0-param-use function-like macros (assert(...), testcase(...), VVA_ONLY(...)).
 // Returns pointer right after closing ')' on fast-path success, or NULL if quotes/comments/arg-mismatch require fallback!
+// A '#' is a fallback too (#3717): one that starts a line is a directive among the arguments, which the token reader
+// the general path takes them with refuses; one that doesn't stands in no argument C code writes.
 static inline const uint8_t* fast_pp_skip_unused_call_args(const uint8_t* p, const uint8_t* end, uint32_t* io_line,
                                                            uint16_t param_count, bool is_variadic)
 {
@@ -7461,6 +7470,7 @@ static inline const uint8_t* fast_pp_skip_unused_call_args(const uint8_t* p, con
     const __m512i v_sq = _mm512_set1_epi8('\'');
     const __m512i v_sl = _mm512_set1_epi8('/');
     const __m512i v_bs = _mm512_set1_epi8('\\');
+    const __m512i v_hash = _mm512_set1_epi8('#');
     const __m512i v_nl = _mm512_set1_epi8('\n');
 
     int32_t depth = 1;
@@ -7474,7 +7484,8 @@ static inline const uint8_t* fast_pp_skip_unused_call_args(const uint8_t* p, con
             _mm512_mask_cmpeq_epi8_mask(valid, v, v_dq) |
             _mm512_mask_cmpeq_epi8_mask(valid, v, v_sq) |
             _mm512_mask_cmpeq_epi8_mask(valid, v, v_sl) |
-            _mm512_mask_cmpeq_epi8_mask(valid, v, v_bs));
+            _mm512_mask_cmpeq_epi8_mask(valid, v, v_bs) |
+            _mm512_mask_cmpeq_epi8_mask(valid, v, v_hash));
         const uint64_t m_lp = (uint64_t)_mm512_mask_cmpeq_epi8_mask(valid, v, v_lp);
         const uint64_t m_rp = (uint64_t)_mm512_mask_cmpeq_epi8_mask(valid, v, v_rp);
         const uint64_t m_cm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(valid, v, v_cm);
@@ -7485,7 +7496,7 @@ static inline const uint8_t* fast_pp_skip_unused_call_args(const uint8_t* p, con
             const uint32_t b = (uint32_t)__builtin_ctzll(ev);
             ev &= ev - 1u;
             const uint64_t bit = UINT64_C(1) << b;
-            if ((m_spec & bit) != 0) { return NULL; } // string/char/comment/backslash -> general fallback!
+            if ((m_spec & bit) != 0) { return NULL; } // string/char/comment/backslash/'#' -> general fallback!
             if ((m_lp & bit) != 0) { depth += 1; }
             else if ((m_rp & bit) != 0)
             {
@@ -8228,6 +8239,34 @@ static uint32_t fast_pp_window_args(FastPP* pp, const FastIncludeFile* f, uint32
     return taken ? close : 0u;
 }
 
+// Whether the window holds the ')' that closes the '(' that is its token `lparen` (#3717): a window ends at a line's
+// first '#', so then no directive stands between them. The ')' is the first token at depth 0, 64 tokens at a time: a
+// block with no '(' before its first ')' at depth 1 (most calls) needs no prefix sum (fast_paren_depths); a depth the
+// bytes can't count says no.
+static inline bool fast_pp_window_closes(const FastWindow* w, uint32_t lparen)
+{
+    const __m512i v_lparen = _mm512_set1_epi8(FTOK_LPAREN);
+    const __m512i v_rparen = _mm512_set1_epi8(FTOK_RPAREN);
+    const uint32_t count = w->count;
+    uint32_t depth = 1u;
+    uint64_t closing = 0;
+    for (uint32_t b = lparen + 1u; closing == 0 && depth < 64u && b < count; b += 64u)
+    {
+        const uint64_t live = _bzhi_u64(~UINT64_C(0), count - b < 64u ? count - b : 64u);
+        const __m512i kinds = _mm512_loadu_si512((const void*)(w->kinds + b));
+        const uint64_t opens = _mm512_cmpeq_epi8_mask(kinds, v_lparen) & live;
+        const uint64_t closes = _mm512_cmpeq_epi8_mask(kinds, v_rparen) & live;
+        closing = _blsi_u64(closes);
+        if (depth != 1u || (opens & (closing - 1u)) != 0)
+        {
+            const __m512i depths = fast_paren_depths(opens, closes, depth);
+            closing = _blsi_u64(_mm512_testn_epi8_mask(depths, depths) & closes);
+            depth = (uint32_t)(int32_t)(int8_t)_mm_extract_epi8(_mm512_extracti32x4_epi32(depths, 3), 15);
+        }
+    }
+    return closing != 0;
+}
+
 // The rest of a directive's line into `out` (room for `capacity` tokens and 15 more): the tokens fast_pp_read_tok
 // would give one at a time up to the line's end, the window's in bulk (fast_pp_window_convert) and fast_pp_read_tok's
 // where the window has none to give (a token it left to fast_lex_one, a splice, the window's end). Returns how many
@@ -8414,12 +8453,14 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
         }
         // A one-parameter identity wrapper (ALWAYS(x) is (x)): its name goes, and `(x)` is the window's next tokens.
         // Its `(` is the macro's (data 1, as the #define marks one, for -Wparentheses-equality, #3577): the window's
-        // next token, or the next window's first.
+        // next token, or the next window's first. Only where the window holds the call's `)` (#3717): a directive
+        // among the argument's tokens would act before the call's end, after the names before it were replaced, and
+        // the general path's reader makes the unit leave at one.
         if (fmode == 5u)
         {
             const uint8_t* q = after_name;
             while (q < end && (*q == ' ' || *q == '\t')) { q += 1; }
-            if (q < end && *q == '(')
+            if (q < end && *q == '(' && fast_pp_window_closes(w, t + 1u))
             {
                 if (t + 1u < w->count && w->resolved)
                 {
