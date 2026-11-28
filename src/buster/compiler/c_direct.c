@@ -1880,6 +1880,274 @@ static bool c_direct_test_passes(void)
     return ok;
 }
 
+// Directive lines read where they stand (#3703): a directive's name and the name it takes from the text's bytes, a
+// definition of nothing or of one plain token from its bytes, and any other definition the reader can't refuse left
+// unread until the macro is used. Each case is a text with its directive lines after 0 to 66 blanks, so that each line
+// meets every offset of a block, with the file's end right after it (its lines are then fast_lex_one's and the token
+// reader's: the same tokens), 100 blanks later or 200 (the lines are read from their bytes), by the scan's own step and
+// by steps of one block. The tokens are a case's `kinds`, a number token's value and a '(''s mark.
+static bool c_direct_test_directive_lines(void)
+{
+    static const CDirectPassCase cases[] = {
+        // #ifdef, #ifndef, #else, #endif and #undef, with blanks and comments about them.
+        { "", "#define A 1\n#ifdef A\n11\n#else\n12\n#endif\n#ifndef A\n13\n#else\n14\n#endif\n#undef A\n#ifdef A\n15\n#else\n16\n#endif", false, false, 3,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 11, 14, 16 } },
+        { "", "#\tdefine  A\t2\n# ifdef\tA /* c */\n21\n#  endif // c\n#ifndef B /* c\n c */ \n22\n#endif\n", false, false, 2, { FTOK_INT_LIT, FTOK_INT_LIT }, { 21, 22 } },
+        // A name of sixteen bytes, of more, one that differs in its last byte, and a keyword's.
+        { "", "#define a_name_sixteen_b 3\n#ifdef a_name_sixteen_b\n31\n#endif\n#define a_name_of_more_than_sixteen_bytes 4\n"
+              "#ifdef a_name_of_more_than_sixteen_bytes\n32\n#endif\n#ifdef a_name_of_more_than_sixteen_byte\n33\n#endif\n#ifdef int\n34\n#endif\n", false, false, 2,
+          { FTOK_INT_LIT, FTOK_INT_LIT }, { 31, 32 } },
+        // A comment before the name a directive takes, right after it, or before the directive's own name: the reader's.
+        { "", "#define A 1\n#ifdef /**/ A\n41\n#endif\n#ifdef A/**/\n42\n#endif\n#/**/ifdef A\n43\n#endif\n#ifndef/**/A\n#else\n44\n#endif\n", false, false, 4,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 41, 42, 43, 44 } },
+        // Blank lines and comments between two directives hold no token, and their lines count.
+        { "", "#define A 5\n\n/* a comment\n   of lines */\n\n  // another\n#ifdef A\na = __LINE__;\n#endif\n", false, false, 4,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_SEMI }, { 0, 0, 8 } },
+        { "", "#\n# /* null */\n#define A 6\nA", false, false, 1, { FTOK_INT_LIT }, { 6 } },
+        // What the full pipeline diagnoses leaves, by the bytes and by the reader alike.
+        { "", "#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1\n#endif A\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#ifdef\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#ifdef 1\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#ifdef A B\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#ifdef L\"x\"\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#ifdef FO\\\nO\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define\\\n A 1\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#undef __LINE__\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#unknown\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define defined 1\n", false, true, 0, { 0 }, { 0 } },
+        // A definition of one plain token: a number, a name, a keyword, a string; of nothing; with comments after.
+        { "", "#define N 42\n#define H 0x1F\n#define Z 0\n#define W      77   /* seventy-seven */\n#define T\t8\t// eight\nN H Z W T", false, false, 5,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 42, 31, 0, 77, 8 } },
+        { "", "#define A b\n#define I int\n#define S \"text\"\n#define E\n#define E2 /* nothing */\n#define E3 // nothing\nA I S E E2 E3 ;", false, false, 4,
+          { FTOK_IDENT, FTOK_KW_INT, FTOK_STR_LIT, FTOK_SEMI }, { 0 } },
+        // A one-token macro whose token is a name follows the name's meaning where it is used.
+        { "", "#define A B\n#define B 3\nA\n#undef B\nA\n#define B C\n#define C 4\nA", false, false, 3, { FTOK_INT_LIT, FTOK_IDENT, FTOK_INT_LIT }, { 3, 0, 4 } },
+        { "", "#define N 7\r\n#define E\r\n#ifdef N\r\nN E\r\n#endif\r\n", false, false, 1, { FTOK_INT_LIT }, { 7 } },
+        { "", "#define N 9 /* a\n b\n c */\na = __LINE__ + N;", false, false, 6, { FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_SEMI },
+          { 0, 0, 4, 0, 9 } },
+        { "", "#define A 1\n#define B 2\n#define C 3\n#define D 4\na = __LINE__ + A + B + C + D;", false, false, 12,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_SEMI },
+          { 0, 0, 5, 0, 1, 0, 2, 0, 3, 0, 4 } },
+        // A macro defined again with the same text stays, and with another leaves.
+        { "", "#define N 5\n#define N 5\n#define  N  5 /* c */\nN", false, false, 1, { FTOK_INT_LIT }, { 5 } },
+        { "", "#define N 5\n#define N 6\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(x) (x + 1)\n#define F(x) (x + 1)\n#define F( x ) (x + 1) // c\nF(2)", false, false, 5,
+          { FTOK_LPAREN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_RPAREN }, { 1, 2, 0, 1 } },
+        { "", "#define F(x) (x + 1)\n#define F(y) (y + 1)\n", false, true, 0, { 0 }, { 0 } },
+        // A token the direct path leaves at where it is defined leaves, whether the macro is used or not.
+        { "", "#define X __VA_OPT__\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X 08\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X 0x1G\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X 12ab\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X \"abc\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X 1'000\n", false, true, 0, { 0 }, { 0 } },
+        // A number the full pipeline diagnoses where it is used: a macro may hold one.
+        { "", "#define X 0x\nint a;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        { "", "#define X 0x\nX", false, true, 0, { 0 }, { 0 } },
+        // A definition left unread and read at its first use: an object-like macro's tokens, a function-like macro's
+        // call, an identity macro's '(' (its mark), nested macros, a macro in #if, a body's comment of several lines.
+        { "", "#define X (1 + 2)\n#define Y  X * 3  /* c */\nY", false, false, 7,
+          { FTOK_LPAREN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_RPAREN, FTOK_STAR, FTOK_INT_LIT }, { 1, 1, 0, 2, 0, 0, 3 } },
+        { "", "#define F(a, b) ((a) < (b) ? (a) : (b))\nF(1, 2)", false, false, 17,
+          { FTOK_LPAREN, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_LT, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_QUESTION, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN },
+          { 1, 1, 1, 0, 0, 1, 2, 0, 0, 1, 1 } },
+        { "", "#define ID(x) (x)\nID(c) + ID (7)", false, false, 7, { FTOK_LPAREN, FTOK_IDENT, FTOK_RPAREN, FTOK_PLUS, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN },
+          { 1, 0, 0, 0, 1, 7 } },
+        { "", "#define A (B + 1)\n#define B (C)\n#define C 3\nA", false, false, 7,
+          { FTOK_LPAREN, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_PLUS, FTOK_INT_LIT, FTOK_RPAREN }, { 1, 1, 3, 0, 0, 1 } },
+        { "", "#define A (1 + 1)\n#define G(x) ((x) * 2)\n#if A == 2 && G(3) == 6\n51\n#else\n52\n#endif", false, false, 1, { FTOK_INT_LIT }, { 51 } },
+        { "", "#define X (1 /* a\n b */ + 2)\na = __LINE__ + X;", false, false, 10,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_PLUS, FTOK_LPAREN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_RPAREN, FTOK_SEMI }, { 0, 0, 3, 0, 1, 1, 0, 2 } },
+        { "", "#define F( a , b )a+b\n#define G() 5\n#define H(x)\nF(1,2) G() H(3) 6", false, false, 5,
+          { FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 1, 0, 2, 5, 6 } },
+        { "", "#define F(x) x\nint F;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        { "", "#define TWO 2\n#define ADD(a, b) ((a) + (b))\n#define SQ(x) ((x) * (x))\nADD(SQ(TWO), TWO)", false, false, 17,
+          { FTOK_LPAREN, FTOK_LPAREN, FTOK_LPAREN, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_STAR, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_RPAREN, FTOK_RPAREN },
+          { 1, 1, 1, 1, 2, 0, 0, 1, 2 } },
+        // Numbers in the forms that stay unread, strings, and a reader's body (a variadic macro's, an exponent).
+        { "", "#define X (1UL + 0xFFu + 0 + 10)\nX", false, false, 9,
+          { FTOK_LPAREN, FTOK_INT_U64, FTOK_PLUS, FTOK_INT_U32, FTOK_PLUS, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_RPAREN }, { 1, 0, 0, 0, 0, 0, 0, 10 } },
+        { "", "#define M \"a\" \"b\"\n#define P(x) x \"s\"\nM P(1)", false, false, 4, { FTOK_STR_LIT, FTOK_STR_LIT, FTOK_INT_LIT, FTOK_STR_LIT }, { 0, 0, 1 } },
+        { "", "#define V(...) __VA_ARGS__\n#define W(a, ...) a + __VA_ARGS__\nV(1, 2) W(3, 4)", false, false, 6,
+          { FTOK_INT_LIT, FTOK_COMMA, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT }, { 1, 0, 2, 3, 0, 4 } },
+        { "", "#define X (1e3 + 'c')\nX", false, false, 5, { FTOK_LPAREN, FTOK_FLOAT_LIT, FTOK_PLUS, FTOK_CHAR_LIT, FTOK_RPAREN }, { 1 } },
+        // What the full pipeline diagnoses in a definition leaves where the macro is defined, used or not.
+        { "", "#define BAD(x) #y\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(a, a) a\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(a b) a\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(a,) a\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(,a) a\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(1) x\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(a x\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(x) __VA_OPT__(x)\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X 08 + 1\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X 0x1G + 1\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X (\"abc)\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X ## y\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X y ##\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define X+1\n", false, true, 0, { 0 }, { 0 } },
+    };
+    enum { capacity = 64, shifts = 67, text_size = 1024 };
+    static const uint32_t steps[] = { 0, 1 };
+    uint8_t kinds[capacity];
+    uint32_t data[capacity];
+    char text[text_size];
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        const CDirectPassCase* const c = cases + i;
+        const uint32_t case_length = (uint32_t)strlen(c->text);
+        for (uint32_t layout = 0; ok && layout < 3u * shifts; layout += 1)
+        {
+            const uint32_t shift = layout % shifts;
+            const uint32_t padding = layout / shifts * 100u;
+            uint32_t length = shift;
+            memset(text, ' ', shift);
+            memcpy(text + length, c->text, case_length);
+            length += case_length;
+            memset(text + length, ' ', padding);
+            length += padding;
+            ok = length <= text_size;
+            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            {
+                uint32_t count = 0;
+                const bool taken = c_direct_test_step_tokens(text, length, steps[s], c->c23, kinds, data, capacity, &count);
+                ok = taken == !c->leaves && (c->leaves || count == c->count);
+                for (uint32_t t = 0; ok && !c->leaves && t < count && t < 12u; t += 1)
+                {
+                    const bool valued = kinds[t] == FTOK_INT_LIT || kinds[t] == FTOK_LPAREN;
+                    ok = kinds[t] == c->kinds[t] && (!valued || data[t] == c->values[t]);
+                }
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: directive lines: case %u after %u blanks and before %u, %u blocks a step: %u tokens%s\n", i, shift, padding, steps[s],
+                            count, taken ? "" : ", left");
+                }
+            }
+        }
+    }
+
+    static const CDirectPassCase reductions[] = {
+        { "", "#define VOID_CAST (void)\n#define CHECK(x) (VOID_CAST (0))\n{ CHECK(a > b); }", false, false, 3, { FTOK_LBRACE, FTOK_SEMI, FTOK_RBRACE }, { 0 } },
+        { "", "#define CHECK(x) (LATER (0))\n#define LATER (void)\n{ CHECK(a); }", false, false, 11,
+          { FTOK_LBRACE, FTOK_LPAREN, FTOK_LPAREN, FTOK_KW_VOID, FTOK_RPAREN, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_RPAREN, FTOK_SEMI, FTOK_RBRACE },
+          { 0, 1, 1, 0, 0, 1, 0 } },
+    };
+    // glibc's assert's shape, in the windows' text (a call in the file's last bytes is the engine's, which reduces
+    // nothing): the reduction where the cast's macro was `(void)` when the macro was defined, and the body's tokens
+    // where it was defined later, though the body is read at the macro's first use.
+    for (uint32_t i = 0; ok && i < sizeof(reductions) / sizeof(reductions[0]); i += 1)
+    {
+        const CDirectPassCase* const c = reductions + i;
+        for (uint32_t shift = 0; ok && shift < shifts; shift += 1)
+        {
+            const uint32_t length = (uint32_t)snprintf(text, text_size, "%*s%s%200s", (int)shift, "", c->text, "");
+            uint32_t count = 0;
+            ok = c_direct_test_step_tokens(text, length, shift & 1u, false, kinds, data, capacity, &count) && count == c->count;
+            for (uint32_t t = 0; ok && t < count && t < 12u; t += 1)
+            {
+                ok = kinds[t] == c->kinds[t] && (kinds[t] != FTOK_LPAREN || data[t] == c->values[t]);
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: directive lines: reduction %u after %u blanks: %u tokens\n", i, shift, count);
+            }
+        }
+    }
+
+    // A definition's text is checked 64 bytes a step from the name's end, a number's run carried from one step to the
+    // next: each body after 1 to 141 blanks, so that each of its bytes meets a step's end. A body the reader takes
+    // gives its tokens, used; one it refuses leaves, unused.
+    static const struct { const char* body; uint32_t count; } bodies[] = {
+        { "(aaaa + 0x12abUL + 99 + 1234567u)", 9 },
+        { "(\"a string\" + \"another\" + bbbb)", 7 },
+        { "(aaaa + 0x12abGL + 99)", 0 },
+        { "(aaaa + 0812 + 9)", 0 },
+        { "(bbbb + 12ab)", 0 },
+        { "(bbbb + 99uX)", 0 },
+        { "(aaaa + __VA_OPT__)", 0 },
+        { "(\"abc\" + \"de)", 0 },
+        { "aaaa + bbbb ##", 0 },
+        { "(aaaa + 'c + 1)", 0 },
+    };
+    for (uint32_t i = 0; ok && i < sizeof(bodies) / sizeof(bodies[0]); i += 1)
+    {
+        for (uint32_t blanks = 1; ok && blanks <= 141u; blanks += 1)
+        {
+            uint32_t length = (uint32_t)snprintf(text, text_size, "#define X%*s%s\n%s%200s", (int)blanks, "", bodies[i].body, bodies[i].count != 0 ? "X" : "", "");
+            uint32_t count = 0;
+            const bool taken = c_direct_test_step_tokens(text, length, 0, false, kinds, data, capacity, &count);
+            ok = bodies[i].count != 0 ? taken && count == bodies[i].count : !taken;
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: directive lines: body %u after %u blanks: %u tokens%s\n", i, blanks, count, taken ? "" : ", left");
+            }
+        }
+    }
+
+    // A body of more bytes than a definition leaves unread is the reader's, where it is defined.
+    if (ok)
+    {
+        static const char name[] = "a_name_of_forty_five_bytes_and_no_other_merit";
+        uint32_t length = (uint32_t)snprintf(text, text_size, "#define LONG (%s + %s + %s + %s + %s)\n", name, name, name, name, name);
+        const uint32_t used_at = length;
+        length += (uint32_t)snprintf(text + length, text_size - length, "#define BAD (%s + %s + %s + %s + %s + 08)\n%200s", name, name, name, name, name, "");
+        uint32_t count = 0;
+        ok = !c_direct_test_step_tokens(text, length, 0, false, kinds, data, capacity, &count);
+        length = used_at + (uint32_t)snprintf(text + used_at, text_size - used_at, "LONG;%200s", "");
+        ok = ok && c_direct_test_step_tokens(text, length, 0, false, kinds, data, capacity, &count) && count == 12u && kinds[0] == FTOK_LPAREN && kinds[11] == FTOK_SEMI;
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: directive lines: a long body (%u tokens)\n", count);
+        }
+    }
+
+    // The directives' names' table against the names the identifier table is seeded with, and the class table of a
+    // definition's bytes against the classes it restates.
+    FastArena arena = { 0 };
+    FastIdentTable table = { 0 };
+    ok = ok && fast_arena_init(&arena, UINT64_C(8) * 1024u * 1024u, true) && fast_ident_init(&table, &arena, true);
+    uint32_t named = 0;
+    for (uint32_t i = 0; ok && i < 32u; i += 1)
+    {
+        const FastDirectiveName* const name = fast_directive_names + i;
+        if (name->key != 0)
+        {
+            char spelling[9] = { 0 };
+            memcpy(spelling, &name->key, 8);
+            const uint32_t id = fast_ident_intern_cstr(&table, spelling);
+            ok = ((name->key * BUSTER_FDIRECTIVE_MULTIPLIER) >> 59) == i && id != 0 && table.entries[id].pp_kw == name->keyword && name->keyword >= FPP_KW_IF &&
+                 name->keyword <= FPP_KW_ELIFNDEF;
+            named += 1u;
+        }
+        else
+        {
+            ok = name->keyword == 0;
+        }
+    }
+    ok = ok && named == 16u;
+    fast_arena_destroy(&arena);
+    for (uint32_t c = 0; ok && c < 128u; c += 1)
+    {
+        const uint8_t kind = fast_ascii_to_kind[c];
+        const bool run = (fast_char_class[c] & 1u) != 0 && c != '$';
+        const bool digit = (fast_char_class[c] & 4u) != 0;
+        const bool blank = (fast_char_class[c] & 8u) != 0;
+        const bool hex = ((c | 0x20u) >= 'a' && (c | 0x20u) <= 'f');
+        const bool suffix = (c | 0x20u) == 'u' || (c | 0x20u) == 'l';
+        const bool plain = blank || c == '"' || (kind > FTOK_STR_LIT && kind < 64u && kind != FTOK_HASH);
+        const uint32_t expected = (run ? BUSTER_FDEFINE_RUN : 0u) | (digit ? BUSTER_FDEFINE_DIGIT : 0u) | (run && hex ? BUSTER_FDEFINE_HEX : 0u) |
+                                  (run && suffix ? BUSTER_FDEFINE_SUFFIX : 0u) | (plain ? BUSTER_FDEFINE_PLAIN : 0u) | (blank ? BUSTER_FDEFINE_BLANK : 0u);
+        ok = fast_define_class[c] == expected;
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: directive lines: the class of byte %u is %u, not %u\n", c, (uint32_t)fast_define_class[c], expected);
+        }
+    }
+    return ok;
+}
+
 static bool c_direct_test_lexer(void)
 {
     enum { capacity = 1024, buffer_size = 65536 };
@@ -6819,6 +7087,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL the two passes' tokens\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_directive_lines())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL directive lines read where they stand\n");
         failed += 1u;
     }
 
