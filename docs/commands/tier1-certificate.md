@@ -189,10 +189,11 @@ these register clobbers, with unchanged certificate IDs and chunk boundaries.
 full masks, narrow/wide boundaries and partial output batches, with canaries
 around the written prefix. Its real call fixture regenerates kernels from two
 differently poisoned scratch buffers and compares their published contents.
-The existing call, frame, aggregate and wide-vector mutation tests continue to
-check the complete certificate. These checks establish correctness; #1337's
-decode/certify performance acceptance still requires the benchmark below on the
-9700X.
+The call, frame, aggregate and wide-vector mutation tests check the complete
+certificate. On the Ryzen 7 9700X, five alternating frozen-SQLite pairs gave
+107.07 to 99.95 ns per IR instruction for decode and 180.62 to 173.37 ns for
+certification. Both builds certified the same 2,109 functions.
+[Profiles, timings and native mutation results](https://github.com/buster14a/buster-performance/tree/53dda6d0b334b50129b62467f71476b266258b5d/docs/measurements/scalar-certificate-decode-1337-2026-11-28).
 
 ## Benchmark
 
