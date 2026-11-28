@@ -189,32 +189,63 @@ static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* 
     uint32_t words[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t lengths[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     const uint8_t* spellings[BUSTER_CHECK_LITERAL_TABLE_BATCH];
+    uint8_t preceding[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t decoded[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     uint64_t values[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     const uint64_t mark = reader->scratch->length;
     bool valid = true;
     for (uint32_t lane = 0; valid && lane < count; lane += 1)
     {
+        preceding[lane] = reader->parser->tokens.kinds[tokens[lane] - 1];
         valid = check_input_spelling(reader, tokens[lane], &spellings[lane], &lengths[lane]);
         if (valid && lengths[lane] <= sizeof(uint32_t))
         {
             memcpy(words + lane, spellings[lane], lengths[lane]);
         }
     }
-    const __mmask16 lanes = (__mmask16)((1u << count) - 1);
-    const __mmask16 small = valid ? check_literal_table_small(words, lengths, decoded, lanes) : 0;
-    for (uint32_t lane = 0; valid && lane < count; lane += 1)
+    if (valid)
     {
-        const bool negative = reader->parser->tokens.kinds[tokens[lane] - 1] == PARSE_KIND_MINUS;
-        if ((small & (1u << lane)) != 0 && !negative)
+        const __mmask16 lanes = (__mmask16)((1u << count) - 1);
+        const __mmask16 small = check_literal_table_small(words, lengths, decoded, lanes);
+        const __mmask16 negative = _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)preceding), _mm_set1_epi8(PARSE_KIND_MINUS));
+        const __m512i magnitudes = _mm512_loadu_si512(decoded);
+        const __m512i numbers = _mm512_mask_sub_epi32(magnitudes, negative, _mm512_setzero_si512(), magnitudes);
+        // These unsuffixed magnitudes fit in int. Only a byte destination or a negative value
+        // going to an unsigned destination can be out of range.
+        // Shifting the signed range by half converts both endpoints to an unsigned
+        // comparison. Every small literal fits the 16-bit range or a wider one.
+        const uint32_t range = width == 8 ? UINT8_MAX : UINT16_MAX;
+        const __m512i shifted = _mm512_add_epi32(numbers, _mm512_set1_epi32(is_signed ? (int32_t)(range / 2 + 1) : 0));
+        if (_mm512_mask_cmpgt_epu32_mask(small, shifted, _mm512_set1_epi32((int32_t)range)))
         {
-            const uint64_t maximum = is_signed ? (UINT64_C(1) << (width - 1)) - 1 : width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
-            values[lane] = decoded[lane];
-            valid = values[lane] <= maximum;
+            arena_pop_to(reader->scratch, mark);
+            return false;
         }
-        else
+#if !__has_feature(memory_sanitizer)
+        if (small == lanes && width <= 32)
         {
-            valid = check_literal_table_value(reader, spellings[lane], lengths[lane], negative, width, is_signed, values + lane);
+            if (width == 8)
+            {
+                _mm512_mask_cvtepi32_storeu_epi8(destination, lanes, numbers);
+            }
+            else if (width == 16)
+            {
+                _mm512_mask_cvtepi32_storeu_epi16(destination, lanes, numbers);
+            }
+            else
+            {
+                _mm512_mask_storeu_epi32(destination, lanes, numbers);
+            }
+            arena_pop_to(reader->scratch, mark);
+            return true;
+        }
+#endif
+        _mm512_storeu_si512(values, _mm512_cvtepi32_epi64(_mm512_castsi512_si256(numbers)));
+        _mm512_storeu_si512(values + 8, _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(numbers, 1)));
+        for (uint32_t pending = lanes & ~small; valid && pending != 0; pending &= pending - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(pending);
+            valid = check_literal_table_value(reader, spellings[lane], lengths[lane], (negative & (1u << lane)) != 0, width, is_signed, values + lane);
         }
     }
 #if __has_feature(memory_sanitizer)

@@ -28,6 +28,13 @@ static bool check_test_literal_table_source(char* source, uint64_t capacity, con
         {
             used += snprintf(source + used, capacity - (uint64_t)used, "%d%s", (int)(i % 128) - 64, separator);
         }
+        else if (form == 8 || form == 9)
+        {
+            static const char* const signed_values[] = { "-0", "-1", "-0x7F", "-128", "-0X80", "127", "0x00" };
+            static const char* const unsigned_values[] = { "-0", "-0x00", "0", "0xFF", "255" };
+            const char* spelling = form == 8 ? signed_values[i % BUSTER_ARRAY_LENGTH(signed_values)] : unsigned_values[i % BUSTER_ARRAY_LENGTH(unsigned_values)];
+            used += snprintf(source + used, capacity - (uint64_t)used, "%s%s", spelling, separator);
+        }
         else if (form == 2)
         {
             used += snprintf(source + used, capacity - (uint64_t)used, "-0x123456789L%s", separator);
@@ -791,6 +798,17 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
         if (made)
         {
             check_test_literal_table_case(test, source, counts[i] >= BUSTER_CHECK_LITERAL_TABLE_MINIMUM, false);
+        }
+    }
+    for (uint32_t tail = 0; tail < BUSTER_CHECK_LITERAL_TABLE_BATCH; tail += 1)
+    {
+        const uint32_t form = tail % 2 == 0 ? 8 : 9;
+        const char* type = form == 8 ? "signed char" : "unsigned char";
+        const bool made = check_test_literal_table_source(source, sizeof(source), type, BUSTER_CHECK_LITERAL_TABLE_MINIMUM + tail, form, false);
+        check_test_expect(test, made, "negated literal table fixture fits");
+        if (made)
+        {
+            check_test_literal_table_case(test, source, true, false);
         }
     }
     static const char* const types[] = { "signed char", "short", "unsigned short", "int", "unsigned", "long", "unsigned long",
