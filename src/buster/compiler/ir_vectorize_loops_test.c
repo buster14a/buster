@@ -38,11 +38,11 @@ struct IrVectorizeTest
     // An FNV-1a digest of every fixture's result and counts at every target, in order (#2924): frozen where the pass's
     // vector path and its scalar twin agreed, then refrozen for #2808's count and strided-store admissions. For the
     // latter, every other original fixture's transformed IR and counts at all six targets match the base byte for
-    // byte. The fixtures don't depend on the seed, which picks execution inputs alone.
+    // byte. #3479 changes each admitted loop's entry and its masked-tail edges. The seed picks execution inputs alone.
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xf27b1ae257b44c8d)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x733bd9e8f6c386f0)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture
@@ -375,6 +375,21 @@ static void ir_vectorize_test_fixture(IrVectorizeTest* test, const IrVectorizeTe
         }
         if (ac.error == IR_OK && a.changed)
         {
+            // A short call of add-i32 must reach the original scalar loop before computing pointers, ranges or
+            // vector values. Check both tail policies and all widths independently of the whole-function digest.
+            if (strcmp(fixture->name, "add-i32") == 0)
+            {
+                const IrFunction* result = &a.function;
+                const uint32_t entry = function.block_count;
+                const uint32_t branch = result->block_offsets[entry + 1] - 1;
+                bool trip_only = result->op[branch] == IR_CBR && result->b[branch] == entry + 1 &&
+                    result->c[branch] < entry && result->op[result->block_offsets[result->c[branch]]] == IR_PHI;
+                for (uint32_t i = result->block_offsets[entry]; i < branch; i += 1)
+                {
+                    trip_only &= result->op[i] == IR_CONST || result->op[i] == IR_ADD || result->op[i] == IR_ICMP || result->op[i] == IR_AND;
+                }
+                ir_vectorize_test_expect(test, trip_only, fixture->name, "only the full-vector trip test precedes scalar fallback");
+            }
             if (t == 0 && fixture->vector_loads != 0)
             {
                 uint32_t loads = 0;
