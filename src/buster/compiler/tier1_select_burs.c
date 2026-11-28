@@ -1181,6 +1181,20 @@ static uint64_t tier1_burs_slot_objects(const IrFunction* function)
     return objects;
 }
 
+// A constant or entry slot is visible in every block. A single-use value or another
+// frame slot is visible in its own block. All other nodes use block_count, outside the
+// range of block IDs. Each verified block has a terminator and a selection plan has
+// at most BUSTER_TIER1_SELECT_MAX_INSTRUCTIONS nodes, so block_count differs from NONE.
+static __m512i tier1_burs_visibility(__m512i op, __m512i uses, __m512i block, uint32_t block_count)
+{
+    const __mmask16 constant = _mm512_cmplt_epu32_mask(_mm512_sub_epi32(op, _mm512_set1_epi32(TIER1_BURS_OP_CONST)),
+                                                       _mm512_set1_epi32(TIER1_BURS_OP_ALU - TIER1_BURS_OP_CONST));
+    const __mmask16 global = constant | _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(TIER1_BURS_OP_SLOT_X));
+    const __mmask16 local = _mm512_cmpeq_epi32_mask(uses, _mm512_set1_epi32(1)) | _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(TIER1_BURS_OP_SLOT));
+    const __m512i visible = _mm512_mask_mov_epi32(_mm512_set1_epi32((int)block_count), local, block);
+    return _mm512_mask_mov_epi32(visible, global, _mm512_set1_epi32((int)BUSTER_IR_NONE));
+}
+
 // The nodes' operators and visible children, 16 at a time: what tier1_select_candidates would make of each. Each node's operation,
 // type and flags go first into one 32-bit word (`words`, `count` of them), whose gathers then stay in the columns; the
 // children's columns are gathered by their indices where those are nodes, a frame object's slot record and an address's
@@ -1710,6 +1724,16 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             equalities &= equalities - 1;
         }
     }
+    // Classification has consumed the packed IR words. Reuse that column for
+    // the block in which each child is visible.
+    for (uint32_t first = 0; first < count; first += 16)
+    {
+        const __mmask16 active = count - first < 16 ? (__mmask16)((1u << (count - first)) - 1) : (__mmask16)0xffff;
+        const __m512i op = _mm512_maskz_loadu_epi32(active, classes + first);
+        const __m512i uses = _mm512_maskz_loadu_epi32(active, forest->uses + first);
+        const __m512i block = _mm512_maskz_loadu_epi32(active, forest->blocks + first);
+        _mm512_mask_storeu_epi32(words + first, active, tier1_burs_visibility(op, uses, block, function->block_count));
+    }
     // The visible children, from the classes: a tree child, a constant or a frame object's address in this block or the
     // entry, before the node, at a position its operator reads. A shared frame leaf is visible to memory operands too.
     for (uint32_t first = 0; first < count; first += 16)
@@ -1738,14 +1762,8 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         {
             const __m512i child = _mm512_maskz_loadu_epi32(active, (position == 0 ? function->a : function->b) + first);
             const __mmask16 read = _mm512_mask_cmpgt_epu32_mask(active, arity, _mm512_set1_epi32((int)position)) & _mm512_cmplt_epu32_mask(child, node);
-            const __m512i child_class = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), read, child, classes, 4);
-            const __m512i child_uses = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), read, child, forest->uses, 4);
-            const __m512i child_block = _mm512_mask_i32gather_epi32(none, read, child, forest->blocks, 4);
-            const __mmask16 tree = _mm512_cmpeq_epi32_mask(child_uses, _mm512_set1_epi32(1)) & _mm512_cmpeq_epi32_mask(child_block, block);
-            const __mmask16 constant = _mm512_cmpge_epu32_mask(child_class, _mm512_set1_epi32(TIER1_BURS_OP_CONST)) & _mm512_cmplt_epu32_mask(child_class, _mm512_set1_epi32(TIER1_BURS_OP_ALU));
-            const __mmask16 slot = _mm512_cmpeq_epi32_mask(child_class, _mm512_set1_epi32(TIER1_BURS_OP_SLOT_X)) |
-                                   (_mm512_cmpeq_epi32_mask(child_class, _mm512_set1_epi32(TIER1_BURS_OP_SLOT)) & _mm512_cmpeq_epi32_mask(child_block, block));
-            const __mmask16 visible = read & (tree | constant | slot);
+            const __m512i scope = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), read, child, words, 4);
+            const __mmask16 visible = read & (_mm512_cmpeq_epi32_mask(scope, block) | _mm512_cmpeq_epi32_mask(scope, none));
             _mm512_mask_storeu_epi32(kids + (uint64_t)position * count + first, active, _mm512_mask_blend_epi32(visible, none, child));
         }
     }

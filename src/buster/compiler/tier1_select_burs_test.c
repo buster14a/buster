@@ -168,6 +168,23 @@ static bool tier1_burs_displacement(const IrFunction* function, uint32_t node)
            displacement == (int64_t)(int32_t)displacement;
 }
 
+// A production may read an earlier operand when it is a tree child, a constant,
+// or a frame slot visible in this block. Check the generated child columns against
+// these conditions even when a different subtree gives the same final instruction.
+static uint32_t tier1_burs_test_child(const Tier1SelectForest* forest, const uint32_t* classes, uint32_t node, uint32_t position)
+{
+    const uint32_t child = position == 0 ? forest->function->a[node] : forest->function->b[node];
+    bool visible = false;
+    if (position < tier1_burs_arity[classes[node]] && child < node)
+    {
+        const uint32_t op = classes[child];
+        const bool constant = op >= TIER1_BURS_OP_CONST && op < TIER1_BURS_OP_ALU;
+        const bool slot = op == TIER1_BURS_OP_SLOT_X || (op == TIER1_BURS_OP_SLOT && forest->blocks[node] == forest->blocks[child]);
+        visible = tier1_select_tree_child(forest, node, child) || constant || slot;
+    }
+    return visible ? child : BUSTER_IR_NONE;
+}
+
 // Checks `function` (verified, with dominance) into `check`: its children, states and rules against their definitions,
 // and the candidates of the grammar's classes.
 static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* function, const IrDominance* dominance, Arena* scratch)
@@ -219,7 +236,7 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         // A visible child is the node's own operand, an earlier node; its state and rule are their equations' (tier1_burs_test_equations).
         const uint32_t a = columns[1][node];
         const uint32_t b = columns[1][count + node];
-        const bool same = (a == BUSTER_IR_NONE || (a == function->a[node] && a < node)) && (b == BUSTER_IR_NONE || (b == function->b[node] && b < node)) &&
+        const bool same = a == tier1_burs_test_child(&forest, columns[0], node, 0) && b == tier1_burs_test_child(&forest, columns[0], node, 1) &&
                           tier1_burs_test_equation(count, columns[0], columns[1], columns[2], columns[3], node);
         if (!same && check->mismatches < 8)
         {
