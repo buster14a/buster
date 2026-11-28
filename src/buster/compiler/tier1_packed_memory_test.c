@@ -303,7 +303,7 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
     {
         for (uint32_t operation = 0; operation < 10; operation += 1)
         {
-            for (uint32_t shape = 0; shape < 7; shape += 1)
+            for (uint32_t shape = 0; shape < (operation == 4 ? 9u : 7u); shape += 1)
             {
                 const bool convert = operation >= 6;
                 const bool fma = operation == 4 || operation == 5;
@@ -328,9 +328,18 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
                     {
                         a = tier1_select_test_append(&function, &next, IR_LOAD, type, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
                     }
+                    uint32_t output_address = shape >= 7 ? 3 : 0;
                     if (fma)
                     {
-                        const uint32_t other = tier1_select_test_append(&function, &next, IR_LOAD, type, operation == 4 ? 3 : 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                        uint32_t other_address = operation == 4 ? 3 : 2;
+                        if (shape == 8)
+                        {
+                            // The vectorizer can rebuild the same pointer separately for the load and store.
+                            const uint32_t bits = tier1_select_test_append(&function, &next, IR_PTRTOINT, IR_I64, other_address, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                            other_address = tier1_select_test_append(&function, &next, IR_INTTOPTR, IR_PTR, bits, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                            output_address = tier1_select_test_append(&function, &next, IR_INTTOPTR, IR_PTR, bits, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                        }
+                        const uint32_t other = tier1_select_test_append(&function, &next, IR_LOAD, type, other_address, BUSTER_IR_NONE, BUSTER_IR_NONE);
                         b = operation == 5 ? other : b;
                         c = operation == 4 ? other : c;
                     }
@@ -366,7 +375,7 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
                     {
                         tier1_select_test_append(&function, &next, IR_STORE, IR_VOID, 3, observed, BUSTER_IR_NONE);
                     }
-                    tier1_select_test_append(&function, &next, IR_STORE, IR_VOID, 0, root, BUSTER_IR_NONE);
+                    tier1_select_test_append(&function, &next, IR_STORE, IR_VOID, output_address, root, BUSTER_IR_NONE);
                     tier1_select_test_append(&function, &next, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
                     function.instruction_count = next;
                     function.block_offsets[function.block_count] = next;
@@ -386,7 +395,7 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
                     {
                         const Tier1SelectPattern pattern = plan.patterns[root];
                         const uint32_t rule = convert ? TIER1_RULE_VECTOR_CONVERT_LOAD : fma ? TIER1_RULE_VECTOR_FMA_LOAD : TIER1_RULE_VECTOR_LOAD_OPERAND;
-                        const bool folded = shape < 2;
+                        const bool folded = shape < 2 || (shape >= 7 && width < 64);
                         tier1_emit_test_expect(test, (pattern.rule == rule) == folded && (plan.covered[load] != 0) == folded,
                                                "packed folds require one use in the same block without any intervening access");
                         if (folded)

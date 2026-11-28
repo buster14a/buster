@@ -1517,7 +1517,12 @@ Packed floating add, subtract, multiply and divide can consume a single-use
 right-hand load directly (#2829). The two factors of an FMA keep their original
 order: a loaded second factor uses 132 or 231, and a loaded addend uses 213,
 with the first factor saved when allocation would overwrite it. This preserves
-the priority of distinct NaN payloads. Same-width packed i32/f32 conversions
+the priority of distinct NaN payloads. For a 512-bit F32 FMA that reads its
+addend from the destination and reads the second factor from another address,
+the selector keeps the register form when only the factor can fold. Across
+four Zen 5 placements, folding that factor cost the unrolled SAXPY kernel
+2.46–4.86% more cycles. An eligible addend still folds into 213.
+Same-width packed i32/f32 conversions
 can consume their input load too. Each fold uses the existing same-block,
 single-use proof, moves across no intervening memory access, store, call or
 fence, and keeps the original address and access width. A legacy SSE target

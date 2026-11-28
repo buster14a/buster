@@ -4084,6 +4084,7 @@ struct Tier1SelectForest
     const IrFunction* function;
     const uint32_t* blocks;
     const uint32_t* uses;
+    const uint32_t* users;
     const uint32_t* costs;
     // Each node's last memory barrier before it, plus one (0 for none): a store, a call, a volatile or atomic load
     // (BUSTER_IR_OBSERVABLE), a fence or a move of rsp, which a load isn't folded past (tier1_select_load_folds;
@@ -5569,6 +5570,25 @@ static inline __attribute__((always_inline)) bool tier1_select_load_folds(const 
     return foldable;
 }
 
+// Recognize a packed FMA whose result goes back to the address of its addend.
+static bool tier1_select_fma_updates_addend(const Tier1SelectForest* forest, uint32_t node, uint32_t addend)
+{
+    const IrFunction* f = forest->function;
+    if (forest->users == 0 || forest->uses[node] != 1 || f->op[addend] != IR_LOAD ||
+        !tier1_select_tree_child(forest, node, addend))
+    {
+        return false;
+    }
+    const uint32_t store = forest->users[node];
+    if (store >= f->instruction_count || f->op[store] != IR_STORE || f->b[store] != node || forest->blocks[store] != forest->blocks[node])
+    {
+        return false;
+    }
+    const uint32_t read = f->a[addend];
+    const uint32_t write = f->a[store];
+    return read == write || (f->op[read] == IR_INTTOPTR && f->op[write] == IR_INTTOPTR && f->a[read] == f->a[write]);
+}
+
 static void tier1_select_fold(const Tier1SelectForest* forest, uint32_t parent, uint32_t value, Tier1SelectPattern* pattern)
 {
     pattern->fold_count += tier1_select_tree_child(forest, parent, value) ? 1 : 0;
@@ -6874,7 +6894,13 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
                 base.values[2] = c;
                 base.intrinsic_cost = 4;
                 tier1_select_add_candidate(forest, node, &candidates, base);
-                const uint32_t load = tier1_select_load_folds(forest, node, b) ? b : tier1_select_load_folds(forest, node, c) ? c : BUSTER_IR_NONE;
+                // For a 512-bit read-modify-write that loads both the old destination and a factor,
+                // the register form runs faster on Zen 5 than folding the factor. The addend remains
+                // eligible when its load is last; an intervening memory access still prevents folding.
+                const bool update = vector_width == 64 && lane == IR_SIMD_LANE_F32 &&
+                                    tier1_select_fma_updates_addend(forest, node, c);
+                const uint32_t load = tier1_select_load_folds(forest, node, c) ? c :
+                                      !update && tier1_select_load_folds(forest, node, b) ? b : BUSTER_IR_NONE;
                 if (load != BUSTER_IR_NONE)
                 {
                     Tier1SelectPattern folded = base;
@@ -8954,6 +8980,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .function = function,
         .blocks = blocks,
         .uses = uses,
+        .users = users,
         .costs = plan.costs,
         .barriers = barriers,
         .canonical = canonical,
