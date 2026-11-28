@@ -29,8 +29,11 @@ struct Tier1BursCheck
     // Nodes of a class the grammar covers whose goal rule names a candidate the walks made, and nodes with candidates whose goal has no matching rule.
     uint64_t matched;
     uint64_t missing_rules;
-    uint64_t (*fold_choices)(uint64_t, const void*, uint64_t);
+#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+    // Only the backend IR fixtures freeze the order of the candidates.
+    bool collect_choices;
     uint64_t choices;
+#endif
     // Integer comparisons classed as a truth value's link.
     uint64_t links;
     // Addresses and frame objects' addresses whose class was checked against its definition.
@@ -233,7 +236,12 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         check->functions += 1;
         check->nodes += count;
     }
+#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+    const bool collect_choices = check->collect_choices;
     uint64_t choices = UINT64_C(0xcbf29ce484222325);
+#else
+    const bool collect_choices = false;
+#endif
     for (uint32_t node = 0; valid && node < count; node += 1)
     {
         // A visible child is the node's own operand, an earlier node; its state and rule are their equations' (tier1_burs_test_equations).
@@ -364,21 +372,23 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             check->mismatches += (class == TIER1_BURS_OP_ICMP_LINK) != link;
             check->links += class == TIER1_BURS_OP_ICMP_LINK;
         }
-        if (columns[0][node] != TIER1_BURS_OP_REG || check->fold_choices != NULL)
+        if (columns[0][node] != TIER1_BURS_OP_REG || collect_choices)
         {
             const Tier1SelectCandidates candidates = tier1_select_candidates(&forest, node, TIER1_RULE_NONE);
             const uint32_t chosen = tier1_burs_pick(&candidates, columns[3][node]);
             const bool missing = chosen >= candidates.count;
-            if (check->fold_choices != NULL)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+            if (collect_choices)
             {
                 const uint32_t fields[] = {node, candidates.count, chosen};
-                choices = check->fold_choices(choices, fields, sizeof(fields));
+                choices = tier1_select_test_fold(choices, fields, sizeof(fields));
                 for (uint32_t i = 0; i < candidates.count; i += 1)
                 {
                     const uint32_t kind = candidates.patterns[i].rule;
-                    choices = check->fold_choices(choices, &kind, sizeof(kind));
+                    choices = tier1_select_test_fold(choices, &kind, sizeof(kind));
                 }
             }
+#endif
             // A materialized operand can still admit a folded root even when the
             // subtree state has no production for the goal. Check the full choice.
             const bool detached = ((class >= TIER1_BURS_OP_SHL && class <= TIER1_BURS_OP_STORE) || class == TIER1_BURS_OP_CONV_PTR) &&
@@ -445,11 +455,13 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             check->missing_rules += candidates.count != 0 && missing;
         }
     }
-    if (valid && check->fold_choices != NULL)
+#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
+    if (valid && collect_choices)
     {
         // readdir may return the fixtures in any order. Each function retains its node and candidate order.
         check->choices += choices;
     }
+#endif
     arena_pop_to(scratch, mark);
 }
 
@@ -596,7 +608,7 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     Arena source = arena_reserve(UINT64_C(1) << 24);
     Arena input = arena_reserve(UINT64_C(1) << 28);
     Arena scratch = arena_reserve(UINT64_C(1) << 30);
-    Tier1BursCheck check = { .fold_choices = tier1_select_test_fold };
+    Tier1BursCheck check = { .collect_choices = true };
     uint32_t files = 0;
     for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(directories); d += 1)
     {
