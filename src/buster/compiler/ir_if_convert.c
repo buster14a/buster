@@ -78,6 +78,8 @@
 #define BUSTER_IR_IF_CONVERT_FRESH_SELECT 0u
 #define BUSTER_IR_IF_CONVERT_FRESH_OP_TRUE 1u
 #define BUSTER_IR_IF_CONVERT_FRESH_OP_FALSE 2u
+#define BUSTER_IR_IF_CONVERT_FRESH_LITERAL_BITS 3u
+#define BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS 4u
 
 typedef struct IrIfConvertResult IrIfConvertResult;
 struct IrIfConvertResult
@@ -112,11 +114,12 @@ struct IrIfConvertRegion
     uint8_t pairs;
     uint8_t true_right;
     uint8_t false_right;
+    uint8_t literal_phis;
     uint32_t phis;
-    // The region's new rows, a slice of IrIfConvertWork.fresh: its sunk accumulations' identities, then a folded join's
+    // The region's new rows, a slice of IrIfConvertWork.fresh: its identities or literal-select rows, then a folded join's
     // selects, the first of which is `selects` (BUSTER_IR_NONE where the join's phis become the selects).
     uint32_t fresh;
-    uint32_t identities;
+    uint32_t head_rows;
     uint32_t selects;
 };
 
@@ -165,7 +168,8 @@ struct IrIfConvertWork
     uint32_t* alias;
     uint32_t* moved;
     IrIfConvertFresh* fresh;
-    // A sunk accumulation's phi: its operation row; the operation row: its identity's index in `fresh`.
+    // A sunk accumulation's phi names its operation row, which names the identity in fresh.
+    // A literal phi names its fresh integer select directly.
     uint32_t* sunk;
     // 1 for an accepted region's arm block, 2 for the candidate's while it is analyzed.
     uint8_t* arms;
@@ -671,9 +675,32 @@ static bool ir_if_convert_integer_condition(const IrFunction* f, uint32_t condit
     return integer;
 }
 
+// A general-register condition can select the exact bits of two floating literals with a cmov. One bitcast
+// then transfers the result to the floating register. Keep the original rows for debug bindings and other uses.
+// Charging the three new rows to two private moving literals and their phi keeps fresh_count within its bound.
+static void ir_if_convert_literal_arms(IrIfConvertWork* work, const uint32_t* rows, uint32_t row_count, uint32_t join_first, IrIfConvertRegion* region, uint32_t phi, const uint32_t* values)
+{
+    const IrFunction* f = work->function;
+    const uint32_t condition = f->a[f->block_offsets[(uint64_t)region->head + 1] - 1];
+    if (values[0] != values[1] && f->op[values[0]] == IR_CONST && f->op[values[1]] == IR_CONST &&
+        work->moving[values[0]] && work->moving[values[1]] && work->arms[work->cfg.instruction_blocks[values[0]]] == 2 &&
+        work->arms[work->cfg.instruction_blocks[values[1]]] == 2 && ir_if_convert_integer_condition(f, condition) &&
+        !ir_if_convert_shared(work, rows, row_count, join_first, region->phis, phi, values[0]) &&
+        !ir_if_convert_shared(work, rows, row_count, join_first, region->phis, phi, values[1]))
+    {
+        for (uint32_t k = 0; k < 2; k += 1)
+        {
+            work->fresh[work->fresh_count++] = (IrIfConvertFresh){ .row = values[k], .phi = phi, .kind = BUSTER_IR_IF_CONVERT_FRESH_LITERAL_BITS };
+        }
+        region->literal_phis |= 1u << (phi - join_first);
+        work->sunk[phi] = work->fresh_count;
+        work->fresh[work->fresh_count++] = (IrIfConvertFresh){ .row = phi, .phi = phi, .kind = BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS };
+    }
+}
+
 // An unshared arm's s op x selected against s becomes s op select(c, x, identity). AND selects all ones at its
 // width. Admit it only for register arithmetic: a C arm reload can reach this pass without its volatile flag.
-static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint32_t row_count, uint32_t join_first, const IrIfConvertRegion* region, bool arm_load)
+static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint32_t row_count, uint32_t join_first, IrIfConvertRegion* region, bool arm_load)
 {
     const IrFunction* const f = work->function;
     const IrCfg* const cfg = &work->cfg;
@@ -683,6 +710,11 @@ static void ir_if_convert_sink(IrIfConvertWork* work, const uint32_t* rows, uint
             work->alias[ir_if_convert_incoming(f, phi, region->true_from)],
             work->alias[ir_if_convert_incoming(f, phi, region->false_from)],
         };
+        if (f->type[phi] == IR_F32 || f->type[phi] == IR_F64)
+        {
+            ir_if_convert_literal_arms(work, rows, row_count, join_first, region, phi, values);
+            continue;
+        }
         uint32_t chosen = BUSTER_IR_NONE;
         uint32_t side = 0;
         for (uint32_t s = 0; s < 2 && chosen == BUSTER_IR_NONE; s += 1)
@@ -960,7 +992,7 @@ static void ir_if_convert_region(IrIfConvertWork* work, uint32_t branch)
         {
             ir_if_convert_sink(work, rows, row_count, join_first, &region, loads != 0);
         }
-        region.identities = work->fresh_count - region.fresh;
+        region.head_rows = work->fresh_count - region.fresh;
         region.selects = fold ? work->fresh_count : BUSTER_IR_NONE;
         for (uint32_t p = 0; fold && p < phis; p += 1)
         {
@@ -1085,6 +1117,13 @@ static uint32_t ir_if_convert_row(const IrIfConvertWork* work, IrFunction* view,
         view->a[out] = values[alias[f->a[f->block_offsets[(uint64_t)region.head + 1] - 1]]];
         view->b[out] = on_true ? values[x] : fresh[sunk];
         view->c[out] = on_true ? fresh[sunk] : values[x];
+    }
+    else if (join != 0 && (work->regions[join - 1].literal_phis & (1u << (i - f->block_offsets[block]))) != 0)
+    {
+        view->op[out] = IR_BITCAST;
+        view->a[out] = fresh[sunk];
+        view->b[out] = BUSTER_IR_NONE;
+        view->c[out] = BUSTER_IR_NONE;
     }
     else if (sunk != BUSTER_IR_NONE)
     {
@@ -1281,7 +1320,7 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
         {
             memcpy(view.calls, f->calls, (uint64_t)f->call_count * sizeof(IrCall));
         }
-        // A head keeps its rows, then takes its sunk accumulations' identities, its arms' moving rows and a folded region's
+        // A head keeps its rows, then takes its identities or literal selects, its arms' moving rows and a folded region's
         // selects before its branch. An arm keeps the rows that don't move, as an unreachable stub.
         uint32_t next = 0;
         for (uint32_t block = 0; block < blocks; block += 1)
@@ -1296,7 +1335,7 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
                 {
                     order[next++] = i;
                 }
-                for (uint32_t z = 0; z < region.identities; z += 1)
+                for (uint32_t z = 0; z < region.head_rows; z += 1)
                 {
                     order[next++] = count + region.fresh + z;
                 }
@@ -1340,18 +1379,28 @@ static IrError ir_if_convert_rewrite(const IrIfConvertWork* work, Arena* output,
             const uint32_t i = order[out];
             if (i >= count)
             {
-                // A folded region's select of a phi's two entries, or a sunk accumulation's identity, in the head.
+                // The head holds the region's new selects, their literal bit patterns and any sunk accumulations' identities.
                 const IrIfConvertFresh entry = work->fresh[i - count];
                 const IrIfConvertRegion region = work->regions[work->joins[work->cfg.instruction_blocks[entry.phi]] - 1];
-                const bool select = entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT;
+                const bool bits = entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS || entry.kind == BUSTER_IR_IF_CONVERT_FRESH_LITERAL_BITS;
+                const bool select = entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT || entry.kind == BUSTER_IR_IF_CONVERT_FRESH_SELECT_BITS;
                 view.op[out] = select ? IR_SELECT : IR_CONST;
-                view.type[out] = f->type[entry.row];
+                view.type[out] = bits ? (f->type[entry.phi] == IR_F32 ? IR_I32 : IR_I64) : f->type[entry.row];
                 view.flags[out] = 0;
                 view.alignment_log2[out] = 0;
-                view.a[out] = select ? values[alias[f->a[f->block_offsets[(uint64_t)region.head + 1] - 1]]] :
-                              f->op[entry.row] == IR_AND ? ones[view.type[out] - IR_I8] : work->zero;
-                view.b[out] = select ? values[alias[ir_if_convert_incoming(f, entry.phi, region.true_from)]] : BUSTER_IR_NONE;
-                view.c[out] = select ? values[alias[ir_if_convert_incoming(f, entry.phi, region.false_from)]] : BUSTER_IR_NONE;
+                if (select)
+                {
+                    // A bit select immediately follows its two literal rows in true, false order.
+                    view.a[out] = values[alias[f->a[f->block_offsets[(uint64_t)region.head + 1] - 1]]];
+                    view.b[out] = bits ? out - 2 : values[alias[ir_if_convert_incoming(f, entry.phi, region.true_from)]];
+                    view.c[out] = bits ? out - 1 : values[alias[ir_if_convert_incoming(f, entry.phi, region.false_from)]];
+                }
+                else
+                {
+                    view.a[out] = bits ? f->a[entry.row] : f->op[entry.row] == IR_AND ? ones[view.type[out] - IR_I8] : work->zero;
+                    view.b[out] = BUSTER_IR_NONE;
+                    view.c[out] = BUSTER_IR_NONE;
+                }
                 if (view.debug != NULL)
                 {
                     view.debug->origins[out] = BUSTER_IR_NONE;

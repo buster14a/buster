@@ -53,6 +53,16 @@ float fsel_convert_float_constants(int c)
     return c ? -16777216 : 16777216;
 }
 
+double fsel_signed_zero(int c)
+{
+    return c ? -0.0 : 0.0;
+}
+
+float fsel_signed_zero_float(int c)
+{
+    return c ? 0.0f : -0.0f;
+}
+
 double fsel_convert_mixed_signedness(int c)
 {
     return c ? -1 : 2u;

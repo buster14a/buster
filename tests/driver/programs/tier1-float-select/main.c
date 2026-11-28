@@ -47,6 +47,8 @@ static unsigned check_conversions(unsigned long* hash)
         for (unsigned c = 0; c < 4; c += 1)
         {
             const int condition = conditions[c];
+            failures += bits(fsel_signed_zero(condition)) != (condition ? 1ul << 63 : 0ul);
+            failures += fbits(fsel_signed_zero_float(condition)) != (condition ? 0ul : 1ul << 31);
             BUSTER_TEST_DOUBLE_CONVERSION(fsel_convert_double_constants(condition), 0);
             BUSTER_TEST_FLOAT_CONVERSION(fsel_convert_float_constants(condition), 0);
             BUSTER_TEST_DOUBLE_CONVERSION(fsel_convert_mixed_signedness(condition), 0);

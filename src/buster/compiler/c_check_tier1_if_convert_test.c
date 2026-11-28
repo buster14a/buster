@@ -140,6 +140,8 @@ struct CheckTestFloatSelectShape
     // A function with a mask value, defined at x86-64-v4 alone: its select takes the lane mask there, since k1 may hold
     // the mask (Tier1SelectHoles.opmask).
     bool masks;
+    // Two floating literals selected as integer bits and bitcast once.
+    bool literal;
 };
 
 // The floating selects' fixture at each target (#2842): clang -O0's run is the oracle of the unit's Tier 1 code (by both
@@ -160,7 +162,7 @@ static void check_test_driver_tier1_float_select(CheckTest* test, const char* cl
     static const CheckTestFloatSelectShape shapes[] = {
         {
             .name = "fsel_count",
-            .selects = 1,
+            .literal = true,
             .lanes = 0,
             .branches = 1,
             .tied = true,
@@ -297,15 +299,15 @@ static void check_test_driver_tier1_float_select(CheckTest* test, const char* cl
         },
         {
             .name = "fsel_convert_double_constants",
-            .selects = 1,
+            .literal = true,
         },
         {
             .name = "fsel_convert_float_constants",
-            .selects = 1,
+            .literal = true,
         },
         {
             .name = "fsel_convert_mixed_signedness",
-            .selects = 1,
+            .literal = true,
         },
         {
             .name = "fsel_convert_double_logical",
@@ -319,7 +321,7 @@ static void check_test_driver_tier1_float_select(CheckTest* test, const char* cl
         },
         {
             .name = "fsel_convert_count",
-            .selects = 1,
+            .literal = true,
             .branches = 1,
             .tied = true,
         },
@@ -417,6 +419,7 @@ static void check_test_driver_tier1_float_select(CheckTest* test, const char* cl
                 const CheckTestFloatSelectShape* shape = &shapes[function];
                 uint32_t relocations = 0;
                 const uint32_t count = !shape->masks || masked ? check_test_tier1_function(object, shape->name, records, CHECK_TEST_FLOAT_SELECT_RECORDS, offsets, types, &relocations) : 0;
+                uint32_t literal_moves = 0;
                 uint32_t blends = 0;
                 uint32_t opmasks = 0;
                 uint32_t lanes = 0;
@@ -434,6 +437,7 @@ static void check_test_driver_tier1_float_select(CheckTest* test, const char* cl
                     lanes += form == X86_FORM_CMPSD_X_XM64_IMM8 || form == X86_FORM_CMPSS_X_XM32_IMM8 || form == X86_FORM_VCMPSD_X_X_XM64_IMM8 || form == X86_FORM_VCMPSS_X_X_XM32_IMM8;
                     branches += (x86_effects(form)->kinds >> 4) == BUSTER_X86_CONTROL_BRANCH;
                     copies += (form == X86_FORM_MOVAPS_X_XM || form == X86_FORM_VMOVAPS_X_XM128) && instruction->mode == BUSTER_X86_REGISTER_DIRECT && instruction->reg != 15;
+                    literal_moves += x86_effects(form)->operation == X86_OPERATION_CMOVCC;
                     conversions += x86_effects(form)->operation == X86_OPERATION_INT_TO_FLOAT;
                 }
                 const bool guarded = shape->branches == UINT32_MAX;
@@ -442,10 +446,10 @@ static void check_test_driver_tier1_float_select(CheckTest* test, const char* cl
                 const uint32_t under = masked && !shape->masks ? shape->selects - shape->lanes : 0;
                 const bool shaped = (guarded ? branches != 0 && blends == 0 :
                                                blends == shape->selects && lanes == shape->lanes && opmasks == under && branches == shape->branches && (!shape->tied || copies == 0)) &&
-                                    conversions == shape->conversions;
-                snprintf(message, sizeof(message), "floating select %s (%s, path %u): %u blends/%u expected, %u lanes/%u, %u masked/%u, %u branches/%s, %u conversions/%u, %u copies",
+                                    conversions == shape->conversions && (!shape->literal || literal_moves == 1);
+                snprintf(message, sizeof(message), "floating select %s (%s, path %u): %u blends/%u expected, %u lanes/%u, %u masked/%u, %u branches/%s, %u conversions/%u, %u copies, %u literal cmovs",
                          shape->name, targets[target], path, blends, shape->selects, lanes, shape->lanes, opmasks, under, branches,
-                         guarded ? "guarded" : shape->branches == 0 ? "none" : "loop", conversions, shape->conversions, copies);
+                         guarded ? "guarded" : shape->branches == 0 ? "none" : "loop", conversions, shape->conversions, copies, literal_moves);
                 check_test_expect(test, (shape->masks && !masked) || (count != 0 && shaped), message);
             }
             unlink(object);

@@ -29,6 +29,8 @@ double fsel_convert_double_reverse(int c, int x);
 double fsel_convert_unsigned(int c, unsigned x);
 double fsel_convert_double_constants(int c);
 float fsel_convert_float_constants(int c);
+double fsel_signed_zero(int c);
+float fsel_signed_zero_float(int c);
 double fsel_convert_mixed_signedness(int c);
 double fsel_convert_double_logical(int a, int b);
 float fsel_convert_float_logical(int a, int b);
