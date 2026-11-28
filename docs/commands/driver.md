@@ -399,7 +399,9 @@ enum's, a record's, one on a pointer's, an array's or a function's declarator)
 is the full pipeline's error or warning, or a type it doesn't model, and leaves
 where it is declared. An attribute after a bit-field's width (`int a : 3
 __attribute__((packed))`) was taken for another member's start, an int; it
-leaves.
+leaves. So does an `__int128` bit-field (#3587). Its 16-byte unit was read
+through 4 bytes, and from the unit's start for a member past its first 64 bits.
+A static initializer merged it through a `uint64_t`, overflowing the stack.
 
 Three of Lua 5.4.8's constructs kept 13 of its 34 units off the direct path
 (#3592); with them, 31 compile on it with its Makefile's flags but `-Wall

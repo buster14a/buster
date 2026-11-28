@@ -5775,6 +5775,11 @@ static int c_direct_unit_tests(void)
         "struct S { int a : 3 __attribute__((packed)); int b; };\nint f(void) { return sizeof(struct S); }\n",
         "struct S { unsigned a : 3 __attribute__((mode(DI))); int b; };\nint f(void) { return sizeof(struct S); }\n",
         "struct S { int a : 3, b : 4 __attribute__((aligned(8))); };\nint f(void) { return sizeof(struct S); }\n",
+        // An __int128 bit-field (#3587), whose 16-byte unit main's direct path read at the wrong place and through 4 bytes:
+        // a member past its unit's first 64 bits, and a signed one read whole.
+        "struct B { unsigned __int128 a : 20; __int128 b : 40; int k; unsigned __int128 c : 3; };\n"
+        "int f(struct B* s) { if (s->c) { return 1; } return 0; }\n",
+        "struct B { unsigned __int128 a : 20; __int128 b : 40; };\n__int128 f(struct B* s) { return s->b; }\n",
         // `#define NAME digits` lines, which a fast path reads (#3596): a redefinition with other text, by such a line and
         // by another form, either way round; the predefines' __STDC__ (one such line) undefined and defined again; a
         // builtin's name.

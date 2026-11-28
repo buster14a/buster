@@ -3913,6 +3913,10 @@ static FastType fast_cc_parse_record_iter(FastCCState* cc, bool is_union, bool a
                 const uint32_t ubits = usize * 8u;
                 // #3577: wider than its type (a _Bool's is one bit) is the full pipeline's error.
                 if ((uint64_t)bw > (ftype_is_bool(dr.type) ? 1u : ubits)) { fast_cc_bail(cc, "a bit-field wider than its type"); break; }
+                // #3587: an __int128 bit-field's storage unit is 16 bytes, which the bit-field code doesn't take: a member
+                // past the unit's first 64 bits was read at the wrong place, a read loaded 4 bytes, and a static
+                // initializer merged the unit through a uint64_t (an overflow of the stack ASan found).
+                if (usize > 8u) { fast_cc_bail(cc, "an __int128 bit-field"); break; }
                 if (bw == 0)
                 {
                     if (!rf->is_union)
