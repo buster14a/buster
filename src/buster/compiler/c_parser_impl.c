@@ -12068,6 +12068,16 @@ static bool parse_clang_scope_numbers(Parser* parser, Preprocessor* pp)
     return result;
 }
 
+// Restore the name meanings at the beginning of a translation unit or of a structure repair.
+static void parse_reset_meanings(Parser* parser)
+{
+    memset(parser->meanings.meanings, PARSE_MEANING_ORDINARY, parser->meanings.capacity);
+    for (uint32_t i = 0; i < BUSTER_PARSE_PREDECLARED_TYPEDEFS; i += 1)
+    {
+        parser->meanings.meanings[parser->predeclared[i]] = PARSE_MEANING_TYPEDEF;
+    }
+}
+
 // The meaning of every name the unit may use, ordinary but for clang's predeclared typedef names.
 static bool parse_prepare_meanings(Parser* parser, InternTable* table)
 {
@@ -12095,13 +12105,175 @@ static bool parse_prepare_meanings(Parser* parser, InternTable* table)
     result = result && parser->meanings.meanings != 0;
     if (result)
     {
-        memset(parser->meanings.meanings, PARSE_MEANING_ORDINARY, capacity);
-        for (uint32_t i = 0; i < BUSTER_PARSE_PREDECLARED_TYPEDEFS; i += 1)
-        {
-            parser->meanings.meanings[predeclared[i]] = PARSE_MEANING_TYPEDEF;
-        }
+        parse_reset_meanings(parser);
     }
     return result;
+}
+
+// Recovered function bodies often contain only completed declarations and expression statements.
+// Build their tree directly when the parameter list, enclosing braces and all statement ends agree.
+static bool parse_repair_flat_items(Parser* view, uint32_t begin, uint32_t end, uint32_t depth, bool members)
+{
+    const uint8_t* kinds = view->tokens.kinds;
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint32_t i = begin; i < end;)
+    {
+        const uint32_t width = end - i < 16 ? end - i : 16;
+        const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, width);
+        const __m128i k = _mm_maskz_loadu_epi8(live, kinds + i);
+        const __m128i prev = _mm_maskz_loadu_epi8(live, kinds + i - 1);
+        const __m128i next = _mm_maskz_loadu_epi8(live, kinds + i + 1);
+        const __mmask16 first = _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_SEMI)) | (__mmask16)(i == begin);
+        const __mmask16 id = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_IDENTIFIER));
+        const __mmask16 semi = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_SEMI));
+        const __mmask16 type = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_TYPE));
+        const __mmask16 number = members ? 0 : _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_NUMBER));
+        const __mmask16 after_name = _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_IDENTIFIER));
+        const __mmask16 after_value = members ? 0 : _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_NUMBER));
+        const __mmask16 followed_by_semi = _mm_cmpeq_epi8_mask(next, _mm_set1_epi8(PARSE_KIND_SEMI));
+        const __mmask16 valid = (type & first & _mm_cmpeq_epi8_mask(next, _mm_set1_epi8(PARSE_KIND_IDENTIFIER))) |
+                                (id & _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_TYPE)) & followed_by_semi) |
+                                (number & first & followed_by_semi) | (semi & (after_name | after_value));
+        const __m512i names = _mm512_maskz_loadu_epi32(live, view->tokens.names + i);
+        if ((live & valid) != live || (live & type & _mm512_cmpneq_epi32_mask(names, _mm512_set1_epi32(C_NAME_INT))) != 0)
+        {
+            return false;
+        }
+        for (uint32_t ids = id & live; ids; ids &= ids - 1)
+        {
+            if (view->meanings.meanings[view->tokens.names[i + (uint32_t)__builtin_ctz(ids)]] != PARSE_MEANING_ORDINARY)
+            {
+                return false;
+            }
+        }
+        const __m512i position = _mm512_add_epi32(lanes, _mm512_set1_epi32((int)i));
+        __m512i parent = _mm512_add_epi32(position, _mm512_set1_epi32(1));
+        parent = _mm512_mask_add_epi32(parent, type, position, _mm512_set1_epi32(2));
+        parent = _mm512_mask_sub_epi32(parent, id, position, _mm512_set1_epi32(1));
+        parent = _mm512_mask_mov_epi32(parent, semi, _mm512_set1_epi32((int)end));
+        __m128i role = _mm_mask_set1_epi8(_mm_set1_epi8(PARSE_ROLE_OPERAND), type, PARSE_ROLE_SPECIFIER);
+        role = _mm_mask_set1_epi8(role, semi, PARSE_ROLE_TERMINATOR);
+        _mm_mask_storeu_epi8(view->tree.roles + i, live, role);
+        _mm512_mask_storeu_epi32(view->tree.parents + i, live, parent);
+        _mm512_mask_storeu_epi32(view->tree.depths + i, live, _mm512_set1_epi32((int)depth));
+        i += width;
+    }
+    return true;
+}
+
+static bool parse_repair_simple_declaration(Parser* view)
+{
+    const uint32_t count = view->tokens.count;
+    const uint8_t* kinds = view->tokens.kinds;
+    if (count < 7 || view->tokens.pragma_count != 0)
+    {
+        return false;
+    }
+    static const uint8_t signature[] = { PARSE_KIND_TYPE, PARSE_KIND_IDENTIFIER, PARSE_KIND_L_PAREN, PARSE_KIND_TYPE, PARSE_KIND_R_PAREN, PARSE_KIND_L_BRACE };
+    static const uint8_t record[] = { PARSE_KIND_STRUCT, PARSE_KIND_IDENTIFIER, PARSE_KIND_L_BRACE };
+    const bool members = kinds[0] == PARSE_KIND_STRUCT;
+    const uint32_t open = members ? 2 : 5;
+    const uint32_t close = members ? count - 2 : count - 1;
+    if (kinds[close] != PARSE_KIND_R_BRACE || (members && (kinds[count - 1] != PARSE_KIND_SEMI || memcmp(kinds, record, sizeof(record)) != 0)) ||
+        (!members && (memcmp(kinds, signature, sizeof(signature)) != 0 || (view->tokens.names[0] != C_NAME_INT && view->tokens.names[0] != C_NAME_VOID) ||
+                      view->tokens.names[3] != C_NAME_VOID)) || view->meanings.meanings[view->tokens.names[1]] != PARSE_MEANING_ORDINARY)
+    {
+        return false;
+    }
+    uint32_t depth = 0;
+    while (!members && open + 1 + depth < close)
+    {
+        const uint32_t remaining = close - (open + 1 + depth);
+        const uint32_t width = remaining < 64 ? remaining : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i block = _mm512_maskz_loadu_epi8(live, kinds + open + 1 + depth);
+        const uint64_t other = live & ~_mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8(PARSE_KIND_L_BRACE));
+        const uint32_t n = other ? (uint32_t)__builtin_ctzll(other) : width;
+        depth += n;
+        if (n != width)
+        {
+            break;
+        }
+    }
+    if (depth > (close - open - 1) / 2)
+    {
+        return false;
+    }
+    const uint32_t first = open + depth + 1;
+    const uint32_t last = close - depth;
+    if (!parse_repair_flat_items(view, first, last, 1 + depth, members))
+    {
+        return false;
+    }
+    const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint32_t i = 0; i < depth;)
+    {
+        const uint32_t width = depth - i < 16 ? depth - i : 16;
+        const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, width);
+        const uint32_t opening = open + 1 + i;
+        const uint32_t closing = last + i;
+        const __m128i tokens = _mm_maskz_loadu_epi8(live, kinds + closing);
+        if (_mm_mask_cmpneq_epi8_mask(live, tokens, _mm_set1_epi8(PARSE_KIND_R_BRACE)) != 0)
+        {
+            return false;
+        }
+        const __m512i opening_depth = _mm512_add_epi32(lane, _mm512_set1_epi32((int)i + 1));
+        const __m512i closing_depth = _mm512_sub_epi32(_mm512_set1_epi32((int)(depth - i)), lane);
+        _mm_mask_storeu_epi8(view->tree.roles + opening, live, _mm_set1_epi8(PARSE_ROLE_OPEN_BLOCK));
+        _mm_mask_storeu_epi8(view->tree.roles + closing, live, _mm_set1_epi8(PARSE_ROLE_CLOSE_BLOCK));
+        _mm512_mask_storeu_epi32(view->tree.depths + opening, live, opening_depth);
+        _mm512_mask_storeu_epi32(view->tree.depths + closing, live, closing_depth);
+        _mm512_mask_storeu_epi32(view->tree.parents + opening, live, _mm512_sub_epi32(_mm512_set1_epi32((int)close), opening_depth));
+        _mm512_mask_storeu_epi32(view->tree.parents + closing, live, _mm512_add_epi32(_mm512_set1_epi32((int)closing + 1), lane));
+        i += width;
+    }
+    uint8_t* roles = view->tree.roles;
+    uint32_t* parents = view->tree.parents;
+    memset(view->tree.depths, 0, (open + 1) * sizeof(uint32_t));
+    view->tree.depths[close] = 0;
+    parents[open] = close;
+    parents[0] = close;
+    if (members)
+    {
+        roles[0] = PARSE_ROLE_LEAF_RIGHT;
+        roles[1] = PARSE_ROLE_LEAF_RIGHT;
+        roles[2] = PARSE_ROLE_OPEN_STRUCT;
+        roles[close] = PARSE_ROLE_CLOSE_STRUCT;
+        roles[count - 1] = PARSE_ROLE_TERMINATOR;
+        parents[1] = close;
+        parents[close] = count - 1;
+        parents[count - 1] = BUSTER_PARSE_ROOT;
+        view->tree.depths[count - 1] = 0;
+    }
+    else
+    {
+        static const uint8_t prefix_roles[] = { PARSE_ROLE_SPECIFIER, PARSE_ROLE_OPERAND, PARSE_ROLE_OPEN_FUNCTION, PARSE_ROLE_SPECIFIER, PARSE_ROLE_CLOSE_FUNCTION, PARSE_ROLE_OPEN_BODY };
+        static const uint32_t declarator_parents[] = { 4, 4, 4, 0 };
+        memcpy(roles, prefix_roles, sizeof(prefix_roles));
+        memcpy(parents + 1, declarator_parents, sizeof(declarator_parents));
+        view->tree.depths[3] = 1;
+        roles[close] = PARSE_ROLE_CLOSE_BODY;
+        parents[close] = BUSTER_PARSE_ROOT;
+    }
+    return true;
+}
+
+// Repair views contain original tokens and synthetic closers. A recognized declaration has no
+// diagnostics or name changes. Other shapes use the same whole-tree parser as before.
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch)
+{
+    parse_reset_meanings(view);
+    ParseScalarResult parsed = {0};
+    if (parse_repair_simple_declaration(view))
+    {
+        view->diagnostic_count = 0;
+    }
+    else
+    {
+        parsed = parse_scalar(view->tokens.kinds, view->tokens.names, view->tokens.flags, view->tokens.count, view->language,
+                              &view->meanings, &view->tree, scratch, view->diagnostics, view->diagnostic_capacity, &view->diagnostic_count);
+    }
+    return parsed;
 }
 
 // Parses the unit the preprocessor `pp` produced (pp_run's output). Returns false if it has errors or the parser ran out

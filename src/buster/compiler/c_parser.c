@@ -3291,6 +3291,7 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
                                              ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace);
 BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
                                       ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count);
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch);
 BUSTER_PARSER_ENTRY bool parse_tables_initialize(void);
 BUSTER_PARSER_ENTRY __attribute__((unused)) bool parse_tables_initialized(void);
 BUSTER_PARSER_ENTRY bool parse_initialize(Parser* parser, const ParseOptions* options, CLanguage language);
