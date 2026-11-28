@@ -23,6 +23,8 @@
 // Vector integer updates preserve their lane flags and use an identity splatted at that lane width; integer lane
 // min/max also splits, while saturation and masked/select recurrences stay ordered.
 //
+// An unsigned loop starting at zero tests n > K' directly in P. MP then needs only the main bound n - K', and
+// MX receives values just from the main latch.
 // A header-tested i32 countdown to zero with a unit decrement needs only the unsigned guard i > factor - 1, at P
 // and on the main back edge. All copies then see a positive induction, and next = i - factor cannot underflow.
 //
@@ -190,6 +192,7 @@ struct IrUnrollLoop
     uint64_t bound_value;
     bool bound_constant;
     bool countdown;
+    bool unsigned_zero_start;
     bool conditional_entry;
     uint8_t type;
     uint8_t predicate;
@@ -642,17 +645,17 @@ static uint32_t ir_unroll_incoming(const IrFunction* f, uint32_t phi, uint32_t p
 }
 
 // The instructions a loop's preheader gains before its new branch: the bound's constant made again where it is one, and
-// the first test, start < n.
+// the first test, and the chunk threshold when an unsigned zero start tests the whole chunk here.
 static uint32_t ir_unroll_preheader_size(const IrUnrollLoop* loop)
 {
-    return 1u + (loop->bound_constant ? 1u : 0u);
+    return 1u + (loop->bound_constant ? 1u : 0u) + (loop->unsigned_zero_start ? 1u : 0u);
 }
 
 // MP's instructions: K', n - start and its test, the main bound n - K', each split reduction's identity (a scalar
 // constant and a splat for a vector), and its branch.
 static uint32_t ir_unroll_main_entry_size(const IrUnrollLoop* loop)
 {
-    return (loop->countdown ? 0u : 4u) + loop->reductions + loop->vector_reductions + 1u;
+    return (loop->countdown ? 0u : loop->unsigned_zero_start ? 1u : 4u) + loop->reductions + loop->vector_reductions + 1u;
 }
 
 // The constants a loop's rewrite adds: the bound's, K', the identities, the copies' induction offsets and the main step.
@@ -863,6 +866,8 @@ static IrUnrollRefusal ir_unroll_loop(IrUnrollWork* work, uint32_t loop, bool in
     uint32_t cost = 0;
     if (outcome == IR_UNROLL_UNROLLED)
     {
+        uint64_t start_value = 0;
+        result.unsigned_zero_start = result.predicate == IR_ULT && result.start != BUSTER_IR_NONE && ir_unroll_constant(f, result.start, &start_value) && start_value == 0;
         cost = ir_unroll_cost(work, loop, work->lists + list, block_count, result.exiting);
         uint32_t factor = 2;
         while (factor * 2 <= options.factor && (uint64_t)factor * 2 * (cost == 0 ? 1 : cost) <= options.budget)
@@ -1099,7 +1104,7 @@ static void ir_unroll_put_constant(IrUnrollEmit* emit, uint32_t at, uint32_t typ
     emit->constant += 1;
 }
 
-// A phi of two incoming values, or the latch value alone at the exit of a countdown's main loop.
+// A phi of two incoming values, or the latch value alone if the whole chunk was tested before MP.
 static void ir_unroll_put_merge(IrUnrollEmit* emit, uint32_t at, uint32_t type, uint32_t first_block, uint32_t first_value, uint32_t second_block, uint32_t second_value)
 {
     if (first_block == BUSTER_IR_NONE)
@@ -1286,8 +1291,23 @@ static IrError ir_unroll_rewrite_loop(IrUnrollWork* work, const IrUnrollLoop* lo
             bound = values[loop->bound];
         }
         const uint32_t start = values[loop->start];
+        // With unsigned start zero, n - start is n without wrap. The whole-chunk
+        // guard n > K also excludes n == 0, so the entry needs only that comparison.
+        uint32_t offset_constant = BUSTER_IR_NONE;
+        if (loop->unsigned_zero_start)
+        {
+            offset_constant = at;
+            ir_unroll_put_constant(emit, at++, type, loop->offset);
+        }
         const uint32_t first_test = at;
-        ir_unroll_put(emit, at++, IR_ICMP, IR_I1, start, bound, loop->predicate);
+        if (loop->unsigned_zero_start)
+        {
+            ir_unroll_put(emit, at++, IR_ICMP, IR_I1, bound, offset_constant, IR_UGT);
+        }
+        else
+        {
+            ir_unroll_put(emit, at++, IR_ICMP, IR_I1, start, bound, loop->predicate);
+        }
         ir_unroll_put(emit, guard_end, IR_CBR, IR_VOID, first_test, entry_block, header);
         if (loop->conditional_entry)
         {
@@ -1306,16 +1326,19 @@ static IrError ir_unroll_rewrite_loop(IrUnrollWork* work, const IrUnrollLoop* lo
         // then n - K' doesn't wrap, and the main loop's test is next < n - K'.
         // The test last, right before its branch, which selection then fuses with it.
         at = offsets[entry_block];
-        // For a countdown P already tested the whole chunk. Its threshold also guards the back edge.
+        // For a countdown P already tested the whole chunk and its threshold also guards the back edge.
+        // An unsigned zero start uses the offset constant P created for its whole-chunk test.
         uint32_t main_bound = bound;
-        uint32_t offset_constant = BUSTER_IR_NONE;
         uint32_t difference = BUSTER_IR_NONE;
         if (!loop->countdown)
         {
-            offset_constant = at;
-            ir_unroll_put_constant(emit, at++, type, loop->offset);
-            difference = at;
-            ir_unroll_put(emit, at++, IR_SUB, type, bound, start, BUSTER_IR_NONE);
+            if (!loop->unsigned_zero_start)
+            {
+                offset_constant = at;
+                ir_unroll_put_constant(emit, at++, type, loop->offset);
+                difference = at;
+                ir_unroll_put(emit, at++, IR_SUB, type, bound, start, BUSTER_IR_NONE);
+            }
             main_bound = at;
             ir_unroll_put(emit, at++, IR_SUB, type, bound, offset_constant, BUSTER_IR_NONE);
         }
@@ -1336,7 +1359,7 @@ static IrError ir_unroll_rewrite_loop(IrUnrollWork* work, const IrUnrollLoop* lo
                 }
             }
         }
-        if (loop->countdown)
+        if (loop->countdown || loop->unsigned_zero_start)
         {
             ir_unroll_put(emit, at, IR_BR, IR_VOID, main_block, BUSTER_IR_NONE, BUSTER_IR_NONE);
         }
@@ -1465,7 +1488,7 @@ static IrError ir_unroll_rewrite_loop(IrUnrollWork* work, const IrUnrollLoop* lo
         }
         // The main phis and MX's: from P the entry values (a split reduction's other accumulators its identity), from
         // the main latch what the last copy passes on. MX combines each split reduction's accumulators in order.
-        const uint32_t exit_entry = loop->countdown ? BUSTER_IR_NONE : entry_block;
+        const uint32_t exit_entry = (loop->countdown || loop->unsigned_zero_start) ? BUSTER_IR_NONE : entry_block;
         uint32_t exit_at = offsets[exit_block] + loop->main_phis;
         for (uint32_t j = 0; j < phis; j += 1)
         {
@@ -1590,7 +1613,7 @@ static IrError ir_unroll_rewrite(IrUnrollWork* work, Arena* output, Arena* scrat
         {
             header_words += ((uint64_t)f->b[i] + 1u) * 2u;
         }
-        extras += loop_extra * loop->factor + (uint64_t)loop->main_phis * (loop->countdown ? 4u : 8u) + header_words;
+        extras += loop_extra * loop->factor + (uint64_t)loop->main_phis * (loop->countdown || loop->unsigned_zero_start ? 4u : 8u) + header_words;
         offsets[ir_unroll_entry_block(loop)] = (uint32_t)total;
         total += ir_unroll_main_entry_size(loop);
         for (uint32_t copy = 0; copy <= loop->factor; copy += 1)

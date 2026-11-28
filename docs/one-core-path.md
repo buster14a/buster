@@ -4267,25 +4267,36 @@ instruction selection, encoding, branch-sizing, and link-object passes, `c_direc
 with private unity fragments `c_direct_lex.c`, `c_direct_x86.c`, `c_direct_types.c`, `c_direct_cc.c`) compiles clean
 single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an ELF64 `.o` file in one pass:
 
-- **Lexer and preprocessor (`c_direct_lex.c`):** the text becomes raw tokens (kind, first byte from the window's,
-  length) a window of 2,048 at a time, in blocks of exactly 64 bytes (`fast_pp_lex_window`): a class table's lookup on
-  the block's bytes and another on the bytes one further on (runs' ends, a `.` that goes on as a number, a
-  punctuator's second character, without a shift across the block's end), the two-character punctuators from the two
-  characters' classes, and kinds, first bytes and last bytes packed by three compresses (a token's last byte is the
-  n-th one when its first is). Only where candidates touch (`<<=`, `a+++b`), one is at the block's last byte or a `.`
-  goes on, a rare branch takes them at even places of each run and marks them. A block carries what crosses its end in
-  registers; it stops only at a byte that needs a decision (a comment, a directive, a literal, a splice), and a
-  comment that closes in the same block is passed from the block's own bytes. A token the masks cannot decide (`<<=`,
-  a `.` before a digit, a number that goes on past its digits) stays in the window marked for `fast_lex_one`. The
-  emitter (`fast_pp_emit_window`) stores 64 kinds at a time and visits the identifiers, numbers and literals: a
-  16 K-slot L2 identifier cache backed by a 64-way AVX-512 SwissTable, inline 1-to-8-digit decimal integers, and
-  in-place expansion for empty, 1-token, 0-param-use (`assert`/`testcase`), 1-param identity-wrapper
-  (`ALWAYS`/`NEVER`) and short constant macros. A directive's line and a macro call's arguments are converted from
-  the same window in bulk, and read a token at a time (`fast_pp_read_tok`) only where the window can't give them
-  whole (["Macro calls and directives in bulk"](#macro-calls-and-directives-in-bulk-2026-11-25-3584)). An inactive
-  group is skipped by masks too (`fast_pp_skip_inactive`): each line's first
-  character, a comment's start and what a literal may hide, 64 bytes a step. Macro expansion is strictly iterative
-  (`call_stack` + `arg_buf`, zero recursion). `test-direct` lexes its cases at every offset of a block.
+- **Lexer and preprocessor (`c_direct_lex.c`), two passes on one lane ([#3703](https://github.com/buster14a/buster/issues/3703)'s
+  step 3, [the redesign](direct-path-redesign.md#step-3-as-built)):**
+  - *Pass A, the scan* (`FastScan`, `fast_scan_blocks`): a file's text 64 bytes a block, 256 blocks a step, into two
+    words a block (the comments' bytes; the literals' bytes after their opening quotes) and the list of the `#` that
+    start directive lines. Block comments by an add that carries a set to its reset; in the blocks with a quote, an
+    apostrophe, a backslash, a `#` or a `//` outside block comments, line comments by the same add, escaped bytes by
+    two adds, literals by the parity of their quotes (a deposit and a subtraction: the host's feature set has no
+    carry-less multiply) and a line's first character by one more carry; a block whose checks fail is a byte
+    machine's. The words of two steps are kept, a pair of buffers for each depth of the include stack.
+  - *Pass B, the windows* (`fast_window_lex`): the text between two directive lines as raw tokens (kind, first byte,
+    length), up to 2,048 a window, on the text's own grid of 64 bytes from the scan's words. No block stops: a
+    comment's bytes are blanks, a literal is one token from its quote to its tail's last byte, and a block of
+    nothing but a comment's bytes is passed by its words alone. A class table's lookup on the block's bytes and
+    another on the bytes one further on give the runs' ends, a `.` that goes on as a number and a punctuator's second
+    character; kinds, first bytes and last bytes are three compresses. What the masks cannot decide (`<<=`, a `.`
+    before a digit, a backslash, a name right before a quote) stays in the window marked for `fast_lex_one`.
+  - *The names* (`fast_pp_window_resolve`): two slots a cache line, a name of up to 16 bytes inline, and in the slot
+    the token an occurrence emits (the name's own, a keyword's, a one-token macro's, none for an empty macro) with a
+    flag where the stream's own tokens stop there (a macro's call). A chunk's keys and buckets first, each bucket's
+    line asked for, then the compares; a name its bucket doesn't hold is set aside for the full lookup.
+  - *The stream* (`fast_pp_emit_window`): the window's flags are scanned 64 a compare and the tokens up to the first
+    flagged one copied in bulk, plain decimal and hexadecimal numbers converted in the window and literals where the
+    stream reaches them. The events are a directive's line and a flagged name: in-place expansion for empty,
+    1-token, 0-param-use (`assert`/`testcase`), 1-param identity-wrapper (`ALWAYS`/`NEVER`) and short constant
+    macros, the expansion engine for the rest. A directive's line and a macro call's arguments are converted from
+    the same window in bulk, and read a token at a time (`fast_pp_read_tok`) only where the window can't give them
+    whole (["Macro calls and directives in bulk"](#macro-calls-and-directives-in-bulk-2026-11-25-3584)).
+  - *A skipped group* is a walk along pass A's list (`fast_pp_skip_group`): no byte of it is read but by the scan.
+  Macro expansion is strictly iterative (`call_stack` + `arg_buf`, zero recursion). `test-direct` freezes pass A's
+  readings and lexes its cases at every offset of a block, each by scan steps of one, two and three blocks too.
 - **Direct one-pass parser, type checker, and SysV AMD64 emitter (`c_direct_types.c`, `c_direct_cc.c`, `c_direct_x86.c`):**
   uses compact 32-bit `FastType` handles, AVX-512 `vpcmpeqd` 16-wide struct-member search (`<= 64` fields, hash table
   above), iterative operator-precedence expression compilation directly into x86-64 machine bytes (each instruction
@@ -4469,7 +4480,10 @@ What changed:
 - **Its identifier tables start small and grow with the names:** the hash table at 64 groups (it always grew), the
   cache at 2,048 slots. The cache grows four times as large once the names are four times its slots, into a new
   block of the arena, each slot moved to its hash's place (`fast_ident_cache_grow`). A large unit starts with the
-  full tables.
+  full tables. (Since #3703's step 3 the two are one table of name slots: 2,048 buckets of two slots for a small
+  unit, 128 KB whose pages are asked for in one call, since a slot is read before it is written and a page that is
+  read first faults twice; doubled into a new block where the names reach five eighths of the slots
+  (`fast_ident_grow`); and 32,768 buckets, 2 MB, for a large one.)
 
 | 9700X, a process a unit, CPU 2, 21 rotated runs | main `56490ed9` | this | |
 | --- | ---: | ---: | ---: |

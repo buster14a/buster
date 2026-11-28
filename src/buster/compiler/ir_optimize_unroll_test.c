@@ -1251,6 +1251,24 @@ static void ir_unroll_test_conditional_entry(IrOptimizeTest* test)
         ir_optimize_test_expect(test, parsed, "a conditional entry with a bypass phi parses");
         if (parsed)
         {
+            Arena output = arena_reserve(UINT64_C(1) << 24);
+            IrUnrollResult unrolled = { 0 };
+            const IrCheck check = ir_optimize_unroll(&function, &output, &scratch, ir_unroll_options(), &unrolled);
+            bool direct = check.error == IR_OK && unrolled.outcomes[IR_UNROLL_UNROLLED] == 1;
+            if (direct)
+            {
+                const IrFunction* result = &unrolled.function;
+                const uint32_t entry = result->block_offsets[1] - 1;
+                const uint32_t guard = inverted != 0 ? result->c[entry] : result->b[entry];
+                const uint32_t branch = result->block_offsets[guard + 1] - 1;
+                const uint32_t comparison = result->a[branch];
+                uint64_t threshold = 0;
+                direct = result->op[branch] == IR_CBR && result->op[comparison] == IR_ICMP && result->c[comparison] == IR_UGT &&
+                         ir_unroll_constant(result, result->b[comparison], &threshold) && threshold == unrolled.copies - 1u &&
+                         result->op[result->block_offsets[result->b[branch] + 1] - 1] == IR_BR;
+            }
+            ir_optimize_test_expect(test, direct, "an unsigned zero start tests the complete chunk on the loop's own entry edge");
+            arena_release(&output);
             ir_unroll_test_run(test, &function, ir_unroll_options(), IR_UNROLL_UNROLLED, 64,
                 inverted != 0 ? "conditional false-edge entry and bypass phi" : "conditional true-edge entry and bypass phi");
         }

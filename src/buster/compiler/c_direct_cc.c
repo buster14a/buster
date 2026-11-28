@@ -10539,13 +10539,13 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_token(const uint8_t* p, 
         }
         else if (c == '/' && c1 == '/')
         {
-            // To its newline, which no backslash before it splices to the next line (with blanks between them too, #3716).
+            // To its newline, which no backslash before it splices to the next line.
             const uint8_t* q = p + 2;
             while (q < end && q[0] != '\n')
             {
                 q += 1;
             }
-            ok = q < end && !fast_newline_spliced(p + 2, q);
+            ok = q < end && q[-1] != '\\' && !(q[-1] == '\r' && q[-2] == '\\');
             p = q;
         }
         else
@@ -10621,7 +10621,7 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_token(const uint8_t* p, 
 
 // The end of the logical line from `p`: past its newline, which a splice or a block comment carries to a later line, or
 // NULL where the text ends first. A line comment ends at the newline. With `quotes`, a literal's bytes are its own (an
-// active directive's line); without, they aren't read, as fast_pp_skip_inactive reads an inactive group's.
+// active directive's line); without, they aren't read (an inactive group's text).
 static __attribute__((cold)) const uint8_t* fast_cc_raw_line_end(const uint8_t* p, const uint8_t* end, bool quotes, uint32_t* io_line, const uint8_t** io_line_start)
 {
     uint32_t line = *io_line;
@@ -10667,8 +10667,8 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_line_end(const uint8_t* 
             {
                 q += 1;
             }
-            // A backslash before its newline splices the next line to it (with blanks between them too, #3716).
-            p = q < end && !fast_newline_spliced(p + 2, q) ? q : NULL;
+            // A backslash before its newline splices the next line to it.
+            p = q < end && q[-1] != '\\' && !(q[-1] == '\r' && q[-2] == '\\') ? q : NULL;
         }
         else if (quotes && (c == '"' || c == '\''))
         {
