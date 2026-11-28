@@ -1378,7 +1378,7 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
             match = pattern->rule == TIER1_RULE_LEA_ADD && pattern->values[1] != BUSTER_IR_NONE;
             break;
         case TIER1_BURS_ACTION_LEA_IMMEDIATE:
-            match = pattern->rule == TIER1_RULE_LEA_ADD && pattern->values[1] == BUSTER_IR_NONE;
+            match = pattern->rule == TIER1_RULE_LEA_ADD && (pattern->values[1] == BUSTER_IR_NONE || pattern->displacement != 0);
             break;
         case TIER1_BURS_ACTION_LOAD:
             match = pattern->rule == TIER1_RULE_LOAD_ADDRESS || (pattern->rule == TIER1_RULE_LOAD && chosen == UINT32_MAX);

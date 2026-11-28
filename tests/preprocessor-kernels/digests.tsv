@@ -1,4 +1,4 @@
-# Generated-origin endpoints were refreshed for #2376 with two TMPDIR lengths and the Clang oracle.
+# Generated-origin metadata was refreshed for #2376 with two TMPDIR lengths and the Clang oracle.
 # The vectorized kernels' outputs, a digest per kernel comparison of test-preprocessor and of test-x86-target's
 # preprocessor cases (c_preprocessor_test.c, pp_kernel_digest), recorded with BUSTER_PP_RECORD_DIGESTS where the
 # scalar twins gave the same outputs (#2924).
@@ -27,7 +27,7 @@ case/#119: an inactive group's includes aren't looked for #21797a86395ef21d	df92
 case/#119: an include cycle stops at clang's depth limit #a50b1f3c2c4a6fc9	5d363efc6e5fba02
 case/#119: an include's diagnostics, at clang's places #5c42191bed773f12	7081b5ca50c5ea70
 case/#119: clang's recoveries from a name not found #90a48224840fc757	d3403395f1e3db42
-case/#119: computed names, joined as clang joins them #3f2ee4d8bb8477ab	2ab21c9007ebe745
+case/#119: computed names, joined as clang joins them #3f2ee4d8bb8477ab	6114260a37e81c63
 case/#119: header names written out, a comment that runs on to the next line among them #ad72af5b74633e9d	72452f508597fd0d
 case/#119: one file through a symbolic link and a hard link #4adfcab6f366c124	4db8b652cfac2a07
 case/#252's review: __has_embed of files it only looks at #aa0be917eeec2922	69f33ecf1c7be8ae
@@ -440,6 +440,7 @@ case/raw-looking warning text preserves following source #860ea692a112c309	afc67
 case/redefinition with other spacing #ba7f36097cf07d8c	a3d018e781ecd06f
 case/redefinitions with other spellings #1db2b96934a09117	abd2cc4f104e9038
 case/repeated raw-looking direct headers use one recovery #6dcebcfd07ece9c0	3459db9d5d09cea0
+case/replacement operators across a full token packet #a12cd3f3c214e961	64945055097ff8c5
 case/rescanning, redefinitions and painting #a1e8f9a146f1f303	5f3ad3d23a4dfb57
 case/right shifts in #if #8c3c15c14ff8e909	79747021577353a8
 case/several characters in a wide character constant #8e0d7f27358543f3	4f85c36bb0754637
@@ -514,7 +515,7 @@ compile/#119: an inactive group's includes aren't looked for #21797a86395ef21d	d
 compile/#119: an include cycle stops at clang's depth limit #a50b1f3c2c4a6fc9	5d363efc6e5fba02
 compile/#119: an include's diagnostics, at clang's places #5c42191bed773f12	7081b5ca50c5ea70
 compile/#119: clang's recoveries from a name not found #90a48224840fc757	d3403395f1e3db42
-compile/#119: computed names, joined as clang joins them #3f2ee4d8bb8477ab	2ab21c9007ebe745
+compile/#119: computed names, joined as clang joins them #3f2ee4d8bb8477ab	6114260a37e81c63
 compile/#119: header names written out, a comment that runs on to the next line among them #ad72af5b74633e9d	72452f508597fd0d
 compile/#119: one file through a symbolic link and a hard link #4adfcab6f366c124	4db8b652cfac2a07
 compile/#252's review: __has_embed of files it only looks at #aa0be917eeec2922	69f33ecf1c7be8ae
@@ -927,6 +928,7 @@ compile/raw-looking warning text preserves following source #860ea692a112c309	af
 compile/redefinition with other spacing #ba7f36097cf07d8c	5f888519f34f902f
 compile/redefinitions with other spellings #1db2b96934a09117	285dc96134b72a78
 compile/repeated raw-looking direct headers use one recovery #6dcebcfd07ece9c0	3459db9d5d09cea0
+compile/replacement operators across a full token packet #a12cd3f3c214e961	64945055097ff8c5
 compile/rescanning, redefinitions and painting #a1e8f9a146f1f303	1488e4db772a6597
 compile/right shifts in #if #8c3c15c14ff8e909	79747021577353a8
 compile/several characters in a wide character constant #8e0d7f27358543f3	4f85c36bb0754637
@@ -1725,6 +1727,7 @@ print/raw-looking warning text preserves following source #860ea692a112c309	dbd2
 print/redefinition with other spacing #ba7f36097cf07d8c	67b5a02f458f289f
 print/redefinitions with other spellings #1db2b96934a09117	76eb6b6baca0f0e1
 print/repeated raw-looking direct headers use one recovery #6dcebcfd07ece9c0	9e64546837dc4b72
+print/replacement operators across a full token packet #a12cd3f3c214e961	64545963e145be21
 print/rescanning, redefinitions and painting #a1e8f9a146f1f303	4fb4140d26c8ed93
 print/right shifts in #if #8c3c15c14ff8e909	1a19f91921d9561f
 print/short wchar in #if #310ffbfa40f19291	7c941349776afaae
@@ -1897,3 +1900,15 @@ windows/windows: unit 9, window 1000	0a9c0a4c5da785ac
 windows/windows: unit 9, window 10000	0a9c0a4c5da785ac
 windows/windows: unit 9, window 4096	0a9c0a4c5da785ac
 windows/windows: unit 9, window 4097	0a9c0a4c5da785ac
+case/adjacent definitions across output, argument collection and a skipped group #a2767f945b8af2b1	f03b3db0f2b906c8
+case/poisoned and invalid paste operands on consecutive definition lines #c3dcdf24b9a7e9e9	25f874b2697d1df2
+case/unterminated comment on the last of three definition lines #6fc9f2bf46be8891	9dbe8c2540b5731e
+compile/adjacent definitions across output, argument collection and a skipped group #a2767f945b8af2b1	fc51388dc2d42388
+compile/poisoned and invalid paste operands on consecutive definition lines #c3dcdf24b9a7e9e9	680b386ac06080b2
+compile/unterminated comment on the last of three definition lines #6fc9f2bf46be8891	9dbe8c2540b5731e
+print/adjacent definitions across output, argument collection and a skipped group #a2767f945b8af2b1	c17559711c0e1c1a
+print/poisoned and invalid paste operands on consecutive definition lines #c3dcdf24b9a7e9e9	98839df14767fe29
+print/unterminated comment on the last of three definition lines #6fc9f2bf46be8891	cbf29ce484222325
+case/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	4ecf738ba6d46514
+compile/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	eb52a7eaa67433d4
+print/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	ced62257e81a847d

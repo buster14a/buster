@@ -16,7 +16,7 @@
 // The digest and count of every plan the fixtures select (tier1_select_test_digest), frozen on a tree where both host
 // paths still agreed on every plan (#2924). A change to any cover shows here; once the change is checked, set them to
 // the values test-tier1-select prints.
-#define BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST UINT64_C(0xd15b788da26467e5)
+#define BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST UINT64_C(0xc8a46f4581d7ceb2)
 #define BUSTER_TIER1_SELECT_TEST_PLANS UINT64_C(5957)
 
 typedef struct Tier1SelectTest Tier1SelectTest;
@@ -5510,7 +5510,9 @@ static void tier1_select_test_walks(Tier1SelectTest* test)
 #include "buster/compiler/tier1_compare_memory_test.c"
 #include "buster/compiler/tier1_float_select_test.c"
 #include "buster/compiler/tier1_float_blend_test.c"
+#include "buster/compiler/tier1_packed_float_test.c"
 #include "buster/compiler/tier1_copy_select_test.c"
+#include "buster/compiler/tier1_select_upper_test.c"
 #endif
 #include "buster/compiler/tier1_select_burs_test.c"
 
@@ -5553,11 +5555,13 @@ static int run_tier1_select_tests(int argc, char** argv)
             tier1_select_test_branches(&test);
             tier1_select_test_plans(&test);
             tier1_select_test_fma(&test);
+            tier1_select_test_packed_float(&test);
             tier1_select_test_resize_zero(&test);
             tier1_select_test_intrinsics(&test);
             tier1_select_test_lane_forms(&test);
             tier1_select_test_sse_vectors(&test);
             tier1_copy_select_tests(&test);
+            tier1_select_upper_tests(&test);
             tier1_select_test_memory_plans(&test);
             tier1_select_test_barrier_scan(&test);
             tier1_select_test_load_barriers(&test);

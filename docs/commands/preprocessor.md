@@ -137,8 +137,23 @@ or `test-preprocessor --tables path...`:
   - `option-refusals`: the expected refusal substring (or `-` for acceptance)
     and space-separated option arguments, with `%d` for the temporary directory.
     All rows preprocess the same `probe.c`.
+  - `named-ucns`: standard, flags (`warnings` or `-`), option arguments (or
+    `-`) and name. `ID.c` supplies the exact input bytes and `ID.expected` the
+    normalized diagnostic lines, including an empty file when none is expected.
+    The runner rejects more than 30 option arguments or expanded argument text
+    that does not fit its 16 KiB buffer; it never truncates option metadata.
+    The original 15 cases retain their order, `case.c` staging name and Clang
+    comparison. Generated Unicode boundary and scaling checks remain in C.
+    `test-preprocessor --named-ucns-only [--clang] [--fixtures DIR]` runs this
+    catalog through the same oracle loop for focused data and loader controls.
   Add ordinary cases to these catalogs. Generated stress inputs, lifetime tests
   and kernel comparisons stay in their C runners.
+
+  Frozen preprocessor expectations are read from
+  `preprocessor-kernels/digests.tsv` under the same selected fixture root.
+  An absolute `--fixtures` root therefore selects both cases and frozen
+  expectations outside the checkout. A later in-process run reloads its data;
+  it cannot reuse the previous root's catalog or digest cache.
 
 - without files, the 419 built-in cases (`pp_test_cases`), runtime data
   (#2053): `tests/preprocessor/cases/catalog.tsv` (`buster-fixtures v1
@@ -153,17 +168,13 @@ or `test-preprocessor --tables path...`:
   `--fixtures DIR`, before the checks are dealt; a malformed catalog, a
   missing file, a repeated ID, an unknown flag or tree, a file no line names
   or no case at all fails the run, and no check runs. A new case is its files
-  and its line, and rebuilds nothing. Each case is preprocessed
-  twice, the second time with `PPOptions.scalar` (since #2924 it selects
-  `pp_define`'s scalar body scan alone). They run in 32 parts, the
+  and its line, and rebuilds nothing. Each case runs with its recorded outputs and expected diagnostics. They run in 32 parts, the
   header sets below (`--clang`) in 16 and the files (below) a part each (a
   range each past 64), each part in a child process with a directory of its
   own, at most `test_process_cpus()` at once, the output in their order
   (`pp_test_children`, #465). In file mode, any completed part frees a CPU
-  for the next part while the parent collects results in input order. They must give the same stream
-  token for token (kind, flags, value and location) and the same directive
-  tables, with the expected spellings and the expected number of warnings. The
-  vectorized kernels' outputs must also give their digests in
+  for the next part while the parent collects results in input order. The fixtures check
+  token spellings and diagnostic counts. The stream and directive tables must give their digests in
   `tests/preprocessor-kernels/digests.tsv` (`pp_kernel_digest`: the stream, the
   expansion history, the directive tables and the diagnostics' counts), a line
   per kernel comparison of the built-in cases (`test-x86-target`'s `-march`
@@ -200,9 +211,13 @@ or `test-preprocessor --tables path...`:
     error with clang's note of a loose match, and a basic or control
     character's an error; in active text, a macro's definition once and an
     unused argument, `#if` and `#elif` lines, after line splices and as a
-    trigraph, beside `\u`, `\U` and UTF-8 spellings; and no error in a skipped
-    group (but a basic or control character's, which clang gives there and
-    buster doesn't, as for `\u`), a literal or a comment;
+    trigraph, beside `\u`, `\U` and UTF-8 spellings; a skipped group keeps
+    an exact name's basic or control character error, and a numeric UCN's
+    basic, control or surrogate character error, with no malformed-name or
+    incomplete-UCN diagnostics or extension warnings. Literals and comments
+    stay quiet. The raw-error
+    fixtures check their source order beside nested conditional diagnostics,
+    included files, presumed line numbers, splices and trigraphs;
   - `#embed`: its data, parameters, errors and files, and where `-E` prints it;
   - `-E`'s output modes (#1380): `-C`'s comments where clang keeps them and the
     semantics they change, `-CC`'s in replacement lists and arguments, `-dD`'s
@@ -271,7 +286,7 @@ or `test-preprocessor --tables path...`:
   end where ours do in both texts), with `--clang` its emulation of clang's
   -P printer checked on fixtures of its own, then 1,500 cases of the
   independent harness's generator in each of C17 and C23
-  (`c_preprocessor_fuzz.c`), which both kernels must give
+  (`c_preprocessor_fuzz.c`), which default and 64-byte window preparations must give
   alike (streams, directive tables, diagnostics' counts, history and both
   printers' bytes), with -P text that lexes back into the stream. Then the directive tables (#118,
   `c_preprocessor_directives_test.c`): 2,000 random sources (`--count N`,
@@ -308,10 +323,9 @@ or `test-preprocessor --tables path...`:
   where a window is cut before a long line (`pp_window_cut`), against a byte at
   a time, on random bytes ending at a `PROT_NONE` page and starting at the end
   of one, and on 9 windows worked out by hand, one faulting if the scan passes
-  its last line end; and the directives' places (`pp_directive_places`) against
-  the bit-at-a-time loop it takes for a word of more than 16, each output ending
-  at a `PROT_NONE` page; and 11 files
-  made by hand ending at a `PROT_NONE` page (#441: a `\r\n` in a block, across
+  its last line end. For the directives' places (`pp_directive_places`), tests cover every density from
+  0 to 64 set bits per word. The output must enumerate all set bits in order and fit before a
+  `PROT_NONE` page. The line-end tests also use 11 files made by hand ending at a `PROT_NONE` page (#441: a `\r\n` in a block, across
   64-byte blocks, inside a 4 KB line page and across pages, a `\r` and a `\n`
   alone, a `\r` last), whose line ends `pp_count_lines` must count from many
   starts to every end, as a count a byte at a time does (a `\r\n` at its `\n`,
@@ -320,7 +334,7 @@ or `test-preprocessor --tables path...`:
   `pp_line_of`'s lines and columns near each line end from the cursor and from
   the pages;
 - with files, each file with `-E`'s options (`-I`, `-isystem`, `-D`, `-std=`,
-  `-ffreestanding`, `-target TRIPLE`, ...), by both kernels, which must agree;
+  `-ffreestanding`, `-target TRIPLE`, ...), with the requested preparation and a second window size, which must agree;
   `--window-bytes N` (ours alone, like `--location-limit`) sends every file of
   two windows or more through windows of N bytes, so that the vectorized side's
   windowed preparation of a whole unit is compared too;
@@ -605,10 +619,15 @@ t.c:3:2: warning: hi [-W#warnings]
   declaration note does. Hints are never printed with carets disabled.
   Caller-written macro arguments remain editable, and complete expansion
   boundaries map to their invocations. An interior replacement-list token
-  has no editable caller occurrence and its hint is omitted.
+  has no editable caller occurrence and its hint is omitted. Header repairs
+  replace editable names with their delimiters; trailing directive tokens
+  receive line-comment insertions only in language modes permitting them.
+  Named Unicode escapes retain canonical suggestion text for independent
+  correction-note ranges and edits, including unevaluated strings.
 - **Generated spellings.** Pasted tokens, stringification, builtin strings and
   `_Pragma` notes show their scratch spelling, with the generated token's
-  ranges. `_Pragma` keeps its leading space and diagnostic byte offset.
+  ranges. Computed angled headers record a generated spelling only when a
+  diagnostic needs it. `_Pragma` keeps its leading space and diagnostic byte offset.
   Paste records retain both replacement-list operands, including the ends
   of a chain, so the macro note highlights the whole paste. Scratch line
   numbers identify generated buffers and are allocation-dependent; they
@@ -675,7 +694,9 @@ found; independent primary and note fix-its, inserted parentheses and
 operators, replacements and removals, multiline snippets, macro invocation
 boundaries and caller arguments, const declaration notes, generated scratch
 spellings, and declaration-visible `NULL`/`false` macro state for initializer
-suggestions. The preprocessor's private ownership regression mutates producer
+suggestions; repaired header names, directive-token comments across C90 and
+GNU modes, and named Unicode escape corrections on attached notes. The
+preprocessor's private ownership regression mutates producer
 scratch after collection, and checks immediate and queued rendering, disabled
 carets, suppressed warnings and hint isolation. Parser hints retain the completed
 type boundary for missing `sizeof` and alignment parentheses. The other oracle
@@ -688,10 +709,7 @@ refresh are in [the measurement record](https://github.com/buster14a/buster-perf
 Its invocation scripts take a separate normal shared-host lock for each command.
 
 `./build/compiler benchmark-preprocessor [--clang] [--markers] [--only
-vectorized|scalar] [--read-limit N,...] [--listing-misses N,...] [options] file...` preprocesses each file from nothing per
-run (a new intern table and preprocessor), with the vectorized kernels and again
-with `pp_define`'s scalar body scan (`--only scalar`, the one twin #2924 left in
-the preprocessor), 21 passes after a warm-up, and reports the medians of time, cycles
+vectorized|control] [--read-limit N,...] [--listing-misses N,...] [options] file...` preprocesses each file with a new intern table and preprocessor. It measures 21 passes after a warm-up and reports median time, cycles
 and instructions per input token and per output token, IPC, each phase's share
 and time (read, lex, refine, directive tables, main loop/setup), the release after the
 run (the files' mappings among it), `-E -P`'s throughput with its printing
@@ -737,17 +755,16 @@ and without it on every other run that measures the preprocessor: clang's times,
 about 6 s of the step's 12, measure clang rather than this compiler. Like the
 others, its measurements are informational.
 
-`./build/compiler benchmark-preprocessor --defines [--only vectorized|scalar]
+`./build/compiler benchmark-preprocessor --defines [--only vectorized]
 path...` times definitions and lookups alone (#121): every `.c` and `.h` file
 under the paths is read and prepared once, then each of 21 passes after a
 warm-up, file by file, defines its `#define`s, compiles its macros and looks up
-its identifiers as the main loop's runs test them, with the body scan's vector
-and scalar arms, which must make the same macros. It reports the medians in cycles per `#define`, per macro
+its identifiers as the main loop does. Each pass must reproduce the same macro digest. It reports the medians in cycles per `#define`, per macro
 compiled and per lookup. `docs/c-preprocessor.md` has the numbers for the C
 library corpus.
 
 `--guard-cost` times the vectorized kernels with the skip of guarded files and
-without it (`PPOptions.no_guard_skip`), in place of the scalar body scan: the
+without it (`PPOptions.no_guard_skip`). In this control, the
 output's tokens must be the same (#120).
 
 `--markers` runs and prints as `-E` without `-P` does: with the expansion starts
@@ -757,7 +774,7 @@ markers and reported as `-E with printing`; of the controls it takes
 `--spelling-cost` alone, and refuses `--clang`. `--spelling-cost` times the
 vectorized kernels with the printer's spellings by `pp_print_spellings`
 (`spellings`) and by its general loop for every chunk (`per-token`,
-`PPOptions.print_per_token`), in place of the scalar body scan (#649). Every run's
+`PPOptions.print_per_token`) (#649). Every run's
 warm-up print, with markers or without, must give the same bytes, whatever the
 implementation and the read limit. Both take the printer's own copies, its
 line markers' batches among them, so the two rows differ in the spellings

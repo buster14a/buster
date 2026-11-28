@@ -37,6 +37,7 @@ struct IrOptimizeTest
     // The verified optimizer's results by ir_optimize_test_compare, in order, by its scalar passes, the ones #2924 kept:
     // frozen while the vector passes were still beside them, with the default seed.
     uint64_t optimize_digest;
+    uint64_t gvn_digest;
 };
 
 #define BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS UINT64_C(0xcbf29ce484222325)
@@ -47,6 +48,7 @@ struct IrOptimizeTest
 #define BUSTER_IR_OPTIMIZE_TEST_SEED UINT64_C(139)
 #define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x5d860cd5f67a13ce)
 #define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0xfb593fcec3c4c344)
+#define BUSTER_IR_OPTIMIZE_TEST_GVN_DIGEST UINT64_C(0x1a6c715c7d33b026)
 #define BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST UINT64_C(0x292b130a5600b0e5)
 
 static void ir_optimize_test_expect(IrOptimizeTest* test, bool condition, const char* description)
@@ -534,6 +536,33 @@ static IrOptimizeExecution ir_optimize_test_execute_table(const IrFunction* f, A
                     const __int128 modulus = (__int128)1 << width;
                     const __int128 signed_value = values[a] >= modulus / 2 ? (__int128)values[a] - modulus : (__int128)values[a];
                     value = (uint64_t)signed_value;
+                } break;
+                case IR_SITOFP:
+                case IR_UITOFP:
+                {
+                    const uint32_t width = ir_type_bits[f->type[a]];
+                    if (width > 64 || (f->type[i] != IR_F32 && f->type[i] != IR_F64))
+                    {
+                        execution.status = 4;
+                        folded = false;
+                    }
+                    else
+                    {
+                        const __int128 modulus = (__int128)1 << width;
+                        const int64_t signed_value = (int64_t)(values[a] >= modulus / 2 ? (__int128)values[a] - modulus : (__int128)values[a]);
+                        if (f->type[i] == IR_F32)
+                        {
+                            const float number = op == IR_SITOFP ? (float)signed_value : (float)values[a];
+                            uint32_t bits = 0;
+                            memcpy(&bits, &number, sizeof(bits));
+                            value = bits;
+                        }
+                        else
+                        {
+                            const double number = op == IR_SITOFP ? (double)signed_value : (double)values[a];
+                            memcpy(&value, &number, sizeof(value));
+                        }
+                    }
                 } break;
                 case IR_ICMP:
                 {
@@ -2037,6 +2066,71 @@ static void ir_optimize_memory_tests(IrOptimizeTest* test);
 
 #include "tier1_schedule_ir_test.c"
 
+// A newly executable block can land on either side of the ring's wrap, with some of its
+// instructions already in the main or deferred queue. A second edge activates only leading phis.
+static void ir_optimize_test_sccp_queue(IrOptimizeTest* test)
+{
+    const uint32_t sizes[] = {1, 2, 15, 16, 17, 31, 32, 33, 64, 65};
+    for (uint32_t size = 0; size < BUSTER_ARRAY_LENGTH(sizes); size += 1)
+    {
+        const uint32_t count = sizes[size];
+        uint32_t offsets[] = {0, 3, 3 + count};
+        const uint32_t capacity = offsets[2];
+        uint8_t operations[68] = {0};
+        const IrFunction function = {.block_count = 2, .instruction_count = capacity, .block_offsets = offsets, .op = operations};
+        for (uint32_t phis = 0; phis <= count; phis += 1)
+        {
+            memset(operations + 3, IR_PHI, phis);
+            memset(operations + 3 + phis, IR_COPY, count - phis);
+            for (uint32_t tail = 0; tail < capacity; tail += 1)
+            {
+                for (uint32_t phi_only = 0; phi_only < 2; phi_only += 1)
+                {
+                    uint8_t queued[69] = {0};
+                    uint32_t queue[69];
+                    memset(queue, 0xff, sizeof(queue));
+                    uint32_t active = 0;
+                    for (uint32_t i = 0; i < capacity; i += 1)
+                    {
+                        queued[i] = i % 5 == 2 || (i < 3 + phis && i >= 3 && i % 7 == 4);
+                        active += i % 5 == 2;
+                    }
+                    const uint32_t head = (tail + capacity - active) % capacity;
+                    uint32_t at = head;
+                    for (uint32_t i = 0; i < capacity; i += 1)
+                    {
+                        if (i % 5 == 2)
+                        {
+                            queue[at] = i;
+                            at = (at + 1) % capacity;
+                        }
+                    }
+                    uint8_t expected_queued[69];
+                    uint32_t expected_queue[69];
+                    memcpy(expected_queue, queue, sizeof(queue));
+                    memcpy(expected_queued, queued, sizeof(queued));
+                    uint32_t added = 0;
+                    for (uint32_t i = 3; i < (phi_only ? 3 + phis : capacity); i += 1)
+                    {
+                        if (expected_queued[i] == 0)
+                        {
+                            expected_queued[i] = 1;
+                            expected_queue[at] = i;
+                            at = (at + 1) % capacity;
+                            added += 1;
+                        }
+                    }
+                    IrOptimizeWork work = {.function = &function, .queued = queued, .queue = queue, .head = head, .tail = tail, .queued_count = active};
+                    ir_optimize_enqueue_block(&work, 1, phi_only != 0);
+                    ir_optimize_test_expect(test, work.tail == at && work.head == head && work.queued_count == active + added &&
+                                            memcmp(queued, expected_queued, sizeof(queued)) == 0 && memcmp(queue, expected_queue, sizeof(queue)) == 0,
+                                            "SCCP enqueues eligible instructions once in order and stays inside the ring");
+                }
+            }
+        }
+    }
+}
+
 static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
 {
     IrOptimizeTest test = {
@@ -2077,6 +2171,7 @@ static __attribute__((unused)) int run_ir_optimize_tests(int argc, char** argv)
         const uint64_t seed = test.random;
         ir_optimize_test_folds(&test);
         ir_optimize_test_fold_guards(&test);
+        ir_optimize_test_sccp_queue(&test);
         ir_optimize_test_ir(&test);
         ir_optimize_test_layout(&test);
         ir_optimize_test_simd(&test);
