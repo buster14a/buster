@@ -5954,35 +5954,49 @@ struct Tier1SelectAddress
     bool rip;
 };
 
-// A register-register LEA can encode one operand's multiplication in its SIB byte (#2700). Both operations have
-// the addition's width, so wrapping the product before the addition gives the same low 32 or 64 bits.
-static void tier1_select_product_index(const Tier1SelectForest* forest, uint32_t node, Tier1SelectPattern* lea)
+static void tier1_select_lea_index(Tier1SelectPattern* lea, uint32_t base, uint32_t index, uint8_t scale)
+{
+    // Using the index twice for 2*x allows a disp8 instead of the index-only form's mandatory disp32.
+    const bool twice = base == BUSTER_IR_NONE && scale == 1 && lea->displacement == (int8_t)lea->displacement;
+    lea->values[0] = twice ? index : base;
+    lea->values[1] = index;
+    lea->scale = twice ? 0 : scale;
+}
+
+// A shift or a power-of-two multiply can supply the SIB scale. The addition's width preserves the low 32 or 64 bits.
+static bool tier1_select_scaled_index(const Tier1SelectForest* forest, uint32_t node, uint32_t product, uint32_t base, Tier1SelectPattern* lea)
 {
     const IrFunction* function = forest->function;
-    for (uint32_t side = 0; side < 2; side += 1)
+    const uint32_t op = function->op[product];
+    bool scaled = false;
+    if ((op == IR_MUL || op == IR_SHL) && tier1_select_tree_child(forest, node, product))
     {
-        const uint32_t product = lea->values[1 - side];
-        if (function->op[product] == IR_MUL && tier1_select_tree_child(forest, node, product))
+        uint32_t index = function->a[product];
+        uint32_t factor = function->b[product];
+        if (op == IR_MUL && function->op[factor] != IR_CONST)
         {
-            uint32_t index = function->a[product];
-            uint32_t factor = function->b[product];
-            if (function->op[factor] != IR_CONST)
+            factor = index;
+            index = function->b[product];
+        }
+        uint64_t value = 0;
+        if (tier1_select_constant(function, factor, &value))
+        {
+            const uint64_t scale = op == IR_MUL ? tier1_select_log2(value) : value;
+            scaled = scale >= 1 && scale <= 3;
+            if (scaled)
             {
-                factor = index;
-                index = function->b[product];
-            }
-            uint64_t value = 0;
-            if (tier1_select_constant(function, factor, &value) && (value == 2 || value == 4 || value == 8))
-            {
-                lea->values[0] = lea->values[side];
-                lea->values[1] = index;
-                lea->scale = (uint8_t)tier1_select_log2(value);
+                tier1_select_lea_index(lea, base, index, (uint8_t)scale);
                 tier1_select_fold(forest, node, product, lea);
                 tier1_select_fold(forest, node, factor, lea);
-                break;
             }
         }
     }
+    return scaled;
+}
+
+static bool tier1_select_sum_index(const Tier1SelectForest* forest, uint32_t node, uint32_t left, uint32_t right, Tier1SelectPattern* lea)
+{
+    return tier1_select_scaled_index(forest, node, right, left, lea) || tier1_select_scaled_index(forest, node, left, right, lea);
 }
 
 // An address's index through single-use I64 arithmetic in its block, at most BUSTER_TIER1_SELECT_WALK nodes: additions
@@ -7548,7 +7562,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             lea.intrinsic_cost = 1;
             if (function->op[b] == IR_MUL || function->op[a] == IR_MUL)
             {
-                tier1_select_product_index(forest, node, &lea);
+                tier1_select_sum_index(forest, node, a, b, &lea);
             }
             tier1_select_add_candidate(forest, node, &candidates, lea);
         }
@@ -7580,6 +7594,20 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
                 folded.rule = TIER1_RULE_LEA_ADD;
                 folded.displacement = (int32_t)immediate;
                 folded.intrinsic_cost = 1;
+                if (folded.displacement != 0 && tier1_select_tree_child(forest, node, other))
+                {
+                    if (function->op[other] == IR_ADD)
+                    {
+                        if (tier1_select_sum_index(forest, node, function->a[other], function->b[other], &folded))
+                        {
+                            tier1_select_fold(forest, node, other, &folded);
+                        }
+                    }
+                    else
+                    {
+                        tier1_select_scaled_index(forest, node, other, BUSTER_IR_NONE, &folded);
+                    }
+                }
                 tier1_select_add_candidate(forest, node, &candidates, folded);
             }
         }
@@ -7615,9 +7643,13 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             {
                 Tier1SelectPattern folded = base;
                 folded.rule = TIER1_RULE_LEA_SHIFT;
-                folded.values[0] = other_node;
-                folded.values[1] = function->a[shift_node];
-                folded.scale = (uint8_t)shift;
+                const bool displaced = shift != 0 && have_constant && constant == other_node && immediate != 0 && tier1_select_immediate_fits(width, immediate);
+                folded.displacement = displaced ? (int32_t)immediate : 0;
+                tier1_select_lea_index(&folded, displaced ? BUSTER_IR_NONE : other_node, function->a[shift_node], (uint8_t)shift);
+                if (displaced)
+                {
+                    tier1_select_fold(forest, node, other_node, &folded);
+                }
                 folded.intrinsic_cost = 1;
                 tier1_select_fold(forest, node, shift_node, &folded);
                 tier1_select_fold(forest, node, function->b[shift_node], &folded);
@@ -8848,15 +8880,17 @@ static X86Instruction tier1_select_memory_holes(const Tier1SelectPattern* patter
 {
     const uint32_t index = pattern->values[first + 1];
     const bool rip = pattern->rip && pattern->stack_object != BUSTER_IR_NONE;
+    const bool index_only = pattern->stack_object == BUSTER_IR_NONE && pattern->values[first] == BUSTER_IR_NONE && index != BUSTER_IR_NONE;
     const X86Instruction result =
     {
         .displacement = pattern->displacement,
         // A frame object's base is the frame's base register, which the consumer sets at emission with the object's
         // offset (tier1_emit_cfg.c): until then the stack pointer's, as the object's lea's is. A symbol's operand is
         // rip-relative (#2573), whose displacement the consumer moves into its reference's addend.
-        .rm = pattern->stack_object != BUSTER_IR_NONE ? (rip ? 0 : X86_REGISTER_RSP) : registers[pattern->values[first]],
+        .rm = pattern->stack_object != BUSTER_IR_NONE ? (rip ? 0 : X86_REGISTER_RSP) : index_only ? 0 : registers[pattern->values[first]],
         .index = index == BUSTER_IR_NONE || rip ? 0 : registers[index],
-        .mode = rip ? BUSTER_X86_MEMORY_RIP : index == BUSTER_IR_NONE ? BUSTER_X86_MEMORY_BASE : (uint8_t)BUSTER_X86_MEMORY_BASE_INDEX(pattern->scale),
+        .mode = rip ? BUSTER_X86_MEMORY_RIP : index == BUSTER_IR_NONE ? BUSTER_X86_MEMORY_BASE :
+                index_only ? (uint8_t)BUSTER_X86_MEMORY_INDEX(pattern->scale) : (uint8_t)BUSTER_X86_MEMORY_BASE_INDEX(pattern->scale),
     };
     return result;
 }
