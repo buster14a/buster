@@ -6834,6 +6834,9 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
     uint32_t gp_idx = has_sret ? 1u : 0u;
     uint32_t fp_idx = 0u;
     int32_t stk_cur = 0;
+    // #3703: the kinds of place the arguments take, bit 1 << kind each: a pass below runs where its kinds are there (most
+    // calls have no stack or XMM argument).
+    uint32_t kinds = 0;
 
     for (uint32_t i = 0; i < argc; i += 1)
     {
@@ -6850,6 +6853,7 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
                 const uint32_t nfp = (rct->abi_lo == FABI_SSE ? 1u : 0u) + (rct->abi_hi == FABI_SSE ? 1u : 0u);
                 if (gp_idx + ngp <= 6u && fp_idx + nfp <= 8u)
                 {
+                    kinds |= 1u << 3u;
                     locs[i].kind = 3u; // register struct (1 or 2 eightbytes)
                     locs[i].c0 = rct->abi_lo;
                     locs[i].c1 = rct->abi_hi;
@@ -6875,11 +6879,13 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
             if (gp_idx < 6u) { locs[i].kind = 1u; locs[i].r0 = abi_gp[gp_idx++]; }
             else { locs[i].kind = 5u; locs[i].stk_off = stk_cur; stk_cur += 8; }
         }
+        kinds |= 1u << locs[i].kind;
     }
     if (stk_cur > cc->cur_max_call_stack) { cc->cur_max_call_stack = stk_cur; }
 
     // Pass 1: Store all stack arguments into `[rsp + stk_off]` first (uses RAX/R10/R11/XMM0 freely!)
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t stack_kinds = (1u << 4u) | (1u << 5u);
+    for (uint32_t i = 0; i < argc && (kinds & stack_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 4u)
         {
@@ -6907,7 +6913,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
 
     // Pass 2: Load all XMM register arguments (including SSE eightbytes of small structs)
     uint8_t loaded_xmm = 0;
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t xmm_kinds = (1u << 2u) | (1u << 3u);
+    for (uint32_t i = 0; i < argc && (kinds & xmm_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 2u)
         {
@@ -6946,7 +6953,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
         x86_lea(obj, FREG_RDI, FREG_RBP, sret_slot);
         loaded_gp |= (1u << FREG_RDI);
     }
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t gp_kinds = (1u << 1u) | (1u << 3u);
+    for (uint32_t i = 0; i < argc && (kinds & gp_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 1u)
         {
@@ -12659,13 +12667,21 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     }
 
     // 2. Align .text to 16 bytes and emit prologue (`push rbp; mov rbp, rsp; sub rsp, imm32`)
-    while ((obj->text.len & 15u) != 0) { x86_u8(obj, 0x90u); }
-    const uint32_t func_start = obj->text.len;
-    x86_push(obj, FREG_RBP);                 // 55
-    x86_mov_rr(obj, true, FREG_RBP, FREG_RSP); // 48 89 E5
-    x86_u8(obj, 0x48u); x86_u8(obj, 0x81u); x86_u8(obj, 0xecu); // sub rsp, imm32
-    const uint32_t sub_rsp_patch = obj->text.len;
-    x86_u32(obj, 0u);
+    // The nops to 16 bytes, two words of them, and `push rbp` (55), `mov rbp, rsp` (48 89 E5) and `sub rsp, imm32`
+    // (48 81 EC), the frame's size patched at the end: one cursor test.
+    uint8_t* prologue = fast_text_begin(obj);
+    const uint32_t padding = (0u - fast_text_offset(obj, prologue)) & 15u;
+    const uint64_t nops = UINT64_C(0x9090909090909090);
+    memcpy(prologue, &nops, 8);
+    memcpy(prologue + 8, &nops, 8);
+    prologue += padding;
+    const uint32_t func_start = fast_text_offset(obj, prologue);
+    const uint64_t frame_head = UINT64_C(0x00ec8148e5894855);
+    memcpy(prologue, &frame_head, 8);
+    const uint32_t zero = 0;
+    memcpy(prologue + 7, &zero, 4);
+    const uint32_t sub_rsp_patch = func_start + 7u;
+    fast_text_end(obj, prologue + 11);
 
     // 3. Reset per-function state
     cc->cur_func_sym = sym_idx;
@@ -13784,7 +13800,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         fast_obj_patch_func_jumps(obj);
         if (obj->overflow) { fast_cc_bail(cc, "object buffer overflow"); }
 
-        const uint32_t func_size = obj->text.len - func_start;
+        const uint32_t func_size = fast_text_offset(obj, obj->text_at) - func_start;
         if (obj->fde_count < obj->fde_cap)
         {
             obj->fdes[obj->fde_count++] = (FastFuncFDE){ .text_off = func_start, .text_size = func_size };
