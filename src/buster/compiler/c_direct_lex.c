@@ -1074,10 +1074,26 @@ static const uint8_t* fast_skip_block_comment(const uint8_t* p, const uint8_t* e
     return result;
 }
 
-// Skip // ... up to (but NOT consuming) the terminating '\n' (or end). Respects backslash-newline line splices.
+// Whether the newline at `nl` ends a line splice: a backslash before it, with blanks (' ', '\t', '\f', '\v') and a '\r'
+// right before the newline between them, as the full pipeline's lexer reads one (c_lexer.c's escaped_newline_size,
+// which clang reads too, with a warning the full pipeline doesn't give). Looks back no further than `start`.
+static inline bool fast_newline_spliced(const uint8_t* start, const uint8_t* nl)
+{
+    const uint8_t* q = nl;
+    q -= q > start && q[-1] == '\r' ? 1 : 0;
+    while (q > start && (q[-1] == ' ' || q[-1] == '\t' || q[-1] == '\f' || q[-1] == '\v'))
+    {
+        q -= 1;
+    }
+    return q > start && q[-1] == '\\';
+}
+
+// Skip // ... up to (but NOT consuming) the terminating '\n' (or end), from `p` right after the "//". A newline that
+// ends a line splice, blanks between its backslash and it too (#3716), goes on with the comment.
 static const uint8_t* fast_skip_line_comment(const uint8_t* p, const uint8_t* end, uint32_t* line_count)
 {
     const __m512i v_nl = _mm512_set1_epi8('\n');
+    const uint8_t* const start = p;
     uint32_t lines = *line_count;
     while (p < end)
     {
@@ -1088,34 +1104,12 @@ static const uint8_t* fast_skip_line_comment(const uint8_t* p, const uint8_t* en
         bool done = false;
         while (nls != 0)
         {
-            const uint32_t pos = (uint32_t)__builtin_ctzll(nls);
-            const uint8_t* nl = p + pos;
-            // Check for line splice (\ followed by optional \r before \n)
-            const uint8_t* prev = nl;
-            if (prev > p && prev[-1] == '\r')
-            {
-                prev -= 1;
-            }
-            if (prev > p && prev[-1] == '\\')
+            const uint8_t* nl = p + __builtin_ctzll(nls);
+            if (fast_newline_spliced(start, nl))
             {
                 lines += 1u;
                 nls &= nls - 1u;
                 continue;
-            }
-            // Also check boundary splice at pos == 0 or pos == 1
-            if (pos <= 1u && nl > p - 2)
-            {
-                const uint8_t* check = nl - 1;
-                if (*check == '\r')
-                {
-                    check -= 1;
-                }
-                if (*check == '\\')
-                {
-                    lines += 1u;
-                    nls &= nls - 1u;
-                    continue;
-                }
             }
             p = nl;
             done = true;
@@ -2051,8 +2045,10 @@ static const uint8_t* fast_scan_string_close(const uint8_t* p, const uint8_t* en
     return p;
 }
 
-// Lex string literal starting at '"' using AVX-512 to scan for '"' or '\' or '\n'
-static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* end, uint32_t flags_in, uint16_t prefix_kind)
+// Lex string literal starting at '"' using AVX-512 to scan for '"' or '\' or '\n'. The line splices inside it are
+// added to *line_count (#3716): the readers that move f's text position past the literal count its lines by it, and
+// the others (the window's emitter and its bulk conversion) by fast_pp_sync_file's count of the text's newlines.
+static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* end, uint32_t flags_in, uint16_t prefix_kind, uint32_t* line_count)
 {
     p += 1; // skip opening '"'
     const uint8_t* const start = p;
@@ -2092,6 +2088,7 @@ static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* en
             const uint8_t* q = start;
             const uint8_t* const q_end = start + raw_len;
             bool ok = true;
+            uint32_t splices = 0;
             while (q < q_end && ok)
             {
                 if (*q == '\\')
@@ -2100,6 +2097,7 @@ static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* en
                     if (q < q_end && (*q == '\n' || (*q == '\r' && q + 1 < q_end && q[1] == '\n')))
                     {
                         q += *q == '\r' ? 2 : 1;
+                        splices += 1u;
                     }
                     else
                     {
@@ -2118,6 +2116,7 @@ static FastLexed fast_lex_string(FastPP* pp, const uint8_t* p, const uint8_t* en
             {
                 fast_pp_bail(pp, "bad string escape");
             }
+            *line_count += splices;
             dst[out_len] = '\0';
             pp->lit_bytes_used += out_len + 1u;
             const uint32_t idx = pp->lit_count++;
@@ -2469,13 +2468,13 @@ static BUSTER_DIRECT_HOT const uint8_t* fast_lex_one(FastPP* pp, const uint8_t* 
             if (p + 1 < end && (c == 'L' || c == 'u' || c == 'U') && (p[1] == '"' || p[1] == '\''))
             {
                 const uint16_t pk = c == 'L' ? 1u : c == 'u' ? 2u : 3u;
-                literal = p[1] == '"' ? fast_lex_string(pp, p + 1, end, flags, pk) : fast_lex_char(pp, p + 1, end, flags, pk);
+                literal = p[1] == '"' ? fast_lex_string(pp, p + 1, end, flags, pk, line_count) : fast_lex_char(pp, p + 1, end, flags, pk);
                 is_literal = true;
                 break;
             }
             if (c == 'u' && p + 2 < end && p[1] == '8' && (p[2] == '"' || p[2] == '\''))
             {
-                literal = p[2] == '"' ? fast_lex_string(pp, p + 2, end, flags, 4u) : fast_lex_char(pp, p + 2, end, flags, 4u);
+                literal = p[2] == '"' ? fast_lex_string(pp, p + 2, end, flags, 4u, line_count) : fast_lex_char(pp, p + 2, end, flags, 4u);
                 is_literal = true;
                 break;
             }
@@ -2523,7 +2522,7 @@ static BUSTER_DIRECT_HOT const uint8_t* fast_lex_one(FastPP* pp, const uint8_t* 
         }
         if (c == '"')
         {
-            literal = fast_lex_string(pp, p, end, flags, 0);
+            literal = fast_lex_string(pp, p, end, flags, 0, line_count);
             is_literal = true;
             break;
         }
@@ -2781,7 +2780,10 @@ static inline __attribute__((always_inline)) uint8_t fast_pp_skip_inactive_in(Fa
                 __m512i opaque = v;
                 __asm__("" : "+v"(opaque));
                 const __mmask64 marks = _mm512_cmpeq_epi8_mask(opaque, v_hash) | _mm512_cmpeq_epi8_mask(opaque, v_slash) | backslash;
-                const uint64_t misread = (((spliced << 1) | lead) & marks) | lead_on | run_out | (spliced >> 63) | (heads & 2u);
+                // A literal's taint ends at a newline no backslash precedes (above), which misreads a literal that a splice
+                // with blanks or "\r\n" carries on to the next line (#3716): a tainted backslash before a blank is an
+                // event too, and the literal is scanned again from its line's start.
+                const uint64_t misread = (((spliced << 1) | lead) & marks) | lead_on | run_out | (spliced >> 63) | (heads & 2u) | (heads & blank & tainted);
                 ucns |= misread != 0 ? heads : 0u;
             }
             raws = 0;
@@ -2872,18 +2874,23 @@ static inline __attribute__((always_inline)) uint8_t fast_pp_skip_inactive_in(Fa
                     s += 1;
                     while (s < end && *s != quote_char && *s != '\n')
                     {
-                        if (*s == '\\' && s + 1 < end && (fast_char_class[s[1]] & 8u) != 0)
+                        if (*s == '\\')
                         {
-                            // #3577: a splice with blanks or "\r\n" before its newline goes on too.
+                            // #3577, #3716: a line splice goes on, with blanks or "\r\n" before its newline too; any other
+                            // backslash escapes the character after it, past any splices between them (`\\` and a newline
+                            // is an escape and a splice).
                             uint32_t splice_lines = 0;
                             const uint8_t* const joined = fast_pass_splices(s, end, &splice_lines);
+                            if (joined == s)
+                            {
+                                s = fast_pass_splices(s + 1, end, &splice_lines);
+                                s += s < end && *s != '\n' ? 1 : 0;
+                            }
+                            else
+                            {
+                                s = joined;
+                            }
                             line += splice_lines;
-                            s = joined != s ? joined : s + 2;
-                        }
-                        else if (*s == '\\' && s + 1 < end)
-                        {
-                            if (s[1] == '\n') { line += 1u; }
-                            s += 2;
                         }
                         else
                         {
@@ -6199,7 +6206,9 @@ static bool fast_pp_simple_defines(FastPP* pp, FastIncludeFile* f)
         }
         else if (form == 4u)
         {
-            const FastLexed lexed = fast_lex_string(pp, body, end, 0, 0);
+            // A body the scan above took has no backslash, so no line splice.
+            uint32_t no_lines = 0;
+            const FastLexed lexed = fast_lex_string(pp, body, end, 0, 0, &no_lines);
             tok = lexed.tok;
             token_end = lexed.p;
         }
@@ -6697,9 +6706,11 @@ static inline void fast_pp_emit_soa(FastPP* pp, FastTok tok)
             fast_pp_bail(pp, "character constant of a type other than int");
         }
     }
-    else if (kind == FTOK_STR_LIT && tok.extra >= 1u && tok.extra <= 3u)
+    else if (kind == FTOK_STR_LIT && tok.extra >= 1u && (tok.extra <= 3u || pp->c23))
     {
-        fast_pp_bail(pp, "wide string literal");
+        // L, u and U strings, and (#3716) C23's u8 strings, whose type is char8_t's (unsigned char) array where the
+        // generator's would be plain char's: another value for a byte of 128 and more, and -Wpointer-sign.
+        fast_pp_bail(pp, tok.extra <= 3u ? "wide string literal" : "C23 u8 string literal");
         return;
     }
     const uint32_t idx = pp->out_count++;
@@ -7194,12 +7205,24 @@ static BUSTER_DIRECT_HOT void fast_pp_lex_window(FastPP* pp, const FastIncludeFi
         break;
     }
 
-    // A window never ends inside a run: one that goes on is lexed again by the next window.
-    if (run_carry != 0)
+    // A window never ends inside a run: one that goes on is lexed again by the next window. Nor where the byte after
+    // its last block may go on with the run before it, which only the window's decision for that byte asks (#3716): a
+    // literal's prefix before its quote (`u8` then `"`), a spliced identifier or number, a number's digit separator. The
+    // window's end there (the file's last 79 bytes, or its span or capacity) leaves the run to the reader after it, with
+    // that byte.
+    const bool joins = (stop == BUSTER_FWIN_STOP_TAIL || stop == BUSTER_FWIN_STOP_CAPACITY) && off != first_off && off < size && open_start >= first_off &&
+                       (fast_char_class[base[off - 1u]] & 1u) != 0 && (base[off] == '"' || base[off] == '\'' || base[off] == '\\');
+    if (run_carry != 0 || joins)
     {
         n -= 1u;
         off = open_start;
         bol = false;
+    }
+    // A run that fills a window's span (an identifier or a number of 64 KB) is fast_lex_one's: the next window would
+    // start where this one did, and lex it again forever (#3716).
+    if (off == first_off && stop == BUSTER_FWIN_STOP_CAPACITY)
+    {
+        stop = BUSTER_FWIN_STOP_SCALAR;
     }
 
     w->count = n;
@@ -7260,8 +7283,9 @@ static inline bool fast_pp_window_seek(FastPP* pp, const FastIncludeFile* f)
     return covers;
 }
 
-// The window's token `t` as fast_lex_one gives it, with `flags`; `*out_end` is where its text ends.
-static FastTok fast_pp_window_tok(FastPP* pp, const FastIncludeFile* f, uint32_t t, uint32_t flags, const uint8_t** out_end)
+// The window's token `t` as fast_lex_one gives it, with `flags`; `*out_end` is where its text ends, and a string's line
+// splices are added to *line_count (#3716).
+static FastTok fast_pp_window_tok(FastPP* pp, const FastIncludeFile* f, uint32_t t, uint32_t flags, const uint8_t** out_end, uint32_t* line_count)
 {
     const FastWindow* const w = &pp->win;
     const uint8_t* const s = f->base + w->origin + w->starts[t];
@@ -7292,7 +7316,7 @@ static FastTok fast_pp_window_tok(FastPP* pp, const FastIncludeFile* f, uint32_t
     }
     else if (kind == FTOK_STR_LIT)
     {
-        const FastLexed lexed = fast_lex_string(pp, s, f->end, flags, 0);
+        const FastLexed lexed = fast_lex_string(pp, s, f->end, flags, 0, line_count);
         tok = lexed.tok;
         text_end = lexed.p;
     }
@@ -7416,7 +7440,9 @@ static void fast_pp_window_convert(FastPP* pp, const FastIncludeFile* f, uint32_
             }
             else if (kind == FTOK_STR_LIT)
             {
-                tok = fast_lex_string(pp, s, f->end, flags, 0).tok;
+                // Its lines are fast_pp_sync_file's, where the text's position is brought up past it.
+                uint32_t synced_lines = 0;
+                tok = fast_lex_string(pp, s, f->end, flags, 0, &synced_lines).tok;
             }
             else
             {
@@ -7580,7 +7606,7 @@ static BUSTER_DIRECT_HOT void fast_pp_read_tok(FastPP* pp, FastIncludeFile* f, b
                 {
                     const uint8_t* text_end = s;
                     f->line += newlines;
-                    *out_tok = fast_pp_window_tok(pp, f, t, flags, &text_end);
+                    *out_tok = fast_pp_window_tok(pp, f, t, flags, &text_end, &f->line);
                     f->ptr = text_end;
                     f->at_bol = false;
                     w->pos = t + 1u;
@@ -8077,7 +8103,9 @@ static BUSTER_DIRECT_HOT void fast_pp_emit_window(FastPP* pp, FastIncludeFile* f
             }
             else if (kind == FTOK_STR_LIT || kind == FTOK_CHAR_LIT)
             {
-                const FastLexed lexed = kind == FTOK_STR_LIT ? fast_lex_string(pp, s, f->end, 0, 0) : fast_lex_char(pp, s, f->end, 0, 0);
+                // Its lines are fast_pp_sync_file's, where the text's position is brought up past it.
+                uint32_t synced_lines = 0;
+                const FastLexed lexed = kind == FTOK_STR_LIT ? fast_lex_string(pp, s, f->end, 0, 0, &synced_lines) : fast_lex_char(pp, s, f->end, 0, 0);
                 pp->out_count = out_count + k;
                 fast_pp_emit_soa(pp, lexed.tok);
             }

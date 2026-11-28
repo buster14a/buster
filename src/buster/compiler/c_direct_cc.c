@@ -10539,13 +10539,13 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_token(const uint8_t* p, 
         }
         else if (c == '/' && c1 == '/')
         {
-            // To its newline, which no backslash before it splices to the next line.
+            // To its newline, which no backslash before it splices to the next line (with blanks between them too, #3716).
             const uint8_t* q = p + 2;
             while (q < end && q[0] != '\n')
             {
                 q += 1;
             }
-            ok = q < end && q[-1] != '\\' && !(q[-1] == '\r' && q[-2] == '\\');
+            ok = q < end && !fast_newline_spliced(p + 2, q);
             p = q;
         }
         else
@@ -10667,8 +10667,8 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_line_end(const uint8_t* 
             {
                 q += 1;
             }
-            // A backslash before its newline splices the next line to it.
-            p = q < end && q[-1] != '\\' && !(q[-1] == '\r' && q[-2] == '\\') ? q : NULL;
+            // A backslash before its newline splices the next line to it (with blanks between them too, #3716).
+            p = q < end && !fast_newline_spliced(p + 2, q) ? q : NULL;
         }
         else if (quotes && (c == '"' || c == '\''))
         {

@@ -4375,6 +4375,132 @@ static bool c_direct_test_skipped_splices(const char* obj_path)
     return ok;
 }
 
+// The front's readings that two fronts run on random texts found wrong (#3716), each where the window's blocks and the
+// file's last 79 bytes (fast_lex_one's) fall at every offset of it.
+static bool c_direct_test_front_readings(const char* obj_path)
+{
+    bool ok = true;
+    // A string's line splices are lines, where fast_lex_one lexes the string (a file's last bytes, a macro's argument
+    // read a token at a time: a string longer than a window's length byte holds) as where the window does.
+    static const char* const lines[] = {
+        "int c = (int)sizeof(\"ab\\\ncd\") * 0 + __LINE__;\n/*%*s*/\n",
+        "int c = (int)sizeof(\"ab\\\r\ncd\" \"e\\\nf\") * 0 + __LINE__;\n/*%*s*/\n",
+        "#define M(x) x\nint c = M((int)sizeof(\"%0300d\\\n%0300d\")) * 0 + __LINE__;\n/*%*s*/\n",
+    };
+    static const uint32_t expected_lines[] = { 2u, 3u, 3u };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(lines) / sizeof(lines[0])); i += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[1024];
+            if (i == 2u)
+            {
+                snprintf(source, sizeof(source), lines[i], 0, 0, (int)pad, "");
+            }
+            else
+            {
+                snprintf(source, sizeof(source), lines[i], (int)pad, "");
+            }
+            ok = c_direct_test_compile_source_keep(source, obj_path, NULL, 0, NULL, NULL, NULL) && c_direct_test_data_word(obj_path) == expected_lines[i];
+            unlink(obj_path);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: the line after a spliced string, source %u, %u bytes after it\n", i, pad);
+            }
+        }
+    }
+    // A skipped group's literal that a splice carries on to the next line hides the comment's start there, after a token
+    // (the line's first byte after the splice was decided already), with blanks or "\r\n" between the backslash and the
+    // newline, and after an escaped backslash: the group ends at its #else.
+    static const char* const forms[] = { "\\\r\n", "\\ \n", "\\\t \r\n", "\\\\\\\n", "\\\\\\ \n" };
+    static const char* const skipped[] = {
+        "#if 0\n%*s\"x%sy /*\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return q; }\n",
+        "#if 0\n%*sx '%sy /* '\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return q; }\n",
+    };
+    const CDirectTestMode modes[] = { { 0 }, { .raw_strings = 1 } };
+    for (uint32_t m = 0; ok && m < 2u; m += 1)
+    {
+        for (uint32_t form = 0; ok && form < (uint32_t)(sizeof(forms) / sizeof(forms[0])); form += 1)
+        {
+            for (uint32_t s = 0; ok && s < (uint32_t)(sizeof(skipped) / sizeof(skipped[0])); s += 1)
+            {
+                for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+                {
+                    char source[512];
+                    snprintf(source, sizeof(source), skipped[s], (int)pad, "", forms[form]);
+                    ok = c_direct_test_compile_mode(source, obj_path, 0, NULL, NULL, modes[m]);
+                    if (!ok)
+                    {
+                        fprintf(stderr, "test-direct: a skipped literal's splice, mode %u, form %u, source %u, after %u blanks\n", m, form, s, pad);
+                    }
+                }
+            }
+        }
+    }
+    // A literal's prefix whose last byte ends the window's last block, its quote the next byte: one literal.
+    static const char* const prefixed[] = {
+        "int a0; int a1; int a2; int a3; int a4; int a5;\n%*s\nconst char* s = u8\"abcdefghijklmn\";\nint f(void) { return s[0]; }\n",
+        "int a0; int a1; int a2;\n%*s\nint f(void) { return u8\"ab\"[1] + (int)sizeof(u8\"abcdefghijklmnop\"); }\n",
+    };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(prefixed) / sizeof(prefixed[0])); i += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), prefixed[i], (int)pad, "");
+            ok = c_direct_test_compile_source(source, obj_path, 0, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a literal's prefix at the window's last block, source %u, after %u blanks\n", i, pad);
+            }
+        }
+    }
+    // A line comment that a backslash, blanks and a newline splice goes on to the next line: in text, at a file's end,
+    // on a directive's line and in a skipped group (Z is no name, and a second #endif none of its own).
+    static const char* const comments[] = {
+        "int a; // c \\ \nint b = Z;\nint q = 1;\nint f(void) { return q; }\n/*%*s*/\n",
+        "int a; // c \\\t \r\nint b = Z;\nint q = 1;\nint f(void) { return q; }\n/*%*s*/\n",
+        "#define X 1 // c \\ \nint b = Z;\nint f(void) { return X; }\n/*%*s*/\n",
+        "#if 0\n// c \\ \n#endif\n#endif\nint f(void) { return 0; }\n/*%*s*/\n",
+        "int q = 1;\nint f(void) { return q; }\n/*%*s*/ // c \\  \nint b = Z;\n",
+    };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(comments) / sizeof(comments[0])); i += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), comments[i], (int)pad, "");
+            ok = c_direct_test_compile_source(source, obj_path, 0, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a line comment's spliced newline, source %u, %u bytes after it\n", i, pad);
+            }
+        }
+    }
+    // An identifier longer than a window's span: fast_lex_one's, and one of more than 65,535 bytes leaves. It was lexed
+    // again by one window after another, forever.
+    const uint32_t long_name = 70000u;
+    char* const source = (char*)malloc(long_name + 64u);
+    ok = ok && source != NULL;
+    if (ok)
+    {
+        memcpy(source, "int a;\nint ", 11);
+        memset(source + 11, 'n', long_name);
+        memcpy(source + 11 + long_name, ";\nint b;\n", 10);
+        ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: an identifier of %u bytes\n", long_name);
+        }
+    }
+    free(source);
+    // A u8 string is a char array before C23 and a char8_t (unsigned char) array in C23, which the direct path leaves.
+    static const char u8_source[] = "int f(void) { return u8\"\\xff\"[0]; }\n";
+    ok = ok && c_direct_test_compile_mode(u8_source, obj_path, 0, NULL, NULL, (CDirectTestMode){ 0 }) &&
+         c_direct_test_compile_mode(u8_source, obj_path, 1, NULL, NULL, (CDirectTestMode){ .c23 = true });
+    return ok;
+}
+
 // What the dependency test expects of the records (#3592): the paths after the test's directory, in order, and the flags.
 typedef struct CDirectTestDependency CDirectTestDependency;
 struct CDirectTestDependency
@@ -6594,6 +6720,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL skipped groups' line splices\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_front_readings(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the front's readings of splices, prefixes and long names (#3716)\n");
         failed += 1u;
     }
 
