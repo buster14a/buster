@@ -230,8 +230,8 @@ times the removed scalar path's cycles with the same code. Setup stored six
 A function whose branches stay short keeps all its measured offsets. With more
 than one packet it reads D0 for the final write.
 
-For a function that still needs a final write, the code counts the long
-branches from each 16-lane growth mask and stores the records in branch order.
+Each relaxation round counts the long branches from its 16-lane growth masks.
+The final write stores forms and displacements in branch order.
 
 The earlier separate write stored every form, including `form + 0` for a short
 branch. Skipping those form stores in that loop made sizing 1.5% faster and the

@@ -925,11 +925,10 @@ static __attribute__((noinline)) void branch_sizing_offsets_vector(uint64_t coun
 // ---------------------------------------------------------------------------------------------------------------------
 // The records: each branch's displacement, and the rel32 form for a long one. The records are 16 bytes apart at the
 // branches' indices, so these are scalar stores (a scatter would cost more: see the coding style).
-// `displacements` is the last round's column, or D0's when no round ran. Returns how many branches are long.
-//
-// Count long branches from each packet's mask. The record stores stay in branch order for the following encode.
+// The last relaxation round counted long branches. Write the final displacement and form of each
+// record in branch order so the encoder can consume them immediately.
 static void branch_sizing_write(X86Instruction* records, const uint32_t* branches, uint64_t branch_count, const BranchSizingColumns* columns,
-                                    const int32_t* displacements)
+                                const int32_t* displacements)
 {
     for (uint64_t k = 0; k < branch_count; k += 1)
     {
