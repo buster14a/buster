@@ -431,7 +431,9 @@ object, and a small unit is slower too** (below). What was built, what it costs 
   through its blanks and comments to its first character), and a block with no quote, apostrophe or backslash
   outside block comments takes neither the escapes nor the literals' parities. A backslash in code is no failed
   check unless a quote follows it: the blocks of `sqlite3.c` and its headers that the byte machine takes went from
-  1,498 to 418 of 163,000.
+  1,498 to 418 of 163,000. The quotes' parity is a deposit of alternating bits into the quotes' places and a
+  subtraction (BMI2), where the prototype's is a carry-less multiply: the host's feature set (`host_isa.h`) has
+  none, and CI's `vector` target does not build one.
 - **Pass B** as designed, with two additions: a block of nothing but a comment's bytes is passed by its words alone
   (39,677 of the 126,848 blocks the windows read), and the window's loop asks for the text one step ahead of the
   block it lexes, never past the text's last byte. Pass A is the text's first reader and reads faster than memory

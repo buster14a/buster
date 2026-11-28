@@ -2877,6 +2877,17 @@ static inline __attribute__((always_inline)) void fast_scan_directives(FastScan*
     scan->directive_count = count;
 }
 
+// The prefix parity of a word's set bits: bit i is set where an odd count of them is at or below i, so from each
+// opening quote to the byte before its closing one, and from one that nothing closes to the word's last. The bits of
+// odd rank (the first, the third) open and the others close, and a pair's bytes are the closer's bit less the
+// opener's: a deposit, an and and a subtraction. (A carry-less multiply by all ones gives the same word, and is not
+// in the host's feature set, host_isa.h.)
+static inline uint64_t fast_prefix_parity(uint64_t bits)
+{
+    const uint64_t openers = _pdep_u64(UINT64_C(0x5555555555555555), bits);
+    return (bits & ~openers) - openers;
+}
+
 // The text's blocks from `first` on by the vector kernel, until `last`, a block whose checks fail, or a directive
 // list with less than a block's worth free: the first block it did not take, with what the blocks before it leave it in
 // *state. Every block it takes has 65 readable bytes from its first (the caller's `last`).
@@ -2887,8 +2898,8 @@ static inline __attribute__((always_inline)) void fast_scan_directives(FastScan*
 // to the rare part: line comments by the same add with the newline as the reset; escaped bytes by two adds over the
 // runs of backslashes (a run's start added to the run carries to the byte after it, which is escaped where its place's
 // parity is not the start's: Langdale and Lemire, "Parsing Gigabytes of JSON per Second", 2019); strings by the parity
-// of the quotes outside comments, a carry-less multiply by all ones; character constants the same way in a block with
-// no string. The common blocks run in a loop of their own, which a rare block ends: what that loop carries is two bits,
+// of the quotes outside comments (fast_prefix_parity); character constants the same way in a block with no string.
+// The common blocks run in a loop of their own, which a rare block ends: what that loop carries is two bits,
 // and what the rare part needs stays out of its registers (#3703's record: 0.37 cycles a byte against 0.41 as one
 // loop).
 //
@@ -3027,8 +3038,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
 
             // Strings: the parity of the quotes outside comments.
             const uint64_t quotes = quote & ~comment & ~escaped;
-            const uint64_t parity = (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_set_epi64x(0, (long long)quotes), _mm_set1_epi8((char)0xff), 0));
-            const uint64_t in_string = parity ^ (UINT64_C(0) - st_in_string);
+            const uint64_t in_string = fast_prefix_parity(quotes) ^ (UINT64_C(0) - st_in_string);
             conflict |= (c.real_opens | real_line_opens) & in_string;
             conflict |= newline & in_string;
             // Character constants: the parity of the apostrophes outside strings, in a block that has no string (one
@@ -3038,8 +3048,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             if ((apostrophes | st_in_char) != 0)
             {
                 conflict |= quotes | st_in_string;
-                const uint64_t char_parity = (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_set_epi64x(0, (long long)apostrophes), _mm_set1_epi8((char)0xff), 0));
-                in_char = char_parity ^ (UINT64_C(0) - st_in_char);
+                in_char = fast_prefix_parity(apostrophes) ^ (UINT64_C(0) - st_in_char);
                 conflict |= (c.real_opens | real_line_opens | newline) & in_char;
             }
             // A backslash outside comments and literals (a line splice's, most often) escapes nothing, and the escapes

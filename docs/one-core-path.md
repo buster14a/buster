@@ -4273,8 +4273,9 @@ single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an E
     words a block (the comments' bytes; the literals' bytes after their opening quotes) and the list of the `#` that
     start directive lines. Block comments by an add that carries a set to its reset; in the blocks with a quote, an
     apostrophe, a backslash, a `#` or a `//` outside block comments, line comments by the same add, escaped bytes by
-    two adds, literals by carry-less multiplies and a line's first character by one more carry; a block whose checks
-    fail is a byte machine's. The words of two steps are kept, a pair of buffers for each depth of the include stack.
+    two adds, literals by the parity of their quotes (a deposit and a subtraction: the host's feature set has no
+    carry-less multiply) and a line's first character by one more carry; a block whose checks fail is a byte
+    machine's. The words of two steps are kept, a pair of buffers for each depth of the include stack.
   - *Pass B, the windows* (`fast_window_lex`): the text between two directive lines as raw tokens (kind, first byte,
     length), up to 2,048 a window, on the text's own grid of 64 bytes from the scan's words. No block stops: a
     comment's bytes are blanks, a literal is one token from its quote to its tail's last byte, and a block of
