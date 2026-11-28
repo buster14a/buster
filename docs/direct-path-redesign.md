@@ -1,7 +1,7 @@
 # The direct path, redesigned: what one core can reach, and a unit on every core (#2850): design
 
-Status: design, with the kernels it rests on measured on 2026-11-28. Nothing below is in the compiler. The owner
-asked for a redesign that makes [the direct path](one-core-path.md#fused-avx-512-direct-to-elf64-compiler-c_direct)
+Status: design ([#3703](https://github.com/buster14a/buster/issues/3703)), with the kernels it rests on measured on
+2026-11-28. Nothing below is in the compiler, and every step is unclaimed. The owner asked for a redesign that makes [the direct path](one-core-path.md#fused-avx-512-direct-to-elf64-compiler-c_direct)
 (`c_direct`, the default for a plain `-c` of one C file) "in the order of GB/s faster", on one core if it can be. This
 page is what the measurements made for that question say: where today's compile spends its cycles, what one core can
 reach and why it stops there, and the design that takes one unit past 3 GB/s on the cores a compile is given. Every
@@ -434,6 +434,7 @@ objects and `test-direct`; a step that changes what a unit emits is not one of t
 
 ## Related
 
+- [#3703](https://github.com/buster14a/buster/issues/3703): this design's issue, where its steps are claimed.
 - [#2850](https://github.com/buster14a/buster/issues/2850): the one-core design this follows, and
   [its page](one-core-path.md), where the direct path's own sections are.
 - [The record](https://github.com/buster14a/buster-performance/tree/35ea3af18fa4a01c784ade4ea698c7c5312bf06c/docs/measurements/direct-redesign-2850-2026-11-28): the prototypes, the patch, the scripts, the readings.
