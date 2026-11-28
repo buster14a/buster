@@ -8115,65 +8115,56 @@ BUSTER_INLINE __mmask64 parse_equal8(__m512i x, uint8_t value)
     return _mm512_cmpeq_epi8_mask(x, _mm512_set1_epi8((char)value));
 }
 
-// A comma-separated list of string constraints on plain identifiers or their dereferences.
-// All masks are relative to the first token after the colon. Empty operand lists are valid.
-static bool parse_asm_operands(__m512i kinds, uint32_t first, uint32_t count)
+// Validate complete constraint operands across packet boundaries. The three tokens before a
+// lane distinguish the outer dereference from a star inside a pointer cast. Every accepted
+// token must have an allowed predecessor, including the comma separating two operands.
+static bool parse_asm_operands(const uint8_t* kinds, uint32_t begin, uint32_t end)
 {
-    if (count == 0)
+    if (begin == end)
     {
         return true;
     }
-    const uint64_t live = _bzhi_u64(UINT64_MAX, count);
-    const uint64_t strings = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_STRING)) >> first) & live;
-    const uint64_t opens = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_L_PAREN)) >> first) & live;
-    const uint64_t stars = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_STAR)) >> first) & live;
-    const uint64_t names = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_IDENTIFIER)) >> first) & live;
-    const uint64_t closes = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_R_PAREN)) >> first) & live;
-    const uint64_t commas = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_COMMA)) >> first) & live;
-    return (strings | opens | stars | names | closes | commas) == live &&
-           strings == (1 | (commas << 1)) && opens == (strings << 1) && (stars & ~(opens << 1)) == 0 &&
-           names == (((opens << 1) & ~stars) | (stars << 1)) && closes == (names << 1) && commas == ((closes << 1) & live);
-}
-
-// A memory operand can dereference a pointer cast, as in "m"(*(void *volatile *)p).
-// Remove only complete pointer type names. The same operand check then validates every
-// identifier, dereference, constraint and separator left in the field.
-static bool parse_asm_cast_operands(__m512i kinds, uint32_t first, uint32_t count)
-{
-    const uint64_t field = _bzhi_u64(UINT64_MAX, count) << first;
-    const uint64_t stars = parse_equal8(kinds, PARSE_KIND_STAR) & field;
-    uint64_t casts = parse_equal8(kinds, PARSE_KIND_L_PAREN) & (stars << 1) & field;
-    if (casts == 0)
+    if (end - begin < 4 || kinds[begin] != PARSE_KIND_STRING || kinds[end - 2] != PARSE_KIND_IDENTIFIER || kinds[end - 1] != PARSE_KIND_R_PAREN)
     {
         return false;
     }
-    const uint64_t closes = parse_equal8(kinds, PARSE_KIND_R_PAREN) & field;
-    const uint64_t types = parse_equal8(kinds, PARSE_KIND_TYPE) & field;
-    const uint64_t qualifiers = parse_equal8(kinds, PARSE_KIND_QUALIFIER) & field;
-    uint64_t keep = field;
-    do
+    for (uint32_t first = begin; first < end;)
     {
-        const uint64_t open = casts & -casts;
-        casts ^= open;
-        const uint64_t after = closes & -(open << 1);
-        if (after == 0 || (types & (open << 1)) == 0 || (stars & (open << 2)) == 0)
+        const uint32_t width = end - first < 64 ? end - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i now = _mm512_maskz_loadu_epi8(live, kinds + first);
+        const __m512i one = _mm512_maskz_loadu_epi8(live, kinds + first - 1);
+        const __m512i two = _mm512_maskz_loadu_epi8(live, kinds + first - 2);
+        const __m512i three = _mm512_maskz_loadu_epi8(live, kinds + first - 3);
+        const uint64_t after_string = parse_equal8(one, PARSE_KIND_STRING);
+        const uint64_t after_open = parse_equal8(one, PARSE_KIND_L_PAREN);
+        const uint64_t after_star = parse_equal8(one, PARSE_KIND_STAR);
+        const uint64_t after_qualifier = parse_equal8(one, PARSE_KIND_QUALIFIER);
+        const uint64_t after_close = parse_equal8(one, PARSE_KIND_R_PAREN);
+        const uint64_t after_operand_open = after_open & parse_equal8(two, PARSE_KIND_STRING);
+        const uint64_t after_deref = after_star & parse_equal8(two, PARSE_KIND_L_PAREN) & parse_equal8(three, PARSE_KIND_STRING);
+        const uint64_t after_pointer = (after_star & ~after_deref) | after_qualifier;
+        const uint64_t after_cast_open = after_open & parse_equal8(two, PARSE_KIND_STAR);
+        const uint64_t after_cast = after_close & (parse_equal8(two, PARSE_KIND_STAR) | parse_equal8(two, PARSE_KIND_QUALIFIER));
+        const uint64_t after_operand = after_close & parse_equal8(two, PARSE_KIND_IDENTIFIER);
+        const uint64_t valid = (parse_equal8(now, PARSE_KIND_STRING) & (parse_equal8(one, PARSE_KIND_COMMA) | (uint64_t)(first == begin))) |
+                               (parse_equal8(now, PARSE_KIND_L_PAREN) & (after_string | after_deref)) |
+                               (parse_equal8(now, PARSE_KIND_STAR) & (after_operand_open | parse_equal8(one, PARSE_KIND_TYPE) | after_pointer)) |
+                               (parse_equal8(now, PARSE_KIND_IDENTIFIER) & (after_operand_open | after_deref | after_cast)) |
+                               (parse_equal8(now, PARSE_KIND_TYPE) & after_cast_open) |
+                               (parse_equal8(now, PARSE_KIND_QUALIFIER) & after_pointer) |
+                               (parse_equal8(now, PARSE_KIND_R_PAREN) & (parse_equal8(one, PARSE_KIND_IDENTIFIER) | after_pointer)) |
+                               (parse_equal8(now, PARSE_KIND_COMMA) & after_operand);
+        if ((valid & live) != live)
         {
             return false;
         }
-        const uint64_t close = after & -after;
-        const uint64_t interior = (close - 1) & -(open << 2);
-        if ((interior & ~(stars | qualifiers)) != 0)
-        {
-            return false;
-        }
-        keep &= ~(open | (open << 1) | interior | close);
-    } while (casts != 0);
-    return parse_asm_operands(_mm512_maskz_compress_epi8(keep, kinds), 0, (uint32_t)__builtin_popcountll(keep));
+        first += width;
+    }
+    return true;
 }
 
-// Return the end of a complete asm statement whose syntax and tree the kernels have already resolved.
-// The operand and clobber fields fit in one packet. Named operands, labels and arbitrary operand expressions
-// continue through the general parser.
+// The end of an inline assembly statement whose fields and tree the kernels resolved.
 static uint32_t parse_inline_asm_close(const ParseKernels* kernels, const ParseInput* input, uint32_t keyword, uint32_t end)
 {
     const uint32_t body = kernels->enclosing[keyword];
@@ -8197,50 +8188,61 @@ static uint32_t parse_inline_asm_close(const ParseKernels* kernels, const ParseI
         return BUSTER_PARSE_NONE;
     }
     const uint32_t close = kernels->parents[open];
-    if (close <= open + 1 || close >= end || close - open > 65 || input->kinds[close] != PARSE_KIND_R_PAREN ||
+    if (close <= open + 1 || close >= end || input->kinds[close] != PARSE_KIND_R_PAREN ||
         kernels->enclosing[close] != open || kernels->roles[close] != PARSE_ROLE_CLOSE_ASM ||
         kernels->roles[close + 1] != PARSE_ROLE_TERMINATOR || input->kinds[close + 1] != PARSE_KIND_SEMI || input->kinds[open + 1] != PARSE_KIND_STRING)
     {
         return BUSTER_PARSE_NONE;
     }
-    const uint32_t length = close - open - 1;
-    const uint64_t live = _bzhi_u64(UINT64_MAX, length);
-    const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + open + 1);
-    uint64_t colons = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_COLON));
-    if (colons == 0)
+    // The first field is the string template. The next two are outputs and inputs, and the
+    // last holds clobbers. A fourth colon introduces asm-goto labels.
+    uint32_t starts[4] = { open + 1 };
+    uint32_t fields = 1;
+    for (uint32_t first = open + 1; first < close;)
     {
-        return length == 1 ? close : BUSTER_PARSE_NONE;
-    }
-    if ((colons & 2) == 0 || __builtin_popcountll(colons) > 3)
-    {
-        return BUSTER_PARSE_NONE;
-    }
-    uint32_t field = 0;
-    while (colons != 0)
-    {
-        const uint32_t first = (uint32_t)__builtin_ctzll(colons) + 1;
-        colons &= colons - 1;
-        const uint32_t next = colons == 0 ? length : (uint32_t)__builtin_ctzll(colons);
-        const uint32_t count = next - first;
-        if (field < 2)
+        const uint32_t width = close - first < 64 ? close - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+        uint64_t colons = parse_equal8(kinds, PARSE_KIND_COLON) & live;
+        while (colons != 0)
         {
-            if (!parse_asm_operands(kinds, first, count) && !parse_asm_cast_operands(kinds, first, count))
+            if (fields == BUSTER_ARRAY_LENGTH(starts))
             {
                 return BUSTER_PARSE_NONE;
             }
+            starts[fields++] = first + (uint32_t)__builtin_ctzll(colons) + 1;
+            colons &= colons - 1;
         }
-        else if (count != 0)
+        first += width;
+    }
+    for (uint32_t field = 0; field < fields; field += 1)
+    {
+        const uint32_t begin = starts[field];
+        const uint32_t stop = field + 1 < fields ? starts[field + 1] - 1 : close;
+        if (field == 1 || field == 2)
         {
-            const uint64_t clobbers = _bzhi_u64(UINT64_MAX, count);
-            const uint64_t expected = clobbers & UINT64_C(0x5555555555555555);
-            const uint64_t strings = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_STRING)) >> first) & clobbers;
-            const uint64_t commas = (_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(PARSE_KIND_COMMA)) >> first) & clobbers;
-            if (count % 2 == 0 || strings != expected || commas != (clobbers ^ expected))
+            if (!parse_asm_operands(kernels->vkinds, begin, stop))
             {
                 return BUSTER_PARSE_NONE;
             }
+            continue;
         }
-        field += 1;
+        if (field == 3 && stop != begin && (stop - begin) % 2 == 0)
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        for (uint32_t first = begin; first < stop;)
+        {
+            const uint32_t width = stop - first < 64 ? stop - first : 64;
+            const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+            const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+            const uint64_t strings = field == 0 ? live : live & UINT64_C(0x5555555555555555);
+            if ((parse_equal8(kinds, PARSE_KIND_STRING) & live) != strings || (parse_equal8(kinds, PARSE_KIND_COMMA) & live) != (live ^ strings))
+            {
+                return BUSTER_PARSE_NONE;
+            }
+            first += width;
+        }
     }
     return close;
 }

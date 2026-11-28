@@ -1305,6 +1305,30 @@ static uint32_t parse_test_check_long_declarations(const char* directory)
         "#define FOUR + 1 + 1 + 1 + 1\n"
         "#define SIXTEEN FOUR FOUR FOUR FOUR\n"
         "int f(int x) { return _Generic(x SIXTEEN SIXTEEN, struct S *: 2, default: x + ); }\n",
+        "void f(int x, void *p){__asm__ volatile(\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\"  : "
+        "\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p) : \"m\"(*(void *volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * )p) : "
+        "\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\");}\n",
+        "void f(int x, void *p){__asm__ volatile(\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\"  : "
+        "\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p) : \"m\"(*(void *volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * 2 )p) : "
+        "\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\");}\n",
     };
     uint32_t failures = 0;
     char path[4096];
@@ -1327,10 +1351,20 @@ static uint32_t parse_test_check_long_declarations(const char* directory)
                 ok = parser.tokens.count == 653 && parser.errors == 0 && parser.fatal == PARSE_MESSAGE_NONE &&
                      parser.statistics.fallback_items == 0 && !parser.statistics.whole;
             }
-            else
+            else if (i == 1)
             {
                 ok = parser.errors == 1 && parser.diagnostic_count == 1 && parser.diagnostics[0].token == 86 &&
                      parser.diagnostics[0].message == PARSE_MESSAGE_EXPECTED_EXPRESSION;
+            }
+            else if (i == 2)
+            {
+                ok = parser.tokens.count == 454 && parser.errors == 0 && parser.fatal == PARSE_MESSAGE_NONE &&
+                     parser.statistics.fallback_items == 0 && !parser.statistics.whole;
+            }
+            else
+            {
+                ok = parser.errors == 1 && parser.diagnostic_count == 1 && parser.diagnostics[0].token == 318 &&
+                     parser.diagnostics[0].message == PARSE_MESSAGE_EXPECTED_R_PAREN;
             }
         }
         if (!ok)
