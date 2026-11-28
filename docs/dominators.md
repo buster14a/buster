@@ -145,15 +145,17 @@ queried ancestor receives its cached link once. The implementation reuses
 semidominator scratch for these links.
 
 Counting, prefix sums and filling produce the children CSR. An explicit tree
-stack assigns intervals for constant-time dominance queries. Frontier
-construction walks each reachable edge's source up to the target's immediate
-dominator. For incoming edges to entry, it includes the root itself; this
-also handles a single self-loop without assuming a join has two predecessors.
-A walk stops at a block whose frontier already holds the target: an earlier
-predecessor's walk passed there and marked the rest of the same chain. The
-walks then cost the frontiers' total size plus the edges; without the stop, a
-join of many predecessors under a deep chain, as a `?:` chain's, made them
-O(E × depth). A goto ladder's frontiers are themselves quadratic in size.
+stack assigns intervals for constant-time dominance queries. The seven result
+columns share one allocation. Three temporary DFS index columns also share an
+allocation. The column order, alignment and arena rollback remain the same.
+
+For each reachable edge the frontier builder adds its target to the source
+and walks toward the target's immediate dominator. A repeated target ends the
+walk. Incoming edges to entry include the root, including a single self-loop.
+The builder records up to three ancestors directly. For longer paths it marks
+the outstanding 512-bit packets and propagates those packets to parents in
+reverse order. It clears the target bit at its immediate dominator. A goto
+ladder can still have a quadratic number of frontier members.
 
 Backedges are edges whose target dominates their source. All latches at one
 header contribute to one natural loop.

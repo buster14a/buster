@@ -559,28 +559,89 @@ static bool dominators_dominates(const Dominators* dominators, uint32_t dominato
     return result;
 }
 
-// Each predecessor's walk climbs the tree to the block's idom. One that reaches a runner whose frontier already holds
-// the block stops: an earlier predecessor's walk passed there and marked the same chain on up (#1352). That keeps the
-// walks to the frontiers' total size plus the edges, where a join of many predecessors under a deep chain was quadratic.
-static void dominators_frontiers(const DominatorCfg* cfg, Dominators* result)
+// A short predecessor walk writes its frontier bits immediately. At the first unfinished
+// ancestor, remember which result packets still need to travel up the dominator tree.
+static __attribute__((noinline)) void dominators_frontiers(const DominatorCfg* cfg, Dominators* result, uint32_t* low, uint32_t* high)
 {
-    memset(result->frontiers, 0, (uint64_t)cfg->block_count * result->row_words * sizeof(uint64_t));
+    const uint64_t row_words = result->row_words;
+    memset(result->frontiers, 0, (uint64_t)cfg->block_count * row_words * sizeof(uint64_t));
+    bool pending = false;
     for (uint32_t order = 0; order < result->reachable_count; order += 1)
     {
         const uint32_t block = result->rpo[order];
-        // Entry can have incoming reachable edges: its own frontier contains entry in that case.
+        const uint32_t begin = cfg->predecessor_offsets[block];
+        const uint32_t end = cfg->predecessor_offsets[(uint64_t)block + 1];
+        if (end - begin <= 1 && block != cfg->entry)
+        {
+            continue;
+        }
         const uint32_t stop = block == cfg->entry ? BUSTER_DOMINATOR_NONE : result->idom[block];
-        for (uint32_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[(uint64_t)block + 1]; edge += 1)
+        const uint64_t word = block / 64;
+        const uint64_t bit = UINT64_C(1) << (block % 64);
+        const uint32_t packet = block / BUSTER_DOMINATOR_VECTOR_BITS;
+        for (uint32_t edge = begin; edge < end; edge += 1)
         {
             uint32_t runner = cfg->predecessors[edge];
-            if (result->rpo_index[runner] != BUSTER_DOMINATOR_NONE)
+            if (result->rpo_index[runner] == BUSTER_DOMINATOR_NONE)
             {
-                while (runner != stop && !dominators_bit(result->frontiers + (uint64_t)runner * result->row_words, block))
-                {
-                    dominators_set(result->frontiers + (uint64_t)runner * result->row_words, block);
-                    runner = runner == cfg->entry ? BUSTER_DOMINATOR_NONE : result->idom[runner];
-                }
+                continue;
             }
+            for (uint32_t step = 0; runner != stop; step += 1)
+            {
+                uint64_t* slot = result->frontiers + (uint64_t)runner * row_words + word;
+                if ((*slot & bit) != 0)
+                {
+                    break;
+                }
+                *slot |= bit;
+                const uint32_t parent = runner == cfg->entry ? BUSTER_DOMINATOR_NONE : result->idom[runner];
+                if (step == 2 && parent != stop)
+                {
+                    if (!pending)
+                    {
+                        memset(high, 0, (uint64_t)cfg->block_count * sizeof(*high));
+                        pending = true;
+                    }
+                    low[runner] = high[runner] == 0 || packet < low[runner] ? packet : low[runner];
+                    high[runner] = packet + 1 > high[runner] ? packet + 1 : high[runner];
+                    break;
+                }
+                runner = parent;
+            }
+        }
+    }
+    if (!pending)
+    {
+        return;
+    }
+    for (uint32_t order = result->reachable_count; order != 0; order -= 1)
+    {
+        const uint32_t block = result->rpo[order - 1];
+        const uint32_t limit = high[block];
+        if (limit == 0)
+        {
+            continue;
+        }
+        uint64_t* row = result->frontiers + (uint64_t)block * row_words;
+        // A target leaves the propagated frontier at its immediate dominator. All
+        // direct children, including ones outside the inherited packets, have clear final bits.
+        for (uint32_t c = result->tree_offsets[block]; c < result->tree_offsets[(uint64_t)block + 1]; c += 1)
+        {
+            const uint32_t child = result->tree_children[c];
+            row[child / 64] &= ~(UINT64_C(1) << (child % 64));
+        }
+        if (block != cfg->entry)
+        {
+            const uint32_t first = low[block];
+            const uint32_t parent = result->idom[block];
+            uint64_t* dest = result->frontiers + (uint64_t)parent * row_words;
+            for (uint32_t packet = first; packet < limit; packet += 1)
+            {
+                const uint64_t word = (uint64_t)packet * BUSTER_DOMINATOR_VECTOR_WORDS;
+                _mm512_store_si512(dest + word, _mm512_or_si512(_mm512_load_si512(dest + word), _mm512_load_si512(row + word)));
+            }
+            low[parent] = high[parent] == 0 || first < low[parent] ? first : low[parent];
+            high[parent] = limit > high[parent] ? limit : high[parent];
         }
     }
 }
@@ -900,23 +961,32 @@ static DominatorStatus dominators_analyze(Arena* arena, Arena* scratch, const Do
         uint32_t* dfs_parent = 0;
         if (status == DOMINATOR_OK && count != 0)
         {
-            candidate.idom = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.rpo = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.rpo_index = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.tree_offsets = arena_push_array(arena, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.tree_children = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.preorder = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.subtree_end = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
+            // The seven tree columns have the same element type, alignment and lifetime. Keep
+            // the extra end offset between tree_offsets and tree_children in their shared storage.
+            uint32_t* tree = arena_push_array(arena, 7 * (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
+            if (tree != NULL)
+            {
+                candidate.idom = tree;
+                candidate.rpo = candidate.idom + count;
+                candidate.rpo_index = candidate.rpo + count;
+                candidate.tree_offsets = candidate.rpo_index + count;
+                candidate.tree_children = candidate.tree_offsets + count + 1;
+                candidate.preorder = candidate.tree_children + count;
+                candidate.subtree_end = candidate.preorder + count;
+            }
             frames = arena_push_array(scratch, count, sizeof(DominatorFrame), _Alignof(DominatorFrame));
             dfs_begin = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
             if ((options.outputs & BUSTER_DOMINATOR_LOOPS) != 0)
             {
                 back_edge_sources = arena_push_array(scratch, ((uint64_t)count + 63) / 64, sizeof(uint64_t), _Alignof(uint64_t));
             }
-            workspace = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            dfs_vertex = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            dfs_parent = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            if (candidate.idom == 0 || candidate.rpo == 0 || candidate.rpo_index == 0 || candidate.tree_offsets == 0 || candidate.tree_children == 0 || candidate.preorder == 0 || candidate.subtree_end == 0 || frames == 0 || dfs_begin == 0 || ((options.outputs & BUSTER_DOMINATOR_LOOPS) != 0 && back_edge_sources == NULL) || workspace == 0 || dfs_vertex == 0 || dfs_parent == 0)
+            workspace = arena_push_array(scratch, 3 * (uint64_t)count, sizeof(uint32_t), _Alignof(uint32_t));
+            if (workspace != NULL)
+            {
+                dfs_vertex = workspace + count;
+                dfs_parent = dfs_vertex + count;
+            }
+            if (tree == NULL || frames == NULL || dfs_begin == NULL || ((options.outputs & BUSTER_DOMINATOR_LOOPS) != 0 && back_edge_sources == NULL) || workspace == NULL)
             {
                 status = DOMINATOR_NO_MEMORY;
             }
@@ -957,7 +1027,7 @@ static DominatorStatus dominators_analyze(Arena* arena, Arena* scratch, const Do
                     {
                         candidate.matrix_peak_bytes = matrix_bytes;
                     }
-                    dominators_frontiers(cfg, &candidate);
+                    dominators_frontiers(cfg, &candidate, dfs_vertex, dfs_parent);
                 }
             }
             if (status == DOMINATOR_OK && (options.outputs & BUSTER_DOMINATOR_LOOPS) != 0)
