@@ -151,35 +151,110 @@ static __mmask16 check_literal_table_small(const uint32_t* words, const uint32_t
     return lanes & (decimal | hex);
 }
 
-static bool check_literal_table_value(CheckInputReader* reader, const uint8_t* spelling, uint32_t length, bool negative, uint32_t width, bool is_signed, uint64_t* bits)
+// Read all digits of a table element in 64-byte packets. Discard leading zeroes
+// before collecting significant digits, including when an entire packet is zero.
+static bool check_literal_table_value(const uint8_t* spelling, uint32_t length, bool negative, uint32_t width, bool is_signed, uint64_t* bits)
 {
-    CheckLiteral literal = { 0 };
-    check_literal_integer(spelling, length, &literal);
-    // A bit-precise constant, whose type the table makes (check_input_literal), takes the ordinary path.
-    bool valid = literal.valid && literal.bit_width == 0;
-    CheckValue value = { .type = literal.type, .category = CHECK_RVALUE, .flags = BUSTER_CHECK_ICE,
-                         .constant_kind = CHECK_CONSTANT_INTEGER, .integer = literal.integer };
-    if (valid && negative)
+    uint32_t end = length;
+    bool unsign = end != 0 && (spelling[end - 1] | 32u) == 'u';
+    end -= unsign;
+    const bool longer = end != 0 && (spelling[end - 1] | 32u) == 'l';
+    if (longer)
     {
-        const CheckAction action = { .op = CHECK_OP_NEGATIVE, .operands = { value } };
-        CheckActionResult result;
-        check_action_scalar(reader->types, &action, &result);
-        valid = result.diagnostic == CHECK_DIAG_NONE && result.warnings == 0 && result.value.fault == CHECK_FAULT_NONE;
-        value = result.value;
+        end -= 1;
+        const uint8_t last = spelling[end];
+        end -= end != 0 && spelling[end - 1] == last;
     }
-    uint32_t source_width = 0;
-    bool source_signed = false;
-    valid = valid && check_action_integer_type(reader->types, value.type, &source_width, &source_signed) && source_width <= 64;
+    if (!unsign && end != 0 && (spelling[end - 1] | 32u) == 'u')
+    {
+        unsign = true;
+        end -= 1;
+    }
+    uint32_t radix = 10;
+    uint32_t position = 0;
+    if (end >= 2 && spelling[0] == '0')
+    {
+        const uint32_t next = spelling[1] | 32u;
+        radix = next == 'x' ? 16 : next == 'b' ? 2 : 8;
+        position = next == 'x' || next == 'b' || next == 'o' ? 2 : 0;
+    }
+    __m512i significant = _mm512_setzero_si512();
+    uint32_t count = 0;
+    const uint32_t limit = radix == 16 ? 16 : radix == 10 ? 20 : radix == 8 ? 22 : 64;
+    bool previous_digit = false;
+    bool valid = position < end;
+    while (valid && position < end)
+    {
+        const uint32_t take = end - position < 64 ? end - position : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, take);
+        const __m512i chars = _mm512_maskz_loadu_epi8(live, spelling + position);
+        const __m512i decimal = _mm512_sub_epi8(chars, _mm512_set1_epi8('0'));
+        const __m512i letter = _mm512_sub_epi8(_mm512_or_si512(chars, _mm512_set1_epi8(32)), _mm512_set1_epi8('a'));
+        const __mmask64 alpha = _mm512_cmple_epu8_mask(letter, _mm512_set1_epi8(5));
+        const __m512i values = _mm512_mask_add_epi8(decimal, alpha, letter, _mm512_set1_epi8(10));
+        const uint64_t digits = live & (alpha | _mm512_cmple_epu8_mask(decimal, _mm512_set1_epi8(9))) &
+                                _mm512_cmplt_epu8_mask(values, _mm512_set1_epi8((char)radix));
+        const uint64_t quotes = live & _mm512_cmpeq_epi8_mask(chars, _mm512_set1_epi8('\''));
+        const uint64_t nonzero = digits & _mm512_cmpneq_epi8_mask(values, _mm512_setzero_si512());
+        const uint64_t keep = count != 0 ? digits : digits & (0 - _blsi_u64(nonzero));
+        const uint32_t used = (uint32_t)__builtin_popcountll(keep);
+        valid = (digits | quotes) == live && (quotes & ~((digits << 1) | previous_digit)) == 0 && used <= limit - count;
+        if (valid)
+        {
+            const __m512i compact = _mm512_maskz_compress_epi8(keep, values);
+            if (count == 0)
+            {
+                significant = compact;
+            }
+            else
+            {
+                const uint64_t append = _bzhi_u64(UINT64_MAX, count + used) ^ _bzhi_u64(UINT64_MAX, count);
+                significant = _mm512_mask_expand_epi8(significant, append, compact);
+            }
+            count += used;
+        }
+        previous_digit = (digits >> (take - 1) & 1) != 0;
+        position += take;
+    }
+    valid = valid && previous_digit;
     if (valid)
     {
-        const unsigned __int128 number = value.integer & check_action_mask(source_width);
-        const __int128 signed_number = source_signed && (number >> (source_width - 1)) != 0 ? (__int128)number - ((__int128)1 << source_width) : (__int128)number;
-        const __int128 low = is_signed ? -((__int128)1 << (width - 1)) : 0;
-        const __int128 high = is_signed ? ((__int128)1 << (width - 1)) - 1 : (__int128)check_action_mask(width);
-        valid = signed_number >= low && signed_number <= high;
-        *bits = (uint64_t)number;
-        // Sign-extend the source before widening its bytes (e.g. int -1 to long).
-        *bits = signed_number < 0 ? (uint64_t)signed_number : *bits;
+        // Right-align the digits and form groups of four. Each group is below
+        // radix^4, including in base 16 where the largest group is 65,535.
+        const __m512i digits = _mm512_maskz_expand_epi8(~_bzhi_u64(UINT64_MAX, 64 - count), significant);
+        const __m512i pairs = _mm512_maddubs_epi16(digits, _mm512_set1_epi16((short)(256 + radix)));
+        const uint32_t square = radix * radix;
+        const __m512i groups = _mm512_madd_epi16(pairs, _mm512_set1_epi32((int)(65536 + square)));
+        const uint32_t fourth = square * square;
+        const uint64_t eighth = (uint64_t)fourth * fourth;
+        const __m512i eights = _mm512_add_epi64(_mm512_mul_epu32(groups, _mm512_set1_epi32((int)fourth)), _mm512_srli_epi64(groups, 32));
+        const __m128i tail = _mm512_extracti64x2_epi64(eights, 3);
+        uint64_t value = (uint64_t)_mm_cvtsi128_si64(tail) * eighth + (uint64_t)_mm_extract_epi64(tail, 1);
+        if (count > 16)
+        {
+            // Sixteen digits of any supported radix fit in a word. A larger
+            // prefix is possible only below radix 16, where radix^16 also fits.
+            uint64_t chunks[8];
+            _mm512_storeu_si512(chunks, eights);
+            uint64_t prefix = 0;
+            for (uint32_t i = (64 - count) / 8; i < 6; i += 1)
+            {
+                prefix = prefix * eighth + chunks[i];
+            }
+            valid = !__builtin_mul_overflow(prefix, eighth * eighth, &prefix) && !__builtin_add_overflow(prefix, value, &value);
+        }
+        // Unsigned negation wraps in the literal's own type before conversion
+        // to the table element. A signed negation may reach its destination minimum.
+        const bool unsigned_word = !longer && value <= UINT32_MAX && (unsign || (radix != 10 && value > INT32_MAX));
+        const bool source_unsigned = unsign || unsigned_word || value > INT64_MAX;
+        const bool below_zero = negative && value != 0 && !source_unsigned;
+        const uint64_t number = negative ? (0 - value) & (unsigned_word ? UINT32_MAX : UINT64_MAX) : value;
+        const uint64_t high = _bzhi_u64(UINT64_MAX, width - is_signed);
+        valid = valid && (below_zero ? is_signed && value <= high + 1 : number <= high);
+        if (valid)
+        {
+            *bits = number;
+        }
     }
     return valid;
 }
@@ -248,7 +323,7 @@ static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* 
         for (uint32_t pending = lanes & ~small; valid && pending != 0; pending &= pending - 1)
         {
             const uint32_t lane = (uint32_t)__builtin_ctz(pending);
-            valid = check_literal_table_value(reader, spellings[lane], lengths[lane], (negative & (1u << lane)) != 0, width, is_signed, values + lane);
+            valid = check_literal_table_value(spellings[lane], lengths[lane], (negative & (1u << lane)) != 0, width, is_signed, values + lane);
         }
     }
 #if __has_feature(memory_sanitizer)

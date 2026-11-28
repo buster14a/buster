@@ -504,6 +504,62 @@ static bool check_test_literal_records_source(char* source, uint64_t capacity, u
     return used > 0 && (uint64_t)used < capacity;
 }
 
+// Each spelling ends at the guard page. Exercise the source type's unary minus
+// before conversion to the destination, and reject forms that need the ordinary checker.
+static void check_test_literal_table_radices(CheckTest* test, uint8_t* guard)
+{
+    static const struct
+    {
+        const char* spelling;
+        uint64_t bits;
+        uint8_t width;
+        bool negative;
+        bool is_signed;
+        bool valid;
+    } cases[] = {
+        { "0B1'0000000", (uint64_t)-128, 8, true, true, true },
+        { "0o377u", 255, 8, false, false, true },
+        { "020000000000", UINT32_C(0x80000000), 64, true, false, true },
+        { "0xffffffff", 1, 8, true, true, true },
+        { "0xffffffffL", (uint64_t)-INT64_C(4294967295), 64, true, true, true },
+        { "1ULL", UINT64_MAX, 64, true, false, true },
+        { "0xffff'ffff'ffff'ffffllu", UINT64_MAX, 64, false, false, true },
+        { "18446744073709551615", UINT64_MAX, 64, false, false, true },
+        { "19000000000000000000u", 0, 64, false, false, false },
+        { "18446744073709551616u", 0, 64, false, false, false },
+        { "0x10000000000000000", 0, 64, false, false, false },
+        { "128", 0, 8, false, true, false },
+        { "129", 0, 8, true, true, false },
+        { "1", 0, 64, true, false, false },
+        { "0x'ff", 0, 8, false, false, false },
+        { "12''34", 0, 32, false, false, false },
+        { "12'u", 0, 32, false, false, false },
+        { "1uLl", 0, 64, false, false, false },
+        { "42uwb", 0, 64, false, false, false },
+        { "42.0", 0, 64, false, false, false },
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
+    {
+        const uint32_t length = (uint32_t)strlen(cases[i].spelling);
+        uint8_t* spelling = guard - length;
+        memcpy(spelling, cases[i].spelling, length);
+        uint64_t bits = 0;
+        const bool valid = check_literal_table_value(spelling, length, cases[i].negative, cases[i].width, cases[i].is_signed, &bits);
+        check_test_expect(test, valid == cases[i].valid && (!valid || bits == cases[i].bits), "guarded table spelling preserves its type, range and suffix");
+    }
+    for (uint32_t zeros = 0; zeros <= 129; zeros += 1)
+    {
+        const uint32_t length = 2 + zeros + 4;
+        uint8_t* spelling = guard - length;
+        memcpy(spelling, "0x", 2);
+        memset(spelling + 2, '0', zeros);
+        memcpy(spelling + 2 + zeros, "1'fU", 4);
+        uint64_t bits = 0;
+        const bool valid = check_literal_table_value(spelling, length, false, 8, false, &bits);
+        check_test_expect(test, valid && bits == 31, "a separator and its digits may cross either side of a spelling packet");
+    }
+}
+
 static void check_test_literal_table_contract(CheckTest* test, const char* element)
 {
     char source[8192];
@@ -532,6 +588,10 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
     check_test_expect(test, ready, "literal table stores end at a protected page");
     if (ready)
     {
+        if (strcmp(element, "unsigned char") == 0)
+        {
+            check_test_literal_table_radices(test, mapping + page);
+        }
         const uint32_t declaration = input.literal_tables->declaration;
         const uint32_t begin = check_sparse_get(input.initializer_begins, declaration);
         const uint32_t end = check_sparse_get(input.initializer_ends, declaration);
