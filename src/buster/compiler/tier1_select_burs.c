@@ -327,7 +327,9 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
     { TIER1_BURS_SHL3, TIER1_BURS_FAMILY_SHL, 0, { TIER1_BURS_REG, TIER1_BURS_SCALE }, 0, TIER1_BURS_ACTION_NONE, TIER1_RULE_NONE },
     // Shifts, by a constant count below their width, or by a register's (cl).
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SHIFT, 0, { TIER1_BURS_REG, TIER1_BURS_SHAMT }, 2, TIER1_BURS_ACTION_KIND, TIER1_RULE_IMMEDIATE },
-    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SHIFT, 0, { TIER1_BURS_REG, TIER1_BURS_REG }, 4, TIER1_BURS_ACTION_KIND, TIER1_RULE_SHIFT },
+    // Integer shifts have exactly one candidate. The encoder takes an immediate count wherever its
+    // constant is defined, including a later-numbered block that dominates the shift's block.
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SHIFT, 0, { TIER1_BURS_REG, TIER1_BURS_REG }, 4, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     // A single-use integer constant converts at compile time. A shared constant keeps the register
     // conversion. Only the conversions with a memory encoding consume a foldable load.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_FLOAT_CONVERT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 2, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
