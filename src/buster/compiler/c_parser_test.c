@@ -639,6 +639,10 @@ static const ParseTestSnippet parse_test_snippets[] =
     // A comma at the top of an array declarator's size or an array designator's index (#1867); one in parentheses or a
     // call's arguments, or in a subscript, is an operator's.
     { "void f(int n, int m) { int u[n, m]; }\n", "1:31: expected ']'", 0 },
+    { "int f(int a[1 ... 4]);\n", "1:15: expected ']'", 0 },
+    { "int f(int (*a)[1 ... 4]);\n", "1:18: expected ']'", 0 },
+    { "int get(int *a){return a[1 ... 4];}\n", "1:28: expected ']'", 0 },
+    { "int grid[2][4] = { [0][1 ... 3] = 7 };\n", "", 0 },
     { "int w[1, 2];\n", "1:8: expected ']'", 0 },
     { "struct S { int m[1, 2]; };\n", "1:19: expected ']'", 0 },
     { "void g(int n, int p[n, 2]);\n", "1:22: expected ']'", 0 },

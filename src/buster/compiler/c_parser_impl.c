@@ -7922,7 +7922,9 @@ __attribute__((noinline)) static void parse_check_range(ParseKernels* kernels, c
                                                                              (c == PARSE_ROLE_CLOSE_BLOCK && kernels->roles[i + 1] != PARSE_ROLE_CLOSE_GROUP)) ?
                                               BUSTER_PARSE_CHECK_CLAUSES : 0) |
                                          (role == PARSE_ROLE_ERROR || (closer && kernels->vkinds[i] != parse_check_closer_kind(role)) ? BUSTER_PARSE_CHECK_ERROR : 0) |
-                                         // Only an array declarator's brackets may be empty.
+                                         // Subscripts and array bounds take expressions. A declarator's brackets may be empty.
+                                         (kernels->vkinds[i] == PARSE_KIND_ELLIPSIS &&
+                                          (group == PARSE_GROUP_ARRAY || group == PARSE_GROUP_SUBSCRIPT) ? BUSTER_PARSE_CHECK_PAIR : 0) |
                                          (empty && (inner_group == PARSE_GROUP_SUBSCRIPT || inner_group == PARSE_GROUP_DESIGNATOR) ? BUSTER_PARSE_CHECK_CLAUSES : 0) |
                                          // After a tag's body (past its attributes), or a tag and a line break, what may
                                          // follow a type; and nothing postfix after `&&label`.
@@ -8520,13 +8522,12 @@ static uint32_t parse_generic_close(const ParseKernels* kernels, const ParseInpu
 }
 
 // Each skipped flag belongs to a complete syntax form checked against the vector tree.
-static bool parse_resolved_item(const ParseKernels* kernels, const ParseInput* input, uint32_t begin, uint32_t end)
+static bool parse_resolved_item(const ParseKernels* kernels, const ParseInput* input, uint32_t begin, uint32_t end, uint32_t first)
 {
     if (parse_basic_asm_item(input, begin, end))
     {
         return true;
     }
-    uint32_t first = begin;
     while (first <= end)
     {
         const uint32_t width = end - first >= 63 ? 64 : end - first + 1;
@@ -8567,11 +8568,26 @@ static bool parse_resolved_item(const ParseKernels* kernels, const ParseInput* i
 }
 
 
-// Parses every top-level declaration that has a flagged token with the scalar parser, in place: roles, depths and
-// parents of its tokens. The scalar parser sees the file-scope typedef names declared before each one. With
-// `everything`, the whole unit is one range (unbalanced brackets, a typedef the pass can't read, or what K5 can't
-// settle). The declarations end where a terminator or a function body's closer is at node depth 0, found 64 tokens at a
-// time.
+// The first token after the packet may belong to the next parser tile. Restrict both
+// the roles and the depth comparisons to the interval requested by the caller.
+static uint64_t parse_item_ends(const ParseKernels* kernels, uint32_t block, uint32_t width)
+{
+    const __m512i roles = _mm512_loadu_si512(kernels->roles + block);
+    const uint64_t possible = _bzhi_u64(parse_equal8(roles, PARSE_ROLE_TERMINATOR) | parse_equal8(roles, PARSE_ROLE_CLOSE_BODY), width);
+    if (possible == 0)
+    {
+        return 0;
+    }
+    uint64_t top = 0;
+    for (uint32_t q = 0; q < 4; q += 1)
+    {
+        top |= (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(kernels->node_depths + block + 16 * q), _mm512_setzero_si512()) << (16 * q);
+    }
+    return possible & top;
+}
+
+// Search flags first. Only a marked declaration needs the depth and role columns
+// to find its bounds. File-scope typedef visibility still advances in source order.
 static ParseFallback parse_fallback(ParseKernels* kernels, const ParseInput* input, bool everything, bool earlier)
 {
     ParseFallback result = { .items = 0, .tokens = 0, .errors = false };
@@ -8583,47 +8599,53 @@ static ParseFallback parse_fallback(ParseKernels* kernels, const ParseInput* inp
     }
     else
     {
-        uint32_t begin = 0;
-        bool flagged = false;
-        for (uint32_t block = 0; block < count; block += 64)
+        uint32_t searched = 0;
+        uint32_t next_item = 0;
+        while (searched < count)
         {
-            const __mmask64 live = count - block < 64 ? (((__mmask64)1 << (count - block)) - 1) : ~(__mmask64)0;
-            const __m512i flag_bytes = _mm512_maskz_loadu_epi8(live, kernels->flags + block);
-            uint64_t flags = _mm512_test_epi8_mask(flag_bytes, flag_bytes);
-            const __m512i role = _mm512_loadu_si512(kernels->roles + block);
-            __mmask64 top = 0;
-            for (uint32_t q = 0; q < 4; q += 1)
+            const __m512i flags = _mm512_loadu_si512(kernels->flags + searched);
+            const uint64_t marked = _bzhi_u64(_mm512_test_epi8_mask(flags, flags), count - searched < 64 ? count - searched : 64);
+            if (marked == 0)
             {
-                top |= (__mmask64)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(kernels->node_depths + block + 16 * q), _mm512_setzero_si512()) << (16 * q);
+                searched += 64;
+                continue;
             }
-            uint64_t ends = top & live & (_mm512_cmpeq_epi8_mask(role, _mm512_set1_epi8(PARSE_ROLE_TERMINATOR)) | _mm512_cmpeq_epi8_mask(role, _mm512_set1_epi8(PARSE_ROLE_CLOSE_BODY)));
-            if (!flagged && flags == 0)
+            const uint32_t token = searched + (uint32_t)__builtin_ctzll(marked);
+            uint32_t begin = token;
+            while (begin > next_item)
             {
-                begin = ends != 0 ? block + 64 - (uint32_t)__builtin_clzll(ends) : begin;
-            }
-            else
-            {
-                while (ends != 0)
+                const uint32_t length = begin - next_item < 64 ? begin - next_item : 64;
+                begin -= length;
+                const uint64_t ends = parse_item_ends(kernels, begin, length);
+                if (ends != 0)
                 {
-                    const uint32_t lane = (uint32_t)__builtin_ctzll(ends);
-                    ends &= ends - 1;
-                    const uint64_t through = lane == 63 ? ~(uint64_t)0 : (((uint64_t)1 << (lane + 1)) - 1);
-                    flagged |= (flags & through) != 0;
-                    flags &= ~through;
-                    if (flagged && !parse_resolved_item(kernels, input, begin, block + lane))
-                    {
-                        parse_fallback_item(kernels, input, begin, block + lane, earlier, &visible, &result);
-                    }
-                    begin = block + lane + 1;
-                    flagged = false;
+                    begin += 64 - (uint32_t)__builtin_clzll(ends);
+                    break;
                 }
-                flagged |= flags != 0;
             }
-        }
-        // A flagged declaration the input ends in.
-        if (flagged && begin < count)
-        {
-            parse_fallback_item(kernels, input, begin, count - 1, earlier, &visible, &result);
+            uint32_t end = token;
+            while (end < count)
+            {
+                const uint32_t length = count - end < 64 ? count - end : 64;
+                const uint64_t ends = parse_item_ends(kernels, end, length);
+                if (ends != 0)
+                {
+                    end += (uint32_t)__builtin_ctzll(ends);
+                    break;
+                }
+                end += length;
+            }
+            if (end == count)
+            {
+                parse_fallback_item(kernels, input, begin, count - 1, earlier, &visible, &result);
+                break;
+            }
+            if (!parse_resolved_item(kernels, input, begin, end, token))
+            {
+                parse_fallback_item(kernels, input, begin, end, earlier, &visible, &result);
+            }
+            searched = end + 1;
+            next_item = searched;
         }
     }
     for (uint32_t i = 0; i < visible; i += 1)
@@ -11632,6 +11654,9 @@ static bool parse_check_block_avx512(ParseKernels* kernels, const uint32_t* name
             failed |= parse_equal8(role, PARSE_ROLE_CLOSE_FOR) & ((terminator_before & ~parse_equal8(inner_items, 2)) | (~terminator_before & ~parse_equal8(inner_items, 3)));
             failed |= parse_equal8(role, PARSE_ROLE_CLOSE_KEYWORD) & ~parse_equal8(inner_items, 2) &
                       ~(parse_equal8(inner_group, PARSE_GROUP_ASSERT) & parse_equal8(inner_items, 1));
+            // GNU initializer designators have their own group. An array bound or an
+            // ordinary subscript accepts an expression, where a range is invalid.
+            failed |= parse_equal8(vkind, PARSE_KIND_ELLIPSIS) & (parse_equal8(group, PARSE_GROUP_ARRAY) | parse_equal8(group, PARSE_GROUP_SUBSCRIPT));
             failed |= empty & (parse_equal8(inner_group, PARSE_GROUP_SUBSCRIPT) | parse_equal8(inner_group, PARSE_GROUP_DESIGNATOR));
             failed |= parse_equal8(role, PARSE_ROLE_ERROR) | (closers & _mm512_cmpneq_epi8_mask(vkind, parse_table8(v->closer_kind, role)));
             failed |= parse_equal8(c_before2, PARSE_CLASS_LABEL_ADDRESS) & _mm512_test_epi8_mask(bits, _mm512_set1_epi8((char)BUSTER_PARSE_CHECK_POSTFIX));
@@ -12013,7 +12038,7 @@ static ParseKernelResult parse_vector_run(ParseKernels* kernels, const ParseInpu
             parse_function_roles_block_avx512(kernels, block, live);
         }
     }
-    if (!(tile && result.everything))
+    if (result.everything ? !tile : result.flagged_tokens != 0)
     {
         result.fallback = parse_fallback(kernels, input, result.everything, earlier);
     }
