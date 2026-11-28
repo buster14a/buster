@@ -215,6 +215,17 @@ static void tier1_packed_memory_native(Tier1EmitTest* test)
                         const X86Instruction memory = indexed.records[memory_record];
                         tier1_emit_test_expect(test, memory.mode == holes.memory.mode && memory.rm == holes.memory.rm && memory.index == X86_REGISTER_R8 && memory.displacement == -17,
                                                "a packed memory expansion retains base, scaled index and displacement");
+                        if (operation == 4 || operation == 5)
+                        {
+                            uint64_t reads;
+                            uint64_t writes;
+                            x86_instructions_effects(&memory, 1, &reads, &writes);
+                            const uint64_t address = BUSTER_X86_RESOURCE_GPR(memory.rm) | BUSTER_X86_RESOURCE_GPR(memory.index) | BUSTER_X86_RESOURCE_MEMORY;
+                            const uint64_t vectors = BUSTER_X86_RESOURCE_VECTOR(memory.reg) | BUSTER_X86_RESOURCE_VECTOR(memory.vvvv);
+                            tier1_emit_test_expect(test, (reads & (address | vectors)) == (address | vectors) &&
+                                                   (writes & (BUSTER_X86_RESOURCE_GPRS | BUSTER_X86_RESOURCE_VECTORS | BUSTER_X86_RESOURCE_MEMORY)) == BUSTER_X86_RESOURCE_VECTOR(memory.reg),
+                                                   "a folded FMA reads its address and both vector inputs and writes only the destination register");
+                        }
                         holes.memory.index = 0;
                         holes.memory.mode = BUSTER_X86_MEMORY_BASE;
                         holes.memory.displacement = 0;
