@@ -10621,7 +10621,7 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_token(const uint8_t* p, 
 
 // The end of the logical line from `p`: past its newline, which a splice or a block comment carries to a later line, or
 // NULL where the text ends first. A line comment ends at the newline. With `quotes`, a literal's bytes are its own (an
-// active directive's line); without, they aren't read, as fast_pp_skip_inactive reads an inactive group's.
+// active directive's line); without, they aren't read (an inactive group's text).
 static __attribute__((cold)) const uint8_t* fast_cc_raw_line_end(const uint8_t* p, const uint8_t* end, bool quotes, uint32_t* io_line, const uint8_t** io_line_start)
 {
     uint32_t line = *io_line;
