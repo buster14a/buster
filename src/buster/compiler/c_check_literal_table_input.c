@@ -306,7 +306,7 @@ static bool check_literal_table_batch(CheckInputReader* reader, const CheckLiter
         }
         if (valid && lengths[lane] <= sizeof(uint32_t))
         {
-            memcpy(words + lane, spellings[lane], lengths[lane]);
+            words[lane] = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_loadu_epi8((__mmask16)((1u << lengths[lane]) - 1), spellings[lane]));
         }
     }
     if (valid)
