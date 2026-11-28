@@ -803,11 +803,10 @@ static void tier1_select_test_displaced_index(Tier1SelectTest* test)
                 Tier1SelectPlan plan;
                 uint32_t node = BUSTER_IR_NONE;
                 const bool selected = tier1_select_plan(&function, 0, &output, &scratch, &plan, &node) == TIER1_SELECT_OK;
-                const bool twice = !base && scale == 1;
-                const uint32_t expected_base = base ? 0 : twice ? 1 : BUSTER_IR_NONE;
+                const uint32_t expected_base = base ? 0 : BUSTER_IR_NONE;
                 const Tier1SelectPattern* sum = selected ? &plan.patterns[6] : NULL;
                 tier1_select_test_expect(test, selected && plan.covered[3] && (!base || plan.covered[4]) && (sum->rule == TIER1_RULE_LEA_ADD || sum->rule == TIER1_RULE_LEA_SHIFT) &&
-                                         sum->values[0] == expected_base && sum->values[1] == 1 && sum->scale == (twice ? 0 : scale) && sum->displacement == 12,
+                                         sum->values[0] == expected_base && sum->values[1] == 1 && sum->scale == scale && sum->displacement == 12,
                                          "one LEA contains the scaled index and displacement with or without a base");
                 arena_pop_to(&output, 0);
             }

@@ -535,9 +535,10 @@ The program measurements (speedtest1 and Lua's five scripts against
 ## Address-arithmetic selection regressions
 
 For a single-use scaled index plus a signed 32-bit displacement, Tier 1 can
-put the displacement, the scale and the optional base in one LEA. For
-`2*x + disp8` it can encode the same register as both base and index to save
-three bytes. The 32-bit form keeps the low 32 bits of the sum. Two native
+put the displacement, the scale and the optional base in one LEA. An index-only
+`2*x + disp8` has a one-cycle dependency on Zen 5. Duplicating the index as a
+base saves three bytes but takes two cycles. The 32-bit form keeps the low
+32 bits of the sum. Two native
 operand rows cover the index-only encodings (#2700).
 
 `test-tier1-select` includes `tier1_address_arithmetic_test.c` (#1217) on

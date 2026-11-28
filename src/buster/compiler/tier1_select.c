@@ -5954,15 +5954,6 @@ struct Tier1SelectAddress
     bool rip;
 };
 
-static void tier1_select_lea_index(Tier1SelectPattern* lea, uint32_t base, uint32_t index, uint8_t scale)
-{
-    // Using the index twice for 2*x allows a disp8 instead of the index-only form's mandatory disp32.
-    const bool twice = base == BUSTER_IR_NONE && scale == 1 && lea->displacement == (int8_t)lea->displacement;
-    lea->values[0] = twice ? index : base;
-    lea->values[1] = index;
-    lea->scale = twice ? 0 : scale;
-}
-
 // A shift or a power-of-two multiply can supply the SIB scale. The addition's width preserves the low 32 or 64 bits.
 static bool tier1_select_scaled_index(const Tier1SelectForest* forest, uint32_t node, uint32_t product, uint32_t base, Tier1SelectPattern* lea)
 {
@@ -5985,7 +5976,9 @@ static bool tier1_select_scaled_index(const Tier1SelectForest* forest, uint32_t 
             scaled = scale >= 1 && scale <= 3;
             if (scaled)
             {
-                tier1_select_lea_index(lea, base, index, (uint8_t)scale);
+                lea->values[0] = base;
+                lea->values[1] = index;
+                lea->scale = (uint8_t)scale;
                 tier1_select_fold(forest, node, product, lea);
                 tier1_select_fold(forest, node, factor, lea);
             }
@@ -7645,7 +7638,9 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
                 folded.rule = TIER1_RULE_LEA_SHIFT;
                 const bool displaced = shift != 0 && have_constant && constant == other_node && immediate != 0 && tier1_select_immediate_fits(width, immediate);
                 folded.displacement = displaced ? (int32_t)immediate : 0;
-                tier1_select_lea_index(&folded, displaced ? BUSTER_IR_NONE : other_node, function->a[shift_node], (uint8_t)shift);
+                folded.values[0] = displaced ? BUSTER_IR_NONE : other_node;
+                folded.values[1] = function->a[shift_node];
+                folded.scale = (uint8_t)shift;
                 if (displaced)
                 {
                     tier1_select_fold(forest, node, other_node, &folded);
