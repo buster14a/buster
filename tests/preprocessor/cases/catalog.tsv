@@ -639,3 +639,4 @@ buster-fixtures v1 preprocessor-cases
 0420	c23	warnings=1	-	adjacent definitions across output, argument collection and a skipped group
 0421	c23	fails,errors=2	-	poisoned and invalid paste operands on consecutive definition lines
 0422	c23	fails,errors=1	-	unterminated comment on the last of three definition lines
+0423	c17	-	-	variadic invocation with 256 named parameters retains its argument separators
