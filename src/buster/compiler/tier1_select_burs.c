@@ -1263,7 +1263,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         }
         if (equal != 0)
         {
-            const __mmask16 recurrent = tier1_burs_recurrent_equalities(function, words, users, equal, node, user);
+            const __mmask16 recurrent = tier1_select_may_recur(function) ? tier1_burs_recurrent_equalities(function, words, users, equal, node, user) : 0;
             result = _mm512_mask_set1_epi32(result, equal & ~recurrent, TIER1_BURS_OP_FCMP_EQ);
         }
         _mm512_mask_storeu_epi32(classes + first, active, result);

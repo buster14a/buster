@@ -5733,13 +5733,20 @@ static __attribute__((noinline)) bool tier1_select_recurrent(const IrFunction* f
     return found;
 }
 
+// A validated single-block function has no phi (the entry block forbids them). Every
+// operand precedes its user, so neither value of a select can depend on the select.
+static bool tier1_select_may_recur(const IrFunction* function)
+{
+    return function->block_count > 1;
+}
+
 // Whether `select` may take the comparison `tested` by two cmovs (#2922): a floating == or != that is its condition, or
 // whose I1 copy is, through no truth value's chain, and the select's values don't recur through it.
 static bool tier1_select_equality_select(const IrFunction* function, uint32_t select, uint32_t tested)
 {
     const uint32_t condition = function->a[select];
     const bool direct = tested == condition || (function->op[condition] == IR_COPY && function->a[condition] == tested);
-    return direct && function->op[tested] == IR_FCMP && function->c[tested] <= IR_NE && !tier1_select_recurrent(function, select);
+    return direct && function->op[tested] == IR_FCMP && function->c[tested] <= IR_NE && (!tier1_select_may_recur(function) || !tier1_select_recurrent(function, select));
 }
 
 // The comparison `tested`, an FCMP of F32 or F64 values by <, <=, > or >= that only `root`'s pattern uses, as the
