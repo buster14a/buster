@@ -11083,6 +11083,10 @@ static __attribute__((cold)) bool fast_cc_raw_macros_balanced(FastCCState* cc, c
     for (uint32_t next = 0; balanced && next < pending_count; next += 1)
     {
         const FastMacro* const m = pp->macros + pending[next];
+        if (m->unread != 0)
+        {
+            fast_pp_macro_read(pp, pending[next]);
+        }
         uint32_t level = 0;
         for (uint32_t i = 0; balanced && i < m->body_count; i += 1)
         {
@@ -11122,6 +11126,10 @@ static __attribute__((cold)) bool fast_cc_raw_macro_gives(FastCCState* cc, const
     if (index != 0)
     {
         const FastMacro* const m = pp->macros + index;
+        if (m->unread != 0)
+        {
+            fast_pp_macro_read(pp, index);
+        }
         for (uint32_t i = 0; i < m->body_count && !gives; i += 1)
         {
             const FastTok t = pp->macro_toks[m->body_start + i];
