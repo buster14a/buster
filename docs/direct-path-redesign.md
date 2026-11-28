@@ -1,13 +1,13 @@
 # The direct path, redesigned: what one core can reach, and a unit on every core (#2850): design
 
 Status: design ([#3703](https://github.com/buster14a/buster/issues/3703)), with the kernels it rests on measured on
-2026-11-28. Nothing below is in the compiler, and every step is unclaimed. The owner asked for a redesign that makes [the direct path](one-core-path.md#fused-avx-512-direct-to-elf64-compiler-c_direct)
-(`c_direct`, the default for a plain `-c` of one C file) "in the order of GB/s faster", on one core if it can be. This
-page is what the measurements made for that question say: where today's compile spends its cycles, what one core can
-reach and why it stops there, and the design that takes one unit past 3 GB/s on the cores a compile is given. Every
-figure is the 9700X's, under the lock, on the frozen `sqlite3.c` (9,507,037 bytes) with the 9700X job's options, for
-main `cc7d4ffb`, from
-[the record](https://github.com/buster14a/buster-performance/tree/35ea3af18fa4a01c784ade4ea698c7c5312bf06c/docs/measurements/direct-redesign-2850-2026-11-28)
+2026-11-28. Nothing below is in the compiler, and every step is unclaimed. The owner asked for a redesign that makes
+[the direct path](one-core-path.md#fused-avx-512-direct-to-elf64-compiler-c_direct) (`c_direct`, the default for a
+plain `-c` of one C file) "in the order of GB/s faster", on one core if it can be. This page is what the measurements
+made for that question say: where today's compile spends its cycles, what one core can reach and why it stops there,
+and the design that takes one unit past 3 GB/s on the cores a compile is given. Every figure is the 9700X's, under the
+lock, on the frozen `sqlite3.c` (9,507,037 bytes) with the 9700X job's options, for main `cc7d4ffb`, from [the
+record](https://github.com/buster14a/buster-performance/tree/35ea3af18fa4a01c784ade4ea698c7c5312bf06c/docs/measurements/direct-redesign-2850-2026-11-28)
 unless a line says otherwise: its prototypes, the instrumentation as a patch, the scripts and every reading.
 
 **In one paragraph.** `-c sqlite3.c` takes 15.97 ms on one core: 0.60 GB/s, 130 cycles for each of the 673,391
