@@ -11457,7 +11457,7 @@ static bool parse_check_after_body_walk(const ParseKernels* kernels, uint32_t bl
 // K6 on the block of tokens [block, block + live), from the frames and the carry, which it leaves as the twin would.
 // Returns false, leaving them and the flags alone, if it can't take the block.
 static bool parse_check_block_avx512(ParseKernels* kernels, const uint32_t* names, const uint8_t* line_flags, const uint8_t* typed, uint32_t block, uint32_t live,
-                                     const ParseCheckFrames* frames, ParseCheckCarry* carry)
+                                     const ParseCheckFrames* frames, ParseCheckCarry* carry, uint64_t* bodies)
 {
     const ParseCheckVectorTables* v = &parse_check_vector;
     const __mmask64 live_mask = live == 64 ? ~(__mmask64)0 : (((__mmask64)1 << live) - 1);
@@ -11599,6 +11599,7 @@ static bool parse_check_block_avx512(ParseKernels* kernels, const uint32_t* name
         result = settled;
         if (result)
         {
+            *bodies = live_mask & parse_equal8(role, PARSE_ROLE_OPEN_BODY);
             _mm512_store_si512(state.groups, group);
             _mm512_store_si512(state.kinds, kind);
             _mm512_store_si512(state.parts, part);
@@ -11779,24 +11780,22 @@ static void parse_check_avx512_period(ParseKernels* kernels, const uint32_t* nam
     {
         const uint32_t live = count - block < 64 ? count - block : 64;
         const bool twin = twin_period != 0 && (block / 64) % twin_period == 1;
-        if (twin || !parse_check_block_avx512(kernels, names, line_flags, typed, block, live, &frames, &carry))
+        uint64_t bodies = 0;
+        if (twin || !parse_check_block_avx512(kernels, names, line_flags, typed, block, live, &frames, &carry, &bodies))
         {
             parse_check_range(kernels, names, line_flags, typed, block, block + live, &frames, &carry, kernels->check_classes, 0, 0);
+            const __mmask64 mask = _bzhi_u64(UINT64_MAX, live);
+            bodies = _mm512_mask_cmpeq_epi8_mask(mask, _mm512_maskz_loadu_epi8(mask, kernels->roles + block), _mm512_set1_epi8(PARSE_ROLE_OPEN_BODY));
             twins += 1;
         }
-    }
-    parse_check_end(kernels, count, &carry, 0);
-    // The bodies, found 64 roles at a time.
-    for (uint32_t block = 0; block < count; block += 64)
-    {
-        const __mmask64 live = count - block < 64 ? (((__mmask64)1 << (count - block)) - 1) : ~(__mmask64)0;
-        uint64_t bodies = _mm512_mask_cmpeq_epi8_mask(live, _mm512_maskz_loadu_epi8(live, kernels->roles + block), _mm512_set1_epi8(PARSE_ROLE_OPEN_BODY));
+        // Checking a function body's declarator reads only the group columns through its opener.
         while (bodies != 0)
         {
             parse_check_body(kernels, block + (uint32_t)__builtin_ctzll(bodies), 0);
             bodies &= bodies - 1;
         }
     }
+    parse_check_end(kernels, count, &carry, 0);
     if (twin_blocks != 0)
     {
         *twin_blocks += twins;
@@ -11813,8 +11812,12 @@ static void parse_check_avx512(ParseKernels* kernels, const uint32_t* names, con
 // tell them apart (both follow an operand); K6's group can (PARSE_GROUP_PARAMETERS, from the declaration's mode).
 BUSTER_INLINE void parse_function_roles_block_avx512(ParseKernels* kernels, uint32_t block, __mmask64 live_mask)
 {
-    const __m512i role = _mm512_maskz_loadu_epi8(live_mask, kernels->roles + block);
     const __mmask64 parameters = parse_equal8(_mm512_maskz_loadu_epi8(live_mask, kernels->check_groups + block), PARSE_GROUP_PARAMETERS) & live_mask;
+    if (parameters == 0)
+    {
+        return;
+    }
+    const __m512i role = _mm512_maskz_loadu_epi8(live_mask, kernels->roles + block);
     const __mmask64 opens = parameters & parse_equal8(role, PARSE_ROLE_OPEN_CALL);
     const __mmask64 closes = parameters & parse_equal8(role, PARSE_ROLE_CLOSE_CALL);
     const __m512i function = _mm512_mask_mov_epi8(_mm512_set1_epi8(PARSE_ROLE_CLOSE_FUNCTION), opens, _mm512_set1_epi8(PARSE_ROLE_OPEN_FUNCTION));
