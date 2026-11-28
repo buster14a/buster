@@ -2862,6 +2862,9 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
     const uint32_t lanes = plan->lanes;
     const uint32_t itype = f->type[plan->induction];
     const bool masked = plan->masked;
+    // Without overlap or narrow-index guards a masked loop can start with its tail. Use a scalar loop below four
+    // elements and avoid making the partial-vector case run a full-width scalar remainder (#3479).
+    const bool direct_tail = masked && plan->guards == 0 && plan->narrows == 0 && lanes > 4;
     const uint32_t entry = ir_vectorize_block(build);
     const uint32_t g = entry + 1;
     const uint32_t body = g + 1;
@@ -2882,7 +2885,8 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         unwrapped = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, first, start, ge, BUSTER_IR_NONE);
     }
     const uint32_t step = ir_vectorize_const(build, itype, lanes);
-    const uint32_t threshold = ir_vectorize_row(build, IR_ADD, itype, 0, 0, first, step, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    const uint32_t minimum = direct_tail ? ir_vectorize_const(build, itype, 4) : step;
+    const uint32_t threshold = ir_vectorize_row(build, IR_ADD, itype, 0, 0, first, minimum, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t fits = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, threshold, first, ge, BUSTER_IR_NONE);
     const uint32_t enough = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, bound, threshold, ge, BUSTER_IR_NONE);
     uint32_t whole = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, enough, fits, BUSTER_IR_NONE, BUSTER_IR_NONE);
@@ -2894,7 +2898,7 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
 
     ir_vectorize_block(build);
     ir_vectorize_uniforms(work, build, loop, headers, plan->row_count);
-    // The entry proved bound >= first + lanes in the induction's comparison domain. Even for a signed induction
+    // The entry proved bound >= first + minimum in the induction's comparison domain. Even for a signed induction
     // crossing zero the modular difference in its own width is the exact, positive unsigned trip count.
     const uint32_t difference = ir_vectorize_row(build, IR_SUB, itype, 0, 0, bound, first, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t trip = itype == IR_I64 ? difference : ir_vectorize_row(build, IR_ZEXT, IR_I64, 0, 0, difference, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
@@ -2999,7 +3003,12 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             count += 1;
         }
     }
-    ir_vectorize_row(build, IR_CBR, IR_VOID, 0, 0, enter, body, plan->header, BUSTER_IR_NONE);
+    if (direct_tail)
+    {
+        const uint32_t zero = ir_vectorize_const(build, IR_I64, 0);
+        enter = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, vector_n, zero, IR_NE, BUSTER_IR_NONE);
+    }
+    ir_vectorize_row(build, IR_CBR, IR_VOID, 0, 0, enter, body, direct_tail ? exit : plan->header, BUSTER_IR_NONE);
     // VB: lane 0's induction and the accumulators, then the loop's rows in order.
     ir_vectorize_block(build);
     const uint32_t induction = ir_vectorize_row(build, IR_PHI, itype, 0, 0, 0, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
@@ -3053,6 +3062,20 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
     // With a masked tail, T first: the accumulators VB leaves, and whether the trip count has a remainder; then TM,
     // the masked iteration at VB's end (G's `end`); then TX, which joins the accumulators and reduces as VX does.
     ir_vectorize_block(build);
+    uint32_t tails[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
+    if (direct_tail)
+    {
+        count = 0;
+        for (uint32_t i = f->block_offsets[plan->header]; f->op[i] == IR_PHI; i += 1)
+        {
+            if (work->classes[i] == IR_VECTORIZE_CLASS_REDUCTION)
+            {
+                tails[count] = ir_vectorize_row(build, IR_PHI, ir_vectorize_accumulator(work, plan, i), 0, 0, 0, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                work->values[i] = tails[count];
+                count += 1;
+            }
+        }
+    }
     uint32_t masked_updates[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
     uint32_t joins[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
     if (masked)
@@ -3133,11 +3156,16 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         {
             const uint32_t pairs[4] = { g, seeds[count], body, updates[count] };
             const uint32_t offset = ir_vectorize_pairs(build, pairs, 2);
-            const uint32_t join_pairs[4] = { exit, updates[count], tail, masked_updates[count] };
+            const uint32_t tail_offset = direct_tail ? ir_vectorize_pairs(build, pairs, 2) : 0;
+            const uint32_t join_pairs[4] = { exit, direct_tail ? tails[count] : updates[count], tail, masked_updates[count] };
             const uint32_t join_offset = masked ? ir_vectorize_pairs(build, join_pairs, 2) : 0;
             if (!build->counting)
             {
                 v->a[phis[count]] = offset;
+                if (direct_tail)
+                {
+                    v->a[tails[count]] = tail_offset;
+                }
             }
             if (!build->counting && masked)
             {
@@ -3145,12 +3173,13 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             }
         }
         const uint32_t final = reduction ? finals[count] : stop;
-        const uint32_t pairs[8] = { entry, initial, g, initial, plan->latch, back, join, final };
-        const uint32_t offset = ir_vectorize_pairs(build, pairs, 4);
+        const uint32_t predecessors = direct_tail ? 3 : 4;
+        const uint32_t pairs[8] = { entry, initial, plan->latch, back, join, final, g, initial };
+        const uint32_t offset = ir_vectorize_pairs(build, pairs, predecessors);
         if (!build->counting)
         {
             v->a[i] = offset;
-            v->b[i] = 4;
+            v->b[i] = predecessors;
         }
         count += reduction ? 1 : 0;
     }

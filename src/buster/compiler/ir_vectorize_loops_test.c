@@ -42,7 +42,7 @@ struct IrVectorizeTest
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x733bd9e8f6c386f0)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x11f590f87b5d11af)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture
@@ -197,7 +197,7 @@ static InterpreterResult ir_vectorize_test_run(const IrFunction* function, uint8
 static uint32_t ir_vectorize_test_arguments(IrVectorizeTest* test, const IrVectorizeTestFixture* fixture, const IrFunction* function, uint8_t* buffer, uint32_t bytes, uint32_t trial, InterpreterValue* arguments)
 {
     static const int64_t deltas[] = { 0, 1, -1, 2, -2, 4, -4, 8, -8, 16, -16, 63, -63, 64, -64, 128, -128, 4096 };
-    static const int64_t lengths[] = { 0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 129, 255, 300 };
+    static const int64_t lengths[] = { 0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 129, 255, 300 };
     static const int64_t signed_lengths[] = { -1, -17, INT32_MIN, 5 };
     const uint32_t count = function->parameter_count;
     const char* roles = fixture->roles;

@@ -117,8 +117,8 @@ and a larger stride further limits N so its range length fits in 64 bits.
 More than eight pairs refuse.
 
 **The rewrite** keeps every original row. The preheader enters a trip test.
-When fewer than a vector's lanes remain, the test branches to the original scalar
-header with the initial induction and accumulator values. The comparison uses
+Guarded loops and loops with scalar tails branch to the original scalar
+header when fewer than a vector's lanes remain, with the initial induction and accumulator values. The comparison uses
 the induction's signedness and checks that adding the exit offset and lane count
 preserves order. At a zero start and constant offset the optimizer folds this
 to one comparison with the bound. On the full-vector edge, the guard (G)
@@ -142,8 +142,14 @@ value, the remainder is one masked vector iteration instead
 reduction of a uniform, needs the mask too. A floating loop keeps the scalar remainder: its
 inactive lanes would raise flags the scalar loop never raises. On this path, the trip test still sends short calls directly to the scalar loop.
 
-- G checks the whole trip's ranges. After at least one full iteration of VB,
-  T enters TM if any elements remain, or goes directly to TX.
+- Where a masked loop needs neither an overlap guard nor a narrow-index check
+  and has more than four lanes, the entry takes the scalar path below four
+  elements. For a partial vector at or above four elements, G enters T with
+  the initial accumulators. A full vector enters VB. On leaving VB, T uses
+  its updated accumulators. T enters TM for a nonempty remainder and TX
+  otherwise.
+- Loops with range checks use the full-width entry test. G checks all addresses
+  through the end of the trip before entering VB.
 - TM makes the mask, `(1 << remainder) - 1` at the mask's type. Under it come
   masked loads (zeros in the inactive lanes) and masked stores, and each
   reduction's update is selected by the mask, so that its inactive lanes keep
