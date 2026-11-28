@@ -82,6 +82,8 @@ struct IrVectorizeTestFixture
     // Nonzero: the exact appended vector loads at the full target, including masked loads. Grouping is observable
     // here even when duplicated loads would still execute correctly.
     uint32_t vector_loads;
+    // A nonzero expected number of emitted store/load alias guards at the full target.
+    uint32_t alias_guards;
 };
 
 static const IrVectorizeTestFixture ir_vectorize_test_fixtures[] = {
@@ -390,6 +392,10 @@ static void ir_vectorize_test_fixture(IrVectorizeTest* test, const IrVectorizeTe
                 }
                 ir_vectorize_test_expect(test, trip_only, fixture->name, "only the full-vector trip test precedes scalar fallback");
             }
+            if (t == 0 && fixture->alias_guards != 0)
+            {
+                ir_vectorize_test_expect(test, a.guards == fixture->alias_guards, fixture->name, "a store tests the shared input span once");
+            }
             if (t == 0 && fixture->vector_loads != 0)
             {
                 uint32_t loads = 0;
@@ -525,6 +531,21 @@ static void ir_vectorize_test_scans(IrVectorizeTest* test)
     }
 }
 
+// The member with the lowest address need not be the group's first load. Only
+// stores with their own check against that member may drop the other comparisons.
+static void ir_vectorize_test_group_guards(IrVectorizeTest* test)
+{
+    IrVectorizeLoop plan = {
+        .guards = 6,
+        .guard_pairs = { 7, 21, 9, 22, 7, 20, 7, 22, 9, 20, 7, 19 },
+        .group_count = 1,
+        .groups = { { .count = 3, .rows = { 20, 21, 22 }, .offsets = { 0, -1, 1 }, .first = -1, .last = 1 } },
+    };
+    const uint32_t expected[] = { 7, 21, 9, 22, 9, 20, 7, 19 };
+    ir_vectorize_group_alias_guards(&plan);
+    ir_vectorize_test_expect(test, plan.guards == 4 && memcmp(plan.guard_pairs, expected, sizeof(expected)) == 0, "group-guards", "only checks covered by the same store and lowest field are removed");
+}
+
 static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
 {
     IrVectorizeTest test = {
@@ -553,6 +574,7 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
     int result = 2;
     if (valid)
     {
+        ir_vectorize_test_group_guards(&test);
         Arena source = arena_reserve(UINT64_C(1) << 24);
         Arena input = arena_reserve(UINT64_C(1) << 26);
         Arena vector = arena_reserve(UINT64_C(1) << 26);
@@ -586,7 +608,7 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
             { .name = "count-u8", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1 },
             { .name = "count-i32", .roles = "pnkk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1 },
             { .name = "aos-sum", .roles = "pn", .vectorized = { 1, 1, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 2 },
-            { .name = "rgb-gray", .roles = "ppm", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 1 },
+            { .name = "rgb-gray", .roles = "ppm", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 1, .alias_guards = 1 },
             { .name = "strided-pairs-i16", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true },
             { .name = "stride8-u8", .roles = "pn", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true },
             // Elements 64 bytes apart, the last ending the buffer (past 255 of them, its start is before the buffer: both fault):

@@ -114,6 +114,10 @@ address. Positive strides of up to eight elements retain the conservative
 `N * stride` length; other streams use
 `(N - 1) * abs(stride) + element_bytes`. With any test, N must be below 2^56,
 and a larger stride further limits N so its range length fits in 64 bits.
+For grouped loads, a store that already guards the lowest field tests its
+range once. Each field ends within one stride of the lowest, so this range
+covers every member through the final vector iteration. Each store keeps
+its own test. The narrow-index and field-offset checks still run.
 More than eight pairs refuse.
 
 **The rewrite** keeps every original row. The preheader enters a trip test.

@@ -2018,6 +2018,7 @@ static uint32_t ir_vectorize_plan(IrVectorizeWork* work, uint32_t loop, IrVector
         if (plan->strided)
         {
             ir_vectorize_group_plan(work, loop, plan);
+            ir_vectorize_group_alias_guards(plan);
         }
         uint32_t largest = 0;
         for (uint32_t k = 0; k < plan->row_count; k += 1)
