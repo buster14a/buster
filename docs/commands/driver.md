@@ -500,6 +500,28 @@ and its name leaves where a conditional's name follows it (`#/**/else`): `/`
 has a character class of its own, so the name test that each skipped
 directive makes already takes it, and the comment is read in a cold helper.
 
+A list's separators and closers are the full pipeline's (#3601). A sweep that
+deleted or duplicated one token at a time in the 515 C files under `tests/`
+and c-testsuite's that the direct path compiles (up to 400 mutants a file,
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-mutants-3601-2026-11-28))
+found the direct path compiling mutants the full pipeline refuses, and one it
+never finished: a member list whose last declarator a `}` follows looped
+without reading a token. Each list now ends where C's does. A member's, a
+declaration's, a `for` clause's and a parameter list's declarators end at a
+`,` or the list's end, and a declarator follows each `,`; enumerators do the
+same. An initializer's element follows the list's `{`, a `,` or a
+designator's `=`, and a braced scalar's `}` closes it. An attribute's name
+follows `((` or a `,`, a `for`'s step ends at its `)`, a function pointer
+parameter's group closes after its name, and a type name's declarator names
+nothing. A specifier list's named types (a typedef's name, a tag, `__int128`,
+`__builtin_va_list`) are counted as its keywords are, and a pointer's
+qualifier given twice is `-Wduplicate-decl-specifier`. An initializer that
+reaches a flexible array member leaves: it is an error in a block, and a
+static object it lengthens lost its elements on main's direct path (a 4-byte
+object where the full pipeline writes 12). Run again on this change, the
+sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
+#3601 lists them.
+
 `./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
 DIRECTORY...` compiles every C file under the directories with this
 executable twice, each run a child of its own (standard input `/dev/null`,
