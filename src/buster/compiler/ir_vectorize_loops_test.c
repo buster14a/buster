@@ -42,7 +42,7 @@ struct IrVectorizeTest
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x11f590f87b5d11af)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xb574587a8b1e5515)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture

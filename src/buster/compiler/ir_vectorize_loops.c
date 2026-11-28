@@ -2914,7 +2914,7 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         const uint32_t narrow_trip = itype == IR_I64 ? trip : ir_vectorize_row(build, IR_TRUNC, itype, 0, 0, trip, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
         stop = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, narrow_trip, BUSTER_IR_NONE, BUSTER_IR_NONE);
     }
-    uint32_t enter = ir_vectorize_const(build, IR_I1, 1);
+    uint32_t enter;
     // The overlap tests: lane 0's pointers at the start, and each pair's ranges of vector_n elements (a masked tail's
     // trip count's) apart modulo 2^64.
     const uint32_t guards = work->mutation == BUSTER_IR_VECTORIZE_MUTATE_GUARDS ? 0 : plan->guards;
@@ -2932,9 +2932,14 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             maximum = allowed < maximum ? allowed + 1 : maximum;
         }
         const uint32_t limit = ir_vectorize_const(build, IR_I64, maximum);
-        const uint32_t small = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, covered, limit, IR_ULT, BUSTER_IR_NONE);
-        enter = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, enter, small, enter, BUSTER_IR_NONE);
+        enter = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, covered, limit, IR_ULT, BUSTER_IR_NONE);
     }
+    else
+    {
+        enter = ir_vectorize_const(build, IR_I1, 1);
+    }
+    uint32_t contiguous[4] = { BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE };
+    uint32_t clearance[4] = { BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE };
     for (uint32_t pair = 0; pair < guards; pair += 1)
     {
         uint32_t base[2] = { 0, 0 };
@@ -2947,7 +2952,16 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             base[side] = f->type[f->a[access]] == IR_I64 ? pointer : ir_vectorize_row(build, IR_PTRTOINT, IR_I64, 0, 0, pointer, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
             const uint64_t stride = ir_vectorize_stride(work, access);
             const int64_t step_bytes = work->coefficients[f->a[access]];
-            if (step_bytes > 0 && stride <= BUSTER_IR_VECTORIZE_STRIDE_LIMIT)
+            if (step_bytes > 0 && stride == 1 && work->sizes[access] < BUSTER_ARRAY_LENGTH(contiguous))
+            {
+                const uint32_t size = work->sizes[access];
+                if (contiguous[size] == BUSTER_IR_NONE)
+                {
+                    contiguous[size] = size == 0 ? covered : ir_vectorize_row(build, IR_SHL, IR_I64, 0, 0, covered, ir_vectorize_const(build, IR_I64, size), BUSTER_IR_NONE, BUSTER_IR_NONE);
+                }
+                length[side] = contiguous[size];
+            }
+            else if (step_bytes > 0 && stride <= BUSTER_IR_VECTORIZE_STRIDE_LIMIT)
             {
                 // Preserve the existing conservative forward range for the already admitted streams.
                 const uint32_t factor = ir_vectorize_const(build, IR_I64, stride == 1 ? work->sizes[access] : (uint64_t)step_bytes);
@@ -2965,11 +2979,28 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             }
         }
         const uint32_t forward = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, base[1], base[0], BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t backward = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, base[0], base[1], BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t after = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, forward, length[0], IR_UGE, BUSTER_IR_NONE);
-        const uint32_t before = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, backward, length[1], IR_UGE, BUSTER_IR_NONE);
-        const uint32_t apart = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, after, before, after, BUSTER_IR_NONE);
-        enter = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, enter, apart, enter, BUSTER_IR_NONE);
+        uint32_t apart;
+        const uint32_t size = work->sizes[plan->guard_pairs[pair * 2]];
+        if (size < BUSTER_ARRAY_LENGTH(contiguous) && length[0] == contiguous[size] && length[1] == contiguous[size])
+        {
+            // Equal nonempty ranges of length L are disjoint precisely when the unsigned forward distance
+            // lies in [L, 2^64 - L]. The preceding trip bound gives L < 2^59 for contiguous scalar streams.
+            if (clearance[size] == BUSTER_IR_NONE)
+            {
+                const uint32_t twice = ir_vectorize_row(build, IR_ADD, IR_I64, 0, 0, length[0], length[0], BUSTER_IR_NONE, BUSTER_IR_NONE);
+                clearance[size] = ir_vectorize_row(build, IR_NEG, IR_I64, 0, 0, twice, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            const uint32_t distance = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, forward, length[0], BUSTER_IR_NONE, BUSTER_IR_NONE);
+            apart = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, distance, clearance[size], IR_ULE, BUSTER_IR_NONE);
+        }
+        else
+        {
+            const uint32_t backward = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, base[0], base[1], BUSTER_IR_NONE, BUSTER_IR_NONE);
+            const uint32_t after = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, forward, length[0], IR_UGE, BUSTER_IR_NONE);
+            const uint32_t before = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, backward, length[1], IR_UGE, BUSTER_IR_NONE);
+            apart = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, after, before, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        }
+        enter = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, enter, apart, BUSTER_IR_NONE, BUSTER_IR_NONE);
     }
     enter = ir_vectorize_narrow_guards(work, build, loop, plan, covered, enter);
     enter = ir_vectorize_group_guards(work, build, loop, plan, enter);
