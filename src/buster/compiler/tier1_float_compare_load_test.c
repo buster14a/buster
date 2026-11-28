@@ -370,7 +370,7 @@ static void tier1_float_compare_load_aliases(Tier1EmitTest* test, uint8_t* edge)
                     .rule = TIER1_RULE_FLOAT_COMPARE,
                     .width = (uint8_t)width,
                     .destination = destinations[d],
-                    .left = 16,
+                    .left = BUSTER_TIER1_EMIT_VECTOR_LOCATION,
                     .condition = (uint8_t)predicate,
                     .compare_memory = true,
                     .memory =

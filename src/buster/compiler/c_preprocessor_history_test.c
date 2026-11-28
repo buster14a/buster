@@ -214,14 +214,13 @@ static bool pp_test_history_runs(void)
 static bool pp_test_history_copies(void)
 {
     uint32_t source_origins[96];
-    uint32_t copied[2][96];
+    uint32_t copied[96];
     const PPTokens source =
     {
         .origins = source_origins,
     };
-    static Preprocessor runs[2];
-    runs[0] = (Preprocessor){ .vectorized = true };
-    runs[1] = (Preprocessor){ 0 };
+    static Preprocessor pp;
+    pp = (Preprocessor){ 0 };
     bool result = true;
     for (uint32_t length = 0; result && length <= 65; length += 1)
     {
@@ -233,27 +232,22 @@ static bool pp_test_history_copies(void)
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(source_origins); i += 1)
             {
                 source_origins[i] = 1 + 37 * i;
-                copied[0][i] = 2 + 71 * i;
-                copied[1][i] = 2 + 71 * i;
+                copied[i] = 2 + 71 * i;
             }
-            for (uint32_t k = 0; k < 2; k += 1)
+            pp.captures = (PPTokens)
             {
-                Preprocessor* pp = &runs[k];
-                pp->captures = (PPTokens)
-                {
-                    .origins = copied[k],
-                    .origin_capacity = BUSTER_ARRAY_LENGTH(copied[k]),
-                };
-                pp->origin_peak[1] = 0;
-                pp_history_copy(pp, &pp->captures, at, kind == 0 ? &source : &pp->captures, begin, begin + length);
-                result = result && !pp->fatal && pp->origin_peak[1] == (length != 0 ? at + length : 0);
-            }
+                .origins = copied,
+                .origin_capacity = BUSTER_ARRAY_LENGTH(copied),
+            };
+            pp.origin_peak[1] = 0;
+            pp_history_copy(&pp, &pp.captures, at, kind == 0 ? &source : &pp.captures, begin, begin + length);
+            result = result && !pp.fatal && pp.origin_peak[1] == (length != 0 ? at + length : 0);
             for (uint32_t i = 0; result && i < BUSTER_ARRAY_LENGTH(source_origins); i += 1)
             {
                 const bool changed = i >= at && i < at + length;
                 const uint32_t from = changed ? begin + i - at : i;
                 const uint32_t expected = !changed ? 2 + 71 * i : kind == 0 ? 1 + 37 * from : 2 + 71 * from;
-                result = copied[0][i] == expected && copied[1][i] == expected && source_origins[i] == 1 + 37 * i;
+                result = copied[i] == expected && source_origins[i] == 1 + 37 * i;
             }
             if (!result)
             {
@@ -713,6 +707,107 @@ static uint32_t pp_test_diagnostic_note_includes(void)
     return failures;
 }
 
+// A diagnostic owns its hints and each note owns its own. Mutation of the producer's stack after collection cannot
+// change publication; an unhinted note or following diagnostic must not inherit them, including after suppression.
+static bool pp_test_diagnostic_hint_ownership(void)
+{
+    uint32_t failures = 0;
+    for (uint32_t mode = 0; mode < 8; mode += 1)
+    {
+        FILE* diagnostics = tmpfile();
+        const PPOptions options =
+        {
+            .language = { .standard = 2017, .gnu = true },
+            .diagnostics = diagnostics,
+            .no_standard_includes = true,
+            .collect_diagnostics = (mode & 1) != 0,
+            .carets = (mode & 2) != 0,
+            .suppress_warnings = (mode & 4) != 0,
+        };
+        InternTable identifiers = { 0 };
+        Preprocessor pp = { 0 };
+        const char source[] = "int value;\nint other;\n";
+        bool ready = diagnostics != NULL && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
+                     pp_run_source(&pp, "hints.c", (const uint8_t*)source, sizeof(source) - 1) && pp.output.count == 6;
+        if (ready)
+        {
+            char replacement[] = "renamed";
+            char insertion[] = " = 0";
+            char message[] = "initialize";
+            PPOutputDiagnosticNote notes[] =
+            {
+                {
+                    .token = 4,
+                    .message = message,
+                    .ranges = { { .begin = 3, .end = 4, .pending = PP_RANGE_TOKENS } },
+                    .range_count = 1,
+                    .fixits =
+                    {
+                        { .range = { .begin = 4, .end = 4, .pending = PP_RANGE_INSERT_AFTER }, .text = insertion },
+                    },
+                    .fixit_count = 1,
+                },
+                {
+                    .token = 4,
+                    .message = "plain note",
+                },
+            };
+            pp.diagnostic_source = true;
+            pp_diagnostic_range_tokens(&pp, 1, 1);
+            pp_diagnostic_fixit_tokens(&pp, 1, 1, replacement);
+            pp_diagnose_output_notes_at(&pp, PP_SEVERITY_WARNING, 1, 1, notes, BUSTER_ARRAY_LENGTH(notes), "primary");
+            pp_diagnostic_ranges_clear(&pp);
+            pp_diagnostic_fixits_clear(&pp);
+            memset(replacement, 'X', sizeof(replacement) - 1);
+            memset(insertion, 'Y', sizeof(insertion) - 1);
+            memset(message, 'Z', sizeof(message) - 1);
+            notes[0].token = 0;
+            notes[0].range_count = 0;
+            notes[0].fixit_count = 0;
+            pp_diagnose_output_at(&pp, PP_SEVERITY_ERROR, 1, 5, "following");
+            pp_diagnostic_publish(&pp);
+        }
+        char* text = NULL;
+        size_t length = 0;
+        ready = ready && pp_test_read_output(diagnostics, &text, &length);
+        const char* prefix = options.suppress_warnings ? "" : options.carets ?
+            "hints.c:1:5: warning: primary\n"
+            "    1 | int value;\n"
+            "      |     ^~~~~\n"
+            "      |     renamed\n"
+            "hints.c:2:5: note: initialize\n"
+            "    2 | int other;\n"
+            "      | ~~~~^~~~~\n"
+            "      |           = 0\n"
+            "hints.c:2:5: note: plain note\n" :
+            "hints.c:1:5: warning: primary\n"
+            "hints.c:2:5: note: initialize\n"
+            "hints.c:2:5: note: plain note\n";
+        const char* suffix = options.carets ?
+            "hints.c:1:5: error: following\n"
+            "    1 | int value;\n"
+            "      |     ^\n" :
+            "hints.c:1:5: error: following\n";
+        const uint64_t prefix_length = strlen(prefix);
+        const bool exact = ready && length == prefix_length + strlen(suffix) && memcmp(text, prefix, prefix_length) == 0 &&
+                           strcmp(text + prefix_length, suffix) == 0 && pp.warnings == !options.suppress_warnings && pp.errors == 1 && !pp.fatal;
+        failures += !exact;
+        if (!exact)
+        {
+            printf("diagnostic hint ownership mode=%u: %s\n", mode, text != NULL ? text : "unavailable");
+        }
+        free(text);
+        pp_release(&pp);
+        intern_release(&identifiers);
+        if (diagnostics != NULL)
+        {
+            fclose(diagnostics);
+        }
+    }
+    printf("diagnostic hint ownership: %u of 8 fail (copied text and metadata, note isolation, carets disabled and suppression)\n", failures);
+    return failures == 0;
+}
+
 static bool pp_test_diagnostic_collection(void)
 {
     uint32_t failures = pp_test_diagnostic_note_includes();
@@ -941,6 +1036,116 @@ static bool pp_test_history_row(PPTestFixtures* table, const char* directory, ch
     return valid;
 }
 
+typedef struct PPSnippetColumnCase PPSnippetColumnCase;
+struct PPSnippetColumnCase
+{
+    char input[5];
+    uint32_t size;
+    const char* output;
+    uint32_t columns[4];
+    uint32_t width;
+};
+
+static bool pp_test_snippet_row(PPTestFixtures* table, const char* directory, char** fields, uint32_t line)
+{
+    (void)directory;
+    (void)line;
+    PPSnippetColumnCase* row = pp_test_fixture_row(table, fields[0]);
+    const size_t digits = strcmp(fields[0], "empty") == 0 ? 0 : strlen(fields[0]);
+    bool valid = row != NULL && digits <= 8 && digits % 2 == 0 && (digits == 0 ? strcmp(fields[2], "-") == 0 : strlen(fields[2]) == digits / 2);
+    for (uint32_t i = 0; valid && i < digits / 2; i += 1)
+    {
+        const int32_t high = hex_digit_value(fields[0][2 * i]);
+        const int32_t low = hex_digit_value(fields[0][2 * i + 1]);
+        const int32_t width = hex_digit_value(fields[2][i]);
+        valid = high >= 0 && low >= 0 && (width >= 0 || (i != 0 && fields[2][i] == '-'));
+        if (valid)
+        {
+            row->input[row->size++] = (char)((high << 4) | low);
+            row->columns[i] = width < 0 ? UINT32_MAX : row->width;
+            row->width += width < 0 ? 0 : (uint32_t)width;
+        }
+    }
+    if (valid)
+    {
+        row->output = strcmp(fields[1], "=") == 0 ? row->input : fields[1];
+        valid = strlen(row->output) <= 32;
+    }
+    return valid;
+}
+
+// Move each spelling through the ends of 16- and 64-byte vectors. The tab following it counts source bytes,
+// including continuation bytes and escaped controls. Each output mode must preserve an already buffered prefix.
+static bool pp_test_snippet_columns(void)
+{
+    PPTestFixtures table;
+    const bool loaded = pp_test_fixture_table(&table, "snippet-columns", "buster-fixtures v1 preprocessor-snippet-columns", 3, sizeof(PPSnippetColumnCase), pp_test_snippet_row, NULL);
+    const PPSnippetColumnCase* cases = (const PPSnippetColumnCase*)table.rows;
+    Arena arena = arena_reserve_small(1 << 16, 1 << 16);
+    bool result = loaded && arena.base != 0;
+    uint32_t checked = 0;
+    for (uint32_t mode = 0; result && mode < 4; mode += 1)
+    {
+        for (uint32_t c = 0; result && c < table.count; c += 1)
+        {
+            for (uint32_t prefix = 0; result && prefix <= 65; prefix += 1)
+            {
+                uint8_t line[72];
+                memset(line, 'x', prefix);
+                memcpy(line + prefix, cases[c].input, cases[c].size);
+                const uint32_t tab = prefix + cases[c].size;
+                line[tab] = '\t';
+                line[tab + 1] = '\t';
+                const uint32_t spaces = 8 - tab % 8 + 8;
+                const uint32_t width = prefix + cases[c].width + spaces;
+                uint32_t columns[BUSTER_ARRAY_LENGTH(line) + 2];
+                memset(columns, 0x77, sizeof(columns));
+                char expected[128];
+                const int length = snprintf(expected, sizeof(expected), "!%.*s%s%*s\n", (int)prefix, line, cases[c].output, (int)spaces, "");
+                FILE* stream = tmpfile();
+                char buffer[128];
+                PPDiagnostic diagnostic =
+                {
+                    .stream = stream,
+                    .arena = mode == 1 ? &arena : NULL,
+                    .bytes = buffer,
+                    .capacity = mode == 0 ? sizeof(buffer) : 3,
+                    .direct = mode == 3,
+                };
+                if (stream == NULL)
+                {
+                    result = false;
+                    break;
+                }
+                pp_diagnostic_append(&diagnostic, "!");
+                result = pp_snippet_line(&diagnostic, line, tab + 2, columns) == width && diagnostic.direct == (mode >= 2);
+                result = result && (diagnostic.direct || diagnostic.bytes[diagnostic.count] == 0);
+                for (uint32_t i = 0; result && i < prefix; i += 1)
+                {
+                    result = columns[i] == i;
+                }
+                for (uint32_t i = 0; result && i < cases[c].size; i += 1)
+                {
+                    const uint32_t col = cases[c].columns[i];
+                    result = columns[prefix + i] == (col == UINT32_MAX ? col : prefix + col);
+                }
+                result = result && columns[tab] == prefix + cases[c].width && columns[tab + 1] == width - 8;
+                result = result && columns[tab + 2] == width && columns[tab + 3] == 0x77777777u;
+                pp_diagnostic_flush(&diagnostic);
+                char output[sizeof(expected)];
+                result = result && fseek(stream, 0, SEEK_SET) == 0 && fread(output, 1, sizeof(output), stream) == (size_t)length && memcmp(output, expected, (size_t)length) == 0;
+                fclose(stream);
+                arena.length = 0;
+                checked += 1;
+            }
+        }
+    }
+    arena_release(&arena);
+    arena_release(&table.storage);
+    printf("snippet columns: %s (%u spellings, positions and buffer modes)\n", result ? "pass" : "FAIL", checked);
+    return result;
+}
+
 static bool pp_test_history(const char* directory, bool with_clang)
 {
     PPTestFixtures table;
@@ -958,10 +1163,12 @@ static bool pp_test_history(const char* directory, bool with_clang)
     const bool lifetimes = pp_test_history_lifetimes(directory);
     const bool places = pp_test_history_invocation_places(directory);
     const bool growth = pp_test_history_growth(directory, with_clang);
+    const bool snippet_columns = pp_test_snippet_columns();
     const bool diagnostic_buffer = pp_test_diagnostic_buffer();
     const bool publication = pp_test_history_publication();
     const bool collection = pp_test_diagnostic_collection();
-    return runs && copies && lifetimes && places && growth && diagnostic_buffer && publication && collection && failures == 0;
+    const bool hints = pp_test_diagnostic_hint_ownership();
+    return runs && copies && lifetimes && places && growth && snippet_columns && diagnostic_buffer && publication && collection && hints && failures == 0;
 }
 
 #endif

@@ -1857,6 +1857,54 @@ static bool check_test_tier1_frame_copies(const char* object, const char* name, 
     return count != 0;
 }
 
+// #3644: an external C helper checks every initialized byte, changes the returned byte and counts the scopes visited.
+// Clang's compact loop and the two strict Tier 1 builds of 1,536 separate scopes must all satisfy its independent
+// arithmetic model, including early returns on both sides of byte, liveness-group and scope-count boundaries.
+static void check_test_driver_tier1_frame_scopes(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char source[PATH_MAX];
+    char main_source[PATH_MAX];
+    char main_object[512];
+    char reference[512];
+    snprintf(source, sizeof(source), "%s/driver/tier1_frame_scopes.c", check_test_fixture_root);
+    snprintf(main_source, sizeof(main_source), "%s/driver/tier1_frame_scopes_main.c", check_test_fixture_root);
+    snprintf(main_object, sizeof(main_object), "%s/tier1-frame-scopes-main.o", directory);
+    snprintf(reference, sizeof(reference), "%s/tier1-frame-scopes-clang", directory);
+    char* main_arguments[] = { (char*)clang, "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", "-c", main_source, "-o", main_object, NULL };
+    char* text = NULL;
+    const bool main_built = check_test_driver_spawn(main_arguments, &text) == 0;
+    free(text);
+    text = NULL;
+    char* reference_arguments[] = { (char*)clang, "-std=c17", "-O2", "-DBUSTER_FRAME_REFERENCE", source, main_object, "-o", reference, NULL };
+    const bool referenced = main_built && check_test_driver_spawn(reference_arguments, &text) == 0;
+    free(text);
+    char expected[256] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "clang's compact frame-scope oracle checks every byte, mutation and early return");
+    for (uint32_t rematerialize = 0; ran && rematerialize < 2; rematerialize += 1)
+    {
+        char object[512];
+        char program[512];
+        snprintf(object, sizeof(object), "%s/tier1-frame-scopes-%u.o", directory, rematerialize);
+        snprintf(program, sizeof(program), "%s/tier1-frame-scopes-%u", directory, rematerialize);
+        CheckTestTier1Build build;
+        const bool compiled = check_test_tier1_build(executable, source, "", object, rematerialize != 0, false, true, false, "--tier1-strict", &build);
+        check_test_expect(test, compiled && build.code_certified == 1 && build.code_uncertified == 0,
+                          "1,536 initialized buffer scopes compile strictly at Tier 1 and certify with either rematerialization policy");
+        char* link_arguments[] = { (char*)clang, object, main_object, "-o", program, NULL };
+        text = NULL;
+        const bool linked = compiled && check_test_driver_spawn(link_arguments, &text) == 0;
+        free(text);
+        char actual[256] = { 0 };
+        check_test_expect(test, linked && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
+                          "strict Tier 1's 1,536 buffer scopes preserve the external callee's complete observations and writes");
+        unlink(object);
+        unlink(program);
+    }
+    unlink(main_object);
+    unlink(reference);
+}
+
 // #3149's fixture (check_test_tier1_frame_source), compiled by --tier1 --verify with and without rematerialization, into
 // an executable and into an object that cc links: each prints clang's build's output, and every function's code is
 // certified. With rematerialization each function under test recomputes its array's address at rsp by rsp's register
@@ -1940,6 +1988,7 @@ static void check_test_driver_tier1_frame(CheckTest* test, const char* clang, co
     }
     unlink(source);
     unlink(reference);
+    check_test_driver_tier1_frame_scopes(test, clang, executable, directory);
 }
 
 // #1395: the same target must produce the same object regardless of the compiler host's kernel path. The address
@@ -3596,11 +3645,11 @@ static void check_test_tier1_lifetime_references(CheckTest* test, const char* ex
 {
     char source[PATH_MAX];
     char object[PATH_MAX];
-    snprintf(source, sizeof(source), "%s/checker/lifetime-reference-roots.c", check_test_fixture_root);
+    const bool located = check_test_fixture_path(source, sizeof(source), "checker/lifetime-reference-roots.c");
     snprintf(object, sizeof(object), "%s/lifetime-reference-roots.o", directory);
     char* arguments[] = { (char*)executable, "--tier1", "-c", source, "-o", object, NULL };
     char* text = NULL;
-    const int status = check_test_driver_spawn(arguments, &text);
+    const int status = located ? check_test_driver_spawn(arguments, &text) : -1;
     uint64_t length = 0;
     uint8_t* bytes = status == 0 ? check_test_driver_read_aligned(object, &length) : NULL;
     CheckTestElf elf;
@@ -4217,11 +4266,311 @@ static const char check_test_tier1_asm_source[] =
     "    return 0;\n"
     "}\n";
 
+// #2351: execution alone also passes with helper calls. Require every function to use Tier 1, no asm helper in the
+// object, and each retained label exactly once inside its C function. The latter catches copied labels in inlining
+// and unrolling as well as labels accidentally left in separately emitted helper code.
+static void check_test_driver_tier1_asm_control(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char* const functions[] = {
+        "tier1_asm_goto",
+        "tier1_asm_back",
+        "tier1_asm_live",
+        "tier1_asm_named",
+        "tier1_asm_empty",
+        "tier1_asm_named_loop",
+        "tier1_asm_private_twice",
+        "tier1_asm_result32",
+        "tier1_asm_result64",
+        "tier1_asm_result_live",
+        "tier1_asm_discarded",
+    };
+    static const char* const labels[] = {
+        "buster2351_named",
+        "buster2351_empty",
+        "buster2351_loop",
+        "buster2351_retained_",
+    };
+    static const char* const owners[] = {
+        "tier1_asm_named",
+        "tier1_asm_empty",
+        "tier1_asm_named_loop",
+        "tier1_asm_retained",
+    };
+    static const char* const options[] = {
+        "--tier1-strict",
+        "--tier1-strict",
+        "--tier1-schedule=post",
+        "--tier1-passes=+unroll",
+    };
+    char source[PATH_MAX];
+    char reference[PATH_MAX];
+    char program[PATH_MAX];
+    char object[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/driver/tier1_asm_control.c", check_test_fixture_root);
+    snprintf(reference, sizeof(reference), "%s/tier1-asm-control-clang", directory);
+    snprintf(program, sizeof(program), "%s/tier1-asm-control", directory);
+    snprintf(object, sizeof(object), "%s/tier1-asm-control.o", directory);
+    char* arguments[] = { (char*)clang, "-O0", "-w", "-o", reference, source, NULL };
+    char* text = NULL;
+    const bool referenced = check_test_driver_spawn(arguments, &text) == 0;
+    free(text);
+    char expected[4096] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "Clang runs the asm goto, result and retained-label fixture");
+    const bool decoder_ready = x86_disassembler_initialize();
+    check_test_expect(test, decoder_ready, "the asm control fixture's object decoder initializes");
+    for (uint32_t mode = 0; ran && mode < BUSTER_ARRAY_LENGTH(options); mode += 1)
+    {
+        CheckTestTier1Build build;
+        const bool compiled = check_test_tier1_build(executable, source, "", program, mode != 1, false, false, false, options[mode], &build);
+        char description[256];
+        snprintf(description, sizeof(description), "asm control mode %u: every function compiles with Tier 1 and its code is certified", mode);
+        check_test_expect(test, compiled && build.code_certified != 0 && build.code_uncertified == 0, description);
+        char actual[4096] = { 0 };
+        snprintf(description, sizeof(description), "asm control mode %u: all goto outputs, live values, results and named labels match Clang", mode);
+        check_test_expect(test, compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0, description);
+        const bool object_built = check_test_tier1_build(executable, source, "", object, mode != 1, false, true, false, options[mode], &build);
+        uint64_t length = 0;
+        uint8_t* bytes = object_built ? check_test_driver_read_aligned(object, &length) : NULL;
+        CheckTestElf elf;
+        const bool opened = bytes != NULL && check_test_elf_open(&elf, (String8){ .pointer = (char*)bytes, .length = length });
+        uint32_t helpers = 0;
+        for (uint64_t s = 1; opened && s < elf.symbol_count; s += 1)
+        {
+            const Elf64_Sym* symbol = elf.symbols + s;
+            const char* name = check_test_elf_string(elf.symbol_names, elf.symbol_names_size, symbol->st_name);
+            helpers += name != NULL && strncmp(name, ".Lbuster_asm_", strlen(".Lbuster_asm_")) == 0;
+        }
+        snprintf(description, sizeof(description), "asm control mode %u: its object has no asm helper (%u found)", mode, helpers);
+        check_test_expect(test, opened && helpers == 0, description);
+        for (uint32_t l = 0; opened && l < BUSTER_ARRAY_LENGTH(labels); l += 1)
+        {
+            const Elf64_Sym* label = NULL;
+            const Elf64_Sym* owner = NULL;
+            uint32_t count = 0;
+            for (uint64_t s = 1; s < elf.symbol_count; s += 1)
+            {
+                const Elf64_Sym* symbol = elf.symbols + s;
+                const char* name = check_test_elf_string(elf.symbol_names, elf.symbol_names_size, symbol->st_name);
+                if (name != NULL && symbol->st_shndx != SHN_UNDEF)
+                {
+                    const bool matched = l + 1 == BUSTER_ARRAY_LENGTH(labels) ? strncmp(name, labels[l], strlen(labels[l])) == 0 : strcmp(name, labels[l]) == 0;
+                    if (matched)
+                    {
+                        label = symbol;
+                        count += 1;
+                    }
+                    if (strcmp(name, owners[l]) == 0)
+                    {
+                        owner = symbol;
+                    }
+                }
+            }
+            const bool placed = count == 1 && owner != NULL && label != NULL && label->st_shndx == owner->st_shndx &&
+                                label->st_value >= owner->st_value && label->st_value - owner->st_value < owner->st_size;
+            snprintf(description, sizeof(description), "asm control mode %u: %s is defined once inside %s", mode, labels[l], owners[l]);
+            check_test_expect(test, placed, description);
+        }
+        free(bytes);
+        for (uint32_t f = 0; object_built && decoder_ready && f < BUSTER_ARRAY_LENGTH(functions); f += 1)
+        {
+            X86Decoded records[512];
+            uint32_t offsets[512];
+            uint32_t types[512];
+            uint32_t relocations = 0;
+            const uint32_t count = check_test_tier1_function(object, functions[f], records, BUSTER_ARRAY_LENGTH(records), offsets, types, &relocations);
+            uint32_t calls = 0;
+            for (uint32_t r = 0; r < count; r += 1)
+            {
+                const uint16_t form = records[r].instruction.form;
+                calls += form == X86_FORM_CALL_REL32 || form == X86_FORM_CALL_RM64;
+            }
+            snprintf(description, sizeof(description), "asm control mode %u: %s has no call (%u records, %u calls)", mode, functions[f], count, calls);
+            check_test_expect(test, count != 0 && calls == 0, description);
+        }
+        unlink(object);
+        unlink(program);
+    }
+    unlink(reference);
+}
+
+// #2351: -c followed by clang's linker can accept a dead asm label's empty PROGRAM promise. The direct executable
+// binder must not see it after Tier 1 eliminates the body: both a C-declared code label and an asm-only data label.
+static void check_test_driver_tier1_asm_units(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char source[PATH_MAX];
+    char reference[PATH_MAX];
+    char program[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/driver/tier1_asm_units.c", check_test_fixture_root);
+    snprintf(reference, sizeof(reference), "%s/tier1-asm-units-clang", directory);
+    snprintf(program, sizeof(program), "%s/tier1-asm-units", directory);
+    char* arguments[] = { (char*)clang, "-O0", "-w", "-no-pie", "-o", reference, source, NULL };
+    char* text = NULL;
+    const bool referenced = check_test_driver_spawn(arguments, &text) == 0;
+    free(text);
+    char expected[4096] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "Clang runs the directive unit fixture including the dead named unit");
+    // The fixture deliberately puts absolute pointers in text and a read-only side section. Direct PIEs reject those.
+    char* unit_arguments[] = { (char*)executable, "--tier1", "--tier1-strict", "--tier1-report", "--verify", "-no-pie", "-o", program, source, NULL };
+    text = NULL;
+    const bool compiled = ran && check_test_driver_spawn(unit_arguments, &text) == 0;
+    uint64_t code_certified = 0;
+    uint64_t code_uncertified = 0;
+    const bool reported = compiled && check_test_tier1_field(text, "code_certified", &code_certified) &&
+                          check_test_tier1_field(text, "code_uncertified", &code_uncertified);
+    free(text);
+    check_test_expect(test, compiled, "the direct binder accepts dead asm code and data names after strict Tier 1 removes their unit");
+    check_test_expect(test, reported && code_certified != 0 && code_uncertified != 0,
+                      "directive units retain allocation verification and explicitly leave their opaque bytes uncertified");
+    char actual[4096] = { 0 };
+    check_test_expect(test, compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
+                      "the directly linked directive units match Clang's bytes, alignment, goto outputs and relocations");
+    unlink(program);
+    unlink(reference);
+
+    // Static data publishes after code. Its live fixup must retain the missing name and produce the ordinary error.
+    snprintf(source, sizeof(source), "%s/driver/tier1_asm_dead_reference.c", check_test_fixture_root);
+    char* missing_arguments[] = { (char*)executable, "--tier1", "--tier1-strict", "--verify", "-o", program, source, NULL };
+    text = NULL;
+    const int missing_status = check_test_driver_spawn(missing_arguments, &text);
+    check_test_expect(test, missing_status == 1 && text != NULL && strstr(text, "undefined reference to 'buster2351_dead_reference'") != NULL &&
+                          strstr(text, "internal compiler error") == NULL && access(program, F_OK) != 0,
+                      "a live static-data reference to an eliminated asm label keeps its name and fails normal direct linking");
+    free(text);
+    unlink(program);
+
+    // With no live fixup, an external named only in the dead side section disappears. Clang -O2 removes that block too.
+    snprintf(source, sizeof(source), "%s/driver/tier1_asm_dead_external.c", check_test_fixture_root);
+    char* external_arguments[] = { (char*)clang, "-O2", "-w", "-o", reference, source, NULL };
+    text = NULL;
+    const bool external_reference = check_test_driver_spawn(external_arguments, &text) == 0;
+    free(text);
+    const bool external_ran = external_reference && check_test_driver_capture(reference, expected, sizeof(expected));
+    check_test_expect(test, external_ran, "Clang -O2 links and runs after eliminating an asm-only undefined external");
+    CheckTestTier1Build build;
+    const bool external_compiled = external_ran && check_test_tier1_build(executable, source, "", program, true, false, false, false, "--tier1-strict", &build);
+    check_test_expect(test, external_compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
+                      "strict Tier 1's direct binder ignores an external referenced only in an eliminated asm unit");
+    unlink(program);
+    unlink(reference);
+}
+
+// #2144's register results, including several in one body and mixed GPR/XMM classes, run at both tiers against
+// Clang. Simple kernels must have no frame traffic; the pressure kernel must spill, exercising the same result
+// transfer while other values live in spill slots. Both always_inline wrappers are spliced twice into their caller,
+// including one whose last result is immediately returned, with the pre- and postallocation schedulers as well.
+static void check_test_driver_tier1_asm_results(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    char source[512];
+    char reference[512];
+    char program[512];
+    char object[512];
+    snprintf(source, sizeof(source), "%s/driver/asm-body-results.c", check_test_fixture_root);
+    snprintf(reference, sizeof(reference), "%s/asm-results-clang", directory);
+    snprintf(program, sizeof(program), "%s/asm-results-buster", directory);
+    snprintf(object, sizeof(object), "%s/asm-results.o", directory);
+    const bool available = access(source, R_OK) == 0;
+    char* reference_arguments[] = { (char*)clang, "-O0", "-w", "-o", reference, source, NULL };
+    char* text = NULL;
+    const bool referenced = available && check_test_driver_spawn(reference_arguments, &text) == 0;
+    if (!referenced && text != NULL)
+    {
+        fprintf(stderr, "%s", text);
+    }
+    free(text);
+    char expected[4096] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "asm register results: Clang's external fixture builds and runs");
+    static const struct {
+        bool tier1;
+        bool rematerialize;
+        const char* schedule;
+    } variants[] = {
+        { false, false, NULL },
+        { true, false, NULL },
+        { true, true, NULL },
+        { true, true, "--tier1-schedule=post" },
+        { true, true, "--tier1-schedule=pre" },
+    };
+    for (uint32_t v = 0; ran && v < BUSTER_ARRAY_LENGTH(variants); v += 1)
+    {
+        bool compiled;
+        if (variants[v].tier1)
+        {
+            CheckTestTier1Build build;
+            compiled = check_test_tier1_build(executable, source, "", program, variants[v].rematerialize, false, false, false, variants[v].schedule, &build);
+            // Twelve required functions (the eleven noinline kernels and main), plus any separately emitted
+            // always_inline bodies: every emitted function has to receive the code certificate.
+            check_test_expect(test, compiled && build.code_certified >= 12 && build.code_uncertified == 0,
+                              "asm register results: every Tier 1 function is certified");
+        }
+        else
+        {
+            char* arguments[] = { (char*)executable, "--verify", "-o", program, source, NULL };
+            char* diagnostic = NULL;
+            compiled = check_test_driver_spawn(arguments, &diagnostic) == 0;
+            if (!compiled && diagnostic != NULL)
+            {
+                fprintf(stderr, "%s", diagnostic);
+            }
+            free(diagnostic);
+        }
+        char actual[4096] = { 0 };
+        char message[256];
+        snprintf(message, sizeof(message), "asm register results: Tier %u, rematerialize %u, schedule %s agrees with Clang", variants[v].tier1 ? 1u : 0u,
+                 variants[v].rematerialize ? 1u : 0u, variants[v].schedule != NULL ? variants[v].schedule : "none");
+        check_test_expect(test, compiled && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0, message);
+        unlink(program);
+    }
+    const bool decoder_ready = x86_disassembler_initialize();
+    check_test_expect(test, decoder_ready, "asm register results: object decoder initializes");
+    static const char* const register_only[] = {
+        "asm_result_shift",
+        "asm_result_swap",
+        "asm_result_cpuid",
+        "asm_result_floating",
+        "asm_result_mixed",
+        "asm_result_flags",
+        "asm_result_flag_value",
+    };
+    if (ran && decoder_ready)
+    {
+        CheckTestTier1Build build;
+        const bool compiled = check_test_tier1_build(executable, source, "", object, true, false, true, false, NULL, &build);
+        for (uint32_t kernel = 0; kernel < BUSTER_ARRAY_LENGTH(register_only) + 1; kernel += 1)
+        {
+            const bool pressure = kernel == BUSTER_ARRAY_LENGTH(register_only);
+            const char* name = pressure ? "asm_result_pressure" : register_only[kernel];
+            X86Decoded records[2048];
+            uint32_t offsets[2048];
+            uint32_t types[2048];
+            uint32_t relocations = 0;
+            const uint32_t decoded = compiled ? check_test_tier1_function(object, name, records, BUSTER_ARRAY_LENGTH(records), offsets, types, &relocations) : 0;
+            uint32_t frame_accesses = 0;
+            for (uint32_t r = 0; r < decoded; r += 1)
+            {
+                const X86Instruction* record = &records[r].instruction;
+                const bool memory = (record->mode & BUSTER_X86_MODE_MEMORY) != 0 && (record->mode & BUSTER_X86_MODE_BASE) != 0;
+                const bool address = record->form == X86_FORM_LEA_R64_M || record->form == X86_FORM_LEA_R32_M;
+                frame_accesses += memory && !address && (record->rm == X86_REGISTER_RSP || record->rm == X86_REGISTER_RBP);
+            }
+            char message[256];
+            snprintf(message, sizeof(message), "asm register results: %s has %u frame accesses", name, frame_accesses);
+            check_test_expect(test, compiled && decoded != 0 && (pressure ? frame_accesses != 0 : frame_accesses == 0), message);
+        }
+        unlink(object);
+    }
+    unlink(reference);
+}
+
 // The asm bodies' fixture (#1839) compiled by --tier1 --verify into an executable by each path, with and without
 // rematerialization, with no function refused: it must print what clang -O0's build prints. Its -c object's
 // tier1_cpuid holds its cpuid among its own records, with no call, and pushes rbx in its prologue.
 static void check_test_driver_tier1_asm(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
+    check_test_driver_tier1_asm_control(test, clang, executable, directory);
+    check_test_driver_tier1_asm_units(test, clang, executable, directory);
     char unit[512];
     char reference[512];
     char object[512];
@@ -4285,8 +4634,8 @@ static void check_test_driver_tier1_asm(CheckTest* test, const char* clang, cons
                  calls, pushed ? "pushed" : "not pushed");
         check_test_expect(test, compiled && decoded != 0 && cpuids == 2 && calls == 0 && pushed, message);
         // tier1_mulq's operands are its body call's arguments, moved into rax and their register (#2144), and its loop's
-        // values keep out of rax, rcx and rdx: of its frame stores, only the outputs' addresses into the operand block
-        // are left, none of an input's and none of a save's.
+        // values keep out of rax, rcx and rdx. Both outputs return in registers too: no operand-block addresses or
+        // values and no call saves remain in its frame stores.
         const uint32_t mulq_decoded = compiled ? check_test_tier1_function(object, "tier1_mulq", records, 512, offsets, types, &relocations) : 0;
         uint32_t muls = 0;
         uint32_t frame_stores = 0;
@@ -4298,11 +4647,12 @@ static void check_test_driver_tier1_asm(CheckTest* test, const char* clang, cons
             frame_stores += memory && record->form == X86_FORM_MOV_RM64_R64 && (record->rm == X86_REGISTER_RSP || record->rm == X86_REGISTER_RBP);
         }
         snprintf(message, sizeof(message), "asm bodies (%s path, --tier1): tier1_mulq holds %u mul and %u frame stores", path != 0 ? "scalar" : "vector", muls, frame_stores);
-        check_test_expect(test, compiled && mulq_decoded != 0 && muls == 1 && frame_stores <= 2, message);
+        check_test_expect(test, compiled && mulq_decoded != 0 && muls == 1 && frame_stores == 0, message);
         unlink(object);
     }
     unlink(unit);
     unlink(reference);
+    check_test_driver_tier1_asm_results(test, clang, executable, directory);
 }
 
 // The asm bodies' opmask fixture (#1839): two masks live across a template that writes k1 to k7, its clobbers, in a
@@ -6980,6 +7330,241 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
     unlink(unit);
 }
 
+// #2806's generated loops, including the i64/f64 forms: one independent Clang driver linked to each compiler's
+// object. Clang's scalar loops use the same contraction policy and target, so fused results are compared with fused
+// results. The report checks admission separately from execution; --verify checks the emitted code's certificates.
+static void check_test_driver_tier1_floating_vectorize(CheckTest* test, const char* clang, const char* driver, const char* directory)
+{
+    const char* const executable = driver != NULL ? driver : "/proc/self/exe";
+    const char* const source = "tests/ir/vectorize/float-convert.c";
+    const char* const main_source = "tests/ir/vectorize/float-convert-main.c";
+    static const char* const targets[] = {
+        "x86-64",
+        "x86-64-v3",
+        "x86-64-v4",
+    };
+    // Three floating loops and the two signed dword conversions everywhere; unsigned dwords and all qwords on v4.
+    static const uint64_t expected_loops[] = {
+        5,
+        5,
+        11,
+    };
+    const X86Target native = x86_target_native();
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(targets); t += 1)
+    {
+        X86Target target = { 0 };
+        const bool parsed = x86_target_parse(targets[t], strlen(targets[t]), &target);
+        const bool host = parsed && (native.features & target.features) == target.features;
+        char march[64];
+        char object[512];
+        char reference_object[512];
+        char program[512];
+        char reference[512];
+        snprintf(march, sizeof(march), "-march=%s", targets[t]);
+        snprintf(object, sizeof(object), "%s/tier1-floating-%u.o", directory, t);
+        snprintf(reference_object, sizeof(reference_object), "%s/tier1-floating-clang-%u.o", directory, t);
+        snprintf(program, sizeof(program), "%s/tier1-floating-%u", directory, t);
+        snprintf(reference, sizeof(reference), "%s/tier1-floating-clang-%u", directory, t);
+        char* compile[] = {
+            (char*)executable,
+            "--tier1",
+            "--tier1-strict",
+            "--tier1-passes=+vectorize",
+            "--tier1-report",
+            "--verify",
+            "-ffp-contract=on",
+            march,
+            "-c",
+            (char*)source,
+            "-o",
+            object,
+            NULL,
+        };
+        char* text = NULL;
+        const bool built = check_test_driver_spawn(compile, &text) == 0;
+        uint64_t internal = UINT64_MAX;
+        uint64_t fallbacks = UINT64_MAX;
+        uint64_t loops = UINT64_MAX;
+        const bool clean = built && check_test_tier1_field(text, "internal_failures", &internal) && internal == 0 &&
+                           check_test_tier1_field(text, "fallbacks", &fallbacks) && fallbacks == 0 &&
+                           check_test_tier1_vectorize_field(text, "vectorized", &loops) && loops == expected_loops[t];
+        char message[256];
+        snprintf(message, sizeof(message), "floating vector loops at %s: %llu admitted, %llu expected, no fallback and valid certificates",
+                 targets[t], (unsigned long long)loops, (unsigned long long)expected_loops[t]);
+        check_test_expect(test, clean, message);
+        if (!clean && text != NULL)
+        {
+            fprintf(stderr, "floating vector loops: %s: %s\n", targets[t], text);
+        }
+        free(text);
+        text = NULL;
+        char* reference_compile[] = {
+            (char*)clang,
+            "-O2",
+            "-ffp-contract=on",
+            "-fno-vectorize",
+            "-fno-slp-vectorize",
+            march,
+            "-c",
+            (char*)source,
+            "-o",
+            reference_object,
+            NULL,
+        };
+        const bool referenced = check_test_driver_spawn(reference_compile, &text) == 0;
+        free(text);
+        text = NULL;
+        char* link[] = {
+            (char*)clang,
+            "-O0",
+            "-march=x86-64",
+            (char*)main_source,
+            object,
+            "-o",
+            program,
+            NULL,
+        };
+        const bool linked = clean && check_test_driver_spawn(link, &text) == 0;
+        free(text);
+        text = NULL;
+        char* reference_link[] = {
+            (char*)clang,
+            "-O0",
+            "-march=x86-64",
+            (char*)main_source,
+            reference_object,
+            "-o",
+            reference,
+            NULL,
+        };
+        const bool reference_linked = referenced && check_test_driver_spawn(reference_link, &text) == 0;
+        free(text);
+        char expected[256] = { 0 };
+        char actual[256] = { 0 };
+        const bool same = linked && reference_linked && (!host || (check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0 &&
+                          check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0));
+        snprintf(message, sizeof(message), "floating vector loops at %s: every result and untouched tail matches Clang across lengths, offsets and overlapping SAXPY inputs", targets[t]);
+        check_test_expect(test, same, message);
+        unlink(object);
+        unlink(reference_object);
+        unlink(program);
+        unlink(reference);
+    }
+}
+
+// #2755: every loop in the subject object vectorizes, and +unroll must take exactly that many main loops. Clang alone
+// compiles the harness, so a scalar harness loop cannot satisfy the pass counts. Its protected pages and overlap
+// trials check both the unrolled vector body and the vectorizer's masked/scalar tails and guarded scalar fallback.
+static void check_test_driver_tier1_unroll_vector(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char* const targets[] = {
+        "x86-64",
+        "x86-64-v3",
+        "x86-64-v4",
+    };
+    const char* unit = "tests/driver/tier1-unroll-vector.c";
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(targets); t += 1)
+    {
+        const bool reductions = t == 2;
+        const uint64_t kernels = reductions ? 9 : 2;
+        X86Target target = { 0 };
+        const bool parsed = x86_target_parse(targets[t], strlen(targets[t]), &target);
+        const bool host = parsed && (x86_target_native().features & target.features) == target.features;
+        char march[64];
+        char harness[512];
+        char reference_object[512];
+        char reference[512];
+        char object[512];
+        char program[512];
+        snprintf(march, sizeof(march), "-march=%s", targets[t]);
+        snprintf(harness, sizeof(harness), "%s/tier1-unroll-vector-harness-%u.o", directory, t);
+        snprintf(reference_object, sizeof(reference_object), "%s/tier1-unroll-vector-clang-%u.o", directory, t);
+        snprintf(reference, sizeof(reference), "%s/tier1-unroll-vector-clang-%u", directory, t);
+        snprintf(object, sizeof(object), "%s/tier1-unroll-vector-%u.o", directory, t);
+        snprintf(program, sizeof(program), "%s/tier1-unroll-vector-%u", directory, t);
+        bool referenced = true;
+        for (uint32_t part = 0; referenced && part < 2; part += 1)
+        {
+            char* arguments[12] = { (char*)clang, "-O0", "-march=x86-64", "-fno-strict-aliasing", "-c", "-o", part == 0 ? harness : reference_object, (char*)unit };
+            uint32_t count = 8;
+            if (part != 0)
+            {
+                arguments[count++] = "-DBUSTER_UNROLL_VECTOR_KERNELS";
+            }
+            if (reductions)
+            {
+                arguments[count++] = "-DBUSTER_UNROLL_VECTOR_REDUCTIONS";
+            }
+            arguments[count] = NULL;
+            char* text = NULL;
+            referenced = check_test_driver_spawn(arguments, &text) == 0;
+            free(text);
+        }
+        char* reference_arguments[] = { (char*)clang, "-o", reference, harness, reference_object, NULL };
+        char* text = NULL;
+        referenced = referenced && check_test_driver_spawn(reference_arguments, &text) == 0;
+        free(text);
+        char expected[256] = { 0 };
+        const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+        check_test_expect(test, ran, "clang's guarded vector-unroll kernels and harness run");
+        for (uint32_t enabled = 0; ran && enabled < 2; enabled += 1)
+        {
+            char* arguments[16] = {
+                (char*)executable,
+                "--tier1",
+                enabled != 0 ? "--tier1-passes=+vectorize,+unroll" : "--tier1-passes=+vectorize,-unroll",
+                "--tier1-strict",
+                "--tier1-report",
+                "--verify",
+                march,
+                "-DBUSTER_UNROLL_VECTOR_KERNELS",
+                "-c",
+                "-o",
+                object,
+                (char*)unit,
+            };
+            uint32_t count = 12;
+            if (reductions)
+            {
+                arguments[count++] = "-DBUSTER_UNROLL_VECTOR_REDUCTIONS";
+            }
+            arguments[count] = NULL;
+            text = NULL;
+            const bool built = check_test_driver_spawn(arguments, &text) == 0;
+            uint64_t internal = UINT64_MAX;
+            uint64_t fallbacks = UINT64_MAX;
+            uint64_t vectorized = UINT64_MAX;
+            const uint64_t unrolled = check_test_tier1_unroll_field(text, "unrolled");
+            const uint64_t split = check_test_tier1_unroll_field(text, "reductions");
+            const bool clean = built && check_test_tier1_field(text, "internal_failures", &internal) && internal == 0 &&
+                               check_test_tier1_field(text, "fallbacks", &fallbacks) && fallbacks == 0 &&
+                               check_test_tier1_vectorize_field(text, "vectorized", &vectorized) && vectorized == kernels;
+            const bool counts = unrolled == (enabled != 0 ? kernels : 0) && split == (enabled != 0 && reductions ? 7 : 0);
+            char message[256];
+            snprintf(message, sizeof(message), "the %s kernels all vectorize and %s unroll their vector main loops: vectorized=%llu unrolled=%llu reductions=%llu", targets[t],
+                     enabled != 0 ? "do" : "do not", (unsigned long long)vectorized, (unsigned long long)unrolled, (unsigned long long)split);
+            check_test_expect(test, clean && counts, message);
+            if ((!clean || !counts) && text != NULL)
+            {
+                fprintf(stderr, "vector-unroll report (%s, unroll %u):\n%s\n", targets[t], enabled, text);
+            }
+            free(text);
+            char* link[] = { (char*)clang, "-o", program, harness, object, NULL };
+            text = NULL;
+            const bool linked = built && check_test_driver_spawn(link, &text) == 0;
+            free(text);
+            char actual[256] = { 0 };
+            snprintf(message, sizeof(message), "the %s vector-unroll kernels match clang at protected page edges and overlapping arrays (unroll %u)", targets[t], enabled);
+            check_test_expect(test, linked && (!host || (check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0)), message);
+            unlink(program);
+            unlink(object);
+        }
+        unlink(reference);
+        unlink(reference_object);
+        unlink(harness);
+    }
+}
+
 // #1282's inlining: the unit's always_inline functions of internal linkage expanded into their callers by --tier1, the
 // x86 intrinsics' wrappers above all, whose vectors pass and return by value: their byte-wise copies into fresh slots,
 // split by SROA and promoted. A static always_inline helper of a struct by value (copies by integers), and a static
@@ -7145,6 +7730,8 @@ static void check_test_driver_tier1_inline(CheckTest* test, const char* clang, c
     unlink(unit);
     check_test_driver_tier1_vector_copies(test, clang, executable, directory);
     check_test_driver_tier1_vectorize(test, clang, executable, directory);
+    check_test_driver_tier1_floating_vectorize(test, clang, executable, directory);
+    check_test_driver_tier1_unroll_vector(test, clang, executable, directory);
 }
 
 // #2541 step 2's classes and dead functions: an external definition (expanded at its calls, its code kept), a weak one

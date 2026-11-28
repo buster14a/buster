@@ -909,6 +909,23 @@ comma warnings are retained, the field and record are marked invalid, and
 later members and declarations still receive diagnostics (#2252). Ordinary
 references to the invalid field produce no extra error.
 
+Other invalid members recover independently too (#1447): a field of void,
+incomplete or function type, and a bit-field with a nonintegral type, negative
+or excessive width, or a named zero width. Their retained type, width and
+source locations give the specific diagnostic and an incomplete tag's
+forward-declaration note. The declarator reader continues through subsequent
+members, declarators and declarations. An invalid named field remains
+findable without secondary use errors; valid siblings still receive their
+ordinary conversion diagnostics. An invalid anonymous record contributes no
+promoted fields. Invalidity propagates through named record fields and arrays
+of those records, but omitting an invalid anonymous member does not invalidate
+its enclosing record. Initializers of invalid records still check their
+expressions and independent errors, while omitting the invalid aggregate's
+conversion and constant-initializer verdicts. The original sources in
+`tests/driver/invalid_records/` compare complete ordered diagnostics against
+Clang in GNU17 and C23, with one and three lanes and deferred body reading;
+a rejected object compilation must leave an existing output untouched.
+
 Differences left include statement expressions in rejected member bounds,
 and constant evaluation after a reference to an invalid field or a query of
 the invalid record's offsets. A warning inside a `sizeof` or `typeof`
@@ -3011,30 +3028,40 @@ What the lowering covers past scalars (#145's programs):
   the member's alignment, and a member of 8 bytes or less whose copy takes
   more (`GROWN`) is the integer of its C size where clang has no general
   register left, as clang's `getIndirectResult` makes it. A first member
-  that passes as a vector wider than 16 bytes or as an `_Atomic` value in
-  memory (which clang passes uncounted) is still refused by name,
-  and so is a printer's such union of `__builtin_dump_struct`. And a union made transparent, by a
-  later declaration's attribute, after a function definition or a static
-  object's initializer that names a function, whose first member passes
-  otherwise than the union does (its registers, its stack or its extension):
-  clang's code classifies a function's type where it first meets it, which an
-  object's initializer does where clang's code emits the object, and keeps
-  that for the type's every use (`check_lower_transparent_late`; clang 23.1.4
-  passes `void f(union U)` as the union in a call after the attribute when a
-  definition before it met the type, or an initializer such as
-  `void (*p)(union U) = f;`). The lowering takes the earliest such place in the
-  unit (`check_lower_first_classification`, the first body or an earlier
-  initializer that names any function), the first time a lane asks, which
-  only such a union makes it do. So a union only made transparent inside a
-  body, or after a static object's initializer, which clang's code emits only
-  once a function uses the object, or after one that names a function of
-  another type, is refused so too, though clang's code would pass it as its
-  member. `test-checker`'s programs
+  that passes as a wider vector uses the target's vector registers and the
+  union's own byval slot when Clang exhausts them; a named variadic vector
+  uses its member's value-sized stack slot instead. Atomic members keep
+  Clang's uncounted memory convention. A tagged location records the exact
+  member prefix (including 24, 40, 48 and 56 bytes), so a union's extra
+  padding is never mistaken for payload.
+
+  A union made transparent by a later declaration preserves Clang's first
+  arrangement of each complete function signature
+  (`c_check_program_transparent.c`). Calls, function addresses, definitions,
+  aliases and ifunc declarations can arrange a signature; a prototype alone
+  does not. The source emission walk supplies eager bodies' closing points
+  and retained initializer function leaves. Deferred static definitions and
+  objects, dead constant branches and unevaluated operands do not freeze an
+  earlier ABI. An unrelated signature does not freeze the union either.
+  Variadic calls include their promoted actual tail and required argument
+  count in the key; static-chain calls have a separate key. Every lowering lane shares this immutable directory;
+  arguments of a signature arranged before the attribute use ordinary-union
+  rows appended only to the ABI table, leaving language types unchanged.
+  `__builtin_dump_struct`'s generated printer calls retain a named refusal
+  for an own-slot or late transparent context: their synthetic variadic
+  signatures are outside this source-call directory.
+  Late unions whose ABI changes also retain a named refusal when the unit
+  carries `regparm`, `noescape`, object-size or retained-result function
+  attributes whose extra ABI-cache metadata is not represented in the type
+  table. Ignored attributes and unions whose ABI is unchanged remain accepted.
+  `test-checker`'s programs
   (`c_check_program_transparent_test.c`) run each kind of member value, union
   values, unnamed arguments and `va_arg`, in registers and on the stack, and
   unions of a slot of their own of each such member
   (`BUSTER_CHECK_TEST_TRANSPARENT_OWN_UNIONS`, and
-  `BUSTER_CHECK_TEST_TRANSPARENT_GROWN_UNIONS` for `LARGER` members),
+  `BUSTER_CHECK_TEST_TRANSPARENT_GROWN_UNIONS` for `LARGER` members), the
+  `transparent-union-members` fixtures at baseline, v3 and v4 targets, and
+  `transparent-union-late` fixtures for signature-specific arrangements,
   against clang -O0's build of the same source, calling the harness's clang
   functions and called by them through pointers, with the registers a
   `short`, an `unsigned short` and a `_Bool` arrive in read as 32 bits; and
@@ -3321,7 +3348,14 @@ What the lowering covers past scalars (#145's programs):
   `(*p).y` (`check_vector_arrow`): the source reader decodes a `->` member's
   name as a swizzle only in a unit whose type table has an extended vector
   (`TypeTable.ext_vectors`), growing its list past the `.` members it counted;
-  a struct's `->` member is unaffected. Swizzles aren't lowered: `-c` refuses
+  a struct's `->` member is unaffected. Graph arrows borrow the sorted selector
+  slice in `CheckAction` and search it only after the checked operand identifies
+  a pointer to an extended vector (#2278). Ordinary arrows perform no selector
+  search, even in a unit that also declares extended vectors. The slice and its
+  lane storage stay live and unchanged through the action or batch. A positive
+  `vector_member_count` selects this borrowed slice; zero selects the nullable
+  direct `vector_member` used by dot actions and pre-graph type queries. The
+  count occupies existing action padding. Swizzles aren't lowered: `-c` refuses
   both spellings as a member access. The cold diagnostic renderer gives clang's
   vector member errors (#2096): the first illegal component character at its
   operator-relative byte, an out-of-range component at the operator, duplicate
@@ -4635,12 +4669,15 @@ What the lowering covers past scalars (#145's programs):
   first, from its `CheckArgAlignment` ("passing 4-byte aligned argument to
   8-byte aligned parameter 1 of 'f' may result in an unaligned pointer
   access", `check_input_cleanup_alignment`), and on its own where the types
-  are compatible; after the unit's first error, the driver's later rounds give
-  the errors without it. A pointer of another signedness or
+  are compatible. The driver's recovery rounds retain a fresh cleanup's
+  alignment warning before its type error, with the source warning policy
+  and diagnostic limit applied in that order; previously published events
+  are not repeated (`cleanup-recovery` warning fixtures). A pointer of another signedness or
   to a pointer of other qualifiers, which an assignment only warns about, is
   an error here. An `__auto_type` variable's parameter type is checked once
   its initializer gives the type (`check_input_cleanup_deduced`, from the
-  initializer's finish), as clang checks it against the deduced type; the
+  initializer's finish), as clang checks it against the deduced type without
+  introducing a new alignment warning at deduction; the
   rest, and the variable's record, at its declaration. Another count of
   arguments is "'cleanup' attribute takes one argument" on a variable it
   applies to (clang checks the subject first). The last of a declaration's
@@ -5528,7 +5565,7 @@ arguments in normally closed calls, member callees, mismatched delimiters, and s
 nested calls, initializers or return expressions retain the existing recovery.
 
 `test-checker-driver --malformed-calls-only` reads the original runtime source
-and case catalog in `tests/checker/parse-recovery/malformed-calls.*`. It compares
+and case catalog in `tests/checker/parse-recovery/malformed-calls/`. It compares
 complete diagnostics and status with Clang in GNU89, GNU17 and C23, including
 warning promotion/suppression, `-fno-builtin` and error limits, through both
 readers and syntax/object output with one/three requested lanes and deferred
@@ -6887,6 +6924,18 @@ judges every output token from runs its main loop keeps (`pp_system_levels`),
 or with `--scalar` and for a unit whose runs can't say, by the expansion
 history (`pp_system_levels_history`); `docs/c-preprocessor.md`'s "System
 levels" has both.
+
+The initializer walker retains a braced scalar's, array element's or member's
+accepted pointer conversion warning before static-constant validation (#3563).
+Its sparse event records the original source type, selected destination and
+member spelling, including a member array's elements. Revisited compound literals
+and GNU ranges publish each source conversion once. The driver renders these
+events in initializer order under the source warning policy; unbraced scalar
+conversions stay with the expression graph. Argument warning replay preserves
+an array's qualifiers until `type_element` transfers them to the decayed pointee.
+The pointer-initializer driver catalogue compares complete Clang diagnostics,
+including typedefs, parenthesized and macro locations, parameter notes, promotion,
+suppression, rejected outputs and accepted scalar/vector object twins.
 
 An option or a pragma can demote or ignore those groups, as clang's (#1963).
 `-Wno-error=` makes one a warning, `-Wno-` drops it, and a pragma's `warning`,
@@ -11176,19 +11225,35 @@ arguments against the function. The checker now gives these as clang does.
   `%gs:(%rax)`, the byte clang's `%gs:sym(%rip)` reaches). The atomic builtins
   that a direct plan takes take it too (their LOAD or SET, `lock xadd`, `xchg`,
   `lock cmpxchg`, a fetch's loop), from the object type's space or the pointer
-  argument's pointee's. Tier 1 falls back to
-  Tier 0 for such a function. The rest is refused by name ("a load or store in a
-  segment's address space", check_lower_segment_access, where a unit has such a
-  type at all: CheckLowerWriter.segments): an aggregate's copy past 8 of the
-  target's widest vector registers (as clang stops on), atomic
-  builtins of another plan (generic ones by pointer, `__atomic_clear`,
-  `__sync_lock_release`); and so are the accesses whose lvalue doesn't carry the
-  space: a vector's element, read or written (its type loses the vector's
-  space), and an asm statement's register output (stored through its address;
-  "an asm output in a segment's address space ... but a memory one"). Those and
-  the atomic builtins compiled without the override before #1447's segment work. A memory asm operand's address is
-  the template's, without the segment, as clang's is. Taking an address there is
-  compiled. Any other space's code is the default space's, as clang's.
+  argument's pointee's. Native 1-, 2-, 4- and 8-byte representation plans retain
+  each accessed pointer's space: the generic atomic builtins' desired, expected
+  and result buffers, and C11 compare-exchange's expected pointer, independently
+  of the atomic object's. A helper keeps its object's and expected pointer's
+  overrides in its instruction records; their pair is part of its signature,
+  including for dynamic orders, `__atomic_clear` and `__sync_lock_release`.
+  Its own frame and operand buffers stay in the default space. Tier 1 carries
+  the accesses its IR accepts and otherwise falls back to Tier 0
+  (ir_typed_segment_valid).
+
+  A vector element's access retains its vector's space even though its own
+  type loses it. An asm statement's register output stores through its original
+  lvalue's space, and a read/write output loads through the same space, in an
+  instruction row, an inline body or a helper; a flag output to an atomic object
+  keeps its atomic store. A memory asm operand passes its
+  offset to the template without adding a segment, as clang's does.
+  `tests/checker/programs/program-segments/` compares these native accesses
+  against clang, including independent expected/result spaces, aliases, helpers
+  of the same signature in different spaces, and asm register outputs.
+
+  The remaining boundaries are refused by name: a non-native atomic builtin's
+  access (including a 16-byte object or a library plan's pointer in a segment's
+  space, check_lower_segment_access); an asm output to a bit of a boolean vector
+  in a segment's space, which needs a vector read/insert/write; a non-flag asm
+  register output to an atomic object in a segment's space, which needs an
+  atomic store plan; an element of a
+  volatile vector; and an aggregate copy past 8 of the target's widest vector
+  registers (as clang stops on). Taking an address there is compiled. Any other
+  space's code is the default space's, as clang's.
 
   C23's spellings (`[[clang::address_space(1)]]` and the others) apply where
   a C23 type attribute does: after the specifiers or a pointer, to that type;
@@ -11475,9 +11540,36 @@ arguments against the function. The checker now gives these as clang does.
   (`check_program_emit_patchable`, both tiers' code) is the [object writer
   guide](object-writer-and-linker.md)'s "Patchable function entries".
 
-  The rest stay refused by name, where they apply: `format_matches` in either
-  syntax. Recognizing their
-  names does not supply their handlers.
+  `format_matches(archetype, index, "reference")` is retained in GNU and
+  scoped C23 syntax (#1447). Its first two arguments share `format`'s
+  archetype, parameter-index and string-parameter checks; its reference must
+  be a string literal, with parentheses and adjacent literal parts allowed.
+  Visible redeclarations inherit the contract; a changed explicit reference
+  is compared against the earlier declaration without changing diagnostics
+  for calls before it. New annotations retain inherited contracts for other
+  parameter indices or archetypes. A call checks each reference contract
+  before ordinary `format` argument checking, including when both attributes
+  annotate the same parameter. `c_check_format_matches.c` decomposes printf-family
+  references and call arguments into argument positions, exact conversion
+  widths, width/precision roles and privacy annotations. Literal scanning
+  uses masked byte batches and position ordering uses a stable radix pass.
+  Only attributed units allocate the contract table, and inherited copies
+  share its records. Changed references use the existing exceptional
+  redeclaration links so closed block scopes do not leak an annotation.
+
+  Comparisons preserve the specifier and reference-note locations through
+  concatenated and escaped strings. They diagnose incompatible conversions,
+  argument roles, sensitivity and arity, honor `-Wformat-signedness`, and
+  retain partial malformed-format comparisons where Clang does. Contradictory
+  repeated positions and mixed positional conventions drop the unusable
+  contract. An annotated function's format parameter supplies its reference
+  to ordinary printf-family argument checking in the body, including notes
+  back to the reference. Unknown forwarded parameters can receive a
+  `-Wmissing-format-attribute` suggestion under `-Wformat-nonliteral`; other
+  nonliteral arguments follow that warning's policy, and null arguments are
+  exempt. `tests/driver/format_matches/` compares complete diagnostics,
+  suppression, promotion, declaration visibility and deferred-body routes
+  against the pinned Clang oracle.
 - **Type arguments.** The attributes clang's `attributeIsTypeArgAttr` names
   (`preferred_type`, `vec_type_hint`, `iboutletcollection`, `preferred_name`,
   and C++'s `Owner`, `Pointer`, `contained_type` and

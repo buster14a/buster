@@ -23,9 +23,13 @@
 //   setcc; and where the loop's accumulator recurs through a select's values by an operation (a conditional scale by
 //   ==, `c = p[i] == t ? c * 3 : c + 1`, whose two arms #2932's fold can't make one operation), its truth value
 //   instead, no cmov of the parity flag; the oracle checks all of them on unordered operands too;
+// - #2932's integer and floating equality loops, `if (p[i] == t) c += 5; else c += 1`: exactly one arithmetic
+//   operation on the returned accumulator's loop-carried dependency, with no select on that dependency;
 // - #2745's objects a vector's value initializes whole, as the intrinsics' wrappers are (a struct's, a union's, a
 //   compound literal's): no store of zeros before the vector's, while a volatile object and a union whose designator
 //   moves to another member after the vector's (whose rest clang leaves zeros) keep their eight;
+// - #3641's vectors constructed from runtime lanes and constants: no memory construction, with the lane bytes checked
+//   independently on zero, high-bit and unequal inputs, including required zero tails and observable effects;
 // - #2784's str_gsub loop, whose body precedes its header: no value stored back where the instruction before loaded
 //   it from, as a range that waits in its slot (#2768) and is evicted after its reload did;
 // - #2843's conditional sums whose arm is a load's extension to 64 bits while the comparison reads the load (#2838's
@@ -518,6 +522,40 @@ __attribute__((noinline)) long patterns_float_equal_count(const double* p, int n
     return c;
 }
 
+__attribute__((noinline)) unsigned patterns_pair_integer(const int* p, int n, int t, unsigned initial)
+{
+    unsigned c = initial;
+    for (int i = 0; i < n; i += 1)
+    {
+        if (p[i] == t)
+        {
+            c += 5;
+        }
+        else
+        {
+            c += 1;
+        }
+    }
+    return c;
+}
+
+__attribute__((noinline)) unsigned long patterns_pair_float(const double* p, int n, double t, unsigned long initial)
+{
+    unsigned long c = initial;
+    for (int i = 0; i < n; i += 1)
+    {
+        if (p[i] == t)
+        {
+            c += 5;
+        }
+        else
+        {
+            c += 1;
+        }
+    }
+    return c;
+}
+
 __attribute__((noinline)) int patterns_float_last_unequal(const float* p, int n, float t)
 {
     int last = -1;
@@ -578,6 +616,107 @@ __attribute__((noinline)) void patterns_whole_volatile(patterns_wrapper* out, co
     *out = r;
 }
 
+#elif defined(BUSTER_TIER1_CONSTRUCT_SUBJECT)
+
+typedef unsigned long long patterns_u64x8 __attribute__((vector_size(64)));
+typedef unsigned int patterns_u32x16 __attribute__((vector_size(64)));
+typedef unsigned short patterns_u16x32 __attribute__((vector_size(64)));
+typedef unsigned char patterns_u8x64 __attribute__((vector_size(64)));
+
+__attribute__((noinline)) void patterns_construct_lane0(patterns_u64x8* out, unsigned long long x)
+{
+    *out = (patterns_u64x8){ x };
+}
+
+__attribute__((noinline)) void patterns_construct_pair(patterns_u64x8* out, unsigned long long x, unsigned long long y)
+{
+    *out = (patterns_u64x8){ x, y, x, y, x, y, x, y };
+}
+
+// Intrinsic-style wrappers introduce their construction through inline expansion instead of the caller's own IR.
+static __attribute__((always_inline)) inline patterns_u64x8 patterns_construct_inline_value(unsigned long long x, unsigned long long y)
+{
+    return (patterns_u64x8){ x, y };
+}
+
+__attribute__((noinline)) void patterns_construct_inlined(patterns_u64x8* out, unsigned long long x, unsigned long long y)
+{
+    *out = patterns_construct_inline_value(x, y);
+}
+
+__attribute__((noinline)) void patterns_construct_mixed(patterns_u64x8* out, unsigned long long x, unsigned long long y)
+{
+    *out = (patterns_u64x8){ 0x0123456789abcdefull, x, 0, ~0ull, y, 0x8000000000000000ull, x, 0 };
+}
+
+// A pointer keeps the ABI's stack arguments out of the construction's stack-memory shape check. Permuting its lanes
+// prevents a whole-vector load of the source from satisfying the fixture in place of distinct scalar construction.
+__attribute__((noinline)) void patterns_construct_all(patterns_u64x8* out, const unsigned long long* p)
+{
+    *out = (patterns_u64x8){ p[0], p[2], p[4], p[6], p[1], p[3], p[5], p[7] };
+}
+
+__attribute__((noinline)) void patterns_construct_ends(patterns_u64x8* out, unsigned long long x, unsigned long long y)
+{
+    *out = (patterns_u64x8){ x, 0, 0, 0, 0, 0, 0, y };
+}
+
+__attribute__((noinline)) void patterns_construct_splat(patterns_u64x8* out, unsigned long long x)
+{
+    *out = (patterns_u64x8){ x, x, x, x, x, x, x, x };
+}
+
+__attribute__((noinline)) void patterns_construct_constant(patterns_u64x8* out)
+{
+    *out = (patterns_u64x8){ 0, 1, ~0ull, 0x8000000000000000ull, 0x0123456789abcdefull, 0, 1, 9 };
+}
+
+__attribute__((noinline)) void patterns_construct_u32(patterns_u32x16* out, unsigned int x, unsigned int y)
+{
+    *out = (patterns_u32x16){ x, 0, y, 0x80000000u };
+}
+
+__attribute__((noinline)) void patterns_construct_u16(patterns_u16x32* out, unsigned short x, unsigned short y)
+{
+    *out = (patterns_u16x32){ x, 0, y, 0x8000u };
+}
+
+__attribute__((noinline)) void patterns_construct_u8(patterns_u8x64* out, unsigned char x, unsigned char y)
+{
+    *out = (patterns_u8x64){ x, 0, y, 0x80u };
+}
+
+// Eight separate volatile reads must remain even though all read the same address. Their count is checked in the
+// disassembly as well as their bytes being checked natively.
+__attribute__((noinline)) void patterns_construct_volatile(patterns_u64x8* out, const volatile unsigned long long* p)
+{
+    *out = (patterns_u64x8){ *p, *p, *p, *p, *p, *p, *p, *p };
+}
+
+__attribute__((noinline)) void patterns_construct_effects(patterns_u64x8* out, volatile unsigned long long* p, unsigned long long x)
+{
+    const unsigned long long a = *p;
+    *p = a + 1;
+    const unsigned long long b = *p;
+    *p = b + 1;
+    *out = (patterns_u64x8){ a, x, b, x, 0, 0, 0, 0 };
+}
+
+void patterns_construct_mutate(patterns_u64x8* p, unsigned long long x);
+unsigned long long patterns_construct_step(volatile unsigned long long* p);
+
+__attribute__((noinline)) void patterns_construct_call(patterns_u64x8* out, volatile unsigned long long* p, unsigned long long x, unsigned long long y)
+{
+    *out = (patterns_u64x8){ x, patterns_construct_step(p), y };
+}
+
+__attribute__((noinline)) void patterns_construct_escape(patterns_u64x8* out, unsigned long long x, unsigned long long y)
+{
+    patterns_u64x8 value = { x };
+    patterns_construct_mutate(&value, y);
+    *out = value;
+}
+
 #elif defined(BUSTER_TIER1_PATTERNS_ORACLE)
 
 #include <limits.h>
@@ -623,6 +762,8 @@ int patterns_float_equal(double a, double b, int x, int y);
 long patterns_float_unequal(float a, float b, long x);
 long patterns_float_equal_sum(const double* p, int n, double t, long x, long y);
 long patterns_float_equal_count(const double* p, int n, double t);
+unsigned patterns_pair_integer(const int* p, int n, int t, unsigned initial);
+unsigned long patterns_pair_float(const double* p, int n, double t, unsigned long initial);
 int patterns_float_last_unequal(const float* p, int n, float t);
 struct patterns_state
 {
@@ -669,6 +810,185 @@ void patterns_whole_union(patterns_lanes* out, const patterns_vector* p);
 unsigned long long patterns_whole_member(const patterns_vector* p);
 void patterns_whole_override(patterns_lanes* out, const patterns_vector* p);
 void patterns_whole_volatile(patterns_wrapper* out, const patterns_vector* p);
+typedef unsigned long long patterns_u64x8 __attribute__((vector_size(64)));
+typedef unsigned int patterns_u32x16 __attribute__((vector_size(64)));
+typedef unsigned short patterns_u16x32 __attribute__((vector_size(64)));
+typedef unsigned char patterns_u8x64 __attribute__((vector_size(64)));
+void patterns_construct_lane0(patterns_u64x8* out, unsigned long long x);
+void patterns_construct_pair(patterns_u64x8* out, unsigned long long x, unsigned long long y);
+void patterns_construct_inlined(patterns_u64x8* out, unsigned long long x, unsigned long long y);
+void patterns_construct_mixed(patterns_u64x8* out, unsigned long long x, unsigned long long y);
+void patterns_construct_all(patterns_u64x8* out, const unsigned long long* p);
+void patterns_construct_ends(patterns_u64x8* out, unsigned long long x, unsigned long long y);
+void patterns_construct_splat(patterns_u64x8* out, unsigned long long x);
+void patterns_construct_constant(patterns_u64x8* out);
+void patterns_construct_u32(patterns_u32x16* out, unsigned int x, unsigned int y);
+void patterns_construct_u16(patterns_u16x32* out, unsigned short x, unsigned short y);
+void patterns_construct_u8(patterns_u8x64* out, unsigned char x, unsigned char y);
+void patterns_construct_volatile(patterns_u64x8* out, const volatile unsigned long long* p);
+void patterns_construct_effects(patterns_u64x8* out, volatile unsigned long long* p, unsigned long long x);
+void patterns_construct_call(patterns_u64x8* out, volatile unsigned long long* p, unsigned long long x, unsigned long long y);
+void patterns_construct_escape(patterns_u64x8* out, unsigned long long x, unsigned long long y);
+
+unsigned long long patterns_construct_step(volatile unsigned long long* p)
+{
+    const unsigned long long before = *p;
+    *p = before + 0x100000001ull;
+    return before ^ 0xfedcba9876543210ull;
+}
+
+void patterns_construct_mutate(patterns_u64x8* p, unsigned long long x)
+{
+    (*p)[0] ^= 0x8000000000000000ull;
+    (*p)[7] = x;
+}
+
+// Specify the expected little-endian lane bytes without a vector initializer or a vector load/store in the oracle.
+static bool patterns_construct_bytes(const char* name, const void* actual, const unsigned long long* lanes, unsigned width)
+{
+    unsigned char expected[64];
+    for (unsigned b = 0; b < sizeof(expected); b += 1)
+    {
+        expected[b] = (unsigned char)(lanes[b / width] >> ((b % width) * 8));
+    }
+    const bool valid = memcmp(actual, expected, sizeof(expected)) == 0;
+    if (!valid)
+    {
+        const unsigned char* bytes = actual;
+        unsigned first = 0;
+        while (first < sizeof(expected) && bytes[first] == expected[first])
+        {
+            first += 1;
+        }
+        if (first < sizeof(expected))
+        {
+            fprintf(stderr, "vector construction %s byte %u: expected=%02x actual=%02x\n", name, first, expected[first], bytes[first]);
+        }
+    }
+    return valid;
+}
+
+static bool patterns_construct_runs(void)
+{
+    static const unsigned long long inputs[] = {
+        0,
+        1,
+        ~0ull,
+        0x8000000000000000ull,
+        0x0123456789abcdefull,
+        0xfedcba9876543210ull,
+        0x80ff800080008000ull,
+        0x7f007fff7fffffffull,
+    };
+    bool valid = true;
+    for (unsigned i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i += 1)
+    {
+        const unsigned long long x = inputs[i];
+        for (unsigned j = 0; j < sizeof(inputs) / sizeof(inputs[0]); j += 1)
+        {
+            const unsigned long long y = inputs[j];
+            patterns_u64x8 result;
+            unsigned long long lanes[64] = { x };
+            memset(&result, 0x5a, sizeof(result));
+            patterns_construct_lane0(&result, x);
+            valid = patterns_construct_bytes("lane0", &result, lanes, 8) && valid;
+
+            lanes[1] = y;
+            patterns_construct_inlined(&result, x, y);
+            valid = patterns_construct_bytes("inlined", &result, lanes, 8) && valid;
+
+            for (unsigned l = 0; l < 8; l += 1)
+            {
+                lanes[l] = (l & 1) != 0 ? y : x;
+            }
+            patterns_construct_pair(&result, x, y);
+            valid = patterns_construct_bytes("pair", &result, lanes, 8) && valid;
+
+            lanes[0] = 0x0123456789abcdefull;
+            lanes[1] = x;
+            lanes[2] = 0;
+            lanes[3] = ~0ull;
+            lanes[4] = y;
+            lanes[5] = 0x8000000000000000ull;
+            lanes[6] = x;
+            lanes[7] = 0;
+            patterns_construct_mixed(&result, x, y);
+            valid = patterns_construct_bytes("mixed", &result, lanes, 8) && valid;
+
+            unsigned long long source[8];
+            for (unsigned l = 0; l < 8; l += 1)
+            {
+                source[l] = inputs[(i + l) % 8] ^ y;
+            }
+            for (unsigned l = 0; l < 8; l += 1)
+            {
+                lanes[l] = source[(l % 4) * 2 + l / 4];
+            }
+            patterns_construct_all(&result, source);
+            valid = patterns_construct_bytes("all", &result, lanes, 8) && valid;
+
+            memset(lanes, 0, sizeof(lanes));
+            lanes[0] = x;
+            lanes[7] = y;
+            patterns_construct_ends(&result, x, y);
+            valid = patterns_construct_bytes("ends", &result, lanes, 8) && valid;
+
+            for (unsigned l = 0; l < 8; l += 1)
+            {
+                lanes[l] = x;
+            }
+            patterns_construct_splat(&result, x);
+            valid = patterns_construct_bytes("splat", &result, lanes, 8) && valid;
+            volatile unsigned long long observed = x;
+            patterns_construct_volatile(&result, &observed);
+            valid = patterns_construct_bytes("volatile", &result, lanes, 8) && observed == x && valid;
+
+            memset(lanes, 0, sizeof(lanes));
+            lanes[0] = x;
+            lanes[1] = y;
+            lanes[2] = x + 1;
+            lanes[3] = y;
+            patterns_construct_effects(&result, &observed, y);
+            valid = patterns_construct_bytes("effects", &result, lanes, 8) && observed == x + 2 && valid;
+
+            memset(lanes, 0, sizeof(lanes));
+            observed = x;
+            lanes[0] = x;
+            lanes[1] = x ^ 0xfedcba9876543210ull;
+            lanes[2] = y;
+            patterns_construct_call(&result, &observed, x, y);
+            valid = patterns_construct_bytes("call", &result, lanes, 8) && observed == x + 0x100000001ull && valid;
+
+            memset(lanes, 0, sizeof(lanes));
+            lanes[0] = x ^ 0x8000000000000000ull;
+            lanes[7] = y;
+            patterns_construct_escape(&result, x, y);
+            valid = patterns_construct_bytes("escape", &result, lanes, 8) && valid;
+
+            memset(lanes, 0, sizeof(lanes));
+            lanes[0] = x;
+            lanes[2] = y;
+            patterns_u32x16 dwords;
+            lanes[3] = 0x80000000u;
+            patterns_construct_u32(&dwords, (unsigned int)x, (unsigned int)y);
+            valid = patterns_construct_bytes("u32", &dwords, lanes, 4) && valid;
+            patterns_u16x32 words;
+            lanes[3] = 0x8000u;
+            patterns_construct_u16(&words, (unsigned short)x, (unsigned short)y);
+            valid = patterns_construct_bytes("u16", &words, lanes, 2) && valid;
+            patterns_u8x64 bytes;
+            lanes[3] = 0x80u;
+            patterns_construct_u8(&bytes, (unsigned char)x, (unsigned char)y);
+            valid = patterns_construct_bytes("u8", &bytes, lanes, 1) && valid;
+        }
+    }
+    patterns_u64x8 constant;
+    const unsigned long long lanes[8] = { 0, 1, ~0ull, 0x8000000000000000ull, 0x0123456789abcdefull, 0, 1, 9 };
+    patterns_construct_constant(&constant);
+    valid = patterns_construct_bytes("constant", &constant, lanes, 8) && valid;
+    puts(valid ? "Tier 1 vector construction bytes/effects: pass" : "Tier 1 vector construction bytes/effects: FAIL");
+    return valid;
+}
 
 #define BUSTER_PATTERNS_A(i) (((i) >> 2) & 7)
 #define BUSTER_PATTERNS_B(i) (((i) >> 5) & 7)
@@ -1073,9 +1393,34 @@ int main(void)
         valid = patterns_sum(summed, n) == sum && valid;
         sum += n < 8 && summed[n] > 128 ? summed[n] : 0;
     }
+    const unsigned long initial[] = { 0, 1, ~7ul, ~0ul };
+    for (unsigned seed = 0; seed < sizeof(initial) / sizeof(initial[0]); seed += 1)
+    {
+        for (unsigned target = 0; target < sizeof(summed) / sizeof(summed[0]); target += 1)
+        {
+            unsigned expected = (unsigned)initial[seed];
+            for (int n = -1; n <= 8; n += 1)
+            {
+                valid = patterns_pair_integer(n > 0 ? summed : NULL, n, summed[target], (unsigned)initial[seed]) == expected && valid;
+                expected += n >= 0 && n < 8 ? (summed[n] == summed[target] ? 5u : 1u) : 0;
+            }
+        }
+    }
     // #2791's floating selects, on NaN, zeros of both signs and infinities among the operands.
     const double reals[] = { -__builtin_inf(), -2.5, -0.0, 0.0, 1.0, 2.5, __builtin_inf(), __builtin_nan(""), -__builtin_nan("") };
     const int real_count = (int)(sizeof(reals) / sizeof(reals[0]));
+    for (unsigned seed = 0; seed < sizeof(initial) / sizeof(initial[0]); seed += 1)
+    {
+        for (int target = 0; target < real_count; target += 1)
+        {
+            unsigned long expected = initial[seed];
+            for (int n = -1; n <= real_count; n += 1)
+            {
+                valid = patterns_pair_float(n > 0 ? reals : NULL, n, reals[target], initial[seed]) == expected && valid;
+                expected += n >= 0 && n < real_count ? (reals[n] == reals[target] ? 5ul : 1ul) : 0;
+            }
+        }
+    }
     for (int i = 0; i < real_count; i += 1)
     {
         for (int j = 0; j < real_count; j += 1)
@@ -1189,6 +1534,7 @@ int main(void)
     memset(&united, 0x5a, sizeof(united));
     patterns_whole_override(&united, &vector);
     valid = memcmp(united.q, overridden, sizeof(overridden)) == 0 && valid;
+    valid = patterns_construct_runs() && valid;
     puts(valid ? "Tier 1 patterns native oracle: pass" : "Tier 1 patterns native oracle: FAIL");
     return valid ? 0 : 1;
 }
@@ -1206,7 +1552,7 @@ int main(void)
 #include <sys/wait.h>
 #include <unistd.h>
 
-static bool patterns_run(char* const arguments[], const char* output)
+static bool patterns_run(char* const arguments[], const char* output, const char* diagnostics)
 {
     const pid_t child = fork();
     bool valid = child >= 0;
@@ -1218,6 +1564,16 @@ static bool patterns_run(char* const arguments[], const char* output)
             if (descriptor < 0 || dup2(descriptor, STDOUT_FILENO) < 0)
             {
                 perror("patterns output");
+                _exit(126);
+            }
+            close(descriptor);
+        }
+        if (diagnostics != NULL)
+        {
+            const int descriptor = open(diagnostics, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (descriptor < 0 || dup2(descriptor, STDERR_FILENO) < 0)
+            {
+                perror("patterns diagnostics");
                 _exit(126);
             }
             close(descriptor);
@@ -1255,10 +1611,16 @@ typedef enum PatternsKind
     PATTERNS_SELECT,
     PATTERNS_FLOAT_EQUAL,
     PATTERNS_FLOAT_RECURRENT,
+    PATTERNS_PAIR,
     PATTERNS_WHOLE,
     PATTERNS_CLEARED,
     PATTERNS_GSUB,
     PATTERNS_ARMS,
+    PATTERNS_CONSTRUCT,
+    PATTERNS_CONSTRUCT_ALL,
+    PATTERNS_CONSTRUCT_INLINED,
+    PATTERNS_CONSTRUCT_VOLATILE,
+    PATTERNS_SEMANTIC,
 } PatternsKind;
 
 typedef struct PatternsFunction PatternsFunction;
@@ -1295,6 +1657,8 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_float_unequal", PATTERNS_FLOAT_EQUAL },
     { "patterns_float_equal_sum", PATTERNS_FLOAT_EQUAL },
     { "patterns_float_equal_count", PATTERNS_FLOAT_RECURRENT },
+    { "patterns_pair_integer", PATTERNS_PAIR },
+    { "patterns_pair_float", PATTERNS_PAIR },
     { "patterns_float_last_unequal", PATTERNS_FLOAT_EQUAL },
     { "patterns_whole_literal", PATTERNS_WHOLE },
     { "patterns_whole_declaration", PATTERNS_WHOLE },
@@ -1306,6 +1670,21 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_arms_signed", PATTERNS_ARMS },
     { "patterns_arms_unsigned", PATTERNS_ARMS },
     { "patterns_arms_half", PATTERNS_ARMS },
+    { "patterns_construct_lane0", PATTERNS_CONSTRUCT },
+    { "patterns_construct_pair", PATTERNS_CONSTRUCT },
+    { "patterns_construct_inlined", PATTERNS_CONSTRUCT_INLINED },
+    { "patterns_construct_mixed", PATTERNS_CONSTRUCT },
+    { "patterns_construct_all", PATTERNS_CONSTRUCT_ALL },
+    { "patterns_construct_ends", PATTERNS_CONSTRUCT },
+    { "patterns_construct_splat", PATTERNS_CONSTRUCT },
+    { "patterns_construct_constant", PATTERNS_SEMANTIC },
+    { "patterns_construct_u32", PATTERNS_CONSTRUCT },
+    { "patterns_construct_u16", PATTERNS_CONSTRUCT },
+    { "patterns_construct_u8", PATTERNS_CONSTRUCT },
+    { "patterns_construct_volatile", PATTERNS_CONSTRUCT_VOLATILE },
+    { "patterns_construct_effects", PATTERNS_SEMANTIC },
+    { "patterns_construct_call", PATTERNS_SEMANTIC },
+    { "patterns_construct_escape", PATTERNS_SEMANTIC },
 };
 
 #define BUSTER_PATTERNS_COUNT (sizeof(patterns_functions) / sizeof(patterns_functions[0]))
@@ -1335,7 +1714,360 @@ static bool patterns_memory(const char* operand)
     return strchr(operand, '(') != NULL;
 }
 
-static bool patterns_shape(const PatternsFunction* function, const PatternsBody* body)
+static bool patterns_mentions_output_pointer(const char* operands)
+{
+    return strstr(operands, "%rdi") != NULL || strstr(operands, "%edi") != NULL || strstr(operands, "%di") != NULL;
+}
+
+// Eight distinct input values occupy every available caller-saved general register. The output pointer may spill
+// while the independent 128-bit pairs are built. Admit precisely that pointer's save/restore, never a scalar lane's
+// store or a vector reload: it must still be the incoming rdi when saved, be restored from the identical slot, and
+// feed the sole vector output store without being changed again. Every other constructor must use no stack memory.
+static bool patterns_output_pointer_spill(const PatternsBody* body)
+{
+    unsigned stack_indices[2] = { 0, 0 };
+    unsigned stack_count = 0;
+    unsigned vector_stores = 0;
+    unsigned vector_store = 0;
+    for (unsigned i = 0; i < body->count; i += 1)
+    {
+        const PatternsInstruction* instruction = &body->instructions[i];
+        const char* operands = instruction->operands;
+        const bool stack = strstr(operands, "(%rsp") != NULL || strstr(operands, "(%rbp") != NULL;
+        if (stack)
+        {
+            if (stack_count < 2)
+            {
+                stack_indices[stack_count] = i;
+            }
+            stack_count += 1;
+        }
+        const char* comma = strrchr(operands, ',');
+        if (strncmp(instruction->operation, "vmov", 4) == 0 && operands[0] == '%' && comma != NULL && patterns_memory(comma + 1))
+        {
+            vector_store = i;
+            vector_stores += 1;
+        }
+    }
+    bool valid = stack_count == 2 && vector_stores == 1 && stack_indices[0] < stack_indices[1] && stack_indices[1] < vector_store;
+    if (valid)
+    {
+        const PatternsInstruction* save = &body->instructions[stack_indices[0]];
+        const PatternsInstruction* restore = &body->instructions[stack_indices[1]];
+        const char* store_destination = strrchr(body->instructions[vector_store].operands, ',');
+        valid = strcmp(save->operation, "mov") == 0 && strcmp(restore->operation, "mov") == 0 &&
+                strncmp(save->operands, "%rdi,", 5) == 0 && store_destination != NULL && strcmp(store_destination + 1, "(%rdi)") == 0;
+        if (valid)
+        {
+            const char* slot = save->operands + 5;
+            const size_t length = strlen(slot);
+            valid = strlen(restore->operands) == length + 5 && strncmp(restore->operands, slot, length) == 0 && strcmp(restore->operands + length, ",%rdi") == 0;
+        }
+        for (unsigned i = 0; valid && i < stack_indices[0]; i += 1)
+        {
+            valid = !patterns_mentions_output_pointer(body->instructions[i].operands);
+        }
+        for (unsigned i = stack_indices[1] + 1; valid && i < vector_store; i += 1)
+        {
+            valid = !patterns_mentions_output_pointer(body->instructions[i].operands);
+        }
+    }
+    return valid;
+}
+
+#define BUSTER_PATTERNS_REGISTERS 16u
+
+// Register aliases name one carried value: a zeroing mov to eax and an add to rax belong to the same chain.
+static unsigned patterns_register(const char* text, size_t length)
+{
+    static const char* const names[BUSTER_PATTERNS_REGISTERS][5] = {
+        { "rax", "eax", "ax", "al", "ah" },
+        { "rcx", "ecx", "cx", "cl", "ch" },
+        { "rdx", "edx", "dx", "dl", "dh" },
+        { "rbx", "ebx", "bx", "bl", "bh" },
+        { "rsp", "esp", "sp", "spl", "" },
+        { "rbp", "ebp", "bp", "bpl", "" },
+        { "rsi", "esi", "si", "sil", "" },
+        { "rdi", "edi", "di", "dil", "" },
+        { "r8", "r8d", "r8w", "r8b", "" },
+        { "r9", "r9d", "r9w", "r9b", "" },
+        { "r10", "r10d", "r10w", "r10b", "" },
+        { "r11", "r11d", "r11w", "r11b", "" },
+        { "r12", "r12d", "r12w", "r12b", "" },
+        { "r13", "r13d", "r13w", "r13b", "" },
+        { "r14", "r14d", "r14w", "r14b", "" },
+        { "r15", "r15d", "r15w", "r15b", "" },
+    };
+    unsigned result = BUSTER_PATTERNS_REGISTERS;
+    for (unsigned r = 0; length > 1 && text[0] == '%' && r < BUSTER_PATTERNS_REGISTERS; r += 1)
+    {
+        for (unsigned alias = 0; alias < 5; alias += 1)
+        {
+            if (strlen(names[r][alias]) == length - 1 && memcmp(text + 1, names[r][alias], length - 1) == 0)
+            {
+                result = r;
+            }
+        }
+    }
+    return result;
+}
+
+typedef struct PatternsDependency PatternsDependency;
+struct PatternsDependency
+{
+    // Zero means independent; one is the accumulator at the loop's entry, before any operation.
+    unsigned depth;
+    bool selected;
+};
+
+static PatternsDependency patterns_dependency_merge(PatternsDependency a, PatternsDependency b)
+{
+    return (PatternsDependency){ .depth = a.depth > b.depth ? a.depth : b.depth, .selected = a.selected || b.selected };
+}
+
+static PatternsDependency patterns_dependency_sources(const char* text, size_t length, const PatternsDependency* registers)
+{
+    PatternsDependency value = { 0 };
+    for (size_t i = 0; i < length; i += 1)
+    {
+        if (text[i] == '%')
+        {
+            size_t end = i + 1;
+            while (end < length && ((text[end] >= 'a' && text[end] <= 'z') || (text[end] >= '0' && text[end] <= '9')))
+            {
+                end += 1;
+            }
+            const unsigned r = patterns_register(text + i, end - i);
+            if (r < BUSTER_PATTERNS_REGISTERS)
+            {
+                value = patterns_dependency_merge(value, registers[r]);
+            }
+            i = end - 1;
+        }
+    }
+    return value;
+}
+
+// The two fixtures have one small scalar loop. Track its accumulator through register copies, lea, integer
+// arithmetic and selections, independently of the compiler's IR and selector. Loads produce unrelated inputs;
+// spilling the accumulator or an unrecognized GPR operation refuses the shape instead of losing its dependency.
+static bool patterns_dependency_step(const PatternsInstruction* instruction, PatternsDependency* registers, PatternsDependency* flags)
+{
+    const char* operation = instruction->operation;
+    const char* operands = instruction->operands;
+    const char* comma = strrchr(operands, ',');
+    const char* destination = comma != NULL ? comma + 1 : operands;
+    const unsigned target = patterns_register(destination, strlen(destination));
+    const size_t source_length = comma != NULL ? (size_t)(comma - operands) : 0;
+    PatternsDependency value = patterns_dependency_sources(operands, source_length, registers);
+    bool valid = true;
+    if ((strncmp(operation, "cmp", 3) == 0 && strlen(operation) <= 4) ||
+        (strncmp(operation, "test", 4) == 0 && strlen(operation) <= 5) || strstr(operation, "comis") != NULL)
+    {
+        *flags = patterns_dependency_sources(operands, strlen(operands), registers);
+    }
+    else if (target < BUSTER_PATTERNS_REGISTERS)
+    {
+        bool arithmetic = false;
+        bool sets_flags = false;
+        if (strncmp(operation, "mov", 3) == 0)
+        {
+            if (patterns_memory(operands))
+            {
+                valid = value.depth == 0;
+                value = (PatternsDependency){ 0 };
+            }
+            arithmetic = strncmp(operation, "movz", 4) == 0 || strncmp(operation, "movs", 4) == 0;
+        }
+        else if (strncmp(operation, "lea", 3) == 0)
+        {
+            arithmetic = true;
+        }
+        else if (strncmp(operation, "cmov", 4) == 0 || strncmp(operation, "set", 3) == 0)
+        {
+            value = patterns_dependency_merge(patterns_dependency_merge(value, registers[target]), *flags);
+            value.selected = value.selected || value.depth != 0;
+            arithmetic = true;
+        }
+        else if (strncmp(operation, "add", 3) == 0 || strncmp(operation, "sub", 3) == 0 || strncmp(operation, "xor", 3) == 0 ||
+                 strncmp(operation, "and", 3) == 0 || strncmp(operation, "or", 2) == 0 || strncmp(operation, "inc", 3) == 0 ||
+                 strncmp(operation, "dec", 3) == 0 || strncmp(operation, "neg", 3) == 0 || strncmp(operation, "not", 3) == 0 ||
+                 strncmp(operation, "shl", 3) == 0 || strncmp(operation, "sal", 3) == 0 || strncmp(operation, "shr", 3) == 0 ||
+                 strncmp(operation, "sar", 3) == 0 || (strncmp(operation, "imul", 4) == 0 && comma != NULL))
+        {
+            const bool zero = (strncmp(operation, "xor", 3) == 0 || strncmp(operation, "sub", 3) == 0) && patterns_register(operands, source_length) == target;
+            const bool three = strncmp(operation, "imul", 4) == 0 && strchr(operands, ',') != comma && !patterns_memory(operands);
+            value = zero ? (PatternsDependency){ 0 } : three ? value : patterns_dependency_merge(value, registers[target]);
+            arithmetic = true;
+            sets_flags = strncmp(operation, "not", 3) != 0;
+        }
+        else
+        {
+            valid = false;
+        }
+        value.depth += arithmetic && value.depth != 0;
+        registers[target] = value;
+        if (sets_flags)
+        {
+            *flags = value;
+        }
+    }
+    else
+    {
+        const bool vector = strncmp(destination, "%xmm", 4) == 0 || strncmp(destination, "%ymm", 4) == 0 || strncmp(destination, "%zmm", 4) == 0;
+        valid = operation[0] == 'j' || strncmp(operation, "nop", 3) == 0 || strcmp(operation, "vzeroupper") == 0 ||
+                (vector && value.depth == 0 && (strncmp(operation, "mov", 3) == 0 || strncmp(operation, "vmov", 4) == 0));
+    }
+    return valid;
+}
+
+static unsigned patterns_branch_target(const PatternsBody* body, const PatternsInstruction* instruction)
+{
+    unsigned target = body->count;
+    if (instruction->operation[0] == 'j' && instruction->operands[0] != '*')
+    {
+        const unsigned long long address = strtoull(instruction->operands, NULL, 16);
+        for (unsigned i = 0; i < body->count; i += 1)
+        {
+            target = body->instructions[i].address == address ? i : target;
+        }
+    }
+    return target;
+}
+
+static bool patterns_pair_chain(const PatternsBody* body)
+{
+    unsigned first = body->count;
+    unsigned last = body->count;
+    unsigned backedges = 0;
+    for (unsigned i = 0; i < body->count; i += 1)
+    {
+        const unsigned target = patterns_branch_target(body, &body->instructions[i]);
+        if (target <= i)
+        {
+            first = target;
+            last = i;
+            backedges += 1;
+        }
+    }
+    bool valid = backedges == 1 && first < last;
+    unsigned exit = last + 1;
+    unsigned exits = 0;
+    for (unsigned i = first; valid && i < last; i += 1)
+    {
+        const PatternsInstruction* instruction = &body->instructions[i];
+        if (instruction->operation[0] == 'j')
+        {
+            const unsigned target = patterns_branch_target(body, instruction);
+            valid = strcmp(instruction->operation, "jmp") != 0 && target > last && target < body->count;
+            exit = target;
+            exits += 1;
+        }
+    }
+    valid = valid && exits == (unsigned)(strcmp(body->instructions[last].operation, "jmp") == 0);
+    // Follow the exit to its return, then trace its register copies backward. Only the ABI's result register is
+    // fixed; the accumulator may live in any GPR, with copies at the loop edge or in the epilogue.
+    unsigned epilogue[BUSTER_PATTERNS_INSTRUCTIONS];
+    unsigned count = 0;
+    unsigned at = exit;
+    while (valid && at < body->count && count < BUSTER_PATTERNS_INSTRUCTIONS && strcmp(body->instructions[at].operation, "ret") != 0)
+    {
+        const PatternsInstruction* instruction = &body->instructions[at];
+        epilogue[count++] = at;
+        if (instruction->operation[0] == 'j')
+        {
+            at = patterns_branch_target(body, instruction);
+            valid = strcmp(instruction->operation, "jmp") == 0 && at > last;
+        }
+        else
+        {
+            at += 1;
+        }
+    }
+    valid = valid && at < body->count && strcmp(body->instructions[at].operation, "ret") == 0;
+    unsigned accumulator = 0;
+    for (unsigned i = count; valid && i > 0; i -= 1)
+    {
+        const PatternsInstruction* instruction = &body->instructions[epilogue[i - 1]];
+        const char* comma = strrchr(instruction->operands, ',');
+        const char* destination = comma != NULL ? comma + 1 : instruction->operands;
+        const unsigned target = patterns_register(destination, strlen(destination));
+        const char* operation = instruction->operation;
+        valid = strcmp(operation, "mov") == 0 || strncmp(operation, "nop", 3) == 0 || strcmp(operation, "jmp") == 0 ||
+                strcmp(operation, "pop") == 0 ||
+                (target == 4 && instruction->operands[0] == '$' && (strcmp(operation, "add") == 0 || strcmp(operation, "sub") == 0));
+        if (valid && target == accumulator)
+        {
+            accumulator = comma != NULL && strcmp(instruction->operation, "mov") == 0 ?
+                          patterns_register(instruction->operands, (size_t)(comma - instruction->operands)) : BUSTER_PATTERNS_REGISTERS;
+            valid = accumulator < BUSTER_PATTERNS_REGISTERS;
+        }
+    }
+    PatternsDependency registers[BUSTER_PATTERNS_REGISTERS] = { 0 };
+    PatternsDependency flags = { 0 };
+    if (valid)
+    {
+        registers[accumulator].depth = 1;
+        for (unsigned i = first; valid && i <= last; i += 1)
+        {
+            valid = patterns_dependency_step(&body->instructions[i], registers, &flags);
+        }
+        valid = valid && registers[accumulator].depth == 2 && !registers[accumulator].selected;
+    }
+    return valid;
+}
+
+// The historical add/lea followed by cmov must fail even though it computes the right values. The passing shape
+// carries r10 through a copied temporary and returns it through rax, so the check cannot assume accumulator = rax.
+static bool patterns_pair_self_test(void)
+{
+    PatternsBody body = {
+        .instructions = {
+            { .address = 0, .operation = "cmp", .operands = "%edx,(%rdi)" },
+            { .address = 1, .operation = "mov", .operands = "$0x1,%r8d" },
+            { .address = 2, .operation = "mov", .operands = "$0x5,%r9d" },
+            { .address = 3, .operation = "cmove", .operands = "%r9,%r8" },
+            { .address = 4, .operation = "mov", .operands = "%r10,%rax" },
+            { .address = 5, .operation = "add", .operands = "%r8,%rax" },
+            { .address = 6, .operation = "mov", .operands = "%rax,%r10" },
+            { .address = 7, .operation = "add", .operands = "$0x4,%rdi" },
+            { .address = 8, .operation = "sub", .operands = "$0x1,%esi" },
+            { .address = 9, .operation = "jne", .operands = "0" },
+            { .address = 10, .operation = "mov", .operands = "%r10,%rax" },
+            { .address = 11, .operation = "ret" },
+        },
+        .count = 12,
+    };
+    bool valid = patterns_pair_chain(&body);
+    const PatternsInstruction constant = body.instructions[1];
+    body.instructions[1] = (PatternsInstruction){ .address = 1, .operation = "mov", .operands = "(%r10),%r8d" };
+    valid = !patterns_pair_chain(&body) && valid;
+    body.instructions[1] = constant;
+    const PatternsInstruction advance = body.instructions[7];
+    body.instructions[7] = (PatternsInstruction){ .address = 7, .operation = "cqto" };
+    valid = !patterns_pair_chain(&body) && valid;
+    body.instructions[7] = advance;
+    body.instructions[11] = (PatternsInstruction){ .address = 11, .operation = "xchg", .operands = "%rax,%r10" };
+    body.instructions[12] = (PatternsInstruction){ .address = 12, .operation = "ret" };
+    body.count = 13;
+    valid = !patterns_pair_chain(&body) && valid;
+    body.instructions[11] = (PatternsInstruction){ .address = 11, .operation = "ret" };
+    body.count = 12;
+    body.instructions[1] = (PatternsInstruction){ .address = 1, .operation = "lea", .operands = "0x5(%r10),%r9" };
+    body.instructions[2] = (PatternsInstruction){ .address = 2, .operation = "add", .operands = "$0x1,%r10" };
+    body.instructions[3] = (PatternsInstruction){ .address = 3, .operation = "cmp", .operands = "%edx,(%rdi)" };
+    body.instructions[4] = (PatternsInstruction){ .address = 4, .operation = "cmove", .operands = "%r9,%r10" };
+    body.instructions[5] = (PatternsInstruction){ .address = 5, .operation = "nop" };
+    body.instructions[6] = (PatternsInstruction){ .address = 6, .operation = "nop" };
+    valid = !patterns_pair_chain(&body) && valid;
+    if (!valid)
+    {
+        fprintf(stderr, "patterns two-arm dependency checker self-test failed\n");
+    }
+    return valid;
+}
+
+static bool patterns_shape(const PatternsFunction* function, const PatternsBody* body, bool expanded)
 {
     unsigned sets = 0;
     unsigned moves = 0;
@@ -1361,6 +2093,12 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     unsigned zeros = 0;
     // Moves of a register into another (#2843).
     unsigned copies = 0;
+    // The constructors have no stack arguments: stack memory can only be temporary construction or a spill. The
+    // frame pointer's push/pop and register-only frame setup remain permitted.
+    unsigned stack_accesses = 0;
+    unsigned source_loads = 0;
+    unsigned vector_stores = 0;
+    unsigned calls = 0;
     for (unsigned i = 0; i < body->count; i += 1)
     {
         const PatternsInstruction* instruction = &body->instructions[i];
@@ -1373,6 +2111,11 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         parity += strncmp(operation, "cmovp", 5) == 0 || strncmp(operation, "cmovnp", 6) == 0;
         shifts += (strncmp(operation, "shl", 3) == 0 || strncmp(operation, "shr", 3) == 0 || strncmp(operation, "sar", 3) == 0) && strncmp(operands, "$0x0,", 5) == 0;
         const bool move = strncmp(operation, "mov", 3) == 0 && strncmp(operation, "movz", 4) != 0 && strncmp(operation, "movs", 4) != 0;
+        const bool stack_memory = strstr(operands, "(%rsp") != NULL || strstr(operands, "(%rbp") != NULL;
+        stack_accesses += stack_memory;
+        source_loads += strncmp(operation, "lea", 3) != 0 && comma != NULL && patterns_memory(operands) && !patterns_memory(destination) && !stack_memory && strstr(operands, "%rip") == NULL;
+        vector_stores += strncmp(operation, "vmov", 4) == 0 && operands[0] == '%' && patterns_memory(destination);
+        calls += strncmp(operation, "call", 4) == 0;
         immediates += move && operands[0] == '$' && patterns_memory(destination);
         zeros += move && strncmp(operands, "$0x0,", 5) == 0 && patterns_memory(destination);
         registers += move && operands[0] == '%' && patterns_memory(destination);
@@ -1433,6 +2176,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     case PATTERNS_FLOAT_RECURRENT:
         valid = valid && sets >= 2 && moves >= 1 && parity == 0;
         break;
+    case PATTERNS_PAIR:
+        valid = valid && patterns_pair_chain(body);
+        break;
     case PATTERNS_WHOLE:
         valid = valid && zeros == 0;
         break;
@@ -1445,17 +2191,31 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     case PATTERNS_ARMS:
         valid = valid && moves >= 1 && copies == 0;
         break;
+    case PATTERNS_CONSTRUCT:
+        valid = valid && stack_accesses == 0 && vector_stores == 1 && calls == 0;
+        break;
+    case PATTERNS_CONSTRUCT_ALL:
+        valid = valid && (stack_accesses == 0 || patterns_output_pointer_spill(body)) && vector_stores == 1 && calls == 0;
+        break;
+    case PATTERNS_CONSTRUCT_INLINED:
+        valid = valid && (!expanded || (stack_accesses == 0 && vector_stores == 1 && calls == 0));
+        break;
+    case PATTERNS_CONSTRUCT_VOLATILE:
+        valid = valid && source_loads == 8;
+        break;
+    case PATTERNS_SEMANTIC:
+        break;
     }
     if (!valid)
     {
-        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u r11=%u\n",
-                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, loaded, zeros, stored_back, copies, scratch);
+        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u\n",
+                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, loaded, zeros, stored_back, copies, scratch, stack_accesses, source_loads, vector_stores, calls);
 
     }
     return valid;
 }
 
-static bool patterns_shapes(const char* path)
+static bool patterns_shapes(const char* path, bool expanded)
 {
     static PatternsBody bodies[BUSTER_PATTERNS_COUNT];
     memset(bodies, 0, sizeof(bodies));
@@ -1483,11 +2243,40 @@ static bool patterns_shapes(const char* path)
         else if (current < BUSTER_PATTERNS_COUNT)
         {
             PatternsInstruction instruction = { 0 };
-            const int fields = sscanf(line, " %llx: %31s %95s", &instruction.address, instruction.operation, instruction.operands);
-            if (fields >= 2 && bodies[current].count < BUSTER_PATTERNS_INSTRUCTIONS)
+            int consumed = 0;
+            const int fields = sscanf(line, " %llx:%n", &instruction.address, &consumed);
+            if (fields == 1 && consumed > 0)
             {
-                bodies[current].instructions[bodies[current].count] = instruction;
-                bodies[current].count += 1;
+                const char* cursor = line + consumed;
+                cursor += strspn(cursor, " \t");
+                // GNU objdump annotates some encodings, e.g. `{evex} vpinsrq ...`. Those prefixes are not mnemonics;
+                // skipping them must not discard the real operands, including any forbidden stack-memory operand.
+                while (valid && *cursor == '{')
+                {
+                    const char* close = strchr(cursor, '}');
+                    valid = close != NULL && (close[1] == ' ' || close[1] == '\t');
+                    if (valid)
+                    {
+                        cursor = close + 1;
+                        cursor += strspn(cursor, " \t");
+                    }
+                }
+                const size_t operation_length = strcspn(cursor, " \t\r\n");
+                valid = valid && operation_length != 0 && operation_length < sizeof(instruction.operation);
+                if (valid)
+                {
+                    memcpy(instruction.operation, cursor, operation_length);
+                    cursor += operation_length;
+                    cursor += strspn(cursor, " \t");
+                    const size_t operands_length = strcspn(cursor, " \t\r\n");
+                    valid = operands_length < sizeof(instruction.operands) && bodies[current].count < BUSTER_PATTERNS_INSTRUCTIONS;
+                    if (valid)
+                    {
+                        memcpy(instruction.operands, cursor, operands_length);
+                        bodies[current].instructions[bodies[current].count] = instruction;
+                        bodies[current].count += 1;
+                    }
+                }
             }
         }
     }
@@ -1498,9 +2287,62 @@ static bool patterns_shapes(const char* path)
     }
     for (unsigned i = 0; i < BUSTER_PATTERNS_COUNT; i += 1)
     {
-        valid = patterns_shape(&patterns_functions[i], &bodies[i]) && valid;
+        valid = patterns_shape(&patterns_functions[i], &bodies[i], expanded) && valid;
     }
     return valid;
+}
+
+static bool patterns_report_value(const char* line, const char* name, unsigned long long* value)
+{
+    const char* field = strstr(line, name);
+    char* end = NULL;
+    errno = 0;
+    const unsigned long long parsed = field != NULL ? strtoull(field + strlen(name), &end, 10) : 0;
+    const bool valid = field != NULL && end != field + strlen(name) && errno != ERANGE && (*end == '\t' || *end == '\n');
+    if (valid)
+    {
+        *value = parsed;
+    }
+    return valid;
+}
+
+static bool patterns_report(const char* path, bool constructors, bool expanded)
+{
+    unsigned minimum_functions = 0;
+    for (unsigned i = 0; i < BUSTER_PATTERNS_COUNT; i += 1)
+    {
+        const bool constructor = strncmp(patterns_functions[i].name, "patterns_construct_", strlen("patterns_construct_")) == 0;
+        minimum_functions += constructor == constructors;
+    }
+    FILE* stream = fopen(path, "r");
+    bool valid = stream != NULL;
+    unsigned reports = 0;
+    char line[16384];
+    while (valid && fgets(line, sizeof(line), stream) != NULL)
+    {
+        fputs(line, stderr);
+        if (strncmp(line, "tier1\tfunctions=", strlen("tier1\tfunctions=")) == 0)
+        {
+            unsigned long long functions = 0;
+            unsigned long long requested = 0;
+            unsigned long long compiled = 0;
+            unsigned long long fallbacks = 0;
+            unsigned long long inlined = 0;
+            valid = patterns_report_value(line, "\tfunctions=", &functions) &&
+                    patterns_report_value(line, "\trequested=", &requested) &&
+                    patterns_report_value(line, "\tcompiled=", &compiled) &&
+                    patterns_report_value(line, "\tfallbacks=", &fallbacks) &&
+                    patterns_report_value(line, "\tinlined=", &inlined) &&
+                    functions >= minimum_functions && requested == functions && compiled == functions && fallbacks == 0 && (!constructors || (expanded ? inlined != 0 : inlined == 0));
+            reports += 1;
+        }
+    }
+    if (stream != NULL)
+    {
+        valid = !ferror(stream) && valid;
+        valid = fclose(stream) == 0 && valid;
+    }
+    return valid && reports == 1;
 }
 
 int main(int argc, char** argv)
@@ -1510,43 +2352,82 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "usage: %s BUSTER_COMPILER CLANG (from the repository root)\n", argv[0]);
     }
+    valid = patterns_pair_self_test() && valid;
     char directory[] = "/tmp/buster-patterns-XXXXXX";
     const bool created = valid && mkdtemp(directory) != NULL;
     valid = valid && created;
     char subject[128];
+    char constructors[128];
     char oracle[128];
     char program[128];
     char assembly[128];
+    char report[128];
+    char constructor_report[128];
     // All paths have a fixed, bounded prefix and fixed suffixes, smaller than their buffers.
     snprintf(subject, sizeof(subject), "%s/subject.o", directory);
+    snprintf(constructors, sizeof(constructors), "%s/constructors.o", directory);
     snprintf(oracle, sizeof(oracle), "%s/oracle.o", directory);
     snprintf(program, sizeof(program), "%s/program", directory);
     snprintf(assembly, sizeof(assembly), "%s/assembly.txt", directory);
+    snprintf(report, sizeof(report), "%s/report.txt", directory);
+    snprintf(constructor_report, sizeof(constructor_report), "%s/constructor-report.txt", directory);
     char source[] = "tests/driver/tier1_patterns.c";
     if (valid)
     {
         char* arguments[] = { argv[2], "-std=gnu17", "-O2", "-DBUSTER_TIER1_PATTERNS_ORACLE", "-c", source, "-o", oracle, NULL };
-        valid = patterns_run(arguments, NULL);
+        char* reference[] = { argv[2], "-std=gnu17", "-O2", "-DBUSTER_TIER1_PATTERNS_SUBJECT", "-c", source, "-o", subject, NULL };
+        char* construct_reference[] = { argv[2], "-std=gnu17", "-O2", "-march=znver5", "-DBUSTER_TIER1_CONSTRUCT_SUBJECT", "-c", source, "-o", constructors, NULL };
+        char* link[] = { argv[2], oracle, subject, constructors, "-o", program, NULL };
+        char* execute[] = { program, NULL };
+        valid = patterns_run(arguments, NULL, NULL) && patterns_run(reference, NULL, NULL) && patterns_run(construct_reference, NULL, NULL) && patterns_run(link, NULL, NULL) && patterns_run(execute, NULL, NULL);
+        printf("Tier 1 patterns Clang subject: %s\n", valid ? "pass" : "FAIL");
     }
     for (unsigned scalar = 0; valid && scalar < 2; scalar += 1)
     {
         // Fresh outputs: an unsuccessful command must never reuse the preceding path's files.
+        // Pin the existing baseline output target: #2932's check is of a scalar recurrence, before vectorization.
         unlink(subject);
-        unlink(program);
-        unlink(assembly);
-        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-std=gnu17", "-DBUSTER_TIER1_PATTERNS_SUBJECT", "-c", source, "-o", subject, scalar ? "--scalar" : NULL, NULL };
-        char* link[] = { argv[2], oracle, subject, "-o", program, NULL };
-        char* execute[] = { program, NULL };
-        char* disassemble[] = { "objdump", "-d", "--no-show-raw-insn", subject, NULL };
-        valid = patterns_run(compile, NULL) && patterns_run(link, NULL) && patterns_run(execute, NULL) && patterns_run(disassemble, assembly) && patterns_shapes(assembly);
+        unlink(report);
+        // The existing scalar-pattern fixtures retain their original output target. Only the vector-construction
+        // unit targets Zen 5; enabling that ISA globally would vectorize the older scalar-loop shape fixtures.
+        char* compile[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-march=x86-64", "-std=gnu17", "-DBUSTER_TIER1_PATTERNS_SUBJECT", "-c", source, "-o", subject, scalar ? "--scalar" : NULL, NULL };
+        valid = patterns_run(compile, NULL, report) && patterns_report(report, false, false);
+        for (unsigned disabled = 0; valid && disabled < 2; disabled += 1)
+        {
+            unlink(constructors);
+            unlink(program);
+            unlink(assembly);
+            unlink(constructor_report);
+            const bool expanded = disabled == 0;
+            char* construct[] = { argv[1], "--tier1", "--tier1-strict", "--verify", "--lanes", "1", "--tier1-report", "-march=znver5", "-std=gnu17", "-DBUSTER_TIER1_CONSTRUCT_SUBJECT", "-c", source, "-o", constructors, NULL, NULL, NULL };
+            unsigned argument = sizeof(construct) / sizeof(construct[0]) - 3;
+            if (scalar)
+            {
+                construct[argument++] = "--scalar";
+            }
+            if (!expanded)
+            {
+                construct[argument++] = "--tier1-passes=-inline";
+            }
+            char* link[] = { argv[2], oracle, subject, constructors, "-o", program, NULL };
+            char* execute[] = { program, NULL };
+            char* disassemble[] = { "objdump", "-d", "--no-show-raw-insn", subject, constructors, NULL };
+            valid = patterns_run(construct, NULL, constructor_report) && patterns_report(constructor_report, true, expanded) &&
+                    patterns_run(link, NULL, NULL) && patterns_run(execute, NULL, NULL) &&
+                    patterns_run(disassemble, assembly, NULL) && patterns_shapes(assembly, expanded);
+            printf("Tier 1 construction %s inline-%s: %s\n", scalar ? "scalar" : "default", expanded ? "on" : "off", valid ? "pass" : "FAIL");
+        }
         printf("Tier 1 patterns %s: %s\n", scalar ? "scalar" : "default", valid ? "pass" : "FAIL");
     }
     if (valid)
     {
         unlink(subject);
+        unlink(constructors);
         unlink(oracle);
         unlink(program);
         unlink(assembly);
+        unlink(report);
+        unlink(constructor_report);
         valid = rmdir(directory) == 0;
     }
     if (!valid && created)

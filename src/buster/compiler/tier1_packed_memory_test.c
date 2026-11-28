@@ -23,6 +23,7 @@ static Tier1SelectHoles tier1_packed_memory_holes(uint32_t operation, uint32_t l
 {
     const bool convert = operation >= 6;
     const bool fma = operation == 4 || operation == 5;
+    const uint8_t bank = destination >= 16 ? 16 : 0;
     const Tier1SelectHoles result =
     {
         .rule = convert ? TIER1_RULE_VECTOR_CONVERT_LOAD : fma ? TIER1_RULE_VECTOR_FMA_LOAD : TIER1_RULE_VECTOR_LOAD_OPERAND,
@@ -30,10 +31,10 @@ static Tier1SelectHoles tier1_packed_memory_holes(uint32_t operation, uint32_t l
         .width = (uint8_t)width,
         .source_width = (uint8_t)lane,
         .condition = operation == 5,
-        .destination = (uint8_t)(16 + destination),
-        .left = 17,
-        .right = operation == 4 ? 19 : 18,
-        .third = 19,
+        .destination = (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + destination),
+        .left = (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + bank + 1),
+        .right = (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + bank + (operation == 4 ? 3 : 2)),
+        .third = (uint8_t)(BUSTER_TIER1_EMIT_VECTOR_LOCATION + bank + 3),
         .vex = encoding != BUSTER_TIER1_ENCODING_EVEX,
         .sse = encoding == BUSTER_TIER1_ENCODING_SSE,
         .avx2 = true,
@@ -54,6 +55,7 @@ static uint32_t tier1_packed_memory_records(Tier1SelectHoles holes, uint32_t ope
     const bool fma = operation == 4 || operation == 5;
     const uint32_t memory_operand = convert ? 0 : operation == 5 ? 2 : 1;
     const uint32_t operands = convert ? 1 : fma ? 3 : 2;
+    const uint8_t bank = folded && tier1_select_vector_register(holes.destination) >= 16 ? 16 : 0;
     const uint8_t pointers[3] = { X86_REGISTER_RSI, X86_REGISTER_RDX, X86_REGISTER_RCX };
     uint32_t count = 0;
     for (uint32_t p = 0; p < operands; p += 1)
@@ -63,7 +65,7 @@ static uint32_t tier1_packed_memory_records(Tier1SelectHoles holes, uint32_t ope
             records[count++] = (X86Instruction)
             {
                 .form = tier1_select_class_forms(holes.width, encoding)->load,
-                .reg = (uint8_t)(p + 1),
+                .reg = (uint8_t)(bank + p + 1),
                 .rm = pointers[p],
                 .mode = BUSTER_X86_MEMORY_BASE,
             };
@@ -73,10 +75,10 @@ static uint32_t tier1_packed_memory_records(Tier1SelectHoles holes, uint32_t ope
     {
         holes.rule = convert ? TIER1_RULE_VECTOR_CONVERT : fma ? TIER1_RULE_VECTOR_FMA : TIER1_RULE_VECTOR;
         holes.scale = BUSTER_TIER1_VECTOR_BINARY;
-        holes.left = 17;
-        holes.right = 18;
-        holes.third = 19;
-        holes.destination = 20;
+        holes.left = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 1;
+        holes.right = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 2;
+        holes.third = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 3;
+        holes.destination = BUSTER_TIER1_EMIT_VECTOR_LOCATION + 4;
     }
     const Tier1SelectRecords expanded = tier1_select_expand(&holes);
     for (uint32_t r = 0; r < expanded.count; r += 1)
@@ -86,7 +88,7 @@ static uint32_t tier1_packed_memory_records(Tier1SelectHoles holes, uint32_t ope
     records[count++] = (X86Instruction)
     {
         .form = tier1_select_class_forms(holes.width, encoding)->store,
-        .reg = holes.destination & 15,
+        .reg = tier1_select_vector_register(holes.destination),
         .rm = X86_REGISTER_RDI,
         .mode = BUSTER_X86_MEMORY_BASE,
     };
@@ -188,10 +190,14 @@ static void tier1_packed_memory_native(Tier1EmitTest* test)
                 for (uint32_t operation = 0; operation < 10; operation += 1)
                 {
                     const bool convert = operation >= 6;
-                    const bool supported = convert ? lane == IR_SIMD_LANE_F32 && tier1_select_packed_convert_form(tier1_packed_memory_operations[operation], width, encoding) != X86_FORM_NONE :
+                    const bool supported = convert ? tier1_select_packed_convert_form(tier1_packed_memory_operations[operation], lane, width, encoding) != X86_FORM_NONE :
                                                    operation < 4 || encoding != BUSTER_TIER1_ENCODING_SSE;
-                    for (uint32_t destination = 1; supported && destination <= 4; destination += 1)
+                    // Qualify all destination aliases in both banks where a full EVEX vector can name either.
+                    const uint8_t destinations[] = { 1, 2, 3, 4, 17, 18, 19, 20 };
+                    const uint32_t aliases = encoding == BUSTER_TIER1_ENCODING_EVEX && width == 64 ? 8 : 4;
+                    for (uint32_t alias = 0; supported && alias < aliases; alias += 1)
                     {
+                        const uint32_t destination = destinations[alias];
                         Tier1SelectHoles holes = tier1_packed_memory_holes(operation, lane, width, encoding, destination);
                         const Tier1SelectRecords expansion = tier1_select_expand(&holes);
                         uint32_t memories = 0;

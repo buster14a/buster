@@ -678,6 +678,91 @@ static uint32_t tier1_code_certificate_prologue(const Tier1EmitResult* emitted, 
     return end;
 }
 
+// Compare the kernels' published contents, not their scratch capacity or structure padding. A request's metadata and
+// a reference's fields belong to the result only when the corresponding record exists.
+static bool tier1_code_certificate_kernel_same(const Tier1CertEmittedKernel* left, const Tier1CertEmittedKernel* right)
+{
+    bool same = left->count == right->count && left->use_count == right->use_count && left->result_count == right->result_count &&
+                left->count <= BUSTER_ARRAY_LENGTH(left->records) && left->use_count <= BUSTER_ARRAY_LENGTH(left->uses) && left->result_count <= BUSTER_ARRAY_LENGTH(left->results) &&
+                left->request == right->request && left->referenced == right->referenced && left->condition == right->condition &&
+                left->definition == right->definition && left->definition_location == right->definition_location &&
+                left->outgoing == right->outgoing && left->call == right->call && left->body == right->body;
+    if (same && left->request != UINT32_MAX)
+    {
+        same = left->request_value == right->request_value && left->request_row == right->request_row && left->request_context == right->request_context &&
+               left->request_destination == right->request_destination;
+    }
+    if (same && left->referenced != UINT32_MAX)
+    {
+        same = left->reference.instruction == right->reference.instruction && left->reference.field == right->reference.field && left->reference.kind == right->reference.kind &&
+               left->reference.target == right->reference.target && left->reference.addend == right->reference.addend;
+    }
+    same = same && memcmp(left->records, right->records, (uint64_t)left->count * sizeof(X86Instruction)) == 0 &&
+           memcmp(left->uses, right->uses, (uint64_t)left->use_count * sizeof(uint32_t)) == 0 &&
+           memcmp(left->use_locations, right->use_locations, (uint64_t)left->use_count * sizeof(uint32_t)) == 0 &&
+           memcmp(left->results, right->results, (uint64_t)left->result_count * sizeof(uint32_t)) == 0 &&
+           memcmp(left->result_locations, right->result_locations, (uint64_t)left->result_count * sizeof(uint32_t)) == 0;
+    return same;
+}
+
+// Reconstruct the real call fixture's emitted nodes with different prior scratch contents (#1337). Its scalar calls
+// have only register arguments and no by-value aggregates, so their step maps are empty and no frame locations are
+// needed. Selection, registers, instruction forms and references come from the fixture's actual certified emission.
+static void tier1_code_certificate_kernel_storage(Tier1EmitTest* test, const Tier1SelectPlan* plan, const Tier1EmitResult* emitted)
+{
+    const uint64_t scratch_mark = test->scratch.length;
+    const IrFunction* function = plan->function;
+    const uint32_t count = function->instruction_count;
+    bool room = function->abi_call_count == 0;
+    for (uint32_t c = 0; room && c < function->call_count; c += 1)
+    {
+        room = function->calls[c].argument_count <= BUSTER_ABI_INTEGER_ARGUMENTS;
+    }
+    uint8_t* claims = ir_allocate(&test->scratch, count, sizeof(uint8_t), &room);
+    Tier1CertEmittedStep** steps = ir_allocate(&test->scratch, count, sizeof(Tier1CertEmittedStep*), &room);
+    uint8_t* step_counts = ir_allocate(&test->scratch, count, sizeof(uint8_t), &room);
+    tier1_emit_test_expect(test, room, "the kernel scratch fixture supplies register claims and empty scalar-call step maps");
+    uint32_t calls = 0;
+    uint32_t ordinary = 0;
+    if (room)
+    {
+        memset(claims, UINT8_MAX, count);
+        memset(steps, 0, (uint64_t)count * sizeof(Tier1CertEmittedStep*));
+        memset(step_counts, 0, count);
+        Tier1CertEmittedBuild build = {
+            .plan = plan,
+            .emitted = emitted,
+            .claims = claims,
+            .base_position = 2 * (emitted->cfg_input.block_count - function->block_count),
+            .wide = tier1_cert_emitted_wide(plan, emitted),
+            .call_steps = steps,
+            .call_step_count = step_counts,
+        };
+        for (uint32_t node = 0; node < count; node += 1)
+        {
+            bool present = false;
+            for (uint32_t r = 0; !present && r < emitted->code.count; r += 1)
+            {
+                present = emitted->origins[r] == tier1_origin(TIER1_ORIGIN_NODE, node);
+            }
+            if (present)
+            {
+                Tier1CertEmittedKernel left;
+                Tier1CertEmittedKernel right;
+                memset(&left, 0xa5, sizeof(left));
+                memset(&right, 0x5a, sizeof(right));
+                const bool rebuilt = tier1_cert_emitted_kernel(&build, node, &left) && tier1_cert_emitted_kernel(&build, node, &right);
+                const bool same = rebuilt && tier1_code_certificate_kernel_same(&left, &right);
+                tier1_emit_test_expect(test, same, "real emitted kernels publish the same records and operands from differently poisoned scratch");
+                calls += same && tier1_select_function_call(function, node);
+                ordinary += same && !tier1_select_function_call(function, node);
+            }
+        }
+    }
+    tier1_emit_test_expect(test, calls == 2 && ordinary != 0, "poisoned kernel scratch covers both real calls and ordinary emitted nodes");
+    arena_pop_to(&test->scratch, scratch_mark);
+}
+
 static void tier1_code_certificate_compile(Tier1EmitTest* test, bool rematerialize, bool pointer, Tier1CodeCertificateCounts* counts)
 {
     IrFunction function;
@@ -704,6 +789,10 @@ static void tier1_code_certificate_compile(Tier1EmitTest* test, bool remateriali
     const bool certified = error == TIER1_EMIT_OK && emitted.general && emitted.code_checked && emitted.code_reason == TIER1_CERT_EMITTED_OK && emitted.frame.frame_pointer == pointer;
     tier1_emit_test_expect(test, certified, "the call fixture's code, through the CFG consumer, passes its certificate");
     counts->certified += certified;
+    if (certified)
+    {
+        tier1_code_certificate_kernel_storage(test, &plan, &emitted);
+    }
     // The call's own moves are marked at its definition phase: its arguments' moves, its saves and its restores.
     const uint32_t position = 2 * (emitted.cfg_input.block_count - function.block_count) + 2 * call + 1;
     const uint32_t moves = tier1_origin(TIER1_ORIGIN_MOVE, position);
@@ -1468,6 +1557,98 @@ static void tier1_code_certificate_barrier(Tier1EmitTest* test, bool pointer, Ti
     arena_pop_to(&test->input, 0);
 }
 
+// #2351: the asm result is born in rdx, which this allocation cannot use. The certificate must prove its move into
+// the allocated result register, before the clobbered parameter is restored, and reject a missing move. Labels at
+// either end of the body must retain their exact emitted records. Opaque replacement bytes are explicitly uncertified.
+static void tier1_code_certificate_asm_result(Tier1EmitTest* test)
+{
+    const IrSizes sizes = {
+        .instruction_count = 4,
+        .block_count = 1,
+        .parameter_count = 1,
+        .call_count = 1,
+        .asm_body_count = 1,
+    };
+    const X86Instruction record = {
+        .form = X86_FORM_MOV_RM64_IMM32,
+        .rm = X86_REGISTER_RDX,
+        .mode = BUSTER_X86_REGISTER_DIRECT,
+        .immediate = 19,
+    };
+    const uint32_t label_records[2] = { 0, 1 };
+    const uint32_t label_names[2] = { 17, 29 };
+    IrFunction function = { 0 };
+    const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+    if (created)
+    {
+        function.result_type = IR_I64;
+        function.parameter_types[0] = IR_I64;
+        function.incoming = (AbiCall){ .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .integer_registers = 1 };
+        function.block_offsets[1] = 4;
+        function.calls[0] = (IrCall){ .result_type = IR_I64, .body = 1 };
+        function.asm_bodies[0] = (IrAsmBody){
+            .records = &record,
+            .count = 1,
+            .touched = (1u << X86_REGISTER_RAX) | (1u << X86_REGISTER_RCX) | (1u << X86_REGISTER_RDX),
+            .result = X86_REGISTER_RDX + 1,
+            .result_registers = 1u << X86_REGISTER_RDX,
+            .result_wide = 1u << X86_REGISTER_RDX,
+            .label_records = label_records,
+            .label_names = label_names,
+            .label_count = 2,
+        };
+        uint32_t next = 0;
+        const uint32_t parameter = tier1_select_test_append(&function, &next, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        const uint32_t result = tier1_select_test_append(&function, &next, IR_CALL, IR_I64, 0, 0, BUSTER_IR_NONE);
+        const uint32_t sum = tier1_select_test_append(&function, &next, IR_ADD, IR_I64, parameter, result, BUSTER_IR_NONE);
+        tier1_select_test_append(&function, &next, IR_RET, IR_VOID, sum, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    }
+    const bool valid = created && ir_verify(&function, &test->scratch, 0).error == IR_OK;
+    tier1_emit_test_expect(test, valid, "the asm result certificate fixture is valid IR");
+    IrDominance dominance = { 0 };
+    const bool dominated = valid && tier1_terminal_dominance(test, &function, &dominance);
+    Tier1SelectPlan plan = { 0 };
+    uint32_t node = BUSTER_IR_NONE;
+    const bool planned = dominated && tier1_select_plan(&function, &dominance, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
+    tier1_emit_test_expect(test, planned, "the asm result certificate fixture selects");
+    const Tier1EmitOptions options = {
+        .register_mask = (1u << X86_REGISTER_RAX) | (1u << X86_REGISTER_RCX),
+        .certify = true,
+    };
+    Tier1EmitResult emitted = { 0 };
+    const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
+    const bool certified = error == TIER1_EMIT_OK && emitted.general && emitted.code_checked && emitted.code_reason == TIER1_CERT_EMITTED_OK;
+    tier1_emit_test_expect(test, certified, "the asm output and its move before restores pass the code certificate");
+    const bool labels = certified && emitted.asm_label_count == 2 && emitted.asm_label_names[0] == 17 && emitted.asm_label_names[1] == 29 &&
+                        emitted.asm_label_records[1] == emitted.asm_label_records[0] + 1 && emitted.asm_label_records[0] < emitted.code.count &&
+                        tier1_cert_emitted_exactly(emitted.code.records[emitted.asm_label_records[0]], record);
+    tier1_emit_test_expect(test, labels, "the asm labels name the first record and the body's end");
+    const uint32_t capture = labels ? emitted.asm_label_records[1] : emitted.code.count;
+    const bool bounded = capture < emitted.code.count;
+    const X86Instruction move = bounded ? emitted.code.records[capture] : (X86Instruction){ 0 };
+    const bool copied = bounded && move.form == X86_FORM_MOV_R64_RM64 && move.mode == BUSTER_X86_REGISTER_DIRECT &&
+                        move.rm == X86_REGISTER_RDX && move.reg != move.rm;
+    const bool spilled = bounded && move.form == X86_FORM_MOV_RM64_R64 && move.mode == BUSTER_X86_MEMORY_BASE && move.reg == X86_REGISTER_RDX;
+    tier1_emit_test_expect(test, copied || spilled, "the asm output is captured from rdx at the body's end");
+    if (copied || spilled)
+    {
+        X86Instruction mutant = move;
+        mutant.rm = copied ? move.reg : move.rm;
+        mutant.reg = spilled ? X86_REGISTER_RCX : move.reg;
+        tier1_emit_test_expect(test, tier1_code_certificate_refuses(test, &plan, &emitted, capture, mutant, UINT32_MAX), "a wrong asm result source fails the code certificate");
+    }
+    if (certified)
+    {
+        function.asm_bodies[0].opaque = true;
+        Tier1CertEmittedStats stats = { 0 };
+        const Tier1CertEmittedReason reason = tier1_certificate_emitted_check(&plan, &emitted, &test->output, &test->scratch, 0, &stats);
+        tier1_emit_test_expect(test, reason == TIER1_CERT_EMITTED_OPAQUE, "opaque replacement bytes are not certified as their placeholder records");
+    }
+    arena_pop_to(&test->output, 0);
+    arena_pop_to(&test->scratch, 0);
+    arena_pop_to(&test->input, 0);
+}
+
 // A seq_cst source store remains IR_STORE and preserves a desired value live past it. Its certified kernel must retain
 // both the copy into the scratch and the locked memory exchange, including when its return takes a different CFG edge.
 static void tier1_code_certificate_store(Tier1EmitTest* test)
@@ -1540,6 +1721,197 @@ static void tier1_code_certificate_store(Tier1EmitTest* test)
     arena_pop_to(&test->output, 0);
     arena_pop_to(&test->scratch, 0);
     arena_pop_to(&test->input, 0);
+}
+
+static __attribute__((no_sanitize("function"))) void tier1_code_certificate_copy_call(void* code, uint64_t* destination, uint64_t low, uint64_t high)
+{
+    void (*copy)(uint64_t*, uint64_t, uint64_t);
+    memcpy(&copy, &code, sizeof(copy));
+    copy(destination, low, high);
+}
+
+// A local copy's paired load (#2818) is one source definition and two concrete records. Both must be regenerated at
+// their own frame displacement; neither is an independent value-preserving edit. Its halves are just-built i64s at
+// offsets 24 and 32, copied by one v4i32 store. The native check catches misplaced halves and excess output stores;
+// the mutations require the certificate to reject either load changed, an incorrect merge, or a narrowed store.
+static void tier1_code_certificate_copy_halves(Tier1EmitTest* test, bool pointer)
+{
+    const IrSizes sizes = { .instruction_count = 12, .block_count = 1, .slot_count = 1, .address_count = 2, .parameter_count = 3 };
+    IrFunction function;
+    const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+    if (created)
+    {
+        function.result_type = IR_VOID;
+        function.parameter_types[0] = IR_PTR;
+        function.parameter_types[1] = IR_I64;
+        function.parameter_types[2] = IR_I64;
+        function.incoming = (AbiCall){ .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .integer_registers = 3 };
+        function.slots[0] = (IrSlot){ .size = 64, .alignment = 8, .type = IR_I64, .flags = BUSTER_IR_SLOT_ADDRESS_TAKEN };
+        function.addresses[0] = (IrAddress){ .offset = 24, .scale = 1 };
+        function.addresses[1] = (IrAddress){ .offset = 32, .scale = 1 };
+        function.block_offsets[1] = 12;
+        tier1_select_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 2, IR_PARAM, IR_I64, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 3, IR_STACK_ADDR, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 4, IR_ADDRESS, IR_PTR, 3, BUSTER_IR_NONE, 0);
+        tier1_select_test_node(&function, 5, IR_STORE, IR_VOID, 4, 1, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 6, IR_ADDRESS, IR_PTR, 3, BUSTER_IR_NONE, 1);
+        tier1_select_test_node(&function, 7, IR_STORE, IR_VOID, 6, 2, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 8, IR_ADDRESS, IR_PTR, 3, BUSTER_IR_NONE, 0);
+        tier1_select_test_node(&function, 9, IR_LOAD, IR_V4I32, 8, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 10, IR_STORE, IR_VOID, 0, 9, BUSTER_IR_NONE);
+        tier1_select_test_node(&function, 11, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        function.alignment_log2[5] = 3;
+        function.alignment_log2[7] = 3;
+        function.alignment_log2[9] = 3;
+        function.alignment_log2[10] = 3;
+        function.flags[9] = BUSTER_IR_COPY_PIECE;
+        function.flags[10] = BUSTER_IR_COPY_PIECE;
+    }
+    const bool valid = created && ir_verify(&function, &test->scratch, 0).error == IR_OK;
+    tier1_emit_test_expect(test, valid, "the paired local-copy certificate fixture is valid IR");
+    IrDominance dominance;
+    const bool dominated = valid && tier1_terminal_dominance(test, &function, &dominance);
+    Tier1SelectPlan plan;
+    uint32_t node = BUSTER_IR_NONE;
+    const bool planned = dominated && tier1_select_plan(&function, &dominance, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
+    tier1_emit_test_expect(test, planned && plan.patterns[9].stack_object == 0, "the paired local-copy load selects a folded frame address");
+    Tier1EmitDiagnostic diagnostic = { 0 };
+    const Tier1EmitOptions options = {
+        .register_mask = tier1_liveness_register_mask(),
+        .vector_register_mask = 1u << 14,
+        .frame_flags = pointer ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0,
+        .certify = true,
+        .diagnostic = &diagnostic,
+    };
+    Tier1EmitResult emitted = { 0 };
+    const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
+    const bool certified = error == TIER1_EMIT_OK && emitted.general && emitted.code_checked && emitted.code_reason == TIER1_CERT_EMITTED_OK && emitted.frame.frame_pointer == pointer;
+    if (!certified)
+    {
+        fprintf(stderr, "tier1-emit: local-copy certificate: emission=%u cause=%u detail=%u node=%u checked=%u reason=%u\n", (unsigned)error, (unsigned)diagnostic.cause, diagnostic.error, node,
+                emitted.code_checked, emitted.code_reason);
+    }
+    tier1_emit_test_expect(test, certified, "a paired local-copy load and its vector store pass the emitted-code certificate");
+    uint32_t first = UINT32_MAX;
+    uint32_t stores = UINT32_MAX;
+    uint32_t loads = 0;
+    uint32_t store_count = 0;
+    for (uint32_t r = 0; certified && r < emitted.code.count; r += 1)
+    {
+        if (emitted.origins[r] == tier1_origin(TIER1_ORIGIN_NODE, 9))
+        {
+            first = loads == 0 ? r : first;
+            loads += 1;
+        }
+        if (emitted.origins[r] == tier1_origin(TIER1_ORIGIN_NODE, 10))
+        {
+            stores = r;
+            store_count += 1;
+        }
+    }
+    const bool paired = certified && loads == 2 && store_count == 1 && first + 1 < emitted.code.count && emitted.origins[first + 1] == tier1_origin(TIER1_ORIGIN_NODE, 9);
+    int32_t offset = 0;
+    const bool placed = paired && tier1_emit_cfg_object(&function, &emitted, 0, &offset);
+    const X86Instruction low = paired ? emitted.code.records[first] : (X86Instruction){ 0 };
+    const X86Instruction high = paired ? emitted.code.records[first + 1] : (X86Instruction){ 0 };
+    const bool sse = certified && emitted.prepared.sse;
+    const bool shaped = placed && low.form == (sse ? X86_FORM_MOVSD_X_XM64 : X86_FORM_VMOVSD_X_M64) && high.form == (sse ? X86_FORM_MOVHPS_X_M64 : X86_FORM_VMOVHPS_X_X_M64) &&
+                        low.reg == 14 && high.reg == low.reg && high.vvvv == (sse ? 0 : low.reg) && low.rm == emitted.frame.base_register && high.rm == low.rm &&
+                        low.mode == BUSTER_X86_MEMORY_BASE && high.mode == low.mode && low.displacement == (int64_t)offset + 24 && high.displacement == (int64_t)offset + 32;
+    tier1_emit_test_expect(test, shaped, "both local-copy halves use their own resolved frame offsets and one extended xmm register");
+    uint32_t refused = 0;
+    for (uint32_t mutation = 0; shaped && mutation < 10; mutation += 1)
+    {
+        const uint32_t r = mutation == 9 ? stores : first + (mutation & 1);
+        X86Instruction record = emitted.code.records[r];
+        if (mutation < 2)
+        {
+            record.displacement += mutation == 0 ? 8 : -8;
+        }
+        else if (mutation < 4)
+        {
+            record.rm = X86_REGISTER_RAX;
+        }
+        else if (mutation < 6)
+        {
+            record.reg ^= 1;
+        }
+        else if (mutation < 8)
+        {
+            record = (X86Instruction){ .form = X86_FORM_MOVAPS_X_XM, .reg = low.reg, .rm = low.reg };
+        }
+        else
+        {
+            record.form = mutation == 8 ? high.form : X86_FORM_MOVSD_XM64_X;
+            record.vvvv = mutation == 8 && !sse ? low.reg : 0;
+        }
+        const bool rejected = tier1_code_certificate_refuses(test, &plan, &emitted, r, record, UINT32_MAX);
+        tier1_emit_test_expect(test, rejected, "a corrupted local-copy load, missing half, or narrowed store is refused");
+        refused += rejected;
+    }
+    if (shaped && !sse)
+    {
+        X86Instruction wrong_merge = high;
+        wrong_merge.vvvv ^= 1;
+        tier1_emit_test_expect(test, tier1_code_certificate_refuses(test, &plan, &emitted, first + 1, wrong_merge, UINT32_MAX), "a paired VEX load that merges another register's low half is refused");
+    }
+    if (shaped)
+    {
+        const uint32_t origin = emitted.origins[first + 1];
+        emitted.origins[first + 1] = tier1_origin(TIER1_ORIGIN_MOVE, 2 * 9 + 1);
+        tier1_emit_test_expect(test, tier1_code_certificate_refused(test, &plan, &emitted), "a paired high-half load cannot be relabeled as an independent move");
+        emitted.origins[first + 1] = origin;
+    }
+    tier1_emit_test_expect(test, refused == 10, "every concrete local-copy corruption was exercised and refused");
+    tier1_emit_test_expect(test, !shaped || !tier1_code_certificate_refused(test, &plan, &emitted), "the original local-copy kernel is certified after restoring every mutation");
+    void* executable = MAP_FAILED;
+    uint64_t bytes = 0;
+    if (shaped && tier1_emit_test_load(test, &emitted.code, &executable, &bytes))
+    {
+        uint64_t random = UINT64_C(0x2818);
+        for (uint32_t sample = 0; sample < 32; sample += 1)
+        {
+            uint64_t output[4] = { UINT64_C(0x123456789abcdef0), 0, 0, UINT64_C(0xfedcba9876543210) };
+            const uint64_t a = tier1_emit_test_random(&random);
+            const uint64_t b = tier1_emit_test_random(&random);
+            tier1_code_certificate_copy_call(executable, output + 1, a, b);
+            tier1_emit_test_expect(test, output[0] == UINT64_C(0x123456789abcdef0) && output[1] == a && output[2] == b && output[3] == UINT64_C(0xfedcba9876543210),
+                                   "the complete local-copy kernel copies both halves and leaves neighboring bytes unchanged");
+        }
+    }
+    if (executable != MAP_FAILED)
+    {
+        munmap(executable, bytes);
+    }
+    arena_pop_to(&test->output, 0);
+    arena_pop_to(&test->scratch, 0);
+    arena_pop_to(&test->input, 0);
+}
+
+static void tier1_code_certificate_copy_targets(Tier1EmitTest* test)
+{
+    static const X86Architecture architectures[] = { X86_ARCH_BASELINE, X86_ARCH_V3, X86_ARCH_V4, X86_ARCH_ZNVER5 };
+    uint8_t allowed[X86_FORM_COUNT];
+    uint8_t native[X86_FORM_COUNT];
+    uint8_t* const saved_allowed = test->allowed;
+    const uint8_t* const saved_native = test->native_allowed;
+    const X86Target host = x86_target_native();
+    x86_target_forms(&host, native);
+    test->allowed = allowed;
+    test->native_allowed = native;
+    for (uint32_t target = 0; target < BUSTER_ARRAY_LENGTH(architectures); target += 1)
+    {
+        const X86Target policy = { .architecture = architectures[target] };
+        x86_target_forms(&policy, allowed);
+        for (uint32_t pointer = 0; pointer < 2; pointer += 1)
+        {
+            tier1_code_certificate_copy_halves(test, pointer != 0);
+        }
+    }
+    test->allowed = saved_allowed;
+    test->native_allowed = saved_native;
 }
 
 // The literal pool (#2744): l(p) stores c0 + c1 at p, two vector constants of four doublewords that no broadcast makes
@@ -2513,13 +2885,490 @@ static void tier1_code_certificate_choices_held(Tier1EmitTest* test)
     }
 }
 
+// #1337: frozen locations of register writes, independent of the compaction's tables. Every other resource bit and
+// every opmask read is ignored. The full register set crosses every output batch; the mixed set crosses xmm15,
+// zmm16 and zmm31, and includes rsp, whose protocol is checked separately. Canary words protect both sides of the
+// exact output prefix, including zero writes and the partial last batch.
+static void tier1_code_certificate_clobbers_case(Tier1EmitTest* test, bool wide, uint64_t writes, uint16_t masks, const uint32_t* expected, uint32_t expected_count)
+{
+    uint32_t guarded[BUSTER_CERT_EMITTED_REGISTER_CLOBBERS + 2];
+    memset(guarded, 0xa5, sizeof(guarded));
+    const uint32_t count = tier1_cert_emitted_clobbers(wide, writes, masks, guarded + 1);
+    const bool same = count == expected_count && (count == 0 || memcmp(guarded + 1, expected, count * sizeof(*expected)) == 0);
+    bool bounded = count <= BUSTER_CERT_EMITTED_REGISTER_CLOBBERS && guarded[0] == UINT32_C(0xa5a5a5a5);
+    for (uint32_t k = count + 1; bounded && k < BUSTER_ARRAY_LENGTH(guarded); k += 1)
+    {
+        bounded = guarded[k] == UINT32_C(0xa5a5a5a5);
+    }
+    if (!same || !bounded)
+    {
+        printf("  clobbers: wide=%u writes=%016" PRIx64 " masks=%04x expected=%u got=%u bounded=%u\n", wide, writes, (unsigned)masks, expected_count, count, bounded);
+    }
+    tier1_emit_test_expect(test, same && bounded, "register writes have their exact ordered locations and leave the unused output untouched");
+}
+
+static void tier1_code_certificate_clobbers(Tier1EmitTest* test)
+{
+    // Each resource bit's whole-register location in the narrow and wide layouts. UINT32_MAX is no location: rsp,
+    // and the high vector registers in a narrow function. The upper sixteen resource bits name no such register.
+    static const uint32_t single[2][48] = {
+        {
+            0,
+            2,
+            4,
+            6,
+            UINT32_MAX,
+            10,
+            12,
+            14,
+            16,
+            18,
+            20,
+            22,
+            24,
+            26,
+            28,
+            30,
+            34,
+            39,
+            44,
+            49,
+            54,
+            59,
+            64,
+            69,
+            74,
+            79,
+            84,
+            89,
+            94,
+            99,
+            104,
+            109,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+            UINT32_MAX,
+        },
+        {
+            0,
+            2,
+            4,
+            6,
+            UINT32_MAX,
+            10,
+            12,
+            14,
+            16,
+            18,
+            20,
+            22,
+            24,
+            26,
+            28,
+            30,
+            32,
+            37,
+            42,
+            47,
+            52,
+            57,
+            62,
+            67,
+            72,
+            77,
+            82,
+            87,
+            92,
+            97,
+            102,
+            107,
+            112,
+            117,
+            122,
+            127,
+            132,
+            137,
+            142,
+            147,
+            152,
+            157,
+            162,
+            167,
+            172,
+            177,
+            182,
+            187,
+        },
+    };
+    static const uint32_t mask_locations[8] = {
+        195,
+        199,
+        203,
+        207,
+        211,
+        215,
+        219,
+        223,
+    };
+    static const uint32_t full_narrow[] = {
+        0,
+        34,
+        195,
+        2,
+        39,
+        199,
+        4,
+        44,
+        203,
+        6,
+        49,
+        207,
+        54,
+        211,
+        10,
+        59,
+        215,
+        12,
+        64,
+        219,
+        14,
+        69,
+        223,
+        16,
+        74,
+        18,
+        79,
+        20,
+        84,
+        22,
+        89,
+        24,
+        94,
+        26,
+        99,
+        28,
+        104,
+        30,
+        109,
+    };
+    static const uint32_t full_wide[] = {
+        0,
+        32,
+        195,
+        2,
+        37,
+        199,
+        4,
+        42,
+        203,
+        6,
+        47,
+        207,
+        52,
+        211,
+        10,
+        57,
+        215,
+        12,
+        62,
+        219,
+        14,
+        67,
+        223,
+        16,
+        72,
+        18,
+        77,
+        20,
+        82,
+        22,
+        87,
+        24,
+        92,
+        26,
+        97,
+        28,
+        102,
+        30,
+        107,
+        112,
+        117,
+        122,
+        127,
+        132,
+        137,
+        142,
+        147,
+        152,
+        157,
+        162,
+        167,
+        172,
+        177,
+        182,
+        187,
+    };
+    static const uint32_t mixed_narrow[] = {
+        0,
+        34,
+        195,
+        14,
+        69,
+        223,
+        16,
+        74,
+        30,
+        109,
+    };
+    static const uint32_t mixed_wide[] = {
+        0,
+        32,
+        195,
+        14,
+        67,
+        223,
+        16,
+        72,
+        30,
+        107,
+        112,
+        187,
+    };
+    const uint64_t mixed = BUSTER_X86_RESOURCE_GPR(0) | BUSTER_X86_RESOURCE_GPR(4) | BUSTER_X86_RESOURCE_GPR(7) | BUSTER_X86_RESOURCE_GPR(8) | BUSTER_X86_RESOURCE_GPR(15) |
+                           BUSTER_X86_RESOURCE_VECTOR(0) | BUSTER_X86_RESOURCE_VECTOR(7) | BUSTER_X86_RESOURCE_VECTOR(8) | BUSTER_X86_RESOURCE_VECTOR(15) |
+                           BUSTER_X86_RESOURCE_VECTOR(16) | BUSTER_X86_RESOURCE_VECTOR(31);
+    for (uint32_t wide = 0; wide < 2; wide += 1)
+    {
+        for (uint32_t bit = 0; bit < 64; bit += 1)
+        {
+            const uint32_t expected = bit < BUSTER_ARRAY_LENGTH(single[0]) ? single[wide][bit] : UINT32_MAX;
+            tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(1) << bit, 0, &expected, expected != UINT32_MAX);
+        }
+        for (uint32_t bit = 0; bit < 16; bit += 1)
+        {
+            const uint32_t expected = mask_locations[bit & 7];
+            tier1_code_certificate_clobbers_case(test, wide != 0, 0, (uint16_t)(1u << bit), &expected, bit >= 8);
+        }
+        // Exact prefixes around every sixteen-location expansion boundary. The narrow layout ends at 39 locations;
+        // the high-vector prefixes are meaningful only in the wide layout.
+        const uint32_t* const full = wide != 0 ? full_wide : full_narrow;
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0x001f002f), UINT16_C(0x1f00), full, 15);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0x003f002f), UINT16_C(0x1f00), full, 16);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0x003f002f), UINT16_C(0x3f00), full, 17);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0x0fff0fef), UINT16_C(0xff00), full, 31);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0x0fff1fef), UINT16_C(0xff00), full, 32);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0x1fff1fef), UINT16_C(0xff00), full, 33);
+        if (wide != 0)
+        {
+            tier1_code_certificate_clobbers_case(test, true, UINT64_C(0x000000ffffffffef), UINT16_C(0xff00), full, 47);
+            tier1_code_certificate_clobbers_case(test, true, UINT64_C(0x000001ffffffffef), UINT16_C(0xff00), full, 48);
+            tier1_code_certificate_clobbers_case(test, true, UINT64_C(0x000003ffffffffef), UINT16_C(0xff00), full, 49);
+        }
+        tier1_code_certificate_clobbers_case(test, wide != 0, 0, 0, NULL, 0);
+        tier1_code_certificate_clobbers_case(test, wide != 0, 0, UINT16_C(0x00ff), NULL, 0);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_C(0xffff000000000010), UINT16_C(0x00ff), NULL, 0);
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_MAX, UINT16_MAX, wide != 0 ? full_wide : full_narrow, wide != 0 ? BUSTER_ARRAY_LENGTH(full_wide) : BUSTER_ARRAY_LENGTH(full_narrow));
+        tier1_code_certificate_clobbers_case(test, wide != 0, UINT64_MAX, UINT16_C(0xff00), wide != 0 ? full_wide : full_narrow, wide != 0 ? BUSTER_ARRAY_LENGTH(full_wide) : BUSTER_ARRAY_LENGTH(full_narrow));
+        tier1_code_certificate_clobbers_case(test, wide != 0, mixed, UINT16_C(0x81ff), wide != 0 ? mixed_wide : mixed_narrow, wide != 0 ? BUSTER_ARRAY_LENGTH(mixed_wide) : BUSTER_ARRAY_LENGTH(mixed_narrow));
+    }
+}
+
+// #2808: the mask saved around a gather or scatter must survive its loop's backedge. Check the emitted records'
+// clobbers with a second live copy of the same value: preserving the low word must keep its identity, while kmovw's
+// zeroed upper bytes cannot retain an incoming dword or qword. A byte view above the low word probes each killed byte.
+static Tier1CertError tier1_code_certificate_mask_checked(Tier1EmitTest* test, bool scatter, uint32_t width, uint32_t byte, uint32_t variant)
+{
+    const X86Instruction kept = { .form = X86_FORM_MOV_R64_RM64, .reg = X86_REGISTER_R10, .rm = X86_REGISTER_R10 };
+    const X86Instruction changed = { .form = X86_FORM_KXORW_K_K_K, .reg = 1, .vvvv = 1, .rm = 1 };
+    X86Instruction records[6] = {
+        kept,
+        { .form = X86_FORM_KMOVW_R32_K, .reg = X86_REGISTER_R11, .rm = 1 },
+        { .form = scatter ? X86_FORM_VPSCATTERDD_VM32Z_Z : X86_FORM_VPGATHERDD_Z_VM32Z, .reg = 3, .rm = X86_REGISTER_RDI,
+          .index = 4, .mode = BUSTER_X86_MEMORY_BASE_INDEX(2), .decorations = 1 },
+        kept,
+        { .form = X86_FORM_KMOVW_K_R32, .reg = 1, .rm = X86_REGISTER_R11 },
+        kept,
+    };
+    switch (variant)
+    {
+        case 1: // The saved word is overwritten before its restore.
+            records[3] = (X86Instruction){ .form = X86_FORM_MOV_RM32_R32, .reg = X86_REGISTER_R10, .rm = X86_REGISTER_R11 };
+            break;
+        case 2: // The mask changes before the save, so the saved word is not its incoming one.
+            records[0] = changed;
+            break;
+        case 3:
+            records[1].rm = 2;
+            break;
+        case 4:
+            records[4].rm = X86_REGISTER_R10;
+            break;
+        case 5:
+            records[5] = changed;
+            break;
+        case 6: // A second save replaces the scratch register's provenance.
+            records[3] = (X86Instruction){ .form = X86_FORM_KMOVW_R32_K, .reg = X86_REGISTER_R11, .rm = 2 };
+            break;
+        case 7: // A mask write after the save is harmless once the saved original is restored.
+            records[3] = changed;
+            break;
+        case 8: // A write of an unrelated general register leaves the saved word intact.
+            records[3] = (X86Instruction){ .form = X86_FORM_MOV_RM32_R32, .reg = X86_REGISTER_RAX, .rm = X86_REGISTER_R10 };
+            break;
+        default:
+            break;
+    }
+    Tier1CertLocation locations[BUSTER_CERT_EMITTED_REGISTERS + 2] = { 0 };
+    for (uint32_t reg = 0; reg < 16; reg += 1)
+    {
+        locations[2 * reg] = (Tier1CertLocation){ .unit = 8 * reg, .width = 8, .extent = 8, .class = TIER1_CERT_GPR, .reg = (uint8_t)reg };
+        locations[2 * reg + 1] = (Tier1CertLocation){ .unit = 8 * reg, .width = 4, .extent = 8, .class = TIER1_CERT_GPR, .reg = (uint8_t)reg };
+    }
+    for (uint32_t reg = 0; reg < 32; reg += 1)
+    {
+        for (uint32_t view = 0; view < 5; view += 1)
+        {
+            locations[BUSTER_CERT_EMITTED_VECTOR + 5 * reg + view] = (Tier1CertLocation){
+                .unit = 128 + 64 * reg, .width = (uint16_t)(64u >> view), .extent = 64, .class = TIER1_CERT_VECTOR, .reg = (uint8_t)reg,
+            };
+        }
+    }
+    for (uint32_t reg = 0; reg < 8; reg += 1)
+    {
+        for (uint32_t view = 0; view < 4; view += 1)
+        {
+            locations[BUSTER_CERT_EMITTED_MASK + 4 * reg + view] = (Tier1CertLocation){
+                .unit = 2176 + 8 * reg, .width = (uint16_t)(1u << view), .extent = 8, .class = TIER1_CERT_MASK, .reg = (uint8_t)reg,
+            };
+        }
+    }
+    uint32_t location_count = BUSTER_CERT_EMITTED_REGISTERS;
+    uint32_t location = tier1_cert_emitted_mask(1, width);
+    if (byte != 0)
+    {
+        location = location_count++;
+        locations[location] = (Tier1CertLocation){ .unit = 2184 + byte, .width = 1, .extent = 1, .class = TIER1_CERT_MASK, .reg = 1 };
+    }
+    Tier1CertSource source[16] = { 0 };
+    Tier1CertInstruction code[16] = { 0 };
+    Tier1CertEmittedStats stats = { 0 };
+    Tier1CertEmittedBuild build = {
+        .stats = &stats,
+        .locations = locations,
+        .location_count = location_count,
+        .location_capacity = BUSTER_ARRAY_LENGTH(locations),
+        .base = X86_REGISTER_RSP,
+        .source = source,
+        .source_capacity = BUSTER_ARRAY_LENGTH(source),
+        .code = code,
+        .code_capacity = BUSTER_ARRAY_LENGTH(code),
+        .frame_pointer = INT64_MIN,
+        .frame_unit = 2240,
+        .wide = true,
+    };
+    const IrAsmBody body = { .masks = 2 };
+    const Tier1CertEmittedKernel kernel = {
+        .uses = { 0 },
+        .use_locations = { location },
+        .use_count = 1,
+        .definition = BUSTER_TIER1_CFG_NONE,
+        .body = variant == 9 ? &body : NULL,
+        .call = variant == 10,
+    };
+    const bool built = tier1_cert_emitted_originals(&build, 0, &kernel, records, BUSTER_ARRAY_LENGTH(records));
+    const Tier1CertValue value = { .width = (uint16_t)width, .class = TIER1_CERT_MASK };
+    const Tier1CertFact facts[2] = {
+        { .value = 0, .location = location },
+        { .value = 0, .location = tier1_cert_emitted_mask(3, width) },
+    };
+    const Tier1CertEdge edges[2] = {
+        { .destination = 0 },
+        { .destination = 1 },
+    };
+    const Tier1CertBlock blocks[2] = {
+        { .source = source, .code = code, .certificate = facts, .edges = edges, .source_count = build.source_count,
+          .code_count = build.code_count, .certificate_count = 2, .edge_count = 2 },
+        { .certificate = facts, .certificate_count = 2 },
+    };
+    const Tier1CertProgram program = {
+        .locations = locations,
+        .values = &value,
+        .blocks = blocks,
+        .entry = facts,
+        .exit = facts,
+        .unit_count = 2240,
+        .location_count = build.location_count,
+        .value_count = 1,
+        .block_count = 2,
+        .entry_count = 2,
+        .exit_count = 2,
+        .flags_location = BUSTER_CERT_NONE,
+    };
+    const uint64_t saved = test->scratch.length;
+    const size_t bytes = built ? tier1_certificate_scratch_size(&program) : 0;
+    void* scratch = bytes != 0 ? arena_push(&test->scratch, bytes, 64) : NULL;
+    Tier1CertReport report = { 0 };
+    const Tier1CertError error = scratch != NULL ? tier1_certificate_check(&program, scratch, bytes, &report) : TIER1_CERT_CAPACITY;
+    arena_pop_to(&test->scratch, saved);
+    return error;
+}
+
+static void tier1_code_certificate_masks(Tier1EmitTest* test)
+{
+    uint32_t certified = 0;
+    uint32_t refused = 0;
+    for (uint32_t scatter = 0; scatter < 2; scatter += 1)
+    {
+        for (uint32_t width = 1; width <= 8; width *= 2)
+        {
+            for (uint32_t variant = 0; variant < 11; variant += 1)
+            {
+                const bool kept = width <= 2 && (variant == 0 || variant == 7 || variant == 8);
+                const Tier1CertError error = tier1_code_certificate_mask_checked(test, scatter != 0, width, 0, variant);
+                const bool passed = error == (kept ? TIER1_CERT_OK : TIER1_CERT_EDGE);
+                if (!passed)
+                {
+                    printf("  %s mask width %u variant %u: certificate error %u, expected %u\n", scatter != 0 ? "scatter" : "gather", width, variant,
+                           error, kept ? TIER1_CERT_OK : TIER1_CERT_EDGE);
+                }
+                tier1_emit_test_expect(test, passed, "only the original saved mask's low word survives the loop backedge, with its other live copy");
+                certified += passed && kept;
+                refused += passed && !kept;
+            }
+        }
+        for (uint32_t byte = 2; byte < 8; byte += 1)
+        {
+            const bool rejected = tier1_code_certificate_mask_checked(test, scatter != 0, 1, byte, 0) == TIER1_CERT_EDGE;
+            tier1_emit_test_expect(test, rejected, "each upper mask byte cleared by kmovw loses its incoming fact");
+            refused += rejected;
+        }
+    }
+    printf("tier1 code certificate: gather and scatter masks %u of 12 low-word preservations certified, %u of 88 overwritten facts refused\n", certified, refused);
+}
+
 static void tier1_code_certificate_tests(Tier1EmitTest* test)
 {
     Tier1CodeCertificateCounts counts = { 0 };
+    tier1_code_certificate_clobbers(test);
     tier1_code_certificate_choices(test);
     tier1_code_certificate_choices_held(test);
+    tier1_code_certificate_masks(test);
     tier1_code_certificate_aggregate_copy(test);
     tier1_code_certificate_frame_copy(test);
+    tier1_code_certificate_asm_result(test);
     for (uint32_t variant = 0; variant < 4; variant += 1)
     {
         tier1_code_certificate_carry(test, (variant & 1) != 0, (variant & 2) != 0);
@@ -2536,6 +3385,7 @@ static void tier1_code_certificate_tests(Tier1EmitTest* test)
     tier1_code_certificate_narrow(test, &counts);
     tier1_code_certificate_exchange(test, &counts);
     tier1_code_certificate_store(test);
+    tier1_code_certificate_copy_targets(test);
     tier1_code_certificate_realigned(test, &counts);
     for (uint32_t pointer = 0; pointer < 2; pointer += 1)
     {
