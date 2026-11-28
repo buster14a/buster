@@ -2369,6 +2369,90 @@ static bool c_direct_test_declarations(const char* obj_path)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// A list's separators and closers (#3601): member, enumerator, initializer, attribute, parameter and declarator lists,
+// a for's step, a parameter's grouped declarator, a type name, a specifier list's named types and a pointer's
+// qualifiers, as the full pipeline parses them. Each refused source was the direct path's on main, but the second, a
+// record member list whose last `;` is missing, which hung it.
+
+static bool c_direct_test_lists(const char* obj_path)
+{
+    // What the direct path still takes: trailing commas, unnamed bit-fields, attribute lists with commas, a for's comma
+    // step, and a record with a flexible array member that no initializer reaches.
+    static const char* const takes[] = {
+        "struct S { int a, b; unsigned c : 3, : 2, d : 1; struct { int x, y; } p, q; };\nint f(struct S *s) { return s->a + s->q.y + (int)s->d; }\n",
+        "enum E { A, B = 4, C, };\nint f(void) { return C; }\n",
+        "int f(int n) { int a[3] = { 1, 2, 3, }; struct { int x; int y[2]; } s = { 1, { 2, 3 }, }; return a[n] + s.y[1]; }\n",
+        "static const int t[2][2] = { { 1, 2 }, { 3, 4 }, };\nint f(int i) { return t[i][1]; }\n",
+        "static struct { int x; char s[4]; } g = { .x = 1, .s = \"ab\", };\nint f(void) { return g.x; }\n",
+        "int f(int n) { int x = { n }; char s[] = { \"abc\" }; return x + s[1]; }\n",
+        "static int g = { 5 };\nint f(void) { return g; }\n",
+        "__attribute__((noinline, cold)) static int h(int n) { return n + 1; }\nint f(int n) { return h(n); }\n",
+        "struct __attribute__((aligned(8), packed)) P { char c; int i; };\nint f(struct P *p) { return p->i; }\n",
+        "int f(int n) { int s = 0; for (int i = 0, j = n; i < n; i += 1, j -= 1) { s += j; } return s; }\n",
+        "static int add(int a, int b) { return a + b; }\nint apply(int (*f)(int, int), int x) { return f(x, x); }\nint g(int x) { return apply(add, x); }\n",
+        "int f(void *p, long n) { return (int)n + (int)sizeof(int[3]) + (int)sizeof(int (*)(void)) + *(int *)p; }\n",
+        "struct A { int n; int v[]; };\nstatic struct A a = { 1 };\nint f(void) { struct A b = { 2 }; return a.n + b.n + (int)sizeof(struct A); }\n",
+        "int f(int * const p, const char * restrict q, int * const volatile r) { return *p + *q + *r; }\n",
+        "typedef int T;\nint f(void) { int s = 0; for (T i = 0, j = 1; i < 3; i++) { s += j; } return s; }\n",
+        "unsigned __int128 x;\n__int128 y;\n__builtin_va_list v;\n",
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(takes) / sizeof(takes[0])); i += 1)
+    {
+        ok = c_direct_test_compile_source(takes[i], obj_path, 0, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: a list the direct path left: %s", takes[i]);
+        }
+    }
+    // What the full pipeline refuses (each but the second; there it takes the missing `;`, which the direct path leaves).
+    static const char* const leaves[] = {
+        "struct S { int a b; };\nint f(struct S *s) { return s->a; }\n",
+        "struct S { struct { short h; } w };\nint f(struct S *s) { return s->w.h; }\n",
+        "struct S { struct { short h; } v w; };\nint f(struct S *s) { return s->v.h; }\n",
+        "struct S { unsigned long long a : 51, , b : 40; };\nint f(struct S *s) { return (int)s->b; }\n",
+        "struct S { int *; int a; };\nint f(struct S *s) { return s->a; }\n",
+        "enum E { A B, C };\nint f(void) { return C; }\n",
+        "int f(int n) { int a[2] = { 7 7 }; return a[n]; }\n",
+        "int f(int n) { int a[2][1] = { { 1 } { 2 } }; return a[n][0]; }\n",
+        "int f(int n) { struct { int a[1]; int y; } s = { { 1 } .y = 2 }; return s.y + n; }\n",
+        "static int t[2] = { 7 7 };\nint f(int i) { return t[i]; }\n",
+        "static struct { int a[1]; int y; } g = { { 1 } .y = 2 };\nint f(void) { return g.y; }\n",
+        "static struct { int x; int y; } g = { .x = { 1, .y = 2 };\nint f(void) { return g.y; }\n",
+        "static int g = { 5;\nint f(void) { return g; }\n",
+        "__attribute__((noinline noinline)) static int h(int n) { return n + 1; }\nint f(int n) { return h(n); }\n",
+        "struct __attribute__((aligned(8) packed)) P { char c; int i; };\nint f(struct P *p) { return p->i; }\n",
+        "int f(int n) { int s = 0; for (int i = 0; i < n; ++i i) { s += i; } return s; }\n",
+        "static int add(int a, int b) { return a + b; }\nint apply(int (*f (int, int), int x) { return f(x, x); }\n",
+        "enum color { red, green };\nint f(int i) { return (int)(enum color color)(i); }\n",
+        "int f(int n) { return (int)sizeof(int x); }\n",
+        "struct A { int n; int v[]; };\nint f(int n) { struct A a = { n, { 2 } }; return a.n; }\n",
+        "struct A { int n; int v[]; };\nstatic struct A a = { 1, { 2, 3 } };\nint f(void) { return a.n; }\n",
+        "struct A { int n; int v[]; };\nstatic struct A a = { .v = { 2 } };\nint f(void) { return a.n; }\n",
+        "struct S { int a, ; };\nint f(struct S *s) { return s->a; }\n",
+        "struct S { int a : 3, ; };\nint f(struct S *s) { return s->a; }\n",
+        "int f(void) { int s = 0; for (int i = 0, ; i < 3; i++) { s += i; } return s; }\n",
+        "typedef int T;\nint f(void) { int s = 0; for (T T j = 0; j < 3; j++) { s += j; } return s; }\n",
+        "__int128 __int128 x;\n",
+        "__int128_t x;\n__int128_t __int128_t y;\n",
+        "int f(void) { int * const const p = 0; return p != 0; }\n",
+        "int f(int * restrict restrict p) { return *p; }\n",
+        "int f(char * const const a[]) { return a[0][0]; }\n",
+        "void g(int a, );\n",
+        "int f(void) { return (int)sizeof(int (*)(int, )); }\n",
+    };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(leaves) / sizeof(leaves[0])); i += 1)
+    {
+        ok = c_direct_test_compile_source(leaves[i], obj_path, 1, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: a list the direct path took: %s", leaves[i]);
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // GNU's alias attribute and typeof(name) (#3592)
 
 // Whether `alias` is defined where `target` is, with `bind` and `type`.
@@ -6240,6 +6324,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL the emitter's instruction forms\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_lists(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL a list's separators and closers\n");
         failed += 1u;
     }
 

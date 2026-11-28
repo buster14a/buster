@@ -1388,6 +1388,11 @@ static __attribute__((cold, noinline)) uint32_t fast_cc_incomplete_array_count(c
     return counted && depth == 0 && elems != 0 ? elems : UINT32_MAX;
 }
 
+// #3601: a flexible array member (an array of unknown size in a record): its initializer is the full pipeline's error in
+// a block, and lengthens a static object, which this path's layout doesn't (main's direct path dropped its elements).
+#define BUSTER_FAST_FLEXIBLE_MEMBER(cc, t) \
+    (ftype_is_array(t) && (cc)->ctypes[(t) & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
+
 // Iterative static/global initializer: allocates storage in `.rodata` / `.data.rel.ro` / `.data`,
 // sizes incomplete arrays (`int a[] = {...}` or `char s[] = "..."`), and emits bytes + relocations!
 static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, FastType* io_type, FastSecId sec, uint32_t align)
@@ -1430,7 +1435,9 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         if (cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
         {
@@ -1459,7 +1466,9 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         const uint32_t off = fast_obj_alloc_section(cc->obj, sec, ftype_size(cc, root_t), align, NULL);
         if (!cc->bailout) { fast_cc_write_static_scalar(cc, sec, off, root_t, NULL, v); }
@@ -1515,6 +1524,15 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
             continue;
         }
 
+        // #3601: an element starts after the list's `{`, a `,` or a designator's `=`; one right after another (`{ 7 7 }`,
+        // `{ {1} {2} }`) is the full pipeline's error.
+        const uint32_t before = cc->tk[cc->pos - 1u];
+        if (((uint32_t)(before != FTOK_LBRACE) & (uint32_t)(before != FTOK_COMMA) & (uint32_t)(before != FTOK_ASSIGN)) != 0)
+        {
+            fast_cc_bail(cc, "expected , or } in an initializer");
+            break;
+        }
+
         // Handle C99 designated initializers (`.field =` or `[idx] =` or chained `.a[2].b =`)!
         if (fast_cc_peek(cc) == FTOK_DOT || fast_cc_peek(cc) == FTOK_LBRACKET)
         {
@@ -1547,6 +1565,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                     cur_off += mi->byte_offset;
                     cur_t = mi->type;
                     cur_bf = mi->bit_width != 0 ? mi : NULL;
+                    if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, cur_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 }
                 else
                 {
@@ -1592,7 +1611,12 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                 const bool b2 = fast_cc_peek(cc) == FTOK_LBRACE;
                 if (b2) { cc->pos += 1u; }
                 const FastStaticConst v = fast_cc_eval_static_const(cc);
-                if (b2 && fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+                if (b2)
+                {
+                    // #3601: the braces close, or it is the full pipeline's error.
+                    if (fast_cc_peek(cc) != FTOK_RBRACE) { fast_cc_bail(cc, "expected } after a braced initializer"); break; }
+                    cc->pos += 1u;
+                }
                 fast_cc_write_static_scalar(cc, sec, cur_off, cur_t, cur_bf, v);
                 if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
             }
@@ -1689,6 +1713,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
             {
                 const FastMemberInfo* mi = cc->member_info + rec->start + f->idx;
                 elem_t = mi->type;
+                if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, elem_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 elem_off = f->base_off + mi->byte_offset;
                 elem_bf = mi->bit_width != 0 ? mi : NULL;
                 overridden |= f->touched & BUSTER_FAST_INIT_BIT(f->idx);
@@ -9746,7 +9771,9 @@ static __attribute__((cold, noinline)) int32_t fast_cc_checked_long_double_local
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
     }
     return off;
@@ -9785,7 +9812,9 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         if (cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
         {
@@ -9817,7 +9846,9 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         return off;
     }
@@ -9874,6 +9905,15 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
             continue;
         }
 
+        // #3601: an element starts after the list's `{`, a `,` or a designator's `=`; one right after another (`{ 7 7 }`,
+        // `{ {1} {2} }`) is the full pipeline's error.
+        const uint32_t before = cc->tk[cc->pos - 1u];
+        if (((uint32_t)(before != FTOK_LBRACE) & (uint32_t)(before != FTOK_COMMA) & (uint32_t)(before != FTOK_ASSIGN)) != 0)
+        {
+            fast_cc_bail(cc, "expected , or } in an initializer");
+            break;
+        }
+
         // Designated initializer `.field =` or `[idx] =`
         if (fast_cc_peek(cc) == FTOK_DOT || fast_cc_peek(cc) == FTOK_LBRACKET)
         {
@@ -9904,6 +9944,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
                     cur_t = mi->type;
                     cur_bf = mi->bit_width != 0 ? mi : NULL;
                     cc->pos += 1u;
+                    if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, cur_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 }
                 else
                 {
@@ -10000,6 +10041,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
             {
                 const FastMemberInfo* mi = cc->member_info + rec->start + f->idx;
                 elem_t = mi->type;
+                if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, elem_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 elem_off = f->base_off + (int32_t)mi->byte_offset;
                 elem_bf = mi->bit_width != 0 ? mi : NULL;
                 overridden |= f->touched & BUSTER_FAST_INIT_BIT(f->idx);
@@ -12972,6 +13014,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     cc->pos = top->step_pos;
                     fast_cc_expr(cc, false, true, false, false, 0, NULL);
                     fast_cc_reset_tmps(cc);
+                    // #3601: the step ends at the header's `)`; one that ran on (`i += 1 1`) is the full pipeline's error.
+                    if (fast_cc_peek(cc) != FTOK_RPAREN && !cc->bailout) { fast_cc_bail(cc, "expected ) after a for's step"); break; }
                     cc->pos = save_after;
                 }
                 x86_jmp_label(obj, top->lbl0); // cond_lbl
@@ -13286,7 +13330,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                         cc->syms[lsi].type = dr.type;
                         cc->syms[lsi].stack_off = loff;
                     }
-                    if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+                    // #3601: a declarator ends at `,` or the clause's `;` (`for (T T j = 0; ...)` took `j` for another).
+                    if (fast_cc_peek(cc) != FTOK_COMMA) { break; }
+                    fast_cc_declarator_comma(cc);
                 }
                 // #3577: the statement ends with `;`, or the full pipeline's error.
                 if (fast_cc_peek(cc) != FTOK_SEMI) { fast_cc_bail(cc, "expected ; after a statement"); break; }
