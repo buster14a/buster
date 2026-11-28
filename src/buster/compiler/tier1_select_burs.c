@@ -918,6 +918,24 @@ static __attribute__((noinline)) __mmask16 tier1_burs_recurrent_equalities(const
     return (__mmask16)_pdep_u32(recurrent, selects);
 }
 
+// A single-use comparison and its directly linked select were classified together. Candidate
+// generation can reuse that result, including a recurrent select's register class. The
+// independent maximal-munch reference has no BURS classes and checks the operands itself.
+static bool tier1_select_equality_select(const Tier1SelectForest* forest, uint32_t select, uint32_t tested)
+{
+    const IrFunction* f = forest->function;
+    const uint32_t condition = f->a[select];
+    const bool direct = tested == condition;
+    const bool copied = f->op[condition] == IR_COPY && f->a[condition] == tested;
+    bool result = direct || copied;
+    if (result && tier1_select_may_recur(f))
+    {
+        const bool classified = forest->burs_classes != 0 && (direct || (condition == tested + 1 && f->type[condition] == IR_I1 && forest->uses[condition] == 1));
+        result = classified ? forest->burs_classes[tested] == TIER1_BURS_OP_FCMP_EQ : !tier1_select_recurrent(f, select);
+    }
+    return result;
+}
+
 // Per IR operation: an ALU operation's index (BUSTER_TIER1_BURS_ADD32 to XOR, 0xff for none), and a shift's operator.
 static uint32_t tier1_burs_alu_index(uint32_t op)
 {
@@ -993,6 +1011,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
 {
     const IrFunction* function = forest->function;
     const uint32_t count = function->instruction_count;
+    __mmask16 select_lanes = 0;
     for (uint32_t first = 0; first < count; first += 16)
     {
         const uint32_t remaining = count - first;
@@ -1001,6 +1020,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         const __m512i type = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, function->type + first));
         const __m512i flags = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, function->flags + first));
         const __m512i word = _mm512_or_si512(op, _mm512_or_si512(_mm512_slli_epi32(type, 8), _mm512_slli_epi32(flags, 16)));
+        select_lanes |= _mm512_mask_cmpeq_epi32_mask(active, op, _mm512_set1_epi32(IR_SELECT));
         _mm512_mask_storeu_epi32(words + first, active, word);
     }
     uint32_t alu_table[IR_OP_COUNT];
@@ -1261,12 +1281,15 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             result = _mm512_mask_mov_epi32(result, object, _mm512_set1_epi32(TIER1_BURS_OP_SLOT));
             result = _mm512_mask_mov_epi32(result, entry, _mm512_set1_epi32(TIER1_BURS_OP_SLOT_X));
         }
-        if (equal != 0)
-        {
-            const __mmask16 recurrent = tier1_select_may_recur(function) ? tier1_burs_recurrent_equalities(function, words, users, equal, node, user) : 0;
-            result = _mm512_mask_set1_epi32(result, equal & ~recurrent, TIER1_BURS_OP_FCMP_EQ);
-        }
+        result = _mm512_mask_set1_epi32(result, equal, TIER1_BURS_OP_FCMP_EQ);
         _mm512_mask_storeu_epi32(classes + first, active, result);
+        // Only a select can make its floating equality use a register. The word-packing pass
+        // already saw all opcodes, including forward uses in differently ordered blocks.
+        if (equal != 0 && select_lanes != 0 && tier1_select_may_recur(function))
+        {
+            const __mmask16 recurrent = tier1_burs_recurrent_equalities(function, words, users, equal, node, user);
+            _mm512_mask_storeu_epi32(classes + first, recurrent, _mm512_set1_epi32(TIER1_BURS_OP_REG));
+        }
     }
     // The visible children, from the classes: a tree child, a constant or a frame object's address in this block or the
     // entry, before the node, at a position its operator reads. A shared frame leaf is visible to memory operands too.

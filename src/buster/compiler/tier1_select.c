@@ -3945,6 +3945,8 @@ struct Tier1SelectForest
     const uint32_t* blocks;
     const uint32_t* uses;
     const uint32_t* costs;
+    // The completed BURS classifier owns these classes. Reference selection checks recurrence directly.
+    const uint32_t* burs_classes;
     // Each node's last memory barrier before it, plus one (0 for none): a store, a call, a volatile or atomic load
     // (BUSTER_IR_OBSERVABLE), a fence or a move of rsp, which a load isn't folded past (tier1_select_load_folds;
     // tier1_select_barriers). An atomic access is never folded itself, and a load moved past a fence would leave the place
@@ -5742,12 +5744,7 @@ static bool tier1_select_may_recur(const IrFunction* function)
 
 // Whether `select` may take the comparison `tested` by two cmovs (#2922): a floating == or != that is its condition, or
 // whose I1 copy is, through no truth value's chain, and the select's values don't recur through it.
-static bool tier1_select_equality_select(const IrFunction* function, uint32_t select, uint32_t tested)
-{
-    const uint32_t condition = function->a[select];
-    const bool direct = tested == condition || (function->op[condition] == IR_COPY && function->a[condition] == tested);
-    return direct && function->op[tested] == IR_FCMP && function->c[tested] <= IR_NE && (!tier1_select_may_recur(function) || !tier1_select_recurrent(function, select));
-}
+static bool tier1_select_equality_select(const Tier1SelectForest* forest, uint32_t select, uint32_t tested);
 
 // The comparison `tested`, an FCMP of F32 or F64 values by <, <=, > or >= that only `root`'s pattern uses, as the
 // pattern's own (#141, TIER1_RULE_FLOAT_BRANCH_COMPARE): ucomis of its operands, swapped for < and <=, and the unsigned
@@ -5763,7 +5760,7 @@ static bool tier1_select_float_comparison(const Tier1SelectForest* forest, uint3
     const uint32_t predicate = function->c[tested];
     const bool equal = predicate == IR_EQ || predicate == IR_NE;
     const bool result = function->op[tested] == IR_FCMP && tier1_select_tree_child(forest, root, tested) && tier1_select_float_width(function->type[left]) != 0 &&
-                        ((predicate >= IR_LT && predicate <= IR_GE) || (equality && equal));
+                        ((predicate >= IR_LT && predicate <= IR_GE) || (equality && equal && tier1_select_equality_select(forest, root, tested)));
     if (result)
     {
         const bool swapped = predicate == IR_LT || predicate == IR_LE;
@@ -7948,7 +7945,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         // (#2922), where the condition is their comparison or its copy (ir_truth.c's), no truth value's chain of theirs,
         // and the select's values don't recur through it (tier1_select_recurrent); the grammar takes the same
         // (tier1_burs_recurrent_equalities).
-        else if (tier1_select_float_comparison(forest, node, tested, negated, tier1_select_equality_select(function, node, tested), &folded))
+        else if (tier1_select_float_comparison(forest, node, tested, negated, true, &folded))
         {
             folded.rule = TIER1_RULE_FLOAT_SELECT_COMPARE;
             folded.source_width = folded.width;
@@ -8662,7 +8659,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         symbol_first = tier1_select_symbol_firsts(function, blocks, uses, known_bits, canonical, scratch, &ok);
         error = ok ? error : TIER1_SELECT_ERROR_MEMORY;
     }
-    const Tier1SelectForest forest =
+    Tier1SelectForest forest =
     {
         .function = function,
         .blocks = blocks,
@@ -8703,6 +8700,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     if (burs && error == TIER1_SELECT_OK)
     {
         tier1_burs_classify_vector(&forest, users, words, classes, kids);
+        forest.burs_classes = classes;
         tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, count, classes, kids, states);
         tier1_burs_rules_vector(count, classes, states, rules);
         const Tier1SelectPattern none = {
