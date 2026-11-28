@@ -172,7 +172,7 @@ typedef enum FastSymKind
 #define BUSTER_FFOLD_ZERO    1u
 #define BUSTER_FFOLD_NONZERO 2u
 
-// The symbols a checked inline body may give their first object symbols (fast_cc_check_body); more are refused.
+// The symbols a checked inline body may give their first symbols in the sink (fast_cc_check_body); more are refused.
 #define BUSTER_FCHECKED_OBJ_SYMS 512u
 
 typedef struct FastSym FastSym;
@@ -199,8 +199,13 @@ struct FastSym
     uint16_t deferred_task; // one-based index of a deferred definition, zero for other symbols
     FastType type;
     uint32_t ident_id;
-    uint32_t obj_sym;      // symbol index in FastObj (for GLOBAL/FUNC)
-    int32_t stack_off;     // rbp-relative offset (for LOCAL, negative for locals, >=16 for stack params)
+    uint32_t obj_sym;      // symbol index in the sink, FastObj (for GLOBAL/FUNC)
+    union
+    {
+        int32_t stack_off;    // rbp-relative offset (for LOCAL, negative for locals, >=16 for stack params)
+        uint32_t image_sym;   // a file-scope GLOBAL's or FUNC's symbol in the image, which the join makes at the symbol's
+                              // first mention in the unit's order (fast_cc_join); zero until then
+    };
     uint32_t section;      // FastSecId if defined global
     uint32_t sec_off;      // byte offset within section
     uint32_t asm_name_len;
@@ -278,7 +283,8 @@ struct FastCCState
     FastArena* arena;
     FastArena* scratch;
     FastPP* pp;
-    FastObj* obj;
+    FastObj* obj;          // the sink this context writes into
+    FastImage* image;      // the object as written, which the join places the sink's fragments in (fast_cc_join)
 
     // Preprocessed SoA token stream cursor
     const uint8_t* tk;     // pp->out_kind
@@ -324,9 +330,6 @@ struct FastCCState
     uint32_t undo_cap;
     uint32_t scope_depth;  // 0 = file scope
     uint32_t param_depth;  // parameter lists being parsed: a tag first declared there is -Wvisibility (#3577)
-
-    // Local static counter for unique internal names
-    uint32_t static_local_seq;
 
     // Special cached IdentIds (va_list, builtins, attributes)
     uint32_t id_builtin_clzll;
@@ -419,20 +422,13 @@ struct FastCCState
     uint32_t alias_count;
     uint32_t alias_attributes;
 
-    // Cached .rodata constants (UINT32_MAX = not yet emitted)
-    uint32_t ro_sign_f32_off;
-    uint32_t ro_sign_f64_off;
-    uint32_t ro_u64_to_f64_off; // 0x43f0000000000000 (2^64) for u64 -> double/float
-    uint32_t ro_f64_to_u64_off; // 0x43e0000000000000 (2^63) for double -> u64
-    uint32_t ro_f32_to_u64_off; // 0x5f000000 (2^63f) for float -> u64
-    uint32_t ro_one_f32_off;
-    uint32_t ro_one_f64_off;
+    // The cached .rodata constants (FastCached): the sink's anchor of each one it has allocated, zero before.
+    uint32_t cached[FCACHED_COUNT];
 
-    // #3577: an inline body compiled to be checked where it is defined (fast_cc_check_body), and the symbols whose first
-    // object symbol that compile created, which go with it.
+    // #3577: an inline body compiled to be checked where it is defined (fast_cc_check_body), and how many symbols that
+    // compile gave their first symbol in the sink, which go with it.
     uint8_t checking;
     uint32_t checked_obj_sym_count;
-    uint32_t checked_obj_syms[BUSTER_FCHECKED_OBJ_SYMS];
 
     // #3667: the mappings of the files the unit read, listed at the first loop whose body is a lone `;`
     // (fast_cc_placed_text).
@@ -4307,7 +4303,7 @@ static FastType fast_cc_parse_typename(FastCCState* cc, bool* out_ok)
     return ok ? dr.type : FTYPE_VOID;
 }
 
-static bool fast_cc_init_state(FastCCState* cc, FastArena* arena, FastArena* scratch, FastPP* pp, FastObj* obj,
+static bool fast_cc_init_state(FastCCState* cc, FastArena* arena, FastArena* scratch, FastPP* pp, FastObj* obj, FastImage* image,
                                bool unsigned_char, bool quiet)
 {
     // The state, including deferred bodies, starts on fresh zero-filled scratch pages.
@@ -4315,6 +4311,7 @@ static bool fast_cc_init_state(FastCCState* cc, FastArena* arena, FastArena* scr
     cc->scratch = scratch;
     cc->pp = pp;
     cc->obj = obj;
+    cc->image = image;
     cc->tk = pp->out_kind;
     cc->td = pp->out_data;
     cc->tcount = pp->out_count;
@@ -4403,13 +4400,6 @@ static bool fast_cc_init_state(FastCCState* cc, FastArena* arena, FastArena* scr
         cc->id_assert_fail = fast_ident_intern_cstr(&pp->idents, "__assert_fail");
         cc->id_void = fast_ident_intern_cstr(&pp->idents, "void");
         cc->id_pretty_function = fast_ident_intern_cstr(&pp->idents, "__PRETTY_FUNCTION__");
-        cc->ro_sign_f32_off = UINT32_MAX;
-        cc->ro_sign_f64_off = UINT32_MAX;
-        cc->ro_u64_to_f64_off = UINT32_MAX;
-        cc->ro_f64_to_u64_off = UINT32_MAX;
-        cc->ro_f32_to_u64_off = UINT32_MAX;
-        cc->ro_one_f32_off = UINT32_MAX;
-        cc->ro_one_f64_off = UINT32_MAX;
     }
     return ok;
 }
