@@ -335,7 +335,11 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
                 written += 5;
             }
         }
-        const ParseScalarResult parsed = parse_repair_tree(view, scratch);
+        const ParseDiagnostic* diagnostic = original->diagnostics + repair->diagnostic;
+        const bool final_body = original->completed_body_owner == original && cut == count && total == cut + 1 &&
+                                original->diagnostic_count == 1 && diagnostic->message == PARSE_MESSAGE_EXPECTED_R_BRACE &&
+                                diagnostic->token == count && view->tokens.kinds[cut] == PARSE_KIND_R_BRACE;
+        const ParseScalarResult parsed = parse_repair_tree(view, scratch, final_body ? &original->completed_body : NULL);
         repair->status = parsed.out_of_memory ? CHECK_REPAIR_RESOURCE : parsed.errors != 0 ? CHECK_REPAIR_UNAVAILABLE : CHECK_REPAIR_READY;
     }
     for (uint32_t token = cut; repair->status == CHECK_REPAIR_READY && token < total; token += 1)

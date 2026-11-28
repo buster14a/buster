@@ -91,6 +91,34 @@ static void check_test_malformed_call_views(CheckTest* test)
                 check_test_expect(test, repaired && repair.parser.invalid_call_sources == view->invalid_call_sources &&
                                         repair.parser.invalid_call_values == view->invalid_call_values && repair.parser.invalid_call_count == view->invalid_call_count,
                                   "malformed calls: repaired view borrows both invalid-call columns");
+                if (repaired)
+                {
+                    // This view has moved out of the last resume round. Replay its completed body
+                    // into independent columns and compare every role, depth and parent.
+                    const Parser* fixed = &repair.parser;
+                    const uint32_t count = fixed->tokens.count;
+                    ParseTree expected = { .roles = check_prefix_column(&output, count, sizeof(uint8_t)),
+                                           .parents = check_prefix_column(&output, count, sizeof(uint32_t)),
+                                           .depths = check_prefix_column(&output, count, sizeof(uint32_t)) };
+                    ParseMeanings meanings = fixed->meanings;
+                    meanings.meanings = check_prefix_column(&output, meanings.capacity, sizeof(uint8_t));
+                    bool same = view->completed_body_owner == view && view->diagnostic_count == 1 &&
+                                view->diagnostics[0].message == PARSE_MESSAGE_EXPECTED_R_BRACE &&
+                                expected.roles != NULL && expected.parents != NULL && expected.depths != NULL && meanings.meanings != NULL;
+                    if (same)
+                    {
+                        memcpy(meanings.meanings, fixed->meanings.meanings, meanings.capacity);
+                        uint32_t diagnostics = 0;
+                        const ParseScalarResult replay = parse_scalar(fixed->tokens.kinds, fixed->tokens.names, fixed->tokens.flags, count, fixed->language,
+                                                                     &meanings, &expected, &scratch, NULL, 0, &diagnostics);
+                        same = replay.errors == 0 && !replay.out_of_memory && !replay.retyped && !replay.undecided && diagnostics == 0 &&
+                               memcmp(expected.roles, fixed->tree.roles, count) == 0 &&
+                               memcmp(expected.parents, fixed->tree.parents, (uint64_t)count * sizeof(uint32_t)) == 0 &&
+                               memcmp(expected.depths, fixed->tree.depths, (uint64_t)count * sizeof(uint32_t)) == 0 &&
+                               memcmp(meanings.meanings, fixed->meanings.meanings, meanings.capacity) == 0;
+                    }
+                    check_test_expect(test, same, "malformed calls: the resumed body retains its owner and agrees with a complete parse after repair");
+                }
                 uint8_t* kept = prefixed ? check_prefix_column(&output, prefix.end, sizeof(uint8_t)) : NULL;
                 CheckDriverRejectedView rejected = { 0 };
                 const bool rechecked = kept != NULL && check_driver_rejected_view(&rejected, &prefix.parser, kept, NULL, &output, &scratch);

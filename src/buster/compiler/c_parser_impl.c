@@ -5850,11 +5850,59 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     return end;
 }
 
+static bool parse_completed_body_reserve(Parser* unit);
+
+// The parser has classified the last declaration before reporting the missing brace. Finish its
+// outer body in separate columns so the original diagnostic and partial tree remain available.
+static void parse_keep_completed_body(Parser* unit, const ParseScalar* parser, Arena* scratch)
+{
+    if (unit == NULL || unit->tokens.pragma_count != 0 || parser->errors != 0 || parser->diagnostic_count != 0 ||
+        parser->error_message != PARSE_MESSAGE_EXPECTED_R_BRACE || parser->error_token != parser->count ||
+        parser->frame_count != 2 || parser->frames[1].role != PARSE_ROLE_OPEN_BODY ||
+        parser->frames[1].mode != PARSE_MODE_ITEM || parser->frames[1].continuation != PARSE_MODE_ITEM ||
+        parser->statement_count != 1 || parser->statements[0].state != PARSE_STATEMENT_BLOCK ||
+        parser->statements[0].owner != BUSTER_PARSE_NONE || parser->undecided)
+    {
+        return;
+    }
+    // The ordinary result records any shadowing of a typedef that survives the body's scope.
+    // A repair with such a binding must retain the grammar's retyped verdict.
+    for (uint32_t i = 0; i < parser->log_count; i += 1)
+    {
+        if (parser->log_meanings[i] == PARSE_MEANING_TYPEDEF)
+        {
+            return;
+        }
+    }
+    const uint32_t count = parser->count;
+    const uint64_t mark = scratch->length;
+    ParseScalar closing = *parser;
+    closing.candidates = BUSTER_ARENA_PUSH_ARRAY(scratch, ParseCandidate, (uint64_t)parser->candidate_count + 1);
+    closing.waiting = BUSTER_ARENA_PUSH_ARRAY(scratch, ParseWaiting, (uint64_t)parser->waiting_count + 1);
+    if (closing.candidates != NULL && closing.waiting != NULL &&
+        (unit->completed_body.roles != NULL || parse_completed_body_reserve(unit)))
+    {
+        memcpy(closing.candidates, parser->candidates, (uint64_t)parser->candidate_count * sizeof(ParseCandidate));
+        memcpy(closing.waiting, parser->waiting, (uint64_t)parser->waiting_count * sizeof(ParseWaiting));
+        closing.roles = unit->completed_body.roles;
+        closing.parents = unit->completed_body.parents;
+        closing.depths = unit->completed_body.depths;
+        memcpy(closing.roles, parser->roles, count);
+        memcpy(closing.parents, parser->parents, (uint64_t)count * sizeof(uint32_t));
+        memcpy(closing.depths, parser->depths, (uint64_t)count * sizeof(uint32_t));
+        closing.parents[parser->frames[1].opener] = count;
+        parse_scalar_emit(&closing, count, PARSE_ROLE_CLOSE_BODY, 0);
+        parse_scalar_finish(&closing);
+        unit->completed_body_owner = unit;
+    }
+    arena_pop_to(scratch, mark);
+}
+
 // Parses tokens [0, count) into `tree`, whose arrays have `count` entries, with the scratch arena's memory for its
 // stacks. `kinds` and `names` have the padding of ParseTokens around them. The diagnostics go to `diagnostics`, which has
 // room for `capacity`, and their number to `*diagnostic_count`.
-BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
-                                             ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace)
+static ParseScalarResult parse_scalar_unit(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
+                                             ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace, Parser* unit)
 {
     ParseScalarResult result = { .errors = 0, .out_of_memory = false, .retyped = false, .undecided = false };
     const uint64_t mark = scratch->length;
@@ -5943,6 +5991,7 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
             {
                 parse_scalar_error(&parser, count, PARSE_MESSAGE_UNEXPECTED_TOKEN, BUSTER_PARSE_AT_TOKEN);
             }
+            parse_keep_completed_body(unit, &parser, scratch);
             parse_scalar_recover(&parser, count);
         }
         parse_scalar_finish(&parser);
@@ -5962,6 +6011,29 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
     }
     arena_pop_to(scratch, mark);
     return result;
+}
+
+// A resumed parser's tree columns contain room for later rounds. Once the present round
+// ends at an open body, its unused entries can hold the tree with that body closed.
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_resumed_tree(Parser* view, uint32_t tree_capacity, Arena* scratch)
+{
+    const uint32_t count = view->tokens.count;
+    const bool room = 2 * (uint64_t)count + 1 <= tree_capacity;
+    view->completed_body_owner = NULL;
+    if (room)
+    {
+        const uint64_t start = (uint64_t)count + BUSTER_PARSE_TOKEN_PADDING;
+        view->completed_body = (ParseTree){ .roles = view->tree.roles + start, .depths = view->tree.depths + start,
+                                           .parents = view->tree.parents + start };
+    }
+    return parse_scalar_unit(view->tokens.kinds, view->tokens.names, view->tokens.flags, count, view->language, &view->meanings,
+                             &view->tree, scratch, view->diagnostics, view->diagnostic_capacity, &view->diagnostic_count, NULL, room ? view : NULL);
+}
+
+BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
+                                             ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace)
+{
+    return parse_scalar_unit(kinds, names, flags, count, language, meanings, tree, scratch, diagnostics, capacity, diagnostic_count, trace, NULL);
 }
 
 BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
@@ -11932,7 +12004,7 @@ static void* parse_column(Parser* parser, uint32_t column, uint64_t count, uint6
 // finite RLIMIT_AS or compact reservations (arena_reservation_limit), each takes its own bytes, so that the columns map
 // no more than arenas of their own did (#1203's review). Sets *columns[i] to each, or every one to null if they can't be
 // reserved.
-static bool parse_columns(Parser* parser, uint32_t column, uint32_t count, const uint64_t* entries, const uint64_t* sizes, void** columns[])
+static bool parse_columns_with_extent(Parser* parser, uint32_t column, uint32_t count, const uint64_t* entries, const uint64_t* sizes, void** columns[], uint64_t* extent)
 {
     ArenaTable tables[8];
     const bool rounded = arena_reservation_limit() == BUSTER_ARENA_MAX_CAPACITY;
@@ -11950,7 +12022,21 @@ static bool parse_columns(Parser* parser, uint32_t column, uint32_t count, const
     {
         *columns[i] = tables[i].base != 0 ? (uint8_t*)tables[i].base + BUSTER_PARSE_TOKEN_PADDING * sizes[i] : 0;
     }
+    if (extent != NULL)
+    {
+        *extent = UINT64_MAX;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const uint64_t slots = tables[i].bytes / sizes[i];
+            *extent = slots < *extent ? slots : *extent;
+        }
+    }
     return parser->columns[column].base != 0;
+}
+
+static bool parse_columns(Parser* parser, uint32_t column, uint32_t count, const uint64_t* entries, const uint64_t* sizes, void** columns[])
+{
+    return parse_columns_with_extent(parser, column, count, entries, sizes, columns, NULL);
 }
 
 // The tree's columns for the unit's tokens, in arena 5 (parse_columns).
@@ -11960,7 +12046,37 @@ static bool parse_tree_columns_reserve(Parser* parser, ParseTree* tree)
     const uint64_t entries[] = { count, count, count };
     const uint64_t sizes[] = { 1, 4, 4 };
     void** columns[] = { (void**)&tree->roles, (void**)&tree->parents, (void**)&tree->depths };
-    return parse_columns(parser, 5, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns);
+    if (tree != &parser->tree)
+    {
+        return parse_columns(parser, 5, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns);
+    }
+    uint64_t extent = 0;
+    const bool reserved = parse_columns_with_extent(parser, 5, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns, &extent);
+    // Leave both ends of the original columns padded. The table size class may have
+    // room past them for the completed declaration, including its synthetic closing brace.
+    const uint64_t start = count + BUSTER_PARSE_TOKEN_PADDING;
+    if (reserved && BUSTER_PARSE_TOKEN_PADDING + start + count + 1 <= extent)
+    {
+        parser->completed_body = (ParseTree){ .roles = tree->roles + start, .parents = tree->parents + start, .depths = tree->depths + start };
+    }
+    return reserved;
+}
+
+// A full translation unit owns its saved columns. Reserve these only after the parser has
+// proved it can finish the original declaration by closing the outer body.
+static bool parse_completed_body_reserve(Parser* unit)
+{
+    // Preserve the original parser's address-space budget when it has no spare entries.
+    if (arena_reservation_limit() != BUSTER_ARENA_MAX_CAPACITY)
+    {
+        return false;
+    }
+    const uint64_t count = (uint64_t)unit->tokens.count + 1;
+    const uint64_t entries[] = { count, count, count };
+    const uint64_t sizes[] = { 1, 4, 4 };
+    ParseTree* tree = &unit->completed_body;
+    void** columns[] = { (void**)&tree->roles, (void**)&tree->parents, (void**)&tree->depths };
+    return parse_columns(unit, 6, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns);
 }
 
 // The postorder and the tree's columns for the unit's tokens (and with ParseOptions.sizes the subtree sizes), in arena
@@ -12260,11 +12376,19 @@ static bool parse_repair_simple_declaration(Parser* view)
 
 // Repair views contain original tokens and synthetic closers. A recognized declaration has no
 // diagnostics or name changes. Other shapes use the same whole-tree parser as before.
-BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch)
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch, const ParseTree* completed)
 {
     parse_reset_meanings(view);
     ParseScalarResult parsed = {0};
-    if (parse_repair_simple_declaration(view))
+    if (completed != NULL)
+    {
+        const uint64_t count = view->tokens.count;
+        memcpy(view->tree.roles, completed->roles, count);
+        memcpy(view->tree.parents, completed->parents, count * sizeof(uint32_t));
+        memcpy(view->tree.depths, completed->depths, count * sizeof(uint32_t));
+        view->diagnostic_count = 0;
+    }
+    else if (parse_repair_simple_declaration(view))
     {
         view->diagnostic_count = 0;
     }
@@ -12282,6 +12406,12 @@ BUSTER_PARSER_ENTRY bool parse_translation_unit(Parser* parser, Preprocessor* pp
 {
     const PPTokens* output = &pp->output;
     parser->preprocessor = pp;
+    if (parser->columns[6].base != NULL)
+    {
+        arena_release(&parser->columns[6]);
+    }
+    parser->completed_body_owner = NULL;
+    parser->completed_body = (ParseTree){ 0 };
     bool result = output->count <= BUSTER_PARSE_MAX_TOKENS / 2;
     const uint64_t capacity = 2 * (uint64_t)output->count + 64;
     parser->diagnostic_count = 0;
@@ -12402,8 +12532,8 @@ BUSTER_PARSER_ENTRY bool parse_translation_unit(Parser* parser, Preprocessor* pp
     if (result && scalar)
     {
         const ParseScalarResult parsed = parse_tree_columns_reserve(parser, &parser->tree) ?
-            parse_scalar(parser->tokens.kinds, parser->tokens.names, parser->tokens.flags, parser->tokens.count, parser->language, &parser->meanings, &parser->tree,
-                         temporary, parser->diagnostics, parser->diagnostic_capacity, &parser->diagnostic_count) :
+            parse_scalar_unit(parser->tokens.kinds, parser->tokens.names, parser->tokens.flags, parser->tokens.count, parser->language, &parser->meanings, &parser->tree,
+                         temporary, parser->diagnostics, parser->diagnostic_capacity, &parser->diagnostic_count, NULL, parser) :
             (ParseScalarResult){ .errors = 0, .out_of_memory = true, .retyped = false, .undecided = false };
         parser->errors = parsed.errors + parsed.out_of_memory;
         parser->fatal = parsed.out_of_memory ? PARSE_MESSAGE_OUT_OF_MEMORY : PARSE_MESSAGE_NONE;

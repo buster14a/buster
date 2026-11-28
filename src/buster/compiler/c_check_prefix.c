@@ -687,8 +687,7 @@ static bool check_prefix_edit(Parser* view, uint32_t* origin, const Parser* orig
         {
             meanings[view->predeclared[i]] = PARSE_MEANING_TYPEDEF;
         }
-        const ParseScalarResult parsed = parse_scalar(view->tokens.kinds, view->tokens.names, view->tokens.flags, written, view->language, &view->meanings,
-                                                      &view->tree, scratch, view->diagnostics, view->diagnostic_capacity, &view->diagnostic_count);
+        const ParseScalarResult parsed = parse_resumed_tree(view, capacity, scratch);
         view->errors = parsed.errors;
         view->fatal = PARSE_MESSAGE_NONE;
         valid = !parsed.out_of_memory;
@@ -1091,8 +1090,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
             {
                 meanings[view->predeclared[i]] = PARSE_MEANING_TYPEDEF;
             }
-            const ParseScalarResult parsed = parse_scalar(view->tokens.kinds, view->tokens.names, view->tokens.flags, total, view->language, &view->meanings,
-                                                          &view->tree, scratch, view->diagnostics, view->diagnostic_capacity, &view->diagnostic_count);
+            const ParseScalarResult parsed = parse_resumed_tree(view, capacity, scratch);
             view->errors = parsed.errors;
             view->fatal = PARSE_MESSAGE_NONE;
             resumed->inserted += insert;
@@ -1196,6 +1194,10 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
     if (resumed->status == CHECK_PREFIX_READY && current != original)
     {
         resumed->parser = *current;
+        if (current->completed_body_owner == current)
+        {
+            resumed->parser.completed_body_owner = &resumed->parser;
+        }
     }
     else
     {
