@@ -424,24 +424,22 @@ static int64_t x86_disassembly_listing(const X86Decoded* decoded, const uint8_t*
     if (output != 0 && capacity >= 56)
     {
         const uint32_t address = base + decoded->offset;
+        // Expand the four big-endian address bytes and the raw instruction bytes into a common
+        // vector of hexadecimal digits, then place just the live digits in the listing template.
         static const char hex[] = "0123456789abcdef";
-        const __m128i alphabet = _mm_loadu_si128((const __m128i*)hex);
-        const __m128i reverse = _mm_setr_epi8(3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0, 3, 2, 1, 0);
-        const __m128i address_bytes = _mm_shuffle_epi8(_mm_cvtsi32_si128((int)address), reverse);
-        const __m128i address_nibbles = _mm_and_si128(_mm_unpacklo_epi8(_mm_srli_epi16(address_bytes, 4), address_bytes), _mm_set1_epi8(15));
-        _mm_storel_epi64((__m128i*)output, _mm_shuffle_epi8(alphabet, address_nibbles));
-        memcpy(output + 8, "  ", 2);
-        const __m128i bytes = _mm_maskz_loadu_epi8((uint16_t)((1u << decoded->length) - 1), source + decoded->offset);
-        const __m256i wide = _mm256_cvtepu8_epi16(bytes);
-        const __m256i nibbles = _mm256_or_si256(_mm256_srli_epi16(wide, 4), _mm256_slli_epi16(_mm256_and_si256(wide, _mm256_set1_epi16(15)), 8));
-        const __m256i digits = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(alphabet), nibbles);
-        const __m512i table = _mm512_inserti64x4(_mm512_set1_epi8(' '), digits, 0);
-        const __m512i positions = _mm512_setr_epi64(0x0504200302200100ull, 0x0a20090820070620ull, 0x200f0e200d0c200bull, 0x1514201312201110ull,
-                                                   0x1a20191820171620ull, 0x202020201d1c201bull, 0x2020202020202020ull, 0x2020202020202020ull);
-        const __m512i spaced = _mm512_permutexvar_epi8(positions, table);
-        const uint64_t active = (1ull << (decoded->length * 3)) - 1;
-        const __m512i prefix = _mm512_mask_mov_epi8(_mm512_set1_epi8(' '), active, spaced);
-        _mm512_mask_storeu_epi8(output + 10, (1ull << 46) - 1, prefix);
+        const __m128i raw = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(UINT32_MAX, decoded->length), source + decoded->offset);
+        const __m128i address_bytes = _mm_cvtsi32_si128((int)__builtin_bswap32(address));
+        const __m256i bytes = _mm256_inserti128_si256(_mm256_castsi128_si256(address_bytes), raw, 1);
+        const __m512i words = _mm512_cvtepu8_epi16(bytes);
+        const __m512i digits = _mm512_or_si512(_mm512_srli_epi16(words, 4), _mm512_slli_epi16(_mm512_and_si512(words, _mm512_set1_epi16(15)), 8));
+        const __m512i alphabet = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)hex));
+        const __m512i alphabet_digits = _mm512_shuffle_epi8(alphabet, digits);
+        const __m512i positions = _mm512_setr_epi64(
+            0x0706050403020100ull, 0x0023220021200000ull, 0x2928002726002524ull, 0x2e002d2c002b2a00ull,
+            0x003332003130002full, 0x3938003736003534ull, 0x00003d3c003b3a00ull, 0x0000000000000000ull);
+        const uint64_t live = _bzhi_u64(0x36db6db6db6cffull, 10u + 3u * decoded->length);
+        const __m512i prefix = _mm512_mask_permutexvar_epi8(_mm512_set1_epi8(' '), live, positions, alphabet_digits);
+        _mm512_mask_storeu_epi8(output, (UINT64_C(1) << 56) - 1, prefix);
         const int64_t body = x86_disassembly_format(decoded, output + 56, capacity - 56);
         length = body < 0 ? -1 : 56 + body;
     }

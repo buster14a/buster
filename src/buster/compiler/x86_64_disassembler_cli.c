@@ -40,12 +40,12 @@ static int run_x86_disassembler(int argc, char** argv)
     }
     uint64_t consumed = 0;
     X86DecodeStatus status = X86_DECODE_OK;
+    char text[64 * 1024];
+    uint32_t used = 0;
     while (valid && consumed < size)
     {
-        X86Decoded decoded[1024];
+        X86Decoded decoded[256];
         const X86DecodeResult result = x86_disassemble(bytes + consumed, size - consumed, decoded, BUSTER_ARRAY_LENGTH(decoded));
-        char text[64 * 1024];
-        uint32_t used = 0;
         for (uint64_t i = 0; i < result.count && valid; i += 1)
         {
             const int64_t length = assembly ? x86_disassembly_format(&decoded[i], text + used, sizeof(text) - used - 1) : x86_disassembly_listing(&decoded[i], bytes + consumed, (uint32_t)consumed, text + used, sizeof(text) - used - 1);
@@ -55,7 +55,7 @@ static int run_x86_disassembler(int argc, char** argv)
                 used += (uint32_t)length;
                 text[used] = '\n';
                 used += 1;
-                if (sizeof(text) - used < 1024 || i + 1 == result.count)
+                if (sizeof(text) - used < 1024)
                 {
                     valid = fwrite(text, 1, used, stdout) == used;
                     used = 0;
@@ -64,6 +64,12 @@ static int run_x86_disassembler(int argc, char** argv)
         }
         consumed += result.consumed;
         status = result.status;
+        // Complete lines survive a partial instruction at the end of the file.
+        if (valid && used != 0 && (status != X86_DECODE_OUTPUT_FULL || consumed == size))
+        {
+            valid = fwrite(text, 1, used, stdout) == used;
+            used = 0;
+        }
         valid = valid && (status == X86_DECODE_OK || status == X86_DECODE_OUTPUT_FULL);
     }
     if (bytes != 0 && bytes != MAP_FAILED)

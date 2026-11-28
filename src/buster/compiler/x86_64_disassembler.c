@@ -137,13 +137,20 @@ BUSTER_X86_SHARED BUSTER_BAKED uint8_t x86_decode_legacy_tails[2 * 256] __attrib
 BUSTER_X86_SHARED BUSTER_BAKED uint8_t x86_decode_vector_tails[256] __attribute__((aligned(64)));
 BUSTER_X86_SHARED BUSTER_BAKED uint8_t x86_decode_map_tails[3 * BUSTER_X86_DECODE_MAPS];
 // Complete one- and two-byte encodings, materialized by the same lane decoder while baking.
-BUSTER_X86_SHARED BUSTER_BAKED X86Decoded x86_decode_short[65536];
+typedef struct X86DecodePagePair X86DecodePagePair;
+struct X86DecodePagePair
+{
+    uint16_t form;
+    uint16_t registers;
+};
+typedef struct { uint32_t form, operands; } X86DecodeStart;
+BUSTER_X86_SHARED BUSTER_BAKED X86DecodeStart x86_decode_starts[256][256];
 // A REX prefix, single-byte opcode and direct ModRM encode a complete record at this key.
 BUSTER_X86_SHARED BUSTER_BAKED uint16_t x86_decode_rex_direct[16][256];
 BUSTER_X86_SHARED BUSTER_BAKED uint16_t x86_decode_escaped_direct[3][256];
 // The catalogue uses fewer than 540 distinct pages for the 4,864 prefix/opcode pairs.
 #define BUSTER_X86_DIRECT_PAGES 640
-BUSTER_X86_SHARED BUSTER_BAKED X86Decoded x86_decode_direct_pages[BUSTER_X86_DIRECT_PAGES][64];
+BUSTER_X86_SHARED BUSTER_BAKED X86DecodeStart x86_decode_direct_pages[BUSTER_X86_DIRECT_PAGES][64];
 // Integer ModRM forms whose trailing bytes are unconstrained displacement and immediate fields.
 typedef struct X86DecodeTrailing X86DecodeTrailing;
 struct X86DecodeTrailing
@@ -163,7 +170,11 @@ struct X86DecodeShuffle
 // Masks are shared by instructions with the same field lengths and positions.
 BUSTER_X86_SHARED BUSTER_BAKED X86DecodeShuffle x86_decode_shuffles[256];
 BUSTER_X86_SHARED BUSTER_BAKED uint8_t x86_decode_trailing_class[512];
-BUSTER_X86_SHARED BUSTER_BAKED X86DecodeTrailing x86_decode_trailing[17][128][256];
+#define BUSTER_X86_OPERAND_FORMS 1152
+#define BUSTER_X86_OPERAND_REGISTERS 96
+BUSTER_X86_SHARED BUSTER_BAKED X86DecodePagePair x86_decode_trailing_index[17][128][8];
+BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_trailing_forms[BUSTER_X86_OPERAND_FORMS][32];
+BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_trailing_registers[BUSTER_X86_OPERAND_REGISTERS][32];
 BUSTER_X86_SHARED BUSTER_BAKED X86DecodeTrailing x86_decode_literal[17][512];
 BUSTER_X86_SHARED BUSTER_BAKED uint32_t x86_decode_sib_fields[17][256];
 static X86DecodeResult x86_disassemble(const uint8_t* source, uint64_t size, X86Decoded* output, uint64_t capacity);
@@ -671,22 +682,22 @@ static bool x86_decode_lane_indices_initialize(void)
     return valid;
 }
 
-// Intern the 64 ModRM register encodings of a prefix/opcode pair. Page zero
-// is the empty page, so unavailable forms use the ordinary lane decoder.
-static bool x86_decode_intern_direct(const X86Decoded page[64], uint16_t* index, uint32_t* count)
+// Publish a catalogue page. Index zero names the all-zero page for unrecognized forms.
+static bool x86_decode_intern_page(void* pages, uint32_t capacity, size_t width, const void* page, uint16_t* index, uint32_t* count)
 {
+    uint8_t* records = pages;
     uint32_t row = 0;
-    while (row < *count && memcmp(page, x86_decode_direct_pages[row], sizeof(x86_decode_direct_pages[row])) != 0)
+    while (row < *count && memcmp(page, records + row * width, width) != 0)
     {
         row += 1;
     }
-    if (row == BUSTER_X86_DIRECT_PAGES)
+    if (row == capacity)
     {
         return false;
     }
     if (row == *count)
     {
-        memcpy(x86_decode_direct_pages[row], page, sizeof(x86_decode_direct_pages[row]));
+        memcpy(records + row * width, page, width);
         *count += 1;
     }
     *index = (uint16_t)row;
@@ -696,6 +707,8 @@ static bool x86_decode_intern_direct(const X86Decoded page[64], uint16_t* index,
 // Build the values and byte shuffles for integer and unprefixed 0F forms.
 static bool x86_decode_trailing_initialize(void)
 {
+    uint32_t form_pages = 1;
+    uint32_t register_pages = 1;
     uint32_t next_class = 1;
     uint32_t shuffle_count = 0;
     for (uint32_t key = 0; key < 512; key += 1)
@@ -723,6 +736,7 @@ static bool x86_decode_trailing_initialize(void)
         }
         for (uint32_t rex = 0; rex <= 16; rex += 1)
         {
+            X86DecodeTrailing page[256] = { 0 };
             const uint32_t prefix = (rex != 0) + (uint32_t)escaped;
             for (uint32_t row = 0; row < (modrm ? 256u : 1u); row += 1)
             {
@@ -753,7 +767,7 @@ static bool x86_decode_trailing_initialize(void)
                 {
                     continue;
                 }
-                X86DecodeTrailing* out = modrm ? &x86_decode_trailing[rex][kind][row] : &x86_decode_literal[rex][key];
+                X86DecodeTrailing* out = modrm ? &page[row] : &x86_decode_literal[rex][key];
                 if (record.address32 || record.instruction.vvvv != 0 || record.instruction.decorations != 0)
                 {
                     continue;
@@ -784,6 +798,23 @@ static bool x86_decode_trailing_initialize(void)
                 }
                 out->shuffle = (uint8_t)id;
             }
+            for (uint32_t group = 0; modrm && group < 8; group += 1)
+            {
+                uint32_t forms[32];
+                uint32_t registers[32];
+                for (uint32_t lane = 0; lane < 32; lane += 1)
+                {
+                    const X86DecodeTrailing r = page[group * 32 + lane];
+                    forms[lane] = (uint32_t)r.form | (uint32_t)r.length << 16 | (uint32_t)r.shuffle << 24;
+                    registers[lane] = r.registers;
+                }
+                X86DecodePagePair* const pair = &x86_decode_trailing_index[rex][kind][group];
+                if (!x86_decode_intern_page(x86_decode_trailing_forms, BUSTER_X86_OPERAND_FORMS, sizeof(forms), forms, &pair->form, &form_pages) ||
+                    !x86_decode_intern_page(x86_decode_trailing_registers, BUSTER_X86_OPERAND_REGISTERS, sizeof(registers), registers, &pair->registers, &register_pages))
+                {
+                    return false;
+                }
+            }
         }
         x86_decode_trailing_class[key] = (uint8_t)kind;
     }
@@ -792,17 +823,35 @@ static bool x86_decode_trailing_initialize(void)
 
 // Bake complete short encodings, register-ModRM pages and the SIB register fields
 // by decoding their canonical bytes against the catalogue.
+static X86DecodeStart x86_decode_pack_start(X86Decoded decoded, uint8_t final)
+{
+    X86DecodeStart packed = { 0 };
+    const X86Instruction r = decoded.instruction;
+    const int32_t value = r.immediate != 0 ? r.immediate : r.displacement;
+    if (r.vvvv == 0 && r.decorations == 0 && (r.immediate == 0 || r.displacement == 0) &&
+        (value == 0 || value == (int32_t)final || value == (int8_t)final))
+    {
+        packed.form = (uint32_t)r.form | (uint32_t)decoded.length << 16 | (uint32_t)decoded.address32 << 20 |
+                      (r.immediate != 0 ? 1u << 21 : 0) | (r.displacement != 0 ? 1u << 22 : 0) | (value < 0 ? 1u << 23 : 0);
+        memcpy(&packed.operands, &r.reg, 4);
+    }
+    return packed;
+}
+
 static bool x86_decode_operand_tables_initialize(void)
 {
-    for (uint32_t prefix = 0; prefix < 65536; prefix += 1)
+    for (uint32_t opcode = 0; opcode < 256; opcode += 1)
     {
-        uint8_t bytes[2] = { (uint8_t)prefix, (uint8_t)(prefix >> 8) };
-        X86Decoded decoded = { 0 };
-        const X86DecodeResult seen = x86_disassemble(bytes, sizeof(bytes), &decoded, 1);
-        // FWAIT may prefix an x87 waiting form whose third byte is outside this table.
-        if (seen.count == 1 && bytes[0] != 0x9b)
+        for (uint32_t next = 0; next < 256; next += 1)
         {
-            x86_decode_short[prefix] = decoded;
+            uint8_t bytes[2] = { (uint8_t)opcode, (uint8_t)next };
+            X86Decoded decoded = { 0 };
+            const X86DecodeResult seen = x86_disassemble(bytes, sizeof(bytes), &decoded, 1);
+            // FWAIT may prefix an x87 waiting form whose third byte is outside this table.
+            if (seen.count == 1 && opcode != 0x9b)
+            {
+                x86_decode_starts[opcode][next] = x86_decode_pack_start(decoded, bytes[1]);
+            }
         }
     }
     uint32_t direct_count = 1;
@@ -810,7 +859,7 @@ static bool x86_decode_operand_tables_initialize(void)
     {
         for (uint32_t opcode = 0; opcode < 256; opcode += 1)
         {
-            X86Decoded page[64] = { 0 };
+            X86DecodeStart page[64] = { 0 };
             for (uint32_t row = 0; row < 64; row += 1)
             {
                 const uint8_t bytes[3] = { (uint8_t)(0x40 | rex), (uint8_t)opcode, (uint8_t)(0xc0 | row) };
@@ -818,10 +867,10 @@ static bool x86_decode_operand_tables_initialize(void)
                 const X86DecodeResult seen = x86_disassemble(bytes, sizeof(bytes), &decoded, 1);
                 if (seen.count == 1 && decoded.length == sizeof(bytes) && opcode != 0x9b)
                 {
-                    page[row] = decoded;
+                    page[row] = x86_decode_pack_start(decoded, bytes[2]);
                 }
             }
-            if (!x86_decode_intern_direct(page, &x86_decode_rex_direct[rex][opcode], &direct_count))
+            if (!x86_decode_intern_page(x86_decode_direct_pages, BUSTER_X86_DIRECT_PAGES, sizeof(page), page, &x86_decode_rex_direct[rex][opcode], &direct_count))
             {
                 return false;
             }
@@ -836,7 +885,7 @@ static bool x86_decode_operand_tables_initialize(void)
     {
         for (uint32_t op = 0; op < 256; op += 1)
         {
-            X86Decoded page[64] = { 0 };
+            X86DecodeStart page[64] = { 0 };
             for (uint32_t row = 0; row < 64; row += 1)
             {
                 const uint8_t bytes[] = { legacy[prefix], 0x0f, (uint8_t)op, (uint8_t)(0xc0 | row) };
@@ -844,10 +893,10 @@ static bool x86_decode_operand_tables_initialize(void)
                 const X86DecodeResult got = x86_disassemble(bytes, sizeof(bytes), &one, 1);
                 if (got.count == 1 && one.length == sizeof(bytes))
                 {
-                    page[row] = one;
+                    page[row] = x86_decode_pack_start(one, bytes[3]);
                 }
             }
-            if (!x86_decode_intern_direct(page, &x86_decode_escaped_direct[prefix][op], &direct_count))
+            if (!x86_decode_intern_page(x86_decode_direct_pages, BUSTER_X86_DIRECT_PAGES, sizeof(page), page, &x86_decode_escaped_direct[prefix][op], &direct_count))
             {
                 return false;
             }
@@ -870,6 +919,49 @@ static bool x86_decode_operand_tables_initialize(void)
             {
                 const X86Instruction inst = one.instruction;
                 x86_decode_sib_fields[rex][sib] = (uint32_t)inst.rm | (uint32_t)inst.index << 8 | (uint32_t)inst.mode << 16 | 1u << 24;
+            }
+        }
+    }
+    for (uint32_t first = 0; first < 256; first += 1)
+    {
+        for (uint32_t next = 0; next < 256; next += 1)
+        {
+            X86DecodeStart* const start = &x86_decode_starts[first][next];
+            if (start->form == 0)
+            {
+                const uint32_t rex = (first & 0xf0) == 0x40 ? (first & 15) + 1 : 0;
+                const uint32_t dynamic = rex != 0 && next == 0x0f;
+                const uint32_t key = rex != 0 ? next : first == 0x0f ? 256 + next : first;
+                const uint32_t prefix = (rex != 0) + (first == 0x0f || dynamic);
+                const uint32_t direct = rex != 0 ? x86_decode_rex_direct[rex - 1][next] : 0;
+                const uint32_t escaped = next != 0x0f ? 0 : first == 0x66 ? 1 : (first & 0xfe) == 0xf2 ? 2u + (first & 1u) : 0;
+                start->form = x86_decode_trailing_class[key] | prefix << 8 | rex << 10 | dynamic << 15;
+                start->operands = direct | escaped << 16 | key << 20;
+                // An ordinary opcode already includes its ModRM in this two-byte key. Store complete
+                // displacement/immediate shuffles directly when no following SIB can change the address.
+                const uint32_t kind = x86_decode_trailing_class[key];
+                if (prefix == 0 && kind != 0)
+                {
+                    X86DecodeTrailing record;
+                    if (kind == 0xff)
+                    {
+                        record = x86_decode_literal[rex][key];
+                    }
+                    else
+                    {
+                        const X86DecodePagePair page = x86_decode_trailing_index[rex][kind][next >> 5];
+                        const uint32_t fields = x86_decode_trailing_forms[page.form][next & 31];
+                        record.registers = x86_decode_trailing_registers[page.registers][next & 31];
+                        record.form = (uint16_t)fields;
+                        record.length = (uint8_t)(fields >> 16);
+                        record.shuffle = (uint8_t)(fields >> 24);
+                    }
+                    if (record.length != 0 && !x86_decode_shuffles[record.shuffle].sib)
+                    {
+                        start->form = 0x80000000u | (uint32_t)record.form | (uint32_t)record.length << 16 | (uint32_t)record.shuffle << 20;
+                        start->operands = record.registers;
+                    }
+                }
             }
         }
     }
@@ -1719,6 +1811,26 @@ static uint32_t x86_decode_vector_operands(const uint8_t* source, uint64_t remai
     return bytes + imm;
 }
 
+static inline X86Decoded x86_decode_placed_fields(const uint8_t* bytes, uint32_t offset, const X86DecodeTrailing* recipe, uint32_t address)
+{
+    const uint32_t n = recipe->length;
+    const X86DecodeShuffle* shuffle = &x86_decode_shuffles[recipe->shuffle];
+    const __m128i raw = _mm_maskz_loadu_epi8((__mmask16)((1u << n) - 1), bytes);
+    const __m128i fields = _mm_shuffle_epi8(raw, _mm_loadl_epi64((const __m128i*)shuffle->fields));
+    const __m128i values = _mm_mask_mov_epi8(fields, shuffle->sign_bytes, _mm_cmpgt_epi8(_mm_setzero_si128(), fields));
+    X86Decoded one = { .instruction.form = recipe->form, .length = recipe->length };
+    memcpy(&one.instruction.reg, &recipe->registers, sizeof(recipe->registers));
+    _mm_storel_epi64((__m128i*)&one.instruction, values);
+    if (address != 0)
+    {
+        one.instruction.rm = (uint8_t)address;
+        one.instruction.index = (uint8_t)(address >> 8);
+        one.instruction.mode = (uint8_t)(address >> 16);
+    }
+    one.offset = offset;
+    return one;
+}
+
 // Decodes `source[0, size)` into at most `capacity` records, a window at a time: the length pass (x86_decode_lengths)
 // chains up to 16 instruction starts through the hints, and the lane decoder (x86_decode_lanes) decodes them in one
 // pass; the next window starts after the last instruction decoded.
@@ -1739,62 +1851,90 @@ static X86DecodeResult x86_disassemble(const uint8_t* source, uint64_t size, X86
         {
             const uint64_t start = result.consumed;
             const uint64_t remaining = size - start;
-            const uint32_t prefix = source[start] | (remaining >= 2 ? (uint32_t)source[start + 1] << 8 : 0);
-            const X86Decoded* short_form = &x86_decode_short[prefix];
-            if (short_form->length == 0 && (source[start] & 0xf0) == 0x40 && remaining >= 3 &&
-                (source[start + 2] & 0xc0) == 0xc0)
+            const uint32_t next = remaining >= 2 ? source[start + 1] : 0;
+            const X86DecodeStart entry = x86_decode_starts[source[start]][next];
+            const uint32_t form = entry.form;
+            if ((form & 0x80000000u) != 0)
             {
-                short_form = &x86_decode_direct_pages[x86_decode_rex_direct[source[start] & 15][source[start + 1]]][source[start + 2] & 63];
-            }
-            if (short_form->length == 0 && remaining >= 4 && source[start + 1] == 0x0f &&
-                (source[start + 3] & 0xc0) == 0xc0 && (source[start] == 0x66 || (source[start] & 0xfe) == 0xf2))
-            {
-                const uint32_t legacy = source[start] == 0x66 ? 0 : 1u + (source[start] & 1u);
-                short_form = &x86_decode_direct_pages[x86_decode_escaped_direct[legacy][source[start + 2]]][source[start + 3] & 63];
-            }
-            if (short_form->length != 0 && short_form->length <= remaining)
-            {
-                X86Decoded one = *short_form;
-                one.offset = (uint32_t)start;
-                output[result.count++] = one;
-                result.consumed += one.length;
-                continue;
-            }
-            const uint32_t rex_prefix = (source[start] & 0xf0) == 0x40;
-            if (remaining >= rex_prefix + 2u)
-            {
-                const bool escaped = source[start + rex_prefix] == 0x0f;
-                const uint32_t prefix_bytes = rex_prefix + (uint32_t)escaped;
-                const uint32_t key = ((uint32_t)escaped << 8) | source[start + prefix_bytes];
-                const uint32_t kind = x86_decode_trailing_class[key];
-                if (kind != 0 && remaining >= prefix_bytes + 2u)
+                const X86DecodeTrailing record = { .registers = entry.operands, .form = (uint16_t)form, .length = (uint8_t)((form >> 16) & 15), .shuffle = (uint8_t)(form >> 20) };
+                if (record.length <= remaining)
                 {
-                    const uint32_t row = source[start + prefix_bytes + 1];
-                    const uint32_t rex = rex_prefix != 0 ? (source[start] & 15) + 1u : 0;
-                    const X86DecodeTrailing* recipe = kind == 0xff ? &x86_decode_literal[rex][key] : &x86_decode_trailing[rex][kind][row];
-                    const X86DecodeShuffle* shuffle = &x86_decode_shuffles[recipe->shuffle];
-                    const uint32_t n = recipe->length;
-                    const bool full = n != 0 && n <= remaining;
-                    const uint32_t sib = full && shuffle->sib ? source[start + prefix_bytes + 2] : 0x24;
-                    const uint32_t address = sib != 0x24 && ((row & 0xc0) != 0 || (sib & 7) != 5) ? x86_decode_sib_fields[rex][sib] : 0;
-                    if (full && (sib == 0x24 || address != 0))
+                    output[result.count++] = x86_decode_placed_fields(source + start, (uint32_t)start, &record, 0);
+                    result.consumed += record.length;
+                    continue;
+                }
+            }
+            else
+            {
+                X86DecodeStart completed = entry;
+                uint32_t last = next;
+                uint32_t length = (form >> 16) & 15;
+                if (length == 0)
+                {
+                    const uint32_t direct = entry.operands & 0xffff;
+                    const uint32_t legacy = (entry.operands >> 16) & 3;
+                    if (direct != 0 && remaining >= 3 && (source[start + 2] & 0xc0) == 0xc0)
                     {
-                        const __m128i raw = _mm_maskz_loadu_epi8((__mmask16)((1u << n) - 1), source + start);
-                        const __m128i fields = _mm_shuffle_epi8(raw, _mm_loadl_epi64((const __m128i*)shuffle->fields));
-                        const __m128i values = _mm_mask_mov_epi8(fields, shuffle->sign_bytes, _mm_cmpgt_epi8(_mm_setzero_si128(), fields));
-                        X86Decoded one = { .instruction.form = recipe->form, .length = recipe->length };
-                        memcpy(&one.instruction.reg, &recipe->registers, sizeof(recipe->registers));
-                        _mm_storel_epi64((__m128i*)&one.instruction, values);
-                        if (address != 0)
+                        last = source[start + 2];
+                        completed = x86_decode_direct_pages[direct][last & 63];
+                    }
+                    else if (legacy != 0 && remaining >= 4 && (source[start + 3] & 0xc0) == 0xc0)
+                    {
+                        last = source[start + 3];
+                        completed = x86_decode_direct_pages[x86_decode_escaped_direct[legacy - 1][source[start + 2]]][last & 63];
+                    }
+                    length = (completed.form >> 16) & 15;
+                }
+                if (length != 0 && length <= remaining)
+                {
+                    const int32_t value = (completed.form & (1u << 23)) != 0 ? (int8_t)last : (int32_t)last;
+                    X86Decoded one = { .instruction.form = (uint16_t)completed.form, .offset = (uint32_t)start,
+                                       .length = (uint8_t)length, .address32 = (uint8_t)(completed.form >> 20 & 1) };
+                    one.instruction.immediate = (completed.form & (1u << 21)) != 0 ? value : 0;
+                    one.instruction.displacement = (completed.form & (1u << 22)) != 0 ? value : 0;
+                    const uint32_t registers = completed.operands;
+                    memcpy(&one.instruction.reg, &registers, sizeof(registers));
+                    output[result.count++] = one;
+                    result.consumed += length;
+                    continue;
+                }
+                const uint32_t prefix_bytes = (form >> 8) & 3;
+                if (length == 0 && remaining >= prefix_bytes + 2u)
+                {
+                    const bool dynamic = (form & 0x8000) != 0;
+                    const uint32_t key = dynamic ? 256u + source[start + 2] : entry.operands >> 20;
+                    const uint32_t kind = dynamic ? x86_decode_trailing_class[key] : form & 255;
+                    if (kind != 0)
+                    {
+                        const uint32_t row = source[start + prefix_bytes + 1];
+                        const uint32_t rex = (form >> 10) & 31;
+                        X86DecodeTrailing record;
+                        if (kind == 0xff)
                         {
-                            one.instruction.rm = (uint8_t)address;
-                            one.instruction.index = (uint8_t)(address >> 8);
-                            one.instruction.mode = (uint8_t)(address >> 16);
+                            record = x86_decode_literal[rex][key];
                         }
-                        one.offset = (uint32_t)start;
-                        output[result.count++] = one;
-                        result.consumed += n;
-                        continue;
+                        else
+                        {
+                            const X86DecodePagePair page = x86_decode_trailing_index[rex][kind][row >> 5];
+                            const uint32_t fields = x86_decode_trailing_forms[page.form][row & 31];
+                            record.registers = x86_decode_trailing_registers[page.registers][row & 31];
+                            record.form = (uint16_t)fields;
+                            record.length = (uint8_t)(fields >> 16);
+                            record.shuffle = (uint8_t)(fields >> 24);
+                        }
+                        const X86DecodeTrailing* recipe = &record;
+                        const X86DecodeShuffle* shuffle = &x86_decode_shuffles[recipe->shuffle];
+                        const uint32_t n = recipe->length;
+                        const bool full = n != 0 && n <= remaining;
+                        const uint32_t sib = full && shuffle->sib ? source[start + prefix_bytes + 2] : 0x24;
+                        const uint32_t address = sib != 0x24 && ((row & 0xc0) != 0 || (sib & 7) != 5) ? x86_decode_sib_fields[rex][sib] : 0;
+                        if (full && (sib == 0x24 || address != 0))
+                        {
+                            X86Decoded one = x86_decode_placed_fields(source + start, (uint32_t)start, recipe, address);
+                            output[result.count++] = one;
+                            result.consumed += n;
+                            continue;
+                        }
                     }
                 }
             }

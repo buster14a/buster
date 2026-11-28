@@ -849,7 +849,7 @@ static uint64_t x86_decode_test_cli(void)
     snprintf(binary, sizeof(binary), "%s/input.bin", directory);
     snprintf(expected, sizeof(expected), "%s/expected.txt", directory);
     snprintf(actual, sizeof(actual), "%s/actual.txt", directory);
-    // 3,073 instructions cross both the 1,024-record decode chunks and the text buffer's flush boundary.
+    // 3,073 instructions cross both the decode packets and the text buffer's flush boundary.
     static const uint8_t pattern[] = {0x90, 0x48, 0x89, 0xc8, 0x48, 0x83, 0xc0, 0x01, 0x75, 0xf8, 0xc5, 0xf8, 0x77, 0xc3};
     uint8_t bytes[sizeof(pattern) * 512 + 1];
     for (uint32_t i = 0; i < 512; i += 1)
@@ -861,7 +861,9 @@ static uint64_t x86_decode_test_cli(void)
     valid = valid && decoded != 0;
     uint64_t failures = !valid;
     uint64_t checked = 0;
-    const uint32_t sizes[] = {0, 1, sizeof(bytes)};
+    // After 42 full patterns and four further instructions, the next VEX prefix is incomplete.
+    const uint32_t partial = 42 * sizeof(pattern) + 11;
+    const uint32_t sizes[] = {0, 1, partial, sizeof(bytes)};
     for (uint32_t sample = 0; valid && sample < BUSTER_ARRAY_LENGTH(sizes); sample += 1)
     {
         const uint32_t size = sizes[sample];
@@ -872,7 +874,9 @@ static uint64_t x86_decode_test_cli(void)
             valid = fclose(input) == 0 && valid;
         }
         const X86DecodeResult result = x86_disassemble(bytes, size, decoded, sizeof(bytes));
-        valid = valid && result.status == X86_DECODE_OK && result.consumed == size;
+        const bool truncated = size == partial;
+        valid = valid && result.status == (truncated ? X86_DECODE_TRUNCATED : X86_DECODE_OK) &&
+                result.consumed == size - (uint32_t)truncated && (!truncated || result.count == 256);
         for (uint32_t assembly = 0; valid && assembly < 2; assembly += 1)
         {
             FILE* reference = fopen(expected, "wb");
@@ -900,6 +904,10 @@ static uint64_t x86_decode_test_cli(void)
                     valid = fprintf(reference, "%s\n", text) >= 0;
                 }
             }
+            if (valid && truncated)
+            {
+                valid = fprintf(reference, "disassemble: truncated instruction at byte 0x%x; usage: disassemble [--assembly] raw-binary\n", size - 1) >= 0;
+            }
             if (reference != 0)
             {
                 valid = fclose(reference) == 0 && valid;
@@ -913,11 +921,12 @@ static uint64_t x86_decode_test_cli(void)
                     arguments[count++] = "--assembly";
                 }
                 arguments[count] = binary;
-                const bool same = x86_decode_test_process(arguments, actual) && x86_decode_test_same_file(expected, actual);
+                const bool success = x86_decode_test_process(arguments, actual);
+                const bool same = success == !truncated && x86_decode_test_same_file(expected, actual);
                 failures += !same;
                 checked += 1;
                 // Empty listing writes nothing. Every other case must catch even a delayed stdio flush error.
-                if (size != 0 || assembly)
+                if (!truncated && (size != 0 || assembly))
                 {
                     failures += x86_decode_test_process(arguments, "/dev/full");
                     checked += 1;
