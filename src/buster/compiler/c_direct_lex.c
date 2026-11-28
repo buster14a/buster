@@ -6275,10 +6275,134 @@ static __attribute__((cold, noinline)) uint32_t fast_pp_tobody_body(const FastPP
     return count;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// A directive's line read where it stands (#3703): its name and the name it takes from the text's bytes, with no window.
+// Most directive lines hold nothing else (#endif, #else, #ifdef X, #undef X, #include <x.h>: 6,204 of the 12,728
+// directive lines of a sqlite3.c compile, each of which had a window of its own, lexed on whole 64-byte blocks), and a
+// header is little else. A line in any other form is the token reader's (fast_pp_read_tok), as before: these read only
+// what the reader would give the same token for.
+
+// The directives' names of up to eight bytes, by a multiplicative hash of the name's bytes as a word (its top five bits:
+// no two names share a slot; test-direct checks the table against the names the identifier table is seeded with).
+#define BUSTER_FDIRECTIVE_MULTIPLIER UINT64_C(0x297a21d76bc78bf5)
+typedef struct FastDirectiveName FastDirectiveName;
+struct FastDirectiveName
+{
+    uint64_t key;            // the name's bytes, zero-padded
+    uint32_t keyword;        // FPP_KW_*
+};
+static const FastDirectiveName fast_directive_names[32] = {
+    [21] = { UINT64_C(0x6669), FPP_KW_IF },
+    [26] = { UINT64_C(0x6665646669), FPP_KW_IFDEF },
+    [12] = { UINT64_C(0x6665646e6669), FPP_KW_IFNDEF },
+    [19] = { UINT64_C(0x66696c65), FPP_KW_ELIF },
+    [2] = { UINT64_C(0x65736c65), FPP_KW_ELSE },
+    [11] = { UINT64_C(0x6669646e65), FPP_KW_ENDIF },
+    [8] = { UINT64_C(0x656e69666564), FPP_KW_DEFINE },
+    [18] = { UINT64_C(0x6665646e75), FPP_KW_UNDEF },
+    [28] = { UINT64_C(0x6564756c636e69), FPP_KW_INCLUDE },
+    [3] = { UINT64_C(0x656e696c), FPP_KW_LINE },
+    [16] = { UINT64_C(0x616d67617270), FPP_KW_PRAGMA },
+    [7] = { UINT64_C(0x726f727265), FPP_KW_ERROR },
+    [14] = { UINT64_C(0x676e696e726177), FPP_KW_WARNING },
+    [13] = { UINT64_C(0x6465626d65), FPP_KW_EMBED },
+    [6] = { UINT64_C(0x66656466696c65), FPP_KW_ELIFDEF },
+    [22] = { UINT64_C(0x6665646e66696c65), FPP_KW_ELIFNDEF },
+};
+
+// How many of the sixteen bytes at `p` are an identifier's characters, from the first on (16 where all are).
+static inline uint32_t fast_ident_run16(const uint8_t* p)
+{
+    const __m128i v = _mm_loadu_si128((const __m128i*)(const void*)p);
+    const __m128i lower = _mm_or_si128(v, _mm_set1_epi8(0x20));
+    const uint32_t alpha = (uint32_t)_mm_cmple_epu8_mask(_mm_sub_epi8(lower, _mm_set1_epi8('a')), _mm_set1_epi8('z' - 'a'));
+    const uint32_t digit = (uint32_t)_mm_cmple_epu8_mask(_mm_sub_epi8(v, _mm_set1_epi8('0')), _mm_set1_epi8(9));
+    const uint32_t extra = (uint32_t)(_mm_cmpeq_epi8_mask(v, _mm_set1_epi8('_')) | _mm_cmpeq_epi8_mask(v, _mm_set1_epi8('$')));
+    return (uint32_t)_tzcnt_u32(~(alpha | digit | extra) | 0x10000u);
+}
+
+// The directive whose name stands at f's position, right after the line's '#' (FPP_KW_*), with the position moved past
+// the name; or 0 with nothing moved, where the token reader has to read the name: blanks other than spaces and tabs
+// before it, a comment or a line splice, a name of more than eight bytes or that is no directive's, a backslash right
+// after it (which may splice it), or a place in the file's tail, whose bytes only fast_lex_one reads.
+static inline uint32_t fast_pp_directive_keyword(FastIncludeFile* f)
+{
+    const uint8_t* p = f->ptr;
+    const uint8_t* const limit = f->base + f->tail_at;
+    uint32_t keyword = 0;
+    while (p < limit && (*p == ' ' || *p == '\t'))
+    {
+        p += 1;
+    }
+    if (p < limit)
+    {
+        const uint32_t length = fast_ident_run16(p);
+        uint64_t word;
+        memcpy(&word, p, sizeof(word));
+        const uint64_t key = _bzhi_u64(word, length * 8u);
+        const FastDirectiveName* const name = fast_directive_names + ((key * BUSTER_FDIRECTIVE_MULTIPLIER) >> 59);
+        if (length - 1u <= 7u && name->key == key && p[length] != '\\')
+        {
+            keyword = name->keyword;
+            f->ptr = p + length;
+            f->at_bol = false;
+        }
+    }
+    return keyword;
+}
+
+// The name a directive takes at f's position (#ifdef's, #undef's, a #define's): the token fast_pp_read_tok gives for it,
+// from the text's bytes where a name of up to 255 bytes stands there after spaces and tabs, with no quote or backslash
+// right after it (a literal's prefix, a spliced name: fast_lex_one's), outside the file's tail. Any other token is the
+// reader's.
+static inline void fast_pp_directive_operand(FastPP* pp, FastIncludeFile* f, FastTok* out_tok)
+{
+    const uint8_t* p = f->ptr;
+    const uint8_t* const limit = f->base + f->tail_at;
+    bool taken = false;
+    while (p < limit && (*p == ' ' || *p == '\t'))
+    {
+        p += 1;
+    }
+    if (p < limit && (fast_char_class[*p] & 2u) != 0)
+    {
+        uint32_t length = fast_ident_run16(p);
+        if (length == 16u)
+        {
+            length = fast_scan_ident_len(p, f->end);
+        }
+        // (A name that runs to the file's last byte has no byte after it to look at.)
+        const bool inside = length <= 255u && p + length < f->end;
+        const uint8_t after = inside ? p[length] : (uint8_t)'\\';
+        if (after != '\\' && after != '"' && after != '\'')
+        {
+            uint8_t kind = FTOK_IDENT;
+            const uint32_t id = fast_ident_lookup(&pp->idents, p, length, &kind);
+            if (__builtin_expect(id == 0, 0))
+            {
+                fast_pp_bail(pp, "ident table full");
+                *out_tok = fast_tok_make(FTOK_EOF, 0, 0, 0);
+                f->ptr = f->end;
+            }
+            else
+            {
+                *out_tok = fast_tok_make(kind, p != f->ptr ? BUSTER_FTOK_SPACE : 0u, 0, id);
+                f->ptr = p + length;
+            }
+            f->at_bol = false;
+            taken = true;
+        }
+    }
+    if (!taken)
+    {
+        fast_pp_read_tok(pp, f, true, out_tok);
+    }
+}
+
 static __attribute__((noinline)) void fast_pp_handle_define(FastPP* pp, FastIncludeFile* f)
 {
     FastTok name_tok = { 0 };
-    fast_pp_read_tok(pp, f, true, &name_tok);
+    fast_pp_directive_operand(pp, f, &name_tok);
     if (name_tok.kind != FTOK_IDENT && !(name_tok.kind >= 64u && name_tok.kind < 126u))
     {
         fast_pp_bail(pp, "bad #define name");
@@ -6973,25 +7097,30 @@ static __attribute__((noinline)) void fast_pp_line_operands(FastPP* pp, FastIncl
 static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastIncludeFile* f)
 {
     if (fast_pp_simple_defines(pp, f)) { return; }
-    FastTok kw_tok = { 0 };
-    fast_pp_read_tok(pp, f, true, &kw_tok);
-    if (kw_tok.kind == FTOK_EOF)
+    // The directive's name from the text's bytes, or by the token reader where they aren't a name in its plain form.
+    uint32_t pkw = fast_pp_directive_keyword(f);
+    if (pkw == 0)
     {
-        fast_pp_skip_to_eol(pp, f);
-        return; // null directive '#'
-    }
-    if (kw_tok.kind != FTOK_IDENT && !(kw_tok.kind >= 64u && kw_tok.kind < 126u))
-    {
-        // #line-marker `# 123 "file"` in preprocessed files
-        if (kw_tok.kind == FTOK_INT_LIT)
+        FastTok kw_tok = { 0 };
+        fast_pp_read_tok(pp, f, true, &kw_tok);
+        if (kw_tok.kind == FTOK_EOF)
         {
-            fast_pp_line_operands(pp, f, kw_tok);
+            fast_pp_skip_to_eol(pp, f);
+            return; // null directive '#'
+        }
+        if (kw_tok.kind != FTOK_IDENT && !(kw_tok.kind >= 64u && kw_tok.kind < 126u))
+        {
+            // #line-marker `# 123 "file"` in preprocessed files
+            if (kw_tok.kind == FTOK_INT_LIT)
+            {
+                fast_pp_line_operands(pp, f, kw_tok);
+                return;
+            }
+            fast_pp_bail(pp, "invalid directive");
             return;
         }
-        fast_pp_bail(pp, "invalid directive");
-        return;
+        pkw = pp->idents.entries[kw_tok.data].pp_kw;
     }
-    const uint8_t pkw = pp->idents.entries[kw_tok.data].pp_kw;
     if (pkw != FPP_KW_IFNDEF && pkw != FPP_KW_DEFINE && pkw != FPP_KW_ENDIF && f->guard_state == 0)
     {
         f->guard_state = 3u;
@@ -7007,7 +7136,7 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
             // #3577: a name, not a builtin's (`defined`, __LINE__, a predefined __STDC macro, ...), and nothing after it;
             // anything else is the full pipeline's error or warning.
             FastTok nt = { 0 };
-            fast_pp_read_tok(pp, f, true, &nt);
+            fast_pp_directive_operand(pp, f, &nt);
             const bool named = nt.kind == FTOK_IDENT || (nt.kind >= 64u && nt.kind < 126u);
             const uint8_t nk = named ? pp->idents.entries[nt.data].pp_kw : 0u;
             const uint32_t previous = named ? pp->idents.entries[nt.data].macro_idx : 0u;
@@ -7045,7 +7174,7 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
             else
             {
                 FastTok nt = { 0 };
-                fast_pp_read_tok(pp, f, true, &nt);
+                fast_pp_directive_operand(pp, f, &nt);
                 if (nt.kind != FTOK_IDENT && !(nt.kind >= 64u && nt.kind < 126u))
                 {
                     fast_pp_bail(pp, "bad #ifdef name");
@@ -7097,7 +7226,7 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
             else
             {
                 FastTok nt = { 0 };
-                fast_pp_read_tok(pp, f, true, &nt);
+                fast_pp_directive_operand(pp, f, &nt);
                 if (nt.kind != FTOK_IDENT && !(nt.kind >= 64u && nt.kind < 126u)) { fast_pp_bail(pp, "bad #elifdef name"); break; }
                 fast_pp_finish_directive(pp, f);
             }
@@ -7870,6 +7999,39 @@ static uint64_t fast_scan_line_end(const FastScan* scan, const uint8_t* text, ui
         live = ~UINT64_C(0);
     }
     return result;
+}
+
+// Whether no token stands in the text's bytes [from, to): each is a blank (fast_lex_one's whitespace, the newline too)
+// or a comment's by the scan's words, which hold those bytes' blocks. *out_newlines is the newlines among them where
+// none does. Every block before `to` has 64 readable bytes.
+static inline bool fast_scan_blank(const FastScan* scan, const uint8_t* text, uint64_t from, uint64_t to, uint32_t* out_newlines)
+{
+    const __m512i v_space = _mm512_set1_epi8(' ');
+    const __m512i v_tab = _mm512_set1_epi8('\t');
+    const __m512i v_four = _mm512_set1_epi8(4);
+    const __m512i v_newline = _mm512_set1_epi8('\n');
+    const uint64_t* m = fast_scan_words(scan, from >> 6);
+    uint64_t block = from & ~UINT64_C(63);
+    uint64_t live = ~UINT64_C(0) << (from & 63u);
+    uint64_t solid = 0;
+    uint64_t newlines = 0;
+    while (solid == 0 && block < to)
+    {
+        if (to - block < 64u)
+        {
+            live &= ~(~UINT64_C(0) << (to - block));
+        }
+        const __m512i v = _mm512_loadu_si512((const void*)(text + block));
+        // (The bytes from '\t' to '\r' and the space: fast_lex_class's BUSTER_FCLASS_SPACE.)
+        const uint64_t blank = _mm512_cmpeq_epi8_mask(v, v_space) | _mm512_cmple_epu8_mask(_mm512_sub_epi8(v, v_tab), v_four);
+        solid = ~blank & ~m[0] & live;
+        newlines += (uint64_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(v, v_newline) & live);
+        block += 64u;
+        m += 2;
+        live = ~UINT64_C(0);
+    }
+    *out_newlines = (uint32_t)newlines;
+    return solid == 0;
 }
 
 // Lexes a window of f's text from `p`: to the next directive line, the scan's end or the file's tail, and for a line's
@@ -9334,7 +9496,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
                     {
                         // #3577: a name and nothing after it, or the full pipeline's error or warning.
                         FastTok nt = { 0 };
-                        fast_pp_read_tok(pp, f, true, &nt);
+                        fast_pp_directive_operand(pp, f, &nt);
                         if (nt.kind != FTOK_IDENT && !(nt.kind >= 64u && nt.kind < 126u)) { fast_pp_bail(pp, "bad #elifdef name"); break; }
                         const bool def = fast_pp_defined(pp, nt.data);
                         cond = kw == FPP_KW_ELIFDEF ? def : !def;
@@ -9349,7 +9511,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
                 else
                 {
                     FastTok nt = { 0 };
-                    fast_pp_read_tok(pp, f, true, &nt);
+                    fast_pp_directive_operand(pp, f, &nt);
                     if (nt.kind != FTOK_IDENT && !(nt.kind >= 64u && nt.kind < 126u)) { fast_pp_bail(pp, "bad #elifdef name"); break; }
                     fast_pp_finish_directive(pp, f);
                 }
@@ -9358,7 +9520,9 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
         }
 
         // The window that covers f's position, or a new one from there: what stands between f's position and the next
-        // directive line of the scan's list. A directive that only blanks stand before needs no window.
+        // directive line of the scan's list. A directive that only blanks and comments stand before needs no window
+        // (2,709 of the 6,741 stretches of a sqlite3.c compile, and 1,108 of the 1,183 of a unit of musl's: the lines
+        // between two directives of a header are blank or a comment's).
         FastWindow* const w = &pp->win;
         const bool room = pp->out_count + 64u < pp->out_cap;
         const uint64_t at = (uint64_t)(f->ptr - f->base);
@@ -9371,8 +9535,10 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
             }
             bool directive = false;
             const uint64_t limit = fast_scan_limit(scan, (uint64_t)(f->end - f->base), at, &directive);
-            if (directive && limit < f->tail_at && fast_skip_hspace(f->ptr, f->base + limit) == f->base + limit)
+            uint32_t newlines = 0;
+            if (directive && limit < f->tail_at && fast_scan_blank(scan, f->base, at, limit, &newlines))
             {
+                f->line += newlines;
                 f->ptr = f->base + limit + 1;
                 f->at_bol = false;
                 fast_pp_handle_directive(pp, f);
