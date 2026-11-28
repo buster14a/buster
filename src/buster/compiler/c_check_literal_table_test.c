@@ -655,7 +655,8 @@ static void check_test_literal_table_contract(CheckTest* test, const char* eleme
                 for (uint32_t count = 0; count <= found; count += 1)
                 {
                     uint8_t* bytes = mapping + page - (uint64_t)count * (width / 8);
-                    bool same = check_literal_table_batch(&reader, tokens, count, width, false, bytes);
+                    const CheckLiteralTableSource span = check_literal_table_span(&reader, begin + 1, end - 1);
+                    bool same = check_literal_table_batch(&reader, &span, tokens, count, width, false, bytes);
                     for (uint32_t lane = 0; same && lane < count; lane += 1)
                     {
                         CheckLiteral literal;
@@ -851,6 +852,17 @@ static void check_test_literal_tables(CheckTest* test, const char* clang)
     check_test_literal_table_contract(test, "records");
     check_test_literal_table_order(test);
     char source[32768];
+    // The endpoints are in the main file. Inside that span the numeric spellings can still
+    // come from a macro definition, token pasting, a synthetic integer or a line splice.
+    static const char* const numbers[] = { "0x1a", "0x1\\\na" };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(numbers); i += 1)
+    {
+        snprintf(source, sizeof(source),
+                 "#define CAT(a,b) a ## b\n#define VALUES 0231, CAT(0x1,7), __LINE__, __COUNTER__\n"
+                 "#define FOUR(...) __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__\n"
+                 "unsigned table[] = {17, FOUR(FOUR(FOUR(VALUES))), %s, 19u};\n", numbers[i]);
+        check_test_literal_table_case(test, source, true, false);
+    }
     static const uint32_t counts[] = { 127, 128, 129, 255, 256, 257 };
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counts); i += 1)
     {

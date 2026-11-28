@@ -109,9 +109,25 @@ static uint32_t check_literal_table_rows(const uint8_t* kinds, uint32_t begin, u
     return valid ? (uint32_t)count : 0;
 }
 
+// Where a literal table's elements are read from: the source range of the last one read, kept from element to element
+// (a table's numbers written in one file are in one range, which pp_find_range then searches for once rather than for
+// each element); and the span of the location space from the table's first number to its last, where those are in one
+// range and its bytes hold no splice (check_literal_table_span), whose numbers' bytes are their spellings without a scan
+// of each. `clean_end` is 0 for no such span.
+typedef struct CheckLiteralTableSource CheckLiteralTableSource;
+struct CheckLiteralTableSource
+{
+    const uint8_t* bytes;
+    uint32_t base;
+    uint32_t length;
+    const uint8_t* clean;
+    uint32_t clean_begin;
+    uint32_t clean_end;
+};
+
 // Common bin2c spellings: one to three decimal digits (without an octal prefix), or exactly two hexadecimal digits.
-// Each word contains only bytes copied within its spelling, with zero padding. Other integer forms use the existing
-// literal reader; floating, malformed and imaginary forms make the whole table fall back without dropping diagnostics.
+// Each word contains only bytes copied within its spelling, with zero padding. Other integer forms use the full-width
+// register decoder. Floating, malformed and imaginary forms leave their diagnostics to the full checker.
 static __mmask16 check_literal_table_small(const uint32_t* words, const uint32_t* lengths, uint32_t* decoded, __mmask16 lanes)
 {
     const __m512i text = _mm512_loadu_si512(words);
@@ -259,7 +275,7 @@ static bool check_literal_table_value(const uint8_t* spelling, uint32_t length, 
     return valid;
 }
 
-static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* tokens, uint32_t count, uint32_t width, bool is_signed, uint8_t* destination)
+static bool check_literal_table_batch(CheckInputReader* reader, const CheckLiteralTableSource* source, const uint32_t* tokens, uint32_t count, uint32_t width, bool is_signed, uint8_t* destination)
 {
     uint32_t words[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t lengths[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
@@ -275,7 +291,19 @@ static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* 
     for (uint32_t lane = 0; valid && lane < count; lane += 1)
     {
         preceding[lane] = reader->parser->tokens.kinds[tokens[lane] - 1];
-        valid = check_input_spelling_buffer(reader, tokens[lane], &spellings[lane], &lengths[lane], buffers[lane], sizeof(buffers[lane]));
+        const uint32_t index = parse_source_index(&reader->parser->tokens, tokens[lane]);
+        const PPTokens* output = &reader->pp->output;
+        const uint32_t begin = output->locations[index];
+        const uint32_t end = output->values[index];
+        if (output->kinds[index] == C_TOKEN_NUMERIC_CONSTANT && end > begin && begin >= source->clean_begin && end <= source->clean_end)
+        {
+            spellings[lane] = source->clean + (begin - source->clean_begin);
+            lengths[lane] = end - begin;
+        }
+        else
+        {
+            valid = check_input_spelling_buffer(reader, tokens[lane], &spellings[lane], &lengths[lane], buffers[lane], sizeof(buffers[lane]));
+        }
         if (valid && lengths[lane] <= sizeof(uint32_t))
         {
             memcpy(words + lane, spellings[lane], lengths[lane]);
@@ -563,22 +591,6 @@ static uint32_t check_literal_table_classify(const uint8_t* bytes, uint32_t leng
     }
     return result;
 }
-
-// Where a floating table's elements are read from: the source range of the last one read, kept from element to element
-// (a table's numbers written in one file are in one range, which pp_find_range then searches for once rather than for
-// each element); and the span of the location space from the table's first number to its last, where those are in one
-// range and its bytes hold no splice (check_literal_table_span), whose numbers' bytes are their spellings without a scan
-// of each. `clean_end` is 0 for no such span.
-typedef struct CheckLiteralTableSource CheckLiteralTableSource;
-struct CheckLiteralTableSource
-{
-    const uint8_t* bytes;
-    uint32_t base;
-    uint32_t length;
-    const uint8_t* clean;
-    uint32_t clean_begin;
-    uint32_t clean_end;
-};
 
 // The source of the numbers of tokens [begin, end) (CheckLiteralTableSource), its clean span found by one scan of its
 // bytes for the splices pp_remove_splices reads ('\\', and with trigraphs '?'), or none where it has one. A final clean
@@ -996,7 +1008,6 @@ static bool check_literal_table_records_fill(CheckInputReader* reader, uint32_t 
     reader->output->resource |= numbers == NULL;
     bool valid = numbers != NULL;
     uint32_t found = 0;
-    bool any_floating = false;
     for (uint32_t token = begin; valid && token < end; token += 1)
     {
         if (parser->tokens.kinds[token] == PARSE_KIND_NUMBER)
@@ -1007,13 +1018,8 @@ static bool check_literal_table_records_fill(CheckInputReader* reader, uint32_t 
         }
     }
     valid = valid && found == count && count % members == 0;
-    for (uint32_t m = 0; valid && m < members; m += 1)
-    {
-        any_floating = any_floating || check_literal_table_member_floating(reader->types->members.type[first + m]);
-    }
-    // The floating columns' source ranges, found once for the table (check_literal_table_span).
     CheckLiteralTableSource source = { 0 };
-    if (valid && any_floating)
+    if (valid)
     {
         source = check_literal_table_span(reader, begin, end);
     }
@@ -1043,7 +1049,7 @@ static bool check_literal_table_records_fill(CheckInputReader* reader, uint32_t 
             {
                 tokens[k] = numbers[(uint64_t)(element + k) * members + m];
             }
-            valid = check_literal_table_batch(reader, tokens, batch, width, is_signed, values);
+            valid = check_literal_table_batch(reader, &source, tokens, batch, width, is_signed, values);
             for (uint32_t k = 0; valid && k < batch; k += 1)
             {
                 memcpy(payload + (uint64_t)(element + k) * size + offset, values + (uint64_t)k * (width / 8), width / 8);
@@ -1152,6 +1158,11 @@ static bool check_input_literal_table_prepare(CheckInputReader* reader, uint32_t
     uint32_t tokens[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     uint32_t batch = 0;
     uint32_t written = 0;
+    CheckLiteralTableSource source = { 0 };
+    if (accepted && !floating && !records)
+    {
+        source = check_literal_table_span(reader, begin + 1, end - 1);
+    }
     for (uint32_t token = begin + 1; accepted && !floating && !records && token + 1 < end; token += 1)
     {
         if (parser->tokens.kinds[token] == PARSE_KIND_NUMBER)
@@ -1161,7 +1172,7 @@ static bool check_input_literal_table_prepare(CheckInputReader* reader, uint32_t
             if (batch == BUSTER_CHECK_LITERAL_TABLE_BATCH || written + batch == count)
             {
                 uint8_t* destination = dense + (uint64_t)written * (width / 8);
-                accepted = check_literal_table_batch(reader, tokens, batch, width, is_signed, destination);
+                accepted = check_literal_table_batch(reader, &source, tokens, batch, width, is_signed, destination);
                 written += batch;
                 batch = 0;
             }
