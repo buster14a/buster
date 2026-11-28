@@ -4375,6 +4375,10 @@ single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an E
 - **Fail-closed fallback (`--no-direct` / `BUSTER_NO_DIRECT`):** any diagnostic, warning-sensitive construct, or
   unsupported flag/extension bails out silently without writing output so `c_checker_driver.c` runs the full pipeline.
 
+What one core can still gain there, and how one unit takes every core it is given, is
+[the direct path's redesign](direct-path-redesign.md): its budget, its three changes and their gates, with the front's
+text work prototyped on lanes.
+
 ### 9700X measurements
 
 Measured on the Ryzen 7 9700X (`benchpress`, locked via `exclusive.sh`, `0` strays) on the frozen `sqlite3.c` corpus
@@ -4705,6 +4709,8 @@ line-mode window each, and glibc's `strtod` read the 20 floating literals at the
 
 - [#2850](https://github.com/buster14a/buster/issues/2850): the design, its
   steps' claims and results.
+- [The direct path's redesign](direct-path-redesign.md): where `c_direct`'s
+  cycles go, what one core can reach, and a unit on every core.
 - [The node machine](node-machine.md) (#2524): the shadow this runs in, T's
   rules and columns, and the machine's own front.
 - [The all-core path](all-core-path.md) (#2536): the windows.
