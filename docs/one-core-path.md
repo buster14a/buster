@@ -4288,7 +4288,9 @@ single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an E
   (`call_stack` + `arg_buf`, zero recursion). `test-direct` lexes its cases at every offset of a block.
 - **Direct one-pass parser, type checker, and SysV AMD64 emitter (`c_direct_types.c`, `c_direct_cc.c`, `c_direct_x86.c`):**
   uses compact 32-bit `FastType` handles, AVX-512 `vpcmpeqd` 16-wide struct-member search (`<= 64` fields, hash table
-  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes, lazy `EFLAGS`
+  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes (each instruction
+  built in a register and stored as words with one cursor test, the frame's loads and stores from templates, #3703;
+  `test-direct` holds every form to main's earlier byte-at-a-time encoding by a hash), lazy `EFLAGS`
   comparisons (materialized by `fval_flush_flags` before any instruction that sets the flags, a conversion's or a
   bit-field's extraction included: a call's last argument can still be one while the earlier ones are converted,
   #3659), and a single-`writev` ELF64 writer (with `.eh_frame` unwind tables and `R_X86_64_REX_GOTPCRELX` for

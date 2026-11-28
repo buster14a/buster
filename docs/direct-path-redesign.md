@@ -1,7 +1,8 @@
 # The direct path, redesigned: what one core can reach, and a unit on every core (#2850): design
 
 Status: design ([#3703](https://github.com/buster14a/buster/issues/3703)), with the kernels it rests on measured on
-2026-11-28. Nothing below is in the compiler, and every step is unclaimed. The owner asked for a redesign that makes
+2026-11-28. Step 1, the emitter, is measured and refuted by its gate ([below](#step-1-measured)); the other steps are
+unclaimed. The owner asked for a redesign that makes
 [the direct path](one-core-path.md#fused-avx-512-direct-to-elf64-compiler-c_direct) (`c_direct`, the default for a
 plain `-c` of one C file) "in the order of GB/s faster", on one core if it can be. This page is what the measurements
 made for that question say: where today's compile spends its cycles, what one core can reach and why it stops there,
@@ -399,6 +400,19 @@ objects and `test-direct`; a step that changes what a unit emits is not one of t
 | 3b | A `#define`'s body at its first use; a call's arguments and body as ranges and copies | the front's stage −1 ms more | under −0.4 ms |
 | 4 | The front on lanes: the spine, the versions, the tasks | the front's stage 3 ms or less on eight lanes (6.5 today) | above 4 ms |
 | 5 | The bodies as tasks: the file scope's versions, a lane's sections, the join | one unit 3.2 ms or less on eight lanes; the same object at 1, 2, 4 and 8 | above 4.5 ms, or one differing object |
+
+### Step 1, measured
+
+[Its record](https://github.com/buster14a/buster-performance/tree/22edd18f5453a2542b5efa84ef5dc0711af889a8/docs/measurements/direct-emitter-3703-2026-11-28) (2026-11-28,
+#3703): the text's cursor and limit as pointers with one test an instruction, each instruction stored as words, and
+the frame's loads and stores (a third of a unit's instructions) from templates with the displacement patched in cut
+the generator's stage from 48.67 to 46.81 M cycles on `sqlite3.c`: **−1.86 M**, under the −2 M that refutes the step,
+with the same objects and the same instructions. Two throwaway builds bound any emitter: with no instruction encoded
+the stage is 5.0 M cycles lower, and with no emitter at all 7.2 M, so making code's 15 M is about half emitting it and
+half the value machine's decisions around it. A call's argument classes made once at its prototype cost more than the
+classification they replaced (+1.25 M instructions); holding the cursor in a register across a body would mean
+passing it through every emitting function, since most write one instruction between calls to the others. The
+generator's plan therefore rests on step 2's reading and on fewer decisions a node, not on the emitter.
 
 ## What stays scalar, and why
 
