@@ -189,6 +189,9 @@ static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* 
     uint32_t words[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t lengths[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     const uint8_t* spellings[BUSTER_CHECK_LITERAL_TABLE_BATCH];
+    // Most literal spellings fit in the packet's own storage. A spelling transformed by
+    // the preprocessor stays alive until every lane has been validated and stored.
+    uint8_t buffers[BUSTER_CHECK_LITERAL_TABLE_BATCH][8];
     uint8_t preceding[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t decoded[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     uint64_t values[BUSTER_CHECK_LITERAL_TABLE_BATCH];
@@ -197,7 +200,7 @@ static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* 
     for (uint32_t lane = 0; valid && lane < count; lane += 1)
     {
         preceding[lane] = reader->parser->tokens.kinds[tokens[lane] - 1];
-        valid = check_input_spelling(reader, tokens[lane], &spellings[lane], &lengths[lane]);
+        valid = check_input_spelling_buffer(reader, tokens[lane], &spellings[lane], &lengths[lane], buffers[lane], sizeof(buffers[lane]));
         if (valid && lengths[lane] <= sizeof(uint32_t))
         {
             memcpy(words + lane, spellings[lane], lengths[lane]);

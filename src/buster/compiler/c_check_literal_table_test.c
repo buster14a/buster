@@ -30,7 +30,8 @@ static bool check_test_literal_table_source(char* source, uint64_t capacity, con
         }
         else if (form == 8 || form == 9)
         {
-            static const char* const signed_values[] = { "-0", "-1", "-0x7F", "-128", "-0X80", "127", "0x00" };
+            static const char* const signed_values[] = { "-0", "-1", "-0x7F", "-128", "-0X80", "127", "0x00",
+                                                         "-0\\" "\n" "77", "0x0\\" "\n" "fL", "-0x0000000000000080" };
             static const char* const unsigned_values[] = { "-0", "-0x00", "0", "0xFF", "255" };
             const char* spelling = form == 8 ? signed_values[i % BUSTER_ARRAY_LENGTH(signed_values)] : unsigned_values[i % BUSTER_ARRAY_LENGTH(unsigned_values)];
             used += snprintf(source + used, capacity - (uint64_t)used, "%s%s", spelling, separator);
