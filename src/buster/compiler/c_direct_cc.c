@@ -1388,6 +1388,11 @@ static __attribute__((cold, noinline)) uint32_t fast_cc_incomplete_array_count(c
     return counted && depth == 0 && elems != 0 ? elems : UINT32_MAX;
 }
 
+// #3601: a flexible array member (an array of unknown size in a record): its initializer is the full pipeline's error in
+// a block, and lengthens a static object, which this path's layout doesn't (main's direct path dropped its elements).
+#define BUSTER_FAST_FLEXIBLE_MEMBER(cc, t) \
+    (ftype_is_array(t) && (cc)->ctypes[(t) & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
+
 // Iterative static/global initializer: allocates storage in `.rodata` / `.data.rel.ro` / `.data`,
 // sizes incomplete arrays (`int a[] = {...}` or `char s[] = "..."`), and emits bytes + relocations!
 static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, FastType* io_type, FastSecId sec, uint32_t align)
@@ -1430,7 +1435,9 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         if (cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
         {
@@ -1459,7 +1466,9 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         const uint32_t off = fast_obj_alloc_section(cc->obj, sec, ftype_size(cc, root_t), align, NULL);
         if (!cc->bailout) { fast_cc_write_static_scalar(cc, sec, off, root_t, NULL, v); }
@@ -1515,6 +1524,15 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
             continue;
         }
 
+        // #3601: an element starts after the list's `{`, a `,` or a designator's `=`; one right after another (`{ 7 7 }`,
+        // `{ {1} {2} }`) is the full pipeline's error.
+        const uint32_t before = cc->tk[cc->pos - 1u];
+        if (((uint32_t)(before != FTOK_LBRACE) & (uint32_t)(before != FTOK_COMMA) & (uint32_t)(before != FTOK_ASSIGN)) != 0)
+        {
+            fast_cc_bail(cc, "expected , or } in an initializer");
+            break;
+        }
+
         // Handle C99 designated initializers (`.field =` or `[idx] =` or chained `.a[2].b =`)!
         if (fast_cc_peek(cc) == FTOK_DOT || fast_cc_peek(cc) == FTOK_LBRACKET)
         {
@@ -1547,6 +1565,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                     cur_off += mi->byte_offset;
                     cur_t = mi->type;
                     cur_bf = mi->bit_width != 0 ? mi : NULL;
+                    if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, cur_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 }
                 else
                 {
@@ -1592,7 +1611,12 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                 const bool b2 = fast_cc_peek(cc) == FTOK_LBRACE;
                 if (b2) { cc->pos += 1u; }
                 const FastStaticConst v = fast_cc_eval_static_const(cc);
-                if (b2 && fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+                if (b2)
+                {
+                    // #3601: the braces close, or it is the full pipeline's error.
+                    if (fast_cc_peek(cc) != FTOK_RBRACE) { fast_cc_bail(cc, "expected } after a braced initializer"); break; }
+                    cc->pos += 1u;
+                }
                 fast_cc_write_static_scalar(cc, sec, cur_off, cur_t, cur_bf, v);
                 if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
             }
@@ -1689,6 +1713,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
             {
                 const FastMemberInfo* mi = cc->member_info + rec->start + f->idx;
                 elem_t = mi->type;
+                if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, elem_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 elem_off = f->base_off + mi->byte_offset;
                 elem_bf = mi->bit_width != 0 ? mi : NULL;
                 overridden |= f->touched & BUSTER_FAST_INIT_BIT(f->idx);
@@ -3959,17 +3984,19 @@ static const uint16_t fast_binary_refused[64] = {
 };
 
 // Whether two pointers of different types may meet in `op` as the full pipeline lets them (#3577): to compatible types
-// but for their qualifiers (a function's of one signature, an array's of one element), or for == and != one to void
-// and the other to an object; anything else is its error or warning (distinct pointer types, a function pointer against
-// void *).
+// but for their qualifiers (a function's of one signature, an array's of one element); for == and != one to void and
+// the other to anything, a function too (#3592: Lua's `f != NULL`; clang questions a function pointer against void *
+// only with -pedantic); and for a conditional's arms (FTOK_QUESTION) one to void and the other to an object. Anything
+// else is its error or warning (distinct pointer types, a conditional's function pointer against void *).
 static __attribute__((noinline)) bool fast_cc_pointer_pair_valid(FastCCState* cc, uint8_t op, FastType lt, FastType rt)
 {
     const FastType le = BUSTER_FTYPE_CODEGEN(ftype_unqual(ftype_deref(cc, lt)));
     const FastType re = BUSTER_FTYPE_CODEGEN(ftype_unqual(ftype_deref(cc, rt)));
     const bool equality = op == FTOK_EQ || op == FTOK_NE;
+    const bool arms = op == FTOK_QUESTION;
     const bool l_void = le == FTYPE_VOID;
     const bool r_void = re == FTYPE_VOID;
-    return le == re || (equality && ((l_void && !ftype_is_func(re)) || (r_void && !ftype_is_func(le)))) ||
+    return le == re || (equality && (l_void || r_void)) || (arms && ((l_void && !ftype_is_func(re)) || (r_void && !ftype_is_func(le)))) ||
            (!l_void && !r_void && fast_cc_types_redeclarable(cc, le, re));
 }
 
@@ -5708,7 +5735,11 @@ static __attribute__((noinline)) void fval_emit_builtin_call(FastExprCtx* ex, ui
     }
     if (id == cc->id_builtin_constant_p)
     {
-        const bool is_c = argc >= 1u && (args[0].kind == FVAL_IMM || args[0].kind == FVAL_FIMM);
+        // #3592: an operand with a side effect, compiled without code since the callee's name (its imm, which OUT is), is
+        // no constant.
+        const uint32_t unevaluated = (uint32_t)out->imm;
+        ex->eval_only = (uint8_t)(ex->eval_only - unevaluated);
+        const bool is_c = unevaluated == 0 && argc >= 1u && (args[0].kind == FVAL_IMM || args[0].kind == FVAL_FIMM);
         for (uint32_t i = 0; i < argc; i += 1) { fval_release(ex, &args[i]); }
         *out = (FastVal){ .type = FTYPE_I32, .kind = FVAL_IMM, .imm = is_c ? 1 : 0 };
         return;
@@ -6583,6 +6614,23 @@ static __attribute__((cold, noinline)) bool fast_cc_checked_long_double_argument
 }
 
 // Emit full SysV AMD64 ABI function call (direct or indirect, 6 GP + 8 XMM + stack args, 1-16B & >16B structs, variadic!)
+// #3592: a call of a function declared noreturn (its name's symbol, FastSym's is_noreturn), or of __builtin_unreachable,
+// ends the path where it is its expression's whole: its name the expression's first token (the expression context's
+// start, whatever the context: a statement's, a for's, a declarator's initializer), its `(` the next and its `)` before
+// a `;`. The full pipeline's warning CFG ends there too (a call that never returns, in any operand it evaluates, is
+// BUSTER_CHECK_RETURN_STOPS); that is the path's narrower part, and anything else keeps it live. cc->pos is past the
+// call's `)`.
+static __attribute__((cold, noinline)) void fast_cc_noreturn_statement(FastExprCtx* ex, uint32_t callee_id)
+{
+    FastCCState* cc = ex->cc;
+    const uint32_t name = ex->seq_start_pos;
+    if (ex->call_open == name + 1u && cc->tk[name] == FTOK_IDENT && cc->td[name] == callee_id && ex->unevaluated == 0 &&
+        fast_cc_peek(cc) == FTOK_SEMI)
+    {
+        cc->live = 0u;
+    }
+}
+
 static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, FastVal* args, uint32_t argc)
 {
     FastCCState* cc = ex->cc;
@@ -6608,6 +6656,7 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
         else if (bid == cc->id_builtin_strlen)  { libc_name = "strlen";  ret_t = FTYPE_U64; }
         if (libc_name == NULL)
         {
+            if (bid == cc->id_builtin_unreachable) { fast_cc_noreturn_statement(ex, bid); }
             fval_emit_builtin_call(ex, bid, args, argc, callee);
             // A void builtin (__builtin_unreachable, __sync_synchronize, ...) is an effect; a value's is not (#3577).
             callee->marks = (uint8_t)(BUSTER_FVAL_MARK_EFFECT * (uint32_t)(callee->kind == FVAL_VOID));
@@ -6687,6 +6736,12 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
             fast_cc_bail(cc, "call argument count mismatch, or arguments without a prototype");
             return;
         }
+    }
+    // #3592: a noreturn function's call by name (its seq_ident; another callee's names no function, or none) may end the
+    // path (fast_cc_noreturn_statement).
+    {
+        const uint32_t callee_id = callee->seq_ident & (0u - (uint32_t)(callee->seq_ident < cc->env_cap));
+        if (cc->syms[cc->sym_cur[callee_id]].is_noreturn != 0) { fast_cc_noreturn_statement(ex, callee_id); }
     }
 
     if (ex->eval_only > 0)
@@ -6804,6 +6859,9 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
     uint32_t gp_idx = has_sret ? 1u : 0u;
     uint32_t fp_idx = 0u;
     int32_t stk_cur = 0;
+    // #3703: the kinds of place the arguments take, bit 1 << kind each: a pass below runs where its kinds are there (most
+    // calls have no stack or XMM argument).
+    uint32_t kinds = 0;
 
     for (uint32_t i = 0; i < argc; i += 1)
     {
@@ -6820,6 +6878,7 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
                 const uint32_t nfp = (rct->abi_lo == FABI_SSE ? 1u : 0u) + (rct->abi_hi == FABI_SSE ? 1u : 0u);
                 if (gp_idx + ngp <= 6u && fp_idx + nfp <= 8u)
                 {
+                    kinds |= 1u << 3u;
                     locs[i].kind = 3u; // register struct (1 or 2 eightbytes)
                     locs[i].c0 = rct->abi_lo;
                     locs[i].c1 = rct->abi_hi;
@@ -6845,11 +6904,13 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
             if (gp_idx < 6u) { locs[i].kind = 1u; locs[i].r0 = abi_gp[gp_idx++]; }
             else { locs[i].kind = 5u; locs[i].stk_off = stk_cur; stk_cur += 8; }
         }
+        kinds |= 1u << locs[i].kind;
     }
     if (stk_cur > cc->cur_max_call_stack) { cc->cur_max_call_stack = stk_cur; }
 
     // Pass 1: Store all stack arguments into `[rsp + stk_off]` first (uses RAX/R10/R11/XMM0 freely!)
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t stack_kinds = (1u << 4u) | (1u << 5u);
+    for (uint32_t i = 0; i < argc && (kinds & stack_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 4u)
         {
@@ -6877,7 +6938,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
 
     // Pass 2: Load all XMM register arguments (including SSE eightbytes of small structs)
     uint8_t loaded_xmm = 0;
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t xmm_kinds = (1u << 2u) | (1u << 3u);
+    for (uint32_t i = 0; i < argc && (kinds & xmm_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 2u)
         {
@@ -6916,7 +6978,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
         x86_lea(obj, FREG_RDI, FREG_RBP, sret_slot);
         loaded_gp |= (1u << FREG_RDI);
     }
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t gp_kinds = (1u << 1u) | (1u << 3u);
+    for (uint32_t i = 0; i < argc && (kinds & gp_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 1u)
         {
@@ -7792,7 +7855,7 @@ static __attribute__((noinline)) void fast_expr_reduce_ternary(FastExprCtx* ex, 
     {
         // #3577: pointers to incompatible types (but for qualifiers, and void's with an object's) are the full
         // pipeline's -Wpointer-type-mismatch, in a dead branch's conditional too.
-        if (then_t != else_t && !fast_cc_pointer_pair_valid(cc, FTOK_EQ, then_t, else_t))
+        if (then_t != else_t && !fast_cc_pointer_pair_valid(cc, FTOK_QUESTION, then_t, else_t))
         {
             fast_cc_bail(cc, "a conditional's pointers to incompatible types");
             return;
@@ -8061,6 +8124,48 @@ static BUSTER_DIRECT_HOT void fast_expr_reduce_top(FastExprCtx* ex, FastExprOp* 
     lhs->marks = (uint8_t)(BUSTER_FVAL_MARK_NONLITERAL | (lhs->marks & BUSTER_FVAL_MARK_SHIFTED));
     lhs->op = tok;
     ex->vsp += 1u;
+}
+
+// #3592: __builtin_constant_p's operand is not evaluated, by the full pipeline as by clang, and with a side effect it is
+// no constant. The direct path compiled it as a call's argument, with its code: glibc's tolower(g()) called g twice.
+// Whether the operand, the tokens after the call's `(` at OPEN to its `)`, may have a side effect: an increment, a
+// decrement, an assignment, a brace (a statement expression's, a compound literal's) or a call, which is a `(` after a
+// name, a `]` or a `)` that doesn't close a cast's type name. Such an operand is compiled without code and the builtin's
+// value is 0 (fval_emit_builtin_call); any other is compiled as before, its value and its code unchanged. It is no
+// unevaluated operand of sizeof's: the full pipeline gives no -Wunevaluated-expression for a side effect there. Read
+// where the builtin's name is (no other call pays for it); a name with no `(` after it has no operand here.
+static __attribute__((cold, noinline)) uint32_t fast_cc_constant_p_effects(const FastCCState* cc, uint32_t open)
+{
+    uint32_t opens[32];
+    uint32_t depth = 0;
+    uint32_t closed = open;
+    uint32_t effects = 0;
+    bool done = open >= cc->tcount || cc->tk[open] != FTOK_LPAREN;
+    for (uint32_t i = open + 1u; i < cc->tcount && !done && effects == 0; i += 1)
+    {
+        const uint8_t k = cc->tk[i];
+        const uint8_t before = cc->tk[i - 1u];
+        if (k == FTOK_LPAREN)
+        {
+            const uint32_t cast = (uint32_t)(before == FTOK_RPAREN) && fast_cc_is_type_start(cc, closed + 1u);
+            effects |= (uint32_t)(before == FTOK_IDENT) | (uint32_t)(before == FTOK_RBRACKET) | ((uint32_t)(before == FTOK_RPAREN) & (cast ^ 1u)) |
+                       (uint32_t)(depth == 32u);
+            opens[depth & 31u] = i;
+            depth += 1u;
+        }
+        else if (k == FTOK_RPAREN)
+        {
+            done = depth == 0;
+            depth -= (uint32_t)(depth != 0);
+            closed = opens[depth & 31u];
+        }
+        else
+        {
+            effects |= (uint32_t)(k == FTOK_INC) | (uint32_t)(k == FTOK_DEC) | ((uint32_t)(k >= FTOK_ASSIGN) & (uint32_t)(k <= FTOK_SHR_ASSIGN)) |
+                       (uint32_t)(k == FTOK_LBRACE);
+        }
+    }
+    return effects;
 }
 
 // glibc's assert in GNU's modes (#3592) is a statement expression:
@@ -8529,7 +8634,11 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                     id == cc->id_builtin_memcmp || id == cc->id_builtin_strlen ||
                     id == cc->id_sync_synchronize || id == cc->id_atomic_load_n || id == cc->id_atomic_store_n)
                 {
-                    if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = FTYPE_I32, .kind = FVAL_BUILTIN, .sym_idx = id }; }
+                    // #3592: __builtin_constant_p's operand with a side effect is compiled without code from here to the
+                    // call's end (fast_cc_constant_p_effects; fval_emit_builtin_call ends it), marked in the callee's imm.
+                    const uint32_t unevaluated = id == cc->id_builtin_constant_p ? fast_cc_constant_p_effects(cc, cc->pos) : 0u;
+                    ex.eval_only = (uint8_t)(ex.eval_only + unevaluated);
+                    if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = FTYPE_I32, .kind = FVAL_BUILTIN, .imm = unevaluated, .sym_idx = id }; }
                     expect_val = false;
                     continue;
                 }
@@ -9662,7 +9771,9 @@ static __attribute__((cold, noinline)) int32_t fast_cc_checked_long_double_local
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
     }
     return off;
@@ -9701,7 +9812,9 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         if (cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
         {
@@ -9733,7 +9846,9 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         return off;
     }
@@ -9790,6 +9905,15 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
             continue;
         }
 
+        // #3601: an element starts after the list's `{`, a `,` or a designator's `=`; one right after another (`{ 7 7 }`,
+        // `{ {1} {2} }`) is the full pipeline's error.
+        const uint32_t before = cc->tk[cc->pos - 1u];
+        if (((uint32_t)(before != FTOK_LBRACE) & (uint32_t)(before != FTOK_COMMA) & (uint32_t)(before != FTOK_ASSIGN)) != 0)
+        {
+            fast_cc_bail(cc, "expected , or } in an initializer");
+            break;
+        }
+
         // Designated initializer `.field =` or `[idx] =`
         if (fast_cc_peek(cc) == FTOK_DOT || fast_cc_peek(cc) == FTOK_LBRACKET)
         {
@@ -9820,6 +9944,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
                     cur_t = mi->type;
                     cur_bf = mi->bit_width != 0 ? mi : NULL;
                     cc->pos += 1u;
+                    if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, cur_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 }
                 else
                 {
@@ -9916,6 +10041,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
             {
                 const FastMemberInfo* mi = cc->member_info + rec->start + f->idx;
                 elem_t = mi->type;
+                if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, elem_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 elem_off = f->base_off + (int32_t)mi->byte_offset;
                 elem_bf = mi->bit_width != 0 ? mi : NULL;
                 overridden |= f->touched & BUSTER_FAST_INIT_BIT(f->idx);
@@ -11456,7 +11582,8 @@ typedef enum FastDeclEntity
 // Whether the attributes a declaration's specifiers (spec) and declarator (decl) carry are ones it may have, as the
 // full pipeline sees them; *out_flags receives the symbol's use flags (BUSTER_FSYM_*) they ask for. A function's
 // attributes elsewhere, packed (a record definition's, which the record parser reads), weak on what has no external
-// linkage, and noreturn or nonnull on a definition (whose body the full pipeline checks against them) are its.
+// linkage, and nonnull on a definition (whose body the full pipeline checks against it) are its. A noreturn
+// definition's body is checked here (#3592: cur_func_noreturn).
 static __attribute__((noinline)) bool fast_cc_decl_attributes_valid(const FastCCState* cc, const FastAttrInfo* spec, const FastAttrInfo* decl,
                                                                     FastType type, bool is_func, FastDeclEntity entity, bool is_static,
                                                                     uint8_t* out_flags)
@@ -11478,7 +11605,7 @@ static __attribute__((noinline)) bool fast_cc_decl_attributes_valid(const FastCC
     // #3577: and a declarator's mode this path can't give (fast_cc_mode_type) is a typedef's alone, whose uses are
     // refused.
     valid &= (uint32_t)(entity == FDECL_TYPEDEF) | (uint32_t)(decl->mode_size != BUSTER_FMODE_UNMODELED);
-    valid &= (definition ^ 1u) | (uint32_t)((spec->noreturn | decl->noreturn | spec->nonnull | decl->nonnull) == 0);
+    valid &= (definition ^ 1u) | (uint32_t)((spec->nonnull | decl->nonnull) == 0);
     if ((valid & format) != 0)
     {
         // format(printf|scanf, INDEX, FIRST) on one list, naming a character pointer parameter, and FIRST the
@@ -12582,17 +12709,26 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     }
 
     // 2. Align .text to 16 bytes and emit prologue (`push rbp; mov rbp, rsp; sub rsp, imm32`)
-    while ((obj->text.len & 15u) != 0) { x86_u8(obj, 0x90u); }
-    const uint32_t func_start = obj->text.len;
-    x86_push(obj, FREG_RBP);                 // 55
-    x86_mov_rr(obj, true, FREG_RBP, FREG_RSP); // 48 89 E5
-    x86_u8(obj, 0x48u); x86_u8(obj, 0x81u); x86_u8(obj, 0xecu); // sub rsp, imm32
-    const uint32_t sub_rsp_patch = obj->text.len;
-    x86_u32(obj, 0u);
+    // The nops to 16 bytes, two words of them, and `push rbp` (55), `mov rbp, rsp` (48 89 E5) and `sub rsp, imm32`
+    // (48 81 EC), the frame's size patched at the end: one cursor test.
+    uint8_t* prologue = fast_text_begin(obj);
+    const uint32_t padding = (0u - fast_text_offset(obj, prologue)) & 15u;
+    const uint64_t nops = UINT64_C(0x9090909090909090);
+    memcpy(prologue, &nops, 8);
+    memcpy(prologue + 8, &nops, 8);
+    prologue += padding;
+    const uint32_t func_start = fast_text_offset(obj, prologue);
+    const uint64_t frame_head = UINT64_C(0x00ec8148e5894855);
+    memcpy(prologue, &frame_head, 8);
+    const uint32_t zero = 0;
+    memcpy(prologue + 7, &zero, 4);
+    const uint32_t sub_rsp_patch = func_start + 7u;
+    fast_text_end(obj, prologue + 11);
 
     // 3. Reset per-function state
     cc->cur_func_sym = sym_idx;
     cc->cur_func_name_id = fn_sym->ident_id;
+    cc->cur_func_noreturn = fn_sym->is_noreturn;
     cc->cur_func_body_pos = cc->pos;
     cc->cur_func_pretty = NULL;
     cc->cur_ret_type = ret_t;
@@ -12758,11 +12894,12 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     }
     FastUserLabel* ulabels = (FastUserLabel*)fast_arena_alloc(cc->scratch, 512u * sizeof(FastUserLabel), 8);
     uint32_t ulabel_count = 0;
-    // #3577: whether the point compiled may be reached, as the full pipeline's -Wreturn-type sees it at the body's end:
-    // over-approximated (an if's condition may be false, a loop's but a constant true one's ends it, a label is a
-    // goto's target), so that an end this path calls unreachable is one the full pipeline does. A break or a continue
-    // marks the frame of its target (break_frame, cont_frame).
-    bool live = true;
+    // #3577: whether the point compiled may be reached, as the full pipeline's -Wreturn-type sees it at the body's end
+    // (cc->live): over-approximated (an if's condition may be false, a loop's but a constant true one's ends it, a label
+    // is a goto's target), so that an end this path calls unreachable is one the full pipeline does. A break or a
+    // continue marks the frame of its target (break_frame, cont_frame); #3592: a noreturn call's statement ends it
+    // (fast_cc_noreturn_statement).
+    cc->live = 1u;
     uint8_t break_frame[64];
     uint8_t cont_frame[64];
 
@@ -12806,8 +12943,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     top->dead = (uint8_t)((uint32_t)dead_else * BUSTER_FDEAD_ELSE);
                     top->lbl0 = end_lbl;
                     top->entered_body = 0;
-                    top->then_live = (uint8_t)live;
-                    live = true;
+                    top->then_live = cc->live;
+                    cc->live = 1u;
                     continue;
                 }
                 if (top->trailing_else != 0)
@@ -12817,14 +12954,14 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 }
                 fast_label_bind(obj, top->lbl0);
                 ssp -= 1u;
-                live = true;
+                cc->live = 1u;
                 continue;
             }
             if (top->kind == FSTK_IF_ELSE)
             {
                 cc->dead -= (uint32_t)(top->dead == BUSTER_FDEAD_ELSE);
                 fast_label_bind(obj, top->lbl0);
-                live = live || top->then_live != 0;
+                cc->live = (uint8_t)((uint32_t)cc->live | (uint32_t)(top->then_live != 0));
                 if (top->labeled == 0)
                 {
                     BUSTER_FSTK_ENDS_IN_ELSE(sstack, ssp)
@@ -12836,7 +12973,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             {
                 x86_jmp_label(obj, top->lbl0); // cond_lbl
                 fast_label_bind(obj, top->lbl1); // break_lbl
-                live = ((uint32_t)(top->infinite == 0) | (uint32_t)(top->broke != 0)) != 0;
+                cc->live = (uint8_t)((uint32_t)(top->infinite == 0) | (uint32_t)(top->broke != 0));
                 break_sp -= 1u;
                 cont_sp -= 1u;
                 ssp -= 1u;
@@ -12862,7 +12999,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 cc->pos += 1u;
                 fast_label_bind(obj, top->lbl2); // break_lbl
                 // Left by a break, or by the condition, reached from the body's end or a continue, unless a constant true.
-                live = ((uint32_t)(top->broke != 0) | (((uint32_t)live | (uint32_t)(top->continued != 0)) & (infinite ^ 1u))) != 0;
+                cc->live = (uint8_t)((uint32_t)(top->broke != 0) | (((uint32_t)cc->live | (uint32_t)(top->continued != 0)) & (infinite ^ 1u)));
                 break_sp -= 1u;
                 cont_sp -= 1u;
                 ssp -= 1u;
@@ -12877,12 +13014,14 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     cc->pos = top->step_pos;
                     fast_cc_expr(cc, false, true, false, false, 0, NULL);
                     fast_cc_reset_tmps(cc);
+                    // #3601: the step ends at the header's `)`; one that ran on (`i += 1 1`) is the full pipeline's error.
+                    if (fast_cc_peek(cc) != FTOK_RPAREN && !cc->bailout) { fast_cc_bail(cc, "expected ) after a for's step"); break; }
                     cc->pos = save_after;
                 }
                 x86_jmp_label(obj, top->lbl0); // cond_lbl
                 fast_label_bind(obj, top->lbl2); // break_lbl
                 fast_cc_scope_leave(cc, top->scope_mark);
-                live = ((uint32_t)(top->infinite == 0) | (uint32_t)(top->broke != 0)) != 0;
+                cc->live = (uint8_t)((uint32_t)(top->infinite == 0) | (uint32_t)(top->broke != 0));
                 break_sp -= 1u;
                 cont_sp -= 1u;
                 ssp -= 1u;
@@ -12900,7 +13039,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 }
                 fast_cc_emit_switch_dispatch(cc, sw, sw_cases + sw->case_start);
                 fast_label_bind(obj, top->lbl1); // break_lbl
-                live = ((uint32_t)live | (uint32_t)(sw->default_lbl == UINT32_MAX) | (uint32_t)(top->broke != 0)) != 0;
+                cc->live = (uint8_t)((uint32_t)cc->live | (uint32_t)(sw->default_lbl == UINT32_MAX) | (uint32_t)(top->broke != 0));
                 // Pop this switch's hash chains. An enclosing switch can already have a case in the same bucket.
                 while (sw_case_used > sw->case_start)
                 {
@@ -12967,7 +13106,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     cur_sw->case_count += 1u;
                 }
                 else { fast_cc_bail(cc, "too many switch cases"); break; }
-                live = true;
+                cc->live = 1u;
                 continue;
             }
             if (pk == FTOK_KW_DEFAULT)
@@ -12980,7 +13119,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 const uint32_t dlbl = fast_label_new(obj);
                 fast_label_bind(obj, dlbl);
                 sw_stack[sw_sp - 1u].default_lbl = dlbl;
-                live = true;
+                cc->live = 1u;
                 continue;
             }
             if (pk == FTOK_IDENT && fast_cc_peek_at(cc, 1u) == FTOK_COLON)
@@ -12991,7 +13130,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 const uint32_t ll = fast_cc_get_user_label(obj, ulabels, &ulabel_count, 512u, lid_name, true, &lok);
                 if (!lok) { fast_cc_bail(cc, "duplicate or overflow label"); break; }
                 fast_label_bind(obj, ll);
-                live = true;
+                cc->live = 1u;
                 continue;
             }
             if (pk == FTOK_KW_ATTRIBUTE)
@@ -13137,7 +13276,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             {
                 cc->pos += 1u;
             }
-            else if (fast_cc_is_type_start(cc, cc->pos))
+            else if (fast_cc_is_declaration_start(cc, cc->pos))
             {
                 FastDeclSpecs ds = { 0 };
                 const FastType btype = fast_cc_parse_decl_specs(cc, &ds);
@@ -13191,7 +13330,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                         cc->syms[lsi].type = dr.type;
                         cc->syms[lsi].stack_off = loff;
                     }
-                    if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+                    // #3601: a declarator ends at `,` or the clause's `;` (`for (T T j = 0; ...)` took `j` for another).
+                    if (fast_cc_peek(cc) != FTOK_COMMA) { break; }
+                    fast_cc_declarator_comma(cc);
                 }
                 // #3577: the statement ends with `;`, or the full pipeline's error.
                 if (fast_cc_peek(cc) != FTOK_SEMI) { fast_cc_bail(cc, "expected ; after a statement"); break; }
@@ -13306,7 +13447,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             cc->pos += 1u;
             x86_jmp_label(obj, break_stack[break_sp - 1u]);
             sstack[break_frame[break_sp - 1u]].broke = 1u;
-            live = false;
+            cc->live = 0u;
             continue;
         }
         if (k == FTOK_KW_CONTINUE)
@@ -13318,7 +13459,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             cc->pos += 1u;
             x86_jmp_label(obj, cont_stack[cont_sp - 1u]);
             sstack[cont_frame[cont_sp - 1u]].continued = 1u;
-            live = false;
+            cc->live = 0u;
             continue;
         }
         if (k == FTOK_KW_GOTO)
@@ -13334,14 +13475,16 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             const uint32_t ll = fast_cc_get_user_label(obj, ulabels, &ulabel_count, 512u, lid, false, &lok);
             if (!lok) { fast_cc_bail(cc, "label table full"); break; }
             x86_jmp_label(obj, ll);
-            live = false;
+            cc->live = 0u;
             continue;
         }
 
         // 10. `return [expr];`
         if (k == FTOK_KW_RETURN)
         {
-            live = false;
+            // #3592: a return in a noreturn function is the full pipeline's -Winvalid-noreturn, reached or not.
+            if (cc->cur_func_noreturn != 0 && !cc->quiet) { fast_cc_bail(cc, "a return in a noreturn function"); break; }
+            cc->live = 0u;
             cc->pos += 1u;
             if (fast_cc_peek(cc) != FTOK_SEMI)
             {
@@ -13429,7 +13572,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         }
 
         // 11. Local declaration (inside block)
-        if (top->kind == FSTK_BLOCK && fast_cc_is_type_start(cc, cc->pos))
+        if (top->kind == FSTK_BLOCK && fast_cc_is_declaration_start(cc, cc->pos))
         {
             FastDeclSpecs ds = { 0 };
             const FastType btype = fast_cc_parse_decl_specs(cc, &ds);
@@ -13668,9 +13811,14 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         if (!ulabels[i].defined) { fast_cc_bail(cc, "undefined goto label"); }
     }
     // #3577: a non-void function's end that may be reached is the full pipeline's -Wreturn-type (main's returns 0).
-    if (!cc->bailout && !cc->quiet && !ftype_is_void(ret_t) && cc->cur_func_name_id != cc->id_main && live)
+    if (!cc->bailout && !cc->quiet && !ftype_is_void(ret_t) && cc->cur_func_name_id != cc->id_main && cc->live != 0)
     {
         fast_cc_bail(cc, "non-void function's end may be reached");
+    }
+    // #3592: and a noreturn function's end that may be reached is its -Winvalid-noreturn.
+    if (!cc->bailout && !cc->quiet && cc->cur_func_noreturn != 0 && cc->live != 0)
+    {
+        fast_cc_bail(cc, "a noreturn function's end may be reached");
     }
 
     // 7. Implicit `return 0` in `main`, epilogue, frame patch, jump fixup, FDE, ELF symbol!
@@ -13698,7 +13846,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         fast_obj_patch_func_jumps(obj);
         if (obj->overflow) { fast_cc_bail(cc, "object buffer overflow"); }
 
-        const uint32_t func_size = obj->text.len - func_start;
+        const uint32_t func_size = fast_text_offset(obj, obj->text_at) - func_start;
         if (obj->fde_count < obj->fde_cap)
         {
             obj->fdes[obj->fde_count++] = (FastFuncFDE){ .text_off = func_start, .text_size = func_size };
@@ -14005,10 +14153,9 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             const bool is_def = first && is_func && fast_cc_peek(cc) == FTOK_LBRACE;
             const FastDeclJoin join = fast_cc_decl_join(&ds, &dr, is_func, is_def);
             const FastAttrInfo* alias = dr.attr.alias_name != NULL ? &dr.attr : ds.attr.alias_name != NULL ? &ds.attr : NULL;
-            // #3577: inline and _Noreturn belong to functions, and a _Noreturn body is the full pipeline's to check
-            // (-Winvalid-noreturn); the attributes, where there are any, must be the declared kind's.
-            if (((uint32_t)(ds.is_inline | ds.is_noreturn) &
-                 ((uint32_t)!is_func | (uint32_t)ds.is_typedef | ((uint32_t)is_def & (uint32_t)ds.is_noreturn))) != 0)
+            // #3577: inline and _Noreturn belong to functions (#3592: a _Noreturn body is checked as a noreturn
+            // attribute's, -Winvalid-noreturn); the attributes, where there are any, must be the declared kind's.
+            if (((uint32_t)(ds.is_inline | ds.is_noreturn) & ((uint32_t)!is_func | (uint32_t)ds.is_typedef)) != 0)
             {
                 fast_cc_bail(cc, "inline or _Noreturn where the full pipeline checks it");
                 break;
@@ -14028,6 +14175,10 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             // checks as an attribute's.
             const uint8_t use_flags = (uint8_t)(ds.is_unsupported_type | attr_flags |
                                                 (BUSTER_FSYM_FORMAT * (uint32_t)(cc->pp->idents.entries[dr.name_id].pp_kw == FPP_KW_FORMAT_FUNCTION)));
+            // #3592: a function's noreturn, from its specifiers (all its declarators') or its own declarator, as the full
+            // pipeline reads it; a later declaration keeps an earlier one's.
+            const uint8_t noreturn = (uint8_t)((uint32_t)((ds.attr.noreturn | dr.attr.noreturn | ds.is_noreturn) != 0) & (uint32_t)is_func &
+                                               (uint32_t)!ds.is_typedef);
             // A function's nonnull parameters go in its type (fast_cc_nonnull_arguments_clean), which must be this
             // declarator's own, not a typedef's that other functions share.
             const uint32_t nonnull_mask = ds.attr.nonnull_mask | dr.attr.nonnull_mask;
@@ -14080,13 +14231,14 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     cc->syms[si].type = dr.type;
                     if (stor == 1u || stor == 4u) { cc->syms[si].storage = stor; }
                     cc->syms[si].use_flags |= use_flags;
+                    cc->syms[si].is_noreturn |= noreturn;
                     fast_cc_join_declaration(cc, si, &join, false);
                     if (cc->bailout) { break; }
                 }
                 else
                 {
                     si = fast_cc_sym_bind(cc, dr.name_id, (FastSym){
-                        .kind = FSYM_FUNC, .storage = stor, .is_weak = join.weak, .visibility = join.visibility,
+                        .kind = FSYM_FUNC, .storage = stor, .is_noreturn = noreturn, .is_weak = join.weak, .visibility = join.visibility,
                         .visibility_set = join.visibility_set, .inline_rules = join.inline_rules,
                         .use_flags = use_flags, .type = dr.type,
                         .asm_name = dr.attr.asm_label, .asm_name_len = dr.attr.asm_label_len,
@@ -14246,6 +14398,7 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                         fast_cc_join_declaration(cc, existing, &join, alias != NULL);
                         if (cc->bailout) { break; }
                         cc->syms[existing].use_flags |= use_flags;
+                        cc->syms[existing].is_noreturn |= noreturn;
                         if (alias != NULL)
                         {
                             fast_cc_alias_add(cc, existing, alias);
@@ -14255,7 +14408,7 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     {
                         const uint8_t stor = ds.is_static ? 1u : 2u;
                         const uint32_t si = fast_cc_sym_bind(cc, dr.name_id, (FastSym){
-                            .kind = FSYM_FUNC, .storage = stor, .is_weak = join.weak, .visibility = join.visibility,
+                            .kind = FSYM_FUNC, .storage = stor, .is_noreturn = noreturn, .is_weak = join.weak, .visibility = join.visibility,
                             .visibility_set = join.visibility_set, .inline_rules = join.inline_rules,
                             .use_flags = use_flags, .type = dr.type,
                             .asm_name = dr.attr.asm_label, .asm_name_len = dr.attr.asm_label_len,

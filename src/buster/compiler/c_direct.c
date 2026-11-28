@@ -2369,6 +2369,90 @@ static bool c_direct_test_declarations(const char* obj_path)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// A list's separators and closers (#3601): member, enumerator, initializer, attribute, parameter and declarator lists,
+// a for's step, a parameter's grouped declarator, a type name, a specifier list's named types and a pointer's
+// qualifiers, as the full pipeline parses them. Each refused source was the direct path's on main, but the second, a
+// record member list whose last `;` is missing, which hung it.
+
+static bool c_direct_test_lists(const char* obj_path)
+{
+    // What the direct path still takes: trailing commas, unnamed bit-fields, attribute lists with commas, a for's comma
+    // step, and a record with a flexible array member that no initializer reaches.
+    static const char* const takes[] = {
+        "struct S { int a, b; unsigned c : 3, : 2, d : 1; struct { int x, y; } p, q; };\nint f(struct S *s) { return s->a + s->q.y + (int)s->d; }\n",
+        "enum E { A, B = 4, C, };\nint f(void) { return C; }\n",
+        "int f(int n) { int a[3] = { 1, 2, 3, }; struct { int x; int y[2]; } s = { 1, { 2, 3 }, }; return a[n] + s.y[1]; }\n",
+        "static const int t[2][2] = { { 1, 2 }, { 3, 4 }, };\nint f(int i) { return t[i][1]; }\n",
+        "static struct { int x; char s[4]; } g = { .x = 1, .s = \"ab\", };\nint f(void) { return g.x; }\n",
+        "int f(int n) { int x = { n }; char s[] = { \"abc\" }; return x + s[1]; }\n",
+        "static int g = { 5 };\nint f(void) { return g; }\n",
+        "__attribute__((noinline, cold)) static int h(int n) { return n + 1; }\nint f(int n) { return h(n); }\n",
+        "struct __attribute__((aligned(8), packed)) P { char c; int i; };\nint f(struct P *p) { return p->i; }\n",
+        "int f(int n) { int s = 0; for (int i = 0, j = n; i < n; i += 1, j -= 1) { s += j; } return s; }\n",
+        "static int add(int a, int b) { return a + b; }\nint apply(int (*f)(int, int), int x) { return f(x, x); }\nint g(int x) { return apply(add, x); }\n",
+        "int f(void *p, long n) { return (int)n + (int)sizeof(int[3]) + (int)sizeof(int (*)(void)) + *(int *)p; }\n",
+        "struct A { int n; int v[]; };\nstatic struct A a = { 1 };\nint f(void) { struct A b = { 2 }; return a.n + b.n + (int)sizeof(struct A); }\n",
+        "int f(int * const p, const char * restrict q, int * const volatile r) { return *p + *q + *r; }\n",
+        "typedef int T;\nint f(void) { int s = 0; for (T i = 0, j = 1; i < 3; i++) { s += j; } return s; }\n",
+        "unsigned __int128 x;\n__int128 y;\n__builtin_va_list v;\n",
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(takes) / sizeof(takes[0])); i += 1)
+    {
+        ok = c_direct_test_compile_source(takes[i], obj_path, 0, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: a list the direct path left: %s", takes[i]);
+        }
+    }
+    // What the full pipeline refuses (each but the second; there it takes the missing `;`, which the direct path leaves).
+    static const char* const leaves[] = {
+        "struct S { int a b; };\nint f(struct S *s) { return s->a; }\n",
+        "struct S { struct { short h; } w };\nint f(struct S *s) { return s->w.h; }\n",
+        "struct S { struct { short h; } v w; };\nint f(struct S *s) { return s->v.h; }\n",
+        "struct S { unsigned long long a : 51, , b : 40; };\nint f(struct S *s) { return (int)s->b; }\n",
+        "struct S { int *; int a; };\nint f(struct S *s) { return s->a; }\n",
+        "enum E { A B, C };\nint f(void) { return C; }\n",
+        "int f(int n) { int a[2] = { 7 7 }; return a[n]; }\n",
+        "int f(int n) { int a[2][1] = { { 1 } { 2 } }; return a[n][0]; }\n",
+        "int f(int n) { struct { int a[1]; int y; } s = { { 1 } .y = 2 }; return s.y + n; }\n",
+        "static int t[2] = { 7 7 };\nint f(int i) { return t[i]; }\n",
+        "static struct { int a[1]; int y; } g = { { 1 } .y = 2 };\nint f(void) { return g.y; }\n",
+        "static struct { int x; int y; } g = { .x = { 1, .y = 2 };\nint f(void) { return g.y; }\n",
+        "static int g = { 5;\nint f(void) { return g; }\n",
+        "__attribute__((noinline noinline)) static int h(int n) { return n + 1; }\nint f(int n) { return h(n); }\n",
+        "struct __attribute__((aligned(8) packed)) P { char c; int i; };\nint f(struct P *p) { return p->i; }\n",
+        "int f(int n) { int s = 0; for (int i = 0; i < n; ++i i) { s += i; } return s; }\n",
+        "static int add(int a, int b) { return a + b; }\nint apply(int (*f (int, int), int x) { return f(x, x); }\n",
+        "enum color { red, green };\nint f(int i) { return (int)(enum color color)(i); }\n",
+        "int f(int n) { return (int)sizeof(int x); }\n",
+        "struct A { int n; int v[]; };\nint f(int n) { struct A a = { n, { 2 } }; return a.n; }\n",
+        "struct A { int n; int v[]; };\nstatic struct A a = { 1, { 2, 3 } };\nint f(void) { return a.n; }\n",
+        "struct A { int n; int v[]; };\nstatic struct A a = { .v = { 2 } };\nint f(void) { return a.n; }\n",
+        "struct S { int a, ; };\nint f(struct S *s) { return s->a; }\n",
+        "struct S { int a : 3, ; };\nint f(struct S *s) { return s->a; }\n",
+        "int f(void) { int s = 0; for (int i = 0, ; i < 3; i++) { s += i; } return s; }\n",
+        "typedef int T;\nint f(void) { int s = 0; for (T T j = 0; j < 3; j++) { s += j; } return s; }\n",
+        "__int128 __int128 x;\n",
+        "__int128_t x;\n__int128_t __int128_t y;\n",
+        "int f(void) { int * const const p = 0; return p != 0; }\n",
+        "int f(int * restrict restrict p) { return *p; }\n",
+        "int f(char * const const a[]) { return a[0][0]; }\n",
+        "void g(int a, );\n",
+        "int f(void) { return (int)sizeof(int (*)(int, )); }\n",
+    };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(leaves) / sizeof(leaves[0])); i += 1)
+    {
+        ok = c_direct_test_compile_source(leaves[i], obj_path, 1, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: a list the direct path took: %s", leaves[i]);
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // GNU's alias attribute and typeof(name) (#3592)
 
 // Whether `alias` is defined where `target` is, with `bind` and `type`.
@@ -3454,6 +3538,127 @@ static bool c_direct_test_assert(const char* obj_path)
         if (!left)
         {
             fprintf(stderr, "test-direct: a statement expression took the direct path: %s", leaves[i]);
+        }
+    }
+    return ok && left;
+}
+
+typedef int (*CDirectTestConstantP)(int*);
+
+// glibc's tolower and toupper under __OPTIMIZE__ (#3592) are __tobody's statement expression, whose definition the direct
+// path takes, token for token, as the conditional expression it computes: a unit with glibc's definition compiles to the
+// object of the same unit with that expression written out, over each arm (an int, a char, constants in and out of the
+// table's range, a call's value, tolower_l's table and arguments). Only the arms the constants select name functions:
+// tolower, toupper and g, and __builtin_constant_p's operand makes no code and names nothing, run in-process. A use of
+// another body, or of glibc's under another name, leaves.
+static bool c_direct_test_tobody(const char* obj_path)
+{
+#define BUSTER_TOBODY_TEST_DECLARATIONS \
+    "extern const int **__ctype_tolower_loc(void);\nextern const int **__ctype_toupper_loc(void);\n" \
+    "extern int tolower(int c);\nextern int toupper(int c);\n" \
+    "typedef struct { const int *lower; } *Locale;\nextern int __tolower_l(int c, Locale l);\nint g(void);\n"
+#define BUSTER_TOBODY_TEST_USES \
+    "#define tolower(c) __tobody (c, tolower, *__ctype_tolower_loc (), (c))\n" \
+    "#define toupper(c) __tobody (c, toupper, *__ctype_toupper_loc (), (c))\n" \
+    "#define __tolower_l(c, l) __tobody (c, __tolower_l, (l)->lower, (c, l))\n" \
+    "int t_int(int c) { return tolower(c); }\n" \
+    "int t_char(const unsigned char *s) { return toupper(*s) + tolower((unsigned char)s[1]) + toupper((signed char)s[2]); }\n" \
+    "int t_constant(void) { return toupper('q') + tolower(300) * 3 + toupper(-200) * 5; }\n" \
+    "int t_once(void) { return tolower(g()); }\n" \
+    "int t_locale(int c, Locale l) { return __tolower_l(c, l) + __tolower_l((unsigned char)c, l); }\n" \
+    "int t_expression(int c, int d) { return tolower(c) == toupper(d) ? tolower(c + d) : 0; }\n"
+    static const char shaped[] =
+        BUSTER_TOBODY_TEST_DECLARATIONS
+        "#define __tobody(c, f, a, args) \\\n"
+        "  (__extension__\t\t\t\t\t\t\t\t      \\\n"
+        "   ({ int __res;\t\t\t\t\t\t\t      \\\n"
+        "      if (sizeof (c) > 1)\t\t\t\t\t\t      \\\n"
+        "\t{\t\t\t\t\t\t\t\t      \\\n"
+        "\t  if (__builtin_constant_p (c))\t\t\t\t\t      \\\n"
+        "\t    {\t\t\t\t\t\t\t\t      \\\n"
+        "\t      int __c = (c);\t\t\t\t\t\t      \\\n"
+        "\t      __res = __c < -128 || __c > 255 ? __c : (a)[__c];\t\t      \\\n"
+        "\t    }\t\t\t\t\t\t\t\t      \\\n"
+        "\t  else\t\t\t\t\t\t\t\t      \\\n"
+        "\t    __res = f args;\t\t\t\t\t\t      \\\n"
+        "\t}\t\t\t\t\t\t\t\t      \\\n"
+        "      else\t\t\t\t\t\t\t\t      \\\n"
+        "\t__res = (a)[(int) (c)];\t\t\t\t\t      \\\n"
+        "      __res; }))\n"
+        BUSTER_TOBODY_TEST_USES;
+    static const char written[] =
+        BUSTER_TOBODY_TEST_DECLARATIONS
+        "#define __tobody(c, f, a, args) ((int) (sizeof (c) > 1 ? (__builtin_constant_p (c) ? ((int) (c) < -128 || (int) (c) > 255 ? (int) (c) : (a)[(int) (c)]) : f args) : (a)[(int) (c)]))\n"
+        BUSTER_TOBODY_TEST_USES;
+#undef BUSTER_TOBODY_TEST_USES
+    char written_path[300];
+    snprintf(written_path, sizeof(written_path), "%s.written", obj_path);
+    bool ok = c_direct_test_compile_source_keep(shaped, obj_path, NULL, 0, NULL, NULL, NULL) &&
+              c_direct_test_compile_source_keep(written, written_path, NULL, 0, NULL, NULL, NULL);
+    size_t shaped_size = 0;
+    size_t written_size = 0;
+    uint8_t* shaped_bytes = ok ? c_direct_test_file(obj_path, &shaped_size) : NULL;
+    uint8_t* written_bytes = ok ? c_direct_test_file(written_path, &written_size) : NULL;
+    const bool same = shaped_bytes != NULL && written_bytes != NULL && shaped_size == written_size && memcmp(shaped_bytes, written_bytes, shaped_size) == 0;
+    if (ok && !same)
+    {
+        fprintf(stderr, "test-direct: glibc's __tobody compiles to another object than its conditional expression\n");
+    }
+    // The selected arms' calls, and no other: the constants' arms and the char's index the tables.
+    const bool named = c_direct_test_symbol(obj_path, "tolower").count == 1u && c_direct_test_symbol(obj_path, "toupper").count == 1u &&
+                       c_direct_test_symbol(obj_path, "g").count == 1u && c_direct_test_symbol(obj_path, "__tolower_l").count == 1u &&
+                       c_direct_test_symbol(obj_path, "__ctype_toupper_loc").count == 1u;
+    if (same && !named)
+    {
+        fprintf(stderr, "test-direct: glibc's __tobody names other functions than its selected arms call\n");
+    }
+    ok = same && named;
+    free(shaped_bytes);
+    free(written_bytes);
+    unlink(written_path);
+    // __builtin_constant_p's operand, compiled without code: a call it holds names nothing, and its side effects, run,
+    // happen nowhere.
+    static const char constant_p[] =
+        "int g(void);\nint t_named(void) { return __builtin_constant_p(g()); }\n"
+        "int t_effects(int *p) { return __builtin_constant_p(++*p) + __builtin_constant_p(*p = 7) * 2 + __builtin_constant_p(3 + 4) * 4 + *p * 8; }\n";
+    ok = ok && c_direct_test_compile_source_keep(constant_p, obj_path, NULL, 0, NULL, NULL, NULL) && c_direct_test_symbol(obj_path, "g").count == 0;
+#if !__has_feature(memory_sanitizer)
+    void* mapping = NULL;
+    size_t mapped = 0;
+    const void* code = ok ? c_direct_test_code(obj_path, "t_effects", &mapping, &mapped) : NULL;
+    int value = 5;
+    ok = code != NULL && ((CDirectTestConstantP)(uintptr_t)code)(&value) == 4 + 5 * 8 && value == 5;
+    if (mapping != NULL)
+    {
+        munmap(mapping, mapped);
+    }
+#endif
+    if (same && named && !ok)
+    {
+        fprintf(stderr, "test-direct: __builtin_constant_p's operand is evaluated\n");
+    }
+    unlink(obj_path);
+    // glibc's body with one token changed, and glibc's under another name.
+    static const char* const leaves[] = {
+        BUSTER_TOBODY_TEST_DECLARATIONS
+        "#define __tobody(c, f, a, args) (__extension__ ({ int __res; if (sizeof (c) > 1) { if (__builtin_constant_p (c)) { int __c = (c); __res = __c < -128 || __c > 256 ? __c : (a)[__c]; } else __res = f args; } else __res = (a)[(int) (c)]; __res; }))\n"
+        "int f(int c) { return __tobody (c, tolower, *__ctype_tolower_loc (), (c)); }\n",
+        BUSTER_TOBODY_TEST_DECLARATIONS
+        "#define __tobody(c, f, a, args) (__extension__ ({ int __res; if (sizeof (c) > 1) { if (__builtin_constant_p (c)) { int __c = (c); __res = __c < -128 || __c > 255 ? __c : (a)[__c]; } else __res = f args; } else __res = (a)[(int) (c)]; __res; }))\n"
+        "#define __tobody2(c, f, a, args) (__extension__ ({ int __res; if (sizeof (c) > 1) { if (__builtin_constant_p (c)) { int __c = (c); __res = __c < -128 || __c > 255 ? __c : (a)[__c]; } else __res = f args; } else __res = (a)[(int) (c)]; __res; }))\n"
+        "int f(int c) { return __tobody2 (c, tolower, *__ctype_tolower_loc (), (c)); }\n",
+        BUSTER_TOBODY_TEST_DECLARATIONS
+        "#define __tobody(c, f, a, b) (__extension__ ({ int __res; if (sizeof (c) > 1) { if (__builtin_constant_p (c)) { int __c = (c); __res = __c < -128 || __c > 255 ? __c : (a)[__c]; } else __res = f b; } else __res = (b)[(int) (c)]; __res; }))\n"
+        "int f(int c) { return __tobody (c, tolower, *__ctype_tolower_loc (), (c)); }\n",
+    };
+#undef BUSTER_TOBODY_TEST_DECLARATIONS
+    bool left = true;
+    for (uint32_t i = 0; left && i < (uint32_t)(sizeof(leaves) / sizeof(leaves[0])); i += 1)
+    {
+        left = c_direct_test_compile_source(leaves[i], obj_path, 1, NULL, NULL);
+        if (!left)
+        {
+            fprintf(stderr, "test-direct: a body that isn't glibc's __tobody took the direct path: %s", leaves[i]);
         }
     }
     return ok && left;
@@ -4969,6 +5174,392 @@ static bool c_direct_test_empty_loop_bodies(const char* obj_path)
     return ok && under_w && system_quiet && user_left;
 }
 
+typedef int (*CDirectTestSelect)(int);
+typedef int (*CDirectTestPointerCompare)(int (*)(int));
+typedef int (*CDirectTestPointerEqual)(void*, int (*)(int));
+typedef long (*CDirectTestExtensionCast)(int);
+
+#if !__has_feature(memory_sanitizer)
+// A function whose address the comparisons' code is given (the code runs outside MemorySanitizer's builds alone).
+static int c_direct_test_identity(int x)
+{
+    return x;
+}
+#endif
+
+// What Lua 5.4.8's units left the direct path for (#3592), as the full pipeline has them, with the warnings' checks on:
+// - A function declared noreturn (GNU's attribute, from its specifiers or its own declarator, or _Noreturn, in any
+//   declaration so far) is defined where its body's end can't be reached: every path ends in a call of a noreturn
+//   function that is its statement's whole expression, or of __builtin_unreachable, an infinite loop or a goto. Such a
+//   call ends a non-void function's path too. A return in one, a body whose end may be reached (in a definition without
+//   the attribute after a declaration with it as well, which main's direct path compiled quietly), and a call that isn't
+//   the statement's whole (a cast's, sizeof's, a conditional's, a function pointer's, a shadowed name's, a declarator
+//   after the attributed one) leave; under -w the warnings don't count.
+// - A function pointer compared for equality with a pointer to void (`f != NULL`); relational comparisons and a
+//   conditional's arms leave.
+// - `__extension__` before a parenthesized cast, `(__extension__ (T)(p))`, or a declaration; before a type name
+//   (`(__extension__ long) x`) it is the full pipeline's error.
+static bool c_direct_test_noreturn(const char* obj_path)
+{
+    static const char* const taken[] = {
+        "void abort(void) __attribute__((__noreturn__));\nvoid __attribute__((noreturn)) f(int x) { if (x) abort(); else abort(); }\n",
+        "void abort(void) __attribute__((__noreturn__));\n__attribute__((noreturn)) void f(void);\nvoid f(void) { abort(); }\n",
+        "void g(void) __attribute__((noreturn));\nstatic void __attribute__((noreturn)) f(int x) { x += 1; g(); }\nvoid h(void) { f(1); }\n",
+        "_Noreturn void f(void) { for (;;) ; }\n",
+        "__attribute__((noreturn)) void f(void) { L: goto L; }\n",
+        "void abort(void) __attribute__((__noreturn__));\nint f(int x) { if (x) return 1; abort(); }\n",
+        "void abort(void) __attribute__((__noreturn__));\nint f(int x) { switch (x) { case 1: return 1; default: abort(); } }\n",
+        "int f(int x) { if (x) return 1; __builtin_unreachable(); }\n",
+        "__attribute__((noreturn)) void h(void), g(void);\nint f(int x) { if (x) return 1; g(); }\n",
+        "void * __attribute__((noreturn)) g(void);\nint f(int x) { if (x) return 1; g(); }\n",
+        "__attribute__((noreturn)) void g(void);\nvoid g(void);\nint f(int x) { if (x) return 1; g(); }\n",
+        "__attribute__((noreturn)) void g(int);\nint k(int);\nint f(int x) { if (x) return 1; g(k(x)); }\n",
+        "__attribute__((noreturn)) int g(void);\nint f(int x) { if (x) return 1; int y = g(); }\n",
+        "typedef int (*F)(int);\nint f(F g) { return g != ((void *)0); }\nint h(F g, const void *p) { return p == g; }\n",
+        "typedef int (*F)(int);\nvoid *d(void *, const char *);\nF f(void *l) { F g = (__extension__ (F)(d(l, \"x\"))); return g; }\n",
+        "long f(int x) { __extension__ long long v = x; for (__extension__ int i = 0; i < 2; i++) v += i; return (long)v; }\n",
+    };
+    static const char* const left[] = {
+        "void abort(void) __attribute__((__noreturn__));\n__attribute__((noreturn)) void f(int x) { if (x) abort(); }\n",
+        "__attribute__((noreturn)) void f(void) { return; }\n",
+        "void abort(void) __attribute__((__noreturn__));\n__attribute__((noreturn)) void f(void) { if (0) return; abort(); }\n",
+        "__attribute__((noreturn)) void f(void);\nvoid f(void) { }\n",
+        "void abort(void) __attribute__((__noreturn__));\n_Noreturn void f(int x) { if (x) abort(); }\n",
+        "__attribute__((noreturn)) int g(void);\nint f(int x) { if (x) return 1; (void)sizeof(g()); }\n",
+        "__attribute__((noreturn)) void g(void);\nint f(int x) { if (x) return 1; if (0) g(); }\n",
+        "__attribute__((noreturn)) void g(void);\nint f(int x) { if (x) goto L; g(); L: ; }\n",
+        "__attribute__((noreturn)) void g(void);\nint f(int x) { if (x) return 1; x > 1 ? g() : (void)0; }\n",
+        "__attribute__((noreturn)) int g(void);\nint f(int x) { if (x) return 1; (void)(x > 1 && g()); }\n",
+        "void (*g)(void);\nint f(int x) { if (x) return 1; g(); }\n",
+        "__attribute__((noreturn)) void g(void);\nint f(int x, void (*g)(void)) { if (x) return 1; g(); }\n",
+        "void h(void), __attribute__((noreturn)) g(void);\nint f(int x) { if (x) return 1; h(); }\n",
+        "void g(void);\nint f(int x) { if (x) return 1; g(); }\n__attribute__((noreturn)) void g(void);\n",
+        "typedef int (*F)(int);\nint f(F g, void *p) { return g < p; }\n",
+        "typedef int (*F)(int);\nvoid *f(int c, F g, void *p) { return c ? g : p; }\n",
+        "long long f(int x) { return (__extension__ long long) x; }\n",
+        "int f(void) { return (int)sizeof (__extension__ int); }\n",
+        "typedef int T;\nint f(void) { return (__extension__ T) 1; }\n",
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(taken) / sizeof(taken[0])); i += 1)
+    {
+        const bool compiled = c_direct_test_compile_mode(taken[i], obj_path, 0, NULL, NULL, (CDirectTestMode){ .warnings = true });
+        if (!compiled)
+        {
+            fprintf(stderr, "test-direct: a form the full pipeline takes quietly left the direct path: %s", taken[i]);
+        }
+        ok = ok && compiled;
+    }
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(left) / sizeof(left[0])); i += 1)
+    {
+        const bool refused = c_direct_test_compile_mode(left[i], obj_path, 1, NULL, NULL, (CDirectTestMode){ .warnings = true });
+        if (!refused)
+        {
+            fprintf(stderr, "test-direct: a form the full pipeline diagnoses took the direct path: %s", left[i]);
+        }
+        ok = ok && refused;
+    }
+    // Under -w the noreturn warnings don't count.
+    ok = ok && c_direct_test_compile_mode(left[0], obj_path, 0, NULL, NULL, (CDirectTestMode){ 0 }) &&
+         c_direct_test_compile_mode(left[2], obj_path, 0, NULL, NULL, (CDirectTestMode){ 0 });
+    // And the code: a non-void function's live path past a path __builtin_unreachable ends (a call of a function would
+    // be a relocation c_direct_test_code doesn't take), the comparisons and the cast.
+    static const char source[] =
+        "int t_select(int x) { if (x) return x + 1; __builtin_unreachable(); }\n"
+        "int t_compare(int (*f)(int)) { return f != ((void *)0); }\n"
+        "int t_equal(void *p, int (*f)(int)) { return p == f; }\n"
+        "long t_cast(int x) { return (__extension__ (long)(x)) + 1; }\n";
+    bool ran = c_direct_test_compile_source_keep(source, obj_path, NULL, 0, NULL, NULL, NULL);
+#if !__has_feature(memory_sanitizer)
+    static const char* const names[] = { "t_select", "t_compare", "t_equal", "t_cast" };
+    enum { count = sizeof(names) / sizeof(names[0]) };
+    void* mappings[count] = { 0 };
+    size_t mapped[count] = { 0 };
+    const void* code[count] = { 0 };
+    for (uint32_t i = 0; ran && i < (uint32_t)count; i += 1)
+    {
+        code[i] = c_direct_test_code(obj_path, names[i], mappings + i, mapped + i);
+        ran = code[i] != NULL;
+    }
+    ran = ran && ((CDirectTestSelect)(uintptr_t)code[0])(4) == 5 && ((CDirectTestPointerCompare)(uintptr_t)code[1])(NULL) == 0 &&
+          ((CDirectTestPointerCompare)(uintptr_t)code[1])(c_direct_test_identity) == 1 &&
+          ((CDirectTestPointerEqual)(uintptr_t)code[2])((void*)(uintptr_t)c_direct_test_identity, c_direct_test_identity) == 1 &&
+          ((CDirectTestPointerEqual)(uintptr_t)code[2])(NULL, c_direct_test_identity) == 0 && ((CDirectTestExtensionCast)(uintptr_t)code[3])(-3) == -2;
+    for (uint32_t i = 0; i < (uint32_t)count; i += 1)
+    {
+        if (mappings[i] != NULL)
+        {
+            munmap(mappings[i], mapped[i]);
+        }
+    }
+#endif
+    unlink(obj_path);
+    if (!ran)
+    {
+        fprintf(stderr, "test-direct: a noreturn call's path, a function pointer's comparison or an __extension__ cast compiled wrong\n");
+    }
+    return ok && ran;
+}
+
+// #3703: every form c_direct's emitter writes, at each register, size, displacement and immediate that changes its
+// bytes, into OBJ; then the label fixups' patch. Bounded to well under the text's capacity (about 600 KB).
+static void c_direct_test_emit_forms(FastObj* obj, const uint32_t* syms, uint32_t sym_count)
+{
+    static const int32_t disps[] = { 0, 1, -1, 127, -128, 128, -129, 0x12345, -0x12345, INT32_MAX, INT32_MIN };
+    static const uint32_t sizes[] = { 1, 2, 4, 8 };
+    static const int32_t imms[] = { 0, 1, -1, 127, -128, 128, -129, INT32_MAX, INT32_MIN };
+    static const uint64_t wide[] = {
+        UINT64_C(0),
+        UINT64_C(1),
+        UINT64_C(0x7fffffff),
+        UINT64_C(0x80000000),
+        UINT64_C(0xffffffff),
+        UINT64_C(0x100000000),
+        UINT64_MAX,
+        UINT64_C(0xffffffff80000000),
+        UINT64_C(0xffffffff7fffffff),
+        UINT64_C(0x123456789abcdef0),
+    };
+    static const uint8_t alu_ops[] = { 0x01u, 0x09u, 0x11u, 0x19u, 0x21u, 0x29u, 0x31u, 0x39u, 0x85u };
+    static const uint8_t sse_ops[] = { 0x10u, 0x58u, 0x5cu, 0x59u, 0x5eu };
+    static const int64_t addends[] = { 0, 8, -8, INT64_C(0x80000000), -INT64_C(0x80000001) };
+    const uint32_t disp_count = (uint32_t)(sizeof(disps) / sizeof(disps[0]));
+    const uint32_t imm_count = (uint32_t)(sizeof(imms) / sizeof(imms[0]));
+    for (uint32_t r = 0; r < 16u; r += 1)
+    {
+        for (uint32_t b = 0; b < 16u; b += 1)
+        {
+            for (uint32_t d = 0; d < disp_count; d += 1)
+            {
+                for (uint32_t z = 0; z < 4u; z += 1)
+                {
+                    x86_load(obj, r, b, disps[d], sizes[z], false);
+                    x86_load(obj, r, b, disps[d], sizes[z], true);
+                    x86_store(obj, b, disps[d], r, sizes[z]);
+                }
+                x86_lea(obj, r, b, disps[d]);
+            }
+            x86_mov_rr(obj, false, r, b);
+            x86_mov_rr(obj, true, r, b);
+            for (uint32_t o = 0; o < sizeof(alu_ops); o += 1)
+            {
+                x86_alu_rr(obj, false, alu_ops[o], r, b);
+                x86_alu_rr(obj, true, alu_ops[o], r, b);
+            }
+            x86_imul_rr(obj, false, r, b);
+            x86_imul_rr(obj, true, r, b);
+            x86_imul_rri(obj, false, r, b, 3);
+            x86_imul_rri(obj, true, r, b, 1000);
+            x86_shld_ri(obj, r, b, 7u);
+            x86_shrd_ri(obj, r, b, 9u);
+            for (uint32_t from = 1u; from <= 8u; from *= 2u)
+            {
+                x86_extend(obj, r, b, from, false);
+                x86_extend(obj, r, b, from, true);
+            }
+            for (uint32_t o = 0; o < sizeof(sse_ops); o += 1)
+            {
+                x86_sse_rr(obj, false, sse_ops[o], r, b);
+                x86_sse_rr(obj, true, sse_ops[o], r, b);
+            }
+            x86_ucomis(obj, false, r, b);
+            x86_ucomis(obj, true, r, b);
+            x86_cvtss2sd(obj, r, b);
+            x86_cvtsd2ss(obj, r, b);
+            for (uint32_t w = 0; w < 2u; w += 1)
+            {
+                x86_cvtsi2fp(obj, false, w != 0, r, b);
+                x86_cvtsi2fp(obj, true, w != 0, r, b);
+                x86_cvttfp2si(obj, false, w != 0, r, b);
+                x86_cvttfp2si(obj, true, w != 0, r, b);
+                x86_mov_xmm_gpr(obj, w != 0, true, r, b);
+                x86_mov_xmm_gpr(obj, w != 0, false, r, b);
+                x86_bsr(obj, w != 0, r, b);
+                x86_bsf(obj, w != 0, r, b);
+                x86_popcnt(obj, w != 0, r, b);
+            }
+            if (b != FREG_RSP)
+            {
+                x86_movsxd_sib4(obj, r, (r + 3u) & 15u, b);
+                for (uint32_t scale = 0; scale < 4u; scale += 1)
+                {
+                    x86_lea_sib(obj, r, (r + 5u) & 15u, b, scale, disps[(r + b + scale) % disp_count]);
+                }
+            }
+        }
+        for (uint32_t b = 0; b < 16u; b += 1)
+        {
+            for (uint32_t d = 0; d < disp_count; d += 1)
+            {
+                x86_sse_load(obj, false, r, b, disps[d]);
+                x86_sse_load(obj, true, r, b, disps[d]);
+                x86_sse_store(obj, false, b, disps[d], r);
+                x86_sse_store(obj, true, b, disps[d], r);
+            }
+        }
+        for (uint32_t d = 0; d < disp_count; d += 1)
+        {
+            for (uint32_t z = 0; z < 4u; z += 1)
+            {
+                for (uint32_t i = 0; i < imm_count; i += 1)
+                {
+                    x86_store_imm(obj, r, disps[d], imms[i], sizes[z]);
+                }
+            }
+        }
+        for (uint32_t w = 0; w < 2u; w += 1)
+        {
+            for (uint32_t i = 0; i < sizeof(wide) / sizeof(wide[0]); i += 1)
+            {
+                x86_mov_ri(obj, w != 0, r, wide[i]);
+            }
+            for (uint32_t ext = 0; ext < 8u; ext += 1)
+            {
+                for (uint32_t i = 0; i < imm_count; i += 1)
+                {
+                    x86_alu_ri(obj, w != 0, (uint8_t)ext, r, imms[i]);
+                }
+                x86_f7(obj, w != 0, (uint8_t)ext, r);
+                x86_shift_cl(obj, w != 0, (uint8_t)ext, r);
+                x86_shift_ri(obj, w != 0, (uint8_t)ext, r, 1u);
+                x86_shift_ri(obj, w != 0, (uint8_t)ext, r, 31u);
+                x86_shift_ri(obj, w != 0, (uint8_t)ext, r, 63u);
+            }
+            x86_bswap(obj, w != 0, r);
+        }
+        for (uint32_t cc = 0; cc < 16u; cc += 1)
+        {
+            x86_setcc_zext(obj, cc, r);
+        }
+        x86_push(obj, r);
+        x86_pop(obj, r);
+        x86_call_reg(obj, r);
+        x86_jmp_reg(obj, r);
+        x86_test_r8(obj, r);
+        x86_sse_zero(obj, r);
+        x86_mem_disp(obj, r, (r * 7u) & 15u, disps[r % disp_count]);
+        x86_rex(obj, (r & 1u) != 0, r, (r * 5u) & 15u, (r * 3u) & 15u, (r & 2u) != 0);
+        for (uint32_t s = 0; s < sym_count; s += 1)
+        {
+            for (uint32_t a = 0; a < sizeof(addends) / sizeof(addends[0]); a += 1)
+            {
+                x86_lea_sym(obj, r, syms[s], addends[a]);
+            }
+            x86_sse_load_rip(obj, (r & 1u) != 0, r, syms[s], (int64_t)r * 8);
+            x86_sse_xor_rip(obj, (r & 1u) == 0, r, syms[s], -(int64_t)r);
+            x86_mem_rip(obj, r, syms[s], R_X86_64_PC32, (int64_t)s);
+        }
+    }
+    // The frame's forms (a constant rbp base, which the emitters encode from templates), and a varying base, at every
+    // size the templates have and past them.
+    for (uint32_t r = 0; r < 16u; r += 1)
+    {
+        for (uint32_t d = 0; d < disp_count; d += 1)
+        {
+            for (uint32_t size = 0; size <= 17u; size += 1)
+            {
+                x86_load(obj, r, FREG_RBP, disps[d], size, false);
+                x86_load(obj, r, FREG_RBP, disps[d], size, true);
+                x86_store(obj, FREG_RBP, disps[d], r, size);
+                x86_load(obj, r, (r + d) & 15u, disps[d], size, (size & 1u) != 0);
+                x86_store(obj, (r + d + 3u) & 15u, disps[d], r, size);
+            }
+            x86_lea(obj, r, FREG_RBP, disps[d]);
+        }
+    }
+    for (uint32_t s = 0; s < sym_count; s += 1)
+    {
+        x86_call_sym(obj, syms[s]);
+    }
+    x86_ret(obj);
+    x86_leave(obj);
+    x86_cdq(obj);
+    x86_cqo(obj);
+    x86_rep_movsb(obj);
+    x86_rep_stosb(obj);
+    x86_ud2(obj);
+    x86_u8(obj, 0xa5u);
+    x86_u16(obj, 0xbeefu);
+    x86_u32(obj, 0xdeadbeefu);
+    x86_u64(obj, UINT64_C(0x0123456789abcdef));
+    // Jumps to labels bound before and after them, patched as a function's end patches them.
+    const uint32_t first = fast_label_new(obj);
+    fast_label_bind(obj, first);
+    const uint32_t later = fast_label_new(obj);
+    for (uint32_t cc = 0; cc < 16u; cc += 1)
+    {
+        x86_jcc_label(obj, cc, (cc & 1u) != 0 ? first : later);
+        x86_jmp_label(obj, (cc & 2u) != 0 ? later : first);
+    }
+    x86_ret(obj);
+    fast_label_bind(obj, later);
+    fast_obj_patch_func_jumps(obj);
+}
+
+// The forms' hash (FNV-1a, 64 bits) over the text and its relocations, in a PIC object and in one without, with symbols
+// of each kind lea_sym tells apart: undefined, defined with default visibility, hidden, local, a section's, weak.
+static uint64_t c_direct_test_emit_hash(void)
+{
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    FastArena arena;
+    const bool made = fast_arena_init(&arena, UINT64_C(32) * 1024u * 1024u, true);
+    bool ok = made;
+    for (uint32_t pic = 0; pic < 2u && ok; pic += 1)
+    {
+        FastObj* obj = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+        ok = obj != NULL && fast_obj_init(obj, &arena, pic != 0, true);
+        if (ok)
+        {
+            uint32_t syms[6];
+            syms[0] = fast_obj_add_sym(obj, "undefined", 9, STB_GLOBAL, STT_FUNC);
+            syms[1] = fast_obj_add_sym(obj, "exported", 8, STB_GLOBAL, STT_OBJECT);
+            obj->syms[syms[1]].section = FSEC_DATA;
+            syms[2] = fast_obj_add_sym(obj, "hidden", 6, STB_GLOBAL, STT_OBJECT);
+            obj->syms[syms[2]].section = FSEC_DATA;
+            obj->syms[syms[2]].visibility = STV_HIDDEN;
+            syms[3] = fast_obj_add_sym(obj, "local", 5, STB_LOCAL, STT_OBJECT);
+            obj->syms[syms[3]].section = FSEC_BSS;
+            syms[4] = obj->sec_sym_rodata;
+            syms[5] = fast_obj_add_sym(obj, "weak", 4, STB_WEAK, STT_FUNC);
+            c_direct_test_emit_forms(obj, syms, 6u);
+            ok = !obj->overflow;
+            const uint8_t* text = obj->text.data;
+            const uint32_t length = fast_text_offset(obj, obj->text_at);
+            for (uint32_t i = 0; i < length; i += 1)
+            {
+                hash = (hash ^ text[i]) * UINT64_C(0x100000001b3);
+            }
+            const uint8_t* relocations = (const uint8_t*)obj->rela_text.data;
+            const uint64_t relocation_bytes = (uint64_t)obj->rela_text.count * sizeof(Elf64_Rela);
+            for (uint64_t i = 0; i < relocation_bytes; i += 1)
+            {
+                hash = (hash ^ relocations[i]) * UINT64_C(0x100000001b3);
+            }
+            hash = (hash ^ length) * UINT64_C(0x100000001b3);
+        }
+    }
+    if (made)
+    {
+        fast_arena_destroy(&arena);
+    }
+    return ok ? hash : 0u;
+}
+
+// The hash as main's byte-at-a-time emitter wrote the forms (main 96d30523, before #3703 stored an instruction as
+// words): an encoding that changes fails here, where the corpus may have no unit with that form.
+#define BUSTER_DIRECT_EMIT_FORMS_HASH UINT64_C(0x168de542eaed9d7c)
+
+static bool c_direct_test_emit(void)
+{
+    const uint64_t hash = c_direct_test_emit_hash();
+    const bool ok = hash == BUSTER_DIRECT_EMIT_FORMS_HASH;
+    if (!ok)
+    {
+        fprintf(stderr, "test-direct: the emitter's forms hash to %016llx, not %016llx\n", (unsigned long long)hash, (unsigned long long)BUSTER_DIRECT_EMIT_FORMS_HASH);
+    }
+    return ok;
+}
+
 static int c_direct_unit_tests(void)
 {
     char obj_path[256];
@@ -5527,6 +6118,11 @@ static int c_direct_unit_tests(void)
         "struct S { int a : 3 __attribute__((packed)); int b; };\nint f(void) { return sizeof(struct S); }\n",
         "struct S { unsigned a : 3 __attribute__((mode(DI))); int b; };\nint f(void) { return sizeof(struct S); }\n",
         "struct S { int a : 3, b : 4 __attribute__((aligned(8))); };\nint f(void) { return sizeof(struct S); }\n",
+        // An __int128 bit-field (#3587), whose 16-byte unit main's direct path read at the wrong place and through 4 bytes:
+        // a member past its unit's first 64 bits, and a signed one read whole.
+        "struct B { unsigned __int128 a : 20; __int128 b : 40; int k; unsigned __int128 c : 3; };\n"
+        "int f(struct B* s) { if (s->c) { return 1; } return 0; }\n",
+        "struct B { unsigned __int128 a : 20; __int128 b : 40; };\n__int128 f(struct B* s) { return s->b; }\n",
         // `#define NAME digits` lines, which a fast path reads (#3596): a redefinition with other text, by such a line and
         // by another form, either way round; the predefines' __STDC__ (one such line) undefined and defined again; a
         // builtin's name.
@@ -5721,6 +6317,26 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
+    if (c_direct_test_emit())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the emitter's instruction forms\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_lists(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL a list's separators and closers\n");
+        failed += 1u;
+    }
+
     if (c_direct_test_lexer())
     {
         passed += 1u;
@@ -5881,6 +6497,16 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
+    if (c_direct_test_tobody(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL glibc's tolower and toupper, and __builtin_constant_p's operand (#3592)\n");
+        failed += 1u;
+    }
+
     if (c_direct_test_empty_loop_bodies(obj_path))
     {
         passed += 1u;
@@ -5888,6 +6514,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL a loop's empty body\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_noreturn(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL noreturn functions, function pointers against void * and __extension__ (#3592)\n");
         failed += 1u;
     }
 

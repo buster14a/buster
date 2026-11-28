@@ -4288,7 +4288,9 @@ single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an E
   (`call_stack` + `arg_buf`, zero recursion). `test-direct` lexes its cases at every offset of a block.
 - **Direct one-pass parser, type checker, and SysV AMD64 emitter (`c_direct_types.c`, `c_direct_cc.c`, `c_direct_x86.c`):**
   uses compact 32-bit `FastType` handles, AVX-512 `vpcmpeqd` 16-wide struct-member search (`<= 64` fields, hash table
-  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes, lazy `EFLAGS`
+  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes (each instruction
+  built in a register and stored as words with one cursor test, the frame's loads and stores from templates, #3703;
+  `test-direct` holds every form to main's earlier byte-at-a-time encoding by a hash), lazy `EFLAGS`
   comparisons (materialized by `fval_flush_flags` before any instruction that sets the flags, a conversion's or a
   bit-field's extraction included: a call's last argument can still be one while the earlier ones are converted,
   #3659), and a single-`writev` ELF64 writer (with `.eh_frame` unwind tables and `R_X86_64_REX_GOTPCRELX` for
@@ -4374,6 +4376,10 @@ single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an E
   these: 36.7 ms to 6.5 ms on the 9700X.
 - **Fail-closed fallback (`--no-direct` / `BUSTER_NO_DIRECT`):** any diagnostic, warning-sensitive construct, or
   unsupported flag/extension bails out silently without writing output so `c_checker_driver.c` runs the full pipeline.
+
+What one core can still gain there, and how one unit takes every core it is given, is
+[the direct path's redesign](direct-path-redesign.md): its budget, its three changes and their gates, with the front's
+text work prototyped on lanes.
 
 ### 9700X measurements
 
@@ -4705,6 +4711,8 @@ line-mode window each, and glibc's `strtod` read the 20 floating literals at the
 
 - [#2850](https://github.com/buster14a/buster/issues/2850): the design, its
   steps' claims and results.
+- [The direct path's redesign](direct-path-redesign.md): where `c_direct`'s
+  cycles go, what one core can reach, and a unit on every core.
 - [The node machine](node-machine.md) (#2524): the shadow this runs in, T's
   rules and columns, and the machine's own front.
 - [The all-core path](all-core-path.md) (#2536): the windows.
