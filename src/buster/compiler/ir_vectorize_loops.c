@@ -2863,8 +2863,7 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
     const uint32_t lanes = plan->lanes;
     const uint32_t itype = f->type[plan->induction];
     const bool masked = plan->masked;
-    // Without overlap or narrow-index guards a masked loop can start with its tail. Use a scalar loop below four
-    // elements and avoid making the partial-vector case run a full-width scalar remainder (#3479).
+    // Without overlap or narrow-index guards a masked loop can start with its tail as soon as it pays (#3479).
     const bool direct_tail = masked && plan->guards == 0 && plan->narrows == 0 && lanes > 4;
     const uint32_t entry = ir_vectorize_block(build);
     const uint32_t g = entry + 1;
@@ -2886,7 +2885,22 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         unwrapped = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, first, start, ge, BUSTER_IR_NONE);
     }
     const uint32_t step = ir_vectorize_const(build, itype, lanes);
-    const uint32_t minimum = direct_tail ? ir_vectorize_const(build, itype, 4) : step;
+    uint32_t short_minimum = 4;
+    if (direct_tail && plan->reductions == 1)
+    {
+        // On Zen 5 a masked dword min/max beats its scalar diamond from two elements.
+        // A byte comparison count reaches that point at three (#3479).
+        const IrVectorizeReduction reduction = work->reduction[0];
+        if (lanes == 16 && work->sizes[reduction.phi] == 2 && reduction.operation < BUSTER_IR_REDUCE_ADD)
+        {
+            short_minimum = 2;
+        }
+        else if (lanes == 64 && reduction.operation == BUSTER_IR_VECTORIZE_COUNT)
+        {
+            short_minimum = 3;
+        }
+    }
+    const uint32_t minimum = direct_tail ? ir_vectorize_const(build, itype, short_minimum) : step;
     const uint32_t threshold = ir_vectorize_row(build, IR_ADD, itype, 0, 0, first, minimum, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t fits = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, threshold, first, ge, BUSTER_IR_NONE);
     const uint32_t enough = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, bound, threshold, ge, BUSTER_IR_NONE);
