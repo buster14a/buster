@@ -76,6 +76,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `measure-node-machine [--shadow]` | `c_check_node_census.c`, `c_check_node_machine*.c` | [lowering](lowering.md#node-machine-census-2524) |
 | `measure-node-machine --shadow --facts`, `--facts-lean`, `--facts-loads`, `--facts-operators` | `c_check_node_machine_facts.c` | [lowering](lowering.md#the-fact-words-2850s-step-1) |
 | `measure-node-machine --shadow --facts-reads` | `c_check_node_machine_reads.c` | [lowering](lowering.md#what-reads-ts-record-2850s-step-2) |
+| `dev.sh build, paths, asm` | `tools/performance/dev.sh` | [hand-edit measurements](profiling.md#measuring-a-hand-edit) |
 | micro-architecture campaign (`run.sh`, `uarch test`) | `tools/microarch/run.sh`, `tools/microarch/uarch.c` | [microarch](microarch.md) |
 | `test-object-writer, benchmark-object-writer` | `object_writer.c` | [object-writer](object-writer.md) |
 | `test-oracle-cache, BUSTER_ORACLE_CACHE` | `oracle_cache.c` | [oracle-cache](oracle-cache.md) |
@@ -112,6 +113,7 @@ The original section titles are retained in their owning guides.
 
 - [C driver build-system integration](../cc-driver.md).
 - [The assembly sink (#1362)](driver.md#the-assembly-sink-1362).
+- [The direct path's diagnostics and `test-direct --differential` (#3577)](driver.md#the-direct-paths-diagnostics-3577).
 - [Early hosted feedback and reproductions (#1427)](ci.md#early-hosted-feedback-and-reproductions-1427).
 - [The merge queue](ci.md#the-merge-queue).
 - [Sharing the 9700X](ci.md#sharing-the-9700x).

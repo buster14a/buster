@@ -747,6 +747,7 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
         options.simd = true;
         options.flagged = true;
         options.widen = true;
+        options.construct = check_tier1_vector_construction(target->features);
         IrSroaResult split = { 0 };
         const IrCheck check = ir_optimize_sroa(&current, &lane->steps[5], scratch, options, &split);
         if (check.error == IR_OK && (split.split_slots != 0 || split.assembled != 0 || split.widened_slots != 0))
@@ -849,7 +850,7 @@ static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inlin
             .table_count = table_count,
         };
         IrVerifiedRevision revision = { 0 };
-        const CheckTier1Outcome outcome = check_tier1_passes(lane, &input, target, scalar, certify, NULL, &lane->steps[2], output, analyses, &revision, &summary.passes);
+        const CheckTier1Outcome outcome = check_tier1_passes(lane, &input, target, certify, NULL, &lane->steps[2], output, analyses, &revision, &summary.passes);
         built = outcome.stage == CHECK_TIER1_COMPILED;
         // The converted tables' values, from steps[6], which is emptied below, into the summary's arena.
         int32_t** values = built && summary.passes.tables_converted != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, int32_t*, table_count) : NULL;

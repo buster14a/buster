@@ -16,7 +16,7 @@
 // (pp_test_line_ends, #441): a "\r\n" counts at its '\n', so a query that ends at the '\n' counts no line end there.
 //
 // Layout: the random sources, the preparations and their comparison, the line pages, lines in units, the windows' cut
-// (pp_window_cut) against a byte-at-a-time one and on windows made by hand, the directives' places (pp_directive_places) against their twin, line
+// (pp_window_cut) against a byte-at-a-time one and on windows made by hand, the directives' places (pp_directive_places) against their source bits, line
 // ends at a query's end, and pp_test_windows.
 
 #include <stdint.h>
@@ -733,38 +733,52 @@ static uint64_t pp_window_test_cut_fixtures(uint64_t* checks)
     return failures;
 }
 
-// pp_directive_places against its twin: 0 to 300 words of every density (none, sparse, runs, more than 16 bits, all
-// ones), each output ending at a PROT_NONE page exactly where its places end, so that a store past them faults. Returns
-// the differences and adds the checks to `checks`.
+// The output must enumerate every set bit in order. Check each density from 0 to 64 in a noninitial word and mixtures
+// of words across group boundaries. Both the input and output end at guard pages so a loose load or store faults.
 static uint64_t pp_window_test_places(uint64_t* random, uint64_t* checks)
 {
     const uint64_t page_bytes = (uint64_t)sysconf(_SC_PAGESIZE);
-    // Room for 300 words of 64 places each, and a guard page.
-    const uint64_t room = (300 * 64 * sizeof(uint32_t) + page_bytes - 1) / page_bytes * page_bytes;
+    const uint64_t word_room = (300 * sizeof(uint64_t) + page_bytes - 1) / page_bytes * page_bytes;
+    const uint64_t place_room = (300 * 64 * sizeof(uint32_t) + page_bytes - 1) / page_bytes * page_bytes;
+    const uint64_t room = word_room + page_bytes + place_room;
     uint8_t* mapping = mmap(0, room + page_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    uint64_t failures = mapping == MAP_FAILED || mprotect(mapping + room, page_bytes, PROT_NONE) != 0;
-    static uint64_t words[300];
-    static uint32_t expected[300 * 64];
+    uint64_t failures = mapping == MAP_FAILED || mprotect(mapping + word_room, page_bytes, PROT_NONE) != 0 || mprotect(mapping + room, page_bytes, PROT_NONE) != 0;
     for (uint32_t word_count = 0; failures == 0 && word_count <= 300; word_count += word_count < 40 ? 1 : 13)
     {
-        for (uint32_t trial = 0; trial < 16; trial += 1)
+        uint64_t* words = (uint64_t*)(mapping + word_room) - word_count;
+        const uint32_t trials = word_count == 9 ? 16 + 65 : 16;
+        for (uint32_t trial = 0; trial < trials; trial += 1)
         {
             const uint32_t density = (uint32_t)(pp_window_test_random(random) % 6);
+            uint32_t count = 0;
             for (uint32_t w = 0; w < word_count; w += 1)
             {
                 const uint64_t r = pp_window_test_random(random);
                 const uint64_t s = pp_window_test_random(random);
                 words[w] = density == 0 ? 0 : density == 1 ? (r % 8 == 0 ? 1ull << (s % 64) : 0) : density == 2 ? r & s & pp_window_test_random(random)
                          : density == 3 ? r : density == 4 ? (r % 4 == 0 ? ~0ull : r % 4 == 1 ? 0 : r) : ~0ull >> (s % 64);
+                if (trial >= 16 && w == 8)
+                {
+                    words[w] = __builtin_rotateleft64(_bzhi_u64(UINT64_MAX, trial - 16), (unsigned)s);
+                }
+                count += (uint32_t)__builtin_popcountll(words[w]);
             }
-            const uint32_t count = pp_directive_places_scalar(words, word_count, expected);
             uint32_t* places = (uint32_t*)(mapping + room) - count;
+            if (count != 0)
+            {
+                memset(places, 0xFF, (size_t)count * sizeof(*places));
+            }
             const uint32_t vector = pp_directive_places(words, word_count, places);
-            const bool same = vector == count && memcmp(places, expected, (uint64_t)count * sizeof(uint32_t)) == 0;
+            bool same = vector == count;
+            for (uint32_t i = 0; same && i < count; i += 1)
+            {
+                const uint32_t place = places[i];
+                same = place / 64 < word_count && ((words[place / 64] >> (place % 64)) & 1) != 0 && (i == 0 || places[i - 1] < place);
+            }
             *checks += 1;
             if (!same && failures < 4 && !pp_test_quiet)
             {
-                printf("windows: the places of %u words of density %u: %u places, %u a bit at a time, or they differ\n", word_count, density, vector, count);
+                printf("windows: %u words, trial %u, density %u: returned %u places for %u set bits, or places differ\n", word_count, trial, density, vector, count);
             }
             failures += !same;
         }
@@ -1014,6 +1028,77 @@ static bool pp_test_line_ends(void)
 // ---------------------------------------------------------------------------------------------------------------------
 // pp_test_windows
 
+// Only the first and last bitmap pages need storage to check the end of the token ID space.
+static uint64_t pp_window_test_last_line_word(uint64_t* checks)
+{
+    const uint64_t last_word = UINT32_MAX / 64;
+    const uint64_t bytes = (last_word + 1) * sizeof(uint64_t);
+    uint64_t* lines = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (lines == MAP_FAILED)
+    {
+        return 1;
+    }
+    const uint32_t begin = UINT32_MAX & ~63u;
+    lines[0] = 1;
+    lines[last_word] = UINT64_C(1) << 61;
+    const bool found = pp_next_line(lines, UINT32_MAX, begin) == begin + 61;
+    const bool exhausted = pp_next_line(lines, UINT32_MAX, begin + 61) == UINT32_MAX;
+    const bool last = pp_next_line(lines, UINT32_MAX, UINT32_MAX - 1) == UINT32_MAX;
+    munmap(lines, bytes);
+    *checks += 3;
+    return !found + !exhausted + !last;
+}
+
+// Whole files and lexer windows now publish the same table. Check its columns against fixed token positions.
+static uint64_t pp_window_test_whole_directives(uint64_t* checks)
+{
+    static const uint32_t lengths[] = { 0, 66, 127, 128, 129, 511, 512, 513, 1024, 1025 };
+    Arena arena = arena_reserve(1024 * 1024);
+    if (arena.base == NULL)
+    {
+        return 1;
+    }
+    uint64_t failures = 0;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(lengths); i += 1)
+    {
+        const uint32_t n = lengths[i];
+        uint8_t kinds[1025] = { 0 };
+        uint32_t values[1025] = { 0 };
+        PPFileData data = { .kinds = kinds, .values = values, .token_count = n };
+        const uint32_t positions[] = { 0, 31, n >= 2 ? n - 2 : 0 };
+        const uint32_t names[] = { C_NAME_IF, C_NAME_ELSE, C_NAME_ENDIF };
+        const uint8_t directives[] = { PP_DIRECTIVE_IF, PP_DIRECTIVE_ELSE, PP_DIRECTIVE_ENDIF };
+        const uint32_t ends[] = { 15, positions[2], n };
+        const uint32_t next[] = { 1, 2, BUSTER_PP_NONE };
+        if (n != 0)
+        {
+            kinds[15] = C_TOKEN_NUMERIC_CONSTANT | BUSTER_C_TOKEN_START_OF_LINE;
+            kinds[16] = C_TOKEN_HASH;
+            for (uint32_t d = 0; d < 3; d += 1)
+            {
+                kinds[positions[d]] = C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE;
+                kinds[positions[d] + 1] = C_TOKEN_RAW_IDENTIFIER;
+                values[positions[d] + 1] = names[d];
+            }
+        }
+        arena.length = 0;
+        bool valid = pp_directive_table(&arena, &data) && data.directive_count == (n == 0 ? 0 : 3) && data.note_count == 0 && data.guard == 0;
+        for (uint32_t d = 0; valid && d < data.directive_count; d += 1)
+        {
+            valid = data.directive_hash[d] == positions[d] && data.directive_end[d] == ends[d] &&
+                    data.directive_kind[d] == directives[d] && data.directive_next[d] == next[d];
+        }
+        *checks += 1;
+        if (!valid)
+        {
+            fprintf(stderr, "whole-file directive table differs at %u tokens\n", n);
+            failures += 1;
+        }
+    }
+    arena_release(&arena);
+    return failures;
+}
+
 // BUSTER_PP_WINDOW_TEST_SOURCES sources from `seed`, each in one of five language modes (with C's raw strings and
 // without, digit separators or not, without "//" comments and digraphs, and with literal prefixes to split), prepared
 // whole by both kernels and in windows of several sizes, each window's line pages against a count a byte at a time.
@@ -1036,9 +1121,9 @@ static bool pp_test_windows(uint64_t seed)
     }
     uint64_t random = seed ^ 0x116116116ull;
     uint64_t line_end_checks = 0;
-    const uint64_t line_end_failures = pp_window_test_line_ends(&random, &line_end_checks) + pp_window_test_cut_fixtures(&line_end_checks);
+    const uint64_t line_end_failures = pp_window_test_line_ends(&random, &line_end_checks) + pp_window_test_cut_fixtures(&line_end_checks) + pp_window_test_last_line_word(&line_end_checks);
     uint64_t place_checks = 0;
-    const uint64_t place_failures = pp_window_test_places(&random, &place_checks);
+    const uint64_t place_failures = pp_window_test_places(&random, &place_checks) + pp_window_test_whole_directives(&place_checks);
     uint64_t failures = 0;
     uint64_t windowed = 0;
     uint64_t tokens = 0;
