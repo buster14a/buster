@@ -233,9 +233,11 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         if (op == IR_ADDRESS || op == IR_STACK_ADDR)
         {
             const uint32_t b_child = function->b[node];
+            const bool register_index = op == IR_ADDRESS && b_child < count && function->op[b_child] == IR_CONST &&
+                                        function->addresses[function->c[node]].offset == (int64_t)(int32_t)function->addresses[function->c[node]].offset;
             const uint32_t expected = op == IR_STACK_ADDR ? (tier1_select_stack_object(function, function->a[node]) ? (blocks[node] == 0 ? TIER1_BURS_OP_SLOT_X : TIER1_BURS_OP_SLOT) :
                                        tier1_select_overflow_area(function, function->a[node]) ? TIER1_BURS_OP_DIRECT : TIER1_BURS_OP_REG) :
-                                      !tier1_burs_displacement(function, node) ? TIER1_BURS_OP_REG :
+                                      !tier1_burs_displacement(function, node) ? (register_index ? TIER1_BURS_OP_DIRECT : TIER1_BURS_OP_REG) :
                                       b_child == BUSTER_IR_NONE ? TIER1_BURS_OP_ADDR_NOIDX :
                                       b_child < count && function->op[b_child] == IR_CONST ? TIER1_BURS_OP_ADDR_CIDX : TIER1_BURS_OP_ADDR_IDX;
             if (columns[0][node] != expected && check->mismatches < 8)
@@ -278,6 +280,28 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         {
             const bool folded = users[node] < count && tier1_select_load_folds(&forest, users[node], node);
             check->mismatches += class != (folded ? TIER1_BURS_OP_FLOAT_LOAD_F : TIER1_BURS_OP_FLOAT_LOAD_N);
+        }
+        if (op == IR_BITCAST && tier1_select_width(type) != 0 &&
+            tier1_select_width(function->type[function->a[node]]) == tier1_select_width(type) &&
+            ir_type_bits[function->type[function->a[node]]] == ir_type_bits[type])
+        {
+            check->mismatches += class != TIER1_BURS_OP_DIRECT;
+        }
+        if (ir_mask_type(type) && (op == IR_AND || op == IR_LOAD))
+        {
+            check->mismatches += class != (op == IR_AND ? TIER1_BURS_OP_MASK_AND : TIER1_BURS_OP_MASK_LOAD);
+        }
+        if (op == IR_STORE && ir_mask_type(function->type[function->b[node]]))
+        {
+            check->mismatches += class != TIER1_BURS_OP_MASK_STORE;
+        }
+        if (op == IR_ATOMIC_RMW && tier1_select_memory_width(type) != 0)
+        {
+            check->mismatches += class != TIER1_BURS_OP_DIRECT;
+        }
+        if (op == IR_ASM_RESULT && tier1_select_asm_supported(function, function->a[node]))
+        {
+            check->mismatches += class != TIER1_BURS_OP_DIRECT;
         }
         if (ir_vector_type(type) && op == IR_LOAD)
         {
@@ -372,6 +396,10 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
                 const Tier1BursRule* rule = &tier1_burs_rules[columns[3][node]];
                 check->mismatches += candidates.count != 1 || munched || rule->action != TIER1_BURS_ACTION_PLAIN ||
                                      rule->kind != candidates.patterns[0].rule;
+            }
+            if (class >= TIER1_BURS_OP_MASK_AND)
+            {
+                check->mismatches += candidates.count == 0 || munched || chosen != tier1_select_munch(&candidates);
             }
             if (class == TIER1_BURS_OP_DIRECT)
             {

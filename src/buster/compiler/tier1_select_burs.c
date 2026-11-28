@@ -23,10 +23,8 @@
 // - The plan builds the pattern of each node its code computes from that rule: tier1_select_candidates' candidate of the
 //   rule's kind (tier1_burs_pick), whose walks fill its fields. A node whose operator the grammar doesn't cover, or whose
 //   rule names a candidate the walks didn't make (a walk past BUSTER_TIER1_SELECT_WALK), takes maximal munch's
-//   (tier1_select_munch): the common fallback for what the tables don't cover. An address whose
-//   displacement doesn't fit 32 bits is no fold's: its class is the REG leaf's (the tests' tier1_burs_displacement), whose pattern is
-//   munch's, the one candidate it has (its constant index in a register, #141) or none, so that both paths take or refuse
-//   it alike. Classification, labeling and rule lookup are vector kernels; the tests check them against their definitions
+//   (tier1_select_munch): the common fallback for what the tables don't cover. An address with a constant index whose scaled displacement overflows
+//   can still take its index from a register if the base offset fits the machine displacement. Classification, labeling and rule lookup are vector kernels; the tests check them against their definitions
 //   (tier1_select_burs_test.c's equations, tier1_burs_displacement and tier1_select_stack_object). The cover is
 //   the cheapest the grammar has for each tree, and the grammar has every candidate the generator makes for the
 //   operators it covers, so it is never costlier than munch's in the grammar's cost: each pattern's structural bound on
@@ -149,6 +147,13 @@ typedef enum Tier1BursOperator
     TIER1_BURS_OP_FLOAT_CONVERT,
     TIER1_BURS_OP_FLOAT_CONVERT_LOAD,
     TIER1_BURS_OP_FLOAT_CONVERT_CONSTANT,
+    TIER1_BURS_OP_MASK_AND,
+    TIER1_BURS_OP_MASK_LOAD,
+    TIER1_BURS_OP_MASK_STORE,
+    TIER1_BURS_OP_VECTOR_OPERATION,
+    TIER1_BURS_OP_MASKED_LOAD,
+    TIER1_BURS_OP_MASKED_STORE,
+    TIER1_BURS_OP_FMA,
     TIER1_BURS_OPERATORS,
 } Tier1BursOperator;
 
@@ -217,6 +222,7 @@ typedef enum Tier1BursFamily
     TIER1_BURS_FAMILY_FLOAT_LOAD,
     TIER1_BURS_FAMILY_FLOAT_STORE,
     TIER1_BURS_FAMILY_FLOAT_BINARY,
+    TIER1_BURS_FAMILY_SIMD_ROOT,
     TIER1_BURS_FAMILY_COPY_TRUTH,
 } Tier1BursFamily;
 
@@ -227,6 +233,7 @@ typedef enum Tier1BursFamily
 typedef enum Tier1BursAction
 {
     TIER1_BURS_ACTION_NONE,
+    TIER1_BURS_ACTION_SIMD_ROOT,
     TIER1_BURS_ACTION_MUNCH,
     TIER1_BURS_ACTION_KIND,
     TIER1_BURS_ACTION_LEA_REGISTER,
@@ -275,7 +282,14 @@ struct Tier1BursPattern
 static const Tier1BursPattern tier1_burs_patterns[] = {
     // A value computed elsewhere: its own root's.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_REG, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_MUNCH, TIER1_RULE_NONE },
-    // An operand of this leaf stays a separate root. Its only candidate supplies its own cost and machine operands.
+    // Mask and vector roots may absorb a comparison, a load or an address when choosing their machine pattern.
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_MASK_LOGIC },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 1, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_MASK_LOAD },
+    { TIER1_BURS_STMT, TIER1_BURS_FAMILY_SIMD_ROOT, 2, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_MASK_STORE },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 3, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_VECTOR },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 4, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_FLOAT_LOAD },
+    { TIER1_BURS_STMT, TIER1_BURS_FAMILY_SIMD_ROOT, 5, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_FLOAT_STORE },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 6, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_FLOAT_FMA },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_DIRECT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     // The candidate generator uses the selected call kind to build ABI-specific operands and costs.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_CALL, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_CALL },
@@ -530,6 +544,9 @@ static bool tier1_burs_member(uint32_t family, uint32_t kinds, uint32_t op)
     {
     case TIER1_BURS_FAMILY_CALL:
         member = op == TIER1_BURS_OP_CALL + kinds;
+        break;
+    case TIER1_BURS_FAMILY_SIMD_ROOT:
+        member = op == TIER1_BURS_OP_MASK_AND + kinds;
         break;
     case TIER1_BURS_FAMILY_DIRECT:
         member = op == TIER1_BURS_OP_DIRECT;
@@ -837,7 +854,7 @@ static bool tier1_burs_build(uint8_t* working)
     for (uint32_t op = 0; op < TIER1_BURS_OPERATORS; op += 1)
     {
         tier1_burs_arity[op] = 0;
-        tier1_burs_goal[op] = op == TIER1_BURS_OP_STORE || op == TIER1_BURS_OP_FLOAT_STORE || op == TIER1_BURS_OP_CBR_ADJ ? TIER1_BURS_STMT : TIER1_BURS_REG;
+        tier1_burs_goal[op] = op == TIER1_BURS_OP_STORE || op == TIER1_BURS_OP_FLOAT_STORE || op == TIER1_BURS_OP_MASK_STORE || op == TIER1_BURS_OP_MASKED_STORE || op == TIER1_BURS_OP_CBR_ADJ ? TIER1_BURS_STMT : TIER1_BURS_REG;
     }
     for (uint32_t p = 0; builder.valid && p < BUSTER_TIER1_BURS_PATTERNS; p += 1)
     {
@@ -1071,12 +1088,9 @@ _Static_assert(sizeof(IrAddress) == 16 && offsetof(IrAddress, offset) == 0 && of
 _Static_assert(sizeof(IrSlot) == 16 && offsetof(IrSlot, size) == 0 && offsetof(IrSlot, alignment) == 8 && offsetof(IrSlot, type) == 12 && offsetof(IrSlot, flags) == 13,
     "IrSlot's layout, which tier1_burs_classify_vector gathers");
 
-// A floating == or !='s operator (#2922): FCMP_EQ, which a select takes by two cmovs where it is the select's condition
-// directly or through its I1 copy right after it, but the REG leaf's, as on #2791, where that select's values recur through
-// it (tier1_select_recurrent): the select tests its truth value, munch's TIER1_RULE_FLOAT_COMPARE, as
-// tier1_select_candidates makes no other candidate of it. Such a comparison's last user is the select or the copy, its
-// only one where the select may fold it (a tree child). The classifier's one case a lane at a time: the walk is candidate
-// generation's too. `users` is each single-use node's user.
+// A floating equality directly feeding a select, or feeding it through an I1 copy, can fold
+// into conditional moves. A select whose values recur through itself must read the materialized
+// comparison (#2791). Candidate generation uses the same bounded recurrence check.
 static __attribute__((noinline)) uint32_t tier1_burs_equality(const Tier1SelectForest* forest, const uint32_t* users, uint32_t node)
 {
     const IrFunction* function = forest->function;
@@ -1085,7 +1099,7 @@ static __attribute__((noinline)) uint32_t tier1_burs_equality(const Tier1SelectF
     const bool copied = first < count && function->op[first] == IR_COPY && function->type[first] == IR_I1 && function->a[first] == node && node + 1 == first;
     const uint32_t user = copied ? users[first] : first;
     const bool select = user < count && function->op[user] == IR_SELECT && function->a[user] == (copied ? first : node);
-    return select && tier1_select_recurrent(function, user) ? TIER1_BURS_OP_REG : TIER1_BURS_OP_FCMP_EQ;
+    return select && tier1_select_recurrent(function, user) ? TIER1_BURS_OP_DIRECT : TIER1_BURS_OP_FCMP_EQ;
 }
 
 // Initial class by IR opcode. The low values encode ALU indices plus one; zero leaves an operation
@@ -1466,6 +1480,9 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
                     covered |= large & (__mmask16)fits;
                 }
             }
+            // A constant index too large for disp32 is still a register index
+            // when the unscaled offset fits. Its one LEA folds neither operand.
+            result = _mm512_mask_mov_epi32(result, constant_index & offset_fits & ~covered, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
             const __mmask16 no_index = covered & _mm512_cmpeq_epi32_mask(b, none);
             result = _mm512_mask_mov_epi32(result, covered, _mm512_set1_epi32(TIER1_BURS_OP_ADDR_IDX));
             result = _mm512_mask_mov_epi32(result, no_index, _mm512_set1_epi32(TIER1_BURS_OP_ADDR_NOIDX));
@@ -1506,6 +1523,8 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         const __mmask16 truth = extension & adjacent & _mm512_cmpeq_epi32_mask(a_type, _mm512_set1_epi32(IR_I1));
         result = _mm512_mask_mov_epi32(result, extension, _mm512_set1_epi32(TIER1_BURS_OP_ZEXT_PLAIN));
         result = _mm512_mask_mov_epi32(result, truth, _mm512_set1_epi32(TIER1_BURS_OP_ZEXT_TRUTH));
+        const __mmask16 float_compare = _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(a_valid, a_type, floats), op, _mm512_set1_epi32(IR_FCMP));
+        result = _mm512_mask_mov_epi32(result, float_compare, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
         const __mmask16 ordered = b_valid & tier1_burs_types(a_valid, a_type, floats) & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_FCMP)) &
                                   _mm512_cmpge_epu32_mask(c, _mm512_set1_epi32(IR_LT)) & _mm512_cmple_epu32_mask(c, _mm512_set1_epi32(IR_GE));
         result = _mm512_mask_mov_epi32(result, ordered, _mm512_set1_epi32(TIER1_BURS_OP_FCMP_ORD));
@@ -1620,6 +1639,54 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             result = _mm512_mask_mov_epi32(result, x87, _mm512_set1_epi32(TIER1_BURS_OP_X87));
             result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(f80, op, _mm512_set1_epi32(IR_PHI)), _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
         }
+        // SIMD nodes' result and operand types distinguish mask operations from vector
+        // operations that return a mask or scalar. Ordinary integer functions have neither.
+        const __mmask16 mask_result = tier1_burs_types(active, type, BUSTER_IR_MASKS);
+        const __mmask16 mask_input = tier1_burs_types(a_valid, a_type, BUSTER_IR_MASKS);
+        const __mmask16 mask_stored = _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(b_valid, b_type, BUSTER_IR_MASKS), op, _mm512_set1_epi32(IR_STORE));
+        if ((mask_result | mask_input | mask_stored) != 0 || forest->vectors)
+        {
+            static const uint8_t mask_classes[BUSTER_IR_OP_TABLE] = {
+                [IR_CONST] = TIER1_BURS_OP_DIRECT, [IR_UNDEF] = TIER1_BURS_OP_DIRECT, [IR_COPY] = TIER1_BURS_OP_DIRECT,
+                [IR_OR] = TIER1_BURS_OP_DIRECT, [IR_XOR] = TIER1_BURS_OP_DIRECT, [IR_NOT] = TIER1_BURS_OP_DIRECT,
+                [IR_PHI] = TIER1_BURS_OP_DIRECT, [IR_BITCAST] = TIER1_BURS_OP_DIRECT, [IR_AND] = TIER1_BURS_OP_MASK_AND,
+                [IR_LOAD] = TIER1_BURS_OP_MASK_LOAD, [IR_VCMP] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_INTRINSIC] = TIER1_BURS_OP_VECTOR_OPERATION,
+            };
+            static const uint8_t vector_classes[BUSTER_IR_OP_TABLE] = {
+                [IR_COPY] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_NOT] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_AND] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_OR] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_XOR] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_SHL] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_LSHR] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_ASHR] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_FADD] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_FSUB] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_FMUL] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_FDIV] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_FMA] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_SITOFP] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_UITOFP] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_FPTOSI] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_FPTOUI] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_VCMP] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_VSELECT] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_INTRINSIC] = TIER1_BURS_OP_VECTOR_OPERATION, [IR_GATHER] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_SCATTER] = TIER1_BURS_OP_VECTOR_OPERATION,
+                [IR_MASKED_LOAD] = TIER1_BURS_OP_MASKED_LOAD, [IR_MASKED_STORE] = TIER1_BURS_OP_MASKED_STORE,
+                [IR_COMPRESS_STORE] = TIER1_BURS_OP_MASKED_STORE,
+            };
+            const __m512i mask_class = _mm512_maskz_cvtepu8_epi32(mask_result, _mm512_castsi512_si128(_mm512_permutex2var_epi8(
+                    _mm512_loadu_si512(mask_classes), index, _mm512_loadu_si512(mask_classes + 64))));
+            result = _mm512_mask_mov_epi32(result, _mm512_cmpneq_epi32_mask(mask_class, _mm512_setzero_si512()), mask_class);
+            result = _mm512_mask_mov_epi32(result, mask_stored, _mm512_set1_epi32(TIER1_BURS_OP_MASK_STORE));
+            const __mmask16 mask_bits = _mm512_mask_cmpeq_epi32_mask(mask_input & tier1_burs_types(active, type, BUSTER_IR_INTS), op, _mm512_set1_epi32(IR_BITCAST));
+            result = _mm512_mask_mov_epi32(result, mask_bits, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+            if (forest->vectors)
+            {
+                const __mmask16 vectors = tier1_burs_types(active, type, BUSTER_IR_VECTORS) | tier1_burs_types(a_valid, a_type, BUSTER_IR_VECTORS) |
+                                          tier1_burs_types(b_valid, b_type, BUSTER_IR_VECTORS);
+                const __mmask16 unclaimed = _mm512_mask_cmpeq_epi32_mask(vectors, result, _mm512_set1_epi32(TIER1_BURS_OP_REG));
+                const __m512i vector_class = _mm512_maskz_cvtepu8_epi32(unclaimed, _mm512_castsi512_si128(_mm512_permutex2var_epi8(
+                    _mm512_loadu_si512(vector_classes), index, _mm512_loadu_si512(vector_classes + 64))));
+                result = _mm512_mask_mov_epi32(result, _mm512_cmpneq_epi32_mask(vector_class, _mm512_setzero_si512()), vector_class);
+            }
+        }
+        // Same-width bitcasts in general registers copy their bits. Pointers and
+        // I64 use the same representation even when their IR types differ.
+        const __mmask16 same = _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(active & a_valid, type, width4), type, a_type);
+        const __mmask16 qwords = tier1_burs_types(tier1_burs_types(a_valid, a_type, width8), type, width8);
+        result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(same | qwords, op, _mm512_set1_epi32(IR_BITCAST)), _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+        result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(active, type, memory), op, _mm512_set1_epi32(IR_ATOMIC_RMW)), _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+        result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(floating, op, _mm512_set1_epi32(IR_FMA)), _mm512_set1_epi32(TIER1_BURS_OP_FMA));
         _mm512_mask_storeu_epi32(classes + first, active, result);
         // A floating == or != (#2922): tier1_burs_equality's, whose select's recurrence is tier1_select_recurrent's
         // bounded walk, which candidate generation shares (#3450's record has its census).
@@ -1650,7 +1717,21 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         const uint32_t remaining = count - first;
         const __mmask16 active = remaining >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1);
         const __m512i node = _mm512_add_epi32(_mm512_set1_epi32((int)first), positions);
-        const __m512i class = _mm512_maskz_loadu_epi32(active, classes + first);
+        __m512i class = _mm512_maskz_loadu_epi32(active, classes + first);
+        const __mmask16 unresolved = _mm512_mask_cmpeq_epi32_mask(active, class, _mm512_set1_epi32(TIER1_BURS_OP_REG));
+        if (function->asm_body_count != 0 && unresolved != 0)
+        {
+            // All call nodes now have an ABI class. A projection of a supported
+            // inline assembly call takes the one declared result register.
+            const __m512i op = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(unresolved, function->op + first));
+            const __mmask16 projection = _mm512_mask_cmpeq_epi32_mask(unresolved, op, _mm512_set1_epi32(IR_ASM_RESULT));
+            const __m512i source = _mm512_maskz_loadu_epi32(projection, function->a + first);
+            const __mmask16 present = _mm512_mask_cmplt_epu32_mask(projection, source, _mm512_set1_epi32((int)count));
+            const __m512i producer = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), present, source, classes, 4);
+            const __mmask16 supported = _mm512_mask_cmpeq_epi32_mask(present, producer, _mm512_set1_epi32(TIER1_BURS_OP_CALL_ASM));
+            class = _mm512_mask_mov_epi32(class, supported, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+            _mm512_mask_storeu_epi32(classes + first, supported, class);
+        }
         const __m512i block = _mm512_maskz_loadu_epi32(active, forest->blocks + first);
         const __m512i arity = _mm512_and_si512(_mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, class, tier1_burs_arity, 1), byte);
         for (uint32_t position = 0; position < 2; position += 1)
@@ -1755,8 +1836,23 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
         {
         case TIER1_BURS_ACTION_KIND:
             match = pattern->rule == rule->kind ||
+                    (candidates->count == 1 && pattern->rule == TIER1_RULE_SELECT &&
+                     (rule->kind == TIER1_RULE_SELECT_COMPARE || rule->kind == TIER1_RULE_FLOAT_SELECT_COMPARE)) ||
                     (candidates->count == 1 && (rule->kind == TIER1_RULE_LOAD_OPERAND || rule->kind == TIER1_RULE_LOAD_ADDRESS));
             break;
+        case TIER1_BURS_ACTION_SIMD_ROOT:
+        {
+            // Mask logic may absorb a vector comparison. Mask memory and FMA may
+            // absorb an address or a load. Vector forms retain the first equal cover.
+            const bool alternate = (rule->kind == TIER1_RULE_MASK_LOGIC && pattern->rule == TIER1_RULE_VECTOR) ||
+                                   (rule->kind == TIER1_RULE_MASK_LOAD && pattern->rule == TIER1_RULE_MASK_LOAD_ADDRESS) ||
+                                   (rule->kind == TIER1_RULE_MASK_STORE && pattern->rule == TIER1_RULE_MASK_STORE_ADDRESS) ||
+                                   (rule->kind == TIER1_RULE_FLOAT_FMA && pattern->rule == TIER1_RULE_FLOAT_FMA_LOAD);
+            match = (pattern->rule == rule->kind || alternate) &&
+                    (chosen == UINT32_MAX || pattern->fold_count > candidates->patterns[chosen].fold_count ||
+                     (alternate && pattern->rule != TIER1_RULE_VECTOR && pattern->fold_count == candidates->patterns[chosen].fold_count && candidates->patterns[chosen].rule == rule->kind));
+            break;
+        }
         case TIER1_BURS_ACTION_LEA_REGISTER:
             match = pattern->rule == TIER1_RULE_LEA_ADD && pattern->values[1] != BUSTER_IR_NONE;
             break;
@@ -1832,7 +1928,7 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
             break;
         }
         // The first match, or for a load, a store and a walked copy, a later walked one over an earlier plain one.
-        const bool walked = (rule->action >= TIER1_BURS_ACTION_SIGNED_BITS && rule->action <= TIER1_BURS_ACTION_FLOAT_BLEND) ||
+        const bool walked = rule->action == TIER1_BURS_ACTION_SIMD_ROOT || (rule->action >= TIER1_BURS_ACTION_SIGNED_BITS && rule->action <= TIER1_BURS_ACTION_FLOAT_BLEND) ||
                             rule->action == TIER1_BURS_ACTION_SIGNED_PRODUCT || rule->action == TIER1_BURS_ACTION_NARROW || rule->action == TIER1_BURS_ACTION_FLOAT_ADDRESS || rule->action == TIER1_BURS_ACTION_LOAD || rule->action == TIER1_BURS_ACTION_STORE || rule->action == TIER1_BURS_ACTION_STORE_IMMEDIATE ||
                             rule->action == TIER1_BURS_ACTION_WALKED_COPY || rule->action == TIER1_BURS_ACTION_ALLOCATION;
         chosen = match && (chosen == UINT32_MAX || walked) ? p : chosen;
