@@ -240,6 +240,18 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             const bool folded = users[node] < count && tier1_select_load_folds(&forest, users[node], node);
             check->mismatches += class != (folded ? TIER1_BURS_OP_FLOAT_LOAD_F : TIER1_BURS_OP_FLOAT_LOAD_N);
         }
+        if (ir_vector_type(type) && op == IR_LOAD)
+        {
+            check->mismatches += class != TIER1_BURS_OP_FLOAT_LOAD_N;
+        }
+        if (op == IR_STORE && ir_vector_type(function->type[function->b[node]]))
+        {
+            check->mismatches += class != TIER1_BURS_OP_FLOAT_STORE;
+        }
+        if (ir_vector_type(type) && (op == IR_VCONST || op == IR_UNDEF || op == IR_PHI))
+        {
+            check->mismatches += class != TIER1_BURS_OP_DIRECT;
+        }
         if (plain)
         {
             check->mismatches += class != TIER1_BURS_OP_DIRECT;

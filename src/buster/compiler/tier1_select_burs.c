@@ -1320,6 +1320,20 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         result = _mm512_mask_mov_epi32(result, store, _mm512_set1_epi32(TIER1_BURS_OP_STORE));
         const __mmask16 float_store = tier1_burs_types(b_valid, b_type, floats) & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_STORE));
         result = _mm512_mask_mov_epi32(result, float_store, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_STORE));
+        if (forest->vectors)
+        {
+            // Vector and floating transfers share the same plain and walked addresses. A vector
+            // load stays a register child of its consumer; the floating arithmetic folds scalar lanes.
+            const __mmask16 vector_result = tier1_burs_types(active, type, BUSTER_IR_VECTORS);
+            const __mmask16 vector_load = _mm512_mask_cmpeq_epi32_mask(vector_result, op, _mm512_set1_epi32(IR_LOAD));
+            const __mmask16 vector_store = _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(b_valid, b_type, BUSTER_IR_VECTORS), op, _mm512_set1_epi32(IR_STORE));
+            const __mmask16 vector_leaf = vector_result & (_mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_VCONST)) |
+                                                           _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_UNDEF)) |
+                                                           _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_PHI)));
+            result = _mm512_mask_mov_epi32(result, vector_load, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_LOAD_N));
+            result = _mm512_mask_mov_epi32(result, vector_store, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_STORE));
+            result = _mm512_mask_mov_epi32(result, vector_leaf, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+        }
         // Addresses by their index, where their displacement fits (tier1_burs_displacement): the offset, which an index
         // that isn't a constant leaves alone, and a constant index's scaled value added. Where the constant or the offset
         // doesn't fit 32 bits, which may still sum to a displacement that does, the exact 64-bit arithmetic below decides.
