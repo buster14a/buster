@@ -21,15 +21,10 @@
 //   of the children's representers' transition returns the subtree state and the rule for this root. A parent uses
 //   only the subtree state, even when the root rule takes an operand already materialized in a register.
 // - The plan builds the pattern of each node its code computes from that rule: tier1_select_candidates' candidate of the
-//   rule's kind (tier1_burs_pick), whose walks fill its fields. A node whose operator the grammar doesn't cover, or whose
-//   rule names a candidate the walks didn't make (a walk past BUSTER_TIER1_SELECT_WALK), takes maximal munch's
-//   (tier1_select_munch): the common fallback for what the tables don't cover. An address with a constant index whose scaled displacement overflows
-//   can still take its index from a register if the base offset fits the machine displacement. Classification, labeling and rule lookup are vector kernels; the tests check them against their definitions
-//   (tier1_select_burs_test.c's equations, tier1_burs_displacement and tier1_select_stack_object). The cover is
-//   the cheapest the grammar has for each tree, and the grammar has every candidate the generator makes for the
-//   operators it covers, so it is never costlier than munch's in the grammar's cost: each pattern's structural bound on
-//   its records, not the records the consumer writes (docs/tier1-selection.md has an addition of two loads, which is
-//   cheaper but a record longer as a lea of their registers than as an add from memory).
+//   rule's kind (tier1_burs_pick), whose walks fill its fields. The selector reports unsupported when there is no
+//   candidate for that rule. An address whose scaled constant index overflows the displacement can still use an
+//   index register. The fixture oracle checks each ordered candidate list and winner, and the selector suite
+//   checks the resulting plans, costs and native executions.
 
 #include <stdio.h>
 #include <sys/mman.h>
@@ -229,12 +224,12 @@ typedef enum Tier1BursFamily
 // What the plan takes as a root's pattern (tier1_burs_pick): the candidate of `kind`, with LEA_ADD's of a register or of
 // a displacement apart; a load's or a store's walked address where it has one, a store's of a register and of its constant
 // as the immediate (#2554) apart; a conversion's walked copy; a truth
-// value's folded comparison; a node's own first candidate; or munch's choice.
+// value's folded comparison; or a node's own first candidate. The register leaf represents a materialized operand.
 typedef enum Tier1BursAction
 {
     TIER1_BURS_ACTION_NONE,
     TIER1_BURS_ACTION_SIMD_ROOT,
-    TIER1_BURS_ACTION_MUNCH,
+    TIER1_BURS_ACTION_REGISTER_LEAF,
     TIER1_BURS_ACTION_KIND,
     TIER1_BURS_ACTION_LEA_REGISTER,
     TIER1_BURS_ACTION_LEA_IMMEDIATE,
@@ -281,7 +276,7 @@ struct Tier1BursPattern
 // nothing, its root's candidate paying for what it folds.
 static const Tier1BursPattern tier1_burs_patterns[] = {
     // A value computed elsewhere: its own root's.
-    { TIER1_BURS_REG, TIER1_BURS_FAMILY_REG, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_MUNCH, TIER1_RULE_NONE },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_REG, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_REGISTER_LEAF, TIER1_RULE_NONE },
     // Mask and vector roots may absorb a comparison, a load or an address when choosing their machine pattern.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_MASK_LOGIC },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 1, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_MASK_LOAD },
@@ -466,7 +461,7 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
 // (burg's generator fails on such a grammar; Proebsting, 1995). Within one node's choice, the alternatives that read a
 // saturated cost read it at the same child, so they differ by what they fold of their other children, which the bound
 // keeps. The generated counts depend on the grammar and test-tier1-select prints them. Going past a table's bound makes
-// tier1_select_initialize fail and build.sh's bake with it. The tests compare every cover's cost with munch's.
+// tier1_select_initialize fail and build.sh's bake with it.
 #define BUSTER_TIER1_BURS_BOUND 8u
 // The tables' bounds: the generator fails past them, which tier1_select_initialize reports.
 #define BUSTER_TIER1_BURS_MAX_STATES 1088u
@@ -1835,14 +1830,12 @@ static void tier1_burs_label_vector(uint32_t maximum_depth, const uint32_t* leve
     }
 }
 
-// The candidate of `node` that its rule names (Tier1BursAction): its index in `candidates`, or munch's choice where the
-// rule names none or the walks didn't make the one it names, which *munched says.
-static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_t rule_index, bool* munched)
+// Select the legal encoding named by the root production. UINT32_MAX leaves the node unsupported.
+static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_t rule_index)
 {
     const Tier1BursRule* rule = &tier1_burs_rules[rule_index < tier1_burs_rule_count ? rule_index : 0];
     if (rule->action == TIER1_BURS_ACTION_PLAIN)
     {
-        *munched = candidates->count == 0;
         return candidates->count != 0 ? 0 : UINT32_MAX;
     }
     uint32_t chosen = UINT32_MAX;
@@ -1964,7 +1957,6 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
             }
         }
     }
-    *munched = chosen == UINT32_MAX;
-    return chosen != UINT32_MAX ? chosen : candidates->count != 0 ? tier1_select_munch(candidates) : UINT32_MAX;
+    return chosen;
 }
 #endif

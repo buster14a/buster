@@ -3803,14 +3803,14 @@ static uint32_t tier1_select_fixed(const Tier1SelectHoles* holes, X86Instruction
 // its operation, width as its exact memory width and source_width as its destination width (4 or 8). A zero extension
 // of a canonical integer selects COPY instead, with canonical width and the source width retained; COPY of a narrow
 // source carries that width only when tier1_select_canonical certified it, and any other COPY leaves source_width zero.
-// A COPY's source_width is the plan's record of that certificate, which both paths' plans must agree on; the emitter
+// A COPY's source_width records that certificate in the returned plan. The emitter
 // doesn't read it, since a copy in its own register is nothing at every width (#1116, tier1_select_expand).
 // A store with compare_immediate (#2554) stores `immediate`, its constant's bits, rather than a register: its values[2]
 // is NONE. A comparison with compare_memory reads values[1:2] as its address's base/index, and values[0] as the other register
 // (NONE for a memory/immediate comparison). Its width is the exact access width; its predicate already accounts for
 // operand swapping or a zero extension removed from the load. Its frame object is patched into the CMP, not SETcc/JMP.
-// `fold_count` counts the nodes the pattern computes itself rather than reads (maximal munch's rank): which nodes the
-// code leaves out follows from what the chosen patterns read (tier1_select_plan). For TIER1_RULE_ADDRESS,
+// `fold_count` counts the nodes the pattern computes itself. The operands of the chosen patterns determine
+// which nodes the code leaves out (tier1_select_plan). For TIER1_RULE_ADDRESS,
 // TIER1_RULE_LOAD, TIER1_RULE_LOAD_ADDRESS, TIER1_RULE_LOAD_OPERAND, TIER1_RULE_STORE, TIER1_RULE_STORE_ADDRESS and a
 // mask's TIER1_RULE_MASK_LOAD_ADDRESS and TIER1_RULE_MASK_STORE_ADDRESS (#179), `stack_object` is BUSTER_IR_NONE, or the
 // frame object the address walk reached, whose offset the consumer adds to the
@@ -3896,8 +3896,7 @@ struct Tier1SelectPlan
     // Candidate construction's working costs (tier1_select_pattern_cost). Both production paths build most patterns
     // before their tree children's (the walk back), so a tree child's cost is included only where its pattern was made
     // first; a covered node's unbuilt pattern has cost 0. The BURS tables choose the cover independently of this column,
-    // and estimated_cost sums the selected patterns' intrinsic costs. The tests' maximal-munch reference builds children
-    // first, so its column contains complete subtree costs.
+    // and estimated_cost sums the selected patterns' intrinsic costs.
     // Working the subtree costs out again children first took selection on the frozen sqlite3.c from 222.9 core cycles
     // per IR instruction to 241.3 (the 9700X, #1117's review), for a column nothing reads; a consumer that needs them on
     // either production path works them out so.
@@ -4091,7 +4090,7 @@ static uint32_t tier1_select_narrow_width(uint32_t type)
 
 #include "tier1_select_ranges.c"
 
-// Compact, monotone range facts, shared by both selection paths. Unknown is the type's full width. Starting there
+// Compact, monotone range facts for classification and pattern generation. Unknown is the type's full width. Starting there
 // (including at phis) is essential: a loop must never prove its own invariant from an optimistic backedge. Bounded
 // sweeps handle forward block references too; facts not reached within the bound remain conservative.
 static void tier1_select_known_bits_passes(const IrFunction* function, const uint32_t* blocks, uint16_t* known, bool seed)
@@ -5660,7 +5659,7 @@ static inline __attribute__((always_inline)) void tier1_select_add_comparison(co
 // results through phis alone (`best = select(p[i] == t, i, best)`) fuses: its chain is the two cmovs, which the 9700X
 // runs at the loop's pace, faster than the truth value's longer sequence (docs/tier1-selection.md). Its condition isn't
 // walked: two cmovs shorten the comparison's path to the result. A row reached through an operation is walked again
-// where an earlier visit reached it through phis alone. Both selection paths ask it of the same select
+// where an earlier visit reached it through phis alone. Classification and candidate generation query the same select
 // (tier1_select_candidates and tier1_burs_equality), the scalar rare case of the classifiers.
 static __attribute__((noinline)) bool tier1_select_recurrent(const IrFunction* function, uint32_t select)
 {
@@ -5911,8 +5910,8 @@ static bool tier1_select_first_leaf(const IrFunction* function, const uint32_t* 
 // function's leaves, in `scratch`, which the plan keeps until it is made; and each forwarded extension's operand (#2843),
 // which precedes it, so dominates its users, and holds its value. Null where no leaf has either. The first precedes the
 // others in their block, so it dominates their users, and a leaf is pure, so it is their value. The vector path finds
-// the leaves 64 nodes at a time (tier1_select_leaves_mask); the table's inserts, a function's few leaves', are scalar on
-// either path, in the nodes' order, so both make the same column.
+// the leaves 64 nodes at a time (tier1_select_leaves_mask); the table records a function's few leaves
+// in node order, so subsequent symbols find the first definition.
 static const uint32_t* tier1_select_symbol_firsts(const IrFunction* function, const uint32_t* blocks, const uint32_t* uses, const uint16_t* known, const uint8_t* canonical, Arena* scratch, bool* ok)
 {
     const uint32_t count = function->instruction_count;
@@ -6197,13 +6196,7 @@ static Tier1SelectRule tier1_select_call_rule(const IrFunction* function, uint32
     return tier1_select_call_supported(function, node) ? TIER1_RULE_CALL : TIER1_RULE_NONE;
 }
 
-// Inlined at each of its two calls, the test reference's batch (tier1_select_cover_munch) and the bottom-up path's pattern
-// (tier1_select_burs_pattern), and so are its helpers (tier1_select_add_candidate, tier1_select_memory,
-// tier1_select_load_folds), whose inlining clang decided by their callers. With a second caller, clang outlined it, its
-// 356 bytes returned through memory, and inlined fewer of its helpers: the former scalar maximal-munch path took 304 core cycles
-// per IR instruction on the frozen sqlite3.c and 841 instructions, against 274 and 747 before the second caller and 276
-// and 752 inlined by force, in tier1_select_cover_munch (benchmark-tier1-select-source, the 9700X). One copy out of line
-// for both calls took 300 and 815.
+// Enumerate the legal encodings for one node in their stable tie order.
 static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_candidates(const Tier1SelectForest* forest, uint32_t node, Tier1SelectRule call_rule)
 {
     const IrFunction* function = forest->function;
@@ -6386,8 +6379,8 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
             if (c == BUSTER_IR_INTRINSIC_SHUFFLE && tier1_select_shuffle_constant(function, b, vector_width, &shuffle, &shuffle_immediate))
             {
                 // A shuffle by a constant that a byte shuffle by an immediate's indices are (vpshufd, vpshuflw, vpshufhw,
-                // vpslldq, vpsrldq): that form alone, which leaves the constant unused, first, as the bottom-up path's rule
-                // takes its kind's first candidate (tier1_burs_pick) and munch's ranks tie.
+                // vpslldq, vpsrldq): that form alone, which leaves the constant unused, first, because tier1_burs_pick
+                // takes the first candidate of the selected kind.
                 Tier1SelectPattern immediate = base;
                 immediate.operation = BUSTER_TIER1_PERMUTE_SHUFFLE_IMMEDIATE;
                 immediate.condition = (uint8_t)shuffle;
@@ -6596,8 +6589,8 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         else if (vector_width != 0 && op == IR_INTRINSIC && c == BUSTER_IR_INTRINSIC_SHIFT)
         {
             // A shift by a scalar count (#1840): where the count is a constant, by the immediate form alone, which leaves
-            // the count unused, first, as the bottom-up path's rule takes its kind's first candidate (tier1_burs_pick) and
-            // munch's ranks tie; and by the count's register, vmovd and the shift.
+            // the count unused, first, because tier1_burs_pick takes the first candidate of the selected kind.
+            // The register-count form then offers vmovd and the shift.
             base.rule = TIER1_RULE_VECTOR;
             base.width = (uint8_t)vector_width;
             base.scale = BUSTER_TIER1_VECTOR_SHIFT;
@@ -7978,7 +7971,7 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         // with that value, as clang computes `c && x` and `c || y` as integers. The condition's register holds its 0 or 1
         // in all 64 bits (an I1's canonical storage), and the value's known bits say it is 0 or 1, so the operation at the
         // select's width is its value, its bits past an I32's too where its storage facts claim them (both arms').
-        // First, so that munch's tie with the select (no fold where the constant is shared) takes it.
+        // Keep this candidate first for a shared constant, where the select folds no nodes.
         uint64_t constant = 2;
         const bool truth = function->type[a] == IR_I1 && forest->canonical != 0 && (forest->canonical[a] & BUSTER_TIER1_STORAGE_ZERO) != 0 && forest->known_bits != 0;
         const bool conjunction = truth && tier1_select_constant(function, c, &constant) && constant == 0 && b < function->instruction_count &&
@@ -8197,142 +8190,30 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
     return candidates;
 }
 
-// Maximal munch: most covered nodes first. A switch fixes ties independently of minimum-cost selection. This is both
-// paths' fallback outside the BURS grammar and the tests' independent reference cover. Both prefer a power-of-two
-// multiply's shift to its three-operand immediate IMUL (#1217's latency penalty). A
-// division by a register ranks below every rule for a constant divisor, which covers its constant even where the
-// constant has other uses (and so doesn't count among the folds), as the costed cover always prefers them.
-static inline __attribute__((always_inline)) uint32_t tier1_select_munch(const Tier1SelectCandidates* candidates)
-{
-    uint32_t chosen = 0;
-    uint32_t priority = 0;
-    for (uint32_t p = 0; p < candidates->count; p += 1)
-    {
-        const Tier1SelectPattern* pattern = &candidates->patterns[p];
-        uint32_t rank = 0;
-        switch (pattern->rule)
-        {
-        case TIER1_RULE_DIVIDE:
-            rank = 0;
-            break;
-        case TIER1_RULE_MULTIPLY_SHIFT:
-            rank = 9;
-            break;
-        case TIER1_RULE_LEA_SHIFT:
-        case TIER1_RULE_BRANCH_COMPARE:
-        case TIER1_RULE_SELECT_COMPARE:
-        case TIER1_RULE_LOAD_ADDRESS:
-        case TIER1_RULE_STORE_ADDRESS:
-        case TIER1_RULE_MASK_LOAD_ADDRESS:
-        case TIER1_RULE_MASK_STORE_ADDRESS:
-        case TIER1_RULE_FLOAT_BRANCH_COMPARE:
-        case TIER1_RULE_FLOAT_SELECT_COMPARE:
-        case TIER1_RULE_FLOAT_LOAD_ADDRESS:
-        case TIER1_RULE_FLOAT_STORE_ADDRESS:
-            rank = 8;
-            break;
-        case TIER1_RULE_LOAD_OPERAND:
-        case TIER1_RULE_FLOAT_LOAD_OPERAND:
-        case TIER1_RULE_FLOAT_CONVERT_LOAD:
-        case TIER1_RULE_FLOAT_FMA_LOAD:
-            rank = 7;
-            break;
-        case TIER1_RULE_MULTIPLY_LEA:
-            rank = 6;
-            break;
-        case TIER1_RULE_IMMEDIATE:
-        case TIER1_RULE_COMPARE_IMMEDIATE:
-            rank = 5;
-            break;
-        case TIER1_RULE_LEA_ADD:
-            rank = 4;
-            break;
-        case TIER1_RULE_COPY:
-            rank = 2;
-            break;
-        default:
-            rank = 1;
-            break;
-        }
-        // A store of a constant's immediate over its register's, where the constant is another node's too (#2554).
-        rank += (pattern->rule == TIER1_RULE_STORE || pattern->rule == TIER1_RULE_STORE_ADDRESS) && pattern->compare_immediate ? 1u : 0u;
-        rank += 16u * pattern->fold_count;
-        if (rank > priority)
-        {
-            chosen = p;
-            priority = rank;
-        }
-    }
-    return chosen;
-}
-
 #include "buster/compiler/tier1_select_burs.c"
 
-// The pattern of `node` on the bottom-up path (#141): the candidate its rule names (tier1_burs_pick; a node whose operator
-// the grammar doesn't cover, munch's), its cost the candidate's, made once. Returns whether the node has a candidate.
-// Not inlined at its three calls, so that the candidates' body it inlines is compiled once for the bottom-up path, and
-// apart from the plan's own registers.
-static __attribute__((noinline)) bool tier1_select_burs_pattern(const Tier1SelectForest* forest, const uint32_t* labels, uint8_t* built, Tier1SelectPlan* plan, uint32_t node)
+// Build the candidate named by this node's grammar rule and record its encoding cost.
+// Keep candidate construction out of line so the dependency checks and worklist share
+// its code. A failed rule leaves the node unbuilt and reports the unsupported operation.
+static __attribute__((noinline)) bool tier1_select_build_burs_pattern(const Tier1SelectForest* forest, const uint32_t* labels, uint8_t* built, Tier1SelectPlan* plan, uint32_t node)
 {
-    bool valid = true;
-    if (built[node] == 0)
+    const uint32_t root = labels[node] >> 16;
+    const Tier1BursRule* rule = &tier1_burs_rules[root];
+    const Tier1SelectCandidates candidates = tier1_select_candidates(forest, node, (Tier1SelectRule)rule->kind);
+    const uint32_t chosen = tier1_burs_pick(&candidates, root);
+    const bool valid = chosen < candidates.count;
+    if (valid)
     {
         built[node] = 1;
-        const uint32_t root = labels[node] >> 16;
-        const Tier1BursRule* rule = &tier1_burs_rules[root];
-        const Tier1SelectCandidates candidates = tier1_select_candidates(forest, node, (Tier1SelectRule)rule->kind);
-        bool munched = false;
-        const uint32_t chosen = tier1_burs_pick(&candidates, root, &munched);
-        valid = chosen < candidates.count;
-        if (valid)
-        {
-            plan->patterns[node] = candidates.patterns[chosen];
-            plan->costs[node] = tier1_select_finish_pattern(forest, node, &plan->patterns[node]);
-        }
+        plan->patterns[node] = candidates.patterns[chosen];
+        plan->costs[node] = tier1_select_finish_pattern(forest, node, &plan->patterns[node]);
     }
     return valid;
 }
 
-// The tests' independent maximal-munch cover: each node's candidates, a depth level at a time, 16 nodes a batch, and
-// tier1_select_munch's choice. Neither production path uses this cover. Returns the first node in the levels' order
-// without a candidate as the error's. A function of its own (#141): inside the plan, where the bottom-up path's columns are live
-// across it, its inlined candidates spilled, 37 more instructions per IR instruction on the frozen sqlite3.c.
-static __attribute__((noinline)) Tier1SelectError tier1_select_cover_munch(const Tier1SelectForest* forest, const uint32_t* level_offsets, const uint32_t* level_nodes, uint32_t maximum_depth,
-                                                                           Tier1SelectPlan* plan, uint32_t* failed_node)
+BUSTER_INLINE bool tier1_select_burs_pattern(const Tier1SelectForest* forest, const uint32_t* labels, uint8_t* built, Tier1SelectPlan* plan, uint32_t node)
 {
-    Tier1SelectError error = TIER1_SELECT_OK;
-    for (uint32_t level = 0; error == TIER1_SELECT_OK && level <= maximum_depth; level += 1)
-    {
-        for (uint32_t first = level_offsets[level]; error == TIER1_SELECT_OK && first < level_offsets[level + 1]; first += BUSTER_TIER1_SELECT_LANES)
-        {
-            const uint32_t remaining = level_offsets[level + 1] - first;
-            const uint32_t lanes = remaining < BUSTER_TIER1_SELECT_LANES ? remaining : BUSTER_TIER1_SELECT_LANES;
-            Tier1SelectPattern selected[BUSTER_TIER1_SELECT_LANES];
-            uint32_t costs[BUSTER_TIER1_SELECT_LANES];
-            for (uint32_t lane = 0; error == TIER1_SELECT_OK && lane < lanes; lane += 1)
-            {
-                const uint32_t node = level_nodes[first + lane];
-                const Tier1SelectCandidates candidates = tier1_select_candidates(forest, node, TIER1_RULE_NONE);
-                if (candidates.count == 0)
-                {
-                    error = TIER1_SELECT_ERROR_UNSUPPORTED;
-                    *failed_node = node;
-                }
-                else
-                {
-                    selected[lane] = candidates.patterns[tier1_select_munch(&candidates)];
-                    costs[lane] = tier1_select_finish_pattern(forest, node, &selected[lane]);
-                }
-            }
-            for (uint32_t lane = 0; error == TIER1_SELECT_OK && lane < lanes; lane += 1)
-            {
-                const uint32_t node = level_nodes[first + lane];
-                plan->patterns[node] = selected[lane];
-                plan->costs[node] = costs[lane];
-            }
-        }
-    }
-    return error;
+    return built[node] != 0 || tier1_select_build_burs_pattern(forest, labels, built, plan, node);
 }
 
 // Function/plan/scratch storage is disjoint. `dominance` is required for any cross-block value use: the structural IR
@@ -8475,11 +8356,9 @@ static void tier1_select_sink_frame_addresses(const Tier1SelectForest* forest, c
     }
 }
 
-// `costed` is true for both public entry points. Tests may set it false for the independent maximal-munch reference;
-// `vector` changes only kernel implementations, never the cover's cost model or tie-breaking.
 // `symbol_access` is how each symbol below `symbol_count` is reached (Tier1SelectForest.symbol_access; null for every
 // symbol directly).
-static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, bool verify, bool costed, Tier1SelectPlan* result, uint32_t* error_node)
+static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, bool verify, Tier1SelectPlan* result, uint32_t* error_node)
 {
 
     Tier1SelectError error = TIER1_SELECT_OK;
@@ -8524,7 +8403,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     uint8_t* canonical = 0;
     uint16_t* known_bits = 0;
     uint32_t* pending = 0;
-    // Each node's last user, its only one where it has a single use: the bottom-up path's classes read it.
+    // Classification reads the last user of each node with a single use.
     uint32_t* users = 0;
     // Whether a memory operand may take a node from an earlier block (#1217, tier1_select_sinkable).
     uint8_t* sinkable = 0;
@@ -8543,7 +8422,13 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         canonical = ir_allocate(scratch, count, 1, &ok);
         known_bits = ir_allocate(scratch, count, sizeof(uint16_t), &ok);
         pending = ir_allocate(scratch, (uint64_t)count + 1, 4, &ok);
-        plan.patterns = ir_allocate(output, count, sizeof(Tier1SelectPattern), &ok);
+        // A chosen node receives its whole pattern. The remaining entries are filled once the
+        // dependency walk has finished. No pattern is read before one of those writes.
+        if (ok && count != 0)
+        {
+            plan.patterns = arena_push_array(output, count, sizeof(Tier1SelectPattern), 64);
+            ok = plan.patterns != NULL;
+        }
         plan.covered = ir_allocate(output, count, 1, &ok);
         plan.costs = ir_allocate(output, count, 4, &ok);
         plan.effective_use_offsets = ir_allocate(output, (uint64_t)count + 1, 4, &ok);
@@ -8706,10 +8591,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .vectors = error == TIER1_SELECT_OK && ir_function_has_vectors(function),
     };
     // The bottom-up rewrite's cover (tier1_select_burs.c): each node's class and visible children, its state, and its
-    // rule, the AVX-512 kernels labeling depth levels in batches. Nodes outside that grammar take munch's, made in the
-    // levels' order so that unsupported nodes are refused at one place. Other patterns are made as the code needs them,
-    // in the walk below. Only the tests' reference disables the costed cover.
-    const bool burs = error == TIER1_SELECT_OK && costed;
+    // rule. Check unsupported nodes in dependency order before constructing the other patterns on demand.
     // Level construction is complete. Classification overwrites depths with classes and positions with
     // packed IR words. Its last pass writes children after consuming every last-user entry.
     uint32_t* const classes = depths;
@@ -8720,26 +8602,18 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     // offsets are written after the final choice, so the plan lends that column to the labels.
     uint32_t* const labels = plan.effective_use_offsets;
     uint8_t* const built = (uint8_t*)level_offsets;
-    if (burs)
+    if (error == TIER1_SELECT_OK)
     {
         const bool initialized = tier1_select_initialize();
         error = initialized ? error : TIER1_SELECT_ERROR_LIMIT;
     }
-    if (burs && error == TIER1_SELECT_OK)
+    if (error == TIER1_SELECT_OK)
     {
         tier1_burs_classify_vector(&forest, users, words, classes, left_kids, right_kids);
         tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, classes, left_kids, right_kids, labels);
         memset(built, 0, count);
-        const Tier1SelectPattern none = {
-            .values = {BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE},
-            .stack_object = BUSTER_IR_NONE,
-        };
-        for (uint32_t node = 0; node < count; node += 1)
-        {
-            plan.patterns[node] = none;
-        }
     }
-    for (uint32_t position = 0; burs && error == TIER1_SELECT_OK && position < count; position += 1)
+    for (uint32_t position = 0; error == TIER1_SELECT_OK && position < count; position += 1)
     {
         const uint32_t node = level_nodes[position];
         // Check operations that previously used the generic register leaf in their original dependency order,
@@ -8750,10 +8624,6 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
             error = TIER1_SELECT_ERROR_UNSUPPORTED;
             failed_node = node;
         }
-    }
-    if (!burs && error == TIER1_SELECT_OK)
-    {
-        error = tier1_select_cover_munch(&forest, level_offsets, level_nodes, maximum_depth, &plan, &failed_node);
     }
     if (error == TIER1_SELECT_OK)
     {
@@ -8795,7 +8665,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
             const uint32_t node = reverse - 1;
             const uint32_t op = function->op[node];
             needed[node] |= tier1_select_barrier(function, node) || op == IR_BR || op == IR_CBR || op == IR_BR_INDIRECT || op == IR_RET || op == IR_UNREACHABLE || op == IR_PARAM || uses[node] == 0 ? 1 : 0;
-            if (needed[node] != 0 && burs && !tier1_select_burs_pattern(&forest, labels, built, &plan, node))
+            if (needed[node] != 0 && !tier1_select_burs_pattern(&forest, labels, built, &plan, node))
             {
                 error = TIER1_SELECT_ERROR_UNSUPPORTED;
                 failed_node = node;
@@ -8809,15 +8679,23 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         {
             pending_count -= 1;
             const uint32_t node = pending[pending_count];
-            if (burs && !tier1_select_burs_pattern(&forest, labels, built, &plan, node))
+            if (!tier1_select_burs_pattern(&forest, labels, built, &plan, node))
             {
                 error = TIER1_SELECT_ERROR_UNSUPPORTED;
                 failed_node = node;
             }
             pending_count = error == TIER1_SELECT_OK ? tier1_select_need_values(function, &plan.patterns[node], node, true, needed, pending, pending_count, selected_uses) : pending_count;
         }
+        const Tier1SelectPattern none = {
+            .values = {BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE},
+            .stack_object = BUSTER_IR_NONE,
+        };
         for (uint32_t node = 0; node < count; node += 1)
         {
+            if (built[node] == 0)
+            {
+                plan.patterns[node] = none;
+            }
             plan.covered[node] = needed[node] ^ 1;
         }
         if (error == TIER1_SELECT_OK)
@@ -8890,14 +8768,14 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
 // Every symbol is reached directly (a rip-relative memory operand may fold any, #2573).
 static Tier1SelectError tier1_select_plan(const IrFunction* function, const IrDominance* dominance, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
 {
-    return tier1_select_plan_checked(function, dominance, 0, 0, output, scratch, true, true, result, error_node);
+    return tier1_select_plan_checked(function, dominance, 0, 0, output, scratch, true, result, error_node);
 }
 
 // tier1_select_plan's, with each symbol below `symbol_count` reached as `symbol_access` says (BUSTER_TIER1_ACCESS_*, the
 // emitter's Tier1EmitOptions.symbol_access): only a direct one folds into a memory operand (#2573).
 static __attribute__((unused)) Tier1SelectError tier1_select_plan_access(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
 {
-    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, output, scratch, true, true, result, error_node);
+    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, output, scratch, true, result, error_node);
 }
 
 // The plan of a function its caller has verified with `dominance`, as ir_optimize verifies its result: the same plan as
@@ -8905,7 +8783,7 @@ static __attribute__((unused)) Tier1SelectError tier1_select_plan_access(const I
 // selection's cycles (#141). Unverified IR here may be read outside its columns.
 static Tier1SelectError tier1_select_plan_verified(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
 {
-    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, output, scratch, false, true, result, error_node);
+    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, output, scratch, false, result, error_node);
 }
 
 static X86Instruction tier1_select_memory_holes(const Tier1SelectPattern* pattern, const uint8_t* registers, uint32_t first)

@@ -26,9 +26,11 @@ struct Tier1BursCheck
     uint64_t mismatches;
     // Nodes of a class the grammar covers without a candidate: the class promised one.
     uint64_t uncovered;
-    // Nodes of a class the grammar covers whose goal rule names a candidate the walks made, and those that took munch's.
+    // Nodes of a class the grammar covers whose goal rule names a candidate the walks made, and nodes with candidates whose goal has no matching rule.
     uint64_t matched;
-    uint64_t fallbacks;
+    uint64_t missing_rules;
+    uint64_t (*fold_choices)(uint64_t, const void*, uint64_t);
+    uint64_t choices;
     // Integer comparisons classed as a truth value's link.
     uint64_t links;
     // Addresses and frame objects' addresses whose class was checked against its definition.
@@ -231,6 +233,7 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         check->functions += 1;
         check->nodes += count;
     }
+    uint64_t choices = UINT64_C(0xcbf29ce484222325);
     for (uint32_t node = 0; valid && node < count; node += 1)
     {
         // A visible child is the node's own operand, an earlier node; its state and rule are their equations' (tier1_burs_test_equations).
@@ -361,22 +364,32 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             check->mismatches += (class == TIER1_BURS_OP_ICMP_LINK) != link;
             check->links += class == TIER1_BURS_OP_ICMP_LINK;
         }
-        if (columns[0][node] != TIER1_BURS_OP_REG)
+        if (columns[0][node] != TIER1_BURS_OP_REG || check->fold_choices != NULL)
         {
             const Tier1SelectCandidates candidates = tier1_select_candidates(&forest, node, TIER1_RULE_NONE);
-            bool munched = false;
-            const uint32_t chosen = tier1_burs_pick(&candidates, columns[3][node], &munched);
+            const uint32_t chosen = tier1_burs_pick(&candidates, columns[3][node]);
+            const bool missing = chosen >= candidates.count;
+            if (check->fold_choices != NULL)
+            {
+                const uint32_t fields[] = {node, candidates.count, chosen};
+                choices = check->fold_choices(choices, fields, sizeof(fields));
+                for (uint32_t i = 0; i < candidates.count; i += 1)
+                {
+                    const uint32_t kind = candidates.patterns[i].rule;
+                    choices = check->fold_choices(choices, &kind, sizeof(kind));
+                }
+            }
             // A materialized operand can still admit a folded root even when the
             // subtree state has no production for the goal. Check the full choice.
             const bool detached = ((class >= TIER1_BURS_OP_SHL && class <= TIER1_BURS_OP_STORE) || class == TIER1_BURS_OP_CONV_PTR) &&
                                   tier1_burs_state_rules[columns[2][node] * TIER1_BURS_NONTERMINALS + (tier1_burs_goal[class] & 255)] == 0;
             if (detached && candidates.count != 0)
             {
-                check->mismatches += munched || chosen != tier1_select_munch(&candidates);
+                check->mismatches += missing;
             }
             if (class >= TIER1_BURS_OP_SIGN_LOAD && class <= TIER1_BURS_OP_FLOAT_BINARY_LEFT)
             {
-                check->mismatches += candidates.count == 0 || munched || chosen != tier1_select_munch(&candidates);
+                check->mismatches += candidates.count == 0 || missing;
             }
             if (tier1_select_x87_node(function, node) && candidates.count != 0 && candidates.patterns[0].rule == TIER1_RULE_X87)
             {
@@ -384,54 +397,58 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             }
             if (class >= TIER1_BURS_OP_FLOAT_CONVERT && class <= TIER1_BURS_OP_FLOAT_CONVERT_CONSTANT)
             {
-                check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
+                check->mismatches += missing || candidates.count == 0 || candidates.count > 2;
             }
             if (class == TIER1_BURS_OP_NARROW_BINARY || class == TIER1_BURS_OP_NARROW_UNARY || class == TIER1_BURS_OP_SIGNED_PRODUCT)
             {
-                check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
+                check->mismatches += missing || candidates.count == 0 || candidates.count > 2;
             }
             if (class == TIER1_BURS_OP_CONSTANT_DIVISOR || class == TIER1_BURS_OP_FLOAT_BLEND || class == TIER1_BURS_OP_ALLOCATION)
             {
-                check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
+                check->mismatches += missing || candidates.count == 0 || candidates.count > 2;
             }
             if (class == TIER1_BURS_OP_SIGNED_AFFINE)
             {
-                check->mismatches += munched || candidates.count == 0 || candidates.count > 3 || chosen != tier1_select_munch(&candidates);
+                check->mismatches += missing || candidates.count == 0 || candidates.count > 3;
             }
             if (class >= TIER1_BURS_OP_SIGNED_BITS && class <= TIER1_BURS_OP_SIGNED_PROJECTION)
             {
-                check->mismatches += munched || candidates.count == 0 || candidates.count > (class == TIER1_BURS_OP_SIGNED_CHAIN ? 3 : 2) ||
-                                     chosen != tier1_select_munch(&candidates);
+                check->mismatches += missing || candidates.count == 0 || candidates.count > (class == TIER1_BURS_OP_SIGNED_CHAIN ? 3 : 2);
             }
             if (class == TIER1_BURS_OP_X87)
             {
-                check->mismatches += munched || candidates.count != 1 || candidates.patterns[0].rule != TIER1_RULE_X87 ||
+                check->mismatches += missing || candidates.count != 1 || candidates.patterns[0].rule != TIER1_RULE_X87 ||
                                      tier1_burs_rules[columns[3][node]].kind != TIER1_RULE_X87;
             }
             if (class >= TIER1_BURS_OP_CALL && class <= TIER1_BURS_OP_CALL_ROW)
             {
                 const Tier1BursRule* rule = &tier1_burs_rules[columns[3][node]];
-                check->mismatches += candidates.count != 1 || munched || rule->action != TIER1_BURS_ACTION_PLAIN ||
+                check->mismatches += candidates.count != 1 || missing || rule->action != TIER1_BURS_ACTION_PLAIN ||
                                      rule->kind != candidates.patterns[0].rule;
             }
             if (class >= TIER1_BURS_OP_MASK_AND)
             {
-                check->mismatches += candidates.count == 0 || munched || chosen != tier1_select_munch(&candidates);
+                check->mismatches += candidates.count == 0 || missing;
             }
             if (class == TIER1_BURS_OP_DIRECT)
             {
                 // A second pattern requires a grammar choice. Catch it here even if both emit the same code today.
-                check->mismatches += candidates.count != 1 || munched || tier1_burs_rules[columns[3][node]].action != TIER1_BURS_ACTION_PLAIN;
+                check->mismatches += candidates.count != 1 || missing || tier1_burs_rules[columns[3][node]].action != TIER1_BURS_ACTION_PLAIN;
             }
-            if (candidates.count == 0 && check->uncovered < 8)
+            if (class != TIER1_BURS_OP_REG && candidates.count == 0 && check->uncovered < 8)
             {
                 fprintf(stderr, "  burs class %u without a candidate at node %u (%s, type %u, a %u, b %u, uses %u)\n", columns[0][node], node, ir_op_names[function->op[node]], function->type[node],
                         function->a[node], function->b[node], uses[node]);
             }
-            check->uncovered += candidates.count == 0;
-            check->matched += candidates.count != 0 && !munched;
-            check->fallbacks += munched;
+            check->uncovered += class != TIER1_BURS_OP_REG && candidates.count == 0;
+            check->matched += !missing;
+            check->missing_rules += candidates.count != 0 && missing;
         }
+    }
+    if (valid && check->fold_choices != NULL)
+    {
+        // readdir may return the fixtures in any order. Each function retains its node and candidate order.
+        check->choices += choices;
     }
     arena_pop_to(scratch, mark);
 }
@@ -462,9 +479,9 @@ static void tier1_select_test_burs_tables(Tier1SelectTest* test)
     tier1_select_test_expect(test, tier1_burs_state_count > 1 && tier1_burs_state_count <= BUSTER_TIER1_BURS_MAX_STATES && tier1_burs_rule_count <= 256, "the tables have states and rules within their bounds");
     tier1_select_test_expect(test, tier1_burs_pool_length > 0 && tier1_burs_pool_length <= BUSTER_TIER1_BURS_POOL && tier1_burs_pool_length <= INT32_MAX / 2,
                              "the generated pool fits its storage and signed gather offsets");
-    // The REG leaf's state is the first: it derives a register (its rule munch's), and from it an address and an index.
+    // The REG leaf's state is the first: it derives a register (a materialized register), and from it an address and an index.
     const uint8_t* reg = &tier1_burs_state_rules[BUSTER_TIER1_BURS_REG_STATE * TIER1_BURS_NONTERMINALS];
-    tier1_select_test_expect(test, tier1_burs_rules[reg[TIER1_BURS_REG]].action == TIER1_BURS_ACTION_MUNCH && reg[TIER1_BURS_A1] != 0 && reg[TIER1_BURS_INDEX] != 0 && reg[TIER1_BURS_IMM] == 0,
+    tier1_select_test_expect(test, tier1_burs_rules[reg[TIER1_BURS_REG]].action == TIER1_BURS_ACTION_REGISTER_LEAF && reg[TIER1_BURS_A1] != 0 && reg[TIER1_BURS_INDEX] != 0 && reg[TIER1_BURS_IMM] == 0,
                              "the REG leaf's state derives a register, an address and an index, and no immediate");
     // Every state's rule per nonterminal derives that nonterminal; every leaf operator's table is a state.
     bool rules = true;
@@ -579,7 +596,7 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     Arena source = arena_reserve(UINT64_C(1) << 24);
     Arena input = arena_reserve(UINT64_C(1) << 28);
     Arena scratch = arena_reserve(UINT64_C(1) << 30);
-    Tier1BursCheck check = { 0 };
+    Tier1BursCheck check = { .fold_choices = tier1_select_test_fold };
     uint32_t files = 0;
     for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(directories); d += 1)
     {
@@ -611,13 +628,15 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     }
     tier1_select_test_expect(test, files != 0 && check.mismatches == 0 && check.uncovered == 0, "the IR fixtures' children, states and rules hold their definitions, every covered class with a candidate");
     // Every covered node's rule names a candidate the walks made, so that a class the grammar gives and the candidates'
-    // own conditions agree (a floating == or !='s, #2922, both asking the same select's recurrence): no munch's fallback.
-    tier1_select_test_expect(test, check.fallbacks == 0, "the IR fixtures' rules name candidates the walks made, with no munch's fallback");
+    // own conditions agree (a floating == or !='s, #2922, both asking the same select's recurrence).
+    tier1_select_test_expect(test, check.missing_rules == 0, "the IR fixtures' rules name candidates the walks made, for every supported node");
+
+    tier1_select_test_expect(test, check.choices == UINT64_C(0x6afd555f95f5ac26), "the ordered candidates and selected encodings match the IR fixtures");
 
     // As the selection's own summary: on standard error where standard output carries the manifest (--manifest).
-    fprintf(test->manifest ? stderr : stdout, "tier1 bottom-up rewrite: %u states, %u rules, at most %u representers in a position, a pool of %u entries; the IR fixtures: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " munch's, %" PRIu64
+    fprintf(test->manifest ? stderr : stdout, "tier1 bottom-up rewrite: %u states, %u rules, at most %u representers in a position, a pool of %u entries; the IR fixtures: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " missing rules, %" PRIu64
            " mismatches, %" PRIu64 " uncovered\n",
-           tier1_burs_state_count, tier1_burs_rule_count, tier1_burs_test_representers(), tier1_burs_pool_length, check.functions, check.nodes, check.matched, check.fallbacks, check.mismatches, check.uncovered);
+           tier1_burs_state_count, tier1_burs_rule_count, tier1_burs_test_representers(), tier1_burs_pool_length, check.functions, check.nodes, check.matched, check.missing_rules, check.mismatches, check.uncovered);
     arena_release(&scratch);
     arena_release(&input);
     arena_release(&source);

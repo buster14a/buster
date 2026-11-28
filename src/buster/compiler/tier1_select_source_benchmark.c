@@ -70,8 +70,8 @@ static Tier0BenchmarkReading tier1_select_source_run(const Tier1SelectSourceCorp
 
 // Adds `file`'s functions to the corpus: each one lowered into `kept[0]`, promoted into `kept[1]` and optimized into
 // `kept[2]` as the driver's --tier1 steps take it (each step's output in an arena apart from its input's, and kept, since
-// the optimized function may share its input's columns), with its dominance, where every step and both paths' selections
-// take it. Returns false on a failure the driver doesn't count as a refusal: a file that fails, or a corpus past its
+// the optimized function may share its input's columns), with the dominance information required
+// by the optimizer and the selector. Returns false on a failure the driver doesn't count as a refusal: a file that fails, or a corpus past its
 // capacity.
 static bool tier1_select_source_corpus_file(Tier1SelectSourceCorpus* corpus, const char* name, char** options, uint32_t option_count, Arena* lowered, Arena* table, Arena* kept, Arena* output, Arena* scratch)
 {
@@ -262,10 +262,10 @@ static __attribute__((unused)) int run_tier1_select_source_benchmark(int count, 
     {
         printf("benchmark-tier1-select-source: files=%" PRIu64 " functions=%" PRIu64 " selected=%u unprepared=%" PRIu64 " refused=%" PRIu64 " entries=%" PRIu64 " instructions=%" PRIu64 "\n", corpus.files, corpus.seen, corpus.count,
                corpus.unprepared, corpus.refused, corpus.entries, corpus.instructions);
-        printf("benchmark-tier1-select-source: bottom-up rewrite functions=%" PRIu64 " nodes=%" PRIu64 " mismatches=%" PRIu64 " uncovered=%" PRIu64 " matched=%" PRIu64 " munched=%" PRIu64 "\n", corpus.burs.functions,
-               corpus.burs.nodes, corpus.burs.mismatches, corpus.burs.uncovered, corpus.burs.matched, corpus.burs.fallbacks);
+        printf("benchmark-tier1-select-source: bottom-up rewrite functions=%" PRIu64 " nodes=%" PRIu64 " mismatches=%" PRIu64 " uncovered=%" PRIu64 " matched=%" PRIu64 " missing-rules=%" PRIu64 "\n", corpus.burs.functions,
+               corpus.burs.nodes, corpus.burs.mismatches, corpus.burs.uncovered, corpus.burs.matched, corpus.burs.missing_rules);
         // A broken definition, or a class the grammar covers without a candidate, fails the run.
-        const bool twins = corpus.burs.functions == corpus.count && corpus.burs.mismatches == 0 && corpus.burs.uncovered == 0;
+        const bool twins = corpus.burs.functions == corpus.count && corpus.burs.mismatches == 0 && corpus.burs.uncovered == 0 && corpus.burs.missing_rules == 0;
         measured = twins && corpus.count != 0 && corpus.instructions != 0 && tier1_select_source_measure(&corpus, &output, &scratch);
     }
     else if (!valid)
