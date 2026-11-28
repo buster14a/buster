@@ -643,12 +643,13 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     // own conditions agree (a floating == or !='s, #2922, both asking the same select's recurrence).
     tier1_select_test_expect(test, check.missing_rules == 0, "the IR fixtures' rules name candidates the walks made, for every supported node");
 
-    tier1_select_test_expect(test, check.choices == UINT64_C(0x6afd555f95f5ac26), "the ordered candidates and selected encodings match the IR fixtures");
+    // Frozen from the parent selector on the same verified IR, including the optimizer's canonical output fixtures.
+    tier1_select_test_expect(test, check.choices == UINT64_C(0xe39649049c339976), "the ordered candidates and selected encodings match the IR fixtures");
 
     // As the selection's own summary: on standard error where standard output carries the manifest (--manifest).
     fprintf(test->manifest ? stderr : stdout, "tier1 bottom-up rewrite: %u states, %u rules, at most %u representers in a position, a pool of %u entries; the IR fixtures: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " missing rules, %" PRIu64
-           " mismatches, %" PRIu64 " uncovered\n",
-           tier1_burs_state_count, tier1_burs_rule_count, tier1_burs_test_representers(), tier1_burs_pool_length, check.functions, check.nodes, check.matched, check.missing_rules, check.mismatches, check.uncovered);
+           " mismatches, %" PRIu64 " uncovered, choice digest %016" PRIx64 "\n",
+           tier1_burs_state_count, tier1_burs_rule_count, tier1_burs_test_representers(), tier1_burs_pool_length, check.functions, check.nodes, check.matched, check.missing_rules, check.mismatches, check.uncovered, check.choices);
     arena_release(&scratch);
     arena_release(&input);
     arena_release(&source);

@@ -397,6 +397,8 @@ struct CDirectTestMode
     uint8_t raw_strings;
     const char* predefines_path; // a predefines file (--predefines) instead of the minimal text
     bool warnings;               // the warnings' checks on, as without -w (#3667); -w otherwise
+    uint32_t scan_step;          // the blocks pass A takes a step (FastPP.scan_step), or 0 for its own; the tokens' tests only
+    bool by_content;             // the tokens' tests only: a name's, a string's and a pooled number's data by its content
 };
 
 static bool c_direct_test_compile_source_with(const char* source, const char* obj_path, int expected_status, const char* const* directories,
@@ -702,6 +704,7 @@ static bool c_direct_test_tokens_mode(const char* text, uint64_t length, uint8_t
         if (ok)
         {
             fast_pp_set_language(pp, mode.c23, mode.strict_iso, mode.no_gnu_keywords, mode.trigraphs, mode.raw_strings);
+            pp->scan_step = mode.scan_step != 0 ? mode.scan_step : pp->scan_step;
         }
         ok = ok && fast_pp_run_buffer(pp, "<test>", text, length) && pp->out_count <= capacity;
         if (ok)
@@ -709,6 +712,27 @@ static bool c_direct_test_tokens_mode(const char* text, uint64_t length, uint8_t
             memcpy(kinds, pp->out_kind, pp->out_count);
             memcpy(data, pp->out_data, (size_t)pp->out_count * sizeof(uint32_t));
             *out_count = pp->out_count;
+        }
+        // A name's IdentId and a literal's place in its pool follow the order the windows met them in, which a macro's
+        // expansion between two windows changes: by their content they compare across layouts whose windows differ.
+        for (uint32_t i = 0; ok && mode.by_content && i < pp->out_count; i += 1)
+        {
+            const uint8_t kind = pp->out_kind[i];
+            const uint32_t at = pp->out_data[i];
+            if (kind == FTOK_IDENT)
+            {
+                const FastIdentEntry* const entry = pp->idents.entries + at;
+                data[i] = (uint32_t)fast_hash_ident((const uint8_t*)pp->idents.strings + entry->str_offset, entry->length);
+            }
+            else if (kind == FTOK_STR_LIT)
+            {
+                const FastLitSlice slice = pp->lit_slices[at];
+                data[i] = (uint32_t)fast_hash_ident((const uint8_t*)pp->lit_bytes + slice.offset, slice.length) + slice.length + (uint32_t)slice.escaped;
+            }
+            else if (kind == FTOK_INT_I64 || kind == FTOK_INT_U64 || kind == FTOK_FLOAT_LIT || kind == FTOK_FLOAT80)
+            {
+                data[i] = (uint32_t)(pp->num_pool[at] ^ (pp->num_pool[at] >> 32));
+            }
         }
     }
     fast_arena_destroy(&scratch);
@@ -797,22 +821,30 @@ static bool c_direct_test_tokens(const char* text, uint64_t length, uint8_t* kin
     return c_direct_test_tokens_sized(text, length, kinds, data, capacity, out_count, false);
 }
 
-// Whether every used slot of the cache is where its key's hash puts it, names an interned name of its key's length
-// and kind, and the cache has `bits`.
-static bool c_direct_test_cache_consistent(const FastIdentTable* t, uint32_t bits)
+// Whether every used slot of the names' table is where a lookup finds it (no empty slot between its key's bucket and
+// its place), names an interned name whose entry points back at it, and has that name's token's kind; and every name
+// has a slot.
+static bool c_direct_test_table_consistent(const FastIdentTable* t)
 {
-    bool ok = t->cache_bits == bits && t->cache_shift == 64u - bits;
-    for (uint32_t i = 0; ok && i < (1u << bits); i += 1)
+    const uint32_t slot_count = 2u << t->bucket_bits;
+    bool ok = t->bucket_shift == 64u - t->bucket_bits;
+    uint32_t used = 0;
+    for (uint32_t i = 0; ok && i < slot_count; i += 1)
     {
-        const FastIdentCacheSlot* slot = t->cache + i;
-        if (slot->id != 0)
+        const FastNameSlot* slot = t->slots + i;
+        if (slot->k0 != 0)
         {
             const FastIdentEntry* entry = t->entries + slot->id;
-            ok = slot->id <= t->count && entry->str_offset == slot->offset && entry->length == slot->len && slot->tok_kind == (entry->kw_kind != 0 ? entry->kw_kind : FTOK_IDENT) &&
-                 (fast_ident_cached_hash(t, slot) >> t->cache_shift) == i;
+            used += 1u;
+            ok = slot->id != 0 && slot->id <= t->count && entry->slot == i && slot->base_kind == (entry->kw_kind != 0 ? entry->kw_kind : FTOK_IDENT) &&
+                 ((slot->k1 & BUSTER_FIDENT_LONG_MARK) != 0) == (entry->length > 16u);
+            for (uint32_t at = 2u * (uint32_t)(fast_ident_key_hash(slot->k0, slot->k1) >> t->bucket_shift); ok && at != i; at = (at + 1u) & (slot_count - 1u))
+            {
+                ok = t->slots[at].k0 != 0;
+            }
         }
     }
-    return ok;
+    return ok && used == t->count;
 }
 
 // A name of each of the lookup's three lengths by `kind`: up to eight bytes, nine to sixteen, and more.
@@ -822,134 +854,87 @@ static uint32_t c_direct_test_growth_name(char* name, uint32_t kind, uint32_t i)
     return (uint32_t)snprintf(name, 64, formats[kind], i);
 }
 
-// A small unit's identifier tables (#3592): the cache grows at 8,192 and at 32,768 names and keeps every slot it had,
-// the hash table grows from its small start, a lookup finds a name where the growth put it, and a unit's tokens are the
-// same from small tables and from full ones.
+// A small unit's names' table (#3592, #3703): it doubles as its names reach five eighths of its slots, from its 2^11
+// buckets to a large unit's 2^15 over 36,000 names, each name keeps its IdentId and is found where the growth put it,
+// and a unit's tokens are the same from the small table and from the full one.
 static bool c_direct_test_ident_growth(void)
 {
-    uint32_t kind_growths[3] = { 0 };
     enum { names = 36000, capacity = 2 * names + 64, text_size = 2 * names * 40 };
     bool ok = true;
-    // Three phases: each of the three lengths makes the cache grow in one of them.
+    // Three phases: each of the three lengths meets each growth in one of them.
     for (uint32_t phase = 0; ok && phase < 3u; phase += 1)
     {
         FastArena arena = { 0 };
         ok = fast_arena_init(&arena, UINT64_C(32) * 1024u * 1024u, true);
         FastIdentTable table;
         ok = ok && fast_ident_init(&table, &arena, true);
-        ok = ok && table.group_count == BUSTER_FIDENT_SMALL_GROUPS && c_direct_test_cache_consistent(&table, BUSTER_FIDENT_SMALL_CACHE_BITS);
+        ok = ok && table.bucket_bits == BUSTER_FIDENT_SMALL_BUCKET_BITS && c_direct_test_table_consistent(&table);
         if (ok)
         {
             const uint32_t seeded = table.count;
             uint32_t* ids = (uint32_t*)fast_arena_alloc(&arena, names * sizeof(uint32_t), 64);
-            FastIdentCacheSlot* before = (FastIdentCacheSlot*)fast_arena_alloc(&arena, ((uint64_t)1 << BUSTER_FIDENT_CACHE_BITS) * sizeof(FastIdentCacheSlot), 64);
             uint32_t growths = 0;
-            ok = ids != NULL && before != NULL && seeded < 1024u && seeded + names < BUSTER_FIDENT_MAX_IDS;
+            ok = ids != NULL && seeded < (2u << BUSTER_FIDENT_SMALL_BUCKET_BITS) / 8u * 5u && seeded + names < BUSTER_FIDENT_MAX_IDS;
             for (uint32_t i = 0; ok && i < names; i += 1)
             {
                 char name[80] = { 0 };
-                const uint32_t name_kind = (i + phase) % 3u;
-                const uint32_t length = c_direct_test_growth_name(name, name_kind, i);
+                const uint32_t length = c_direct_test_growth_name(name, (i + phase) % 3u, i);
                 uint8_t kind = 0;
-                const uint32_t before_bits = table.cache_bits;
-                const bool grows = table.count + 1u == table.cache_grow_at && before_bits <= BUSTER_FIDENT_CACHE_BITS;
-                uint32_t held = 0;
-                if (grows)
-                {
-                    memcpy(before, table.cache, ((size_t)1 << before_bits) * sizeof(FastIdentCacheSlot));
-                }
+                const uint32_t before_bits = table.bucket_bits;
+                // The name that finds the table at its limit doubles it first.
+                const bool grows = table.count >= table.grow_at;
                 ids[i] = fast_ident_lookup(&table, (const uint8_t*)name, length, &kind);
-                ok = ids[i] == seeded + i + 1u && kind == FTOK_IDENT;
+                ok = ids[i] == seeded + i + 1u && kind == FTOK_IDENT && table.bucket_bits == before_bits + (grows ? 1u : 0u) &&
+                     table.grow_at == (table.bucket_bits < BUSTER_FIDENT_MAX_BUCKET_BITS ? (2u << table.bucket_bits) / 8u * 5u : UINT32_MAX);
                 if (grows)
                 {
-                    // The cache grows as the names reach four times its slots, by two bits, and keeps every slot it had:
-                    // each old key is at its hash's place in the new cache, but for one that the name that made it grow
-                    // may have replaced, and that name is in the new cache too.
-                    ok = ok && table.count == (BUSTER_FIDENT_CACHE_GROW_LOAD << before_bits) && table.cache != before &&
-                         table.cache_bits == (before_bits + BUSTER_FIDENT_CACHE_GROW_BITS < BUSTER_FIDENT_CACHE_BITS ? before_bits + BUSTER_FIDENT_CACHE_GROW_BITS : BUSTER_FIDENT_CACHE_BITS);
-                    uint32_t replaced = 0;
-                    uint32_t moved = 0;
-                    for (uint32_t slot = 0; ok && slot < (1u << before_bits); slot += 1)
-                    {
-                        if (before[slot].id != 0)
-                        {
-                            const FastIdentCacheSlot* now = table.cache + (fast_ident_cached_hash(&table, &before[slot]) >> table.cache_shift);
-                            const bool same = now->id == before[slot].id && now->offset == before[slot].offset && now->len == before[slot].len && now->tok_kind == before[slot].tok_kind;
-                            held += 1u;
-                            moved += same;
-                            replaced += !same && now->id == ids[i];
-                            ok = same || now->id == ids[i];
-                        }
-                    }
-                    uint32_t kept = 0;
-                    for (uint32_t slot = 0; ok && slot < (1u << table.cache_bits); slot += 1)
-                    {
-                        kept += table.cache[slot].id != 0;
-                    }
-                    ok = ok && moved > (1u << before_bits) / 4u && replaced <= 1u && kept == held + 1u - replaced && c_direct_test_cache_consistent(&table, table.cache_bits);
+                    ok = ok && c_direct_test_table_consistent(&table);
                     growths += 1u;
-                    kind_growths[name_kind] += 1u;
                 }
-                else
-                {
-                    ok = ok && table.cache_bits == before_bits;
-                }
-                ok = ok && table.cache_grow_at == (table.cache_bits < BUSTER_FIDENT_CACHE_BITS ? BUSTER_FIDENT_CACHE_GROW_LOAD << table.cache_bits : UINT32_MAX);
             }
-            ok = ok && growths == 2u && c_direct_test_cache_consistent(&table, BUSTER_FIDENT_CACHE_BITS) && table.group_count > BUSTER_FIDENT_SMALL_GROUPS;
-            // Every name again: the same id, from the cache or from the table.
+            ok = ok && growths == BUSTER_FIDENT_BUCKET_BITS - BUSTER_FIDENT_SMALL_BUCKET_BITS && table.bucket_bits == BUSTER_FIDENT_BUCKET_BITS &&
+                 c_direct_test_table_consistent(&table);
+            // Every name again: the same id by the lookup of a text's name and by the interner's, which reads no byte
+            // past the name.
             for (uint32_t i = 0; ok && i < names; i += 1)
             {
                 char name[80] = { 0 };
                 const uint32_t length = c_direct_test_growth_name(name, (i + phase) % 3u, i);
                 uint8_t kind = 0;
-                const uint32_t id = fast_ident_lookup(&table, (const uint8_t*)name, length, &kind);
-                ok = id == ids[i] && kind == FTOK_IDENT;
+                ok = fast_ident_lookup(&table, (const uint8_t*)name, length, &kind) == ids[i] && kind == FTOK_IDENT &&
+                     fast_ident_intern(&table, (const uint8_t*)name, length) == ids[i];
             }
-            ok = ok && table.count == seeded + names && c_direct_test_cache_consistent(&table, BUSTER_FIDENT_CACHE_BITS);
-            // And the lookup finds them where the growth put them: with the table's control bytes cleared, a name its
-            // slot holds is found in the cache, or would be interned anew under another id. The last name to reach a
-            // slot holds it, so the names found fill most of the 16,384 slots (36,000 names: about 14,500).
-            memset(table.ctrl, 0, (size_t)table.group_count * 64u);
-            uint32_t cached = 0;
-            for (uint32_t i = 0; ok && i < names; i += 1)
-            {
-                char name[80] = { 0 };
-                const uint32_t length = c_direct_test_growth_name(name, (i + phase) % 3u, i);
-                uint64_t first = 0;
-                uint64_t last = 0;
-                memcpy(&first, name, sizeof(first));
-                first = length <= 8u ? _bzhi_u64(first, length * 8u) : first;
-                if (length > 8u)
-                {
-                    memcpy(&last, name + length - 8u, sizeof(last));
-                }
-                const uint64_t mix = length > 8u ? BUSTER_FIDENT_CACHE_MIX(last, length) : 0u;
-                if (table.cache[BUSTER_FIDENT_CACHE_HASH(first, mix) >> table.cache_shift].id == ids[i])
-                {
-                    uint8_t kind = 0;
-                    cached += 1u;
-                    ok = fast_ident_lookup(&table, (const uint8_t*)name, length, &kind) == ids[i];
-                }
-            }
-            ok = ok && cached > (1u << BUSTER_FIDENT_CACHE_BITS) / 2u;
+            ok = ok && table.count == seeded + names;
         }
         fast_arena_destroy(&arena);
     }
-    // Of the six growths, a name of each length made two.
-    ok = ok && kind_growths[0] == 2u && kind_growths[1] == 2u && kind_growths[2] == 2u;
 
-    // Without room for a larger cache the small one stays, and is not asked to grow again.
+    // Without room for a larger table the small one stays and is not asked to grow again: it takes names up to seven
+    // eighths of its slots, so that a lookup always meets an empty one, and refuses the next.
     FastArena tight = { 0 };
     ok = ok && fast_arena_init(&tight, UINT64_C(4) * 1024u * 1024u, true);
     if (ok)
     {
         FastIdentTable stays;
         ok = fast_ident_init(&stays, &tight, true);
+        const FastNameSlot* const slots = stays.slots;
+        const uint32_t limit = (2u << BUSTER_FIDENT_SMALL_BUCKET_BITS) / 8u * 7u;
         tight.used = tight.reserved;
-        const FastIdentCacheSlot* const cache = stays.cache;
-        stays.count = stays.cache_grow_at;
-        ok = ok && !fast_ident_cache_grow(&stays) && stays.cache == cache && stays.cache_grow_at == UINT32_MAX && stays.cache_bits == BUSTER_FIDENT_SMALL_CACHE_BITS;
+        uint32_t taken = 0;
+        uint32_t refused = 0;
+        // More names than the limit leaves room for, whatever the seeds took.
+        const uint32_t asked = limit + 64u;
+        for (uint32_t i = 0; ok && i < asked; i += 1)
+        {
+            char name[80] = { 0 };
+            const uint32_t length = c_direct_test_growth_name(name, i % 3u, i);
+            const uint32_t id = fast_ident_intern(&stays, (const uint8_t*)name, length);
+            taken += id != 0;
+            refused += id == 0;
+            ok = (id != 0) == (stays.count < limit && refused == 0) || (id == 0 && stays.count == limit - 1u);
+        }
+        ok = ok && stays.slots == slots && stays.grow_at == UINT32_MAX && stays.bucket_bits == BUSTER_FIDENT_SMALL_BUCKET_BITS && stays.count == limit - 1u &&
+             refused != 0 && taken + refused == asked && c_direct_test_table_consistent(&stays);
     }
     fast_arena_destroy(&tight);
 
@@ -1398,45 +1383,501 @@ static bool c_direct_test_classes(void)
     bool ok = true;
     for (uint32_t c = 0; c < 128u; c += 1)
     {
+        const uint8_t kind = fast_ascii_to_kind[c];
         const bool space = c == ' ' || (c >= 9u && c <= 13u);
         const bool run = (fast_char_class[c] & 1u) != 0;
-        const bool decided = c == '/' || c == '#' || c == '"' || c == '\'' || c == '\\' || (fast_ascii_to_kind[c] == 0 && !space);
-        const uint32_t expected = (space ? BUSTER_FCLASS_SPACE : 0u) | (c == '\n' ? BUSTER_FCLASS_NEWLINE : 0u) |
-                                  (decided ? BUSTER_FCLASS_SPECIAL : 0u) | (run ? BUSTER_FCLASS_RUN : 0u) |
-                                  (c == '.' ? BUSTER_FCLASS_DOT : 0u);
+        const bool quote = c == '"' || c == '\'';
+        // A '#' is one the lexer's rare branch pairs, and a backslash and every character with no token are
+        // fast_lex_one's.
+        const bool hard = c == '#' || c == '\\' || (kind == 0 && !space);
+        const uint32_t expected = (space ? BUSTER_FCLASS_SPACE : 0u) | (quote ? BUSTER_FCLASS_QUOTE : 0u) | (hard ? BUSTER_FCLASS_HARD : 0u) |
+                                  (run ? BUSTER_FCLASS_RUN : 0u) | (c == '.' ? BUSTER_FCLASS_DOT : 0u);
         ok = ok && fast_lex_class[c] == expected;
-        // The class of the byte after another: a punctuator's second character, a run's, what makes a '.' a number's.
-        const uint32_t expected_next = fast_pair_second[c] | (run ? BUSTER_FCLASS_RUN : 0u) |
-                                       (c == '.' || (c >= '0' && c <= '9') ? BUSTER_FCLASS_DOT : 0u);
+        // The class of the byte after another: a punctuator's second character, a run's, what makes a '.' a number's,
+        // and what a run before it may be a prefix of or be spliced by.
+        const uint32_t expected_next = fast_pair_second[c] | (run ? BUSTER_FCLASS_RUN : 0u) | (c == '.' || (c >= '0' && c <= '9') ? BUSTER_FCLASS_DOT : 0u) |
+                                       (quote || c == '\\' ? BUSTER_FNEXT_AFTER : 0u);
         ok = ok && fast_lex_next_class[c] == expected_next && fast_pair_second[c] < 8u;
-        // A run's character has an identifier's or a number's kind, and every other character with a kind is a punctuator.
-        ok = ok && run == (fast_ascii_to_kind[c] == FTOK_IDENT || fast_ascii_to_kind[c] == FTOK_INT_LIT);
-        ok = ok && (fast_ascii_to_kind[c] <= FTOK_STR_LIT || fast_punct_len[fast_ascii_to_kind[c]] == 1u);
+        // A run's character has an identifier's or a number's kind, a quote its literal's, and every other character
+        // with a kind is a punctuator of one byte.
+        ok = ok && run == (kind == FTOK_IDENT || kind == FTOK_INT_LIT) && quote == (kind == FTOK_STR_LIT || kind == FTOK_CHAR_LIT);
+        ok = ok && (kind <= FTOK_STR_LIT || fast_punct_len[kind] == 1u);
+        // A pair's kind by its two characters' classes is a punctuator of two bytes, the one fast_lex_one reads there.
+        for (uint32_t d = 0; ok && d < 128u; d += 1)
+        {
+            const uint8_t pair = fast_pair_first[c] != 0 && fast_pair_second[d] != 0 ? fast_pair_kind[fast_pair_first[c] | fast_pair_second[d]] : 0u;
+            const uint8_t text[4] = { (uint8_t)c, (uint8_t)d, ' ', ' ' };
+            FastPP none = { 0 };
+            FastTok tok = { 0 };
+            uint32_t line = 1u;
+            bool bol = false;
+            const uint8_t* const end = pair != 0 ? fast_lex_one(&none, text, text + 3, &line, &bol, false, &tok) : text;
+            ok = pair == 0 || (fast_punct_len[pair] == 2u && tok.kind == pair && end == text + 2);
+        }
     }
     return ok;
 }
 
-// Exercise the vector decoder itself: a wrong number/comma stride can silently send every group back to scalar.
-static bool c_direct_test_hex_pairs(void)
+// The window's numbers (fast_window_number): a decimal of one to eight digits with no leading zero, and "0x" with one
+// to eight hexadecimal digits of either case, by their value and kind; anything else is the number lexer's.
+static bool c_direct_test_window_numbers(void)
 {
-    static const uint8_t source[] = "prefix: 0x1,0X23,0x456,0X789A,0xbCdeF,0x123456,0x7654321,0x80000000,                ";
-    uint16_t starts[] = { 1, 4, 5, 9, 10, 15, 16, 22, 23, 30, 31, 39, 40, 49, 50, 60 };
-    uint8_t lengths[] = { 3, 1, 4, 1, 5, 1, 6, 1, 7, 1, 8, 1, 9, 1, 10, 1 };
-    uint8_t kinds[16];
-    uint32_t values[16] = { 0 };
-    const uint32_t expected[] = { 1, 0x23, 0x456, 0x789a, 0xbcdef, 0x123456, 0x7654321, 0x80000000u };
-    for (uint32_t i = 0; i < 16u; i += 2u)
+    static const struct { const char* text; bool taken; uint8_t kind; uint32_t value; } cases[] = {
+        { "0", true, FTOK_INT_LIT, 0 }, { "7", true, FTOK_INT_LIT, 7 }, { "42", true, FTOK_INT_LIT, 42 }, { "12345678", true, FTOK_INT_LIT, 12345678 },
+        { "99999999", true, FTOK_INT_LIT, 99999999 }, { "123456789", false, 0, 0 }, { "01", false, 0, 0 }, { "00", false, 0, 0 }, { "1u", false, 0, 0 },
+        { "10L", false, 0, 0 }, { "1e5", false, 0, 0 }, { "0x1", true, FTOK_INT_LIT, 1 }, { "0X23", true, FTOK_INT_LIT, 0x23 }, { "0x456", true, FTOK_INT_LIT, 0x456 },
+        { "0X789A", true, FTOK_INT_LIT, 0x789a }, { "0xbCdeF", true, FTOK_INT_LIT, 0xbcdef }, { "0x123456", true, FTOK_INT_LIT, 0x123456 },
+        { "0x7654321", true, FTOK_INT_LIT, 0x7654321 }, { "0x7fffffff", true, FTOK_INT_LIT, 0x7fffffff }, { "0x80000000", true, FTOK_INT_U32, 0x80000000u },
+        { "0xFFFFFFFF", true, FTOK_INT_U32, 0xffffffffu }, { "0x123456789", false, 0, 0 }, { "0x", false, 0, 0 }, { "0xg", false, 0, 0 }, { "0x1u", false, 0, 0 },
+        { "0b101", false, 0, 0 }, { "0x1p3", false, 0, 0 }, { "1a", false, 0, 0 }, { "0xAbCdEf01", true, FTOK_INT_U32, 0xabcdef01u },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        kinds[i] = FTOK_INT_LIT;
-        kinds[i + 1u] = FTOK_COMMA;
+        // The number, then bytes that are no part of it, sixteen readable from its first.
+        char text[32];
+        const uint32_t length = (uint32_t)strlen(cases[i].text);
+        memset(text, ';', sizeof(text));
+        memcpy(text, cases[i].text, length);
+        uint8_t kind = 0;
+        uint32_t value = 0;
+        const bool taken = fast_window_number((const uint8_t*)text, length, &kind, &value);
+        ok = taken == cases[i].taken && (!taken || (kind == cases[i].kind && value == cases[i].value));
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: lexer: the window's number %s\n", cases[i].text);
+        }
     }
-    const FastWindow window = { .kinds = kinds, .starts = starts, .lens = lengths, .origin = 7u };
-    if (!fast_pp_integer_pairs(&window, 0, source, kinds, values)) { return false; }
-    for (uint32_t i = 0; i < 8u; i += 1u)
+    return ok;
+}
+
+// Pass A's reading of a text (FastScan, #3703) as marks, a byte each: 'c' a comment's byte, 't' a literal's byte after
+// its opening quote, '#' a directive line's first character, '.' any other byte. The scan takes `step` blocks a step
+// from the text's first byte, and each step's words and directive lines are read as it leaves them, the blocks before
+// them given up. What the scan found that leaves the direct path and its doubts go to *out_leave and *out_doubts.
+static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_t step, bool c23, uint8_t raw_strings, char* marks, uint32_t* out_leave,
+                                     uint32_t* out_doubts)
+{
+    // Two steps' pairs of words and the pair after them, in whole cache lines (aligned_alloc's sizes are its alignment's).
+    const size_t masks_size = ((2u * (size_t)BUSTER_FSCAN_STEP_BLOCKS + 2u) * 2u * sizeof(uint64_t) + 63u) & ~(size_t)63u;
+    uint64_t* const masks = (uint64_t*)aligned_alloc(64, masks_size);
+    uint32_t* const directives = (uint32_t*)malloc((size_t)BUSTER_FSCAN_DIRECTIVES * sizeof(uint32_t));
+    bool ok = masks != NULL && directives != NULL && step != 0 && step <= BUSTER_FSCAN_STEP_BLOCKS;
+    if (ok)
     {
-        if (values[2u * i] != expected[i] || kinds[2u * i] != (i == 7u ? FTOK_INT_U32 : FTOK_INT_LIT)) { return false; }
+        FastScan scan = { .masks = masks, .directives = directives, .step_blocks = step };
+        uint32_t read = 0;
+        uint32_t doubts = 0;
+        bool more = size != 0;
+        fast_scan_start(&scan, 0, true);
+        while (ok && more)
+        {
+            const bool scanned = fast_scan_step(&scan, text, size, (uint64_t)read * 64u, raw_strings, c23);
+            ok = scanned && scan.end_block > read && scan.first_block <= read;
+            for (uint32_t b = read; ok && b < scan.end_block; b += 1)
+            {
+                const uint64_t* const words = fast_scan_words(&scan, b);
+                // A byte is a comment's or a literal's, never both, and the bytes past the text's end are neither.
+                ok = (words[0] & words[1]) == 0;
+                for (uint32_t bit = 0; bit < 64u; bit += 1)
+                {
+                    const uint64_t at = (uint64_t)b * 64u + bit;
+                    const bool comment = ((words[0] >> bit) & 1u) != 0;
+                    const bool tail = ((words[1] >> bit) & 1u) != 0;
+                    if (at < size) { marks[at] = comment ? 'c' : tail ? 't' : '.'; }
+                    else { ok = ok && !comment && !tail; }
+                }
+            }
+            for (uint32_t d = 0; ok && d < scan.directive_count; d += 1)
+            {
+                // The list is in the text's order, and holds the '#' of the blocks the scan still has words for.
+                ok = scan.directives[d] < size && text[scan.directives[d]] == '#' && (d == 0 || scan.directives[d - 1u] < scan.directives[d]);
+                if (ok && scan.directives[d] >= (uint64_t)read * 64u) { marks[scan.directives[d]] = '#'; }
+            }
+            // (The scan keeps the doubts of the blocks it has words for, as its list does.)
+            for (uint32_t d = 0; ok && d < scan.doubt_count && d < BUSTER_FSCAN_DOUBTS; d += 1)
+            {
+                doubts += scan.doubts[d] >= (uint64_t)read * 64u ? 1u : 0u;
+            }
+            read = scan.end_block;
+            more = !scan.ended;
+        }
+        ok = ok && (size == 0 || scan.ended) && (uint64_t)read * 64u >= size;
+        *out_leave = scan.leave;
+        *out_doubts = doubts;
     }
-    return true;
+    free(directives);
+    free(masks);
+    return ok;
+}
+
+// Pass A (#3703): the frozen readings of texts that hold what it decides (comments, literals and their escapes and
+// splices, the '#' that start directive lines, what leaves the direct path), each at every offset of a block and the
+// one after it, with the scan in steps of one, two and three blocks and of its own size, so that every carry between
+// blocks (an open comment or literal, an escape's backslash, a "/*" or a "*/" in two halves, a line's start) crosses a
+// block's end and a step's.
+static bool c_direct_test_scan(void)
+{
+    static const struct
+    {
+        const char* text;
+        const char* marks;
+        bool c23;
+        uint8_t raw_strings;
+        uint8_t leave;
+        uint8_t doubts;
+    } cases[] = {
+        // Literals: an escaped quote doesn't close one, and an empty one is its quote's tail.
+        { "x = \"a\\\"b\" + 'c' + '\\'' - \"\" - '';",
+          ".....ttttt....tt....ttt....t....t.", false, 0, 0, 0 },
+        // Comments: a line comment ends before its newline.
+        { "/* a */ b // c\nd /* e\nf */ g",
+          "ccccccc...cccc...ccccccccc..", false, 0, 0, 0 },
+        // A literal hides a comment's start, and a comment a quote.
+        { "\"/*\" a '\"' b \"//\" c /* \" ' */ d // \" '\ne",
+          ".ttt....tt....ttt...ccccccccc...cccccc..", false, 0, 0, 0 },
+        // "/*/" opens a comment and doesn't close it.
+        { "a /*/ b */ c /**/ d /***/ e /*//*/ f /",
+          "..cccccccc...cccc...ccccc...cccccc....", false, 0, 0, 0 },
+        // No comment.
+        { "a / * b * / c / / d * e",
+          ".......................", false, 0, 0, 0 },
+        // Backslashes in pairs.
+        { "'\\\\' \"\\\\\" '\\'' \"\\\\\\\"\" code \"x\\\\\"",
+          ".ttt..ttt..ttt..ttttt.......tttt", false, 0, 0, 0 },
+        // A line comment goes on past a backslash and a newline, or "\r\n".
+        { "// c \\\nstill the comment\ncode // d \\\r\nmore\r\ncode",
+          "cccccccccccccccccccccccc......ccccccccccccc.....", false, 0, 0, 0 },
+        // ... and ends at a newline after a backslash and blanks, where the full pipeline's goes on: the direct path leaves.
+        { "a // c \\ \nb // d \\\t \r\ne // f \\ g\nh",
+          "..ccccccc...ccccccccc...cccccccc..", false, 0, 8, 0 },
+        // A newline cuts a literal.
+        { "\"cut\ncode \"x 'cut\ncode",
+          ".ttt.......tttttt.....", false, 0, 0, 0 },
+        // ... unless a line splice ends there, blanks before its newline or not.
+        { "\"spliced \\\n string\" code \"another \\ \t\nline\" code \"crlf \\\r\nline\" x",
+          ".tttttttttttttttttt.......ttttttttttttttttt.......ttttttttttttt..", false, 0, 0, 0 },
+        // A directive's '#' is its line's first character, past blanks, comments and a splice.
+        { "#define A 1\n  # if 0\nx # y ## z\n/* c */ #endif\n \\\n# x\ny \\\n# z\n",
+          "#.............#.................ccccccc.#.........#...........", false, 0, 0, 0 },
+        // ... and a '#' in a comment that a splice carries on is none.
+        { "#\n#\n  #\n/* c */#\n// l \\\n#\n#",
+          "#.#...#.ccccccc#.cccccccc.#", false, 0, 0, 0 },
+        // ... nor one after a comment that started on another line's text.
+        { "a \"b\" /* c\n#if\n*/ # d\n\"e\n#f",
+          "...tt.ccccccccccc......t.#.", false, 0, 0, 0 },
+        // A literal that a splice carries on hides the next line's comment start.
+        { "#if 0\n\"\\ \n=/*\n#else\n#endif",
+          "#......tttttt.#.....#.....", false, 0, 0, 0 },
+        // A backslash in code escapes nothing: a line splice's, a stray one.
+        { "a = b + \\\n  c; \"d\" \\\r\n 'e' f \\ g",
+          "................tt......tt......", false, 0, 0, 0 },
+        // ... nor the quote right after it, in its block or the next.
+        { "x \\\"y z\" \\\\'w' \\\n\"v\" and_text_after_it_so_that_the_block_after_the_backslash_is_the_kernels_too ; and_more_of_it_past_another_block",
+          "....tttt....tt....tt...............................................................................................................", false, 0, 0, 0 },
+        // ... with the backslash its block's last byte and the quote the next one's first.
+        { "a \\\"b c\" d and_text_after_it_with_no_newline_and_no_quote_for_two_blocks_more_so_that_the_block_after_the_backslash_is_the_kernels_and_nothing_ends_a_misread_string",
+          "....tttt............................................................................................................................................................", false, 0, 0, 0 },
+        // A universal character name's backslash in code leaves.
+        { "a \\u00e9 b",
+          "..........", false, 0, 1, 0 },
+        // ... past a line splice too.
+        { "a \\\nu00e9 b",
+          "...........", false, 0, 0, 0 },
+        // ... and none in a literal or a comment.
+        { "\"\\u00e9\" /* \\u00e9 */ // \\U0001\nx",
+          ".ttttttt.cccccccccccc.ccccccccc..", false, 0, 0, 0 },
+        // A comment the file's end cuts leaves.
+        { "a /* open",
+          "..ccccccc", false, 0, 4, 0 },
+        // Without raw string literals, R is a name before a string.
+        { "x = R\"(raw)\" y",
+          "......tttttt..", false, 0, 0, 0 },
+        // With them, a raw string literal leaves.
+        { "x = R\"(raw)\" y",
+          "......tttttt..", false, 1, 2, 0 },
+        // ... with a prefix too.
+        { "x = u8R\"x(raw)x\" y LR\"(z)\"",
+          "........tttttttt......tttt", false, 1, 2, 0 },
+        // ... and a string that holds an R is none.
+        { "x = \"R\" R y",
+          ".....tt....", false, 1, 0, 0 },
+        // C23: an apostrophe after a number's character with a comment after it on its line is a doubt.
+        { "x = 1'000 /* c */;",
+          "......tttttttttttt", true, 0, 0, 1 },
+        // ... and none where nothing after it is hidden either way.
+        { "x'\\\\'{ != #",
+          "..ttt......", true, 0, 0, 0 },
+        // ... after an exponent's sign.
+        { "a = 0x1p-'3' // c",
+          "..........tt.cccc", true, 0, 0, 1 },
+        // ... the second of a line's, after a name.
+        { "b = 'c' + d' /* e */ f",
+          ".....tt.....tttttttttt", true, 0, 0, 1 },
+        // ... with a universal character name after it.
+        { "1'2 \\u00e9",
+          "..tttttttt", true, 0, 0, 1 },
+    };
+    static const uint32_t steps[] = { 1, 2, 3, BUSTER_FSCAN_STEP_BLOCKS };
+    enum { shifts = 131 };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        const uint32_t length = (uint32_t)strlen(cases[i].text);
+        ok = strlen(cases[i].marks) == length;
+        for (uint32_t shift = 0; ok && shift < shifts; shift += 1)
+        {
+            // The text after `shift` blanks, in a block of its own size: a read past its end is one past the block's.
+            const uint32_t size = shift + length;
+            uint8_t* const text = (uint8_t*)malloc(size);
+            char* const marks = (char*)malloc(size);
+            ok = text != NULL && marks != NULL;
+            if (ok)
+            {
+                memset(text, ' ', shift);
+                memcpy(text + shift, cases[i].text, length);
+            }
+            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            {
+                uint32_t leave = 0;
+                uint32_t doubts = 0;
+                memset(marks, '?', size);
+                ok = c_direct_test_scan_marks(text, size, steps[s], cases[i].c23, cases[i].raw_strings, marks, &leave, &doubts) && leave == cases[i].leave &&
+                     doubts == cases[i].doubts && memcmp(marks + shift, cases[i].marks, length) == 0;
+                for (uint32_t b = 0; ok && b < shift; b += 1)
+                {
+                    ok = marks[b] == '.';
+                }
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: scan: case %u after %u blanks, %u blocks a step: %.*s for %s (leaves %u, doubts %u)\n", i, shift, steps[s],
+                            (int)length, marks + shift, cases[i].marks, leave, doubts);
+                }
+            }
+            free(marks);
+            free(text);
+        }
+    }
+    return ok;
+}
+
+// The tokens of `text` with pass A taking `step` blocks a step (0: its own size), whose windows end where its steps do.
+// (With a small unit's table, which a run's setup touches a few pages of: these tests make thousands of runs.)
+static bool c_direct_test_step_tokens(const char* text, uint64_t length, uint32_t step, bool c23, uint8_t* kinds, uint32_t* data, uint32_t capacity,
+                                      uint32_t* out_count)
+{
+    return c_direct_test_tokens_mode(text, length, kinds, data, capacity, out_count, true, (CDirectTestMode){ .c23 = c23, .scan_step = step });
+}
+
+// ... and with the data of names, strings and pooled numbers by their content (CDirectTestMode.by_content).
+static bool c_direct_test_content_tokens(const char* text, uint64_t length, uint32_t step, uint8_t* kinds, uint32_t* data, uint32_t capacity, uint32_t* out_count)
+{
+    return c_direct_test_tokens_mode(text, length, kinds, data, capacity, out_count, true, (CDirectTestMode){ .scan_step = step, .by_content = true });
+}
+
+// The two passes together (#3703): texts whose tokens depend on where a window, a scan's step or the file's last
+// bytes (fast_lex_one's) meet what pass A carries, each after 0 to 130 blanks, with the file's end right after it and
+// with blanks after it (so that its tokens are the windows', or the windows' up to each of its bytes in turn), by
+// steps of pass A's own size and of one, two and three blocks. A case's tokens are the same in every layout: `kinds`, and for a number token its value.
+typedef struct CDirectPassCase CDirectPassCase;
+struct CDirectPassCase
+{
+    const char* before;      // the lines before the blanks: directives
+    const char* text;
+    bool c23;
+    bool leaves;             // the direct path leaves the text: no tokens are asked
+    uint32_t count;
+    uint8_t kinds[12];
+    uint32_t values[12];     // a number's value, a '(''s mark (1: an identity macro's), else 0 and not compared
+};
+
+static bool c_direct_test_passes(void)
+{
+    static const CDirectPassCase cases[] = {
+        // A line's number after a string's line splices, by the windows and by fast_lex_one alike (the file's last
+        // bytes were one short for each splice).
+        { "", "s = \"ab\\\ncd\\\nef\"; a = __LINE__;", false, false, 8,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_STR_LIT, FTOK_SEMI, FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_SEMI }, { 0, 0, 0, 0, 0, 0, 3 } },
+        { "", "s = \"ab\\\r\ncd\" \"e\\\nf\"; a = __LINE__;", false, false, 9,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_STR_LIT, FTOK_STR_LIT, FTOK_SEMI, FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_SEMI }, { 0, 0, 0, 0, 0, 0, 0, 3 } },
+        // ... and after a string a macro's call takes, whose arguments the window gives in bulk or a token at a time.
+        { "#define SECOND(x, y) y\n", "a = SECOND(\"ab\\\ncd\", 7) + __LINE__;", false, false, 6,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_SEMI }, { 0, 0, 7, 0, 3 } },
+        // An identity macro's '(' is the macro's (its data 1, #3577) wherever its name's window ends, and no other
+        // '(' is: the one after it in the next window, the file's last bytes, a plain one before and after.
+        { "#define ID(x) (x)\n", "a = (b) + ID(c == d) + (e);", false, false, 16,
+          { FTOK_IDENT, FTOK_ASSIGN, FTOK_LPAREN, FTOK_IDENT, FTOK_RPAREN, FTOK_PLUS, FTOK_LPAREN, FTOK_IDENT, FTOK_EQ, FTOK_IDENT, FTOK_RPAREN, FTOK_PLUS },
+          { 0, 0, 0, 0, 0, 0, 1 } },
+        { "#define ID(x) (x)\n", "ID (a) ID\t(b)(c);", false, false, 10,
+          { FTOK_LPAREN, FTOK_IDENT, FTOK_RPAREN, FTOK_LPAREN, FTOK_IDENT, FTOK_RPAREN, FTOK_LPAREN, FTOK_IDENT, FTOK_RPAREN, FTOK_SEMI },
+          { 1, 0, 0, 1, 0, 0, 0 } },
+        // A comment that the file's last bytes start in, or a window's or a step's end stands in: the tokens after it.
+        { "", "a /* a comment of more bytes than the file's last ones, which fast_lex_one lexes: 0123456789 0123456789 0123456789 "
+              "0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 */ b", false, false, 2, { FTOK_IDENT, FTOK_IDENT }, { 0 } },
+        { "", "a // a line comment of more bytes than the file's last ones, which fast_lex_one lexes: 0123456789 0123456789 0123456789 "
+              "0123456789 0123456789 0123456789 0123456789 0123456789 0123456789\nb", false, false, 2, { FTOK_IDENT, FTOK_IDENT }, { 0 } },
+        { "", "a /* one */ /* comment *//* after */ // another\n/**//*/ and another: 0123456789 0123456789 0123456789 0123456789 0123456789 */ b", false,
+          false, 2, { FTOK_IDENT, FTOK_IDENT }, { 0 } },
+        // A skipped group's literal that a line splice carries on hides the comment's start on its next line: the
+        // group ends at its own #endif or #else (the full pipeline's reading; a "\r\n" or blanks before the newline).
+        { "", "#if 0\n\"\\\r\n)/*\n#endif\n=\n#if 0\n*/\n#endif\n", false, false, 1, { FTOK_ASSIGN }, { 0 } },
+        { "", "#if 0\n\"\\ \n=/*\n#else\ne\n#endif\n", false, false, 1, { FTOK_IDENT }, { 0 } },
+        { "", "#if 0\n'\\\n/*'\n#else\ne\n#endif /* */\n", false, false, 1, { FTOK_IDENT }, { 0 } },
+        // C23: an apostrophe after a name's character in a skipped group, with nothing after it that one reading
+        // hides and the other shows, stays; with a comment's start after it, it leaves.
+        { "", "#if 0\nx'\\\\'{ != #\ny'z' \"/\" '*'\n#endif\n;", true, false, 1, { FTOK_SEMI }, { 0 } },
+        { "", "#if 0\n1'000 /* '\n#endif\n;", true, true, 0, { 0 }, { 0 } },
+        { "", "#if 0\n1'000 /* '\n#endif\n;", false, false, 1, { FTOK_SEMI }, { 0 } },
+        // A line comment that a backslash and blanks before its newline carry on by the full pipeline's reading (it
+        // warns of them) leaves, by the scan and by fast_lex_one: the next line is the comment's there.
+        { "", "a // c \\ \n == b\n", false, true, 0, { 0 }, { 0 } },
+        { "", "a // c \\\t\r\n == b\n", false, true, 0, { 0 }, { 0 } },
+        { "", "a // c \\\n == b\nc // d \\ e\n", false, false, 2, { FTOK_IDENT, FTOK_IDENT }, { 0 } },
+        { "", "#if 1\na\n#endif // c \\ \n == b\n", false, true, 0, { 0 }, { 0 } },
+        // A '#' in a line is a token, and a null directive is none.
+        { "", "a # b ## c\n#\n # /* null */\nd", false, false, 6, { FTOK_IDENT, FTOK_HASH, FTOK_IDENT, FTOK_HASHHASH, FTOK_IDENT, FTOK_IDENT }, { 0 } },
+        // A literal's prefix at a block's last byte, its quote the next block's first or the first of the file's last
+        // bytes: one token (the windows' last block before those bytes gave a name and a plain string).
+        { "", "s = u8\"abcdefghijklmn\";", false, false, 4, { FTOK_IDENT, FTOK_ASSIGN, FTOK_STR_LIT, FTOK_SEMI }, { 0 } },
+    };
+    enum { capacity = 64, shifts = 131, text_size = 1024 };
+    static const uint32_t steps[] = { 0, 1, 2, 3 };
+    uint8_t kinds[capacity];
+    uint32_t data[capacity];
+    char text[text_size];
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        const CDirectPassCase* const c = cases + i;
+        const uint32_t before_length = (uint32_t)strlen(c->before);
+        const uint32_t case_length = (uint32_t)strlen(c->text);
+        for (uint32_t layout = 0; ok && layout < 3u * shifts; layout += 1)
+        {
+            // The file ends right after the text (its last tokens are fast_lex_one's), 200 blanks after it (all of
+            // them are a window's), or 100 (the windows' last block ends in the text, at each of its bytes in turn).
+            const uint32_t shift = layout % shifts;
+            const uint32_t padding = layout / shifts * 100u;
+            uint32_t length = before_length;
+            memcpy(text, c->before, before_length);
+            memset(text + length, ' ', shift);
+            length += shift;
+            memcpy(text + length, c->text, case_length);
+            length += case_length;
+            // (No newline before the blanks: a text that ends in a directive's line keeps its line.)
+            memset(text + length, ' ', padding);
+            length += padding;
+            ok = length <= text_size;
+            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            {
+                uint32_t count = 0;
+                const bool taken = c_direct_test_step_tokens(text, length, steps[s], c->c23, kinds, data, capacity, &count);
+                ok = taken == !c->leaves && (c->leaves || count == c->count);
+                for (uint32_t t = 0; ok && !c->leaves && t < count && t < 12u; t += 1)
+                {
+                    const bool valued = kinds[t] == FTOK_INT_LIT || kinds[t] == FTOK_LPAREN;
+                    ok = kinds[t] == c->kinds[t] && (!valued || data[t] == c->values[t]);
+                }
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: passes: case %u after %u blanks and before %u, %u blocks a step: %u tokens%s\n", i, shift, padding, steps[s], count,
+                            taken ? "" : ", left");
+                }
+            }
+        }
+    }
+
+    // More directive lines in a step's blocks than the scan's list holds, in text and in a skipped group: the scan
+    // stops its step where the list is full, and the lines go on in the next.
+    if (ok)
+    {
+        enum { lines = 3 * BUSTER_FSCAN_DIRECTIVES, long_size = 2 * lines + 256 };
+        char* const many = (char*)malloc(long_size);
+        ok = many != NULL;
+        for (uint32_t skipped = 0; ok && skipped < 2u; skipped += 1)
+        {
+            uint32_t length = 0;
+            if (skipped != 0) { memcpy(many, "#if 0\n", 6); length = 6u; }
+            for (uint32_t i = 0; i < lines; i += 1)
+            {
+                many[length++] = '#';
+                many[length++] = '\n';
+            }
+            if (skipped != 0) { memcpy(many + length, "#endif\n", 7); length += 7u; }
+            static const char last[] = "a = __LINE__;";
+            memcpy(many + length, last, sizeof(last) - 1u);
+            length += sizeof(last) - 1u;
+            memset(many + length, ' ', 200);
+            length += 200u;
+            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            {
+                uint32_t count = 0;
+                ok = c_direct_test_step_tokens(many, length, steps[s], false, kinds, data, capacity, &count) && count == 4u && kinds[0] == FTOK_IDENT &&
+                     kinds[2] == FTOK_INT_LIT && data[2] == lines + 1u + 2u * skipped;
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: passes: %u directive lines%s, %u blocks a step\n", (uint32_t)lines, skipped != 0 ? " in a skipped group" : "", steps[s]);
+                }
+            }
+        }
+        free(many);
+    }
+
+    // A skipped group longer than the scan's buffer, with comments, literals and directives in it: its lines are
+    // counted as the scan's steps pass them, and the text after it has its line.
+    if (ok)
+    {
+        enum { groups = 600, long_size = groups * 160 + 512 };
+        char* const group = (char*)malloc(long_size);
+        ok = group != NULL;
+        if (ok)
+        {
+            uint32_t length = (uint32_t)snprintf(group, long_size, "#if 0\n");
+            for (uint32_t i = 0; i < groups; i += 1)
+            {
+                length += (uint32_t)snprintf(group + length, long_size - length,
+                                             "text %u /* a comment\n#endif in it */ \"a literal with #endif\"\n# if 1\n  it's text // #endif\n#else\n#endif\n", i);
+            }
+            length += (uint32_t)snprintf(group + length, long_size - length, "#else\na = __LINE__;\n#endif\n%100s\n", "");
+            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            {
+                uint32_t count = 0;
+                ok = c_direct_test_step_tokens(group, length, steps[s], false, kinds, data, capacity, &count) && count == 4u && kinds[2] == FTOK_INT_LIT &&
+                     data[2] == 6u * groups + 3u;
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: passes: a long skipped group, %u blocks a step (%u tokens, line %u)\n", steps[s], count, count > 2u ? data[2] : 0u);
+                }
+            }
+        }
+        free(group);
+    }
+
+    // An identifier longer than a window's span and than its entry's length holds: the direct path leaves it, by every
+    // step (the window gives it up to fast_lex_one, and the table refuses it).
+    if (ok)
+    {
+        enum { long_size = 70000 + 512 };
+        char* const name = (char*)malloc(long_size);
+        ok = name != NULL;
+        if (ok)
+        {
+            memcpy(name, "a = ", 4);
+            memset(name + 4, 'x', 70000);
+            memcpy(name + 70004, ";\n", 2);
+            memset(name + 70006, ' ', 200);
+            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            {
+                uint32_t count = 0;
+                ok = !c_direct_test_step_tokens(name, 70206u, steps[s], false, kinds, data, capacity, &count);
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: passes: an identifier of 70,000 bytes was taken, %u blocks a step\n", steps[s]);
+                }
+            }
+        }
+        free(name);
+    }
+    return ok;
 }
 
 static bool c_direct_test_lexer(void)
@@ -1447,19 +1888,27 @@ static bool c_direct_test_lexer(void)
     uint8_t* const kinds = (uint8_t*)malloc(capacity);
     uint32_t* const data = (uint32_t*)malloc(capacity * sizeof(uint32_t));
     uint32_t* const first_data = (uint32_t*)malloc(capacity * sizeof(uint32_t));
+    uint32_t* const first_content = (uint32_t*)malloc(capacity * sizeof(uint32_t));
     const uint32_t cases = (uint32_t)(sizeof(c_direct_lex_cases) / sizeof(c_direct_lex_cases[0]));
-    bool ok = buffer != NULL && kinds != NULL && data != NULL && first_data != NULL && c_direct_test_classes() && c_direct_test_hex_pairs();
+    bool ok = buffer != NULL && kinds != NULL && data != NULL && first_data != NULL && first_content != NULL && c_direct_test_classes() &&
+              c_direct_test_window_numbers();
     bool have_first = false;
-    for (uint32_t s = 0; ok && s < sizeof(separators) / sizeof(separators[0]); s += 1)
+    for (uint32_t layout = 0; ok && layout < 3u * (uint32_t)(sizeof(separators) / sizeof(separators[0])); layout += 1)
     {
+        const uint32_t s = layout / 3u;
+        const uint32_t step_index = layout % 3u;
         for (uint32_t shift = 0; ok && shift < 131u; shift += 1)
         {
             uint32_t count = 0;
             const uint32_t length = c_direct_test_layout(buffer, shift, separators[s]);
-            ok = length < buffer_size && c_direct_test_tokens(buffer, length, kinds, data, capacity, &count);
+            // Pass A by steps of its own size, and of one and three blocks: a window ends where a step does.
+            static const uint32_t steps[] = { 0, 1, 3 };
+            const uint32_t step = steps[step_index];
+            ok = length < buffer_size && (step == 0 ? c_direct_test_tokens(buffer, length, kinds, data, capacity, &count) :
+                                                     c_direct_test_content_tokens(buffer, length, step, kinds, data, capacity, &count));
             if (!ok)
             {
-                fprintf(stderr, "test-direct: lexer: no tokens, separator %u, shift %u\n", s, shift);
+                fprintf(stderr, "test-direct: lexer: no tokens, separator %u, shift %u, step %u\n", s, shift, step);
             }
             uint32_t at = 0;
             for (uint32_t i = 0; ok && i < cases; i += 1)
@@ -1480,15 +1929,19 @@ static bool c_direct_test_lexer(void)
                 ok = false;
                 fprintf(stderr, "test-direct: lexer: %u tokens for %u, separator %u, shift %u\n", count, at, s, shift);
             }
+            // Every layout's data is the first one's: by pass A's own steps as it is (the names' ids and the literals'
+            // places too), and by the other steps by content, against the first layout's by content.
             if (ok && !have_first)
             {
+                uint32_t content_count = 0;
                 memcpy(first_data, data, (size_t)count * sizeof(uint32_t));
+                ok = c_direct_test_content_tokens(buffer, length, 0, kinds, first_content, capacity, &content_count) && content_count == count;
                 have_first = true;
             }
-            else if (ok && memcmp(first_data, data, (size_t)count * sizeof(uint32_t)) != 0)
+            else if (ok && memcmp(step == 0 ? first_data : first_content, data, (size_t)count * sizeof(uint32_t)) != 0)
             {
                 ok = false;
-                fprintf(stderr, "test-direct: lexer: the tokens' data differ, separator %u, shift %u\n", s, shift);
+                fprintf(stderr, "test-direct: lexer: the tokens' data differ, separator %u, shift %u, step %u\n", s, shift, step);
             }
         }
     }
@@ -1601,6 +2054,7 @@ static bool c_direct_test_lexer(void)
              memcmp(data, data + 5u, 3u * sizeof(*data)) == 0;
         if (!ok) { fprintf(stderr, "test-direct: lexer: identifiers across table growth\n"); }
     }
+    free(first_content);
     free(first_data);
     free(data);
     free(kinds);
@@ -6344,6 +6798,27 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL lexer\n");
+        failed += 1u;
+    }
+
+    // The front's two passes (#3703): pass A's frozen readings, and the tokens where it meets the windows.
+    if (c_direct_test_scan())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the scan's readings\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_passes())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the two passes' tokens\n");
         failed += 1u;
     }
 

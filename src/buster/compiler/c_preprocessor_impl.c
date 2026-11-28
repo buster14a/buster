@@ -5061,7 +5061,12 @@ static void pp_scan_arguments(const uint8_t* kinds, uint32_t open, uint32_t limi
             if (variadic)
             {
                 const uint32_t room = parameter_count - 1 > separator_count ? parameter_count - 1 - separator_count : 0;
-                top = _pdep_u64(_bzhi_u64(~0ull, room), top);
+                // All separators in a packet fit when at least 64 named parameters remain.
+                // BZHI reads only the low byte of its index, so passing 256 would erase them.
+                if (room < 64)
+                {
+                    top = _pdep_u64(_bzhi_u64(~0ull, room), top);
+                }
             }
             // A loop per argument, not per token.
             overflow = separator_count + (uint32_t)__builtin_popcountll(top) > BUSTER_PP_FAST_SEPARATORS;

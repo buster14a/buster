@@ -1909,3 +1909,6 @@ compile/unterminated comment on the last of three definition lines #6fc9f2bf46be
 print/adjacent definitions across output, argument collection and a skipped group #a2767f945b8af2b1	c17559711c0e1c1a
 print/poisoned and invalid paste operands on consecutive definition lines #c3dcdf24b9a7e9e9	98839df14767fe29
 print/unterminated comment on the last of three definition lines #6fc9f2bf46be8891	cbf29ce484222325
+case/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	4ecf738ba6d46514
+compile/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	eb52a7eaa67433d4
+print/variadic invocation with 256 named parameters retains its argument separators #0053ce5b164ecb09	ced62257e81a847d
