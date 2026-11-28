@@ -3311,17 +3311,27 @@ static bool pp_directive_arrays(Arena* arena, PPFileData* data, uint32_t count)
 // 9700X (0.316-0.318 ms against 0.306-0.307).
 static uint32_t pp_scan_directives_window(const uint8_t* kinds, uint32_t begin, uint32_t end, uint64_t* lines, uint64_t* directives)
 {
-    uint32_t result = 0;
-    for (uint64_t i = begin; i < end; i += 64)
+    uint32_t count = 0;
+    uint64_t i = begin;
+    const __m512i hash = _mm512_set1_epi8((char)(C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE));
+    for (; i + 64 <= end; i += 64)
     {
-        const __mmask64 valid = end - i >= 64 ? ~0ull : _bzhi_u64(~0ull, end - i);
-        const __m512i block = _mm512_maskz_loadu_epi8(valid, kinds + i);
-        const uint64_t word = _mm512_mask_cmpeq_epi8_mask(valid, block, _mm512_set1_epi8((char)(C_TOKEN_HASH | BUSTER_C_TOKEN_START_OF_LINE)));
-        lines[i / 64] = _mm512_movepi8_mask(block) & valid;
-        directives[i / 64] = word;
-        result += (uint32_t)__builtin_popcountll(word);
+        const __m512i data = _mm512_loadu_si512(kinds + i);
+        const uint64_t matches = _mm512_cmpeq_epi8_mask(data, hash);
+        lines[i / 64] = _mm512_movepi8_mask(data);
+        directives[i / 64] = matches;
+        count += (uint32_t)__builtin_popcountll(matches);
     }
-    return result;
+    if (i < end)
+    {
+        const __mmask64 active = _bzhi_u64(UINT64_MAX, end - i);
+        const __m512i data = _mm512_maskz_loadu_epi8(active, kinds + i);
+        const uint64_t matches = _mm512_cmpeq_epi8_mask(data, hash);
+        lines[i / 64] = _mm512_movepi8_mask(data);
+        directives[i / 64] = matches;
+        count += (uint32_t)__builtin_popcountll(matches);
+    }
+    return count;
 }
 // The windows' scans start at refinement's block boundaries, a word of 64 tokens apart.
 _Static_assert(BUSTER_REFINE_BLOCK_TOKENS % 64 == 0, "pp_scan_directives_window takes whole words of 64 tokens");
