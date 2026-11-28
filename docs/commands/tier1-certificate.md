@@ -170,6 +170,13 @@ uninitialized outside their published prefixes. Every producer assigns complete
 elements before advancing the corresponding count. The reset also runs before
 call-step validation, so a refusal cannot expose an uninitialized kernel field.
 
+The decoder computes register and opmask effects for the function's emitted
+instruction stream in one pass. Each checked kernel reads its range from that
+stream. A return reads the instructions before its epilogue and the final
+`ret` separately. One instruction can preserve its own GPR destination through
+a plain 64-bit self move. Longer sequences track register and opmask saves
+and restores across the checked instructions.
+
 `tier1_cert_emitted_clobbers` compacts the written registers' location IDs from
 the effects' bitmasks. Its padded byte table preserves the previous order: each
 register number's GPR, vector and opmask locations, where present. It excludes
