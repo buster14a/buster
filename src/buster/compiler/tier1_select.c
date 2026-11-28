@@ -8710,26 +8710,26 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     // levels' order so that unsupported nodes are refused at one place. Other patterns are made as the code needs them,
     // in the walk below. Only the tests' reference disables the costed cover.
     const bool burs = error == TIER1_SELECT_OK && costed;
-    uint32_t* classes = 0;
-    uint32_t* labels = 0;
-    uint8_t* built = 0;
-    uint32_t* kids = 0;
-    uint32_t* words = 0;
+    // Level construction is complete. Classification overwrites depths with classes and positions with
+    // packed IR words. Its last pass writes children after consuming every last-user entry.
+    uint32_t* const classes = depths;
+    uint32_t* const words = positions;
+    uint32_t* const left_kids = users;
+    uint32_t* const right_kids = pending;
+    // Labeling consumes the level offsets, freeing those bytes for the built flags. Effective-use
+    // offsets are written after the final choice, so the plan lends that column to the labels.
+    uint32_t* const labels = plan.effective_use_offsets;
+    uint8_t* const built = (uint8_t*)level_offsets;
     if (burs)
     {
-        bool ok = tier1_select_initialize();
-        error = ok ? error : TIER1_SELECT_ERROR_LIMIT;
-        classes = ir_allocate(scratch, count, 4, &ok);
-        kids = ir_allocate(scratch, (uint64_t)count * 2, 4, &ok);
-        labels = ir_allocate(scratch, count, 4, &ok);
-        built = ir_allocate(scratch, count, 1, &ok);
-        words = ir_allocate(scratch, count, 4, &ok);
-        error = ok || error != TIER1_SELECT_OK ? error : TIER1_SELECT_ERROR_MEMORY;
+        const bool initialized = tier1_select_initialize();
+        error = initialized ? error : TIER1_SELECT_ERROR_LIMIT;
     }
     if (burs && error == TIER1_SELECT_OK)
     {
-        tier1_burs_classify_vector(&forest, users, words, classes, kids);
-        tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, count, classes, kids, labels);
+        tier1_burs_classify_vector(&forest, users, words, classes, left_kids, right_kids);
+        tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, classes, left_kids, right_kids, labels);
+        memset(built, 0, count);
         const Tier1SelectPattern none = {
             .values = {BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE},
             .stack_object = BUSTER_IR_NONE,

@@ -225,8 +225,8 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
     };
     if (valid)
     {
-        tier1_burs_classify_vector(&forest, users, words, columns[0], columns[1]);
-        tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, count, columns[0], columns[1], columns[2]);
+        tier1_burs_classify_vector(&forest, users, words, columns[0], columns[1], columns[1] + count);
+        tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, columns[0], columns[1], columns[1] + count, columns[2]);
         tier1_burs_test_unpack(count, columns[2], columns[3]);
         check->functions += 1;
         check->nodes += count;
@@ -560,7 +560,7 @@ static void tier1_select_test_burs_tables(Tier1SelectTest* test)
         }
         memset(states[0], 0xa5, (uint64_t)count * sizeof(uint32_t));
         memset(rules[0], 0xa5, (uint64_t)count * sizeof(uint32_t));
-        tier1_burs_label_vector(maximum, level_offsets, level_nodes, count, classes, kids, states[0]);
+        tier1_burs_label_vector(maximum, level_offsets, level_nodes, classes, kids, kids + count, states[0]);
         tier1_burs_test_unpack(count, states[0], rules[0]);
         uint32_t broken = 0;
         for (uint32_t node = 0; node < count; node += 1)

@@ -1199,7 +1199,7 @@ static __m512i tier1_burs_visibility(__m512i op, __m512i uses, __m512i block, ui
 // type and flags go first into one 32-bit word (`words`, `count` of them), whose gathers then stay in the columns; the
 // children's columns are gathered by their indices where those are nodes, a frame object's slot record and an address's
 // displacement too.
-static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const uint32_t* users, uint32_t* words, uint32_t* classes, uint32_t* kids)
+static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const uint32_t* users, uint32_t* words, uint32_t* classes, uint32_t* left_kids, uint32_t* right_kids)
 {
     const IrFunction* function = forest->function;
     const uint32_t count = function->instruction_count;
@@ -1764,7 +1764,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             const __mmask16 read = _mm512_mask_cmpgt_epu32_mask(active, arity, _mm512_set1_epi32((int)position)) & _mm512_cmplt_epu32_mask(child, node);
             const __m512i scope = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), read, child, words, 4);
             const __mmask16 visible = read & (_mm512_cmpeq_epi32_mask(scope, block) | _mm512_cmpeq_epi32_mask(scope, none));
-            _mm512_mask_storeu_epi32(kids + (uint64_t)position * count + first, active, _mm512_mask_blend_epi32(visible, none, child));
+            _mm512_mask_storeu_epi32((position == 0 ? left_kids : right_kids) + first, active, _mm512_mask_blend_epi32(visible, none, child));
         }
     }
 }
@@ -1778,8 +1778,8 @@ static __m512i tier1_burs_gather_pool(__mmask16 active, __m512i index)
 // The labeling, 16 nodes of a depth level at a time: each one's children's states (the REG leaf's where none is
 // visible), their representers by its operator's maps, and its table's entry, gathered; nodes of one level read only
 // lower levels' states.
-static void tier1_burs_label_vector(uint32_t maximum_depth, const uint32_t* level_offsets, const uint32_t* level_nodes, uint32_t count, const uint32_t* classes,
-                                    const uint32_t* kids, uint32_t* states)
+static void tier1_burs_label_vector(uint32_t maximum_depth, const uint32_t* level_offsets, const uint32_t* level_nodes, const uint32_t* classes,
+                                    const uint32_t* left_kids, const uint32_t* right_kids, uint32_t* states)
 {
     const __m512i none = _mm512_set1_epi32((int)BUSTER_IR_NONE);
     const __m512i reg = _mm512_set1_epi32((int)BUSTER_TIER1_BURS_REG_STATE);
@@ -1791,8 +1791,8 @@ static void tier1_burs_label_vector(uint32_t maximum_depth, const uint32_t* leve
             const __mmask16 active = remaining >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1);
             const __m512i nodes = _mm512_maskz_loadu_epi32(active, level_nodes + first);
             const __m512i op = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, nodes, classes, 4);
-            const __m512i left_kid = _mm512_mask_i32gather_epi32(none, active, nodes, kids, 4);
-            const __m512i right_kid = _mm512_mask_i32gather_epi32(none, active, nodes, kids + count, 4);
+            const __m512i left_kid = _mm512_mask_i32gather_epi32(none, active, nodes, left_kids, 4);
+            const __m512i right_kid = _mm512_mask_i32gather_epi32(none, active, nodes, right_kids, 4);
             const __mmask16 left_visible = _mm512_mask_cmpneq_epi32_mask(active, left_kid, none);
             const __mmask16 right_visible = _mm512_mask_cmpneq_epi32_mask(active, right_kid, none);
             __m512i state;
