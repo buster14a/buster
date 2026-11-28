@@ -279,6 +279,14 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             {
                 check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
             }
+            if (class == TIER1_BURS_OP_CONSTANT_DIVISOR || class == TIER1_BURS_OP_FLOAT_BLEND)
+            {
+                check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
+            }
+            if (class == TIER1_BURS_OP_SIGNED_AFFINE)
+            {
+                check->mismatches += munched || candidates.count == 0 || candidates.count > 3 || chosen != tier1_select_munch(&candidates);
+            }
             if (class >= TIER1_BURS_OP_SIGNED_BITS && class <= TIER1_BURS_OP_SIGNED_PROJECTION)
             {
                 check->mismatches += munched || candidates.count == 0 || candidates.count > (class == TIER1_BURS_OP_SIGNED_CHAIN ? 3 : 2) ||
@@ -760,6 +768,56 @@ static void tier1_select_test_burs_signed_products(Tier1SelectTest* test)
     arena_release(&input);
 }
 
+static void tier1_select_test_burs_signed_differences(Tier1SelectTest* test)
+{
+    static const char source[] = "function (i8, i16, i32) -> i64 {\n"
+                                 "b0:\n"
+                                 "  %0 = param.i8 0\n"
+                                 "  %1 = param.i16 1\n"
+                                 "  %2 = param.i32 2\n"
+                                 "  %3 = sext.i32 %0\n"
+                                 "  %4 = sext.i32 %1\n"
+                                 "  %5 = sub.i32 %3, %4\n"
+                                 "  %6 = sext.i64 %5\n"
+                                 "  %7 = const.i32 0x07\n"
+                                 "  %8 = sub.i32 %3, %7\n"
+                                 "  %9 = sext.i64 %8\n"
+                                 "  %10 = sub.i32 %2, %4\n"
+                                 "  %11 = sext.i64 %10\n"
+                                 "  %12 = sub.i32 %3, %4\n"
+                                 "  %13 = sext.i64 %12\n"
+                                 "  %14 = sext.i64 %12\n"
+                                 "  %15 = add.i64 %6, %9\n"
+                                 "  %16 = add.i64 %11, %13\n"
+                                 "  %17 = add.i64 %14, %15\n"
+                                 "  %18 = add.i64 %16, %17\n"
+                                 "  %19 = ret.void %18\n"
+                                 "}\n";
+    Arena input = arena_reserve(UINT64_C(1) << 24);
+    Arena output = arena_reserve(UINT64_C(1) << 24);
+    Arena scratch = arena_reserve(UINT64_C(1) << 26);
+    IrFunction function = { 0 };
+    Tier1SelectPlan plan = { 0 };
+    uint32_t failed = BUSTER_IR_NONE;
+    const bool valid = input.base && output.base && scratch.base &&
+                       ir_parse((String8){ .pointer = (char*)source, .length = sizeof(source) - 1 }, &input, &scratch, &function).error == IR_PARSE_OK &&
+                       tier1_select_plan(&function, 0, &output, &scratch, &plan, &failed) == TIER1_SELECT_OK;
+    tier1_select_test_expect(test, valid, "signed difference fixture produces a plan");
+    if (valid)
+    {
+        const Tier1SelectPattern* patterns = plan.patterns;
+        tier1_select_test_expect(test, patterns[6].rule == TIER1_RULE_REGISTER && patterns[6].operation == X86_OPERATION_SUB &&
+                                 patterns[6].width == 8 && patterns[6].values[0] == 3 && patterns[6].values[1] == 4 && plan.covered[5],
+                                 "widening a bounded signed difference folds both register operands");
+        tier1_select_test_expect(test, patterns[9].rule == TIER1_RULE_LEA_ADD && patterns[9].displacement == -7 && plan.covered[8],
+                                 "widening a bounded subtraction by an immediate uses its displacement");
+        tier1_select_test_expect(test, !plan.covered[10] && !plan.covered[12], "wrapping and shared differences keep their narrow operation");
+    }
+    arena_release(&scratch);
+    arena_release(&output);
+    arena_release(&input);
+}
+
 static void tier1_select_test_burs(Tier1SelectTest* test)
 {
     tier1_select_test_burs_tables(test);
@@ -773,5 +831,6 @@ static void tier1_select_test_burs(Tier1SelectTest* test)
     tier1_select_test_burs_edges(test);
     tier1_select_test_burs_links(test);
     tier1_select_test_burs_signed_products(test);
+    tier1_select_test_burs_signed_differences(test);
 }
 #endif
