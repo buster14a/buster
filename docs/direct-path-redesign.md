@@ -420,7 +420,7 @@ generator's plan therefore rests on step 2's reading and on fewer decisions a no
 The two-pass front is in the compiler's tree as [#3703](https://github.com/buster14a/buster/issues/3703)'s step 3
 (`c_direct_lex.c`; [its record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-front-3703-step3-2026-11-28)
 has every reading below, the scripts and the tools). **Its gate is refuted: the front's stage on `sqlite3.c` is
-7.29 ms and 36.86 M user cycles against today's 6.50 ms and 32.54 M (main `5fec6ce`), 13% slower, with the same
+7.27 ms and 36.74 M user cycles against today's 6.51 ms and 32.55 M (main `5fec6ce`), 13% slower, with the same
 object, and a small unit is slower too** (below). What was built, what it costs and why:
 
 - **Pass A by steps.** The prototype scanned the whole file first; here the scan takes 256 blocks (16 KB) a step and
@@ -450,9 +450,9 @@ object, and a small unit is slower too** (below). What was built, what it costs 
 
 | the front's stage, `sqlite3.c`, one core | ms | user cycles | instructions | mispredicted |
 | --- | ---: | ---: | ---: | ---: |
-| today, main `5fec6ce` | 6.50 | 32.54 M | 91.5 M | 384 K |
+| today, main `5fec6ce` | 6.51 | 32.55 M | 91.5 M | 384 K |
 | the first build that passed every check | 7.69 | 39.11 M | 131.9 M | 324 K |
-| as built | **7.29** | **36.86 M** | 121.4 M | 329 K |
+| as built | **7.27** | **36.74 M** | 121.3 M | 328 K |
 
 **Why it is slower,** by function (cycles sampled, a compile's):
 
@@ -469,25 +469,26 @@ object, and a small unit is slower too** (below). What was built, what it costs 
 | `fast_lex_one`, `fast_lex_number`, `fast_lex_string` | 1.0 M | 1.0 M |
 | the stage | 32.5 M | 36.9 M |
 
-(Each build's samples over the front's functions, scaled to its stage's counter.) Pass A is a second reader of every
-byte: 5.0 M cycles, most of it waiting for the text, of which it is the first reader, where the skip it replaces
-cost 2.5 M and the walk along its list costs 0.9 M. Nothing comes back for it: the window's lexer without its stops
-costs what today's with them does (it reads 126,848 blocks, 39,677 of them by their words alone, where the
-prototype read 73,000: the headers' text, a window for each directive line and each window's first block again),
-and the names' loop costs what today's cache does. The prototype had measured this already on the main file's text
-alone, with its events replayed from a recording: 16.19 M cycles beside today's 15.1 M.
+(Each build's samples over the front's functions, scaled to its stage's counter; taken with the quotes' parity still
+the multiply's, 0.1 M cycles more in pass A than as built.) Pass A is a second reader of every byte: 5.0 M cycles,
+most of it waiting for the text, of which it is the first reader, where the skip it replaces cost 2.5 M and the walk
+along its list costs 0.9 M. Nothing comes back for it: the window's lexer without its stops costs what today's with
+them does (it reads 126,848 blocks, 39,677 of them by their words alone, where the prototype read 73,000: the headers'
+text, a window for each directive line and each window's first block again), and the names' loop costs what today's
+cache does. The prototype had measured this already on the main file's text alone, with its events replayed from a
+recording: 16.19 M cycles beside today's 15.1 M.
 
 **Small units** (the harness, a process a unit as a build runs them; user cycles, kernel cycles and page faults of
 the whole loop):
 
 | | user cycles | instructions | kernel cycles | page faults | time |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| musl's 1,355 units, today | 1.922 G | 5.250 G | 1.709 G | 394,360 | 660 ms |
-| ... as built | 2.330 G (+21%) | 6.636 G (+26%) | 1.817 G (+6%) | 398,901 | 753 ms (+14%) |
-| Lua's 35 units, ten times, today | 1.727 G | 4.197 G | 0.889 G | 133,535 | 474 ms |
-| ... as built | 2.065 G (+20%) | 5.242 G (+25%) | 0.963 G (+8%) | 134,684 | 548 ms (+16%) |
-| a one-function unit, 1,000 times, today | 330.0 M | 682.5 M | 756.1 M | 215,609 | 199 ms |
-| ... as built | 368.9 M (+12%) | 817.0 M (+20%) | 797.9 M (+6%) | 210,662 | 213 ms (+7%) |
+| musl's 1,355 units, today | 1.922 G | 5.250 G | 1.705 G | 394,355 | 659 ms |
+| ... as built | 2.320 G (+21%) | 6.625 G (+26%) | 1.820 G (+7%) | 398,923 | 752 ms (+14%) |
+| Lua's 35 units, ten times, today | 1.733 G | 4.197 G | 0.903 G | 133,529 | 477 ms |
+| ... as built | 2.062 G (+19%) | 5.233 G (+25%) | 0.934 G (+3%) | 133,994 | 543 ms (+14%) |
+| a one-function unit, 1,000 times, today | 334.5 M | 682.7 M | 768.6 M | 218,244 | 202 ms |
+| ... as built | 367.2 M (+10%) | 815.7 M (+19%) | 793.5 M (+3%) | 210,645 | 212 ms (+5%) |
 
 A small unit is its headers, and a header is directive lines: each is a window of its own here, lexed on whole
 blocks (a unit of musl's is 1,504 windows, 1,087 of them a directive line's, of 35 bytes on average: 2,273 blocks
