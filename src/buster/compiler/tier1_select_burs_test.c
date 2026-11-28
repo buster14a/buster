@@ -195,7 +195,8 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         if (op == IR_ADDRESS || op == IR_STACK_ADDR)
         {
             const uint32_t b_child = function->b[node];
-            const uint32_t expected = op == IR_STACK_ADDR ? (tier1_select_stack_object(function, function->a[node]) ? (blocks[node] == 0 ? TIER1_BURS_OP_SLOT_X : TIER1_BURS_OP_SLOT) : TIER1_BURS_OP_REG) :
+            const uint32_t expected = op == IR_STACK_ADDR ? (tier1_select_stack_object(function, function->a[node]) ? (blocks[node] == 0 ? TIER1_BURS_OP_SLOT_X : TIER1_BURS_OP_SLOT) :
+                                       tier1_select_overflow_area(function, function->a[node]) ? TIER1_BURS_OP_DIRECT : TIER1_BURS_OP_REG) :
                                       !tier1_burs_displacement(function, node) ? TIER1_BURS_OP_REG :
                                       b_child == BUSTER_IR_NONE ? TIER1_BURS_OP_ADDR_NOIDX :
                                       b_child < count && function->op[b_child] == IR_CONST ? TIER1_BURS_OP_ADDR_CIDX : TIER1_BURS_OP_ADDR_IDX;
@@ -252,6 +253,17 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
         {
             check->mismatches += class != TIER1_BURS_OP_DIRECT;
         }
+        if ((op == IR_UNDEF && tier1_select_width(type) != 0) ||
+            (op == IR_STACK_RESTORE && function->type[function->a[node]] == IR_I64) ||
+            (op == IR_INTRINSIC && (type == IR_I32 || type == IR_I64) && function->c[node] <= BUSTER_IR_INTRINSIC_SMULO &&
+             (function->c[node] != BUSTER_IR_INTRINSIC_MULHU || type == IR_I64)))
+        {
+            check->mismatches += class != TIER1_BURS_OP_DIRECT;
+        }
+        if (op == IR_ALLOCA && function->type[function->a[node]] == IR_I64)
+        {
+            check->mismatches += class != TIER1_BURS_OP_ALLOCATION;
+        }
         if (plain)
         {
             check->mismatches += class != TIER1_BURS_OP_DIRECT;
@@ -291,7 +303,7 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             {
                 check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
             }
-            if (class == TIER1_BURS_OP_CONSTANT_DIVISOR || class == TIER1_BURS_OP_FLOAT_BLEND)
+            if (class == TIER1_BURS_OP_CONSTANT_DIVISOR || class == TIER1_BURS_OP_FLOAT_BLEND || class == TIER1_BURS_OP_ALLOCATION)
             {
                 check->mismatches += munched || candidates.count == 0 || candidates.count > 2 || chosen != tier1_select_munch(&candidates);
             }
