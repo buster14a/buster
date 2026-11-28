@@ -1172,14 +1172,10 @@ static uint64_t decode_utf8(const ScalarLexer* lexer, uint64_t position, uint32_
 // its bytes after translation phases 1 and 2 up to its '}' (or a line break, the file's end or a NUL, which end none)
 // into `name` (its first `capacity`), their count in `*length`. Returns false if there is none: no '{', no '}' or no
 // byte. Otherwise `*start` is the position after its '{' (where clang words a bad name) and `*end` the one past its '}'.
-static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
+static bool read_ucn_name_body(const ScalarLexer* lexer, uint64_t p, bool named, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
 {
     uint64_t size;
-    peek_char(lexer, position, &size);
-    uint64_t p = position + size;
-    const int32_t kind = peek_char(lexer, p, &size);
-    p += size;
-    const bool braced = kind == 'N' && peek_char(lexer, p, &size) == '{';
+    const bool braced = named && peek_char(lexer, p, &size) == '{';
     p += braced ? size : 0;
     *start = p;
     uint64_t count = 0;
@@ -1187,6 +1183,37 @@ static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* 
     bool reading = braced;
     while (reading)
     {
+        // Bytes through an ordinary run translate to themselves. The next
+        // delimiter or translated character is consumed with the same source
+        // positions as an isolated occurrence, including splices before it.
+        if (p < lexer->length)
+        {
+            const uint32_t width = lexer->length - p < 64 ? (uint32_t)(lexer->length - p) : 64;
+            const uint64_t live = _bzhi_u64(~0ull, width);
+            const __m512i bytes = _mm512_maskz_loadu_epi8(live, lexer->source + p);
+            uint64_t special = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('}')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\\')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_setzero_si512());
+            if (lexer->trigraphs)
+            {
+                special |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('?'));
+            }
+            special &= live;
+            const uint32_t plain = special == 0 ? width : (uint32_t)__builtin_ctzll(special);
+            if (count < capacity)
+            {
+                const uint32_t stored = capacity - count < plain ? (uint32_t)(capacity - count) : plain;
+                _mm512_mask_storeu_epi8(name + count, _bzhi_u64(~0ull, stored), bytes);
+            }
+            p += plain;
+            count += plain;
+            if (special == 0)
+            {
+                continue;
+            }
+        }
         const int32_t c = peek_char(lexer, p, &size);
         reading = c != BUSTER_LEX_END_OF_FILE && c != '\n' && c != '\r';
         p += c != BUSTER_LEX_END_OF_FILE ? size : 0;
@@ -1202,6 +1229,15 @@ static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* 
     *length = count;
     *end = p;
     return found_end && count != 0;
+}
+
+static inline bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
+{
+    uint64_t size;
+    peek_char(lexer, position, &size);
+    uint64_t p = position + size;
+    const int32_t kind = peek_char(lexer, p, &size);
+    return read_ucn_name_body(lexer, p + size, kind == 'N', name, capacity, length, start, end);
 }
 
 // clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
@@ -1267,7 +1303,7 @@ static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* e
         uint64_t name_length = 0;
         uint64_t name_start = 0;
         uint64_t name_end = 0;
-        if (read_ucn_name(lexer, position, name, sizeof(name), &name_length, &name_start, &name_end))
+        if (read_ucn_name_body(lexer, p, true, name, sizeof(name), &name_length, &name_start, &name_end))
         {
             *end = name_end;
             // (A name longer than any of Unicode's is none.)

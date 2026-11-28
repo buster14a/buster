@@ -1009,6 +1009,11 @@ static const RefineFixture refine_fixtures[] = {
     // the next, read loosely (x, then α, then x).
     { "x\\N{greek small letter alpha} x", 0, -1, false, 0, 2 },
     { "x\\N{greek small letter alpha} \\u03b1", 0, -1, false, 1, 2 },
+    // Splices of both physical forms followed by a UCN in the same key. A second key crosses
+    // the 64-byte boundary in the trigraph and the name is still one interned identifier.
+    { "a\\\nb?" "?/\r\nc\\\n\rd\\u00e9 abcd\xC3\xA9", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
+    { "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a?" "?/\r\nb\\\nc "
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abc", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
     // Around the vectorized path's 63-byte limit: 62, 63, 64 and 65 bytes, and a spliced long one.
     { "a12345678901234567890123456789012345678901234567890123456789012 a12345678901234567890123456789012345678901234567890123456789012", 0, -1, false, 0, 1 },
     { "a123456789012345678901234567890123456789012345678901234567890123 a123456789012345678901234567890123456789012345678901234567890123", 0, -1, false, 0, 1 },
