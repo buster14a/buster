@@ -1342,11 +1342,13 @@ struct FastMacroText
 
 // What a scan found that the direct path leaves to the full pipeline wherever it stands (FastScan.leave): a universal
 // character name's backslash outside comments and literals, a raw string literal's opening quote (#3600), a block
-// comment the file's end cuts.
+// comment the file's end cuts, a line comment spliced with blanks, and (#3716) a line splice in a literal after an
+// escaped backslash (`\\` and a newline), whose escape takes the byte after the splice.
 #define BUSTER_FSCAN_LEAVE_UCN        0x01u
 #define BUSTER_FSCAN_LEAVE_RAW        0x02u
 #define BUSTER_FSCAN_LEAVE_COMMENT    0x04u
 #define BUSTER_FSCAN_LEAVE_SPLICE     0x08u
+#define BUSTER_FSCAN_LEAVE_ESCAPE     0x10u
 
 typedef struct FastScanState FastScanState;
 struct FastScanState
@@ -2533,9 +2535,8 @@ static __attribute__((noinline, cold)) const uint8_t* fast_skip_line_splices(Fas
 // (fast_scan_block_bytes), which is the reading itself, from the state the blocks before left. So is a file's last
 // block or two, whose loads would pass the file's end.
 
-// Whether the newline at text[at], inside a literal, ends a line splice as the full pipeline reads one
-// (fast_skip_splices): an unescaped backslash, blanks, and the newline, "\r\n" one newline.
-static bool fast_scan_literal_splice(const uint8_t* text, uint64_t at)
+// The run of backslashes before the newline at text[at], inside a literal, past the blanks and a '\r' right before it.
+static uint64_t fast_scan_literal_backslashes(const uint8_t* text, uint64_t at)
 {
     uint64_t r = at;
     r -= (r != 0 && text[r - 1u] == '\r') ? 1u : 0u;
@@ -2543,14 +2544,22 @@ static bool fast_scan_literal_splice(const uint8_t* text, uint64_t at)
     {
         r -= 1u;
     }
-    // The run of backslashes that ends there: an odd one's last takes no byte before these.
     uint64_t run = 0;
     while (r != 0 && text[r - 1u] == '\\')
     {
         r -= 1u;
         run += 1u;
     }
-    return (run & 1u) != 0;
+    return run;
+}
+
+// Whether the newline at text[at], inside a literal, ends a line splice as the full pipeline reads one
+// (fast_skip_splices): an unescaped backslash, blanks, and the newline, "\r\n" one newline. An odd run of backslashes'
+// last takes no byte before these. An even run's last splices too, in C's translation phases and the full pipeline,
+// where the backslash before it escapes the byte after the splice: the scan leaves there (#3716).
+static bool fast_scan_literal_splice(const uint8_t* text, uint64_t at)
+{
+    return (fast_scan_literal_backslashes(text, at) & 1u) != 0;
 }
 
 // The scan's words for block `block`.
@@ -2770,6 +2779,7 @@ static __attribute__((noinline)) FastScanBlock fast_scan_block_bytes(const uint8
         }
         else if (c == '\n' && !fast_scan_literal_splice(text, at))
         {
+            leave |= fast_scan_literal_backslashes(text, at) != 0 ? BUSTER_FSCAN_LEAVE_ESCAPE : 0u;
             mode = CODE;
         }
         else
@@ -3271,7 +3281,8 @@ static __attribute__((cold, noinline)) void fast_pp_scan_leave(FastPP* pp, const
 {
     fast_pp_bail(pp, (scan->leave & BUSTER_FSCAN_LEAVE_RAW) != 0 ? "raw string literal" :
                      (scan->leave & BUSTER_FSCAN_LEAVE_UCN) != 0 ? "universal character name" :
-                     (scan->leave & BUSTER_FSCAN_LEAVE_SPLICE) != 0 ? "line comment spliced with blanks" : "unterminated block comment");
+                     (scan->leave & BUSTER_FSCAN_LEAVE_SPLICE) != 0 ? "line comment spliced with blanks" :
+                     (scan->leave & BUSTER_FSCAN_LEAVE_ESCAPE) != 0 ? "escaped backslash before a line splice in a literal" : "unterminated block comment");
 }
 
 // f's scan for a reader that stands at byte `at` of its text, between tokens (outside every comment and literal),
@@ -7412,9 +7423,11 @@ static inline bool fast_pp_stream_token(FastPP* pp, FastTok tok, uint8_t* out_ki
             fast_pp_bail(pp, "character constant of a type other than int");
         }
     }
-    else if (kind == FTOK_STR_LIT && tok.extra >= 1u && tok.extra <= 3u)
+    else if (kind == FTOK_STR_LIT && tok.extra >= 1u && (tok.extra <= 3u || pp->c23))
     {
-        fast_pp_bail(pp, "wide string literal");
+        // L, u and U strings, and (#3716) C23's u8 strings, whose type is char8_t's (unsigned char) array where the
+        // generator's would be plain char's: another value for a byte of 128 and more, and -Wpointer-sign.
+        fast_pp_bail(pp, tok.extra <= 3u ? "wide string literal" : "C23 u8 string literal");
         emitted = false;
     }
     *out_kind = kind;

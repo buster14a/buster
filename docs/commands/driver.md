@@ -503,23 +503,17 @@ apostrophe after a name's or a number's character that may be a digit
 separator leaves only where the rest of its line holds what one of the two
 readings hides in a literal (a comment's start, a UCN, a raw string's quote).
 
-Two fronts run in one process on random texts (#3703's step 3) found main's
-front misreading five texts, which #3716 fixed. A string's line splices count
-as lines where `fast_lex_one` lexes it too: a file's last 79 bytes, and a
-macro's argument read a token at a time. In a skipped group, a literal that a
-splice with blanks or `\r\n` carries on hides a comment's start on its next
-line: a tainted backslash before a blank is an event, and the literal is
-scanned again from its line's start (an escaped backslash before a splice
-too). A window that ends at its last block, its span or its capacity right
-after a name or number whose next byte is a quote or a backslash leaves that
-run to the reader after it, so `u8` then `"` is one literal. A `//` comment goes
-on past a backslash, blanks and a newline, as the full pipeline reads it
-(clang warns there; the full pipeline doesn't). A run that fills a window's
-span is `fast_lex_one`'s, where it used to be lexed again forever; one of more
-than 65,535 bytes leaves. A C23 `u8` string leaves too, since its type is
-`char8_t`'s array. Two misreadings found along the way are their own issues:
-`__LINE__` in an argument of a call that spans lines (#3718), and a lone
-carriage return, which ends a line for clang and the full pipeline (#3719).
+Two fronts run in one process on random texts (#3703's step 3) found the
+front before #3715's misreading five texts (#3716); the two-pass front reads
+them as the full pipeline does, or leaves at a `//` comment that a backslash,
+blanks and a newline splice. `test-direct` holds each of them at 140 offsets
+of the blocks. Two that it still read otherwise leave the direct path: a line
+splice in a literal right after an escaped backslash (`\\` and a newline,
+pass A's byte machine), where C's translation phases splice first and the
+escape takes the byte after the splice; and a C23 `u8` string, whose type is
+`char8_t`'s array. Two more are their own issues: `__LINE__` in an argument of
+a call that spans lines (#3718), and a lone carriage return, which ends a line
+for clang and the full pipeline (#3719).
 
 A list's separators and closers are the full pipeline's (#3601). A sweep that
 deleted or duplicated one token at a time in the 515 C files under `tests/`

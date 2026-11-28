@@ -4829,13 +4829,14 @@ static bool c_direct_test_skipped_splices(const char* obj_path)
     return ok;
 }
 
-// The front's readings that two fronts run on random texts found wrong (#3716), each where the window's blocks and the
-// file's last 79 bytes (fast_lex_one's) fall at every offset of it.
+// The texts that two fronts run on random texts found main's front of then misreading (#3716), which the two-pass front
+// (#3715) reads as the full pipeline does or leaves, each where the scan's and the windows' blocks and the file's last
+// bytes fall at every offset of it; and the two that front still misread.
 static bool c_direct_test_front_readings(const char* obj_path)
 {
     bool ok = true;
     // A string's line splices are lines, where fast_lex_one lexes the string (a file's last bytes, a macro's argument
-    // read a token at a time: a string longer than a window's length byte holds) as where the window does.
+    // read a token at a time: a string longer than a window's length byte holds) as where a window does.
     static const char* const lines[] = {
         "int c = (int)sizeof(\"ab\\\ncd\") * 0 + __LINE__;\n/*%*s*/\n",
         "int c = (int)sizeof(\"ab\\\r\ncd\" \"e\\\nf\") * 0 + __LINE__;\n/*%*s*/\n",
@@ -4863,9 +4864,9 @@ static bool c_direct_test_front_readings(const char* obj_path)
             }
         }
     }
-    // A skipped group's literal that a splice carries on to the next line hides the comment's start there, after a token
-    // (the line's first byte after the splice was decided already), with blanks or "\r\n" between the backslash and the
-    // newline, and after an escaped backslash: the group ends at its #else.
+    // A skipped group's literal that a splice carries on to the next line hides the comment's start there, after a token,
+    // with blanks or "\r\n" between the backslash and the newline, and after an escaped backslash that the splice's own
+    // follows: the group ends at its #else.
     static const char* const forms[] = { "\\\r\n", "\\ \n", "\\\t \r\n", "\\\\\\\n", "\\\\\\ \n" };
     static const char* const skipped[] = {
         "#if 0\n%*s\"x%sy /*\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return q; }\n",
@@ -4891,7 +4892,24 @@ static bool c_direct_test_front_readings(const char* obj_path)
             }
         }
     }
-    // A literal's prefix whose last byte ends the window's last block, its quote the next byte: one literal.
+    // A splice right after an escaped backslash: the escape takes the byte after the splice, and the literal goes on,
+    // here to its closing quote before the comment that hides the #else. That reading leaves the direct path; the
+    // literal's end at the newline compiled `q`.
+    static const char* const escapes[] = { "\\\\\n", "\\\\ \n", "\\\\\r\n" };
+    for (uint32_t form = 0; ok && form < (uint32_t)(sizeof(escapes) / sizeof(escapes[0])); form += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), "#if 0\n%*s\"ab%scd\" /* c\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return 0; }\n", (int)pad, "", escapes[form]);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: an escaped backslash before a skipped literal's splice, form %u, after %u blanks\n", form, pad);
+            }
+        }
+    }
+    // A literal's prefix whose last byte ends a block, its quote the next byte: one literal.
     static const char* const prefixed[] = {
         "int a0; int a1; int a2; int a3; int a4; int a5;\n%*s\nconst char* s = u8\"abcdefghijklmn\";\nint f(void) { return s[0]; }\n",
         "int a0; int a1; int a2;\n%*s\nint f(void) { return u8\"ab\"[1] + (int)sizeof(u8\"abcdefghijklmnop\"); }\n",
@@ -4909,8 +4927,9 @@ static bool c_direct_test_front_readings(const char* obj_path)
             }
         }
     }
-    // A line comment that a backslash, blanks and a newline splice goes on to the next line: in text, at a file's end,
-    // on a directive's line and in a skipped group (Z is no name, and a second #endif none of its own).
+    // A line comment that a backslash, blanks and a newline splice goes on to the next line, for the full pipeline and
+    // clang (which warns): in text, at a file's end, on a directive's line and in a skipped group, the unit leaves. Read
+    // as the comment's end, each compiled (Z is no name, and a second #endif none of its own) or left for Z.
     static const char* const comments[] = {
         "int a; // c \\ \nint b = Z;\nint q = 1;\nint f(void) { return q; }\n/*%*s*/\n",
         "int a; // c \\\t \r\nint b = Z;\nint q = 1;\nint f(void) { return q; }\n/*%*s*/\n",
@@ -4924,15 +4943,15 @@ static bool c_direct_test_front_readings(const char* obj_path)
         {
             char source[512];
             snprintf(source, sizeof(source), comments[i], (int)pad, "");
-            ok = c_direct_test_compile_source(source, obj_path, 0, NULL, NULL);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
             if (!ok)
             {
                 fprintf(stderr, "test-direct: a line comment's spliced newline, source %u, %u bytes after it\n", i, pad);
             }
         }
     }
-    // An identifier longer than a window's span: fast_lex_one's, and one of more than 65,535 bytes leaves. It was lexed
-    // again by one window after another, forever.
+    // An identifier of more than 65,535 bytes leaves. Main's front of then lexed one longer than a window's span again
+    // by one window after another, forever.
     const uint32_t long_name = 70000u;
     char* const source = (char*)malloc(long_name + 64u);
     ok = ok && source != NULL;
