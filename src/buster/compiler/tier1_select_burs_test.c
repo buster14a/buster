@@ -102,9 +102,18 @@ static bool tier1_burs_check_prepare(const IrFunction* function, const IrDominan
     return valid;
 }
 
-// The labeling's and the rule choice's defining equations at `node`: its state is its operator's table entry at its
-// visible children's states mapped (the REG leaf's state for an absent child), and its rule is its state's rule of its
-// operator's goal. Whether both hold, from the columns as they are.
+// Separate the packed transition for the independent equations below.
+static void tier1_burs_test_unpack(uint32_t count, uint32_t* states, uint32_t* rules)
+{
+    for (uint32_t n = 0; n < count; n += 1)
+    {
+        rules[n] = states[n] >> 16;
+        states[n] &= 0xffff;
+    }
+}
+
+// Check the state from the visible children's representers. When that state has no
+// rule for the root, resolve the named operation or a separately materialized child.
 static bool tier1_burs_test_equation(uint32_t count, const uint32_t* classes, const uint32_t* kids, const uint32_t* states, const uint32_t* rules, uint32_t node)
 {
     const uint32_t op = classes[node];
@@ -112,8 +121,37 @@ static bool tier1_burs_test_equation(uint32_t count, const uint32_t* classes, co
     const uint32_t right = kids[count + node] != BUSTER_IR_NONE ? states[kids[count + node]] : BUSTER_TIER1_BURS_REG_STATE;
     const uint32_t row = tier1_burs_pool[tier1_burs_map_base[0][op] + left];
     const uint32_t column = tier1_burs_pool[tier1_burs_map_base[1][op] + right];
-    const uint32_t state = tier1_burs_pool[tier1_burs_table_base[op] + row * tier1_burs_table_width[op] + column];
-    return states[node] == state && rules[node] == tier1_burs_state_rules[states[node] * TIER1_BURS_NONTERMINALS + tier1_burs_goal[op]];
+    const uint32_t width = tier1_burs_table_width[op];
+    const uint16_t* table = tier1_burs_pool + tier1_burs_table_base[op];
+    const uint32_t state = table[2 * (row * width + column)];
+    const uint32_t goal = tier1_burs_goal[op];
+    uint32_t rule = tier1_burs_state_rules[state * TIER1_BURS_NONTERMINALS + goal];
+    if (rule == 0)
+    {
+        for (uint32_t r = 1; r < tier1_burs_rule_count; r += 1)
+        {
+            const Tier1BursRule* named = &tier1_burs_rules[r];
+            if (named->op == op && (named->action == TIER1_BURS_ACTION_STORE_IMMEDIATE || named->action == TIER1_BURS_ACTION_FOLDED_COMPARE ||
+                (op == TIER1_BURS_OP_CBR_ADJ && named->kind == TIER1_RULE_BRANCH_COMPARE) ||
+                (op == TIER1_BURS_OP_ZEXT_PLAIN && named->kind == TIER1_RULE_ZERO_EXTEND) ||
+                (op == TIER1_BURS_OP_SIGN_LOAD && named->kind == TIER1_RULE_LOAD_ADDRESS) ||
+                (named->action == TIER1_BURS_ACTION_KIND && (named->kind == TIER1_RULE_ADDRESS || named->kind == TIER1_RULE_LOAD_OPERAND))))
+            {
+                rule = r;
+            }
+        }
+    }
+    if (rule == 0 && tier1_burs_arity[op] != 0 && ((op >= TIER1_BURS_OP_ALU && op <= TIER1_BURS_OP_STORE) || op == TIER1_BURS_OP_CONV_PTR))
+    {
+        const uint32_t reg_row = tier1_burs_pool[tier1_burs_map_base[0][op] + BUSTER_TIER1_BURS_REG_STATE];
+        const uint32_t reg_col = tier1_burs_pool[tier1_burs_map_base[1][op] + BUSTER_TIER1_BURS_REG_STATE];
+        const uint32_t indexes[] = {reg_row * width + column, row * width + reg_col, reg_row * width + reg_col};
+        for (uint32_t i = 0; rule == 0 && i < BUSTER_ARRAY_LENGTH(indexes); i += 1)
+        {
+            rule = tier1_burs_state_rules[table[2 * indexes[i]] * TIER1_BURS_NONTERMINALS + goal];
+        }
+    }
+    return states[node] == state && rules[node] == rule;
 }
 
 // The definition of an address's displacement fitting a disp32 (its constant index scaled, plus its offset, in exact
@@ -172,7 +210,7 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
     {
         tier1_burs_classify_vector(&forest, users, words, columns[0], columns[1]);
         tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, count, columns[0], columns[1], columns[2]);
-        tier1_burs_rules_vector(count, columns[0], columns[2], columns[3]);
+        tier1_burs_test_unpack(count, columns[2], columns[3]);
         check->functions += 1;
         check->nodes += count;
     }
@@ -287,6 +325,14 @@ static void tier1_burs_check_function(Tier1BursCheck* check, const IrFunction* f
             const Tier1SelectCandidates candidates = tier1_select_candidates(&forest, node, TIER1_RULE_NONE);
             bool munched = false;
             const uint32_t chosen = tier1_burs_pick(&candidates, columns[3][node], &munched);
+            // A materialized operand can still admit a folded root even when the
+            // subtree state has no production for the goal. Check the full choice.
+            const bool detached = ((class >= TIER1_BURS_OP_SHL && class <= TIER1_BURS_OP_STORE) || class == TIER1_BURS_OP_CONV_PTR) &&
+                                  tier1_burs_state_rules[columns[2][node] * TIER1_BURS_NONTERMINALS + (tier1_burs_goal[class] & 255)] == 0;
+            if (detached && candidates.count != 0)
+            {
+                check->mismatches += munched || chosen != tier1_select_munch(&candidates);
+            }
             if (class >= TIER1_BURS_OP_SIGN_LOAD && class <= TIER1_BURS_OP_FLOAT_BINARY_LEFT)
             {
                 check->mismatches += candidates.count == 0 || munched || chosen != tier1_select_munch(&candidates);
@@ -387,19 +433,29 @@ static void tier1_select_test_burs_tables(Tier1SelectTest* test)
     }
     tier1_select_test_expect(test, rules, "every state's rule of a nonterminal derives it");
     bool entries = true;
-    for (uint32_t op = 0; op < TIER1_BURS_OPERATORS; op += 1)
+    for (uint32_t op = 0; entries && op < TIER1_BURS_OPERATORS; op += 1)
     {
-        const uint32_t rows = tier1_burs_arity[op] == 0 ? 1 : UINT32_MAX;
-        entries &= tier1_burs_table_base[op] < tier1_burs_pool_length && tier1_burs_map_base[0][op] < tier1_burs_pool_length && tier1_burs_map_base[1][op] < tier1_burs_pool_length;
-        entries &= rows != 1 || tier1_burs_pool[tier1_burs_table_base[op]] < tier1_burs_state_count;
-        for (uint32_t s = 0; s < tier1_burs_state_count; s += 1)
+        const uint32_t left = tier1_burs_map_base[0][op];
+        const uint32_t right = tier1_burs_map_base[1][op];
+        const uint32_t base = tier1_burs_table_base[op];
+        const uint32_t width = tier1_burs_table_width[op];
+        entries = (uint64_t)left + tier1_burs_state_count <= tier1_burs_pool_length &&
+                  (uint64_t)right + tier1_burs_state_count <= tier1_burs_pool_length && width != 0;
+        uint32_t rows = 0;
+        for (uint32_t s = 0; entries && s < tier1_burs_state_count; s += 1)
         {
-            const uint32_t row = tier1_burs_pool[tier1_burs_map_base[0][op] + s];
-            const uint32_t column = tier1_burs_pool[tier1_burs_map_base[1][op] + s];
-            entries &= tier1_burs_pool[tier1_burs_table_base[op] + row * tier1_burs_table_width[op] + column % tier1_burs_table_width[op]] < tier1_burs_state_count;
+            const uint32_t row = tier1_burs_pool[left + s];
+            rows = row >= rows ? row + 1 : rows;
+            entries = tier1_burs_pool[right + s] < width;
+        }
+        const uint64_t count = (uint64_t)rows * width;
+        entries &= base + 2 * count <= tier1_burs_pool_length;
+        for (uint32_t i = 0; entries && i < count; i += 1)
+        {
+            entries = tier1_burs_pool[base + 2 * i] < tier1_burs_state_count && tier1_burs_pool[base + 2 * i + 1] < tier1_burs_rule_count;
         }
     }
-    tier1_select_test_expect(test, entries, "every operator's maps and table entries are in the pool and are states");
+    tier1_select_test_expect(test, entries, "every transition fits in the pool and names an existing subtree state and root rule");
     // A constant's state derives its class's nonterminals and no others (the class bits' bijection).
     bool constants = true;
     static const uint8_t constant_nonterminals[7] = { TIER1_BURS_IMM, TIER1_BURS_SCALE, TIER1_BURS_POW2, TIER1_BURS_M359, TIER1_BURS_SHAMT, TIER1_BURS_ZERO, TIER1_BURS_DISP };
@@ -460,7 +516,7 @@ static void tier1_select_test_burs_tables(Tier1SelectTest* test)
         memset(states[0], 0xa5, (uint64_t)count * sizeof(uint32_t));
         memset(rules[0], 0xa5, (uint64_t)count * sizeof(uint32_t));
         tier1_burs_label_vector(maximum, level_offsets, level_nodes, count, classes, kids, states[0]);
-        tier1_burs_rules_vector(count, classes, states[0], rules[0]);
+        tier1_burs_test_unpack(count, states[0], rules[0]);
         uint32_t broken = 0;
         for (uint32_t node = 0; node < count; node += 1)
         {

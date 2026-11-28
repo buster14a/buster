@@ -8246,16 +8246,17 @@ static inline __attribute__((always_inline)) uint32_t tier1_select_munch(const T
 // the grammar doesn't cover, munch's), its cost the candidate's, made once. Returns whether the node has a candidate.
 // Not inlined at its three calls, so that the candidates' body it inlines is compiled once for the bottom-up path, and
 // apart from the plan's own registers.
-static __attribute__((noinline)) bool tier1_select_burs_pattern(const Tier1SelectForest* forest, const uint32_t* rules, uint8_t* built, Tier1SelectPlan* plan, uint32_t node)
+static __attribute__((noinline)) bool tier1_select_burs_pattern(const Tier1SelectForest* forest, const uint32_t* labels, uint8_t* built, Tier1SelectPlan* plan, uint32_t node)
 {
     bool valid = true;
     if (built[node] == 0)
     {
         built[node] = 1;
-        const Tier1BursRule* rule = &tier1_burs_rules[rules[node]];
+        const uint32_t root = labels[node] >> 16;
+        const Tier1BursRule* rule = &tier1_burs_rules[root];
         const Tier1SelectCandidates candidates = tier1_select_candidates(forest, node, (Tier1SelectRule)rule->kind);
         bool munched = false;
-        const uint32_t chosen = tier1_burs_pick(&candidates, rules[node], &munched);
+        const uint32_t chosen = tier1_burs_pick(&candidates, root, &munched);
         valid = chosen < candidates.count;
         if (valid)
         {
@@ -8684,10 +8685,9 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     // in the walk below. Only the tests' reference disables the costed cover.
     const bool burs = error == TIER1_SELECT_OK && costed;
     uint32_t* classes = 0;
-    uint32_t* rules = 0;
+    uint32_t* labels = 0;
     uint8_t* built = 0;
     uint32_t* kids = 0;
-    uint32_t* states = 0;
     uint32_t* words = 0;
     if (burs)
     {
@@ -8695,8 +8695,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         error = ok ? error : TIER1_SELECT_ERROR_LIMIT;
         classes = ir_allocate(scratch, count, 4, &ok);
         kids = ir_allocate(scratch, (uint64_t)count * 2, 4, &ok);
-        states = ir_allocate(scratch, count, 4, &ok);
-        rules = ir_allocate(scratch, count, 4, &ok);
+        labels = ir_allocate(scratch, count, 4, &ok);
         built = ir_allocate(scratch, count, 1, &ok);
         words = ir_allocate(scratch, count, 4, &ok);
         error = ok || error != TIER1_SELECT_OK ? error : TIER1_SELECT_ERROR_MEMORY;
@@ -8704,8 +8703,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     if (burs && error == TIER1_SELECT_OK)
     {
         tier1_burs_classify_vector(&forest, users, words, classes, kids);
-        tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, count, classes, kids, states);
-        tier1_burs_rules_vector(count, classes, states, rules);
+        tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, count, classes, kids, labels);
         const Tier1SelectPattern none = {
             .values = {BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE},
             .stack_object = BUSTER_IR_NONE,
@@ -8721,7 +8719,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         // Check operations that previously used the generic register leaf in their original dependency order,
         // including values later absorbed by a memory operand. Preserve the first unsupported node.
         const uint32_t op = classes[node];
-        if ((op == TIER1_BURS_OP_REG || (op >= TIER1_BURS_OP_DIRECT && op <= TIER1_BURS_OP_CALL_ROW) || op >= TIER1_BURS_OP_SIGN_LOAD) && !tier1_select_burs_pattern(&forest, rules, built, &plan, node))
+        if ((op == TIER1_BURS_OP_REG || (op >= TIER1_BURS_OP_DIRECT && op <= TIER1_BURS_OP_CALL_ROW) || op >= TIER1_BURS_OP_SIGN_LOAD) && !tier1_select_burs_pattern(&forest, labels, built, &plan, node))
         {
             error = TIER1_SELECT_ERROR_UNSUPPORTED;
             failed_node = node;
@@ -8771,7 +8769,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
             const uint32_t node = reverse - 1;
             const uint32_t op = function->op[node];
             needed[node] |= tier1_select_barrier(function, node) || op == IR_BR || op == IR_CBR || op == IR_BR_INDIRECT || op == IR_RET || op == IR_UNREACHABLE || op == IR_PARAM || uses[node] == 0 ? 1 : 0;
-            if (needed[node] != 0 && burs && !tier1_select_burs_pattern(&forest, rules, built, &plan, node))
+            if (needed[node] != 0 && burs && !tier1_select_burs_pattern(&forest, labels, built, &plan, node))
             {
                 error = TIER1_SELECT_ERROR_UNSUPPORTED;
                 failed_node = node;
@@ -8785,7 +8783,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         {
             pending_count -= 1;
             const uint32_t node = pending[pending_count];
-            if (burs && !tier1_select_burs_pattern(&forest, rules, built, &plan, node))
+            if (burs && !tier1_select_burs_pattern(&forest, labels, built, &plan, node))
             {
                 error = TIER1_SELECT_ERROR_UNSUPPORTED;
                 failed_node = node;

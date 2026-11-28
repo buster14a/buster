@@ -43,3 +43,4 @@ float-select-loops	float-select-loops.ir	float select loops
 libm-call	libm-call.ir	libm call
 narrow-bitwise	narrow-bitwise.ir	narrow bitwise
 forward-shift-counts	forward-shift-counts.ir	forward shift counts
+detached-address	detached-address.ir	detached address and store operands

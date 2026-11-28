@@ -17,9 +17,9 @@
 //   of its operands, as a constant's value (its class bits) or whether an operand is a load. A child the node's pattern
 //   may fold is visible (a tree child, a constant, or a frame object's address in its block or the entry block); any other is
 //   a value computed elsewhere, the REG leaf's state.
-// - Labeling is bottom-up, a depth level at a time, 16 nodes a vector (tier1_burs_label): each node's state is a table
-//   lookup on its operator and its children's representers, gathered. Choosing each node's rule is a lookup too
-//   (tier1_burs_rules): the rule of its goal, a statement's or a register's.
+// - Labeling is bottom-up, a depth level at a time, 16 nodes a vector (tier1_burs_label_vector). A single gather
+//   of the children's representers' transition returns the subtree state and the rule for this root. A parent uses
+//   only the subtree state, even when the root rule takes an operand already materialized in a register.
 // - The plan builds the pattern of each node its code computes from that rule: tier1_select_candidates' candidate of the
 //   rule's kind (tier1_burs_pick), whose walks fill its fields. A node whose operator the grammar doesn't cover, or whose
 //   rule names a candidate the walks didn't make (a walk past BUSTER_TIER1_SELECT_WALK), takes maximal munch's
@@ -458,8 +458,8 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
 #define BUSTER_TIER1_BURS_MAX_STATES 1088u
 #define BUSTER_TIER1_BURS_MAX_REPRESENTERS 128u
 #define BUSTER_TIER1_BURS_MAX_RULES 512u
-// The pool of the operators' maps (state to representer) and transition tables, 16-bit entries, past its end the 16-bit
-// pad that a 32-bit gather of its last entry reads.
+// Maps contain one 16-bit representer per state. Each transition contains a 16-bit subtree state followed by its
+// 16-bit root rule. The extra halfword pads the last 32-bit gather of a map entry.
 #define BUSTER_TIER1_BURS_POOL 65536u
 #define BUSTER_TIER1_BURS_INFINITE 255u
 #define BUSTER_TIER1_BURS_SATURATED 254u
@@ -906,7 +906,7 @@ static bool tier1_burs_build(uint8_t* working)
         }
     }
     // The pool: the zero map, then each operator position's map (an identical earlier one's place where there is one),
-    // then each operator's table. A leaf's table is its state alone.
+    // then each operator's state/root pairs. A leaf has a single pair.
     uint32_t length = BUSTER_TIER1_BURS_MAX_STATES;
     builder.valid &= length <= BUSTER_TIER1_BURS_POOL;
     if (builder.valid)
@@ -942,25 +942,67 @@ static bool tier1_burs_build(uint8_t* working)
             }
             tier1_burs_map_base[position][op] = place;
         }
+        if (!builder.valid)
+        {
+            break;
+        }
         const uint32_t rows = tier1_burs_arity[op] >= 1 ? builder.representer_counts[tier1_burs_position(op, 0)] : 1;
         const uint32_t width = tier1_burs_arity[op] == 2 ? builder.representer_counts[tier1_burs_position(op, 1)] : 1;
-        builder.valid &= length + rows * width <= BUSTER_TIER1_BURS_POOL;
+        const uint32_t left = tier1_burs_pool[tier1_burs_map_base[0][op] + BUSTER_TIER1_BURS_REG_STATE];
+        const uint32_t right = tier1_burs_pool[tier1_burs_map_base[1][op] + BUSTER_TIER1_BURS_REG_STATE];
+        const uint32_t goal = tier1_burs_goal[op];
+        // A detached child may already have a register even when its subtree has
+        // no production for this goal. The operand walk checks the machine form.
+        uint16_t independent = 0;
+        for (uint32_t r = 1; r < tier1_burs_rule_count; r += 1)
+        {
+            const Tier1BursRule* named = &tier1_burs_rules[r];
+            if (named->op == op && (named->action == TIER1_BURS_ACTION_STORE_IMMEDIATE ||
+                named->action == TIER1_BURS_ACTION_FOLDED_COMPARE ||
+                (op == TIER1_BURS_OP_CBR_ADJ && named->kind == TIER1_RULE_BRANCH_COMPARE) ||
+                (op == TIER1_BURS_OP_ZEXT_PLAIN && named->kind == TIER1_RULE_ZERO_EXTEND) ||
+                (op == TIER1_BURS_OP_SIGN_LOAD && named->kind == TIER1_RULE_LOAD_ADDRESS) ||
+                (named->action == TIER1_BURS_ACTION_KIND && (named->kind == TIER1_RULE_ADDRESS || named->kind == TIER1_RULE_LOAD_OPERAND))))
+            {
+                independent = (uint16_t)r;
+            }
+        }
+        builder.valid &= length + 2 * rows * width <= BUSTER_TIER1_BURS_POOL;
         for (uint32_t row = 0; builder.valid && row < rows; row += 1)
         {
             for (uint32_t column = 0; column < width; column += 1)
             {
-                tier1_burs_pool[length + row * width + column] = tier1_burs_arity[op] == 0 ? (uint16_t)tier1_burs_table_base[op] : *tier1_burs_transition(&builder, op, row, column);
+                const uint32_t entry = length + 2 * (row * width + column);
+                const uint16_t state = tier1_burs_arity[op] == 0 ? (uint16_t)tier1_burs_table_base[op] : *tier1_burs_transition(&builder, op, row, column);
+                uint16_t rule = builder.rules[state][goal];
+                // The address and shift walks can consume a child as a separately computed
+                // register. Try that child at the root while keeping the sibling's immediate form.
+                // Its original subtree state is still the one that every parent sees.
+                rule = rule != 0 ? rule : independent;
+                if (rule == 0 && tier1_burs_arity[op] != 0 && ((op >= TIER1_BURS_OP_ALU && op <= TIER1_BURS_OP_STORE) || op == TIER1_BURS_OP_CONV_PTR))
+                {
+                    rule = builder.rules[*tier1_burs_transition(&builder, op, left, column)][goal];
+                    if (rule == 0)
+                    {
+                        rule = builder.rules[*tier1_burs_transition(&builder, op, row, right)][goal];
+                    }
+                    if (rule == 0)
+                    {
+                        rule = builder.rules[*tier1_burs_transition(&builder, op, left, right)][goal];
+                    }
+                }
+                tier1_burs_pool[entry] = state;
+                tier1_burs_pool[entry + 1] = rule;
             }
         }
         if (builder.valid)
         {
-            const uint32_t left = tier1_burs_pool[tier1_burs_map_base[0][op] + BUSTER_TIER1_BURS_REG_STATE];
-            const uint32_t right = tier1_burs_pool[tier1_burs_map_base[1][op] + BUSTER_TIER1_BURS_REG_STATE];
-            tier1_burs_register_state[op] = tier1_burs_pool[length + left * width + right];
+            const uint32_t entry = length + 2 * (left * width + right);
+            tier1_burs_register_state[op] = tier1_burs_pool[entry] | ((uint32_t)tier1_burs_pool[entry + 1] << 16);
         }
         tier1_burs_table_base[op] = length;
         tier1_burs_table_width[op] = width;
-        length += builder.valid ? rows * width : 0;
+        length += builder.valid ? 2 * rows * width : 0;
     }
     tier1_burs_pool_length = length;
     // Each state's rule per nonterminal, 8 bits: the rules are fewer than 256 (the bound checks it).
@@ -1351,7 +1393,12 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
                                                            _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_PHI)));
             result = _mm512_mask_mov_epi32(result, vector_load, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_LOAD_N));
             result = _mm512_mask_mov_epi32(result, vector_store, _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_STORE));
-            result = _mm512_mask_mov_epi32(result, vector_leaf, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
+            const __mmask16 vector_binary = vector_result & (_mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_ADD)) |
+                                                              _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_SUB)) |
+                                                              _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_MUL)));
+            const __mmask16 splat = vector_result & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_INTRINSIC)) &
+                                    _mm512_cmpeq_epi32_mask(c, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_SPLAT));
+            result = _mm512_mask_mov_epi32(result, vector_leaf | vector_binary | splat, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
         }
         // Addresses by their index, where their displacement fits (tier1_burs_displacement): the offset, which an index
         // that isn't a constant leaves alone, and a constant index's scaled value added. Where the constant or the offset
@@ -1656,16 +1703,16 @@ static void tier1_burs_label_vector(uint32_t maximum_depth, const uint32_t* leve
             }
             else
             {
-                const __m512i left = _mm512_mask_i32gather_epi32(reg, left_visible, left_kid, states, 4);
-                const __m512i right = _mm512_mask_i32gather_epi32(reg, right_visible, right_kid, states, 4);
+                const __m512i left = _mm512_and_si512(_mm512_mask_i32gather_epi32(reg, left_visible, left_kid, states, 4), _mm512_set1_epi32(0xffff));
+                const __m512i right = _mm512_and_si512(_mm512_mask_i32gather_epi32(reg, right_visible, right_kid, states, 4), _mm512_set1_epi32(0xffff));
                 const __m512i left_map = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, op, tier1_burs_map_base[0], 4);
                 const __m512i right_map = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, op, tier1_burs_map_base[1], 4);
                 const __m512i base = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, op, tier1_burs_table_base, 4);
                 const __m512i width = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, op, tier1_burs_table_width, 4);
                 const __m512i row = tier1_burs_gather_pool(active, _mm512_add_epi32(left_map, left));
                 const __m512i column = tier1_burs_gather_pool(active, _mm512_add_epi32(right_map, right));
-                const __m512i entry = _mm512_add_epi32(_mm512_add_epi32(base, _mm512_mullo_epi32(row, width)), column);
-                state = tier1_burs_gather_pool(active, entry);
+                const __m512i entry = _mm512_add_epi32(base, _mm512_slli_epi32(_mm512_add_epi32(_mm512_mullo_epi32(row, width), column), 1));
+                state = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, entry, tier1_burs_pool, 2);
             }
 #if __has_feature(memory_sanitizer)
             // MSan checks a masked scatter's operands' shadow but writes none at its destinations: the elements it
@@ -1689,24 +1736,6 @@ static void tier1_burs_label_vector(uint32_t maximum_depth, const uint32_t* leve
     }
 }
 
-// The rules, 16 nodes at a time: each one's goal by its operator, and its state's rule of the goal, gathered (the tables'
-// pads cover a 32-bit gather of their last byte).
-static void tier1_burs_rules_vector(uint32_t count, const uint32_t* classes, const uint32_t* states, uint32_t* rules)
-{
-    const __m512i low = _mm512_set1_epi32(0xff);
-    for (uint32_t first = 0; first < count; first += 16)
-    {
-        const uint32_t remaining = count - first;
-        const __mmask16 active = remaining >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1);
-        const __m512i op = _mm512_maskz_loadu_epi32(active, classes + first);
-        const __m512i state = _mm512_maskz_loadu_epi32(active, states + first);
-        const __m512i goal = _mm512_and_si512(_mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, op, tier1_burs_goal, 1), low);
-        const __m512i index = _mm512_add_epi32(_mm512_mullo_epi32(state, _mm512_set1_epi32(TIER1_BURS_NONTERMINALS)), goal);
-        const __m512i rule = _mm512_and_si512(_mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, index, tier1_burs_state_rules, 1), low);
-        _mm512_mask_storeu_epi32(rules + first, active, rule);
-    }
-}
-
 // The candidate of `node` that its rule names (Tier1BursAction): its index in `candidates`, or munch's choice where the
 // rule names none or the walks didn't make the one it names, which *munched says.
 static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_t rule_index, bool* munched)
@@ -1725,7 +1754,8 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
         switch (rule->action)
         {
         case TIER1_BURS_ACTION_KIND:
-            match = pattern->rule == rule->kind;
+            match = pattern->rule == rule->kind ||
+                    (candidates->count == 1 && (rule->kind == TIER1_RULE_LOAD_OPERAND || rule->kind == TIER1_RULE_LOAD_ADDRESS));
             break;
         case TIER1_BURS_ACTION_LEA_REGISTER:
             match = pattern->rule == TIER1_RULE_LEA_ADD && pattern->values[1] != BUSTER_IR_NONE;
@@ -1764,7 +1794,7 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
             break;
         case TIER1_BURS_ACTION_BRANCH_COMPARE:
             // A barrier or a shared truth value can prevent the comparison walk from reaching the branch.
-            match = pattern->rule == rule->kind || (candidates->count == 1 && pattern->rule == TIER1_RULE_BRANCH);
+            match = pattern->rule == TIER1_RULE_BRANCH_COMPARE || pattern->rule == TIER1_RULE_FLOAT_BRANCH_COMPARE || (candidates->count == 1 && pattern->rule == TIER1_RULE_BRANCH);
             break;
         case TIER1_BURS_ACTION_FLOAT_BLEND:
             match = pattern->rule == TIER1_RULE_FLOAT_BLEND || (pattern->rule == TIER1_RULE_FLOAT_BLEND_COMPARE && pattern->fold_count != 0);
@@ -1787,13 +1817,16 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
             match = !pattern->compare_immediate && (pattern->rule == TIER1_RULE_STORE_ADDRESS || (pattern->rule == TIER1_RULE_STORE && chosen == UINT32_MAX));
             break;
         case TIER1_BURS_ACTION_STORE_IMMEDIATE:
-            match = pattern->compare_immediate && (pattern->rule == TIER1_RULE_STORE_ADDRESS || (pattern->rule == TIER1_RULE_STORE && chosen == UINT32_MAX));
+            match = pattern->rule == TIER1_RULE_STORE_ADDRESS ||
+                    (pattern->rule == TIER1_RULE_STORE && (chosen == UINT32_MAX ||
+                     (pattern->compare_immediate && candidates->patterns[chosen].rule == TIER1_RULE_STORE)));
             break;
         case TIER1_BURS_ACTION_WALKED_COPY:
             match = (pattern->rule == TIER1_RULE_COPY || pattern->rule == TIER1_RULE_ADDRESS) && (pattern->fold_count != 0 || chosen == UINT32_MAX);
             break;
         case TIER1_BURS_ACTION_FOLDED_COMPARE:
-            match = pattern->rule == TIER1_RULE_COMPARE || pattern->rule == TIER1_RULE_COMPARE_IMMEDIATE;
+            match = pattern->rule == TIER1_RULE_COMPARE || pattern->rule == TIER1_RULE_COMPARE_IMMEDIATE ||
+                    (candidates->count == 1 && (pattern->rule == TIER1_RULE_COPY || pattern->rule == TIER1_RULE_ZERO_EXTEND));
             break;
         default:
             break;
@@ -1803,6 +1836,19 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
                             rule->action == TIER1_BURS_ACTION_SIGNED_PRODUCT || rule->action == TIER1_BURS_ACTION_NARROW || rule->action == TIER1_BURS_ACTION_FLOAT_ADDRESS || rule->action == TIER1_BURS_ACTION_LOAD || rule->action == TIER1_BURS_ACTION_STORE || rule->action == TIER1_BURS_ACTION_STORE_IMMEDIATE ||
                             rule->action == TIER1_BURS_ACTION_WALKED_COPY || rule->action == TIER1_BURS_ACTION_ALLOCATION;
         chosen = match && (chosen == UINT32_MAX || walked) ? p : chosen;
+    }
+    // An operand defined in a later-numbered dominating block can still be an
+    // encodable constant. The candidate walk sees it even when the subtree does not.
+    if (chosen == UINT32_MAX && rule->kind == TIER1_RULE_LOAD_OPERAND)
+    {
+        for (uint32_t p = 0; p < candidates->count; p += 1)
+        {
+            if (candidates->patterns[p].rule == TIER1_RULE_IMMEDIATE)
+            {
+                chosen = p;
+                break;
+            }
+        }
     }
     *munched = chosen == UINT32_MAX;
     return chosen != UINT32_MAX ? chosen : candidates->count != 0 ? tier1_select_munch(candidates) : UINT32_MAX;
