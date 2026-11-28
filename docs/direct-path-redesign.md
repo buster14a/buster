@@ -1,8 +1,9 @@
 # The direct path, redesigned: what one core can reach, and a unit on every core (#2850): design
 
 Status: design ([#3703](https://github.com/buster14a/buster/issues/3703)), with the kernels it rests on measured on
-2026-11-28. Step 1, the emitter, is measured and refuted by its gate ([below](#step-1-measured)); the other steps are
-unclaimed. The owner asked for a redesign that makes
+2026-11-28. Step 1, the emitter, is measured and refuted by its gate ([below](#step-1-measured)); step 3, the
+two-pass front on one lane, is built and refuted by its gate too (["Step 3 as built"](#step-3-as-built)); the other
+steps are unclaimed. The owner asked for a redesign that makes
 [the direct path](one-core-path.md#fused-avx-512-direct-to-elf64-compiler-c_direct) (`c_direct`, the default for a
 plain `-c` of one C file) "in the order of GB/s faster", on one core if it can be. This page is what the measurements
 made for that question say: where today's compile spends its cycles, what one core can reach and why it stops there,
@@ -413,6 +414,119 @@ half the value machine's decisions around it. A call's argument classes made onc
 classification they replaced (+1.25 M instructions); holding the cursor in a register across a body would mean
 passing it through every emitting function, since most write one instruction between calls to the others. The
 generator's plan therefore rests on step 2's reading and on fewer decisions a node, not on the emitter.
+
+### Step 3 as built
+
+The two-pass front is in the compiler's tree as [#3703](https://github.com/buster14a/buster/issues/3703)'s step 3
+(`c_direct_lex.c`; [its record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-front-3703-step3-2026-11-28)
+has every reading below, the scripts and the tools). **Its gate is refuted: the front's stage on `sqlite3.c` is
+7.29 ms and 36.86 M user cycles against today's 6.50 ms and 32.54 M (main `5fec6ce`), 13% slower, with the same
+object, and a small unit is slower too** (below). What was built, what it costs and why:
+
+- **Pass A by steps.** The prototype scanned the whole file first; here the scan takes 256 blocks (16 KB) a step and
+  the windows follow it, so that its words and the text are in the first-level cache when pass B reads them and a
+  small unit touches no page for a file's worth of words. A file on the include stack keeps its own scan and two
+  steps' words; a reader that stands where the scan has no words, or where the words read the place otherwise,
+  starts the scan again there. The directive lines' `#` are found in the rare part by one more carry (a line's start
+  through its blanks and comments to its first character), and a block with no quote, apostrophe or backslash
+  outside block comments takes neither the escapes nor the literals' parities. A backslash in code is no failed
+  check unless a quote follows it: the blocks of `sqlite3.c` and its headers that the byte machine takes went from
+  1,498 to 418 of 163,000.
+- **Pass B** as designed, with two additions: a block of nothing but a comment's bytes is passed by its words alone
+  (39,677 of the 126,848 blocks the windows read), and the window's loop asks for the text one step ahead of the
+  block it lexes, never past the text's last byte. Pass A is the text's first reader and reads faster than memory
+  delivers it: its common blocks took 22 cycles each waiting, and the wait is now behind the windows' work (0.9 M
+  cycles).
+- **The names' table** as designed, with the long names their bucket holds compared in the loop that sets them
+  aside, and a macro call's plain identifiers taken from the resolved window where its arguments are converted. A
+  small unit's table starts at 2,048 buckets with its pages asked for at once (see the small units below).
+- **The events** are today's handlers, as the step asked: a directive's line is read through a window of its own,
+  an expansion by the engine. A window carries nothing to the next but the table, and whether its last name's `(`
+  is an identity macro's.
+- **A skipped group** is the walk along the list; a directive whose name starts with another letter than `i` or `e`
+  is passed by that letter.
+
+| the front's stage, `sqlite3.c`, one core | ms | user cycles | instructions | mispredicted |
+| --- | ---: | ---: | ---: | ---: |
+| today, main `5fec6ce` | 6.50 | 32.54 M | 91.5 M | 384 K |
+| the first build that passed every check | 7.69 | 39.11 M | 131.9 M | 324 K |
+| as built | **7.29** | **36.86 M** | 121.4 M | 329 K |
+
+**Why it is slower,** by function (cycles sampled, a compile's):
+
+| cycles a compile, by function | today | as built |
+| --- | ---: | ---: |
+| pass A: `fast_scan_blocks`, `fast_scan_block_bytes`, `fast_scan_step`, `fast_pp_scan_at` | | 5.0 M |
+| a skipped group: `fast_pp_skip_inactive`; `fast_pp_skip_group` | 2.5 M | 0.9 M |
+| the window's lexer, `fast_pp_lex_window` | 5.6 M | 5.7 M |
+| the drain (the names' loop, the flags' scan, the copies), `fast_pp_drain` | 9.8 M | 10.1 M |
+| the names past the loop: `fast_ident_intern`, `fast_ident_lookup`; `fast_ident_find`, `fast_ident_lookup` | 2.5 M | 2.2 M |
+| the expansion engine: `fast_pp_run_calls`, `fast_pp_expand_buffer`, `fast_pp_try_expand_*`, `fast_pp_paste` | 3.5 M | 3.9 M |
+| a macro's call in a window: `fast_pp_window_macro`, `fast_pp_window_convert`, `fast_pp_window_goto` | 3.1 M | 3.3 M |
+| a directive's line: `fast_pp_handle_*`, `fast_pp_read_tok`, `fast_pp_read_line`, `fast_pp_eval_if_line` | 4.1 M | 4.3 M |
+| `fast_lex_one`, `fast_lex_number`, `fast_lex_string` | 1.0 M | 1.0 M |
+| the stage | 32.5 M | 36.9 M |
+
+(Each build's samples over the front's functions, scaled to its stage's counter.) Pass A is a second reader of every
+byte: 5.0 M cycles, most of it waiting for the text, of which it is the first reader, where the skip it replaces
+cost 2.5 M and the walk along its list costs 0.9 M. Nothing comes back for it: the window's lexer without its stops
+costs what today's with them does (it reads 126,848 blocks, 39,677 of them by their words alone, where the
+prototype read 73,000: the headers' text, a window for each directive line and each window's first block again),
+and the names' loop costs what today's cache does. The prototype had measured this already on the main file's text
+alone, with its events replayed from a recording: 16.19 M cycles beside today's 15.1 M.
+
+**Small units** (the harness, a process a unit as a build runs them; user cycles, kernel cycles and page faults of
+the whole loop):
+
+| | user cycles | instructions | kernel cycles | page faults | time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| musl's 1,355 units, today | 1.922 G | 5.250 G | 1.709 G | 394,360 | 660 ms |
+| ... as built | 2.330 G (+21%) | 6.636 G (+26%) | 1.817 G (+6%) | 398,901 | 753 ms (+14%) |
+| Lua's 35 units, ten times, today | 1.727 G | 4.197 G | 0.889 G | 133,535 | 474 ms |
+| ... as built | 2.065 G (+20%) | 5.242 G (+25%) | 0.963 G (+8%) | 134,684 | 548 ms (+16%) |
+| a one-function unit, 1,000 times, today | 330.0 M | 682.5 M | 756.1 M | 215,609 | 199 ms |
+| ... as built | 368.9 M (+12%) | 817.0 M (+20%) | 797.9 M (+6%) | 210,662 | 213 ms (+7%) |
+
+A small unit is its headers, and a header is directive lines: each is a window of its own here, lexed on whole
+blocks (a unit of musl's is 1,504 windows, 1,087 of them a directive line's, of 35 bytes on average: 2,273 blocks
+lexed for 824 blocks of text, the window's lexer 752,000 instructions a unit where today's is 353,000), and pass A
+reads the text a second time (354,000). The first reading was worse (musl's user cycles 31% over today's,
+its page faults 44%), for three reasons that are gone: the names' table was made again two to five times a unit
+(a unit of musl's has 670 to 6,325 names, and the table started at 256 buckets), each of its pages faulted twice (a
+slot is read before it is written; the block is now asked for whole), and the look-ahead asked for addresses past
+a header's end.
+
+**What it gives beside its speed.** The stream is today's on every unit that both fronts take: the corpus's objects
+(`sqlite3.c`, musl's 1,355 units, the 4,793 files under `tests/`) and their diagnostics are the same bytes, the
+token streams of those units and of the compiler's own sources are the same at five sizes of the scan's step, and
+126,000 random texts through both fronts in one process gave 76,466 whole streams with none differing but where
+today's front misreads, by clang's reading of the same text:
+
+- a line's number after a string's line splices, where `fast_lex_one` lexed the string (a file's last 79 bytes, a
+  macro's argument read a token at a time): today's is one short for each splice;
+- a skipped group's string that a splice carries on (`"\` and `\r\n`, or blanks before the newline) with a comment's
+  start on its next line: today's takes the comment for one, and loses the group's end, silently or to a stray
+  `#endif`;
+- a literal's prefix (`u8`, `L`, `u`, `U`) whose last byte ends the last block today's windows lex, with its quote
+  the first byte after it: today's reads a name and a plain string (`const char* s = u8"..."` then leaves the direct
+  path for an unknown identifier);
+- a `//` comment that ends in a backslash, blanks and a newline: today's compiles the next line, which clang takes
+  for the comment's (with a warning); the two-pass front leaves the unit to the full pipeline;
+- an identifier longer than a window's 64 KB: today's does not return;
+- C23: a quote after a name's character in a skipped group leaves only where the rest of its line holds what one of
+  the two readings hides; today's also leaves at an escaped backslash after it.
+
+What a file's last bytes are is the one place where the two fronts differ by design: `fast_lex_one` takes the last
+79 to 142 bytes (the windows end at a block's first byte) where today's takes 79, and what a macro's call or a `##`
+at a line's start there becomes follows `fast_lex_one`'s path in both.
+
+**What would close it.** What the record measures the size of, none of it built: the directive lines read from the
+window they stand in, one window for a block's lines (12,749 of the 19,887 windows of a `sqlite3.c` compile are a
+directive line's, and a header is little else: it is most of a small unit's cost); pass A's rare part by the bytes
+a block has (its 24,500 rare blocks cost 76 cycles each in the first build); the window lexer's 175 instructions a
+block; and a header a unit includes again, which is scanned again (29% of the text a unit of musl's reads), where
+its words could be kept with its bytes. Step 3b's bodies and calls as ranges change the same events: most directive
+lines are a `#define`'s, which would then need no window.
 
 ## What stays scalar, and why
 
