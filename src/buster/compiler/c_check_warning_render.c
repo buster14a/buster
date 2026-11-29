@@ -2913,7 +2913,10 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             {
                 const String8 displayed = check_warning_message_nuls(decoded, scratch);
                 length = displayed.length < sizeof(argument) - 1 ? (uint32_t)displayed.length : (uint32_t)sizeof(argument) - 1;
-                memcpy(argument, displayed.pointer, length);
+                if (length != 0)
+                {
+                    memcpy(argument, displayed.pointer, length);
+                }
             }
             for (uint32_t token = payload->token; argued && !recovered && token < count &&
                  (parser->tokens.kinds[token] == PARSE_KIND_STRING || (token == payload->token && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER));
@@ -2923,7 +2926,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                 const String8 text = string ? (target ? check_warning_string_value(parser, pp, token, scratch) : check_warning_string_text(parser, pp, token, scratch)) :
                                               check_warning_attribute_normalized(check_driver_warning_name(pp, parser->tokens.names[token]));
                 const uint32_t copied = text.length < sizeof(argument) - 1 - length ? (uint32_t)text.length : (uint32_t)(sizeof(argument) - 1 - length);
-                memcpy(argument + length, text.pointer, copied);
+                // Invalid decoded strings can be empty with a null pointer.
+                if (copied != 0)
+                {
+                    memcpy(argument + length, text.pointer, copied);
+                }
                 length += copied;
                 token = string ? token : count;
             }
