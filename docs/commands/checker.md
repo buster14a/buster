@@ -115,7 +115,10 @@ unused-warning fixtures also check exact scope-completion tokens.
   (`check_test_driver_spawn_stream`, `check_test_driver_run_with`):
   `--in-process` runs buster's source commands as this process's
   `main_source_command_reusable` (main.c's routing by the commands that
-  release what they map), with the captured stream in a `memfd`;
+  release what they map), with the captured stream in a `memfd`, through
+  `main_source_command_pooled`, whose runs share a pool of arenas (#2658:
+  under TSan a run's 140 reservations' mmaps and munmaps reset their
+  shadow, and part 1 took 145 s without the pool and 110 s with it);
   `--clang-server PATH` sends the oracle clang's runs (`--clang`'s name) to
   `tools/clang-server` (`oracle_cache.c`'s client, `OracleServer`; built by
   `tools/clang-server/build.sh` against that clang's libraries with one copy
