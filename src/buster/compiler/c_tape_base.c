@@ -440,12 +440,15 @@ struct TapeSlot
 {
     uint8_t name[16];      // the name's first 16 bytes, zero padded
     uint32_t id;           // 0: an empty slot
-    uint32_t length;
+    uint32_t data;         // the word the lexer gives a token of this name: its id, or what the front put there (the
+                           // one token a macro of that name stands for)
     uint32_t text;         // the whole name's offset in TapeIdents.bytes
-    uint8_t kind;          // TapeKind, or the front's
+    uint16_t length;       // at most BUSTER_TAPE_IDENT_LENGTH_MAX
+    uint8_t kind;          // the kind the lexer gives it: TAPE_IDENT, a keyword's, or what the front put there
     uint8_t flags;         // the front's
-    uint16_t spare;
 };
+
+#define BUSTER_TAPE_IDENT_LENGTH_MAX 4096u
 
 _Static_assert(sizeof(TapeSlot) == 32u, "an identifier slot is half a cache line");
 
@@ -556,18 +559,18 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
 static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, uint32_t at, __m128i key, const uint8_t* text, uint32_t length)
 {
     uint32_t id = 0;
-    if (idents->count + 1u < idents->id_capacity && (uint64_t)idents->bytes_used + length + 17u < idents->bytes_capacity)
+    if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX && idents->count + 1u < idents->id_capacity && (uint64_t)idents->bytes_used + length + 17u < idents->bytes_capacity)
     {
         id = idents->count + 1u;
         idents->count = id;
         TapeSlot* const slot = idents->slots + at;
         _mm_storeu_si128((__m128i*)slot->name, key);
         slot->id = id;
-        slot->length = length;
+        slot->data = id;
+        slot->length = (uint16_t)length;
         slot->text = idents->bytes_used;
         slot->kind = TAPE_IDENT;
         slot->flags = 0;
-        slot->spare = 0;
         idents->slot_of[id] = at;
         memcpy(idents->bytes + idents->bytes_used, text, length);
         idents->bytes[idents->bytes_used + length] = 0;
@@ -618,9 +621,9 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
 static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
 {
     uint32_t id = 0;
-    if (length <= 4096u)
+    if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX)
     {
-        uint8_t padded[4096 + 16];
+        uint8_t padded[BUSTER_TAPE_IDENT_LENGTH_MAX + 16];
         memcpy(padded, text, length);
         memset(padded + length, 0, 16);
         const TapeSlot* const slot = tape_intern_slot(idents, padded, length);

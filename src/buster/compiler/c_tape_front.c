@@ -1,0 +1,4996 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The tape path's front (#3743): the source's bytes in, windows of final tokens out. Included by c_tape.c alone.
+// One pass over the bytes: 64 at a time are classified with AVX-512 into bit masks, comments are skipped by a vector
+// scan, a block's token starts are found by mask arithmetic and their kinds stored with one compress, its identifiers
+// interned by lookups that don't wait for each other, its plain decimal numbers converted without a branch. A
+// directive's line cuts the text into segments, so a macro's definition is current before the next token is lexed; a
+// name that stands for one final token is replaced by the lookup itself (its slot holds the token); every other macro
+// is expanded when its segment is resolved into the tape, so the generator only ever sees final tokens.
+//
+// Layout (greppable names):
+//   TapeFront                         the front's state, in Tape.front
+//   front_heap, front_reserve         the front's memory: one span, text and tables, written densely from its start
+//   front_lex_core                    the block lexer (front_lex_text: a segment of text; front_lex_line: a directive's line)
+//   front_lex_literal, front_number   a string or character constant; a number the fast path doesn't take
+//   front_skip                        an inactive group, by a scan for directive lines and comments alone
+//   front_define, front_undefine      macro definitions; the slot's kind and word say what the lexer emits for a name
+//   front_engine                      macro expansion as a machine with explicit stacks (contexts, frames): no recursion
+//   front_resolve                     a segment's raw tokens into the tape: runs copied, hits expanded
+//   front_evaluate                    #if's expression
+//   front_directive, front_include    directives, the include search, guards
+//   tape_front_open, tape_refill, tape_front_close   the entry points
+//
+// Invariants: every text the lexer reads has BUSTER_FRONT_TEXT_PAD zero bytes after its end and readable bytes before
+// its start, so a vector load at any byte of it is safe and a NUL byte at `end` is the end of the text. Every text and
+// table is at an offset of less than 4 GB from TapeFront.text, so a token's spelling is a 32-bit offset. A table may
+// move when it grows: indices are kept across calls that may grow one, pointers are not.
+
+#ifndef BUSTER_C_TAPE_FRONT_C
+#define BUSTER_C_TAPE_FRONT_C
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include "buster/compiler/c_tape_base.c"
+#include "buster/compiler/c_direct.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Constants.
+
+#define BUSTER_FRONT_TEXT_PAD 256u              // zero bytes after every text, and the gap before the next
+#define BUSTER_FRONT_HUGE (UINT64_C(1) << 21)   // a huge page
+#define BUSTER_FRONT_SPAN_BYTES (UINT64_C(1) << 30) // the front's span: the main file, then the heap (offsets fit 32 bits)
+#define BUSTER_FRONT_FILE_DEPTH 200u            // nested includes (clang's limit)
+#define BUSTER_FRONT_CONDITIONALS 256u          // nested conditionals
+#define BUSTER_FRONT_SKIP_DEPTH 64u             // nested conditionals inside a skipped group
+#define BUSTER_FRONT_DIRECTORIES 256u
+#define BUSTER_FRONT_WINDOW_TOKENS 1024u        // new tokens a refill aims for
+#define BUSTER_FRONT_SEGMENT_TOKENS 2048u       // raw tokens a segment stops at
+#define BUSTER_FRONT_SLACK 192u                 // tokens past a budget a lexer step may write (a block's 64, a vector store's 64)
+#define BUSTER_FRONT_PARAMETERS 127u            // a macro's parameters (clang takes more; the front leaves)
+#define BUSTER_FRONT_NAME_BYTES 4096u           // a path's bytes
+
+// The front's own kinds (TAPE_FRONT_FIRST and up): never in a window.
+typedef enum TapeFrontKind
+{
+    TAPE_FRONT_MACRO = TAPE_FRONT_FIRST, // an identifier that names a macro the lookup doesn't replace: data its id
+    TAPE_FRONT_HASH,                     // # in a directive's line
+    TAPE_FRONT_PASTE,                    // ##
+    TAPE_FRONT_PARAMETER,                // in a macro's body: data the parameter's index
+    TAPE_FRONT_STRINGIFY,                // in a macro's body: # and its parameter, data the parameter's index
+    TAPE_FRONT_PLACEMARKER,              // an empty operand of ##
+    TAPE_FRONT_UNTAKEN                   // a number or literal the front makes no token of (an invalid constant, a wide
+                                         // literal): data its text. Harmless in a macro's body that is never used, or
+                                         // as an operand of # or ##; the unit leaves when one would reach the tape.
+} TapeFrontKind;
+
+// The codes the classification table gives a byte (one vpermi2b): 0 for white space, a punctuator's kind (all below
+// 64), BUSTER_FRONT_CODE_LETTER and _DIGIT for an identifier's characters (bit 6), and a code with bit 7 for a byte
+// that stops the block: an event. In a directive's line `#` is a punctuator (BUSTER_FRONT_CODE_HASH, which a doubled
+// one turns into BUSTER_FRONT_CODE_PASTE) and a newline an event.
+#define BUSTER_FRONT_CODE_LETTER 0x40u
+#define BUSTER_FRONT_CODE_DIGIT 0x60u
+#define BUSTER_FRONT_CODE_EVENT 0x80u
+#define BUSTER_FRONT_CODE_HASH 1u
+#define BUSTER_FRONT_CODE_PASTE 0u
+
+// A slot's flags (TapeSlot.flags).
+#define BUSTER_FRONT_SLOT_MACRO 1u    // the name is a macro (macro_of has it)
+#define BUSTER_FRONT_SLOT_ALIASED 2u  // some macro's whole body is this name: defining it must look for them
+
+// A macro's flags.
+#define BUSTER_FRONT_MACRO_FUNCTION 1u
+#define BUSTER_FRONT_MACRO_VARIADIC 2u
+#define BUSTER_FRONT_MACRO_BUILTIN 4u   // body: its BUSTER_FRONT_BUILTIN_*
+#define BUSTER_FRONT_MACRO_PASTES 8u    // its body has ## or #
+#define BUSTER_FRONT_MACRO_DISABLED 16u // being expanded: its name is painted
+#define BUSTER_FRONT_MACRO_SIMPLE 32u   // the lexer replaces it itself (the slot holds its one token)
+#define BUSTER_FRONT_MACRO_NAMED_REST 64u // GNU's `name...`: the variadic parameter has a name
+
+typedef enum FrontBuiltin
+{
+    FRONT_BUILTIN_FILE,
+    FRONT_BUILTIN_LINE,
+    FRONT_BUILTIN_COUNTER,
+    FRONT_BUILTIN_DATE,
+    FRONT_BUILTIN_TIME,
+    FRONT_BUILTIN_BASE_FILE,
+    FRONT_BUILTIN_FILE_NAME,
+    FRONT_BUILTIN_INCLUDE_LEVEL,
+    FRONT_BUILTIN_UNSUPPORTED,        // defined, but a use leaves the path (__TIMESTAMP__, __has_warning, ...)
+    FRONT_BUILTIN_FIRST_FUNCTION,
+    FRONT_BUILTIN_HAS_INCLUDE = FRONT_BUILTIN_FIRST_FUNCTION,
+    FRONT_BUILTIN_HAS_INCLUDE_NEXT,
+    FRONT_BUILTIN_PRAGMA,             // _Pragma
+    FRONT_BUILTIN_QUERY               // and the CDirectQuery added to it
+} FrontBuiltin;
+
+typedef struct FrontMacro FrontMacro;
+struct FrontMacro
+{
+    uint32_t ident;
+    uint32_t body;         // its first token in the body arrays (a builtin: its FrontBuiltin)
+    uint32_t body_count;
+    uint32_t parameters;   // its first parameter's name in TapeFront.parameter_ids
+    uint32_t plain;        // bit i: parameter i is used outside # and ## (its argument is expanded first); all set past 31
+    uint32_t used;         // bit i: parameter i is used at all; all set past 31
+    uint16_t parameter_count;
+    uint8_t flags;         // BUSTER_FRONT_MACRO_*
+    uint8_t saved_kind;    // the slot's kind before the definition (TAPE_IDENT or a keyword's)
+};
+
+// A token in the expansion's lists. Its spelling is always in the text (the source, or what a paste, a stringification
+// or a builtin wrote), so # and ## work on what was written, not on what the lexer made of it.
+typedef struct FrontTok FrontTok;
+struct FrontTok
+{
+    uint32_t data;
+    uint32_t spell;        // the offset of its spelling from TapeFront.text
+    uint8_t kind;
+    uint8_t flags;         // BUSTER_FRONT_TOK_*
+    uint16_t pad;
+};
+
+#define BUSTER_FRONT_TOK_SPACE 1u     // white space before it
+#define BUSTER_FRONT_TOK_NOEXPAND 2u  // painted: its macro was being expanded when it was read
+
+// What a block (or a lone token an event made) leaves for finding a token's place later: the text it started at, the
+// bits of its token starts and its first token's index. A token's place is asked for rarely (a macro's argument, a
+// directive's tokens), so the lexer stores these 16 bytes a block and no position a token.
+typedef struct FrontRecord FrontRecord;
+struct FrontRecord
+{
+    uint64_t starts;
+    uint32_t text;
+    uint32_t first;
+};
+
+// An identifier the lexer couldn't finish: a macro's name, to be expanded when the segment is resolved.
+typedef struct FrontHit FrontHit;
+struct FrontHit
+{
+    uint32_t index;
+    uint32_t text;
+};
+
+// Where a lexer writes: the raw segment, a directive's line, a paste's text.
+typedef struct FrontSink FrontSink;
+struct FrontSink
+{
+    uint8_t* kinds;
+    uint32_t* data;
+    FrontRecord* records;
+    FrontHit* hits;
+    uint32_t count;
+    uint32_t record_count;
+    uint32_t hit_count;
+    uint32_t capacity;         // tokens, BUSTER_FRONT_SLACK more are writable
+    uint32_t record_capacity;
+    uint32_t hit_capacity;
+};
+
+// Where a lexer reads, and what it knows of the last block comment: where it ended and whether only white space came
+// before it on its line (so a `#` after it is still a directive's).
+typedef struct FrontCursor FrontCursor;
+struct FrontCursor
+{
+    const uint8_t* cur;
+    const uint8_t* end;
+    const uint8_t* start;
+    const uint8_t* comment_end;
+    bool comment_fresh;
+};
+
+typedef enum FrontStop
+{
+    FRONT_STOP_BUDGET,     // the sink has its tokens
+    FRONT_STOP_DIRECTIVE,  // the cursor is at a directive's #
+    FRONT_STOP_END,        // the cursor is at the text's end
+    FRONT_STOP_LINE,       // a directive's line: the cursor is at its newline (or the text's end)
+    FRONT_STOP_BAIL
+} FrontStop;
+
+// A file the unit read, by the path it was opened with.
+typedef struct FrontFileInfo FrontFileInfo;
+struct FrontFileInfo
+{
+    uint32_t path;         // in TapeFront.names, NUL terminated
+    uint32_t path_length;
+    uint32_t text;         // its bytes' offset, kept for a second inclusion
+    uint32_t text_length;
+    uint32_t guard;        // the macro whose definition makes a second inclusion empty, or 0
+    uint32_t directory;    // the search directory it was found in, or UINT32_MAX
+    uint32_t name_offset;  // where the name as the directive spelled it starts in the path
+    uint64_t device;
+    uint64_t inode;
+    uint8_t once;          // #pragma once
+    uint8_t system;
+    uint8_t loaded;
+    uint8_t identified;    // device and inode are known
+    uint32_t file_string;  // __FILE__'s string for it, + 1 (0: not made)
+};
+
+// A file being read.
+typedef struct FrontFile FrontFile;
+struct FrontFile
+{
+    FrontCursor cursor;
+    uint32_t info;
+    uint32_t conditional_base;   // the conditional stack's depth when it was entered
+    uint32_t guard_candidate;    // #ifndef's name when that was the file's first directive
+    uint32_t guard_depth;
+    uint8_t guard_state;         // BUSTER_FRONT_GUARD_*
+    uint8_t system;
+    uint8_t synthetic;           // the predefines, the command line's macros
+    const uint8_t* line_anchor;  // a place whose line number is known, for __LINE__
+    uint32_t line_number;
+};
+
+#define BUSTER_FRONT_GUARD_START 0u   // nothing but white space so far
+#define BUSTER_FRONT_GUARD_OPEN 1u    // inside the #ifndef that was first
+#define BUSTER_FRONT_GUARD_CLOSED 2u  // after its #endif: nothing may follow
+#define BUSTER_FRONT_GUARD_NONE 3u
+
+typedef struct FrontConditional FrontConditional;
+struct FrontConditional
+{
+    uint8_t else_seen;
+};
+
+// An include the unit resolved: who asked (the including file for a quoted name or #include_next, 0 for an angled
+// one), how, the name, and the file found.
+typedef struct FrontIncludeEntry FrontIncludeEntry;
+struct FrontIncludeEntry
+{
+    uint64_t hash;         // 0: empty
+    uint32_t name;         // in TapeFront.names
+    uint32_t name_length;
+    uint32_t context;
+    uint32_t file;         // FrontFileInfo index + 1; 0: the search found nothing
+};
+
+#define BUSTER_FRONT_CONTEXT_RAW 0u
+#define BUSTER_FRONT_CONTEXT_LIST 1u
+#define BUSTER_FRONT_CONTEXT_BARRIER 2u
+
+// A source of tokens for the expansion: the raw segment (the bottom, outside a directive), a list (a macro's
+// replacement, an argument, a directive's line), or a barrier under an argument's or a line's own tokens.
+typedef struct FrontContext FrontContext;
+struct FrontContext
+{
+    uint32_t cur;          // a list's next token in xbuf
+    uint32_t end;
+    uint32_t macro;        // the macro that is enabled again when the list is left, or 0
+    uint8_t kind;
+    uint8_t space;         // the list's first token takes a leading space (the name's)
+};
+
+#define BUSTER_FRONT_FRAME_PEEK 0u      // a function-like macro's name was read: is the next token a parenthesis?
+#define BUSTER_FRONT_FRAME_COLLECT 1u   // its arguments are being read
+#define BUSTER_FRONT_FRAME_ARGUMENTS 2u // the next argument to expand, or the substitution
+#define BUSTER_FRONT_FRAME_RUN 3u       // an argument's own expansion is running above a barrier
+#define BUSTER_FRONT_FRAME_LINE 4u      // a directive's line is being expanded above a barrier
+
+// A function-like macro's invocation in progress, or a directive's line being expanded.
+typedef struct FrontFrame FrontFrame;
+struct FrontFrame
+{
+    uint32_t macro;
+    uint32_t ranges;       // its arguments' ranges in TapeFront.ranges: a (start, count) each as read, then each as expanded
+    uint32_t next;         // the argument being expanded
+    uint32_t out_base;     // obuf's top when the frame began
+    uint32_t out_start;    // where the running argument's expansion starts in obuf
+    uint32_t depth;        // parentheses open inside the arguments
+    uint32_t argument;     // the argument being read
+    uint32_t argument_start; // where it starts in xbuf
+    uint32_t count;        // arguments read
+    FrontTok name;         // the name's token
+    uint8_t state;
+    uint8_t any;           // a token or a comma was read between the parentheses
+};
+
+typedef struct TapeFront TapeFront;
+struct TapeFront
+{
+    Tape* tape;
+    TapeArena* arena;
+    const CDirectRequest* request;
+
+    // The span: the main file's mapping at `text + main_offset`, then the heap.
+    uint8_t* text;
+    uint64_t heap_used;        // from text
+    uint64_t heap_limit;
+    uint32_t main_offset;
+
+    // Classification tables (front_tables).
+    __m512i normal_low;
+    __m512i normal_high;
+    __m512i line_low;
+    __m512i line_high;
+    __m512i with_assign;       // a punctuator's kind when '=' follows, or 0
+    __m512i doubled;           // a punctuator's kind when it is doubled, or 0
+    uint8_t classes[256];      // the normal codes by byte, for the scalar paths
+
+    // The raw segment, a directive's line, a paste's text.
+    FrontSink raw;
+    FrontSink line;
+    FrontSink paste;
+    uint32_t raw_pos;          // the next raw token to resolve
+    uint32_t raw_hit;          // the next hit to look at
+    uint32_t record_hint;      // the record the last position was found in
+    uint8_t pending;           // what the last segment stopped at: FrontStop
+    bool raw_dry;              // an expansion asked for raw tokens and the unit had no more
+    bool unit_done;
+    bool bailed;
+
+    // A directive's tokens (front_line_tokens).
+    FrontTok* line_toks;
+    uint32_t line_tok_count;
+    uint32_t line_tok_capacity;
+
+    // Macros.
+    FrontMacro* macros;        // index 0 is none
+    uint32_t macro_count;
+    uint32_t macro_capacity;
+    uint32_t* macro_of;        // identifier id -> macro, or 0
+    uint32_t macro_of_capacity;
+    uint8_t* body_kinds;
+    uint8_t* body_flags;
+    uint32_t* body_data;
+    uint32_t* body_spell;
+    uint32_t body_count;
+    uint32_t body_capacity;
+    uint32_t* parameter_ids;
+    uint32_t parameter_count;
+    uint32_t parameter_capacity;
+
+    // The expansion's stacks.
+    FrontTok* xbuf;            // lists: arguments as read, replacements, a directive's line
+    uint32_t xbuf_count;
+    uint32_t xbuf_capacity;
+    FrontTok* obuf;            // what a run above a barrier gives: an argument's expansion, a line's
+    uint32_t obuf_count;
+    uint32_t obuf_capacity;
+    FrontContext* contexts;
+    uint32_t context_count;
+    uint32_t context_capacity;
+    FrontFrame* frames;
+    uint32_t frame_count;
+    uint32_t frame_capacity;
+    uint32_t* ranges;
+    uint32_t range_count;
+    uint32_t range_capacity;
+    uint32_t expansion_text;   // where the outermost name being expanded is: __LINE__'s line
+    uint32_t defined_skip;     // `defined` was read in a directive's line: its operand is not expanded
+    bool in_line;              // a directive's line is being expanded
+
+    // Files.
+    FrontFile files[BUSTER_FRONT_FILE_DEPTH];
+    uint32_t file_depth;
+    FrontFileInfo* infos;
+    uint32_t info_count;
+    uint32_t info_capacity;
+    uint8_t* names;            // paths and include names
+    uint32_t names_used;
+    uint32_t names_capacity;
+    FrontIncludeEntry* includes;
+    uint32_t include_count;
+    uint32_t include_capacity; // a power of two
+    const char* directories[BUSTER_FRONT_DIRECTORIES];
+    uint32_t directory_lengths[BUSTER_FRONT_DIRECTORIES];
+    int directory_fds[BUSTER_FRONT_DIRECTORIES]; // -2: not opened yet; -1: can't be
+    uint8_t directory_system[BUSTER_FRONT_DIRECTORIES];
+    uint32_t directory_count;
+    uint32_t angled_first;
+    bool any_once;             // some file has #pragma once: a new file is identified by its device and inode
+
+    FrontConditional conditionals[BUSTER_FRONT_CONDITIONALS];
+    uint32_t conditional_count;
+
+    // Names the front knows by id.
+    uint32_t id_defined;
+    uint32_t id_va_args;
+    uint32_t id_va_opt;
+
+    uint32_t scratch;          // the next byte of the scratch text's chunk, and what the chunk has left
+    uint32_t scratch_left;
+    uint32_t counter;          // __COUNTER__
+    uint32_t window_target;    // new tokens a refill aims for (a test knob: tape_front_window)
+    uint32_t segment_target;
+    uint32_t base_file_string; // __BASE_FILE__'s string + 1
+    uint32_t date_string;
+    uint32_t time_string;
+    uint64_t segments;         // counts for reports
+    uint64_t expansions;
+    uint64_t fast_expansions;
+};
+
+static inline TapeFront* tape_front_of(Tape* tape)
+{
+    return (TapeFront*)tape->front;
+}
+
+// The unit leaves the path: the first reason stays.
+static __attribute__((noinline, cold)) void front_bail(TapeFront* F, const char* reason)
+{
+    if (!F->bailed)
+    {
+        F->bailed = true;
+#ifdef BUSTER_FRONT_DEBUG
+        // A debugging build says where: the file being read and the text at its cursor.
+        if (F->file_depth != 0)
+        {
+            const FrontFile* const file = F->files + (F->file_depth - 1u);
+            const uint8_t* line_start = file->cursor.cur;
+            uint32_t line = 1;
+            for (const uint8_t* r = file->cursor.start; r < file->cursor.cur; r += 1) { line += *r == '\n'; }
+            while (line_start > file->cursor.start && line_start[-1] != '\n') { line_start -= 1; }
+            fprintf(stderr, "front_bail: %s\n  at %s:%u (the cursor's line): %.160s\n", reason, (const char*)(F->names + F->infos[file->info].path), line, (const char*)line_start);
+        }
+#endif
+        if (F->tape->bail == NULL)
+        {
+            F->tape->bail = reason;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Memory: the heap after the main file, written from its start, in huge pages where the host gives them (a fresh base
+// page costs the kernel 320 ns on the 9700X, a huge page 20 us: the price of 63 base pages).
+
+static void* front_heap(TapeFront* F, uint64_t bytes, uint64_t align)
+{
+    const uint64_t start = (F->heap_used + align - 1u) & ~(align - 1u);
+    void* result = NULL;
+    if (bytes <= F->heap_limit && start <= F->heap_limit - bytes)
+    {
+        result = F->text + start;
+        F->heap_used = start + bytes;
+    }
+    else
+    {
+        front_bail(F, "the front's memory is spent");
+    }
+    return result;
+}
+
+// Room for `wanted` elements in a table that holds `used`: a larger block and a copy when it has less. `field` is the
+// address of the table's pointer. False (and a bail) when the heap is spent.
+static bool front_reserve(TapeFront* F, void* field, uint32_t* capacity, uint32_t used, uint64_t wanted, uint32_t element, uint32_t slack)
+{
+    bool ok = true;
+    if (wanted > *capacity)
+    {
+        uint64_t next = (uint64_t)*capacity * 2u;
+        if (next < wanted + wanted / 2u)
+        {
+            next = wanted + wanted / 2u;
+        }
+        ok = next < (UINT64_C(1) << 31);
+        void* const block = ok ? front_heap(F, (next + slack) * element, 64) : NULL;
+        ok = block != NULL;
+        if (ok)
+        {
+            void** const pointer = (void**)field;
+            if (used != 0)
+            {
+                memcpy(block, *pointer, (uint64_t)used * element);
+            }
+            *pointer = block;
+            *capacity = (uint32_t)next;
+        }
+        else
+        {
+            front_bail(F, "the front's memory is spent");
+        }
+    }
+    return ok;
+}
+
+// A text of `bytes` in the heap, with its padding after it: its offset, or 0.
+static uint32_t front_text_alloc(TapeFront* F, uint64_t bytes)
+{
+    const uint8_t* const block = (const uint8_t*)front_heap(F, bytes + 2u * BUSTER_FRONT_TEXT_PAD, 64);
+    return block != NULL ? (uint32_t)(block + BUSTER_FRONT_TEXT_PAD - F->text) : 0;
+}
+
+static bool front_sink_init(TapeFront* F, FrontSink* sink, uint32_t capacity, bool hits)
+{
+    memset(sink, 0, sizeof(*sink));
+    sink->kinds = (uint8_t*)front_heap(F, (uint64_t)capacity + BUSTER_FRONT_SLACK, 64);
+    sink->data = (uint32_t*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * 4u, 64);
+    sink->records = (FrontRecord*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * sizeof(FrontRecord), 64);
+    sink->hits = hits ? (FrontHit*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * sizeof(FrontHit), 64) : NULL;
+    sink->capacity = capacity;
+    sink->record_capacity = capacity;
+    sink->hit_capacity = hits ? capacity : 0;
+    return sink->kinds != NULL && sink->data != NULL && sink->records != NULL && (!hits || sink->hits != NULL);
+}
+
+// A sink with room for `wanted` tokens (and as many records and hits: a token makes at most one of each).
+static bool front_sink_reserve(TapeFront* F, FrontSink* sink, uint32_t wanted)
+{
+    bool ok = true;
+    if (wanted > sink->capacity)
+    {
+        uint64_t next = (uint64_t)sink->capacity * 2u;
+        if (next < (uint64_t)wanted + wanted / 2u)
+        {
+            next = (uint64_t)wanted + wanted / 2u;
+        }
+        ok = next < (UINT64_C(1) << 30);
+        uint8_t* const kinds = ok ? (uint8_t*)front_heap(F, next + BUSTER_FRONT_SLACK, 64) : NULL;
+        uint32_t* const data = ok ? (uint32_t*)front_heap(F, (next + BUSTER_FRONT_SLACK) * 4u, 64) : NULL;
+        FrontRecord* const records = ok ? (FrontRecord*)front_heap(F, (next + BUSTER_FRONT_SLACK) * sizeof(FrontRecord), 64) : NULL;
+        FrontHit* const hits = ok && sink->hits != NULL ? (FrontHit*)front_heap(F, (next + BUSTER_FRONT_SLACK) * sizeof(FrontHit), 64) : NULL;
+        ok = kinds != NULL && data != NULL && records != NULL && (sink->hits == NULL || hits != NULL);
+        if (ok)
+        {
+            memcpy(kinds, sink->kinds, sink->count);
+            memcpy(data, sink->data, (uint64_t)sink->count * 4u);
+            memcpy(records, sink->records, (uint64_t)sink->record_count * sizeof(FrontRecord));
+            if (hits != NULL)
+            {
+                memcpy(hits, sink->hits, (uint64_t)sink->hit_count * sizeof(FrontHit));
+                sink->hits = hits;
+            }
+            sink->kinds = kinds;
+            sink->data = data;
+            sink->records = records;
+            sink->capacity = (uint32_t)next;
+            sink->record_capacity = (uint32_t)next;
+            sink->hit_capacity = hits != NULL ? (uint32_t)next : 0;
+        }
+        else
+        {
+            front_bail(F, "the front's memory is spent");
+        }
+    }
+    return ok;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Classification tables.
+
+static void front_tables(TapeFront* F)
+{
+    uint8_t normal[128];
+    uint8_t line[128];
+    uint8_t with_assign[64];
+    uint8_t doubled[64];
+    memset(normal, BUSTER_FRONT_CODE_EVENT, sizeof(normal));
+    memset(with_assign, 0, sizeof(with_assign));
+    memset(doubled, 0, sizeof(doubled));
+    normal[' '] = 0;
+    normal['\t'] = 0;
+    normal['\n'] = 0;
+    normal['\r'] = 0;
+    normal['\v'] = 0;
+    normal['\f'] = 0;
+    for (uint32_t c = 'a'; c <= 'z'; c += 1)
+    {
+        normal[c] = BUSTER_FRONT_CODE_LETTER;
+        normal[c - 'a' + 'A'] = BUSTER_FRONT_CODE_LETTER;
+    }
+    normal['_'] = BUSTER_FRONT_CODE_LETTER;
+    normal['$'] = BUSTER_FRONT_CODE_LETTER;
+    for (uint32_t c = '0'; c <= '9'; c += 1)
+    {
+        normal[c] = BUSTER_FRONT_CODE_DIGIT;
+    }
+    normal['('] = TAPE_LPAREN;
+    normal[')'] = TAPE_RPAREN;
+    normal['['] = TAPE_LBRACKET;
+    normal[']'] = TAPE_RBRACKET;
+    normal['{'] = TAPE_LBRACE;
+    normal['}'] = TAPE_RBRACE;
+    normal[';'] = TAPE_SEMI;
+    normal[','] = TAPE_COMMA;
+    normal[':'] = TAPE_COLON;
+    normal['?'] = TAPE_QUESTION;
+    normal['.'] = TAPE_DOT;
+    normal['~'] = TAPE_TILDE;
+    normal['!'] = TAPE_BANG;
+    normal['*'] = TAPE_STAR;
+    normal['/'] = TAPE_SLASH;
+    normal['%'] = TAPE_PERCENT;
+    normal['+'] = TAPE_PLUS;
+    normal['-'] = TAPE_MINUS;
+    normal['&'] = TAPE_AMP;
+    normal['^'] = TAPE_CARET;
+    normal['|'] = TAPE_PIPE;
+    normal['<'] = TAPE_LT;
+    normal['>'] = TAPE_GT;
+    normal['='] = TAPE_ASSIGN;
+    memcpy(line, normal, sizeof(line));
+    line['\n'] = BUSTER_FRONT_CODE_EVENT;
+    line['#'] = BUSTER_FRONT_CODE_HASH;
+    with_assign[TAPE_STAR] = TAPE_STAR_ASSIGN;
+    with_assign[TAPE_SLASH] = TAPE_SLASH_ASSIGN;
+    with_assign[TAPE_PERCENT] = TAPE_PERCENT_ASSIGN;
+    with_assign[TAPE_PLUS] = TAPE_PLUS_ASSIGN;
+    with_assign[TAPE_MINUS] = TAPE_MINUS_ASSIGN;
+    with_assign[TAPE_AMP] = TAPE_AMP_ASSIGN;
+    with_assign[TAPE_CARET] = TAPE_CARET_ASSIGN;
+    with_assign[TAPE_PIPE] = TAPE_PIPE_ASSIGN;
+    with_assign[TAPE_LT] = TAPE_LE;
+    with_assign[TAPE_GT] = TAPE_GE;
+    with_assign[TAPE_ASSIGN] = TAPE_EQ;
+    with_assign[TAPE_BANG] = TAPE_NE;
+    doubled[TAPE_PLUS] = TAPE_INC;
+    doubled[TAPE_MINUS] = TAPE_DEC;
+    doubled[TAPE_LT] = TAPE_SHL;
+    doubled[TAPE_GT] = TAPE_SHR;
+    doubled[TAPE_AMP] = TAPE_AMPAMP;
+    doubled[TAPE_PIPE] = TAPE_PIPEPIPE;
+    F->normal_low = _mm512_loadu_si512(normal);
+    F->normal_high = _mm512_loadu_si512(normal + 64);
+    F->line_low = _mm512_loadu_si512(line);
+    F->line_high = _mm512_loadu_si512(line + 64);
+    F->with_assign = _mm512_loadu_si512(with_assign);
+    F->doubled = _mm512_loadu_si512(doubled);
+    memset(F->classes, BUSTER_FRONT_CODE_EVENT, sizeof(F->classes));
+    memcpy(F->classes, normal, sizeof(normal));
+}
+
+static inline bool front_is_space(uint8_t byte)
+{
+    return byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == '\v' || byte == '\f';
+}
+
+static inline bool front_is_blank(uint8_t byte)
+{
+    return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\v' || byte == '\f';
+}
+
+static inline bool front_is_word(const TapeFront* F, uint8_t byte)
+{
+    return (F->classes[byte] & 0xc0u) == BUSTER_FRONT_CODE_LETTER;
+}
+
+static inline bool front_is_digit(uint8_t byte)
+{
+    return (uint8_t)(byte - '0') < 10u;
+}
+
+static inline bool front_kind_is_name(uint32_t kind)
+{
+    return kind == TAPE_IDENT || (kind >= TAPE_KW_FIRST && kind <= TAPE_KW_LAST);
+}
+
+// Whether only white space lies between the start of `at`'s line and `at` (so a `#` there is a directive's): white
+// space back to a newline that no backslash splices, or to the last block comment's end when that comment's line was
+// fresh before it.
+static bool front_fresh_at(const FrontCursor* cursor, const uint8_t* at)
+{
+    const uint8_t* r = at;
+    bool fresh = false;
+    bool looking = true;
+    while (looking)
+    {
+        if (r == cursor->start)
+        {
+            fresh = true;
+            looking = false;
+        }
+        else if (r == cursor->comment_end)
+        {
+            fresh = cursor->comment_fresh;
+            looking = false;
+        }
+        else if (front_is_blank(r[-1]))
+        {
+            r -= 1;
+        }
+        else if (r[-1] == '\n')
+        {
+            const uint8_t* s = r - 1;
+            if (s > cursor->start && s[-1] == '\r')
+            {
+                s -= 1;
+            }
+            if (s > cursor->start && s[-1] == '\\')
+            {
+                r = s - 1;
+            }
+            else
+            {
+                fresh = true;
+                looking = false;
+            }
+        }
+        else
+        {
+            looking = false;
+        }
+    }
+    return fresh;
+}
+
+// The first byte past the block comment whose text starts at `r` (after its opening), or NULL when the text ends first.
+static inline const uint8_t* front_comment_close(const uint8_t* r, const uint8_t* end)
+{
+    const __m512i star = _mm512_set1_epi8('*');
+    const __m512i slash = _mm512_set1_epi8('/');
+    const uint8_t* result = NULL;
+    while (r < end && result == NULL)
+    {
+        const uint64_t closes = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), star) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r + 1), slash);
+        if (closes != 0)
+        {
+            result = r + _tzcnt_u64(closes) + 2;
+        }
+        r += 64;
+    }
+    return result != NULL && result <= end ? result : NULL;
+}
+
+// The newline that ends the line comment at `r`, or the text's end: a backslash before a newline carries the comment on.
+static inline const uint8_t* front_line_comment_end(const uint8_t* r, const uint8_t* end)
+{
+    const __m512i newline = _mm512_set1_epi8('\n');
+    const uint8_t* result = NULL;
+    while (result == NULL)
+    {
+        if (r >= end)
+        {
+            result = end;
+        }
+        else
+        {
+            const uint64_t lines = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline);
+            if (lines == 0)
+            {
+                r += 64;
+            }
+            else
+            {
+                const uint8_t* const at = r + _tzcnt_u64(lines);
+                const uint8_t* before = at;
+                if (before[-1] == '\r')
+                {
+                    before -= 1;
+                }
+                if (at >= end)
+                {
+                    result = end;
+                }
+                else if (before[-1] == '\\')
+                {
+                    r = at + 1;
+                }
+                else
+                {
+                    result = at;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Constants: numbers, characters, strings.
+
+static bool front_numbers_reserve(TapeFront* F)
+{
+    Tape* const tape = F->tape;
+    return front_reserve(F, &tape->numbers, &tape->number_capacity, tape->number_count, (uint64_t)tape->number_count + 1u, sizeof(TapeNumber), 0);
+}
+
+static uint32_t front_number_add(TapeFront* F, uint64_t bits, uint32_t type, uint32_t text)
+{
+    Tape* const tape = F->tape;
+    uint32_t index = 0;
+    if (front_numbers_reserve(F))
+    {
+        index = tape->number_count;
+        tape->numbers[index] = (TapeNumber){ .bits = bits, .type = type, .text = text };
+        tape->number_count = index + 1u;
+    }
+    return index;
+}
+
+// A string of `length` bytes in the string table (a NUL after them): its index. The bytes are the caller's to fill
+// (at the returned entry's offset) when `bytes` is NULL.
+static uint32_t front_string_add(TapeFront* F, const uint8_t* bytes, uint32_t length)
+{
+    Tape* const tape = F->tape;
+    uint32_t index = 0;
+    if (front_reserve(F, &tape->strings, &tape->string_capacity, tape->string_count, (uint64_t)tape->string_count + 1u, sizeof(TapeString), 0) &&
+        front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, tape->string_bytes_used, (uint64_t)tape->string_bytes_used + length + 1u, 1, 64))
+    {
+        index = tape->string_count;
+        tape->strings[index] = (TapeString){ .offset = tape->string_bytes_used, .length = length };
+        if (bytes != NULL)
+        {
+            memcpy(tape->string_bytes + tape->string_bytes_used, bytes, length);
+        }
+        tape->string_bytes[tape->string_bytes_used + length] = 0;
+        tape->string_bytes_used += length + 1u;
+        tape->string_count = index + 1u;
+    }
+    return index;
+}
+
+// One escape sequence at `*cursor` (after its backslash), which it moves past: the value, or -1 for one the front
+// doesn't take (clang warns of it or refuses it, or it needs a wide character).
+static int32_t front_escape(const uint8_t** cursor, const uint8_t* end)
+{
+    const uint8_t* r = *cursor;
+    int32_t value = -1;
+    if (r < end)
+    {
+        const uint8_t c = *r;
+        r += 1;
+        switch (c)
+        {
+            case 'n': value = '\n'; break;
+            case 't': value = '\t'; break;
+            case 'r': value = '\r'; break;
+            case 'a': value = '\a'; break;
+            case 'b': value = '\b'; break;
+            case 'f': value = '\f'; break;
+            case 'v': value = '\v'; break;
+            case '\\': value = '\\'; break;
+            case '\'': value = '\''; break;
+            case '"': value = '"'; break;
+            case '?': value = '?'; break;
+            case 'x':
+            {
+                uint32_t hex = 0;
+                uint32_t digits = 0;
+                bool more = true;
+                while (more && r < end)
+                {
+                    const uint8_t h = *r;
+                    const uint32_t d = front_is_digit(h) ? (uint32_t)(h - '0') : (uint8_t)((h | 0x20u) - 'a') < 6u ? (uint32_t)((h | 0x20u) - 'a') + 10u : 16u;
+                    more = d < 16u;
+                    if (more)
+                    {
+                        hex = hex < 0x1000u ? hex * 16u + d : 0x10000u;
+                        digits += 1;
+                        r += 1;
+                    }
+                }
+                value = digits != 0 && hex <= 0xffu ? (int32_t)hex : -1;
+                break;
+            }
+            default:
+            {
+                if (c >= '0' && c <= '7')
+                {
+                    uint32_t octal = (uint32_t)(c - '0');
+                    uint32_t digits = 1;
+                    while (digits < 3 && r < end && *r >= '0' && *r <= '7')
+                    {
+                        octal = octal * 8u + (uint32_t)(*r - '0');
+                        digits += 1;
+                        r += 1;
+                    }
+                    value = octal <= 0xffu ? (int32_t)octal : -1;
+                }
+                break;
+            }
+        }
+    }
+    *cursor = r;
+    return value;
+}
+
+// The last token the sink took, taken back (a literal's prefix that was lexed as an identifier).
+static void front_sink_retract(FrontSink* sink)
+{
+    sink->count -= 1;
+    FrontRecord* const record = sink->records + (sink->record_count - 1u);
+    record->starts &= ~(UINT64_C(1) << (63u - (uint32_t)_lzcnt_u64(record->starts)));
+    if (record->starts == 0)
+    {
+        sink->record_count -= 1;
+    }
+    if (sink->hit_count != 0 && sink->hits[sink->hit_count - 1u].index == sink->count)
+    {
+        sink->hit_count -= 1;
+    }
+}
+
+// The string literal or character constant whose quote is at `q`: its token appended to the sink. One the front
+// doesn't make a token of (a wide or UTF literal, an escape it doesn't decode) leaves the unit, or in a directive's
+// line is TAPE_FRONT_UNTAKEN, which only leaves when it would reach the tape. The first byte past it, or NULL (the
+// unit left).
+static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, FrontSink* sink, const FrontCursor* cursor, const uint8_t* q, bool line_mode)
+{
+    const uint8_t quote = *q;
+    const uint8_t* token_start = q;
+    const uint8_t* result = NULL;
+    const char* untaken = NULL;
+    bool ok = true;
+    if (q > cursor->start && (F->classes[q[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        // A word ends at the quote: an encoding prefix, or an identifier of its own before the literal.
+        const uint8_t* w = q;
+        while (w > cursor->start && (F->classes[w[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
+        {
+            w -= 1;
+        }
+        const uint32_t length = (uint32_t)(q - w);
+        const bool wide = length == 1 && (w[0] == 'L' || w[0] == 'u' || w[0] == 'U');
+        const bool utf8 = length == 2 && w[0] == 'u' && w[1] == '8';
+        const uint32_t raw = F->request->raw_strings;
+        const bool raw_plain = raw != 0 && quote == '"' && ((length == 1 && w[0] == 'R') || (length == 2 && w[0] == 'L' && w[1] == 'R'));
+        const bool raw_coded = raw > 1 && quote == '"' && ((length == 2 && (w[0] == 'u' || w[0] == 'U') && w[1] == 'R') || (length == 3 && w[0] == 'u' && w[1] == '8' && w[2] == 'R'));
+        if (raw_plain || raw_coded)
+        {
+            // Where a raw string ends isn't where the scan below would stop.
+            front_bail(F, "a raw string literal");
+            ok = false;
+        }
+        else if (wide || (utf8 && (quote == '"' || F->request->c23)))
+        {
+            // The prefix is the literal's: the identifier the block lexed is taken back.
+            front_sink_retract(sink);
+            token_start = w;
+            if (wide || quote == '\'')
+            {
+                untaken = "a wide or UTF literal";
+            }
+        }
+    }
+    const __m512i quotes = _mm512_set1_epi8((char)quote);
+    const __m512i backslashes = _mm512_set1_epi8('\\');
+    const __m512i newlines = _mm512_set1_epi8('\n');
+    const uint8_t* r = q + 1;
+    const uint8_t* close = NULL;
+    bool escapes = false;
+    while (ok && close == NULL)
+    {
+        const __m512i v = _mm512_loadu_si512(r);
+        const uint64_t stops = _mm512_cmpeq_epi8_mask(v, quotes) | _mm512_cmpeq_epi8_mask(v, backslashes) | _mm512_cmpeq_epi8_mask(v, newlines) | _mm512_testn_epi8_mask(v, v);
+        if (stops == 0)
+        {
+            r += 64;
+        }
+        else
+        {
+            r += _tzcnt_u64(stops);
+            if (*r == quote)
+            {
+                close = r;
+            }
+            else if (*r == '\\' && r[1] != '\n' && r[1] != '\r' && r[1] != 0)
+            {
+                escapes = true;
+                r += 2;
+            }
+            else
+            {
+                front_bail(F, *r == '\\' ? "a line splice in a literal" : "an unterminated literal");
+                ok = false;
+            }
+        }
+    }
+    uint32_t kind = TAPE_INT;
+    uint32_t data = 0;
+    if (!ok || untaken != NULL)
+    {
+        // Nothing to decode.
+    }
+    else if (quote == '\'')
+    {
+        const uint8_t* body = q + 1;
+        int32_t value = -1;
+        if (body < close)
+        {
+            if (*body == '\\')
+            {
+                body += 1;
+                value = front_escape(&body, close);
+            }
+            else
+            {
+                value = *body;
+                body += 1;
+            }
+        }
+        if (value < 0 || body != close)
+        {
+            untaken = "a character constant the front doesn't take";
+        }
+        else
+        {
+            // Plain char is signed unless the request says otherwise.
+            const int32_t as_char = F->request->unsigned_char ? value : (int32_t)(int8_t)value;
+            if (as_char >= 0)
+            {
+                data = (uint32_t)as_char;
+            }
+            else
+            {
+                kind = TAPE_NUMBER;
+                data = front_number_add(F, (uint64_t)(int64_t)as_char, TAPE_NUMBER_INT, (uint32_t)(q - F->text));
+                ok = !F->bailed;
+            }
+        }
+    }
+    else
+    {
+        const uint32_t span = (uint32_t)(close - (q + 1));
+        kind = TAPE_STRING;
+        data = front_string_add(F, escapes ? NULL : q + 1, span);
+        ok = !F->bailed;
+        if (ok && escapes)
+        {
+            uint8_t* const out = F->tape->string_bytes + F->tape->strings[data].offset;
+            uint32_t length = 0;
+            const uint8_t* body = q + 1;
+            bool decoded = true;
+            while (decoded && body < close)
+            {
+                if (*body == '\\')
+                {
+                    body += 1;
+                    const int32_t value = front_escape(&body, close);
+                    decoded = value >= 0;
+                    out[length] = (uint8_t)value;
+                }
+                else
+                {
+                    out[length] = *body;
+                    body += 1;
+                }
+                length += 1;
+            }
+            if (!decoded)
+            {
+                untaken = "an escape sequence the front doesn't take";
+            }
+            else
+            {
+                // The decoded bytes are fewer than the span reserved: the table keeps the shorter string.
+                out[length] = 0;
+                F->tape->strings[data].length = length;
+                F->tape->string_bytes_used = F->tape->strings[data].offset + length + 1u;
+            }
+        }
+    }
+    if (ok && untaken != NULL)
+    {
+        if (line_mode)
+        {
+            kind = TAPE_FRONT_UNTAKEN;
+            data = (uint32_t)(token_start - F->text);
+        }
+        else
+        {
+            front_bail(F, untaken);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        // The sink has room past its budget for a block's tokens and this one (BUSTER_FRONT_SLACK).
+        sink->kinds[sink->count] = (uint8_t)kind;
+        sink->data[sink->count] = data;
+        sink->records[sink->record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(token_start - F->text), .first = sink->count };
+        sink->record_count += 1;
+        sink->count += 1;
+        result = close + 1;
+    }
+    return result;
+}
+
+// Where the preprocessing number at `q` (a digit, or a '.' before one) ends.
+static const uint8_t* front_number_end(const TapeFront* F, const uint8_t* q)
+{
+    const uint8_t* r = q;
+    bool more = true;
+    while (more)
+    {
+        const uint8_t c = *r;
+        if ((F->classes[c] & BUSTER_FRONT_CODE_LETTER) != 0 || c == '.')
+        {
+            r += 1;
+            if ((c == 'e' || c == 'E' || c == 'p' || c == 'P') && (*r == '+' || *r == '-'))
+            {
+                r += 1;
+            }
+        }
+        else
+        {
+            more = false;
+        }
+    }
+    return r;
+}
+
+// The number at `q`, typed as C17 6.4.4 types it: its kind and word, and where it ends. One that clang refuses or
+// warns of, or with a suffix the front doesn't model, is TAPE_FRONT_UNTAKEN.
+static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const uint8_t* q, uint8_t* out_kind, uint32_t* out_data)
+{
+    const uint8_t* const end = front_number_end(F, q);
+    const uint32_t length = (uint32_t)(end - q);
+    const bool hex = length > 1 && q[0] == '0' && (q[1] == 'x' || q[1] == 'X');
+    const bool binary = length > 1 && q[0] == '0' && (q[1] == 'b' || q[1] == 'B');
+    bool floating = false;
+    for (uint32_t i = 0; i < length; i += 1)
+    {
+        const uint8_t c = q[i];
+        floating = floating || c == '.' || (hex ? (c == 'p' || c == 'P') : (!binary && (c == 'e' || c == 'E')));
+    }
+    bool ok = length < 200u;
+    uint32_t kind = TAPE_NUMBER;
+    uint32_t data = 0;
+    if (ok && floating)
+    {
+        char copy[208];
+        uint32_t digits = length;
+        uint32_t type = TAPE_NUMBER_DOUBLE;
+        const uint8_t last = q[length - 1u];
+        if (last == 'f' || last == 'F')
+        {
+            type = TAPE_NUMBER_FLOAT;
+            digits -= 1;
+        }
+        else if (last == 'l' || last == 'L')
+        {
+            type = TAPE_NUMBER_LDOUBLE;
+            digits -= 1;
+        }
+        memcpy(copy, q, digits);
+        copy[digits] = 0;
+        char* parsed = copy;
+        uint64_t bits = 0;
+        errno = 0;
+        if (type == TAPE_NUMBER_FLOAT)
+        {
+            const float value = strtof(copy, &parsed);
+            uint32_t narrow;
+            memcpy(&narrow, &value, 4);
+            bits = narrow;
+        }
+        else
+        {
+            const double value = strtod(copy, &parsed);
+            memcpy(&bits, &value, 8);
+        }
+        // A hexadecimal constant needs its exponent; a magnitude that rounds to zero or infinity is clang's warning (a
+        // subnormal value is quiet).
+        const bool ranged = errno == 0 || (bits << 1) != 0;
+        const bool infinite = type == TAPE_NUMBER_FLOAT ? (bits & 0x7fffffffu) == 0x7f800000u : (bits & UINT64_C(0x7fffffffffffffff)) == UINT64_C(0x7ff0000000000000);
+        ok = digits != 0 && parsed == copy + digits && ranged && !infinite;
+        if (ok && hex)
+        {
+            bool exponent = false;
+            for (uint32_t i = 0; i < digits; i += 1)
+            {
+                exponent = exponent || copy[i] == 'p' || copy[i] == 'P';
+            }
+            ok = exponent;
+        }
+        if (ok)
+        {
+            data = front_number_add(F, bits, type, (uint32_t)(q - F->text));
+        }
+    }
+    else if (ok)
+    {
+        const uint32_t base = hex ? 16u : binary ? 2u : q[0] == '0' ? 8u : 10u;
+        uint32_t i = hex || binary ? 2u : 0u;
+        uint64_t value = 0;
+        uint32_t digits = 0;
+        bool more = true;
+        while (ok && more && i < length)
+        {
+            const uint8_t c = q[i];
+            const uint32_t d = front_is_digit(c) ? (uint32_t)(c - '0') : (uint8_t)((c | 0x20u) - 'a') < 6u ? (uint32_t)((c | 0x20u) - 'a') + 10u : 99u;
+            if (d < base)
+            {
+                ok = value <= (UINT64_MAX - d) / base;
+                value = value * base + d;
+                digits += 1;
+                i += 1;
+            }
+            else
+            {
+                // An 8 or 9 in an octal constant is an error, not a suffix.
+                ok = !(base == 8u && d < 10u);
+                more = false;
+            }
+        }
+        ok = ok && digits != 0;
+        bool is_unsigned = false;
+        uint32_t longs = 0;
+        while (ok && i < length)
+        {
+            const uint8_t c = q[i];
+            if ((c == 'u' || c == 'U') && !is_unsigned)
+            {
+                is_unsigned = true;
+                i += 1;
+            }
+            else if ((c == 'l' || c == 'L') && longs == 0)
+            {
+                longs = i + 1u < length && q[i + 1u] == c ? 2u : 1u;
+                i += longs;
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        uint32_t type = TAPE_NUMBER_INT;
+        if (ok)
+        {
+            const bool decimal = base == 10u;
+            const bool fits_int = value <= 0x7fffffffu;
+            const bool fits_uint = value <= 0xffffffffu;
+            const bool fits_long = value <= UINT64_C(0x7fffffffffffffff);
+            if (longs == 0 && !is_unsigned)
+            {
+                type = fits_int ? TAPE_NUMBER_INT : !decimal && fits_uint ? TAPE_NUMBER_UINT : fits_long ? TAPE_NUMBER_LONG : TAPE_NUMBER_ULONG;
+                ok = !decimal || fits_long;
+            }
+            else if (longs == 0)
+            {
+                type = fits_uint ? TAPE_NUMBER_UINT : TAPE_NUMBER_ULONG;
+            }
+            else if (!is_unsigned)
+            {
+                type = fits_long ? (longs == 1 ? TAPE_NUMBER_LONG : TAPE_NUMBER_LLONG) : (longs == 1 ? TAPE_NUMBER_ULONG : TAPE_NUMBER_ULLONG);
+                ok = !decimal || fits_long;
+            }
+            else
+            {
+                type = longs == 1 ? TAPE_NUMBER_ULONG : TAPE_NUMBER_ULLONG;
+            }
+        }
+        if (ok && type == TAPE_NUMBER_INT)
+        {
+            kind = TAPE_INT;
+            data = (uint32_t)value;
+        }
+        else if (ok)
+        {
+            data = front_number_add(F, value, type, (uint32_t)(q - F->text));
+        }
+    }
+    *out_kind = ok ? (uint8_t)kind : TAPE_FRONT_UNTAKEN;
+    *out_data = ok ? data : (uint32_t)(q - F->text);
+    return end;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Identifiers.
+
+// The slot of the name at `q`, by the whole table's rules (a second probe, a new name, a name over 16 bytes): NULL
+// when the tables are full or the name is too long.
+static __attribute__((noinline)) const TapeSlot* front_ident_slow(TapeFront* F, const uint8_t* q, uint32_t length)
+{
+    const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, q, length);
+    if (slot == NULL)
+    {
+        front_bail(F, "the identifier table is full");
+    }
+    return slot;
+}
+
+// The punctuators of a block whose pairs overlap (`+++`, `i++==0`): each token is the longest that starts where the
+// last one ended. `kinds` holds the block's codes on entry and its tokens' kinds on return; the result is the bits a
+// token covers past its first byte.
+static __attribute__((noinline)) uint64_t front_punctuators_slow(const uint8_t* p, uint64_t punct, uint8_t* kinds, bool line_mode, uint32_t* over)
+{
+    uint64_t covered = 0;
+    *over = 0;
+    uint64_t left = punct;
+    while (left != 0)
+    {
+        const uint32_t at = (uint32_t)_tzcnt_u64(left);
+        const uint8_t a = p[at];
+        const uint8_t b = p[at + 1u];
+        const uint8_t c = p[at + 2u];
+        uint32_t length = 1;
+        uint8_t kind = kinds[at];
+        if (a == '.' && b == '.' && c == '.')
+        {
+            kind = TAPE_ELLIPSIS;
+            length = 3;
+        }
+        else if ((a == '<' || a == '>') && b == a && c == '=')
+        {
+            kind = a == '<' ? TAPE_SHL_ASSIGN : TAPE_SHR_ASSIGN;
+            length = 3;
+        }
+        else if (a == '-' && b == '>')
+        {
+            kind = TAPE_ARROW;
+            length = 2;
+        }
+        else if (b == a && (a == '+' || a == '-' || a == '<' || a == '>' || a == '&' || a == '|'))
+        {
+            kind = a == '+' ? TAPE_INC : a == '-' ? TAPE_DEC : a == '<' ? TAPE_SHL : a == '>' ? TAPE_SHR : a == '&' ? TAPE_AMPAMP : TAPE_PIPEPIPE;
+            length = 2;
+        }
+        else if (line_mode && a == '#' && b == '#')
+        {
+            kind = BUSTER_FRONT_CODE_PASTE;
+            length = 2;
+        }
+        else if (b == '=')
+        {
+            const uint8_t with = a == '*' ? TAPE_STAR_ASSIGN : a == '/' ? TAPE_SLASH_ASSIGN : a == '%' ? TAPE_PERCENT_ASSIGN : a == '+' ? TAPE_PLUS_ASSIGN :
+                                 a == '-' ? TAPE_MINUS_ASSIGN : a == '&' ? TAPE_AMP_ASSIGN : a == '^' ? TAPE_CARET_ASSIGN : a == '|' ? TAPE_PIPE_ASSIGN :
+                                 a == '<' ? TAPE_LE : a == '>' ? TAPE_GE : a == '=' ? TAPE_EQ : a == '!' ? TAPE_NE : 0;
+            if (with != 0)
+            {
+                kind = with;
+                length = 2;
+            }
+        }
+        kinds[at] = kind;
+        if (length > 1)
+        {
+            covered |= (length == 3 ? UINT64_C(6) : UINT64_C(2)) << at;
+        }
+        if (at + length > 64u)
+        {
+            *over = at + length - 64u;
+        }
+        // The bytes the token covers aren't starts; a start past the block's last byte is the next block's.
+        left &= at + length < 64u ? ~UINT64_C(0) << (at + length) : 0;
+    }
+    return covered;
+}
+
+// Whether the bytes on the two sides of a spliced line's end could be one token's (the front leaves such a unit: its
+// blocks read the text as it lies). White space on a side, or two bytes that start no token together, are fine.
+static bool front_splice_joins(const TapeFront* F, uint8_t before, uint8_t after)
+{
+    const bool word_before = (F->classes[before] & BUSTER_FRONT_CODE_LETTER) != 0;
+    const bool word_after = (F->classes[after] & BUSTER_FRONT_CODE_LETTER) != 0;
+    bool joins = false;
+    if (word_before)
+    {
+        joins = word_after || after == '.' || after == '"' || after == '\'' || after == '+' || after == '-';
+    }
+    else if (before == '.')
+    {
+        joins = word_after || after == '.';
+    }
+    else if (after == '=')
+    {
+        joins = before == '*' || before == '/' || before == '%' || before == '+' || before == '-' || before == '&' || before == '^' || before == '|' || before == '<' || before == '>' || before == '=' || before == '!';
+    }
+    else if (before == after)
+    {
+        joins = before == '+' || before == '-' || before == '<' || before == '>' || before == '&' || before == '|' || before == '#' || before == '/';
+    }
+    else
+    {
+        joins = (before == '-' && after == '>') || (before == '/' && after == '*') || before == '\\';
+    }
+    return joins;
+}
+
+// Eight or fewer decimal digits at the low bytes of `word`: whether they are all digits, and their value.
+static inline bool front_decimal(uint64_t word, uint32_t length, uint32_t* value)
+{
+    const uint32_t shift = (8u - length) * 8u;
+    const uint64_t digits = (word << shift) ^ (UINT64_C(0x3030303030303030) << shift);
+    const bool all = (((digits + UINT64_C(0x0606060606060606)) | digits) & UINT64_C(0xf0f0f0f0f0f0f0f0)) == 0;
+    uint64_t v = digits;
+    v = (v * 2561u) >> 8;
+    v = ((v & UINT64_C(0x00ff00ff00ff00ff)) * 6553601u) >> 16;
+    v = ((v & UINT64_C(0x0000ffff0000ffff)) * UINT64_C(42949672960001)) >> 32;
+    *value = (uint32_t)v;
+    return all;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The block lexer. From the cursor it takes 64 bytes at a time: one table lookup classifies them, the first byte that
+// needs more than a block's arithmetic (a quote, a comment, a `#`, a backslash, the text's end) is the block's limit,
+// and the tokens before it come out of masks: where words start and end, which punctuators pair up, each start's
+// kind compressed into the sink. Then the block's numbers (a short decimal constant without a branch; any other by
+// front_number) and its identifiers (a lookup each, none waiting for another). The next block starts where this one's
+// last whole token ended, so no token is split and no state passes between blocks but the cursor.
+//
+// `line_mode` lexes a directive's line: it stops at the line's newline, `#` and `##` are tokens, and an identifier's
+// token is its own name whatever macro it names (TAPE_IDENT or its keyword, and its id).
+
+static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront* F, FrontSink* sink, FrontCursor* cursor, const bool line_mode, const uint32_t budget)
+{
+    const uint8_t* p = cursor->cur;
+    const uint8_t* const end = cursor->end;
+    const uint8_t* const text = F->text;
+    uint8_t* const kinds = sink->kinds;
+    uint32_t* const data = sink->data;
+    FrontRecord* const records = sink->records;
+    FrontHit* const hits = sink->hits;
+    uint32_t count = sink->count;
+    uint32_t record_count = sink->record_count;
+    uint32_t hit_count = sink->hit_count;
+    TapeIdents* const idents = &F->tape->idents;
+    const TapeSlot* slots = idents->slots;
+    uint32_t slot_mask = idents->mask;
+    const __m512i table_low = line_mode ? F->line_low : F->normal_low;
+    const __m512i table_high = line_mode ? F->line_high : F->normal_high;
+    const __m512i table_assign = F->with_assign;
+    const __m512i table_doubled = F->doubled;
+    const __m512i code_slash = _mm512_set1_epi8(TAPE_SLASH);
+    const __m512i code_letter = _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER);
+    const __m512i code_digit = _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT);
+    const __m512i code_minus = _mm512_set1_epi8(TAPE_MINUS);
+    const __m512i code_dot = _mm512_set1_epi8(TAPE_DOT);
+    const __m512i code_lt = _mm512_set1_epi8(TAPE_LT);
+    const __m512i code_gt = _mm512_set1_epi8(TAPE_GT);
+    const __m512i byte_star = _mm512_set1_epi8('*');
+    const __m512i byte_slash = _mm512_set1_epi8('/');
+    const __m512i byte_equal = _mm512_set1_epi8('=');
+    const __m512i byte_greater = _mm512_set1_epi8('>');
+    const __m512i byte_dot = _mm512_set1_epi8('.');
+    FrontStop stop = FRONT_STOP_BUDGET;
+    bool running = count < budget;
+    while (running)
+    {
+        const __m512i v = _mm512_loadu_si512(p);
+        const __m512i v1 = _mm512_loadu_si512(p + 1);
+        const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
+        const uint64_t slash = _mm512_cmpeq_epi8_mask(code, code_slash);
+        const uint64_t comment = slash & (_mm512_cmpeq_epi8_mask(v1, byte_star) | _mm512_cmpeq_epi8_mask(v1, byte_slash));
+        const uint64_t events = (uint64_t)_mm512_movepi8_mask(code) | (uint64_t)_mm512_movepi8_mask(v) | comment;
+        const uint64_t ident_all = _mm512_test_epi8_mask(code, code_letter);
+        const uint64_t space = _mm512_testn_epi8_mask(code, code);
+        const uint64_t digit = _mm512_cmpeq_epi8_mask(code, code_digit);
+        const uint64_t word_starts_all = ident_all & ~(ident_all << 1);
+        const uint32_t limit = events != 0 ? (uint32_t)_tzcnt_u64(events) : 64u;
+        // A word that reaches the block's last byte may go on: the next block starts at it.
+        uint32_t n = limit;
+        if (limit == 64u && (ident_all >> 63) != 0)
+        {
+            n = 63u - (uint32_t)_lzcnt_u64(word_starts_all);
+        }
+        uint64_t below = _bzhi_u64(~UINT64_C(0), n);
+        const uint64_t punct = below & ~(ident_all | space);
+        // Punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
+        const __m512i v2 = _mm512_loadu_si512(p + 2);
+        const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
+        const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
+        const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
+        const uint64_t pair_doubled = punct & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
+        const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, byte_equal) & (_mm512_cmpeq_epi8_mask(code, code_lt) | _mm512_cmpeq_epi8_mask(code, code_gt));
+        const uint64_t pair_assign = punct & _mm512_cmpeq_epi8_mask(v1, byte_equal) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
+        const uint64_t arrow = punct & _mm512_cmpeq_epi8_mask(code, code_minus) & _mm512_cmpeq_epi8_mask(v1, byte_greater);
+        const uint64_t ellipsis = punct & _mm512_cmpeq_epi8_mask(code, code_dot) & same & _mm512_cmpeq_epi8_mask(v2, byte_dot);
+        const uint64_t hash_hash = line_mode ? punct & same & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_HASH)) : 0;
+        const uint64_t pairs = pair_assign | pair_doubled | arrow | hash_hash | ellipsis;
+        uint64_t covered = (pairs << 1) | ((shift_assign | ellipsis) << 2);
+        __m512i kind = code;
+        kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
+        kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
+        kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
+        kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
+        kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+        kind = _mm512_mask_mov_epi8(kind, hash_hash, _mm512_set1_epi8(BUSTER_FRONT_CODE_PASTE));
+        // The bytes past the block's last that its last token covers: a pair's second, a triple's second and third.
+        uint32_t over = (uint32_t)((pairs >> 63) | (((shift_assign | ellipsis) >> 62) & 1u)) + (uint32_t)((shift_assign | ellipsis) >> 63);
+        if (__builtin_expect((pairs & covered) != 0, 0))
+        {
+            // Pairs that overlap: the longest token from the left, by the scalar rule.
+            uint8_t block_kinds[64];
+            _mm512_storeu_si512(block_kinds, code);
+            covered = front_punctuators_slow(p, punct, block_kinds, line_mode, &over);
+            kind = _mm512_loadu_si512(block_kinds);
+        }
+        uint64_t starts = (word_starts_all & below) | (punct & ~covered);
+        // A '.' that is a token of its own: before a digit it starts a number.
+        const uint64_t lone_dot = punct & ~covered & _mm512_cmpeq_epi8_mask(kind, code_dot);
+        uint32_t advance = n;
+        if (n == 64u)
+        {
+            if ((lone_dot >> 63) != 0)
+            {
+                // In the block's last byte: the next block sees what follows it.
+                n = 63;
+                advance = 63;
+                below = _bzhi_u64(~UINT64_C(0), 63);
+                starts &= below;
+            }
+            else
+            {
+                advance = 64u + over;
+            }
+        }
+        _mm512_storeu_si512(kinds + count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
+
+        // Numbers: a word that starts with a digit. One the short decimal path doesn't take, or one that isn't the
+        // whole of its number (1.5, 1e+5, .5), is front_number's; the latter cuts the block at its first byte.
+        uint64_t numbers = word_starts_all & digit & below;
+        const uint64_t dot_numbers = (lone_dot << 1) & numbers;
+        bool cut = false;
+        const uint8_t* cut_end = NULL;
+        uint8_t cut_kind = 0;
+        uint32_t cut_data = 0;
+        while (numbers != 0)
+        {
+            const uint32_t at = (uint32_t)_tzcnt_u64(numbers);
+            const uint32_t length = (uint32_t)_tzcnt_u64(~ident_all >> at);
+            const uint32_t index = count + (uint32_t)_mm_popcnt_u64(starts & _bzhi_u64(~UINT64_C(0), at));
+            const uint8_t* const q = p + at;
+            uint64_t word;
+            memcpy(&word, q, 8);
+            uint32_t value = 0;
+            const bool dotted = ((dot_numbers >> at) & 1u) != 0;
+            const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u) && q[length] != '.' && !dotted;
+            numbers = _blsr_u64(numbers);
+            if (__builtin_expect(plain, 1))
+            {
+                kinds[index] = TAPE_INT;
+                data[index] = value;
+            }
+            else
+            {
+                const uint8_t* const from = dotted ? q - 1 : q;
+                uint8_t number_kind = 0;
+                uint32_t number_data = 0;
+                const uint8_t* const number_end = front_number(F, from, &number_kind, &number_data);
+                if (F->bailed)
+                {
+                    stop = FRONT_STOP_BAIL;
+                    running = false;
+                    numbers = 0;
+                    n = (uint32_t)(from - p);
+                }
+                else if (number_end == q + length && !dotted && number_kind != TAPE_FRONT_UNTAKEN)
+                {
+                    kinds[index] = number_kind;
+                    data[index] = number_data;
+                }
+                else
+                {
+                    cut = true;
+                    cut_end = number_end;
+                    cut_kind = number_kind;
+                    cut_data = number_data;
+                    numbers = 0;
+                    n = (uint32_t)(from - p);
+                }
+                below = _bzhi_u64(~UINT64_C(0), n);
+                starts &= below;
+            }
+        }
+
+        // Identifiers: one lookup each. The slot holds what to emit: the name's kind and word, or the one token of
+        // the macro it names; a kind of the front's own is a macro's name, noted for the segment's resolution.
+        uint64_t names = word_starts_all & ~digit & below;
+        while (names != 0)
+        {
+            const uint32_t at = (uint32_t)_tzcnt_u64(names);
+            const uint32_t length = (uint32_t)_tzcnt_u64(~ident_all >> at);
+            const uint32_t index = count + (uint32_t)_mm_popcnt_u64(starts & _bzhi_u64(~UINT64_C(0), at));
+            const uint8_t* const q = p + at;
+            const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
+            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
+            const TapeSlot* slot = slots + (hash & slot_mask);
+            names = _blsr_u64(names);
+            if (__builtin_expect(_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slot->name)) != 0 || slot->length != length || length > 16u, 0))
+            {
+                slot = front_ident_slow(F, q, length);
+                slots = idents->slots;
+                slot_mask = idents->mask;
+                if (slot == NULL)
+                {
+                    stop = FRONT_STOP_BAIL;
+                    running = false;
+                    names = 0;
+                    slot = slots;
+                }
+            }
+            uint32_t slot_kind = slot->kind;
+            uint32_t slot_data = slot->data;
+            if (line_mode)
+            {
+                slot_data = slot->id;
+                if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
+                {
+                    slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
+                }
+            }
+            else
+            {
+                hits[hit_count] = (FrontHit){ .index = index, .text = (uint32_t)(q - text) };
+                hit_count += slot_kind >> 7;
+            }
+            kinds[index] = (uint8_t)slot_kind;
+            data[index] = slot_data;
+        }
+
+        records[record_count] = (FrontRecord){ .starts = starts, .text = (uint32_t)(p - text), .first = count };
+        record_count += starts != 0;
+        count += (uint32_t)_mm_popcnt_u64(starts);
+
+        if (!running)
+        {
+            // The unit left: nothing more is lexed.
+        }
+        else if (cut)
+        {
+            if (!line_mode)
+            {
+                // One that is no constant is the resolution's to refuse, if nothing takes it first.
+                hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(p + n - text) };
+                hit_count += cut_kind >> 7;
+            }
+            kinds[count] = cut_kind;
+            data[count] = cut_data;
+            records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(p + n - text), .first = count };
+            record_count += 1;
+            count += 1;
+            p = cut_end;
+        }
+        else if (limit == 64u)
+        {
+            if (__builtin_expect(n == 0, 0))
+            {
+                // One word of 64 bytes or more, at the block's start.
+                uint32_t length = 64;
+                while ((F->classes[p[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
+                {
+                    length += 1;
+                }
+                uint8_t word_kind = 0;
+                uint32_t word_data = 0;
+                const uint8_t* word_end = p + length;
+                if (front_is_digit(p[0]))
+                {
+                    word_end = front_number(F, p, &word_kind, &word_data);
+                    if (F->bailed)
+                    {
+                        word_end = NULL;
+                    }
+                    else if (!line_mode)
+                    {
+                        hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(p - text) };
+                        hit_count += word_kind >> 7;
+                    }
+                }
+                else
+                {
+                    const TapeSlot* const slot = front_ident_slow(F, p, length);
+                    slots = idents->slots;
+                    slot_mask = idents->mask;
+                    if (slot == NULL)
+                    {
+                        word_end = NULL;
+                    }
+                    else if (line_mode)
+                    {
+                        word_data = slot->id;
+                        word_kind = (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? F->macros[F->macro_of[word_data]].saved_kind : slot->kind;
+                    }
+                    else
+                    {
+                        word_kind = slot->kind;
+                        word_data = slot->data;
+                        hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(p - text) };
+                        hit_count += word_kind >> 7;
+                    }
+                }
+                if (word_end == NULL)
+                {
+                    stop = FRONT_STOP_BAIL;
+                    running = false;
+                }
+                else
+                {
+                    kinds[count] = word_kind;
+                    data[count] = word_data;
+                    records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(p - text), .first = count };
+                    record_count += 1;
+                    count += 1;
+                    p = word_end;
+                }
+            }
+            else
+            {
+                p += advance;
+            }
+        }
+        else
+        {
+            // The event at the limit.
+            const uint8_t* const q = p + limit;
+            const uint8_t byte = *q;
+            if (byte == '/')
+            {
+                if (q[1] == '*')
+                {
+                    const bool fresh = front_fresh_at(cursor, q);
+                    const uint8_t* const close = front_comment_close(q + 2, end);
+                    if (close == NULL)
+                    {
+                        front_bail(F, "an unterminated comment");
+                        stop = FRONT_STOP_BAIL;
+                        running = false;
+                    }
+                    else
+                    {
+                        cursor->comment_end = close;
+                        cursor->comment_fresh = fresh;
+                        p = close;
+                    }
+                }
+                else
+                {
+                    p = front_line_comment_end(q + 2, end);
+                }
+            }
+            else if (byte == '"' || byte == '\'')
+            {
+                sink->count = count;
+                sink->record_count = record_count;
+                sink->hit_count = hit_count;
+                const uint8_t* const after = front_lex_literal(F, sink, cursor, q, line_mode);
+                count = sink->count;
+                record_count = sink->record_count;
+                hit_count = sink->hit_count;
+                if (after == NULL)
+                {
+                    stop = FRONT_STOP_BAIL;
+                    running = false;
+                }
+                else
+                {
+                    p = after;
+                }
+            }
+            else if (byte == '\n')
+            {
+                // Only a directive's line stops at a newline.
+                p = q;
+                stop = FRONT_STOP_LINE;
+                running = false;
+            }
+            else if (byte == '#')
+            {
+                p = q;
+                if (front_fresh_at(cursor, q))
+                {
+                    stop = FRONT_STOP_DIRECTIVE;
+                }
+                else
+                {
+                    front_bail(F, "a # in the text");
+                    stop = FRONT_STOP_BAIL;
+                }
+                running = false;
+            }
+            else if (byte == '\\')
+            {
+                const uint8_t* const after = q[1] == '\n' ? q + 2 : q[1] == '\r' && q[2] == '\n' ? q + 3 : NULL;
+                if (after == NULL || (q != cursor->start && after < end && front_splice_joins(F, q[-1], *after)))
+                {
+                    front_bail(F, after == NULL ? "a backslash in the text" : "a line splice inside a token");
+                    stop = FRONT_STOP_BAIL;
+                    running = false;
+                }
+                else
+                {
+                    p = after;
+                }
+            }
+            else if (byte == 0 && q >= end)
+            {
+                p = end;
+                stop = line_mode ? FRONT_STOP_LINE : FRONT_STOP_END;
+                running = false;
+            }
+            else
+            {
+                front_bail(F, "a character the front doesn't take");
+                stop = FRONT_STOP_BAIL;
+                running = false;
+            }
+        }
+        running = running && count < budget;
+    }
+    cursor->cur = p;
+    sink->count = count;
+    sink->record_count = record_count;
+    sink->hit_count = hit_count;
+    return F->bailed ? FRONT_STOP_BAIL : stop;
+}
+
+// A segment of text into the raw sink: to its budget, a directive, or the text's end.
+static __attribute__((noinline)) FrontStop front_lex_text(TapeFront* F, FrontCursor* cursor, uint32_t budget)
+{
+    return front_lex_core(F, &F->raw, cursor, false, budget);
+}
+
+// The rest of a directive's line into the line sink (emptied first), whatever its length.
+static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSink* sink, FrontCursor* cursor)
+{
+    FrontStop stop = FRONT_STOP_BUDGET;
+    sink->count = 0;
+    sink->record_count = 0;
+    sink->hit_count = 0;
+    while (stop == FRONT_STOP_BUDGET)
+    {
+        stop = front_lex_core(F, sink, cursor, true, sink->capacity);
+        if (stop == FRONT_STOP_BUDGET && !front_sink_reserve(F, sink, sink->capacity + 1u))
+        {
+            stop = FRONT_STOP_BAIL;
+        }
+    }
+    // The line's own punctuators' codes become their kinds.
+    for (uint32_t i = 0; i < sink->count; i += 1)
+    {
+        const uint8_t kind = sink->kinds[i];
+        sink->kinds[i] = kind == BUSTER_FRONT_CODE_HASH ? TAPE_FRONT_HASH : kind == BUSTER_FRONT_CODE_PASTE ? TAPE_FRONT_PASTE : kind;
+    }
+    return stop;
+}
+
+// Where token `index` of a sink starts in the text. Asked in rising order mostly: the hint is the record last found.
+static uint32_t front_position(const FrontSink* sink, uint32_t* hint, uint32_t index)
+{
+    uint32_t r = *hint < sink->record_count ? *hint : 0;
+    if (sink->records[r].first > index)
+    {
+        r = 0;
+    }
+    while (r + 1u < sink->record_count && sink->records[r + 1u].first <= index)
+    {
+        r += 1;
+    }
+    *hint = r;
+    const FrontRecord* const record = sink->records + r;
+    return record->text + (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << (index - record->first), record->starts));
+}
+
+// Whether white space (or a comment) lies before the token at `offset`.
+static inline bool front_space_before(const TapeFront* F, uint32_t offset)
+{
+    const uint8_t* const at = F->text + offset;
+    return front_is_space(at[-1]) || (at[-1] == '/' && at[-2] == '*');
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A directive's tokens, with their places: the line sink's (or a paste's) as the expansion's lists have them.
+
+static bool front_line_tokens(TapeFront* F, const FrontSink* sink)
+{
+    const bool ok = front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, sink->count, sizeof(FrontTok), 0);
+    uint32_t n = 0;
+    for (uint32_t r = 0; ok && r < sink->record_count; r += 1)
+    {
+        uint64_t starts = sink->records[r].starts;
+        while (starts != 0)
+        {
+            const uint32_t offset = sink->records[r].text + (uint32_t)_tzcnt_u64(starts);
+            F->line_toks[n] = (FrontTok){ .data = sink->data[n], .spell = offset, .kind = sink->kinds[n], .flags = front_space_before(F, offset) ? BUSTER_FRONT_TOK_SPACE : 0 };
+            n += 1;
+            starts = _blsr_u64(starts);
+        }
+    }
+    F->line_tok_count = ok ? n : 0;
+    return ok;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Spellings. A token's spelling is in the text at its `spell`: its length is read back from there, whatever the lexer
+// made of the token (a name the lookup replaced is still spelled as it was written).
+
+static uint32_t front_spelling_length(const TapeFront* F, uint32_t spell)
+{
+    const uint8_t* const q = F->text + spell;
+    const uint8_t* r = q;
+    const uint8_t c = *q;
+    if ((F->classes[c] & 0xe0u) == BUSTER_FRONT_CODE_LETTER)
+    {
+        while ((F->classes[*r] & BUSTER_FRONT_CODE_LETTER) != 0)
+        {
+            r += 1;
+        }
+        if (r == q + 2 && q[0] == 'u' && q[1] == '8' && *r == '"')
+        {
+            r += 1;
+            while (*r != '"' && *r != 0)
+            {
+                r += *r == '\\' ? 2 : 1;
+            }
+            r += 1;
+        }
+    }
+    else if (front_is_digit(c) || (c == '.' && front_is_digit(q[1])))
+    {
+        r = front_number_end(F, q);
+    }
+    else if (c == '"' || c == '\'')
+    {
+        r += 1;
+        while (*r != c && *r != 0)
+        {
+            r += *r == '\\' ? 2 : 1;
+        }
+        r += 1;
+    }
+    else
+    {
+        const uint8_t b = q[1];
+        const uint8_t d = q[2];
+        uint32_t length = 1;
+        if ((c == '.' && b == '.' && d == '.') || ((c == '<' || c == '>') && b == c && d == '='))
+        {
+            length = 3;
+        }
+        else if ((c == '-' && b == '>') || (b == c && (c == '+' || c == '-' || c == '<' || c == '>' || c == '&' || c == '|' || c == '#')) ||
+                 (b == '=' && (c == '*' || c == '/' || c == '%' || c == '+' || c == '-' || c == '&' || c == '^' || c == '|' || c == '<' || c == '>' || c == '=' || c == '!')))
+        {
+            length = 2;
+        }
+        r += length;
+    }
+    return (uint32_t)(r - q);
+}
+
+// Text the front writes itself (a paste's, a stringification's, a builtin's value): pieces of a chunk of the heap,
+// each followed by zero bytes, so a piece can be lexed where it lies.
+static uint8_t* front_scratch(TapeFront* F, uint32_t bytes)
+{
+    uint8_t* result = NULL;
+    if ((uint64_t)bytes + BUSTER_FRONT_TEXT_PAD > F->scratch_left)
+    {
+        const uint32_t size = bytes + BUSTER_FRONT_TEXT_PAD > (UINT32_C(1) << 15) ? bytes + BUSTER_FRONT_TEXT_PAD : UINT32_C(1) << 15;
+        const uint32_t offset = bytes < (UINT32_C(1) << 28) ? front_text_alloc(F, size) : 0;
+        F->scratch = offset;
+        F->scratch_left = offset != 0 ? size : 0;
+    }
+    if (F->scratch != 0)
+    {
+        result = F->text + F->scratch;
+        F->scratch += bytes + 2u;
+        F->scratch_left -= bytes + 2u;
+    }
+    else
+    {
+        front_bail(F, "the front's memory is spent");
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Macros.
+
+static inline uint32_t front_macro_of(const TapeFront* F, uint32_t id)
+{
+    return id < F->macro_of_capacity ? F->macro_of[id] : 0;
+}
+
+static inline TapeSlot* front_slot(TapeFront* F, uint32_t id)
+{
+    TapeIdents* const idents = &F->tape->idents;
+    return idents->slots + idents->slot_of[id];
+}
+
+static bool front_body_reserve(TapeFront* F, uint32_t extra)
+{
+    const uint64_t wanted = (uint64_t)F->body_count + extra;
+    bool ok = true;
+    if (wanted > F->body_capacity)
+    {
+        uint32_t capacity = F->body_capacity;
+        ok = front_reserve(F, &F->body_kinds, &capacity, F->body_count, wanted, 1, 64);
+        capacity = F->body_capacity;
+        ok = ok && front_reserve(F, &F->body_flags, &capacity, F->body_count, wanted, 1, 64);
+        capacity = F->body_capacity;
+        ok = ok && front_reserve(F, &F->body_data, &capacity, F->body_count, wanted, 4, 16);
+        capacity = F->body_capacity;
+        ok = ok && front_reserve(F, &F->body_spell, &capacity, F->body_count, wanted, 4, 16);
+        if (ok)
+        {
+            F->body_capacity = capacity;
+        }
+    }
+    return ok;
+}
+
+// A macro's record for `id`, defined: the slot says what the lexer emits for the name from now on.
+static uint32_t front_macro_add(TapeFront* F, uint32_t id, const FrontMacro* macro)
+{
+    uint32_t index = 0;
+    const uint32_t ids = F->tape->idents.count + 1u;
+    if (front_reserve(F, &F->macros, &F->macro_capacity, F->macro_count, (uint64_t)F->macro_count + 1u, sizeof(FrontMacro), 0) &&
+        front_reserve(F, &F->macro_of, &F->macro_of_capacity, F->macro_of_capacity, ids > id + 1u ? ids : id + 1u, 4, 0))
+    {
+        index = F->macro_count;
+        F->macro_count += 1;
+        F->macros[index] = *macro;
+        F->macros[index].ident = id;
+        TapeSlot* const slot = front_slot(F, id);
+        F->macros[index].saved_kind = slot->kind;
+        F->macro_of[id] = index;
+        slot->flags |= BUSTER_FRONT_SLOT_MACRO;
+        slot->kind = TAPE_FRONT_MACRO;
+        slot->data = id;
+    }
+    return index;
+}
+
+// The macros whose whole body is the name `id`, which the lexer replaced by that name itself: `id` is becoming a
+// macro, so their uses are expansions again.
+static __attribute__((noinline, cold)) void front_unalias(TapeFront* F, uint32_t id)
+{
+    for (uint32_t m = 1; m < F->macro_count; m += 1)
+    {
+        FrontMacro* const macro = F->macros + m;
+        if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0 && front_kind_is_name(F->body_kinds[macro->body]) && F->body_data[macro->body] == id && F->macro_of[macro->ident] == m)
+        {
+            macro->flags &= (uint8_t)~BUSTER_FRONT_MACRO_SIMPLE;
+            TapeSlot* const slot = front_slot(F, macro->ident);
+            slot->kind = TAPE_FRONT_MACRO;
+            slot->data = macro->ident;
+        }
+    }
+}
+
+static bool front_spelling_same(const TapeFront* F, uint32_t a, uint32_t b)
+{
+    const uint32_t length = front_spelling_length(F, a);
+    return length == front_spelling_length(F, b) && memcmp(F->text + a, F->text + b, length) == 0;
+}
+
+// #define, from the line's tokens after the directive's name.
+static void front_define(TapeFront* F)
+{
+    const FrontTok* toks = F->line_toks;
+    const uint32_t n = F->line_tok_count;
+    uint32_t parameter_ids[BUSTER_FRONT_PARAMETERS + 1u];
+    uint32_t parameter_count = 0;
+    uint8_t flags = 0;
+    bool ok = n != 0 && front_kind_is_name(toks[0].kind) && toks[0].data != F->id_defined;
+    const uint32_t id = ok ? toks[0].data : 0;
+    const uint32_t existing = ok ? front_macro_of(F, id) : 0;
+    uint32_t i = 1;
+    if (ok && n > 1 && toks[1].kind == TAPE_LPAREN && toks[1].spell == toks[0].spell + tape_ident_length(&F->tape->idents, id))
+    {
+        flags |= BUSTER_FRONT_MACRO_FUNCTION;
+        i = 2;
+        bool listing = !(i < n && toks[i].kind == TAPE_RPAREN);
+        while (ok && listing)
+        {
+            if (i < n && toks[i].kind == TAPE_ELLIPSIS)
+            {
+                flags |= BUSTER_FRONT_MACRO_VARIADIC;
+                parameter_ids[parameter_count] = F->id_va_args;
+                parameter_count += 1;
+                i += 1;
+                listing = false;
+            }
+            else if (i < n && front_kind_is_name(toks[i].kind) && toks[i].data != F->id_va_args && parameter_count < BUSTER_FRONT_PARAMETERS)
+            {
+                for (uint32_t k = 0; k < parameter_count; k += 1)
+                {
+                    ok = ok && parameter_ids[k] != toks[i].data;
+                }
+                parameter_ids[parameter_count] = toks[i].data;
+                parameter_count += 1;
+                i += 1;
+                if (i < n && toks[i].kind == TAPE_ELLIPSIS)
+                {
+                    flags |= BUSTER_FRONT_MACRO_VARIADIC | BUSTER_FRONT_MACRO_NAMED_REST;
+                    i += 1;
+                    listing = false;
+                }
+                else if (i < n && toks[i].kind == TAPE_COMMA)
+                {
+                    i += 1;
+                }
+                else
+                {
+                    listing = false;
+                }
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        ok = ok && i < n && toks[i].kind == TAPE_RPAREN;
+        i += 1;
+    }
+    if (!ok)
+    {
+        front_bail(F, "a #define the front doesn't take");
+    }
+    else if (existing != 0 && (F->macros[existing].flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
+    {
+        front_bail(F, "a builtin macro redefined");
+        ok = false;
+    }
+    const uint32_t body = F->body_count;
+    uint32_t count = 0;
+    uint32_t plain = 0;
+    uint32_t used = 0;
+    ok = ok && front_body_reserve(F, n - i + 1u);
+    // The tokens may have moved with the line's table; the body's are written past body_count and kept only at the end.
+    toks = F->line_toks;
+    const bool function = (flags & BUSTER_FRONT_MACRO_FUNCTION) != 0;
+    while (ok && i < n)
+    {
+        FrontTok tok = toks[i];
+        i += 1;
+        if (front_kind_is_name(tok.kind))
+        {
+            uint32_t parameter = UINT32_MAX;
+            for (uint32_t k = 0; k < parameter_count; k += 1)
+            {
+                parameter = parameter_ids[k] == tok.data ? k : parameter;
+            }
+            if (parameter != UINT32_MAX)
+            {
+                tok.kind = TAPE_FRONT_PARAMETER;
+                tok.data = parameter;
+            }
+            else if (tok.data == F->id_va_args || tok.data == F->id_va_opt)
+            {
+                ok = false;
+            }
+        }
+        else if (tok.kind == TAPE_FRONT_HASH && function)
+        {
+            // # and its parameter are one body token.
+            uint32_t parameter = UINT32_MAX;
+            if (i < n && front_kind_is_name(toks[i].kind))
+            {
+                for (uint32_t k = 0; k < parameter_count; k += 1)
+                {
+                    parameter = parameter_ids[k] == toks[i].data ? k : parameter;
+                }
+            }
+            ok = parameter != UINT32_MAX;
+            tok.kind = TAPE_FRONT_STRINGIFY;
+            tok.data = parameter;
+            i += 1;
+        }
+        F->body_kinds[body + count] = tok.kind;
+        F->body_flags[body + count] = tok.flags;
+        F->body_data[body + count] = tok.data;
+        F->body_spell[body + count] = tok.spell;
+        count += 1;
+    }
+    ok = ok && (count == 0 || (F->body_kinds[body] != TAPE_FRONT_PASTE && F->body_kinds[body + count - 1u] != TAPE_FRONT_PASTE));
+    for (uint32_t k = 0; ok && k < count; k += 1)
+    {
+        const uint8_t kind = F->body_kinds[body + k];
+        if (kind == TAPE_FRONT_PASTE || kind == TAPE_FRONT_STRINGIFY)
+        {
+            flags |= BUSTER_FRONT_MACRO_PASTES;
+        }
+        if (kind == TAPE_FRONT_PARAMETER || kind == TAPE_FRONT_STRINGIFY)
+        {
+            const uint32_t parameter = F->body_data[body + k];
+            const uint32_t bit = parameter < 32u ? UINT32_C(1) << parameter : UINT32_MAX;
+            const bool pasted = (k != 0 && F->body_kinds[body + k - 1u] == TAPE_FRONT_PASTE) || (k + 1u < count && F->body_kinds[body + k + 1u] == TAPE_FRONT_PASTE);
+            used |= bit;
+            plain |= kind == TAPE_FRONT_PARAMETER && !pasted ? bit : 0;
+        }
+    }
+    if (!ok)
+    {
+        front_bail(F, "a macro's body the front doesn't take");
+    }
+    else if (existing != 0)
+    {
+        // A redefinition must say the same: the same parameters, tokens, spellings and white space between them.
+        const FrontMacro* const old = F->macros + existing;
+        const uint8_t compared = BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_VARIADIC | BUSTER_FRONT_MACRO_NAMED_REST;
+        bool same = (old->flags & compared) == (flags & compared) && old->parameter_count == parameter_count && old->body_count == count;
+        for (uint32_t k = 0; same && k < parameter_count; k += 1)
+        {
+            same = F->parameter_ids[old->parameters + k] == parameter_ids[k];
+        }
+        for (uint32_t k = 0; same && k < count; k += 1)
+        {
+            const uint8_t kind = F->body_kinds[body + k];
+            same = F->body_kinds[old->body + k] == kind && (k == 0 || ((F->body_flags[old->body + k] ^ F->body_flags[body + k]) & BUSTER_FRONT_TOK_SPACE) == 0) &&
+                   (kind == TAPE_FRONT_PARAMETER || kind == TAPE_FRONT_STRINGIFY ? F->body_data[old->body + k] == F->body_data[body + k] : front_spelling_same(F, F->body_spell[old->body + k], F->body_spell[body + k]));
+        }
+        if (!same)
+        {
+            front_bail(F, "a macro redefined");
+        }
+    }
+    else if (front_reserve(F, &F->parameter_ids, &F->parameter_capacity, F->parameter_count, (uint64_t)F->parameter_count + parameter_count, 4, 0))
+    {
+        memcpy(F->parameter_ids + F->parameter_count, parameter_ids, (uint64_t)parameter_count * 4u);
+        const FrontMacro macro = { .body = body, .body_count = count, .parameters = F->parameter_count, .plain = plain, .used = used, .parameter_count = (uint16_t)parameter_count, .flags = flags };
+        F->parameter_count += parameter_count;
+        F->body_count = body + count;
+        TapeSlot* slot = front_slot(F, id);
+        const bool aliased = (slot->flags & BUSTER_FRONT_SLOT_ALIASED) != 0;
+        const uint32_t m = front_macro_add(F, id, &macro);
+        if (m != 0 && aliased)
+        {
+            front_unalias(F, id);
+        }
+        // A body of one token that no later definition can change the meaning of, or of one name that is no macro
+        // (watched: BUSTER_FRONT_SLOT_ALIASED), is what the lexer's lookup gives for the name from now on.
+        if (m != 0 && !function && count == 1)
+        {
+            const uint8_t kind = F->body_kinds[body];
+            const uint32_t data = F->body_data[body];
+            const bool name = front_kind_is_name(kind);
+            const bool constant = kind == TAPE_INT || kind == TAPE_NUMBER || kind == TAPE_STRING || (kind >= TAPE_LPAREN && kind < TAPE_KW_FIRST);
+            if (constant || (name && (data == id || front_macro_of(F, data) == 0)))
+            {
+                slot = front_slot(F, id);
+                slot->kind = kind;
+                slot->data = data;
+                F->macros[m].flags |= BUSTER_FRONT_MACRO_SIMPLE;
+                if (name && data != id)
+                {
+                    front_slot(F, data)->flags |= BUSTER_FRONT_SLOT_ALIASED;
+                }
+            }
+        }
+    }
+}
+
+static void front_undefine(TapeFront* F, uint32_t id)
+{
+    const uint32_t m = front_macro_of(F, id);
+    if (m != 0 && (F->macros[m].flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
+    {
+        front_bail(F, "a builtin macro undefined");
+    }
+    else if (m != 0)
+    {
+        TapeSlot* const slot = front_slot(F, id);
+        slot->kind = F->macros[m].saved_kind;
+        slot->data = id;
+        slot->flags &= (uint8_t)~BUSTER_FRONT_SLOT_MACRO;
+        F->macro_of[id] = 0;
+    }
+}
+
+// A builtin macro, defined before the unit's first byte.
+static bool front_builtin_add(TapeFront* F, const char* name, uint32_t builtin)
+{
+    const uint32_t id = tape_intern(&F->tape->idents, name, (uint32_t)strlen(name));
+    const bool function = builtin >= FRONT_BUILTIN_FIRST_FUNCTION;
+    const FrontMacro macro = { .body = builtin, .parameter_count = function ? 1 : 0, .plain = 0, .used = 1,
+                               .flags = (uint8_t)(BUSTER_FRONT_MACRO_BUILTIN | (function ? BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_VARIADIC : 0)) };
+    return id != 0 && front_macro_add(F, id, &macro) != 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The expansion engine: the standard's rescanning as a machine with explicit stacks. Contexts are where tokens come
+// from (the raw segment at the bottom, lists above it; a macro is disabled while its replacement's list is on the
+// stack, and a name read while its macro is disabled is painted for good). Frames are function-like invocations in
+// progress: looking for the parenthesis, reading arguments, expanding each argument that the body uses outside # and
+// ## above a barrier of its own, then the substitution. Final tokens go to the tape when no frame is open and to obuf
+// (an argument's expansion, a directive's line) when one is. When it needs raw tokens the segment doesn't have, the
+// engine returns: its caller lexes more (running any directive in between) and calls again.
+
+typedef enum FrontEngineStatus
+{
+    FRONT_ENGINE_DONE,
+    FRONT_ENGINE_NEED_RAW
+} FrontEngineStatus;
+
+#define BUSTER_FRONT_RANGE_OBUF 0x80000000u  // an argument's range is in obuf (its expansion), not xbuf
+#define BUSTER_FRONT_RANGE_ABSENT 0xffffffffu // the variadic argument wasn't given at all (its count)
+
+static inline bool front_xbuf_reserve(TapeFront* F, uint32_t extra)
+{
+    return (uint64_t)F->xbuf_count + extra <= F->xbuf_capacity || front_reserve(F, &F->xbuf, &F->xbuf_capacity, F->xbuf_count, (uint64_t)F->xbuf_count + extra, sizeof(FrontTok), 0);
+}
+
+static inline bool front_obuf_reserve(TapeFront* F, uint32_t extra)
+{
+    return (uint64_t)F->obuf_count + extra <= F->obuf_capacity || front_reserve(F, &F->obuf, &F->obuf_capacity, F->obuf_count, (uint64_t)F->obuf_count + extra, sizeof(FrontTok), 0);
+}
+
+static inline bool front_tape_reserve(TapeFront* F, uint32_t extra)
+{
+    Tape* const tape = F->tape;
+    bool ok = (uint64_t)tape->count + extra <= tape->capacity;
+    if (!ok)
+    {
+        uint32_t capacity = tape->capacity;
+        ok = front_reserve(F, &tape->kinds, &capacity, tape->count, (uint64_t)tape->count + extra, 1, BUSTER_FRONT_SLACK);
+        capacity = tape->capacity;
+        ok = ok && front_reserve(F, &tape->data, &capacity, tape->count, (uint64_t)tape->count + extra, 4, BUSTER_FRONT_SLACK);
+        if (ok)
+        {
+            tape->capacity = capacity;
+        }
+    }
+    return ok;
+}
+
+static bool front_context_push(TapeFront* F, uint8_t kind, uint32_t cur, uint32_t end, uint32_t macro, uint8_t space)
+{
+    const bool ok = front_reserve(F, &F->contexts, &F->context_capacity, F->context_count, (uint64_t)F->context_count + 1u, sizeof(FrontContext), 0);
+    if (ok)
+    {
+        F->contexts[F->context_count] = (FrontContext){ .cur = cur, .end = end, .macro = macro, .kind = kind, .space = space };
+        F->context_count += 1;
+    }
+    return ok;
+}
+
+// A final token: to the tape, or to the run that is collecting.
+static void front_emit(TapeFront* F, const FrontTok* tok)
+{
+    if (F->frame_count != 0)
+    {
+        if (front_obuf_reserve(F, 1))
+        {
+            F->obuf[F->obuf_count] = *tok;
+            F->obuf_count += 1;
+        }
+    }
+    else if (tok->kind >= TAPE_FRONT_FIRST)
+    {
+        front_bail(F, tok->kind == TAPE_FRONT_UNTAKEN ? "a number or literal the front doesn't take" : "a # or ## outside a macro's definition");
+    }
+    else if (front_tape_reserve(F, 1))
+    {
+        F->tape->kinds[F->tape->count] = tok->kind;
+        F->tape->data[F->tape->count] = tok->data;
+        F->tape->count += 1;
+    }
+}
+
+// Raw token `index` as the lists have tokens: a macro's name as the name, its place, the white space before it.
+static void front_raw_token(TapeFront* F, uint32_t index, FrontTok* tok)
+{
+    const uint32_t offset = front_position(&F->raw, &F->record_hint, index);
+    uint32_t kind = F->raw.kinds[index];
+    uint32_t data = F->raw.data[index];
+    if (kind == TAPE_FRONT_MACRO)
+    {
+        const uint32_t m = front_macro_of(F, data);
+        kind = m != 0 ? F->macros[m].saved_kind : front_slot(F, data)->kind;
+    }
+    else if ((F->classes[F->text[offset]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER && kind != TAPE_STRING)
+    {
+        // A name the lexer's lookup may have replaced by its macro's one token: in a list it is the name again, so
+        // that # and ## see what was written and an expansion gives the token its body's spelling.
+        const uint8_t* const q = F->text + offset;
+        uint32_t length = 1;
+        while ((F->classes[q[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
+        {
+            length += 1;
+        }
+        const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, q, length);
+        if (slot != NULL && (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
+        {
+            const uint32_t m = front_macro_of(F, slot->id);
+            if (m != 0 && (F->macros[m].flags & BUSTER_FRONT_MACRO_SIMPLE) != 0)
+            {
+                kind = F->macros[m].saved_kind;
+                data = slot->id;
+            }
+        }
+    }
+    *tok = (FrontTok){ .data = data, .spell = offset, .kind = (uint8_t)kind, .flags = front_space_before(F, offset) ? BUSTER_FRONT_TOK_SPACE : 0 };
+}
+
+// A value's spelling written into the scratch text: its offset.
+static uint32_t front_spell_bytes(TapeFront* F, const char* bytes, uint32_t length)
+{
+    uint8_t* const at = front_scratch(F, length);
+    uint32_t offset = 0;
+    if (at != NULL)
+    {
+        memcpy(at, bytes, length);
+        offset = (uint32_t)(at - F->text);
+    }
+    return offset;
+}
+
+static void front_int_token(TapeFront* F, uint32_t value, uint8_t flags, FrontTok* tok)
+{
+    char digits[16];
+    const int length = snprintf(digits, sizeof(digits), "%u", value);
+    *tok = (FrontTok){ .data = value, .spell = front_spell_bytes(F, digits, (uint32_t)length), .kind = TAPE_INT, .flags = flags };
+}
+
+// A string literal made by the front: its entry in the string table and its spelling (quoted, with a backslash before
+// each quote and backslash) in the scratch text.
+static void front_string_token(TapeFront* F, const uint8_t* bytes, uint32_t length, uint8_t flags, FrontTok* tok)
+{
+    const uint32_t index = front_string_add(F, bytes, length);
+    uint8_t* const at = front_scratch(F, length * 2u + 2u);
+    uint32_t offset = 0;
+    if (at != NULL)
+    {
+        uint32_t n = 0;
+        at[n] = '"';
+        n += 1;
+        for (uint32_t i = 0; i < length; i += 1)
+        {
+            if (bytes[i] == '"' || bytes[i] == '\\')
+            {
+                at[n] = '\\';
+                n += 1;
+            }
+            at[n] = bytes[i];
+            n += 1;
+        }
+        at[n] = '"';
+        offset = (uint32_t)(at - F->text);
+    }
+    *tok = (FrontTok){ .data = index, .spell = offset, .kind = TAPE_STRING, .flags = flags };
+}
+
+// An argument's tokens stringified (C17 6.10.3.2): their spellings, one space where white space separated two, a
+// backslash before each quote and backslash of a string literal's or character constant's spelling. The new string's
+// bytes are those spellings as they stand: the backslashes added are the ones its own spelling needs.
+static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_t flags, FrontTok* tok)
+{
+    uint64_t bound = 2;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        bound += front_spelling_length(F, F->xbuf[start + i].spell) + 1u;
+    }
+    uint8_t stack_bytes[512];
+    uint8_t* bytes = stack_bytes;
+    if (bound > sizeof(stack_bytes))
+    {
+        bytes = bound < (UINT64_C(1) << 28) ? (uint8_t*)front_heap(F, bound, 1) : NULL;
+    }
+    uint32_t n = 0;
+    if (bytes == NULL)
+    {
+        front_bail(F, "a stringification the front doesn't take");
+    }
+    else
+    {
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const FrontTok* const item = F->xbuf + start + i;
+            const uint32_t length = front_spelling_length(F, item->spell);
+            if (i != 0 && (item->flags & BUSTER_FRONT_TOK_SPACE) != 0)
+            {
+                bytes[n] = ' ';
+                n += 1;
+            }
+            memcpy(bytes + n, F->text + item->spell, length);
+            n += length;
+        }
+        // A literal's spelling is escaped by front_string_token only where it has quotes and backslashes of its own;
+        // a quote or a backslash elsewhere can't be in a token.
+        front_string_token(F, bytes, n, flags, tok);
+    }
+}
+
+// Two tokens pasted (##): their spellings side by side, lexed again; it must make one token.
+static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
+{
+    const uint32_t left_length = front_spelling_length(F, left->spell);
+    const uint32_t right_length = front_spelling_length(F, right->spell);
+    uint8_t* const at = front_scratch(F, left_length + right_length);
+    bool ok = at != NULL;
+    if (ok)
+    {
+        memcpy(at, F->text + left->spell, left_length);
+        memcpy(at + left_length, F->text + right->spell, right_length);
+        FrontCursor cursor = { .cur = at, .end = at + left_length + right_length, .start = at, .comment_end = NULL, .comment_fresh = false };
+        const FrontStop stop = front_lex_line(F, &F->paste, &cursor);
+        ok = stop == FRONT_STOP_LINE && F->paste.count == 1 && cursor.cur == cursor.end;
+        if (ok)
+        {
+            *result = (FrontTok){ .data = F->paste.data[0], .spell = (uint32_t)(at - F->text), .kind = F->paste.kinds[0], .flags = (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE) };
+        }
+        else
+        {
+            front_bail(F, "a paste that makes no token");
+        }
+    }
+    return ok;
+}
+
+// The line `offset` is on in the file being read (the main file's line 1 is its first).
+static uint32_t front_line_of(TapeFront* F, uint32_t offset)
+{
+    FrontFile* const file = F->files + (F->file_depth - 1u);
+    const uint8_t* const target = F->text + offset;
+    uint32_t line = 0;
+    if (target >= file->cursor.start && target <= file->cursor.end)
+    {
+        if (target < file->line_anchor)
+        {
+            file->line_anchor = file->cursor.start;
+            file->line_number = 1;
+        }
+        const __m512i newline = _mm512_set1_epi8('\n');
+        const uint8_t* r = file->line_anchor;
+        uint32_t lines = file->line_number;
+        while (r + 64 <= target)
+        {
+            lines += (uint32_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline));
+            r += 64;
+        }
+        lines += (uint32_t)_mm_popcnt_u64(_bzhi_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline), (uint32_t)(target - r)));
+        file->line_anchor = target;
+        file->line_number = lines;
+        line = lines;
+    }
+    else
+    {
+        front_bail(F, "__LINE__ outside the file being read");
+    }
+    return line;
+}
+
+static const char* front_presumed_name(const TapeFront* F, const FrontFile* file, uint32_t* length)
+{
+    const FrontFileInfo* const info = F->infos + file->info;
+    *length = info->path_length;
+    return (const char*)(F->names + info->path);
+}
+
+// An object-like builtin's token.
+static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const FrontTok* name)
+{
+    FrontTok tok = { 0 };
+    const uint8_t flags = (uint8_t)(name->flags & BUSTER_FRONT_TOK_SPACE);
+    switch (macro->body)
+    {
+        case FRONT_BUILTIN_LINE:
+        {
+            front_int_token(F, front_line_of(F, F->expansion_text), flags, &tok);
+            break;
+        }
+        case FRONT_BUILTIN_COUNTER:
+        {
+            front_int_token(F, F->counter, flags, &tok);
+            F->counter += 1;
+            break;
+        }
+        case FRONT_BUILTIN_INCLUDE_LEVEL:
+        {
+            uint32_t level = 0;
+            for (uint32_t i = 0; i < F->file_depth; i += 1)
+            {
+                level += F->files[i].synthetic == 0;
+            }
+            front_int_token(F, level != 0 ? level - 1u : 0, flags, &tok);
+            break;
+        }
+        case FRONT_BUILTIN_FILE:
+        case FRONT_BUILTIN_FILE_NAME:
+        {
+            uint32_t length = 0;
+            const char* path = front_presumed_name(F, F->files + (F->file_depth - 1u), &length);
+            if (macro->body == FRONT_BUILTIN_FILE_NAME)
+            {
+                for (uint32_t i = length; i > 0; i -= 1)
+                {
+                    if (path[i - 1u] == '/')
+                    {
+                        path += i;
+                        length -= i;
+                        i = 1;
+                    }
+                }
+            }
+            front_string_token(F, (const uint8_t*)path, length, flags, &tok);
+            break;
+        }
+        case FRONT_BUILTIN_BASE_FILE:
+        {
+            front_string_token(F, (const uint8_t*)F->request->input_path, (uint32_t)strlen(F->request->input_path), flags, &tok);
+            break;
+        }
+        case FRONT_BUILTIN_DATE:
+        case FRONT_BUILTIN_TIME:
+        {
+            // As clang spells them: "Mmm dd yyyy" with the day padded by a space, and "hh:mm:ss".
+            static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+            const time_t now = time(NULL);
+            struct tm parts;
+            char text[32];
+            int length = 0;
+            if (localtime_r(&now, &parts) == NULL)
+            {
+                front_bail(F, "the time of day");
+            }
+            else if (macro->body == FRONT_BUILTIN_DATE)
+            {
+                length = snprintf(text, sizeof(text), "%s %2d %d", months[parts.tm_mon % 12], parts.tm_mday, parts.tm_year + 1900);
+            }
+            else
+            {
+                length = snprintf(text, sizeof(text), "%02d:%02d:%02d", parts.tm_hour, parts.tm_min, parts.tm_sec);
+            }
+            front_string_token(F, (const uint8_t*)text, (uint32_t)length, flags, &tok);
+            break;
+        }
+        default:
+        {
+            front_bail(F, "a builtin macro the front doesn't expand");
+            break;
+        }
+    }
+    if (!F->bailed)
+    {
+        front_emit(F, &tok);
+    }
+}
+
+static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next);
+static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t length);
+
+// A function-like builtin's value, from its argument as read (xbuf[start .. start + count)).
+static void front_builtin_function(TapeFront* F, const FrontMacro* macro, const FrontTok* name, uint32_t start, uint32_t count)
+{
+    const FrontTok* const args = F->xbuf + start;
+    const uint8_t flags = (uint8_t)(name->flags & BUSTER_FRONT_TOK_SPACE);
+    uint32_t value = 0;
+    bool emits = true;
+    if (macro->body == FRONT_BUILTIN_HAS_INCLUDE || macro->body == FRONT_BUILTIN_HAS_INCLUDE_NEXT)
+    {
+        // A header's name as the line spells it: a string, or everything between < and > with no blank.
+        const uint8_t* name_text = NULL;
+        uint32_t name_length = 0;
+        bool angled = false;
+        if (!F->in_line)
+        {
+            front_bail(F, "__has_include outside a directive");
+        }
+        else if (count == 1 && args[0].kind == TAPE_STRING && F->text[args[0].spell] == '"')
+        {
+            name_text = F->text + args[0].spell + 1u;
+            name_length = front_spelling_length(F, args[0].spell) - 2u;
+        }
+        else if (count >= 3 && args[0].kind == TAPE_LT && args[count - 1u].kind == TAPE_GT && args[count - 1u].spell > args[0].spell)
+        {
+            angled = true;
+            name_text = F->text + args[0].spell + 1u;
+            name_length = args[count - 1u].spell - args[0].spell - 1u;
+            for (uint32_t i = 0; i < name_length; i += 1)
+            {
+                if (front_is_space(name_text[i]) || name_text[i] == 0)
+                {
+                    name_text = NULL;
+                    i = name_length;
+                }
+            }
+        }
+        if (name_text == NULL || name_length == 0)
+        {
+            front_bail(F, "a __has_include operand the front doesn't take");
+        }
+        else
+        {
+            value = front_include_exists(F, name_text, name_length, angled, macro->body == FRONT_BUILTIN_HAS_INCLUDE_NEXT) ? 1u : 0u;
+        }
+    }
+    else if (macro->body == FRONT_BUILTIN_PRAGMA)
+    {
+        emits = false;
+        if (count == 1 && args[0].kind == TAPE_STRING)
+        {
+            const TapeString* const string = F->tape->strings + args[0].data;
+            front_pragma_text(F, F->tape->string_bytes + string->offset, string->length);
+        }
+        else
+        {
+            front_bail(F, "a _Pragma the front doesn't take");
+        }
+    }
+    else
+    {
+        // A feature query of one name as written, which the driver answers; a name that is a macro is refused, as the
+        // older direct path refuses it.
+        const uint32_t query = macro->body - FRONT_BUILTIN_QUERY;
+        if (count != 1 || !front_kind_is_name(args[0].kind) || front_macro_of(F, args[0].data) != 0 || F->request->feature_query == NULL)
+        {
+            front_bail(F, "a feature query the front can't answer");
+        }
+        else
+        {
+            value = F->request->feature_query(F->request->feature_context, query, (const uint8_t*)tape_ident_text(&F->tape->idents, args[0].data), tape_ident_length(&F->tape->idents, args[0].data));
+        }
+    }
+    if (emits && !F->bailed)
+    {
+        FrontTok tok;
+        front_int_token(F, value, flags, &tok);
+        front_emit(F, &tok);
+    }
+}
+
+// A macro's replacement list pushed for rescanning, the macro disabled while it is read. `frame` has a function-like
+// macro's arguments; an object-like macro's body is taken as it is.
+static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, const FrontFrame* frame)
+{
+    const FrontMacro* const macro = F->macros + m;
+    const uint32_t body = macro->body;
+    const uint32_t count = macro->body_count;
+    const uint32_t out_start = F->xbuf_count;
+    bool ok = true;
+    if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_PASTES)) == 0)
+    {
+        ok = front_xbuf_reserve(F, count);
+        for (uint32_t k = 0; ok && k < count; k += 1)
+        {
+            F->xbuf[out_start + k] = (FrontTok){ .data = F->body_data[body + k], .spell = F->body_spell[body + k], .kind = F->body_kinds[body + k], .flags = F->body_flags[body + k] };
+        }
+        F->xbuf_count += ok ? count : 0;
+    }
+    else
+    {
+        const uint32_t variadic = (macro->flags & BUSTER_FRONT_MACRO_VARIADIC) != 0 ? macro->parameter_count - 1u : UINT32_MAX;
+        bool pasting = false;       // the last body token was ##
+        bool left_empty = false;    // ...and its left operand was an argument without tokens
+        bool carry_space = false;
+        for (uint32_t k = 0; ok && k < count; k += 1)
+        {
+            const uint8_t kind = F->body_kinds[body + k];
+            const uint8_t flags = F->body_flags[body + k];
+            const bool next_pastes = k + 1u < count && F->body_kinds[body + k + 1u] == TAPE_FRONT_PASTE;
+            if (kind == TAPE_FRONT_PASTE)
+            {
+                pasting = true;
+            }
+            else
+            {
+                // The item: its tokens' place and count.
+                const FrontTok* items = NULL;
+                uint32_t item_count = 1;
+                FrontTok single;
+                uint32_t parameter = UINT32_MAX;
+                bool absent = false;
+                if (kind == TAPE_FRONT_PARAMETER)
+                {
+                    parameter = F->body_data[body + k];
+                    const uint32_t* const range = F->ranges + frame->ranges + ((pasting || next_pastes ? 0u : macro->parameter_count) + parameter) * 2u;
+                    absent = F->ranges[frame->ranges + parameter * 2u + 1u] == BUSTER_FRONT_RANGE_ABSENT;
+                    item_count = range[1] == BUSTER_FRONT_RANGE_ABSENT ? 0 : range[1];
+                    items = (range[0] & BUSTER_FRONT_RANGE_OBUF) != 0 ? F->obuf + (range[0] & ~BUSTER_FRONT_RANGE_OBUF) : F->xbuf + range[0];
+                }
+                else if (kind == TAPE_FRONT_STRINGIFY)
+                {
+                    const uint32_t* const range = F->ranges + frame->ranges + F->body_data[body + k] * 2u;
+                    front_stringify(F, range[0], range[1] == BUSTER_FRONT_RANGE_ABSENT ? 0 : range[1], flags, &single);
+                    items = &single;
+                }
+                else
+                {
+                    single = (FrontTok){ .data = F->body_data[body + k], .spell = F->body_spell[body + k], .kind = kind, .flags = flags };
+                    items = &single;
+                }
+                ok = ok && !F->bailed && front_xbuf_reserve(F, item_count + 1u);
+                if (ok && kind == TAPE_FRONT_PARAMETER)
+                {
+                    // The reservation may have moved xbuf, where an argument as read is.
+                    const uint32_t* const range = F->ranges + frame->ranges + ((pasting || next_pastes ? 0u : macro->parameter_count) + parameter) * 2u;
+                    items = (range[0] & BUSTER_FRONT_RANGE_OBUF) != 0 ? F->obuf + (range[0] & ~BUSTER_FRONT_RANGE_OBUF) : F->xbuf + range[0];
+                }
+                uint32_t from = 0;
+                if (!ok)
+                {
+                    // Nothing more is made.
+                }
+                else if (pasting)
+                {
+                    const bool comma = !left_empty && F->xbuf_count > out_start && F->xbuf[F->xbuf_count - 1u].kind == TAPE_COMMA && k >= 2 && F->body_kinds[body + k - 2u] == TAPE_COMMA && parameter == variadic;
+                    if (comma)
+                    {
+                        // GNU's `, ## __VA_ARGS__`: without variable arguments the comma goes (in a strict ISO mode
+                        // only when the macro has a named parameter too); with them it stays and nothing is pasted.
+                        const bool elide = item_count == 0 && (!F->request->strict_iso || macro->parameter_count >= 2u);
+                        if (elide)
+                        {
+                            F->xbuf_count -= 1;
+                        }
+                        (void)absent;
+                    }
+                    else if (item_count == 0)
+                    {
+                        // A placemarker on the right: the left operand stands.
+                    }
+                    else if (left_empty)
+                    {
+                        left_empty = false;
+                    }
+                    else
+                    {
+                        FrontTok pasted;
+                        ok = front_paste(F, F->xbuf + (F->xbuf_count - 1u), items, &pasted);
+                        if (ok)
+                        {
+                            F->xbuf[F->xbuf_count - 1u] = pasted;
+                        }
+                        from = 1;
+                    }
+                    pasting = false;
+                }
+                else if (item_count == 0)
+                {
+                    left_empty = next_pastes;
+                    carry_space = carry_space || (flags & BUSTER_FRONT_TOK_SPACE) != 0;
+                }
+                for (uint32_t t = from; ok && t < item_count; t += 1)
+                {
+                    FrontTok tok = items[t];
+                    if (t == 0 && kind == TAPE_FRONT_PARAMETER)
+                    {
+                        // An argument's first token has the white space its parameter had in the body.
+                        tok.flags = (uint8_t)((tok.flags & ~BUSTER_FRONT_TOK_SPACE) | (flags & BUSTER_FRONT_TOK_SPACE));
+                    }
+                    if (carry_space)
+                    {
+                        tok.flags |= BUSTER_FRONT_TOK_SPACE;
+                        carry_space = false;
+                    }
+                    F->xbuf[F->xbuf_count] = tok;
+                    F->xbuf_count += 1;
+                }
+            }
+        }
+    }
+    if (ok && !F->bailed && front_context_push(F, BUSTER_FRONT_CONTEXT_LIST, out_start, F->xbuf_count, m, (uint8_t)(name->flags & BUSTER_FRONT_TOK_SPACE)))
+    {
+        F->macros[m].flags |= BUSTER_FRONT_MACRO_DISABLED;
+    }
+}
+
+// Whether the next token the contexts would give is a left parenthesis: 1, 0, or 2 when the raw segment must be
+// extended to know.
+static uint32_t front_peek_paren(TapeFront* F)
+{
+    uint32_t answer = 0;
+    bool looking = true;
+    uint32_t depth = F->context_count;
+    while (looking && depth != 0)
+    {
+        const FrontContext* const context = F->contexts + (depth - 1u);
+        if (context->kind == BUSTER_FRONT_CONTEXT_LIST)
+        {
+            if (context->cur < context->end)
+            {
+                answer = F->xbuf[context->cur].kind == TAPE_LPAREN ? 1 : 0;
+                looking = false;
+            }
+        }
+        else if (context->kind == BUSTER_FRONT_CONTEXT_BARRIER)
+        {
+            looking = false;
+        }
+        else if (F->raw_pos < F->raw.count)
+        {
+            answer = F->raw.kinds[F->raw_pos] == TAPE_LPAREN ? 1 : 0;
+            looking = false;
+        }
+        else
+        {
+            answer = F->raw_dry ? 0 : 2;
+            looking = false;
+        }
+        depth -= 1;
+    }
+    return answer;
+}
+
+#define BUSTER_FRONT_NEXT_TOKEN 0u
+#define BUSTER_FRONT_NEXT_BARRIER 1u
+#define BUSTER_FRONT_NEXT_RAW 2u   // the top context is the raw segment
+
+// The next token from the contexts, lists that are spent left on the way (their macros enabled again). The raw
+// segment's tokens are the caller's to take.
+static uint32_t front_next(TapeFront* F, FrontTok* tok)
+{
+    uint32_t status = BUSTER_FRONT_NEXT_RAW;
+    bool looking = true;
+    while (looking)
+    {
+        FrontContext* const context = F->contexts + (F->context_count - 1u);
+        if (context->kind == BUSTER_FRONT_CONTEXT_LIST)
+        {
+            if (context->cur < context->end)
+            {
+                *tok = F->xbuf[context->cur];
+                context->cur += 1;
+                if (context->space != 0)
+                {
+                    tok->flags |= BUSTER_FRONT_TOK_SPACE;
+                    context->space = 0;
+                }
+                status = BUSTER_FRONT_NEXT_TOKEN;
+                looking = false;
+            }
+            else
+            {
+                if (context->macro != 0)
+                {
+                    F->macros[context->macro].flags &= (uint8_t)~BUSTER_FRONT_MACRO_DISABLED;
+                }
+                F->context_count -= 1;
+            }
+        }
+        else
+        {
+            status = context->kind == BUSTER_FRONT_CONTEXT_BARRIER ? BUSTER_FRONT_NEXT_BARRIER : BUSTER_FRONT_NEXT_RAW;
+            looking = false;
+        }
+    }
+    return status;
+}
+
+static bool front_frame_push(TapeFront* F, uint32_t m, const FrontTok* name, uint8_t state)
+{
+    const bool ok = front_reserve(F, &F->frames, &F->frame_capacity, F->frame_count, (uint64_t)F->frame_count + 1u, sizeof(FrontFrame), 0);
+    if (ok)
+    {
+        FrontFrame* const frame = F->frames + F->frame_count;
+        memset(frame, 0, sizeof(*frame));
+        frame->macro = m;
+        frame->out_base = F->obuf_count;
+        frame->out_start = F->obuf_count;
+        frame->state = state;
+        frame->ranges = F->range_count;
+        if (name != NULL)
+        {
+            frame->name = *name;
+        }
+        F->frame_count += 1;
+    }
+    return ok;
+}
+
+// A name that is a macro, met by the engine.
+static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
+{
+    const FrontMacro* const macro = F->macros + m;
+    F->expansions += 1;
+    if ((macro->flags & BUSTER_FRONT_MACRO_DISABLED) != 0)
+    {
+        tok->flags |= BUSTER_FRONT_TOK_NOEXPAND;
+        front_emit(F, tok);
+    }
+    else if ((macro->flags & BUSTER_FRONT_MACRO_FUNCTION) != 0)
+    {
+        (void)front_frame_push(F, m, tok, BUSTER_FRONT_FRAME_PEEK);
+    }
+    else if ((macro->flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
+    {
+        front_builtin_object(F, macro, tok);
+    }
+    else
+    {
+        front_substitute(F, m, tok, NULL);
+    }
+}
+
+static FrontEngineStatus front_engine(TapeFront* F)
+{
+    FrontEngineStatus status = FRONT_ENGINE_DONE;
+    bool running = true;
+    while (running && !F->bailed)
+    {
+        FrontFrame* frame = F->frame_count != 0 ? F->frames + (F->frame_count - 1u) : NULL;
+        if (frame != NULL && frame->state == BUSTER_FRONT_FRAME_PEEK)
+        {
+            const uint32_t paren = front_peek_paren(F);
+            if (paren == 2)
+            {
+                status = FRONT_ENGINE_NEED_RAW;
+                running = false;
+            }
+            else if (paren == 0)
+            {
+                // Not an invocation: the name is an identifier (a builtin's is clang's error).
+                FrontTok name = frame->name;
+                const bool builtin = (F->macros[frame->macro].flags & BUSTER_FRONT_MACRO_BUILTIN) != 0;
+                F->frame_count -= 1;
+                if (builtin)
+                {
+                    front_bail(F, "a builtin macro without its parentheses");
+                }
+                else
+                {
+                    front_emit(F, &name);
+                }
+            }
+            else
+            {
+                // The parenthesis: lists that end before it are left, and their macros are enabled for the arguments.
+                FrontTok paren_tok;
+                const uint32_t next = front_next(F, &paren_tok);
+                if (next == BUSTER_FRONT_NEXT_RAW)
+                {
+                    F->raw_pos += 1;
+                }
+                frame = F->frames + (F->frame_count - 1u);
+                const uint32_t parameters = F->macros[frame->macro].parameter_count;
+                if (front_reserve(F, &F->ranges, &F->range_capacity, F->range_count, (uint64_t)F->range_count + (uint64_t)parameters * 4u + 4u, 4, 0))
+                {
+                    frame->ranges = F->range_count;
+                    F->range_count += parameters * 4u + 4u;
+                    for (uint32_t i = 0; i < parameters * 4u + 4u; i += 1)
+                    {
+                        F->ranges[frame->ranges + i] = 0;
+                    }
+                    frame->state = BUSTER_FRONT_FRAME_COLLECT;
+                    frame->argument = 0;
+                    frame->argument_start = F->xbuf_count;
+                    frame->depth = 0;
+                    frame->any = 0;
+                }
+            }
+        }
+        else if (frame != NULL && frame->state == BUSTER_FRONT_FRAME_COLLECT)
+        {
+            const FrontMacro* const macro = F->macros + frame->macro;
+            const uint32_t parameters = macro->parameter_count;
+            const bool variadic = (macro->flags & BUSTER_FRONT_MACRO_VARIADIC) != 0;
+            bool collecting = true;
+            while (collecting && !F->bailed)
+            {
+                FrontTok tok;
+                const uint32_t next = front_next(F, &tok);
+                if (next == BUSTER_FRONT_NEXT_BARRIER)
+                {
+                    front_bail(F, "a macro's arguments without their end");
+                }
+                else if (next == BUSTER_FRONT_NEXT_RAW && F->raw_pos >= F->raw.count)
+                {
+                    if (F->raw_dry)
+                    {
+                        front_bail(F, "a macro's arguments without their end");
+                    }
+                    else
+                    {
+                        status = FRONT_ENGINE_NEED_RAW;
+                        running = false;
+                    }
+                    collecting = false;
+                }
+                else
+                {
+                    if (next == BUSTER_FRONT_NEXT_RAW)
+                    {
+                        front_raw_token(F, F->raw_pos, &tok);
+                        F->raw_pos += 1;
+                    }
+                    frame = F->frames + (F->frame_count - 1u);
+                    if (tok.kind == TAPE_RPAREN && frame->depth == 0)
+                    {
+                        F->ranges[frame->ranges + frame->argument * 2u] = frame->argument_start;
+                        F->ranges[frame->ranges + frame->argument * 2u + 1u] = F->xbuf_count - frame->argument_start;
+                        frame->count = frame->argument + 1u;
+                        collecting = false;
+                        // The count: one empty argument is none for a macro without parameters; a variadic macro's
+                        // variable arguments may be left out altogether.
+                        bool counted = frame->count == parameters;
+                        if (parameters == 0)
+                        {
+                            counted = frame->count == 1 && frame->any == 0;
+                        }
+                        else if (variadic && frame->count + 1u == parameters)
+                        {
+                            F->ranges[frame->ranges + (parameters - 1u) * 2u] = F->xbuf_count;
+                            F->ranges[frame->ranges + (parameters - 1u) * 2u + 1u] = BUSTER_FRONT_RANGE_ABSENT;
+                            counted = true;
+                        }
+                        if (!counted)
+                        {
+                            front_bail(F, "a macro's invocation with the wrong number of arguments");
+                        }
+                        frame->state = BUSTER_FRONT_FRAME_ARGUMENTS;
+                        frame->next = 0;
+                    }
+                    else if (tok.kind == TAPE_COMMA && frame->depth == 0 && !(variadic && frame->argument + 1u == parameters))
+                    {
+                        if (frame->argument + 1u >= parameters)
+                        {
+                            front_bail(F, "a macro's invocation with the wrong number of arguments");
+                        }
+                        else
+                        {
+                            F->ranges[frame->ranges + frame->argument * 2u] = frame->argument_start;
+                            F->ranges[frame->ranges + frame->argument * 2u + 1u] = F->xbuf_count - frame->argument_start;
+                            frame->argument += 1;
+                            frame->argument_start = F->xbuf_count;
+                            frame->any = 1;
+                        }
+                    }
+                    else if (front_xbuf_reserve(F, 1))
+                    {
+                        frame->depth += tok.kind == TAPE_LPAREN;
+                        frame->depth -= tok.kind == TAPE_RPAREN;
+                        frame->any = 1;
+                        // A name read while its macro is being expanded is painted, argument or not.
+                        if (front_kind_is_name(tok.kind))
+                        {
+                            const uint32_t m = front_macro_of(F, tok.data);
+                            if (m != 0 && (F->macros[m].flags & BUSTER_FRONT_MACRO_DISABLED) != 0)
+                            {
+                                tok.flags |= BUSTER_FRONT_TOK_NOEXPAND;
+                            }
+                        }
+                        F->xbuf[F->xbuf_count] = tok;
+                        F->xbuf_count += 1;
+                    }
+                }
+            }
+        }
+        else if (frame != NULL && frame->state == BUSTER_FRONT_FRAME_ARGUMENTS)
+        {
+            const uint32_t m = frame->macro;
+            const FrontMacro* const macro = F->macros + m;
+            const uint32_t parameters = macro->parameter_count;
+            if ((macro->flags & BUSTER_FRONT_MACRO_BUILTIN) != 0)
+            {
+                const FrontTok name = frame->name;
+                const uint32_t start = F->ranges[frame->ranges];
+                const uint32_t count = F->ranges[frame->ranges + 1u] == BUSTER_FRONT_RANGE_ABSENT ? 0 : F->ranges[frame->ranges + 1u];
+                F->range_count = frame->ranges;
+                F->obuf_count = frame->out_base;
+                F->frame_count -= 1;
+                front_builtin_function(F, macro, &name, start, count);
+            }
+            else
+            {
+                // The next argument whose parameter the body uses outside # and ##: expanded on its own, above a
+                // barrier, unless it has no name that is a macro (then its expansion is itself).
+                bool started = false;
+                while (!started && frame->next < parameters)
+                {
+                    const uint32_t i = frame->next;
+                    const uint32_t start = F->ranges[frame->ranges + i * 2u];
+                    const uint32_t count = F->ranges[frame->ranges + i * 2u + 1u];
+                    const bool wanted = i >= 32u || ((macro->plain >> i) & 1u) != 0;
+                    bool has_macro = false;
+                    if (wanted && count != BUSTER_FRONT_RANGE_ABSENT)
+                    {
+                        for (uint32_t t = 0; t < count && !has_macro; t += 1)
+                        {
+                            const FrontTok* const tok = F->xbuf + start + t;
+                            has_macro = front_kind_is_name(tok->kind) && (tok->flags & BUSTER_FRONT_TOK_NOEXPAND) == 0 && front_macro_of(F, tok->data) != 0;
+                        }
+                    }
+                    F->ranges[frame->ranges + (parameters + i) * 2u] = start;
+                    F->ranges[frame->ranges + (parameters + i) * 2u + 1u] = count;
+                    if (has_macro)
+                    {
+                        started = front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_context_push(F, BUSTER_FRONT_CONTEXT_LIST, start, start + count, 0, 0);
+                        frame = F->frames + (F->frame_count - 1u);
+                        frame->state = BUSTER_FRONT_FRAME_RUN;
+                        frame->out_start = F->obuf_count;
+                        started = true;
+                    }
+                    else
+                    {
+                        frame->next += 1;
+                    }
+                }
+                if (!started)
+                {
+                    const FrontFrame done = *frame;
+                    front_substitute(F, m, &done.name, &done);
+                    F->range_count = done.ranges;
+                    F->obuf_count = done.out_base;
+                    // The frame is the top one still: a substitution opens none.
+                    F->frame_count -= 1;
+                }
+            }
+        }
+        else
+        {
+            // A run: the next token from the lists; a name that is a macro is expanded, anything else is final.
+            FrontTok tok;
+            const uint32_t next = front_next(F, &tok);
+            if (next == BUSTER_FRONT_NEXT_BARRIER)
+            {
+                if (frame != NULL && frame->state == BUSTER_FRONT_FRAME_RUN)
+                {
+                    // An argument's expansion is whole: in obuf, from where the run began.
+                    const uint32_t parameters = F->macros[frame->macro].parameter_count;
+                    F->ranges[frame->ranges + (parameters + frame->next) * 2u] = frame->out_start | BUSTER_FRONT_RANGE_OBUF;
+                    F->ranges[frame->ranges + (parameters + frame->next) * 2u + 1u] = F->obuf_count - frame->out_start;
+                    F->context_count -= 1;
+                    frame->next += 1;
+                    frame->state = BUSTER_FRONT_FRAME_ARGUMENTS;
+                }
+                else
+                {
+                    // A directive's line is expanded.
+                    running = false;
+                }
+            }
+            else if (next == BUSTER_FRONT_NEXT_RAW)
+            {
+                running = false;
+            }
+            else if (F->defined_skip != 0)
+            {
+                // `defined`'s operand, in a directive's line: a name (in parentheses or not) that isn't expanded.
+                F->defined_skip = tok.kind == TAPE_LPAREN && F->defined_skip == 2 ? 1 : 0;
+                front_emit(F, &tok);
+            }
+            else if (front_kind_is_name(tok.kind) && (tok.flags & BUSTER_FRONT_TOK_NOEXPAND) == 0)
+            {
+                const uint32_t m = front_macro_of(F, tok.data);
+                if (m != 0)
+                {
+                    front_engine_name(F, &tok, m);
+                }
+                else
+                {
+                    if (F->in_line && tok.data == F->id_defined)
+                    {
+                        F->defined_skip = 2;
+                    }
+                    front_emit(F, &tok);
+                }
+            }
+            else
+            {
+                front_emit(F, &tok);
+            }
+        }
+    }
+    return status;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #if's expression (C17 6.10.1): integer constants and operators over intmax_t and uintmax_t, an identifier that is
+// left after expansion 0, `defined`. Operator precedence with two explicit stacks.
+
+typedef struct FrontValue FrontValue;
+struct FrontValue
+{
+    uint64_t bits;
+    bool is_unsigned;
+};
+
+#define BUSTER_FRONT_EVALUATE_DEPTH 256u
+#define BUSTER_FRONT_OP_GROUP 0xf0u     // an open parenthesis on the operator stack
+#define BUSTER_FRONT_OP_UNARY 0x80u     // added to a unary operator's token kind
+#define BUSTER_FRONT_OP_ELSE 0xf1u      // a conditional's ':' (its '?' is TAPE_QUESTION)
+
+static uint32_t front_precedence(uint8_t op)
+{
+    uint32_t precedence = 0;
+    switch (op)
+    {
+        case TAPE_STAR: case TAPE_SLASH: case TAPE_PERCENT: precedence = 11; break;
+        case TAPE_PLUS: case TAPE_MINUS: precedence = 10; break;
+        case TAPE_SHL: case TAPE_SHR: precedence = 9; break;
+        case TAPE_LT: case TAPE_GT: case TAPE_LE: case TAPE_GE: precedence = 8; break;
+        case TAPE_EQ: case TAPE_NE: precedence = 7; break;
+        case TAPE_AMP: precedence = 6; break;
+        case TAPE_CARET: precedence = 5; break;
+        case TAPE_PIPE: precedence = 4; break;
+        case TAPE_AMPAMP: precedence = 3; break;
+        case TAPE_PIPEPIPE: precedence = 2; break;
+        case TAPE_QUESTION: case BUSTER_FRONT_OP_ELSE: precedence = 1; break;
+        default: precedence = (op & BUSTER_FRONT_OP_UNARY) != 0 && op != BUSTER_FRONT_OP_GROUP && op != BUSTER_FRONT_OP_ELSE ? 12 : 0; break;
+    }
+    return precedence;
+}
+
+// The operator on top of the stack applied to the values on top of theirs. False for an expression the front leaves
+// the unit for (a division by zero, a shift out of range, a stack that doesn't hold its operands).
+static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count)
+{
+    bool ok = true;
+    uint32_t n = *value_count;
+    if ((op & BUSTER_FRONT_OP_UNARY) != 0 && op != BUSTER_FRONT_OP_ELSE)
+    {
+        ok = n >= 1;
+        if (ok)
+        {
+            FrontValue* const v = values + (n - 1u);
+            switch (op & 0x7fu)
+            {
+                case TAPE_MINUS: v->bits = 0u - v->bits; break;
+                case TAPE_TILDE: v->bits = ~v->bits; break;
+                case TAPE_BANG: v->bits = v->bits == 0; v->is_unsigned = false; break;
+                default: break;
+            }
+        }
+    }
+    else if (op == BUSTER_FRONT_OP_ELSE)
+    {
+        ok = n >= 3;
+        if (ok)
+        {
+            const FrontValue c = values[n - 3u];
+            const FrontValue a = values[n - 2u];
+            const FrontValue b = values[n - 1u];
+            values[n - 3u] = (FrontValue){ .bits = c.bits != 0 ? a.bits : b.bits, .is_unsigned = a.is_unsigned || b.is_unsigned };
+            n -= 2;
+        }
+    }
+    else
+    {
+        ok = n >= 2;
+        if (ok)
+        {
+            const FrontValue a = values[n - 2u];
+            const FrontValue b = values[n - 1u];
+            const bool u = a.is_unsigned || b.is_unsigned;
+            const int64_t sa = (int64_t)a.bits;
+            const int64_t sb = (int64_t)b.bits;
+            FrontValue r = { .bits = 0, .is_unsigned = u };
+            switch (op)
+            {
+                case TAPE_STAR: r.bits = a.bits * b.bits; break;
+                case TAPE_SLASH:
+                case TAPE_PERCENT:
+                {
+                    ok = b.bits != 0 && (u || !(sa == INT64_MIN && sb == -1));
+                    if (ok && u)
+                    {
+                        r.bits = op == TAPE_SLASH ? a.bits / b.bits : a.bits % b.bits;
+                    }
+                    else if (ok)
+                    {
+                        r.bits = (uint64_t)(op == TAPE_SLASH ? sa / sb : sa % sb);
+                    }
+                    break;
+                }
+                case TAPE_PLUS: r.bits = a.bits + b.bits; break;
+                case TAPE_MINUS: r.bits = a.bits - b.bits; break;
+                case TAPE_SHL:
+                case TAPE_SHR:
+                {
+                    ok = b.bits < 64u;
+                    r.is_unsigned = a.is_unsigned;
+                    if (ok && op == TAPE_SHL)
+                    {
+                        r.bits = a.bits << b.bits;
+                    }
+                    else if (ok)
+                    {
+                        r.bits = a.is_unsigned ? a.bits >> b.bits : (uint64_t)(sa >> b.bits);
+                    }
+                    break;
+                }
+                case TAPE_LT: r.bits = u ? a.bits < b.bits : sa < sb; r.is_unsigned = false; break;
+                case TAPE_GT: r.bits = u ? a.bits > b.bits : sa > sb; r.is_unsigned = false; break;
+                case TAPE_LE: r.bits = u ? a.bits <= b.bits : sa <= sb; r.is_unsigned = false; break;
+                case TAPE_GE: r.bits = u ? a.bits >= b.bits : sa >= sb; r.is_unsigned = false; break;
+                case TAPE_EQ: r.bits = a.bits == b.bits; r.is_unsigned = false; break;
+                case TAPE_NE: r.bits = a.bits != b.bits; r.is_unsigned = false; break;
+                case TAPE_AMP: r.bits = a.bits & b.bits; break;
+                case TAPE_CARET: r.bits = a.bits ^ b.bits; break;
+                case TAPE_PIPE: r.bits = a.bits | b.bits; break;
+                case TAPE_AMPAMP: r.bits = a.bits != 0 && b.bits != 0; r.is_unsigned = false; break;
+                case TAPE_PIPEPIPE: r.bits = a.bits != 0 || b.bits != 0; r.is_unsigned = false; break;
+                default: ok = false; break;
+            }
+            values[n - 2u] = r;
+            n -= 1;
+        }
+    }
+    *value_count = n;
+    return ok;
+}
+
+static bool front_evaluate(TapeFront* F, const FrontTok* toks, uint32_t count, bool* result)
+{
+    FrontValue values[BUSTER_FRONT_EVALUATE_DEPTH];
+    uint8_t ops[BUSTER_FRONT_EVALUATE_DEPTH];
+    uint32_t value_count = 0;
+    uint32_t op_count = 0;
+    bool operand = true;   // an operand is expected next
+    bool ok = count != 0;
+    uint32_t i = 0;
+    while (ok && i < count)
+    {
+        const FrontTok tok = toks[i];
+        i += 1;
+        ok = value_count + 2u < BUSTER_FRONT_EVALUATE_DEPTH && op_count + 2u < BUSTER_FRONT_EVALUATE_DEPTH;
+        if (!ok)
+        {
+            // Too deep for the stacks.
+        }
+        else if (operand)
+        {
+            if (tok.kind == TAPE_INT)
+            {
+                values[value_count] = (FrontValue){ .bits = tok.data, .is_unsigned = false };
+                value_count += 1;
+                operand = false;
+            }
+            else if (tok.kind == TAPE_NUMBER)
+            {
+                const TapeNumber number = F->tape->numbers[tok.data];
+                ok = number.type <= TAPE_NUMBER_ULLONG;
+                values[value_count] = (FrontValue){ .bits = number.bits, .is_unsigned = number.type == TAPE_NUMBER_UINT || number.type == TAPE_NUMBER_ULONG || number.type == TAPE_NUMBER_ULLONG };
+                value_count += 1;
+                operand = false;
+            }
+            else if (front_kind_is_name(tok.kind) && tok.data == F->id_defined)
+            {
+                const bool parenthesized = i < count && toks[i].kind == TAPE_LPAREN;
+                i += parenthesized ? 1u : 0u;
+                ok = i < count && front_kind_is_name(toks[i].kind) && (!parenthesized || (i + 1u < count && toks[i + 1u].kind == TAPE_RPAREN));
+                if (ok)
+                {
+                    values[value_count] = (FrontValue){ .bits = front_macro_of(F, toks[i].data) != 0, .is_unsigned = false };
+                    value_count += 1;
+                    i += parenthesized ? 2u : 1u;
+                    operand = false;
+                }
+            }
+            else if (front_kind_is_name(tok.kind))
+            {
+                // A name the expansion left: 0 (C23's true is 1).
+                const char* const text = tape_ident_text(&F->tape->idents, tok.data);
+                values[value_count] = (FrontValue){ .bits = F->request->c23 && strcmp(text, "true") == 0, .is_unsigned = false };
+                value_count += 1;
+                operand = false;
+            }
+            else if (tok.kind == TAPE_LPAREN)
+            {
+                ops[op_count] = BUSTER_FRONT_OP_GROUP;
+                op_count += 1;
+            }
+            else if (tok.kind == TAPE_PLUS || tok.kind == TAPE_MINUS || tok.kind == TAPE_TILDE || tok.kind == TAPE_BANG)
+            {
+                ops[op_count] = (uint8_t)(tok.kind | BUSTER_FRONT_OP_UNARY);
+                op_count += 1;
+            }
+            else
+            {
+                ok = false;
+            }
+        }
+        else if (tok.kind == TAPE_RPAREN)
+        {
+            while (ok && op_count != 0 && ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP)
+            {
+                ok = ops[op_count - 1u] != TAPE_QUESTION && front_reduce(ops[op_count - 1u], values, &value_count);
+                op_count -= 1;
+            }
+            ok = ok && op_count != 0;
+            op_count -= ok ? 1u : 0u;
+        }
+        else if (tok.kind == TAPE_COLON)
+        {
+            while (ok && op_count != 0 && ops[op_count - 1u] != TAPE_QUESTION && ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP)
+            {
+                ok = front_reduce(ops[op_count - 1u], values, &value_count);
+                op_count -= 1;
+            }
+            ok = ok && op_count != 0 && ops[op_count - 1u] == TAPE_QUESTION;
+            if (ok)
+            {
+                ops[op_count - 1u] = BUSTER_FRONT_OP_ELSE;
+                operand = true;
+            }
+        }
+        else
+        {
+            const uint32_t precedence = front_precedence(tok.kind);
+            ok = precedence != 0;
+            // Left to right, but for the conditional, whose third operand takes a conditional after it.
+            while (ok && op_count != 0 && ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP && ops[op_count - 1u] != TAPE_QUESTION &&
+                   (front_precedence(ops[op_count - 1u]) > precedence || (front_precedence(ops[op_count - 1u]) == precedence && precedence != 1)))
+            {
+                ok = front_reduce(ops[op_count - 1u], values, &value_count);
+                op_count -= 1;
+            }
+            if (ok)
+            {
+                ops[op_count] = tok.kind;
+                op_count += 1;
+                operand = true;
+            }
+        }
+    }
+    ok = ok && !operand;
+    while (ok && op_count != 0)
+    {
+        ok = ops[op_count - 1u] != BUSTER_FRONT_OP_GROUP && ops[op_count - 1u] != TAPE_QUESTION && front_reduce(ops[op_count - 1u], values, &value_count);
+        op_count -= 1;
+    }
+    ok = ok && value_count == 1;
+    if (ok)
+    {
+        *result = values[0].bits != 0;
+    }
+    else
+    {
+        front_bail(F, "a directive's expression the front doesn't take");
+    }
+    return ok;
+}
+
+// The line's tokens (F->line_toks) expanded, above a barrier: where the result is in obuf. `saved` receives what
+// front_line_expanded_end restores.
+typedef struct FrontLineRun FrontLineRun;
+struct FrontLineRun
+{
+    uint32_t xbuf_count;
+    uint32_t obuf_count;
+    uint32_t range_count;
+    uint32_t expansion_text;
+    uint32_t defined_skip;
+    bool in_line;
+    uint32_t start;        // the expansion in obuf
+    uint32_t count;
+};
+
+static bool front_line_expand(TapeFront* F, uint32_t directive_text, FrontLineRun* run)
+{
+    run->xbuf_count = F->xbuf_count;
+    run->obuf_count = F->obuf_count;
+    run->range_count = F->range_count;
+    run->expansion_text = F->expansion_text;
+    run->defined_skip = F->defined_skip;
+    run->in_line = F->in_line;
+    const uint32_t n = F->line_tok_count;
+    bool ok = front_xbuf_reserve(F, n);
+    if (ok)
+    {
+        memcpy(F->xbuf + F->xbuf_count, F->line_toks, (uint64_t)n * sizeof(FrontTok));
+        const uint32_t start = F->xbuf_count;
+        F->xbuf_count += n;
+        ok = front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_context_push(F, BUSTER_FRONT_CONTEXT_LIST, start, start + n, 0, 0) &&
+             front_frame_push(F, 0, NULL, BUSTER_FRONT_FRAME_LINE);
+    }
+    if (ok)
+    {
+        F->in_line = true;
+        F->defined_skip = 0;
+        F->expansion_text = directive_text;
+        const uint32_t frame_index = F->frame_count - 1u;
+        (void)front_engine(F);
+        ok = !F->bailed;
+        if (ok)
+        {
+            run->start = F->frames[frame_index].out_start;
+            run->count = F->obuf_count - run->start;
+            F->context_count -= 1;
+            F->frame_count -= 1;
+        }
+    }
+    return ok;
+}
+
+static void front_line_expand_end(TapeFront* F, const FrontLineRun* run)
+{
+    F->xbuf_count = run->xbuf_count;
+    F->obuf_count = run->obuf_count;
+    F->range_count = run->range_count;
+    F->expansion_text = run->expansion_text;
+    F->defined_skip = run->defined_skip;
+    F->in_line = run->in_line;
+}
+
+// #if's and #elif's condition, from the cursor (after the directive's name) to the line's end.
+static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directive_text)
+{
+    bool value = false;
+    if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
+    {
+        FrontLineRun run;
+        if (front_line_expand(F, directive_text, &run))
+        {
+            (void)front_evaluate(F, F->obuf + run.start, run.count, &value);
+            front_line_expand_end(F, &run);
+        }
+    }
+    return value;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Directives.
+
+typedef enum FrontDirective
+{
+    FRONT_DIRECTIVE_NULL,
+    FRONT_DIRECTIVE_IF,
+    FRONT_DIRECTIVE_IFDEF,
+    FRONT_DIRECTIVE_IFNDEF,
+    FRONT_DIRECTIVE_ELIF,
+    FRONT_DIRECTIVE_ELSE,
+    FRONT_DIRECTIVE_ENDIF,
+    FRONT_DIRECTIVE_DEFINE,
+    FRONT_DIRECTIVE_UNDEF,
+    FRONT_DIRECTIVE_INCLUDE,
+    FRONT_DIRECTIVE_INCLUDE_NEXT,
+    FRONT_DIRECTIVE_PRAGMA,
+    FRONT_DIRECTIVE_OTHER      // one the front leaves the unit for when it is in a group that is read
+} FrontDirective;
+
+// The directive whose `#` is at `at`: its name's kind, and the first byte after the name.
+static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** after)
+{
+    const uint8_t* q = at + 1;
+    while (front_is_blank(*q))
+    {
+        q += 1;
+    }
+    const uint8_t* const word = q;
+    while ((*q >= 'a' && *q <= 'z') || *q == '_')
+    {
+        q += 1;
+    }
+    const uint32_t length = (uint32_t)(q - word);
+    FrontDirective directive = FRONT_DIRECTIVE_OTHER;
+    // A name is the whole word: `#ifdefx` is no directive the front knows.
+    const bool whole = !((*q >= 'A' && *q <= 'Z') || front_is_digit(*q) || *q == '$');
+    if (length == 0)
+    {
+        directive = *q == '\n' || *q == 0 ? FRONT_DIRECTIVE_NULL : FRONT_DIRECTIVE_OTHER;
+    }
+    else if (!whole)
+    {
+        directive = FRONT_DIRECTIVE_OTHER;
+    }
+    else if (length == 2 && memcmp(word, "if", 2) == 0) { directive = FRONT_DIRECTIVE_IF; }
+    else if (length == 5 && memcmp(word, "ifdef", 5) == 0) { directive = FRONT_DIRECTIVE_IFDEF; }
+    else if (length == 6 && memcmp(word, "ifndef", 6) == 0) { directive = FRONT_DIRECTIVE_IFNDEF; }
+    else if (length == 4 && memcmp(word, "elif", 4) == 0) { directive = FRONT_DIRECTIVE_ELIF; }
+    else if (length == 4 && memcmp(word, "else", 4) == 0) { directive = FRONT_DIRECTIVE_ELSE; }
+    else if (length == 5 && memcmp(word, "endif", 5) == 0) { directive = FRONT_DIRECTIVE_ENDIF; }
+    else if (length == 6 && memcmp(word, "define", 6) == 0) { directive = FRONT_DIRECTIVE_DEFINE; }
+    else if (length == 5 && memcmp(word, "undef", 5) == 0) { directive = FRONT_DIRECTIVE_UNDEF; }
+    else if (length == 7 && memcmp(word, "include", 7) == 0) { directive = FRONT_DIRECTIVE_INCLUDE; }
+    else if (length == 12 && memcmp(word, "include_next", 12) == 0) { directive = FRONT_DIRECTIVE_INCLUDE_NEXT; }
+    else if (length == 6 && memcmp(word, "pragma", 6) == 0) { directive = FRONT_DIRECTIVE_PRAGMA; }
+    *after = q;
+    return directive;
+}
+
+// The rest of a directive's line, which must hold no token (a comment may be there).
+static bool front_line_empty(TapeFront* F, FrontCursor* cursor)
+{
+    const bool empty = front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && F->line.count == 0;
+    if (!empty)
+    {
+        front_bail(F, "tokens after a directive");
+    }
+    return empty;
+}
+
+static void front_guard_closed(TapeFront* F, FrontFile* file)
+{
+    // The conditional that just closed was the file's first #ifndef: the guard holds if nothing follows it.
+    if (file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count + 1u == file->guard_depth)
+    {
+        file->guard_state = BUSTER_FRONT_GUARD_CLOSED;
+    }
+}
+
+// Whether the `/*` at `at` opens a comment in a skipped group: not when a string literal, a character constant or a
+// line comment that starts on its line holds it. A quote without its pair on the line is a lone character.
+static bool front_skip_comment_opens(const FrontCursor* cursor, const uint8_t* at)
+{
+    const uint8_t* line = at;
+    while (line > cursor->start && line != cursor->comment_end && line[-1] != '\n')
+    {
+        line -= 1;
+    }
+    bool opens = true;
+    const uint8_t* r = line;
+    while (opens && r < at)
+    {
+        const uint8_t c = *r;
+        if (c == '"' || c == '\'')
+        {
+            const uint8_t* s = r + 1;
+            while (*s != c && *s != '\n' && *s != 0)
+            {
+                s += *s == '\\' && s[1] != '\n' && s[1] != 0 ? 2 : 1;
+            }
+            if (*s == c)
+            {
+                opens = s < at;
+                r = s + 1;
+            }
+            else
+            {
+                r += 1;
+            }
+        }
+        else if (c == '/' && r[1] == '/')
+        {
+            opens = false;
+        }
+        else
+        {
+            r += 1;
+        }
+    }
+    return opens;
+}
+
+static void front_conditional_push(TapeFront* F, uint8_t else_seen)
+{
+    if (F->conditional_count >= BUSTER_FRONT_CONDITIONALS)
+    {
+        front_bail(F, "conditionals nested too deep");
+    }
+    else
+    {
+        F->conditionals[F->conditional_count].else_seen = else_seen;
+        F->conditional_count += 1;
+    }
+}
+
+// A group that isn't read, from the file's cursor: a scan for the lines that are directives and for the comments that
+// could hide one, nothing else. `taken`: a group of this conditional was read, so the scan goes to its #endif;
+// otherwise it stops at the first #elif that is true or at #else, with the conditional pushed. `else_seen` is the
+// conditional's so far.
+static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen)
+{
+    FrontCursor* const cursor = &file->cursor;
+    const uint8_t* const end = cursor->end;
+    const __m512i byte_hash = _mm512_set1_epi8('#');
+    const __m512i byte_slash = _mm512_set1_epi8('/');
+    const __m512i byte_star = _mm512_set1_epi8('*');
+    const uint8_t* q = cursor->cur;
+    uint64_t else_bits = else_seen ? 1u : 0u;   // bit d: the conditional d levels in has had its #else
+    uint32_t depth = 0;
+    bool skipping = true;
+    while (skipping && !F->bailed)
+    {
+        if (q >= end)
+        {
+            front_bail(F, "a conditional without its #endif");
+        }
+        else
+        {
+            const __m512i v = _mm512_loadu_si512(q);
+            const uint64_t candidates = _mm512_cmpeq_epi8_mask(v, byte_hash) | (_mm512_cmpeq_epi8_mask(v, byte_slash) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(q + 1), byte_star));
+            if (candidates == 0)
+            {
+                q += 64;
+            }
+            else
+            {
+                const uint8_t* const at = q + _tzcnt_u64(candidates);
+                q = at + 1;
+                if (at >= end)
+                {
+                    q = end;
+                }
+                else if (*at == '/')
+                {
+                    if (front_skip_comment_opens(cursor, at))
+                    {
+                        const bool fresh = front_fresh_at(cursor, at);
+                        const uint8_t* const close = front_comment_close(at + 2, end);
+                        if (close == NULL)
+                        {
+                            front_bail(F, "an unterminated comment");
+                        }
+                        else
+                        {
+                            cursor->comment_end = close;
+                            cursor->comment_fresh = fresh;
+                            q = close;
+                        }
+                    }
+                }
+                else if (front_fresh_at(cursor, at))
+                {
+                    const uint8_t* after = at;
+                    const FrontDirective directive = front_directive_name(at, &after);
+                    if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
+                    {
+                        depth += 1;
+                        if (depth >= BUSTER_FRONT_SKIP_DEPTH)
+                        {
+                            front_bail(F, "conditionals nested too deep");
+                        }
+                        else
+                        {
+                            else_bits &= ~(UINT64_C(1) << depth);
+                        }
+                    }
+                    else if (directive == FRONT_DIRECTIVE_ENDIF)
+                    {
+                        if (depth != 0)
+                        {
+                            depth -= 1;
+                        }
+                        else
+                        {
+                            cursor->cur = after;
+                            (void)front_line_empty(F, cursor);
+                            q = cursor->cur;
+                            front_guard_closed(F, file);
+                            skipping = false;
+                        }
+                    }
+                    else if (directive == FRONT_DIRECTIVE_ELSE || directive == FRONT_DIRECTIVE_ELIF)
+                    {
+                        if (((else_bits >> depth) & 1u) != 0)
+                        {
+                            front_bail(F, "a directive after its conditional's #else");
+                        }
+                        else if (directive == FRONT_DIRECTIVE_ELSE)
+                        {
+                            else_bits |= UINT64_C(1) << depth;
+                        }
+                        if (depth == 0 && file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count + 1u == file->guard_depth)
+                        {
+                            file->guard_state = BUSTER_FRONT_GUARD_NONE;
+                        }
+                        if (depth == 0 && !taken && !F->bailed)
+                        {
+                            cursor->cur = after;
+                            const bool active = directive == FRONT_DIRECTIVE_ELSE ? front_line_empty(F, cursor) : front_condition(F, cursor, (uint32_t)(at - F->text));
+                            q = cursor->cur;
+                            if (active)
+                            {
+                                front_conditional_push(F, directive == FRONT_DIRECTIVE_ELSE);
+                                skipping = false;
+                            }
+                        }
+                    }
+                    else if (directive == FRONT_DIRECTIVE_OTHER && depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
+                    {
+                        front_bail(F, "#elifdef or #elifndef");
+                    }
+                }
+            }
+        }
+    }
+    cursor->cur = q;
+}
+
+static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool next);
+
+// #pragma's line, as its tokens (or _Pragma's string as text).
+static void front_pragma(TapeFront* F, FrontFile* file, const uint8_t* words, uint32_t length)
+{
+    // The first two words decide: what changes no token and no meaning is taken, everything else leaves the unit.
+    char first[32] = { 0 };
+    char second[32] = { 0 };
+    uint32_t i = 0;
+    uint32_t n = 0;
+    while (i < length && front_is_space(words[i])) { i += 1; }
+    while (i < length && n < 31 && !front_is_space(words[i])) { first[n] = (char)words[i]; n += 1; i += 1; }
+    n = 0;
+    while (i < length && front_is_space(words[i])) { i += 1; }
+    while (i < length && n < 31 && !front_is_space(words[i])) { second[n] = (char)words[i]; n += 1; i += 1; }
+    const bool compiler = strcmp(first, "GCC") == 0 || strcmp(first, "clang") == 0;
+    if (strcmp(first, "once") == 0 && file != NULL)
+    {
+        F->infos[file->info].once = 1;
+        F->any_once = true;
+    }
+    else if (compiler && strcmp(second, "system_header") == 0 && file != NULL)
+    {
+        file->system = 1;
+        F->infos[file->info].system = 1;
+    }
+    else if (compiler && strcmp(second, "diagnostic") == 0)
+    {
+        // Warnings are not this path's.
+    }
+    else
+    {
+        front_bail(F, "a #pragma the front doesn't take");
+    }
+}
+
+static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t length)
+{
+    front_pragma(F, NULL, bytes, length);
+}
+
+// The directive at the top file's cursor. `inside`: an expansion is waiting for tokens (the directive lies between a
+// macro's arguments), where only conditionals are taken.
+static void front_directive(TapeFront* F, bool inside)
+{
+    FrontFile* const file = F->files + (F->file_depth - 1u);
+    FrontCursor* const cursor = &file->cursor;
+    const uint8_t* const at = cursor->cur;
+    const uint8_t* after = at;
+    const FrontDirective directive = front_directive_name(at, &after);
+    cursor->cur = after;
+    // An include guard: #ifndef as the file's first directive, nothing before it and nothing after its #endif.
+    if (directive != FRONT_DIRECTIVE_NULL)
+    {
+        if (file->guard_state == BUSTER_FRONT_GUARD_CLOSED || (file->guard_state == BUSTER_FRONT_GUARD_START && directive != FRONT_DIRECTIVE_IFNDEF))
+        {
+            file->guard_state = BUSTER_FRONT_GUARD_NONE;
+        }
+    }
+    switch (directive)
+    {
+        case FRONT_DIRECTIVE_NULL:
+        {
+            break;
+        }
+        case FRONT_DIRECTIVE_IFDEF:
+        case FRONT_DIRECTIVE_IFNDEF:
+        {
+            if (front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            {
+                front_bail(F, "an #ifdef the front doesn't take");
+            }
+            else
+            {
+                const uint32_t id = F->line.data[0];
+                const bool defined = front_macro_of(F, id) != 0;
+                if (directive == FRONT_DIRECTIVE_IFNDEF && file->guard_state == BUSTER_FRONT_GUARD_START)
+                {
+                    file->guard_state = BUSTER_FRONT_GUARD_OPEN;
+                    file->guard_candidate = id;
+                    file->guard_depth = F->conditional_count + 1u;
+                }
+                if (defined == (directive == FRONT_DIRECTIVE_IFDEF))
+                {
+                    front_conditional_push(F, 0);
+                }
+                else
+                {
+                    front_skip(F, file, false, false);
+                }
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_IF:
+        {
+            if (front_condition(F, cursor, (uint32_t)(at - F->text)))
+            {
+                front_conditional_push(F, 0);
+            }
+            else if (!F->bailed)
+            {
+                front_skip(F, file, false, false);
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_ELIF:
+        case FRONT_DIRECTIVE_ELSE:
+        {
+            // The group that was read ends: the rest of its conditional isn't.
+            if (F->conditional_count <= file->conditional_base || F->conditionals[F->conditional_count - 1u].else_seen != 0)
+            {
+                front_bail(F, "an #else without its conditional");
+            }
+            else
+            {
+                if (file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count == file->guard_depth)
+                {
+                    file->guard_state = BUSTER_FRONT_GUARD_NONE;
+                }
+                if (directive == FRONT_DIRECTIVE_ELSE)
+                {
+                    (void)front_line_empty(F, cursor);
+                }
+                else
+                {
+                    // Its condition is not evaluated, but its line is the directive's: a comment may open on it.
+                    (void)front_lex_line(F, &F->line, cursor);
+                }
+                F->conditional_count -= 1;
+                if (!F->bailed)
+                {
+                    front_skip(F, file, true, directive == FRONT_DIRECTIVE_ELSE);
+                }
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_ENDIF:
+        {
+            if (F->conditional_count <= file->conditional_base)
+            {
+                front_bail(F, "an #endif without its conditional");
+            }
+            else if (front_line_empty(F, cursor))
+            {
+                F->conditional_count -= 1;
+                front_guard_closed(F, file);
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_DEFINE:
+        {
+            if (inside)
+            {
+                front_bail(F, "a #define between a macro's arguments");
+            }
+            else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
+            {
+                front_define(F);
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_UNDEF:
+        {
+            if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            {
+                front_bail(F, "an #undef the front doesn't take");
+            }
+            else
+            {
+                front_undefine(F, F->line.data[0]);
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_INCLUDE:
+        case FRONT_DIRECTIVE_INCLUDE_NEXT:
+        {
+            if (inside)
+            {
+                front_bail(F, "an #include between a macro's arguments");
+            }
+            else
+            {
+                front_include(F, file, at, directive == FRONT_DIRECTIVE_INCLUDE_NEXT);
+            }
+            break;
+        }
+        case FRONT_DIRECTIVE_PRAGMA:
+        {
+            const uint8_t* const words = cursor->cur;
+            if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE)
+            {
+                front_pragma(F, file, words, (uint32_t)(cursor->cur - words));
+            }
+            break;
+        }
+        default:
+        {
+            front_bail(F, "a directive the front doesn't take");
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Files: reading, the include search, guards.
+
+static uint32_t front_name_add(TapeFront* F, const uint8_t* bytes, uint32_t length)
+{
+    uint32_t offset = 0;
+    if (front_reserve(F, &F->names, &F->names_capacity, F->names_used, (uint64_t)F->names_used + length + 1u, 1, 0))
+    {
+        offset = F->names_used;
+        memcpy(F->names + offset, bytes, length);
+        F->names[offset + length] = 0;
+        F->names_used += length + 1u;
+    }
+    return offset;
+}
+
+static uint32_t front_info_find(const TapeFront* F, const uint8_t* path, uint32_t length)
+{
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0; i < F->info_count && found == UINT32_MAX; i += 1)
+    {
+        if (F->infos[i].path_length == length && memcmp(F->names + F->infos[i].path, path, length) == 0)
+        {
+            found = i;
+        }
+    }
+    return found;
+}
+
+static uint32_t front_info_add(TapeFront* F, const uint8_t* path, uint32_t length, uint32_t directory, uint32_t name_offset, bool system)
+{
+    uint32_t index = UINT32_MAX;
+    const uint32_t offset = front_name_add(F, path, length);
+    if (offset != 0 && front_reserve(F, &F->infos, &F->info_capacity, F->info_count, (uint64_t)F->info_count + 1u, sizeof(FrontFileInfo), 0))
+    {
+        index = F->info_count;
+        F->info_count += 1;
+        memset(F->infos + index, 0, sizeof(FrontFileInfo));
+        F->infos[index].path = offset;
+        F->infos[index].path_length = length;
+        F->infos[index].directory = directory;
+        F->infos[index].name_offset = name_offset;
+        F->infos[index].system = system ? 1 : 0;
+    }
+    return index;
+}
+
+// A file's bytes read into the heap behind its text's padding: the descriptor is closed. False when it can't be read.
+static bool front_file_load(TapeFront* F, int fd, uint32_t info_index)
+{
+    bool ok = false;
+    const uint64_t start = (F->heap_used + 63u) & ~UINT64_C(63);
+    const uint64_t room = F->heap_limit > start + 4u * BUSTER_FRONT_TEXT_PAD ? F->heap_limit - start - 4u * BUSTER_FRONT_TEXT_PAD : 0;
+    uint8_t* const text = F->text + start + BUSTER_FRONT_TEXT_PAD;
+    uint64_t length = 0;
+    bool reading = room != 0;
+    while (reading)
+    {
+        const uint64_t ask = room - length < (UINT64_C(1) << 30) ? room - length : UINT64_C(1) << 30;
+        const ssize_t got = read(fd, text + length, ask);
+        if (got < 0)
+        {
+            reading = errno == EINTR;
+        }
+        else
+        {
+            length += (uint64_t)got;
+            // A read that gives less than it was asked for has reached a regular file's end.
+            ok = (uint64_t)got < ask;
+            reading = !ok && length < room;
+        }
+    }
+    (void)close(fd);
+    ok = ok && length < (UINT64_C(1) << 31) && memchr(text, 0, length) == NULL;
+    if (ok)
+    {
+        F->heap_used = start + BUSTER_FRONT_TEXT_PAD + length + BUSTER_FRONT_TEXT_PAD;
+        F->infos[info_index].text = (uint32_t)(text - F->text);
+        F->infos[info_index].text_length = (uint32_t)length;
+        F->infos[info_index].loaded = 1;
+    }
+    else if (length != 0)
+    {
+        // What a failed read wrote isn't text: the heap stays as it was, zero.
+        memset(text, 0, length);
+    }
+    return ok;
+}
+
+static int front_directory_fd(TapeFront* F, uint32_t directory)
+{
+    if (F->directory_fds[directory] == -2)
+    {
+        F->directory_fds[directory] = open(F->directories[directory], O_PATH | O_DIRECTORY | O_CLOEXEC);
+    }
+    return F->directory_fds[directory];
+}
+
+// A file entered: its text is the top of the stack, read from its first byte.
+static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
+{
+    if (F->file_depth >= BUSTER_FRONT_FILE_DEPTH)
+    {
+        front_bail(F, "includes nested too deep");
+    }
+    else
+    {
+        const FrontFileInfo* const info = F->infos + info_index;
+        FrontFile* const file = F->files + F->file_depth;
+        memset(file, 0, sizeof(*file));
+        file->cursor.start = F->text + info->text;
+        file->cursor.cur = file->cursor.start;
+        file->cursor.end = file->cursor.start + info->text_length;
+        file->info = info_index;
+        file->conditional_base = F->conditional_count;
+        file->guard_state = BUSTER_FRONT_GUARD_START;
+        file->system = info->system;
+        file->synthetic = synthetic ? 1 : 0;
+        file->line_anchor = file->cursor.start;
+        file->line_number = 1;
+        F->file_depth += 1;
+    }
+}
+
+static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_t context)
+{
+    uint64_t hash = _mm_crc32_u64(context + 0x9e3779b9u, length);
+    uint32_t i = 0;
+    for (; i + 8u <= length; i += 8)
+    {
+        uint64_t word;
+        memcpy(&word, name + i, 8);
+        hash = _mm_crc32_u64(hash, word) ^ (hash << 32);
+    }
+    for (; i < length; i += 1)
+    {
+        hash = _mm_crc32_u8((uint32_t)hash, name[i]) ^ (hash << 8);
+    }
+    return hash | UINT64_C(0x8000000000000000);
+}
+
+// The file an include names, by the search: the including file's directory for a quoted name, then the search
+// directories (from the first angled one for an angled name; from the one after the including file's for
+// #include_next). A file is opened only when the unit hasn't read it: a path it has is known to exist. The answer is
+// kept by who asked and the name. UINT32_MAX when there is none; `fd` is the open descriptor of a file found now.
+static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next, int* fd)
+{
+    const FrontFile* const includer = F->files + (F->file_depth - 1u);
+    const uint32_t includer_info = includer->info;
+    const uint32_t context = (angled && !next ? 0u : includer_info + 1u) | (angled ? 0x40000000u : 0u) | (next ? 0x80000000u : 0u);
+    const uint64_t hash = front_include_hash(name, length, context);
+    uint32_t found = UINT32_MAX;
+    *fd = -1;
+    uint32_t at = (uint32_t)hash & (F->include_capacity - 1u);
+    bool cached = false;
+    while (!cached && F->includes[at].hash != 0)
+    {
+        const FrontIncludeEntry* const entry = F->includes + at;
+        if (entry->hash == hash && entry->context == context && entry->name_length == length && memcmp(F->names + entry->name, name, length) == 0)
+        {
+            cached = true;
+            found = entry->file != 0 ? entry->file - 1u : UINT32_MAX;
+        }
+        else
+        {
+            at = (at + 1u) & (F->include_capacity - 1u);
+        }
+    }
+    if (!cached && length != 0 && length < BUSTER_FRONT_NAME_BYTES / 2u)
+    {
+        uint8_t path[BUSTER_FRONT_NAME_BYTES];
+        const FrontFileInfo* const from = F->infos + includer_info;
+        uint32_t first_directory = angled ? F->angled_first : 0;
+        bool searching = true;
+        if (name[0] == '/')
+        {
+            memcpy(path, name, length);
+            path[length] = 0;
+            found = front_info_find(F, path, length);
+            if (found == UINT32_MAX)
+            {
+                *fd = open((const char*)path, O_RDONLY | O_CLOEXEC);
+                found = *fd >= 0 ? front_info_add(F, path, length, UINT32_MAX, 0, false) : UINT32_MAX;
+            }
+            searching = false;
+        }
+        else if (next)
+        {
+            // A file the search didn't find by a directory has no next one: clang warns and searches from the start.
+            if (from->directory == UINT32_MAX)
+            {
+                front_bail(F, "#include_next in a file no search directory gave");
+                searching = false;
+            }
+            first_directory = from->directory + 1u;
+        }
+        else if (!angled)
+        {
+            // The including file's own directory: its path up to its last slash.
+            uint32_t directory_length = from->path_length;
+            while (directory_length != 0 && F->names[from->path + directory_length - 1u] != '/')
+            {
+                directory_length -= 1;
+            }
+            if (directory_length + length < BUSTER_FRONT_NAME_BYTES)
+            {
+                memcpy(path, F->names + from->path, directory_length);
+                memcpy(path + directory_length, name, length);
+                path[directory_length + length] = 0;
+                found = front_info_find(F, path, directory_length + length);
+                if (found == UINT32_MAX)
+                {
+                    // By the search directory's descriptor where the including file came from one: a shorter walk.
+                    const int base = from->directory != UINT32_MAX ? front_directory_fd(F, from->directory) : AT_FDCWD;
+                    const char* const relative = from->directory != UINT32_MAX ? (const char*)path + F->directory_lengths[from->directory] + 1u : (const char*)path;
+                    *fd = base == -1 ? -1 : openat(base, relative, O_RDONLY | O_CLOEXEC);
+                    if (*fd >= 0)
+                    {
+                        found = front_info_add(F, path, directory_length + length, UINT32_MAX, directory_length, includer->system != 0);
+                    }
+                }
+                searching = found == UINT32_MAX;
+            }
+        }
+        for (uint32_t d = first_directory; searching && !F->bailed && d < F->directory_count; d += 1)
+        {
+            const uint32_t directory_length = F->directory_lengths[d];
+            if (directory_length + 1u + length < BUSTER_FRONT_NAME_BYTES)
+            {
+                memcpy(path, F->directories[d], directory_length);
+                path[directory_length] = '/';
+                memcpy(path + directory_length + 1u, name, length);
+                path[directory_length + 1u + length] = 0;
+                found = front_info_find(F, path, directory_length + 1u + length);
+                if (found == UINT32_MAX)
+                {
+                    const int base = front_directory_fd(F, d);
+                    *fd = base < 0 ? -1 : openat(base, (const char*)path + directory_length + 1u, O_RDONLY | O_CLOEXEC);
+                    if (*fd >= 0)
+                    {
+                        found = front_info_add(F, path, directory_length + 1u + length, d, directory_length + 1u, F->directory_system[d] != 0);
+                    }
+                }
+                searching = found == UINT32_MAX;
+            }
+        }
+        // Remembered, found or not.
+        const uint32_t name_offset = front_name_add(F, name, length);
+        if (name_offset != 0 && !F->bailed)
+        {
+            if ((F->include_count + 1u) * 2u > F->include_capacity)
+            {
+                // The table doubled: its entries placed again.
+                const uint32_t old_capacity = F->include_capacity;
+                const FrontIncludeEntry* const old = F->includes;
+                FrontIncludeEntry* const grown = (FrontIncludeEntry*)front_heap(F, (uint64_t)old_capacity * 2u * sizeof(FrontIncludeEntry), 64);
+                if (grown != NULL)
+                {
+                    for (uint32_t i = 0; i < old_capacity; i += 1)
+                    {
+                        if (old[i].hash != 0)
+                        {
+                            uint32_t to = (uint32_t)old[i].hash & (old_capacity * 2u - 1u);
+                            while (grown[to].hash != 0)
+                            {
+                                to = (to + 1u) & (old_capacity * 2u - 1u);
+                            }
+                            grown[to] = old[i];
+                        }
+                    }
+                    F->includes = grown;
+                    F->include_capacity = old_capacity * 2u;
+                }
+            }
+            at = (uint32_t)hash & (F->include_capacity - 1u);
+            while (F->includes[at].hash != 0)
+            {
+                at = (at + 1u) & (F->include_capacity - 1u);
+            }
+            F->includes[at] = (FrontIncludeEntry){ .hash = hash, .name = name_offset, .name_length = length, .context = context, .file = found != UINT32_MAX ? found + 1u : 0 };
+            F->include_count += 1;
+        }
+    }
+    return found;
+}
+
+// __has_include's answer.
+static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next)
+{
+    int fd = -1;
+    const uint32_t found = front_include_find(F, name, length, angled, next, &fd);
+    bool exists = found != UINT32_MAX;
+    if (fd >= 0)
+    {
+        // Found now: its bytes are read while the descriptor is open, for the include that is likely to follow.
+        exists = front_file_load(F, fd, found);
+        if (!exists)
+        {
+            front_bail(F, "a file __has_include found can't be read");
+        }
+    }
+    return exists;
+}
+
+// A file with #pragma once is one file whatever path reaches it: its device and inode identify it.
+static bool front_once_seen(TapeFront* F, uint32_t info_index)
+{
+    FrontFileInfo* const info = F->infos + info_index;
+    bool seen = info->once != 0;
+    if (!seen && F->any_once)
+    {
+        if (info->identified == 0)
+        {
+            struct stat status;
+            if (stat((const char*)(F->names + info->path), &status) == 0)
+            {
+                info->device = (uint64_t)status.st_dev;
+                info->inode = (uint64_t)status.st_ino;
+                info->identified = 1;
+            }
+        }
+        for (uint32_t i = 0; info->identified != 0 && i < F->info_count && !seen; i += 1)
+        {
+            FrontFileInfo* const other = F->infos + i;
+            if (other->once != 0 && i != info_index)
+            {
+                if (other->identified == 0)
+                {
+                    struct stat status;
+                    if (stat((const char*)(F->names + other->path), &status) == 0)
+                    {
+                        other->device = (uint64_t)status.st_dev;
+                        other->inode = (uint64_t)status.st_ino;
+                        other->identified = 1;
+                    }
+                }
+                seen = other->identified != 0 && other->device == info->device && other->inode == info->inode;
+            }
+        }
+    }
+    return seen;
+}
+
+// #include and #include_next: the name as the line spells it, or as its expansion does.
+static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool next)
+{
+    FrontCursor* const cursor = &file->cursor;
+    const uint8_t* q = cursor->cur;
+    while (front_is_blank(*q))
+    {
+        q += 1;
+    }
+    uint8_t name[BUSTER_FRONT_NAME_BYTES];
+    uint32_t length = 0;
+    bool angled = false;
+    bool ok = true;
+    if (*q == '"' || *q == '<')
+    {
+        const uint8_t close = *q == '"' ? '"' : '>';
+        const uint8_t* r = q + 1;
+        while (*r != close && *r != '\n' && *r != 0)
+        {
+            r += 1;
+        }
+        angled = *q == '<';
+        length = (uint32_t)(r - (q + 1));
+        ok = *r == close && length != 0 && length < sizeof(name);
+        if (ok)
+        {
+            memcpy(name, q + 1, length);
+            cursor->cur = r + 1;
+            ok = front_line_empty(F, cursor);
+        }
+    }
+    else
+    {
+        // A name the line's macros make: one string, or the spellings from < to > with no white space inside.
+        FrontLineRun run;
+        ok = front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line) && front_line_expand(F, (uint32_t)(at - F->text), &run);
+        if (ok)
+        {
+            const FrontTok* const toks = F->obuf + run.start;
+            if (run.count == 1 && toks[0].kind == TAPE_STRING && F->text[toks[0].spell] == '"')
+            {
+                length = front_spelling_length(F, toks[0].spell) - 2u;
+                ok = length != 0 && length < sizeof(name);
+                if (ok)
+                {
+                    memcpy(name, F->text + toks[0].spell + 1u, length);
+                }
+            }
+            else if (run.count >= 3 && toks[0].kind == TAPE_LT && toks[run.count - 1u].kind == TAPE_GT)
+            {
+                angled = true;
+                for (uint32_t i = 1; ok && i + 1u < run.count; i += 1)
+                {
+                    const uint32_t piece = front_spelling_length(F, toks[i].spell);
+                    ok = (i == 1 || (toks[i].flags & BUSTER_FRONT_TOK_SPACE) == 0) && length + piece < sizeof(name);
+                    if (ok)
+                    {
+                        memcpy(name + length, F->text + toks[i].spell, piece);
+                        length += piece;
+                    }
+                }
+                ok = ok && length != 0 && (toks[run.count - 1u].flags & BUSTER_FRONT_TOK_SPACE) == 0 && (toks[1].flags & BUSTER_FRONT_TOK_SPACE) == 0;
+            }
+            else
+            {
+                ok = false;
+            }
+            front_line_expand_end(F, &run);
+        }
+    }
+    if (!ok)
+    {
+        front_bail(F, "an #include the front doesn't take");
+    }
+    else
+    {
+        int fd = -1;
+        const uint32_t found = front_include_find(F, name, length, angled, next, &fd);
+        if (F->bailed)
+        {
+            if (fd >= 0)
+            {
+                (void)close(fd);
+            }
+        }
+        else if (found == UINT32_MAX)
+        {
+            front_bail(F, "an #include of a file the search doesn't find");
+        }
+        else
+        {
+            const FrontFileInfo* const info = F->infos + found;
+            const bool guarded = info->guard != 0 && front_macro_of(F, info->guard) != 0;
+            if (guarded || front_once_seen(F, found))
+            {
+                // Nothing of it would be read again.
+                if (fd >= 0)
+                {
+                    (void)close(fd);
+                }
+            }
+            else
+            {
+                bool loaded = info->loaded != 0;
+                if (!loaded)
+                {
+                    if (fd < 0)
+                    {
+                        fd = open((const char*)(F->names + info->path), O_RDONLY | O_CLOEXEC);
+                    }
+                    loaded = fd >= 0 && front_file_load(F, fd, found);
+                }
+                else if (fd >= 0)
+                {
+                    (void)close(fd);
+                }
+                if (!loaded)
+                {
+                    front_bail(F, "an included file that can't be read");
+                }
+                else
+                {
+                    front_file_enter(F, found, false);
+                }
+            }
+        }
+    }
+}
+
+// The top file's end: its conditionals must be closed; its guard, if it has one, is remembered.
+static void front_file_end(TapeFront* F)
+{
+    FrontFile* const file = F->files + (F->file_depth - 1u);
+    if (F->conditional_count != file->conditional_base)
+    {
+        front_bail(F, "a conditional without its #endif");
+    }
+    else
+    {
+        if (file->guard_state == BUSTER_FRONT_GUARD_CLOSED)
+        {
+            F->infos[file->info].guard = file->guard_candidate;
+        }
+        F->file_depth -= 1;
+        if (F->file_depth == 0)
+        {
+            F->unit_done = true;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Segments and their resolution into the tape.
+
+// The next segment of the unit's text lexed into the raw sink (after what it holds), with what lies before it run
+// first: the directive or the file's end the last segment stopped at. False when no token was added: the unit is at
+// its end, or it left the path. `inside`: an expansion is waiting for the tokens.
+static bool front_segment(TapeFront* F, bool inside)
+{
+    bool more = false;
+    bool looking = true;
+    while (looking && !F->bailed && !F->unit_done)
+    {
+        if (F->pending == FRONT_STOP_DIRECTIVE)
+        {
+            F->pending = FRONT_STOP_BUDGET;
+            front_directive(F, inside);
+        }
+        else if (F->pending == FRONT_STOP_END)
+        {
+            if (inside)
+            {
+                // A macro's invocation doesn't go on past its file (clang reads on into the including file).
+                if (F->file_depth > 1)
+                {
+                    front_bail(F, "a macro's invocation across a file's end");
+                }
+                looking = false;
+            }
+            else
+            {
+                F->pending = FRONT_STOP_BUDGET;
+                front_file_end(F);
+            }
+        }
+        else if (front_sink_reserve(F, &F->raw, F->raw.count + F->segment_target))
+        {
+            FrontFile* const file = F->files + (F->file_depth - 1u);
+            const uint32_t before = F->raw.count;
+            const FrontStop stop = front_lex_text(F, &file->cursor, before + F->segment_target);
+            F->segments += 1;
+            F->pending = (uint8_t)stop;
+            if (F->raw.count != before)
+            {
+                more = true;
+                looking = false;
+                // Tokens outside its #ifndef: the file has no guard.
+                if (file->guard_state != BUSTER_FRONT_GUARD_OPEN)
+                {
+                    file->guard_state = BUSTER_FRONT_GUARD_NONE;
+                }
+            }
+        }
+    }
+    return more;
+}
+
+// The macro whose name is raw token F->raw_pos, expanded into the tape.
+static void front_expand_hit(TapeFront* F, uint32_t text)
+{
+    FrontTok tok;
+    front_raw_token(F, F->raw_pos, &tok);
+    F->raw_pos += 1;
+    F->expansion_text = text;
+    const uint32_t m = front_kind_is_name(tok.kind) ? front_macro_of(F, tok.data) : 0;
+    if (m == 0)
+    {
+        front_emit(F, &tok);
+    }
+    else
+    {
+        front_engine_name(F, &tok, m);
+        bool running = true;
+        while (running && !F->bailed)
+        {
+            if (front_engine(F) == FRONT_ENGINE_NEED_RAW)
+            {
+                if (!front_segment(F, true))
+                {
+                    F->raw_dry = true;
+                }
+            }
+            else
+            {
+                running = false;
+            }
+        }
+        F->xbuf_count = 0;
+        F->obuf_count = 0;
+        F->range_count = 0;
+    }
+}
+
+// The raw segment into the tape: the tokens between two macros' names as they are, each macro expanded.
+static void front_resolve(TapeFront* F)
+{
+    F->raw_pos = 0;
+    F->raw_hit = 0;
+    F->record_hint = 0;
+    F->context_count = 0;
+    (void)front_context_push(F, BUSTER_FRONT_CONTEXT_RAW, 0, 0, 0, 0);
+    while (!F->bailed && F->raw_pos < F->raw.count)
+    {
+        while (F->raw_hit < F->raw.hit_count && F->raw.hits[F->raw_hit].index < F->raw_pos)
+        {
+            F->raw_hit += 1;
+        }
+        const bool hit = F->raw_hit < F->raw.hit_count;
+        const uint32_t next = hit ? F->raw.hits[F->raw_hit].index : F->raw.count;
+        const uint32_t run = next - F->raw_pos;
+        if (run != 0 && front_tape_reserve(F, run))
+        {
+            Tape* const tape = F->tape;
+            memcpy(tape->kinds + tape->count, F->raw.kinds + F->raw_pos, run);
+            memcpy(tape->data + tape->count, F->raw.data + F->raw_pos, (uint64_t)run * 4u);
+            tape->count += run;
+        }
+        F->raw_pos = next;
+        if (hit && !F->bailed)
+        {
+            const uint32_t text = F->raw.hits[F->raw_hit].text;
+            F->raw_hit += 1;
+            front_expand_hit(F, text);
+        }
+    }
+    F->raw.count = 0;
+    F->raw.record_count = 0;
+    F->raw.hit_count = 0;
+    F->raw_pos = 0;
+    F->raw_dry = false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The entry points.
+
+static uint32_t tape_refill(Tape* tape, uint32_t keep)
+{
+    TapeFront* const F = tape_front_of(tape);
+    const uint32_t from = keep < tape->count ? keep : tape->count;
+    const uint32_t kept = tape->count - from;
+    if (from != 0 && kept != 0)
+    {
+        memmove(tape->kinds, tape->kinds + from, kept);
+        memmove(tape->data, tape->data + from, (uint64_t)kept * 4u);
+    }
+    tape->count = kept;
+    const uint64_t target = (uint64_t)kept + F->window_target;
+    while (tape->count < target && !F->unit_done && !F->bailed)
+    {
+        if (front_segment(F, false))
+        {
+            front_resolve(F);
+        }
+    }
+    if ((F->unit_done || F->bailed) && (tape->count == 0 || tape->kinds[tape->count - 1u] != TAPE_EOF) && (tape->count < tape->capacity || front_tape_reserve(F, 1)))
+    {
+        tape->kinds[tape->count] = TAPE_EOF;
+        tape->data[tape->count] = 0;
+        tape->count += 1;
+    }
+    memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
+    tape->tokens += tape->count - kept;
+    return tape->count;
+}
+
+// A text the front makes itself (the predefines given as text, the command line's macros), entered as a file.
+static bool front_synthetic(TapeFront* F, const char* name, const char* bytes, uint64_t length)
+{
+    bool ok = false;
+    const uint32_t info = front_info_add(F, (const uint8_t*)name, (uint32_t)strlen(name), UINT32_MAX, 0, true);
+    const uint32_t offset = info != UINT32_MAX && length < (UINT64_C(1) << 30) ? front_text_alloc(F, length) : 0;
+    if (offset != 0)
+    {
+        memcpy(F->text + offset, bytes, length);
+        F->infos[info].text = offset;
+        F->infos[info].text_length = (uint32_t)length;
+        F->infos[info].loaded = 1;
+        front_file_enter(F, info, true);
+        ok = !F->bailed;
+    }
+    return ok;
+}
+
+// A file named by the command line (the predefines' file, a forced include, the main file when it can't be mapped).
+static bool front_named_file(TapeFront* F, const char* path, bool system, bool synthetic)
+{
+    bool ok = false;
+    const uint32_t length = (uint32_t)strlen(path);
+    uint32_t info = front_info_find(F, (const uint8_t*)path, length);
+    if (info == UINT32_MAX)
+    {
+        info = front_info_add(F, (const uint8_t*)path, length, UINT32_MAX, 0, system);
+    }
+    if (info != UINT32_MAX)
+    {
+        ok = F->infos[info].loaded != 0;
+        if (!ok)
+        {
+            const int fd = open(path, O_RDONLY | O_CLOEXEC);
+            ok = fd >= 0 && front_file_load(F, fd, info);
+        }
+        if (ok)
+        {
+            front_file_enter(F, info, synthetic);
+            ok = !F->bailed;
+        }
+    }
+    return ok;
+}
+
+// A test's knob: the new tokens a refill aims for and the raw tokens a segment stops at.
+static void tape_front_window(Tape* tape, uint32_t window_tokens, uint32_t segment_tokens)
+{
+    TapeFront* const F = tape_front_of(tape);
+    F->window_target = window_tokens != 0 ? window_tokens : 1;
+    F->segment_target = segment_tokens != 0 ? segment_tokens : 1;
+}
+
+static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* request)
+{
+    memset(tape, 0, sizeof(*tape));
+    tape->arena = arena;
+    bool ok = request != NULL && request->input_path != NULL;
+    if (ok && request->dependencies != NULL)
+    {
+        // The files the unit read aren't collected yet.
+        tape->bail = "dependency output";
+        ok = false;
+    }
+    // The main file: its size sets the tables' first sizes, and its mapping is the span's start.
+    const int main_fd = ok ? open(request->input_path, O_RDONLY | O_CLOEXEC) : -1;
+    struct stat status;
+    ok = ok && main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
+    const uint64_t main_size = ok ? (uint64_t)status.st_size : 0;
+    // The identifier table starts 2 MB aligned in the arena, so that its slots can be a huge page.
+    if (ok)
+    {
+        const uint64_t misaligned = ((uint64_t)(uintptr_t)arena->base + arena->used) & (BUSTER_FRONT_HUGE - 1u);
+        ok = misaligned == 0 || tape_arena_span(arena, BUSTER_FRONT_HUGE - misaligned) != NULL;
+    }
+    uint32_t slots = 8192;
+    while ((uint64_t)slots * 320u < main_size)
+    {
+        slots *= 2u;
+    }
+    ok = ok && tape_idents_init(&tape->idents, arena, slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+    uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
+    ok = ok && span != NULL;
+    TapeFront* F = NULL;
+    if (ok)
+    {
+        // The span from a huge page's boundary: a page of padding, the main file, then the heap from the next
+        // boundary. The state itself is the heap's first block.
+        span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
+        const uint64_t main_offset = BUSTER_TAPE_PAGE;
+        const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
+        if (!request->avoid_huge_pages)
+        {
+            (void)madvise(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, MADV_HUGEPAGE);
+            (void)madvise(tape->idents.slots, (((uint64_t)slots * sizeof(TapeSlot)) + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u), MADV_HUGEPAGE);
+        }
+        if (main_size != 0)
+        {
+            ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+        }
+        F = (TapeFront*)(span + ((heap_start + 63u) & ~UINT64_C(63)));
+        if (ok)
+        {
+            F->tape = tape;
+            F->arena = arena;
+            F->request = request;
+            F->text = span;
+            F->heap_used = ((heap_start + 63u) & ~UINT64_C(63)) + sizeof(TapeFront);
+            F->heap_limit = BUSTER_FRONT_SPAN_BYTES;
+            F->main_offset = (uint32_t)main_offset;
+            tape->front = F;
+            // A NUL in the text would end it early: such a file isn't this path's.
+            ok = main_size == 0 || memchr(span + main_offset, 0, main_size) == NULL;
+        }
+    }
+    if (main_fd >= 0)
+    {
+        (void)close(main_fd);
+    }
+    if (ok)
+    {
+        front_tables(F);
+        F->window_target = BUSTER_FRONT_WINDOW_TOKENS;
+        F->segment_target = BUSTER_FRONT_SEGMENT_TOKENS;
+        F->include_capacity = 512;
+        F->includes = (FrontIncludeEntry*)front_heap(F, (uint64_t)F->include_capacity * sizeof(FrontIncludeEntry), 64);
+        F->names_used = 1;
+        // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
+        const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+        ok = F->includes != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
+             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 4u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
+             front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
+             front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
+             front_reserve(F, &F->obuf, &F->obuf_capacity, 0, 4096, sizeof(FrontTok), 0) && front_reserve(F, &F->contexts, &F->context_capacity, 0, 64, sizeof(FrontContext), 0) &&
+             front_reserve(F, &F->frames, &F->frame_capacity, 0, 32, sizeof(FrontFrame), 0) && front_reserve(F, &F->ranges, &F->range_capacity, 0, 256, 4, 0) &&
+             front_reserve(F, &tape->numbers, &tape->number_capacity, 0, scale / 4u + 256u, sizeof(TapeNumber), 0) &&
+             front_reserve(F, &tape->strings, &tape->string_capacity, 0, scale + 256u, sizeof(TapeString), 0) &&
+             front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, 0, (uint64_t)scale * 16u + 4096u, 1, 64) &&
+             front_reserve(F, &F->infos, &F->info_capacity, 0, 256, sizeof(FrontFileInfo), 0) && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 1024, sizeof(FrontTok), 0) &&
+             front_reserve(F, &F->parameter_ids, &F->parameter_capacity, 0, 1024, 4, 0);
+        F->macro_count = 1;
+    }
+    if (ok)
+    {
+        TapeIdents* const idents = &tape->idents;
+        F->id_defined = tape_intern(idents, "defined", 7);
+        F->id_va_args = tape_intern(idents, "__VA_ARGS__", 11);
+        F->id_va_opt = tape_intern(idents, "__VA_OPT__", 10);
+        static const struct { const char* name; uint32_t builtin; } builtins[] = {
+            { "__FILE__", FRONT_BUILTIN_FILE },
+            { "__LINE__", FRONT_BUILTIN_LINE },
+            { "__COUNTER__", FRONT_BUILTIN_COUNTER },
+            { "__DATE__", FRONT_BUILTIN_DATE },
+            { "__TIME__", FRONT_BUILTIN_TIME },
+            { "__BASE_FILE__", FRONT_BUILTIN_BASE_FILE },
+            { "__FILE_NAME__", FRONT_BUILTIN_FILE_NAME },
+            { "__INCLUDE_LEVEL__", FRONT_BUILTIN_INCLUDE_LEVEL },
+            { "__TIMESTAMP__", FRONT_BUILTIN_UNSUPPORTED },
+            { "__has_include", FRONT_BUILTIN_HAS_INCLUDE },
+            { "__has_include_next", FRONT_BUILTIN_HAS_INCLUDE_NEXT },
+            { "_Pragma", FRONT_BUILTIN_PRAGMA },
+            { "__has_attribute", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_ATTRIBUTE },
+            { "__has_builtin", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_BUILTIN },
+            { "__has_feature", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_FEATURE },
+            { "__has_extension", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_EXTENSION },
+            { "__has_c_attribute", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_C_ATTRIBUTE },
+            { "__has_declspec_attribute", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_DECLSPEC_ATTRIBUTE },
+            { "__has_constexpr_builtin", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_HAS_CONSTEXPR_BUILTIN },
+            { "__is_target_arch", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_ARCH },
+            { "__is_target_vendor", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_VENDOR },
+            { "__is_target_os", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_OS },
+            { "__is_target_environment", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_ENVIRONMENT },
+            { "__is_target_variant_os", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_VARIANT_OS },
+            { "__is_target_variant_environment", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_IS_TARGET_VARIANT_ENVIRONMENT },
+            { "__building_module", FRONT_BUILTIN_QUERY + C_DIRECT_QUERY_BUILDING_MODULE },
+        };
+        ok = F->id_defined != 0 && F->id_va_args != 0 && F->id_va_opt != 0;
+        for (uint32_t i = 0; ok && i < sizeof(builtins) / sizeof(builtins[0]); i += 1)
+        {
+            ok = front_builtin_add(F, builtins[i].name, builtins[i].builtin);
+        }
+        for (uint32_t i = 0; ok && i < request->directory_count && i < BUSTER_FRONT_DIRECTORIES; i += 1)
+        {
+            F->directories[i] = request->directories[i];
+            F->directory_lengths[i] = (uint32_t)strlen(request->directories[i]);
+            F->directory_system[i] = request->directory_system != NULL && request->directory_system[i] != 0;
+            F->directory_fds[i] = -2;
+            F->directory_count = i + 1u;
+        }
+        ok = ok && request->directory_count <= BUSTER_FRONT_DIRECTORIES;
+        F->angled_first = request->angled_first <= F->directory_count ? request->angled_first : F->directory_count;
+    }
+    // The unit's texts, entered last first: the main file at the bottom of the stack, the predefines on top.
+    if (ok)
+    {
+        const uint32_t path_length = (uint32_t)strlen(request->input_path);
+        const uint32_t info = front_info_add(F, (const uint8_t*)request->input_path, path_length, UINT32_MAX, 0, false);
+        ok = info != UINT32_MAX;
+        if (ok)
+        {
+            F->infos[info].text = F->main_offset;
+            F->infos[info].text_length = (uint32_t)main_size;
+            F->infos[info].loaded = 1;
+            front_file_enter(F, info, false);
+        }
+    }
+    for (uint32_t i = request != NULL ? request->include_count : 0; ok && i > 0; i -= 1)
+    {
+        const char* const path = request->includes[i - 1u];
+        if (path != NULL && path[0] != 0)
+        {
+            ok = front_named_file(F, path, false, false);
+        }
+    }
+    if (ok && request->macro_count != 0)
+    {
+        uint64_t bytes = 16;
+        for (uint32_t i = 0; i < request->macro_count; i += 1)
+        {
+            bytes += request->macros[i] != NULL ? strlen(request->macros[i]) + 16u : 0;
+        }
+        char* const text = (char*)front_heap(F, bytes, 16);
+        uint64_t n = 0;
+        ok = text != NULL;
+        for (uint32_t i = 0; ok && i < request->macro_count; i += 1)
+        {
+            const char* const macro = request->macros[i];
+            if (macro != NULL && macro[0] == 'D')
+            {
+                const char* const equal = strchr(macro + 1, '=');
+                const size_t name_length = equal != NULL ? (size_t)(equal - (macro + 1)) : strlen(macro + 1);
+                n += (uint64_t)snprintf(text + n, bytes - n, "#define %.*s %s\n", (int)name_length, macro + 1, equal != NULL ? equal + 1 : "1");
+            }
+            else if (macro != NULL && macro[0] == 'U')
+            {
+                n += (uint64_t)snprintf(text + n, bytes - n, "#undef %s\n", macro + 1);
+            }
+        }
+        ok = ok && front_synthetic(F, "<command line>", text, n);
+    }
+    if (ok)
+    {
+        char text[64];
+        const int length = snprintf(text, sizeof(text), "#define __FLT_EVAL_METHOD__ %u\n", request->flt_eval_method);
+        ok = front_synthetic(F, "<built-in>", text, (uint64_t)length);
+    }
+    if (ok && request->predefines_path != NULL)
+    {
+        ok = front_named_file(F, request->predefines_path, true, true);
+    }
+    else if (ok && request->predefines_text != NULL && request->predefines_length != 0)
+    {
+        ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length);
+    }
+    if (!ok && tape->bail == NULL)
+    {
+        tape->bail = "the front's setup or the input";
+    }
+    return ok;
+}
+
+static void tape_front_close(Tape* tape)
+{
+    TapeFront* const F = tape_front_of(tape);
+    if (F != NULL)
+    {
+        for (uint32_t i = 0; i < F->directory_count; i += 1)
+        {
+            if (F->directory_fds[i] >= 0)
+            {
+                (void)close(F->directory_fds[i]);
+                F->directory_fds[i] = -2;
+            }
+        }
+    }
+}
+
+#endif
