@@ -1342,11 +1342,12 @@ struct FastMacroText
 
 // What a scan found that the direct path leaves to the full pipeline wherever it stands (FastScan.leave): a universal
 // character name's backslash outside comments and literals, a raw string literal's opening quote (#3600), a block
-// comment the file's end cuts.
+// comment the file's end cuts, a lone carriage return anywhere (#3719: fast_lone_return).
 #define BUSTER_FSCAN_LEAVE_UCN        0x01u
 #define BUSTER_FSCAN_LEAVE_RAW        0x02u
 #define BUSTER_FSCAN_LEAVE_COMMENT    0x04u
 #define BUSTER_FSCAN_LEAVE_SPLICE     0x08u
+#define BUSTER_FSCAN_LEAVE_RETURN     0x10u
 
 typedef struct FastScanState FastScanState;
 struct FastScanState
@@ -1371,6 +1372,8 @@ struct FastScan
     FastScanState state;     // what the blocks before end_block leave it
     uint32_t doubts[BUSTER_FSCAN_DOUBTS];
     uint32_t doubt_count;    // BUSTER_FSCAN_DOUBTS + 1: more than the list holds
+    uint64_t returns_read;   // the bytes before it are read for lone carriage returns (#3719): by the scan's blocks,
+                             // or by fast_lone_return where a scan starts after it; the rest when the file is done
     uint8_t leave;           // BUSTER_FSCAN_LEAVE_*
     bool valid;              // the words are this file's (false until its first scan)
     bool bol_lower;          // a line starts at `lower`: only blanks and comments stand between it and its line's start
@@ -1670,6 +1673,8 @@ struct FastPP
 
     // Current source state
     uint32_t counter_val;
+    // How many __LINE__ the compile has expanded (#3734): a condition over several lines leaves where it expanded one.
+    uint32_t line_uses;
     const char* base_file;
     bool bailout;
     const char* bailout_reason;
@@ -2653,6 +2658,28 @@ static __attribute__((noinline)) void fast_scan_hashes(FastScan* scan, const uin
     }
 }
 
+// A lone carriage return (#3719): a '\r' with no '\n' after it. clang's lexer and the full pipeline's end a line there,
+// count it and end a line comment at it, where the direct path's readers take it for a blank, so a file that holds one
+// anywhere (code, comments, literals, skipped groups) leaves the direct path; "\r\n" is one newline, and stays. Whether
+// bytes [from, to) of `text`, `size` bytes, hold one: 64 a step, each '\r' against the byte after it by a load one
+// further on, the file's last byte against none. Reads no byte at or past `size`.
+static inline bool fast_lone_return(const uint8_t* text, uint64_t size, uint64_t from, uint64_t to)
+{
+    const __m512i v_return = _mm512_set1_epi8('\r');
+    const __m512i v_newline = _mm512_set1_epi8('\n');
+    uint64_t lone = 0;
+    for (uint64_t at = from; lone == 0 && at < to; at += 64u)
+    {
+        const uint64_t left = to - at;
+        const uint64_t after = size - at - 1u;
+        const __mmask64 here = left >= 64u ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), (uint32_t)left);
+        const __mmask64 next = after >= 64u ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), (uint32_t)after);
+        const uint64_t returns = _mm512_mask_cmpeq_epi8_mask(here, _mm512_maskz_loadu_epi8(here, (const void*)(text + at)), v_return);
+        lone = _mm512_mask_cmpneq_epi8_mask(returns, _mm512_maskz_loadu_epi8(next, (const void*)(text + at + 1u)), v_newline);
+    }
+    return lone != 0;
+}
+
 // A block read by the byte machine: what it leaves the next block, its two words, its '#' in code, its apostrophes
 // that C23 may read as digit separators, and what it found that leaves the direct path.
 typedef struct FastScanBlock FastScanBlock;
@@ -2683,7 +2710,7 @@ static __attribute__((noinline)) FastScanBlock fast_scan_block_bytes(const uint8
     uint64_t close_pending = 0;
     uint64_t open_top = 0;
     uint64_t escaped = 0;
-    uint32_t leave = 0;
+    uint32_t leave = from < count && fast_lone_return(text, size, base + from, base + count) ? BUSTER_FSCAN_LEAVE_RETURN : 0u;
     uint32_t i = from;
     // The '*' of a "/*" whose '/' was the block before's last byte closes nothing.
     bool skip_star = (entry.rare & BUSTER_FSCAN_OPEN_TOP) != 0;
@@ -2811,18 +2838,22 @@ struct FastScanCommon
     uint64_t block_out;      // a block comment goes on after the block
     uint64_t unusual;        // not 0: the block is the rare part's
     uint64_t conflict;       // a "*/" shares its '/' or its '*' with a "/*" of this block
+    uint64_t returns;        // the lone carriage returns (fast_lone_return), comments' and literals' too
 };
 
 // A block comment is set by the '/' of "/*" and reset by the '/' of "*/", whatever came before: an add of the opens to
 // every byte that is no reset carries the set through the bytes up to the reset, and across blocks by its carry. The
-// bytes one further on (v_next) give each byte's successor, so that no bit crosses a block's end by a shift.
+// bytes one further on (v_next) give each byte's successor, so that no bit crosses a block's end by a shift. A '\r'
+// whose successor is no '\n' sends the block to the rare part wherever it stands; "\r\n" doesn't.
 static inline __attribute__((always_inline)) FastScanCommon fast_scan_common(__m512i v, __m512i v_next, __m512i v_slash, __m512i v_star, __m512i v_rare_lo,
-                                                                            __m512i v_rare_hi, uint64_t in_block_carry, uint64_t close_pending)
+                                                                            __m512i v_rare_hi, __m512i v_return, __m512i v_newline, uint64_t in_block_carry,
+                                                                            uint64_t close_pending)
 {
     const uint64_t slash = _mm512_cmpeq_epi8_mask(v, v_slash);
     const uint64_t star = _mm512_cmpeq_epi8_mask(v, v_star);
     const uint64_t slash_next = _mm512_cmpeq_epi8_mask(v_next, v_slash);
     const uint64_t star_next = _mm512_cmpeq_epi8_mask(v_next, v_star);
+    const uint64_t returns = _mm512_mask_cmpneq_epi8_mask(_mm512_cmpeq_epi8_mask(v, v_return), v_next, v_newline);
     const __m512i rare_bytes = _mm512_permutex2var_epi8(v_rare_lo, v, v_rare_hi);
     const uint64_t rare = _mm512_test_epi8_mask(rare_bytes, rare_bytes);
     const uint64_t opens = slash & star_next;
@@ -2842,8 +2873,9 @@ static inline __attribute__((always_inline)) FastScanCommon fast_scan_common(__m
         .line_opens = line_opens,
         // (The add's carry by compares: of the two words, and of the carry into a word of ones.)
         .block_out = (uint64_t)(partial < opens) | ((uint64_t)(partial == ~UINT64_C(0)) & in_block_carry),
-        .unusual = (rare & ~in_block) | line_opens | conflict,
+        .unusual = (rare & ~in_block) | line_opens | conflict | returns,
         .conflict = conflict,
+        .returns = returns,
     };
 }
 
@@ -2914,6 +2946,8 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
     const __m512i v_rare_hi = _mm512_load_si512((const void*)(fast_scan_rare + 64));
     const __m512i v_slash = _mm512_set1_epi8('/');
     const __m512i v_star = _mm512_set1_epi8('*');
+    const __m512i v_return = _mm512_set1_epi8('\r');
+    const __m512i v_newline = _mm512_set1_epi8('\n');
     const uint64_t odd_bits = UINT64_C(0xAAAAAAAAAAAAAAAA);
     uint64_t in_block_carry = state->in_block;
     uint64_t close_pending = state->close_pending;
@@ -2932,7 +2966,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             while (left != 0)
             {
                 const FastScanCommon c = fast_scan_common(_mm512_loadu_si512((const void*)p), _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo,
-                                                          v_rare_hi, in_block_carry, close_pending);
+                                                          v_rare_hi, v_return, v_newline, in_block_carry, close_pending);
                 const uint64_t open_top = c.real_opens >> 63;
                 if (__builtin_expect(c.unusual != 0, 0))
                 {
@@ -2960,7 +2994,10 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
         {
             const uint8_t* const p = text + b * 64u;
             const __m512i v = _mm512_loadu_si512((const void*)p);
-            const FastScanCommon c = fast_scan_common(v, _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
+            const FastScanCommon c = fast_scan_common(v, _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo, v_rare_hi, v_return, v_newline,
+                                                      in_block_carry, close_pending);
+            // A lone carriage return leaves (#3719); the block is read on, as for the other leaves.
+            scan->leave |= c.returns != 0 ? BUSTER_FSCAN_LEAVE_RETURN : 0u;
             const uint64_t quote = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
             const uint64_t apostrophe = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
             const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
@@ -3219,6 +3256,9 @@ static __attribute__((noinline)) bool fast_scan_step(FastScan* scan, const uint8
     scan->state = state;
     scan->end_block = (uint32_t)b;
     scan->ended = b == total;
+    // The blocks read the bytes from `lower` on for lone carriage returns, past the ones read before where they reach.
+    const uint64_t read_to = (uint64_t)b * 64u < size ? (uint64_t)b * 64u : size;
+    scan->returns_read = scan->lower <= scan->returns_read && read_to > scan->returns_read ? read_to : scan->returns_read;
     // The pair after the last block: a literal that is open there goes on, as far as its token's reader may know.
     uint64_t* const after = fast_scan_words(scan, b);
     after[0] = 0;
@@ -3269,7 +3309,8 @@ static inline uint64_t fast_scan_limit(FastScan* scan, uint64_t size, uint64_t a
 // What a scan found that leaves the direct path (FastScan.leave).
 static __attribute__((cold, noinline)) void fast_pp_scan_leave(FastPP* pp, const FastScan* scan)
 {
-    fast_pp_bail(pp, (scan->leave & BUSTER_FSCAN_LEAVE_RAW) != 0 ? "raw string literal" :
+    fast_pp_bail(pp, (scan->leave & BUSTER_FSCAN_LEAVE_RETURN) != 0 ? "lone carriage return" :
+                     (scan->leave & BUSTER_FSCAN_LEAVE_RAW) != 0 ? "raw string literal" :
                      (scan->leave & BUSTER_FSCAN_LEAVE_UCN) != 0 ? "universal character name" :
                      (scan->leave & BUSTER_FSCAN_LEAVE_SPLICE) != 0 ? "line comment spliced with blanks" : "unterminated block comment");
 }
@@ -3288,6 +3329,14 @@ static FastScan* fast_pp_scan_at(FastPP* pp, FastIncludeFile* f, uint64_t at, bo
         const bool goes_on = scan->valid && at >= scan->lower && block == scan->end_block && (at & 63u) == 0 && scan->state.in_block == 0 && scan->state.rare == 0;
         if (!goes_on)
         {
+            // The bytes before `at` that no scan read, where a reader passed them (a token or a skip past a scan's end):
+            // read for lone carriage returns here, so that the new scan's blocks go on from what was read (#3719).
+            const uint64_t read = scan->returns_read;
+            if (__builtin_expect(at > read, 0))
+            {
+                scan->leave |= fast_lone_return(f->base, (uint64_t)(f->end - f->base), read, at) ? BUSTER_FSCAN_LEAVE_RETURN : 0u;
+                scan->returns_read = at;
+            }
             fast_scan_start(scan, at, at_bol);
         }
         (void)fast_scan_step(scan, f->base, (uint64_t)(f->end - f->base), at, pp->raw_strings, pp->c23);
@@ -3894,6 +3943,13 @@ static void fast_pp_pop_file(FastPP* pp)
         if (f->cond_base != pp->cond_depth)
         {
             fast_pp_bail(pp, "unmatched #if in file");
+        }
+        // The bytes no scan read for lone carriage returns (#3719): the tail fast_lex_one lexes, a small file whole,
+        // what a reader passed after the last scan's end.
+        const uint64_t size = (uint64_t)(f->end - f->base);
+        if (!pp->bailout && f->scan.returns_read < size && fast_lone_return(f->base, size, f->scan.returns_read, size))
+        {
+            fast_pp_bail(pp, "lone carriage return");
         }
         if (f->guard_state == 4u && f->guard_ident != 0)
         {
@@ -4559,6 +4615,7 @@ static bool fast_pp_try_expand_nonfunc(FastPP* pp, FastTok tok, bool nested, Fas
         const FastIncludeFile* cur = pp->file_depth > 0 ? pp->files + (pp->file_depth - 1u) : NULL;
         if (ie->pp_kw == FPP_KW_LINE_MACRO)
         {
+            pp->line_uses += 1u;
             *out_replacement = (FastTok){ .kind = FTOK_INT_LIT, .flags = tok.flags, .data = cur != NULL ? cur->line : 1u };
             return true;
         }
@@ -6693,15 +6750,24 @@ static bool fast_pp_eval_if_line(FastPP* pp, FastIncludeFile* f)
 {
     FastTok raw[512 + 16];
     FastTok expanded[1024];
+    const uint32_t first_line = f->line;
     uint32_t rc = fast_pp_read_line(pp, f, raw, 512u);
     if (rc > 512u)
     {
         fast_pp_bail(pp, "long #if line");
         rc = 512u;
     }
-    fast_pp_skip_to_eol(pp, f);
+    // #3734: __LINE__ in the condition is the directive's line, so the condition is expanded before the newline that
+    // ends it is counted (the expansion reads no text). A condition over several physical lines (a splice, a comment
+    // with a newline) would need the line of each token, which the reader doesn't keep: it leaves where it expanded one.
+    const uint32_t line_uses = pp->line_uses;
     uint32_t ec = 0;
     fast_pp_expand_buffer(pp, raw, rc, expanded, 1024u, &ec, true);
+    if (pp->line_uses != line_uses && f->line != first_line)
+    {
+        fast_pp_bail(pp, "__LINE__ in a condition over several lines");
+    }
+    fast_pp_skip_to_eol(pp, f);
     return !pp->bailout && fast_pp_eval_if_expr(pp, expanded, ec);
 }
 
