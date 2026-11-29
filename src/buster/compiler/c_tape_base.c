@@ -677,7 +677,8 @@ typedef enum TapeNumberType
     TAPE_NUMBER_ULLONG,
     TAPE_NUMBER_FLOAT,     // bits: the float's, in the low 32
     TAPE_NUMBER_DOUBLE,    // bits: the double's
-    TAPE_NUMBER_LDOUBLE    // bits: the value as a double's; its spelling is at `text` for a consumer that wants every bit
+    TAPE_NUMBER_LDOUBLE,   // bits: the value as a double's; its spelling is at `text` for a consumer that wants every bit
+    TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
 } TapeNumberType;
 
 typedef struct TapeNumber TapeNumber;
