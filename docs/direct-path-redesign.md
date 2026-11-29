@@ -519,6 +519,13 @@ today's front misreads, by clang's reading of the same text:
 - C23: a quote after a name's character in a skipped group leaves only where the rest of its line holds what one of
   the two readings hides; today's also leaves at an escaped backslash after it.
 
+A lone carriage return, a `\r` with no `\n` after it, ends a line for clang and the full pipeline (they count it,
+and a line comment ends there) where both fronts read it as a blank: a unit with one anywhere leaves the direct path
+([#3719](https://github.com/buster14a/buster/issues/3719)). Pass A's common part takes a `\r` against the byte after
+it, three mask operations a block, so that a block with a lone one goes to the rare part, which leaves, and `"\r\n"`
+stays on the common loop; the byte machine reads its blocks for one; and the bytes no scan reads (a file's last
+bytes, a small file whole, what a reader passed after a scan's end) are read for one when the file is done.
+
 What a file's last bytes are is the one place where the two fronts differ by design: `fast_lex_one` takes the last
 79 to 142 bytes (the windows end at a block's first byte) where today's takes 79, and what a macro's call or a `##`
 at a line's start there becomes follows `fast_lex_one`'s path in both.
