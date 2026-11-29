@@ -770,26 +770,6 @@ static IdentId intern_insert(InternTable* table, const uint8_t* bytes, uint32_t 
     return result;
 }
 
-// The bucket already compared the first twelve bytes. Confirm the rest only after
-// the lengths agree, without accessing either spelling past its declared end.
-static bool intern_record_suffix_equal(const uint8_t* a, const uint8_t* b, uint32_t length)
-{
-    uint32_t at = BUSTER_INTERN_PREFIX_BYTES;
-    while (at < length)
-    {
-        const uint32_t width = length - at < 64 ? length - at : 64;
-        const uint64_t active = _bzhi_u64(~0ull, width);
-        const __m512i source = _mm512_maskz_loadu_epi8(active, a + at);
-        const __m512i record = _mm512_maskz_loadu_epi8(active, b + at);
-        if (_mm512_cmpneq_epi8_mask(source, record) != 0)
-        {
-            return false;
-        }
-        at += width;
-    }
-    return true;
-}
-
 // The id of a spelling with `hash`, or 0 if it is absent: each bucket's prefix matches in order (a short spelling is
 // found by its prefix alone; a longer one is confirmed against its record), until a bucket with an empty slot.
 static IdentId intern_find_hashed(const InternTable* table, const uint8_t* bytes, uint32_t length, uint64_t hash)
@@ -806,7 +786,7 @@ static IdentId intern_find_hashed(const InternTable* table, const uint8_t* bytes
         {
             const IdentId id = intern_slot_id(bucket_bytes, (uint32_t)__builtin_ctz(matches));
             if (length <= BUSTER_INTERN_SHORT_LENGTH ||
-                (table->spans[id].length == length && intern_record_suffix_equal(table->records + table->spans[id].offset, bytes, length)))
+                (table->spans[id].length == length && memcmp(table->records + table->spans[id].offset, bytes, length) == 0))
             {
                 result = id;
                 done = true;
