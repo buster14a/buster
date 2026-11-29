@@ -142,12 +142,14 @@ static const uint8_t x86_zen5_gpr_order[BUSTER_X86_COST_POOL] = {
 };
 
 // How a case's memory slots and registers start: the element of its floating-point operation, and whether its
-// constant sources are additive identities (0.0) or multiplicative ones (1.0). Integers are 3.
+// constant sources are additive identities (0.0) or multiplicative ones (1.0). Integers are 3; packed integer/float
+// conversions use zero, whose bits are a fixed point in both interpretations of the chain.
 typedef enum X86CostFill
 {
     X86_COST_FILL_INTEGER,
     X86_COST_FILL_FLOAT,
     X86_COST_FILL_DOUBLE,
+    X86_COST_FILL_ZERO,
 } X86CostFill;
 
 typedef struct X86CostShape X86CostShape;
@@ -372,6 +374,12 @@ static void x86_zen5_fill_of(const X86Effects* effects, X86CostShape* shape)
             break;
     }
     shape->fill = !floating ? X86_COST_FILL_INTEGER : effects->width == 8 ? X86_COST_FILL_DOUBLE : X86_COST_FILL_FLOAT;
+    // A packed conversion's result feeds the next conversion as raw bits in the same register file. Zero keeps both
+    // integer/float directions exact and quiet. Starting a float-to-int chain at 1.0 would feed bits(1), a subnormal,
+    // into its second operation; an int-to-float chain would eventually round. Scalar conversions keep their fixtures.
+    const bool conversion = effects->operation == X86_OPERATION_INT_TO_FLOAT || effects->operation == X86_OPERATION_FLOAT_TO_INT;
+    const bool packed = x86_zen5_file(shape->description->reg) == X86_COST_FILE_VECTOR && x86_zen5_file(shape->description->rm) == X86_COST_FILE_VECTOR;
+    shape->fill = conversion && packed ? X86_COST_FILL_ZERO : shape->fill;
     shape->additive = effects->operation == X86_OPERATION_FADD || effects->operation == X86_OPERATION_FSUB || effects->operation == X86_OPERATION_FMA;
 }
 
@@ -480,7 +488,7 @@ static void x86_zen5_shape(uint32_t form, uint32_t operands, X86CostShape* shape
         uint64_t reads = 0;
         uint64_t writes = 0;
         uint16_t opmasks = 0;
-        x86_instructions_effects_opmasks_scalar(&sample, 1, &reads, &writes, &opmasks);
+        x86_instructions_effects_opmasks(&sample, 1, &reads, &writes, &opmasks);
         merged = (reads & BUSTER_X86_RESOURCE_VECTOR(1)) != 0;
     }
     shape->lea = effects->operation == X86_OPERATION_LEA;
@@ -557,7 +565,7 @@ static void x86_zen5_shape(uint32_t form, uint32_t operands, X86CostShape* shape
         // LEA's address registers are its sources: the base by CHAIN_RM, the index by CHAIN_INDEX.
         if (shape->lea)
         {
-            experiments |= 1u << X86_COST_CHAIN_RM;
+            experiments |= operands != X86_COST_LEA_INDEX_DISP ? 1u << X86_COST_CHAIN_RM : 0;
             experiments |= operands != X86_COST_LEA_BASE ? 1u << X86_COST_CHAIN_INDEX : 0;
         }
         // The address chain needs a register or flags result to feed back into the base.
@@ -677,6 +685,12 @@ static void x86_zen5_address(const X86CostShape* shape, X86Instruction* record, 
         case X86_COST_LEA_INDEX:
             record->mode = BUSTER_X86_MEMORY_BASE_INDEX(0);
             record->index = index;
+            break;
+        case X86_COST_LEA_INDEX_DISP:
+            record->rm = 0;
+            record->mode = BUSTER_X86_MEMORY_INDEX(3);
+            record->index = index;
+            record->displacement = 4660;
             break;
         case X86_COST_LEA_SCALED:
             record->mode = BUSTER_X86_MEMORY_BASE_INDEX(3);
@@ -1176,6 +1190,15 @@ static void x86_zen5_x87_unit(const X86CostShape* shape, X86CostExperiment exper
             x86_zen5_push(builder, record);
             x86_zen5_helper(builder, pop);
             break;
+        case X86_FORM_FST_ST:
+            // The retained private store writes ST(0) to itself.
+            x86_zen5_push(builder, record);
+            break;
+        case X86_FORM_FXCH_ST:
+            // Exchange occupied registers, as at a retained private reload.
+            record.rm = (uint8_t)(1 + i % 4);
+            x86_zen5_push(builder, record);
+            break;
         case X86_FORM_FSTP_ST:
             x86_zen5_helper(builder, push);
             record.rm = (uint8_t)(k + 1);
@@ -1364,6 +1387,7 @@ static int64_t x86_zen5_fill_bits(const X86CostShape* shape)
     int64_t bits = 3;
     bits = shape->fill == X86_COST_FILL_FLOAT ? INT64_C(0x3f8000003f800000) : bits;
     bits = shape->fill == X86_COST_FILL_DOUBLE ? INT64_C(0x3ff0000000000000) : bits;
+    bits = shape->fill == X86_COST_FILL_ZERO ? 0 : bits;
     return bits;
 }
 
@@ -1570,7 +1594,7 @@ static void x86_zen5_fill(const X86CostShape* shape)
 {
     uint8_t* data = x86_zen5_data;
     const uint32_t width = shape->effects->width >= 1 && shape->effects->width <= 8 ? shape->effects->width : 8;
-    uint64_t initial = 3;
+    uint64_t initial = shape->fill == X86_COST_FILL_ZERO ? 0 : 3;
     uint32_t size = 4;
     if (shape->fill == X86_COST_FILL_FLOAT)
     {

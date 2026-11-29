@@ -639,6 +639,10 @@ static const ParseTestSnippet parse_test_snippets[] =
     // A comma at the top of an array declarator's size or an array designator's index (#1867); one in parentheses or a
     // call's arguments, or in a subscript, is an operator's.
     { "void f(int n, int m) { int u[n, m]; }\n", "1:31: expected ']'", 0 },
+    { "int f(int a[1 ... 4]);\n", "1:15: expected ']'", 0 },
+    { "int f(int (*a)[1 ... 4]);\n", "1:18: expected ']'", 0 },
+    { "int get(int *a){return a[1 ... 4];}\n", "1:28: expected ']'", 0 },
+    { "int grid[2][4] = { [0][1 ... 3] = 7 };\n", "", 0 },
     { "int w[1, 2];\n", "1:8: expected ']'", 0 },
     { "struct S { int m[1, 2]; };\n", "1:19: expected ']'", 0 },
     { "void g(int n, int p[n, 2]);\n", "1:22: expected ']'", 0 },
@@ -915,6 +919,10 @@ static const ParseTestSnippet parse_test_snippets[] =
     // labels names, which nothing continues; an asm label is string literals, and a top-level asm block its template.
     { "int x asm(\"a\" \"b\"), y __asm__(\"c\") = 1; void f(int z) { asm(\"a\" \"b\" : \"=r\" \"m\"(z), [b] \"=r\"(z) : \"r\"(z) : \"memory\", \"cc\"); }\n", "", 0 },
     { "void f(void) { asm(\"\" + 1); }\n", "1:23: expected ')'", 0 },
+    { "void f(int p){asm(\"\" : \"=r\"(p) : \"r\"(p)];}\n", "1:40: expected ')'", 0 },
+    { "void f(void *p){asm volatile(\"\"::\"m\"(*(void *volatile *)p):\"memory\"};}\n", "1:68: expected ')'", 0 },
+    { "int f(int x){return _Generic(x, int:2, default:1];}\n", "1:49: expected ')'", 0 },
+    { "int f(int x){return _Generic(0, int:(int]x, default:2);}\n", "1:41: expected ')'", 0 },
     { "void f(void) { asm(\"a\", \"b\"); }\n", "1:23: expected ')'", 0 },
     { "void f(int x) { asm(\"\" : \"=r\"(x) + 1); }\n", "1:34: expected ')'", 0 },
     { "void f(void) { asm(\"\" ::: \"memory\" + 1); }\n", "1:36: expected ')'", 0 },
@@ -1222,6 +1230,16 @@ static const ParseTestFixture parse_test_fixtures[] =
     { "void g(int a, int b, int c, int x, int y, int z) { if (a) x = b * c; else y = -z; }\n", 39,
       { 38, 20, 20, 5, 3, 8, 5, 6, 11, 8, 9, 14, 11, 12, 17, 14, 15, 20, 17, 18, 0, 38, 25, 25, 25, 38, 27, 31, 29, 27, 29, 25, 25, 34, 37, 34, 35,
         32, -1 } },
+    { "void f(int a[__restrict__]);\n", 10, { 9, 8, 8, 8, 7, 7, 7, 3, 0, -1 }, true },
+    { "void f(char *p){ g(&(char *){p}); }\n", 21, { 20, 6, 6, 6, 3, 4, 0, 20, 18, 18, 18, 14, 14, 12, 17, 17, 17, 10, 19, 20, -1 }, true },
+    { "void (*f(int sig,void (*handler)(int)))(int){return handler;}\n", 26, { 25, 17, 17, 16, 16, 7, 5, 16, 7, 12, 12, 10, 15, 15, 15, 8, 2, 20, 20, 20, 0, 25, 24, 22, 25, -1 }, true },
+    { "int f(int x){return _Generic(x, int: 4, default: x+1);}\n", 24, { 23, 5, 5, 5, 3, 0, 23, 22, 21, 21, 11, 15, 13, 11, 13, 21, 17, 15, 19, 17, 19, 7, 23, -1 }, true },
+    { "int f(int x){return _Generic(0?(&x):(void*)1, const void*:3, default:4);}\n", 35, { 34, 5, 5, 5, 3, 0, 34, 33, 32, 32, 16, 16, 15, 15, 13, 16, 22, 20, 20, 18, 16, 20, 28, 26, 23, 24, 22, 26, 32, 30, 28, 30, 7, 34, -1 }, true },
+    { "void f(int a[static 3 + sizeof(int)]);\n", 16, { 15, 14, 14, 14, 13, 13, 13, 8, 6, 8, 12, 12, 9, 3, 0, -1 }, true },
+    { "void g(void *p){ __asm__(\"\" : \"=m\"(*(void *volatile *)p)); }\n", 26, { 25, 6, 6, 6, 3, 4, 0, 25, 23, 23, 11, 23, 22, 22, 22, 20, 20, 16, 17, 17, 14, 20, 11, 24, 25, -1 }, true },
+    { "void f(void){ __asm__ volatile (\"\" : : : \"memory\"); }\n", 17, { 16, 4, 4, 4, 0, 16, 14, 14, 14, 10, 11, 12, 14, 12, 15, 16, -1 }, true },
+    { "__asm__(\"\" \"two\");\n", 6, { 4, 4, 4, 2, 5, -1 }, true },
+    { "int (f)(void) { return 1; }\n", 12, { 11, 3, 3, 6, 6, 6, 0, 11, 10, 8, 11, -1 }, true },
     { "int (*a[3])(double);\n", 12, { 11, 7, 7, 6, 6, 6, 2, 10, 10, 10, 0, -1 } },
     { "void f(void *p) { goto *p ? p : p; goto *p + 0; goto *p, p; }\n", 29,
       { 28, 6, 6, 6, 3, 4, 0, 28, 15, 8, 13, 13, 13, 9, 13, 28, 21, 16, 19, 17, 19, 28, 27, 22, 25, 23, 25, 28, -1 }, true },
@@ -1276,6 +1294,96 @@ static uint32_t parse_test_check_fixtures(const char* directory)
     return failures;
 }
 
+// Exercise expression carries, discarded type tokens and joined string literals across packet boundaries.
+static uint32_t parse_test_check_long_declarations(const char* directory)
+{
+    static const char* const sources[] = {
+        "#define FOUR + 1 + 1 + 1 + 1\n"
+        "#define SIXTEEN FOUR FOUR FOUR FOUR\n"
+        "#define TERMS SIXTEEN SIXTEEN SIXTEEN SIXTEEN\n"
+        "#define WORDS \"a\" \"b\" \"c\" \"d\"\n"
+        "#define STRINGS WORDS WORDS WORDS WORDS\n"
+        "int select_type(int x) { return _Generic(x TERMS, struct S *: 2, default: x TERMS); }\n"
+        "void literal(char *p) { use(&(char *){p TERMS}); use(&(char *){STRINGS STRINGS STRINGS STRINGS WORDS}); }\n"
+        "void bound(int a[static 1 TERMS + sizeof(int)]) {}\n",
+        "#define FOUR + 1 + 1 + 1 + 1\n"
+        "#define SIXTEEN FOUR FOUR FOUR FOUR\n"
+        "int f(int x) { return _Generic(x SIXTEEN SIXTEEN, struct S *: 2, default: x + ); }\n",
+        "void f(int x, void *p){__asm__ volatile(\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\"  : "
+        "\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p) : \"m\"(*(void *volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * )p) : "
+        "\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\");}\n",
+        "void f(int x, void *p){__asm__ volatile(\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" "
+        "\"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\" \"a\"  : "
+        "\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile "
+        "*)p),\"r\"(x),\"m\"(*p),\"m\"(*(void *volatile *)p) : \"m\"(*(void *volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * volatile * "
+        "volatile * volatile * volatile * volatile * 2 )p) : "
+        "\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\",\"cc\");}\n",
+    };
+    uint32_t failures = 0;
+    char path[4096];
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sources); i += 1)
+    {
+        snprintf(path, sizeof(path), "%s/long_declaration_%u.c", directory, i);
+        const ParseTestSnippet snippet = { .source = sources[i], .error = "", .std = 0 };
+        const PPOptions options = parse_test_snippet_options(&snippet);
+        const ParseOptions parse_options = { 0 };
+        static InternTable table;
+        static Preprocessor pp;
+        static Parser parser;
+        bool ok = parse_test_write(path, sources[i], strlen(sources[i])) && intern_initialize(&table) && pp_initialize(&pp, &options, &table) &&
+                  parse_initialize(&parser, &parse_options, options.language) && pp_run(&pp, path);
+        if (ok)
+        {
+            parse_translation_unit(&parser, &pp);
+            if (i == 0)
+            {
+                ok = parser.tokens.count == 653 && parser.errors == 0 && parser.fatal == PARSE_MESSAGE_NONE &&
+                     parser.statistics.fallback_items == 0 && !parser.statistics.whole;
+            }
+            else if (i == 1)
+            {
+                ok = parser.errors == 1 && parser.diagnostic_count == 1 && parser.diagnostics[0].token == 86 &&
+                     parser.diagnostics[0].message == PARSE_MESSAGE_EXPECTED_EXPRESSION;
+            }
+            else if (i == 2)
+            {
+                ok = parser.tokens.count == 454 && parser.errors == 0 && parser.fatal == PARSE_MESSAGE_NONE &&
+                     parser.statistics.fallback_items == 0 && !parser.statistics.whole;
+            }
+            else
+            {
+                ok = parser.errors == 1 && parser.diagnostic_count == 1 && parser.diagnostics[0].token == 318 &&
+                     parser.diagnostics[0].message == PARSE_MESSAGE_EXPECTED_R_PAREN;
+            }
+        }
+        if (!ok)
+        {
+            printf("long declaration %u failed\n", i);
+            failures += 1;
+        }
+        parse_release(&parser);
+        pp_release(&pp);
+        intern_release(&table);
+        remove(path);
+    }
+    return failures;
+}
+
 // clang's recovery after a declaration's missing `;` before a declaration specifier (#147, ParseDiagnostic.resumed): it
 // reads the specifier as the next declaration's, so that a file-scope declaration's errors after it are its own; a
 // `#pragma pack` between, `_Static_assert` and a name that is no type leave the rest skipped. Every diagnostic, its place
@@ -1286,6 +1394,7 @@ static uint32_t parse_test_check_resumed(const char* directory)
     {
         const char* source;
         const char* diagnostics;
+        uint32_t type_tokens;
     } cases[] = {
         { "int x _Alignas(3);\nint y;\n", "1:6 resumed expected ';' after top level declarator\n" },
         { "int x const y z;\nint w;\n", "1:6 resumed expected ';' after top level declarator\n1:13 unknown type name 'y'\n" },
@@ -1319,6 +1428,13 @@ static uint32_t parse_test_check_resumed(const char* directory)
         { "int u[1, 2];\nint d[3] = { [1, (2, 3)] = 3 };\n", "1:8 resumed deleting 2 expected ']'\n2:16 resumed deleting 6 expected ']'\n" },
         { "int z[1, 2;\n", "1:8 expected ']'\n" },
         { "int x __attribute__((unused, __clang__::x));\n", "1:29 resumed deleting 4 expected ')'\n" },
+        // The ordinary type reader proves a missing sizeof/alignof pair's last token. An incomplete abstract
+        // declarator retains the original error but offers no edit without a complete type range (#2376).
+        { "int f(void) { return sizeof int; }\n", "1:28 expected parentheses around type name in sizeof expression\n", 1 },
+        { "int f(void) { return sizeof unsigned long *; }\n", "1:28 expected parentheses around type name in sizeof expression\n", 3 },
+        { "typedef int T;\nint f(void) { return sizeof T; }\n", "2:28 expected parentheses around type name in sizeof expression\n", 1 },
+        { "int f(void) { return sizeof int (*)(int); }\n", "1:28 expected parentheses around type name in sizeof expression\n", 7 },
+        { "int f(void) { return sizeof int [2; }\n", "1:28 expected parentheses around type name in sizeof expression\n", 0 },
     };
     uint32_t failures = 0;
     char path[4096];
@@ -1340,9 +1456,11 @@ static uint32_t parse_test_check_resumed(const char* directory)
         }
         char text[1024] = "";
         uint32_t length = 0;
+        uint32_t type_tokens = 0;
         for (uint32_t d = 0; ran && d < parser.diagnostic_count; d += 1)
         {
             const ParseDiagnostic* diagnostic = &parser.diagnostics[d];
+            type_tokens += diagnostic->fixit_type_end > diagnostic->token ? diagnostic->fixit_type_end - diagnostic->token : 0;
             const uint32_t location = parse_diagnostic_location(&parser, &pp, diagnostic);
             const uint32_t range = pp_find_range(&pp, location);
             uint32_t column = 0;
@@ -1359,10 +1477,14 @@ static uint32_t parse_test_check_resumed(const char* directory)
                                          diagnostic->parameter_type ? "parameter " : "", message);
             length += printed > 0 && (uint32_t)printed < sizeof(text) - length ? (uint32_t)printed : 0;
         }
-        if (!ran || strcmp(text, cases[i].diagnostics) != 0)
+        if (!ran || strcmp(text, cases[i].diagnostics) != 0 || type_tokens != cases[i].type_tokens)
         {
             failures += 1;
             printf("resumed %u: diagnostics\n%s  not\n%s    %s", i, text, cases[i].diagnostics, cases[i].source);
+            if (type_tokens != cases[i].type_tokens)
+            {
+                printf("    retained type tokens %u, expected %u\n", type_tokens, cases[i].type_tokens);
+            }
         }
         parse_release(&parser);
         pp_release(&pp);
@@ -1675,7 +1797,7 @@ static uint32_t parse_test_check_columns(const uint32_t* parents, uint32_t count
 static uint32_t parse_test_columns_guarded(void)
 {
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    uint8_t* mappings[10] = { 0 };
+    uint8_t* mappings[7] = { 0 };
     bool ready = true;
     for (uint32_t column = 0; column < BUSTER_ARRAY_LENGTH(mappings); column += 1)
     {
@@ -1685,7 +1807,7 @@ static uint32_t parse_test_columns_guarded(void)
     uint32_t failures = !ready;
     for (uint32_t count = 0; ready && count <= 200; count += 1)
     {
-        uint32_t* columns[10];
+        uint32_t* columns[7];
         for (uint32_t column = 0; column < BUSTER_ARRAY_LENGTH(columns); column += 1)
         {
             const uint32_t length = column == 0 ? count : count + 1;
@@ -1700,19 +1822,19 @@ static uint32_t parse_test_columns_guarded(void)
             }
             for (uint32_t sizes = 0; sizes < 2; sizes += 1)
             {
-                parse_tree_columns(columns[0], count, columns[1], columns[2], columns[3], columns[4], columns[5], columns[6], columns[7],
-                                   sizes != 0 ? columns[8] : NULL, sizes != 0 ? columns[9] : NULL);
+                parse_tree_columns(columns[0], count, columns[1], columns[2], columns[3], columns[4], columns[5],
+                                   sizes != 0 ? columns[6] : NULL);
                 for (uint32_t token = 0; token <= count; token += 1)
                 {
                     const uint32_t child = shape == 0 && token != 0 && token < count ? token - 1 : BUSTER_PARSE_NONE;
-                    failures += columns[4][token] != token || columns[5][token] != token || columns[6][token] != child || columns[7][token] != BUSTER_PARSE_NONE;
-                    failures += token < count && (columns[3][token] != token || (sizes != 0 && columns[9][token] != (shape == 0 ? token + 1 : 1)));
+                    failures += columns[2][token] != token || columns[3][token] != token || columns[4][token] != child || columns[5][token] != BUSTER_PARSE_NONE;
+                    failures += token < count && (columns[1][token] != token || (sizes != 0 && columns[6][token] != (shape == 0 ? token + 1 : 1)));
                 }
-                parse_tree_links(columns[0], columns[3], count, columns[4], columns[5], columns[6], columns[7]);
+                parse_tree_links(columns[0], columns[1], count, columns[2], columns[3], columns[4], columns[5]);
                 for (uint32_t token = 0; token <= count; token += 1)
                 {
                     const uint32_t child = shape == 0 && token != 0 && token < count ? token - 1 : BUSTER_PARSE_NONE;
-                    failures += columns[4][token] != token || columns[5][token] != token || columns[6][token] != child || columns[7][token] != BUSTER_PARSE_NONE;
+                    failures += columns[2][token] != token || columns[3][token] != token || columns[4][token] != child || columns[5][token] != BUSTER_PARSE_NONE;
                 }
             }
         }
@@ -1727,9 +1849,61 @@ static uint32_t parse_test_columns_guarded(void)
     return failures;
 }
 
+// A root can occur inside its tree. The first candidate cut here has a 35-deep right child
+// chain returning to that root. The following small forests and a long final declaration
+// exercise borrowed and in-place postorder storage, with both ends of the range already live.
+static uint32_t parse_test_columns_ranges(Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    const uint32_t count = 5 * BUSTER_PARSE_COLUMN_TILE + 37;
+    const uint32_t slots = count + 1;
+    uint32_t* const parents = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 7 * slots);
+    uint32_t failures = parents == NULL;
+    if (parents != NULL)
+    {
+        uint32_t* const postorder = parents + slots;
+        uint32_t* const positions = postorder + slots;
+        uint32_t* const ends = positions + slots;
+        uint32_t* const first = ends + slots;
+        uint32_t* const next = first + slots;
+        uint32_t* const sizes = next + slots;
+        const uint32_t root = BUSTER_PARSE_COLUMN_TILE + 3;
+        parents[0] = BUSTER_PARSE_NONE;
+        parents[1] = 0;
+        parents[2] = 0;
+        for (uint32_t v = 3; v <= root + 35; v += 1)
+        {
+            parents[v] = v == root ? BUSTER_PARSE_NONE : v > root && v < root + 35 ? v + 1 : root;
+        }
+        for (uint32_t v = root + 36; v < count - 2; v += 1)
+        {
+            // Many roots to split, then a declaration longer than a tile with its root last.
+            parents[v] = v < 3 * BUSTER_PARSE_COLUMN_TILE || v == count - 3 ? BUSTER_PARSE_NONE : v + 1;
+        }
+        parents[count - 2] = BUSTER_PARSE_NONE;
+        parents[count - 1] = count - 2;
+        const uint32_t ranges[][2] = { { 0, 3 }, { count - 2, count }, { 3, count - 2 } };
+        for (uint32_t sized = 0; sized < 2; sized += 1)
+        {
+            memset(postorder, 0xa5, (size_t)6 * slots * sizeof(uint32_t));
+            for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(ranges); r += 1)
+            {
+                parse_tree_columns_range(parents, ranges[r][0], ranges[r][1], postorder, positions, ends, first, next, sized ? sizes : NULL);
+            }
+            parse_tree_columns_sentinel(count, positions, ends, first, next);
+            const ParseTestColumns columns = { positions, ends, first, next };
+            uint32_t expected;
+            failures += parse_test_check_columns(parents, count, &columns, scratch) != BUSTER_PARSE_NONE;
+            failures += parse_test_check_postorder(parents, count, postorder, count, sized ? sizes : NULL, scratch, &expected) != BUSTER_PARSE_NONE;
+        }
+    }
+    arena_pop_to(scratch, mark);
+    return failures;
+}
+
 static uint32_t parse_test_check_postorder_self(Arena* scratch)
 {
-    uint32_t failures = parse_test_columns_guarded();
+    uint32_t failures = parse_test_columns_guarded() + parse_test_columns_ranges(scratch);
     // a = b * c ;  ->  ; <- = <- (a, * <- (b, c))
     const uint32_t good[] = { 1, 5, 3, 1, 3, BUSTER_PARSE_NONE };
     const uint32_t postorder[] = { 0, 2, 4, 3, 1, 5 };
@@ -1762,11 +1936,8 @@ static uint32_t parse_test_check_postorder_self(Arena* scratch)
     }
     for (uint32_t way = 0; way < 3; way += 1)
     {
-        uint32_t last_children[8];
-        uint32_t before[8];
         uint32_t derived_postorder[8];
         uint32_t derived[4][8];
-        uint32_t starts[8];
         uint32_t derived_sizes[8];
         if (way == 2)
         {
@@ -1775,8 +1946,7 @@ static uint32_t parse_test_check_postorder_self(Arena* scratch)
         }
         else
         {
-            parse_tree_columns(good, 6, last_children, before, derived_postorder, derived[0], derived[1], derived[2], derived[3], way == 1 ? starts : 0,
-                               way == 1 ? derived_sizes : 0);
+            parse_tree_columns(good, 6, derived_postorder, derived[0], derived[1], derived[2], derived[3], way == 1 ? derived_sizes : 0);
         }
         const ParseTestColumns columns = { derived[0], derived[1], derived[2], derived[3] };
         failures += parse_test_check_columns(good, 6, &columns, scratch) != BUSTER_PARSE_NONE;
@@ -2732,7 +2902,6 @@ static uint32_t parse_test_check_handoff(CLanguage language, uint64_t seed)
     static Preprocessor pp;
     static Parser parser;
     memset(&pp, 0, sizeof(pp));
-    pp.vectorized = true;
     for (uint32_t id = 0; id < BUSTER_PP_KEYWORD_TABLE; id += 1)
     {
         pp.keyword_kinds[id] = id < C_NAME_COUNT && c_name_is_keyword(id, language) ? (uint8_t)(BUSTER_PP_KIND_KEYWORD + id - 1) : C_TOKEN_RAW_IDENTIFIER;
@@ -3953,9 +4122,9 @@ static uint32_t parse_test_workspace_budget(void)
     valid = valid && parse_vector_buffers_reserve(&buffers, &copy, count);
     if (valid)
     {
-        valid = guarded.length == mark && buffers.last_children == 0 && buffers.before == 0 && buffers.postorder == 0 &&
+        valid = guarded.length == mark && buffers.last_children == 0 && buffers.postorder == 0 &&
                 buffers.positions == 0 && buffers.subtree_ends == 0 && buffers.first_children == 0 && buffers.next_siblings == 0 &&
-                buffers.subtree_starts == 0 && buffers.sizes == 0;
+                buffers.sizes == 0;
         for (uint32_t i = 0; i < 12345; i += 1)
         {
             valid &= held[i] == 0x3c;
@@ -4336,10 +4505,9 @@ static const ParseTestDriverCase parse_test_driver_cases[] =
 {
     { PARSE_TEST_DRIVER_TEXT, "int x;\n", 0, 0, "", false },
     { PARSE_TEST_DRIVER_TEXT, "", 0, 0, "", false },
-    // Each located diagnostic with its source line, caret and highlighted range (#2376); clang's fix-it line comes with
-    // #2376's later piece.
-    { PARSE_TEST_DRIVER_TEXT, "int x\n", 0, 1, "%s:1:6: error: expected ';' after top level declarator\n    1 | int x\n      |      ^\n", false },
-    { PARSE_TEST_DRIVER_TEXT, "int x\n", "--scalar", 1, "%s:1:6: error: expected ';' after top level declarator\n    1 | int x\n      |      ^\n", false },
+    // Each located diagnostic with its source line, caret, highlighted range and fix-it insertion (#2376).
+    { PARSE_TEST_DRIVER_TEXT, "int x\n", 0, 1, "%s:1:6: error: expected ';' after top level declarator\n    1 | int x\n      |      ^\n      |      ;\n", false },
+    { PARSE_TEST_DRIVER_TEXT, "int x\n", "--scalar", 1, "%s:1:6: error: expected ';' after top level declarator\n    1 | int x\n      |      ^\n      |      ;\n", false },
     { PARSE_TEST_DRIVER_TEXT, "#error stop\n", 0, 1, "%s:1:2: error: stop\n    1 | #error stop\n      |  ^\n", false },
     { PARSE_TEST_DRIVER_TEXT, "#include \"driver-none.h\"\n", 0, 1, "%s:1:10: fatal error: 'driver-none.h' file not found\n    1 | #include \"driver-none.h\"\n      |          ^~~~~~~~~~~~~~~\n",
       false },
@@ -4350,10 +4518,13 @@ static const ParseTestDriverCase parse_test_driver_cases[] =
     { PARSE_TEST_DRIVER_TEXT, "int x;\n", "--bogus", 1, "unknown argument: --bogus\nusage: compiler [-fsyntax-only] ", true },
     { PARSE_TEST_DRIVER_TEXT, "int asm, typeof; __typeof__(int) x; __asm__(\"\");\n", "-fno-gnu-keywords", 0, "", false },
     { PARSE_TEST_DRIVER_TEXT, "int asm, typeof; __typeof__(int) x; __asm__(\"\");\n", "-fno-asm", 0, "", false },
+    { PARSE_TEST_DRIVER_TEXT, "_BitInt value;\n", "-std=c23", 1, "%s:1:8: error: expected '('\n    1 | _BitInt value;\n      |        ^\n", false },
+    { PARSE_TEST_DRIVER_TEXT, "_ExtInt /* ignored */\nvalue;\n", "-std=c23", 1, "%s:1:8: error: expected '('\n    1 | _ExtInt /* ignored */\n      |        ^\n", false },
+    { PARSE_TEST_DRIVER_TEXT, "typeof\nvalue;\n", "-std=c23", 1, "%s:2:1: error: expected '(' after 'typeof'\n    2 | value;\n      | ^\n", false },
     // Errors after a macro's expansion, placed after the invocation by its expansion history, which the driver records
     // only for its diagnostics (PPOptions.defer_history).
-    { PARSE_TEST_DRIVER_TEXT, "#define DECL int x\nDECL\n", 0, 1, "%s:2:5: error: expected ';' after top level declarator\n    2 | DECL\n      |     ^\n", false },
-    { PARSE_TEST_DRIVER_TEXT, "#define END(a) a\nint y = END(1)\n", 0, 1, "%s:2:15: error: expected ';' after top level declarator\n    2 | int y = END(1)\n      |               ^\n",
+    { PARSE_TEST_DRIVER_TEXT, "#define DECL int x\nDECL\n", 0, 1, "%s:2:5: error: expected ';' after top level declarator\n    2 | DECL\n      |     ^\n      |     ;\n", false },
+    { PARSE_TEST_DRIVER_TEXT, "#define END(a) a\nint y = END(1)\n", 0, 1, "%s:2:15: error: expected ';' after top level declarator\n    2 | int y = END(1)\n      |               ^\n      |               ;\n",
       false },
     // A warning, which the driver prints by preprocessing the unit again for its history: with code after it; and in a
     // unit of directives alone, whose output is empty, after a #if line of 300 expansions, for which the replay's history
@@ -5089,6 +5260,7 @@ static int run_parser_tests(int argument_count, char** arguments)
             failures += parse_test_check_snippets(directory, clang);
             failures += clang != 0 ? parse_test_check_oracle(directory, clang) : 0;
             failures += parse_test_check_fixtures(directory);
+            failures += parse_test_check_long_declarations(directory);
             failures += parse_test_check_resumed(directory);
         }
         if (input_count == 0)

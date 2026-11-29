@@ -7,8 +7,7 @@
 // are evaluated over symbolic addresses (check_test_bit_trace): every LOAD and SET of an integer class through its
 // record's address gives an offset and a width, and the distinct ones, in the order they first come, must be the unit's,
 // as clang 23's -O0 code reads and writes them. Units that are no integer (a packed run, a run before a member in
-// what would be the integer's last byte) are accessed as pieces of their bytes; a union's bit-fields, past the units'
-// model, keep the bytes that hold each field's bits. The constant addresses of a local's and a global's bit-fields
+// what would be the integer's last byte) are accessed as pieces of their bytes. The constant addresses of bit-fields
 // (CheckValue.offset, a field's first byte) are their units' too (check_lower_bit_constant_address). Tier 0 compiles each
 // function by both its paths to the same records. Natively against clang: the fixtures' records written, updated and
 // read, with their neighbors.
@@ -29,7 +28,7 @@ struct CheckTestBitValue
 
 // A function's accesses: the distinct reads ("r", offset, ':', bytes) and writes ("w") of an integer class through one
 // base, in the order they first come, separated by spaces; "?" for an access through another base or none followed, and
-// "!" for an entry this straight-line evaluation doesn't take (a call, a branch).
+// "!" for an entry this straight-line evaluation doesn't take. Volatile accesses are marked "v" and recorded every time.
 typedef struct CheckTestBitTrace CheckTestBitTrace;
 struct CheckTestBitTrace
 {
@@ -62,14 +61,14 @@ static void check_test_bit_append(CheckTestBitTrace* trace, const char* token)
 }
 
 // The access of `bytes` bytes at `address`: its token added where it is new, through the first base seen.
-static void check_test_bit_access(CheckTestBitTrace* trace, uint64_t* base, CheckTestBitValue address, uint32_t bytes, bool write)
+static void check_test_bit_access(CheckTestBitTrace* trace, uint64_t* base, CheckTestBitValue address, uint32_t bytes, bool write, bool is_volatile)
 {
     char token[32];
     const bool followed = address.base >= BUSTER_CHECK_TEST_BIT_ENTRY && (*base == 0 || *base == address.base);
     *base = followed && *base == 0 ? address.base : *base;
     if (followed)
     {
-        snprintf(token, sizeof(token), "%c%lld:%u", write ? 'w' : 'r', (long long)address.offset, bytes);
+        snprintf(token, sizeof(token), "%s%c%lld:%u", is_volatile ? "v" : "", write ? 'w' : 'r', (long long)address.offset, bytes);
     }
     else
     {
@@ -85,7 +84,7 @@ static void check_test_bit_access(CheckTestBitTrace* trace, uint64_t* base, Chec
         seen = span == length && memcmp(at, token, length) == 0;
         at += span + (end != NULL ? 1 : 0);
     }
-    if (!seen)
+    if (!seen || is_volatile)
     {
         check_test_bit_append(trace, token);
     }
@@ -122,6 +121,11 @@ static CheckTestBitTrace check_test_bit_trace(const Tier0Function* function, Are
             case BUSTER_TYPED_STORE_GLOBAL: pops = 1; pushes = true; break;
             case BUSTER_TYPED_SET_LOCAL: case BUSTER_TYPED_SET_GLOBAL: case BUSTER_TYPED_DISCARD: pops = 1; break;
             case BUSTER_TYPED_RETURN: pops = class != BUSTER_TYPED_CLASS_VOID ? 1 : 0; break;
+            case BUSTER_TYPED_CALL:
+                valid = value < function->call_count;
+                pops = valid ? function->call_argument_counts[value] + (function->call_targets[value] == 0) : 0;
+                pushes = class != BUSTER_TYPED_CLASS_VOID;
+                break;
             case BUSTER_TYPED_STORE: pops = 2; pushes = true; break;
             case BUSTER_TYPED_SET: pops = 2; break;
             default:
@@ -182,11 +186,11 @@ static CheckTestBitTrace check_test_bit_trace(const Tier0Function* function, Are
             const uint32_t bytes = check_test_bit_class_bytes(class);
             if (kind == BUSTER_TYPED_LOAD && bytes != 0)
             {
-                check_test_bit_access(&trace, &base, last, bytes, false);
+                check_test_bit_access(&trace, &base, last, bytes, false, (value & BUSTER_TYPED_ACCESS_VOLATILE) != 0);
             }
             if ((kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET) && bytes != 0)
             {
-                check_test_bit_access(&trace, &base, first, bytes, true);
+                check_test_bit_access(&trace, &base, first, bytes, true, (value & BUSTER_TYPED_ACCESS_VOLATILE) != 0);
             }
             if (pushes)
             {
@@ -215,7 +219,10 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
                                   "union U17{unsigned x:3;unsigned y:17;unsigned long long z:40;};union __attribute__((packed)) U3B{unsigned x:17;};"
                                   "struct __attribute__((ms_struct)) MS{unsigned x:3;unsigned y:7;unsigned short z:5;unsigned char w:4;};"
                                   "struct __attribute__((packed)) R{char c;unsigned long long a:60;unsigned b:20;};"
-                                  "struct __attribute__((packed)) Q12{unsigned a:30,b:30,c:30;};";
+                                  "struct __attribute__((packed)) Q12{unsigned a:30,b:30,c:30;};"
+                                  "struct __attribute__((packed)) Big{char head;unsigned long long a:51,b:40;signed long long c:60;unsigned d:25;char tail;};"
+                                  "struct D{struct B fields;volatile struct B observed;};"
+                                  "struct DumpWide{volatile short prefix;struct Big inner;};void print(const char*,...);";
     static const char functions[] = "unsigned issue(struct B*b){b->y+=b->x;b->z^=b->w;return b->x+b->y+b->z+b->w;}"
                                     "void guard(struct G*p,unsigned v){p->x=v;p->x++;}"
                                     "void clipped(struct T*p){p->a+=1;}"
@@ -236,7 +243,13 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
                                     "void discrete(struct MS*p){p->y=p->x;p->w=p->z;}"
                                     "void spans(struct R*p){p->a=p->b;}"
                                     "void twelve(struct Q12*p){p->c=p->a;}"
-                                    "unsigned initialized(unsigned n){struct B v={n,n+1,n+2,n+3};return v.w;}";
+                                    "unsigned initialized(unsigned n){struct B v={n,n+1,n+2,n+3};return v.w;}"
+                                    "void longrun(struct Big*p){p->c=p->d;p->b+=p->a;}"
+                                    "unsigned observed(volatile struct Big*p){return p->d;}"
+                                    "unsigned cleared(unsigned n){struct B v={.w=n,.z={}};return v.z+v.w;}"
+                                    "void dumped(struct D*p){__builtin_dump_struct(p,print);}"
+                                    "void observed_dump(volatile struct N*p){__builtin_dump_struct(p,print);}"
+                                    "void wide_dump(struct DumpWide*p){__builtin_dump_struct(p,print);}";
     typedef struct CheckTestBitCase CheckTestBitCase;
     struct CheckTestBitCase
     {
@@ -280,6 +293,18 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
         { "spans", "r1:8 r9:2 w1:8" },
         { "twelve", "r0:8 w0:8 r8:4 w8:4" },
         { "initialized", "w0:4 r0:4" },
+        { "longrun", "r17:4 r21:2 r9:8 w9:8 w17:4 w21:2 r1:8 w1:8" },
+        { "observed", "vr19:4" },
+        { "cleared", "w0:4 r0:4" },
+        { "dumped", "r0:4 vr4:1 vr4:2 vr5:2 vr6:2" },
+        {
+            "observed_dump",
+            "vr0:4 vr4:1 vr4:2 vr5:2 vr6:2",
+        },
+        {
+            "wide_dump",
+            "vr0:2 r2:1 r3:8 r11:8 r19:4 r23:2 r25:1",
+        },
     };
     const uint32_t count = BUSTER_ARRAY_LENGTH(cases);
     char source[sizeof(records) + sizeof(functions)];
@@ -345,69 +370,5 @@ static void check_test_program_bit_units(CheckTest* test, const char* clang)
     intern_release(&identifiers);
     // Natively against clang: each record's fields written, updated and read, through pointers, locals and a global, an
     // anonymous struct's and a nested record's, with their neighbors (G's guard, T's and A's chars, N's int) kept.
-    check_test_program_source(test,
-                              "struct B{unsigned x:3,y:7,z:13,w:9;};struct G{unsigned x:3;char guard;};struct T{unsigned a:24;char c;};"
-                              "struct __attribute__((packed)) P{unsigned char k:4;unsigned long long x:44;};struct Q{unsigned a:8,b:8,c:8;};"
-                              "struct U3{unsigned char a:8,b:8,c:8;};union V{unsigned a:3;unsigned b:12;};"
-                              "struct A{char c;struct{unsigned x:4,y:12;};char d;};struct N{int i;struct B b;};struct C{unsigned a:8,b:8,c:16;};"
-                              "struct C gc;struct __attribute__((packed)) W{char c;unsigned:3;long long f:63;char d;};"
-                              "struct __attribute__((packed)) X{char a:3;unsigned long long g:64;char e;};"
-                              "union U17{unsigned x:3;unsigned y:17;unsigned long long z:40;};union __attribute__((packed)) U3B{unsigned x:17;};"
-                              "struct __attribute__((ms_struct)) MS{unsigned x:3;unsigned y:7;unsigned short z:5;unsigned char w:4;char d;};"
-                              "struct __attribute__((packed)) R{char c;unsigned long long a:60;unsigned b:20;char d;};"
-                              "struct __attribute__((packed)) Q12{unsigned a:30,b:30,c:30;char d;};"
-                              "int extra(int n){union U17 u17;u17.z=0x123456789aULL;u17.x=n;int r=(int)(u17.z%1009);u17.y+=n*1000;r+=(int)(u17.z%1013)+u17.x;"
-                              "union U3B u3;u3.x=0x1ffff;u3.x+=n;r+=u3.x;struct MS ms={5,100,30,15,'m'};ms.y+=ms.x+n;ms.w^=n;ms.z--;"
-                              "r+=ms.x+ms.y*3+ms.z*5+ms.w*7+ms.d;struct R rr={'r',0xfffffffffffffffULL,0xfffff,'d'};rr.b+=n;rr.a-=n;"
-                              "r+=rr.c+(int)(rr.a%1019)+(int)rr.b+rr.d;struct Q12 q={n,2*n,3*n,'q'};q.c+=q.a*0x10000;q.b^=0x3fffffff;"
-                              "r+=(int)(q.a%1021)+(int)(q.b%1031)+(int)(q.c%1033)+q.d;struct MS mi={n,n,n,n,'i'};struct Q12 qi={n,n,n,'j'};"
-                              "return r+mi.x+mi.y+mi.z+mi.w+mi.d+(int)(qi.c%1039)+qi.d;}"
-                              "int tested(int n){struct B b={1,2,3,4};struct B*pb=&b;pb->y+=pb->x+n;pb->z^=pb->w*n;b.w=n;b.x--;"
-                              "struct G g={5,'g'};g.x=n;g.x+=3;struct T t={0x123456,'t'};t.a+=n*1000;"
-                              "struct P p={7,0x123456789ULL};p.x+=n;p.k^=n;struct Q q={1,2,3};q.b=q.a+q.c+n;q.c++;"
-                              "struct U3 u={4,5,6};u.c=u.a+u.b+n;u.a=n;union V v;v.b=0xabc;v.a=n;"
-                              "struct A a={'a',{.x=3,.y=n},'d'};a.y=a.x+n;a.x=n;struct N m={9,{1,2,3,4}};struct N*pm=&m;pm->b.z=pm->b.x+n;pm->b.w--;"
-                              "struct C c;c.a=n;c.b=n*3;c.c=n*5;gc.c=n*7;_Generic(0,int:gc.b)=n;gc.a=gc.c+1;"
-                              "struct W w={'w',-5,'d'};struct W*pw=&w;pw->f=pw->f*n-3;w.f--;w.c^=n;"
-                              "struct X x={2,~0ULL,'e'};x.g+=n+1;x.a=x.a+n;int xg=x.g==(unsigned long long)n;"
-                              "return b.x+b.y*3+b.z*5+b.w*7+g.x+g.guard+(int)(t.a%1009)+t.c+(int)(p.x%997)+p.k+q.a+q.b*3+q.c*5+u.a+u.b*3+u.c*5+v.b+"
-                              "a.c+a.x+a.y*3+a.d+m.i+m.b.x+m.b.y+m.b.z+m.b.w+c.a+c.b+c.c+gc.a+gc.b+gc.c+w.c+(int)(w.f%1013)+w.d+x.a+xg+x.e+(int)(x.g>>60)+"
-                              "extra(n);}",
-                              "bit-field-units", clang);
-    // Natively against clang: the layouts and initialized bits of records with zero-width fields (ordinary, ms_struct,
-    // packed and a union's), an ms_struct union, a packed run of 16 bytes (an i128 unit) and a record that nests them in
-    // an array and a union. image() hashes an object's bytes under a mask that has every named field's bits set, made by
-    // storing all ones to each field of a zeroed object, so the hash compares each field's bits where they lie and none
-    // of the padding's; sizes and offsets are compared too. A volatile object's fields are compared by value.
-    check_test_program_source(test,
-                              "struct Z{unsigned a:5;unsigned:0;unsigned b:7;unsigned char c:3;char d;};"
-                              "struct __attribute__((ms_struct)) MZ{unsigned a:3;unsigned:0;unsigned b:5;unsigned short c:4,d:12;char e;};"
-                              "struct __attribute__((packed)) PZ{char c;unsigned a:9;unsigned:0;unsigned long long b:40;char d;};"
-                              "union __attribute__((ms_struct)) MU{unsigned char a:5;unsigned b:20;};union UZ{unsigned a:3;unsigned:0;unsigned long long b:33;};"
-                              "struct __attribute__((packed)) R16{unsigned long long a:60,b:60;unsigned c:8;char d;};"
-                              "struct NZ{char x;struct Z z[2];union UZ u;struct R16 r;};"
-                              "static void zero(void*p,int s){unsigned char*c=p;for(int i=0;i<s;i++)c[i]=0;}"
-                              "static unsigned image(const void*p,const void*m,int s){const unsigned char*a=p,*k=m;unsigned h=0;"
-                              "for(int i=0;i<s;i++)h=h*31+(unsigned)(a[i]&k[i]);return h;}"
-                              "static void zones(struct Z*m){zero(m,sizeof*m);m->a=~0u;m->b=~0u;m->c=7;m->d=-1;}"
-                              "static void runs(struct R16*m){zero(m,sizeof*m);m->a=~0ULL;m->b=~0ULL;m->c=~0u;m->d=-1;}"
-                              "int tested(int n){unsigned h=0;struct Z mz;zones(&mz);struct Z z={n,n*3,n+1,'z'};h=h*7+image(&z,&mz,sizeof z);"
-                              "z.b+=n;z.a^=z.c;h=h*7+image(&z,&mz,sizeof z);"
-                              "struct MZ mm;zero(&mm,sizeof mm);mm.a=~0u;mm.b=~0u;mm.c=15;mm.d=4095;mm.e=-1;struct MZ ms={n,n*2,n+5,n*100,'m'};"
-                              "h=h*7+image(&ms,&mm,sizeof ms);ms.d+=ms.c*n;ms.a=ms.b;h=h*7+image(&ms,&mm,sizeof ms);"
-                              "struct PZ mp;zero(&mp,sizeof mp);mp.c=-1;mp.a=~0u;mp.b=~0ULL;mp.d=-1;struct PZ p={'p',n*5,n*0x10001ULL,'q'};"
-                              "h=h*7+image(&p,&mp,sizeof p);p.b-=p.a;h=h*7+image(&p,&mp,sizeof p);"
-                              "union MU mu={.b=n*4097};union MU mk;zero(&mk,sizeof mk);mk.b=~0u;h=h*7+image(&mu,&mk,sizeof mu);mu.a+=n;h=h*7+mu.b;"
-                              "union UZ ua={n};union UZ ka;zero(&ka,sizeof ka);ka.a=~0u;h=h*7+image(&ua,&ka,sizeof ua);"
-                              "union UZ ub={.b=0x1abcdef12ULL*n};union UZ kb;zero(&kb,sizeof kb);kb.b=~0ULL;h=h*7+image(&ub,&kb,sizeof ub);"
-                              "struct R16 mr;runs(&mr);struct R16 r={0xfffffffffffffffULL-n,0x123456789abcdefULL*n,n+7,'r'};h=h*7+image(&r,&mr,sizeof r);"
-                              "r.b+=r.a;r.c^=n;r.a=r.b>>4;h=h*7+image(&r,&mr,sizeof r);"
-                              "struct NZ mn;zero(&mn,sizeof mn);mn.x=-1;zones(&mn.z[0]);zones(&mn.z[1]);mn.u.b=~0ULL;runs(&mn.r);"
-                              "struct NZ nz={'x',{{n,1,2,3},{4,n,6,7}},{.b=n*3ULL},{n,n*5ULL,n,'s'}};h=h*7+image(&nz,&mn,sizeof nz);"
-                              "nz.z[1].b+=nz.z[0].a;nz.r.b^=nz.z[1].c;h=h*7+image(&nz,&mn,sizeof nz);"
-                              "volatile struct Z vz={n,2,3,4};vz.b+=n;h=h*7+vz.a+vz.b*3+vz.c*5+vz.d*7;"
-                              "return (int)(h%100003)+(int)(sizeof(struct Z)+sizeof(struct MZ)*3+sizeof(struct PZ)*5+sizeof(union MU)*7+"
-                              "sizeof(union UZ)*11+sizeof(struct R16)*13+sizeof(struct NZ)*17+__builtin_offsetof(struct PZ,d)*19+"
-                              "__builtin_offsetof(struct MZ,e)*23+__builtin_offsetof(struct NZ,r)*29+__builtin_offsetof(struct Z,d)*31)*100003;}",
-                              "bit-field-units-layouts", clang);
+    check_test_program_suite(test, "checker/programs/program-bit-units", clang);
 }

@@ -41,7 +41,7 @@ requirements. [Command index](README.md).
 checks bounded scalar IR programs against an independent arithmetic/memory
 model after ID renaming, pure-value reordering/insertion, CFG edge splitting,
 unreachable-block insertion and commutative operand exchange. The complete
-verifier, both text parsers and every admitted scalar/vector optimizer must
+verifier, the text parser and every admitted scalar/vector optimizer must
 preserve checked execution. The default six-case seed is in shared correctness
 CI; longer runs accept explicit time/step budgets and failure-artifact/replay
 options. `docs/ir-tools.md` records the precise subset, categories and source
@@ -58,6 +58,18 @@ error, or none, that an independent dominance oracle gives (four per count,
 mutation cases. A default run folds every verdict and every use list into two
 digests, which must equal the frozen ones (#2924).
 
+The floating vector fixtures (#2806) check same-width signed and unsigned
+32- and 64-bit conversions, invalid lanes' transactional failure and FMA's
+NaN order and single rounding. `test-ir-interpreter` checks those conversions
+against the existing scalar interpreter: unsigned fractions between -1 and
+0 truncate to zero, and nonfinite or out-of-range lanes report
+`INTERPRETER_ARITHMETIC` before a following store.
+
+The asm-result fixtures (#2144) separately check every GPR/XMM primary and
+secondary scalar width, the result/touched masks, and rejection of duplicate,
+mistyped, cross-block or invalid-parent `IR_ASM_RESULT` projections. Both the
+full and lowered verifier paths must agree and restore scratch.
+
 `./build/compiler test-ir-lowering [--seed N] [--count N]` lowers generated
 typed programs through both paths, compares every column and verifies each
 function. A test-only executor with explicit call frames compares results and
@@ -69,7 +81,9 @@ whose IR the executor runs as its ABI records say. Targeted fixtures exercise
 conditional joins, entry-zero backedges, narrow shifts, wide pointer scales,
 objects' slots, `COPY` of every size from 1 to 256, labels and computed gotos
 (one, and two through the dispatch block), a variadic definition's frame, a struct by value's records, guarded source tails
-and transactional failures. A loop whose `?:` joins carry a U64 and an I32 at
+and transactional failures. Asm register-result fixtures check mixed GPR/XMM
+outputs, legacy single-result normalization, and rejection of malformed bundles
+or branches entering their projections and stores. A loop whose `?:` joins carry a U64 and an I32 at
 one depth (#1189), and the same loop in a statement expression under a pending
 U64, whose slot then crosses the backedge, must lower to a depth slot per depth
 and type, each reached by one type alone, compute what C does, and promote to no
@@ -113,15 +127,13 @@ and as promoted. The correctness list runs it on c-testsuite's subset, the froze
 `sqlite3.c` and the frozen musl's units.
 
 `./build/compiler benchmark-ir-source [--only promote|gvn|
-gvn-scalar|optimize|optimize-scalar|optimize-vector|lower|verify]
-[--after-scalar MS] [preprocessor options]
+optimize|lower|verify] [preprocessor options]
 file...` (`ir_source_benchmark.c`) prepares the files' functions as test-ir-source
 does, lowers and promotes each once outside the time, and reports the IR's bytes
 (each function's arena, alignment gaps and all, as an arena of its own) per
 source token (the parser's), per typed entry and per instruction, lowered and
 promoted, and the ten largest functions with their shares; then 21-pass medians
-per typed entry and per IR instruction of each variant over every function, each
-pair's paths taking turns first. Any file or function that fails fails it. Run it
+per typed entry and per IR instruction of each variant over every function. Any file or function that fails fails it. Run it
 under the 9700X's lock with `taskset -c 2`; the 9700X job runs it on the frozen
 `sqlite3.c` where the IR or its lowering changes.
 
@@ -135,18 +147,17 @@ builtins with `-march=x86-64` and `-march=znver5`, including functions that add
 and remove BMI, LZCNT and POPCNT through their target attributes (#1374).
 
 `./build/compiler test-ir-source --passes [preprocessor options] file...`
-(`ir_source_passes.c`) is #139's twin check on real C. It prepares, lowers and
+(`ir_source_passes.c`) is #139's check on real C. It prepares, lowers and
 promotes every function as `test-ir-source` does, then runs each of #139's
-passes by its vector and its scalar version:
+passes.
 - SROA with Tier 1's options, on the lowered form;
 - #866's solver on the lowered form: its acyclic numbering must give its
-  complete-refinement oracle's function, and its scalar available-expression
-  twin must accept the function and remove no more instructions;
+  complete-refinement oracle's function;
 - the optimizer on the promoted form, with SCCP alone, dead-code removal
   alone, CFG cleanup alone and with its merges, the three together, Tier 1's
   set (the three with the merges, layout and identities), value numbering
   with memory alone (`memory`, #2718) and Tier 1's set with it
-  (`tier1-memory`), which must also forward the same loads;
+  (`tier1-memory`), one path since #2924, whose final verification must pass;
 - LICM on the promoted form, by its one path (#2924): its result, given to
   LICM again, must move nothing, since each loop's one walk reaches its fixed
   point (#2979);
@@ -158,9 +169,9 @@ passes by its vector and its scalar version:
   among the file's functions, as the C driver's expansion builds one, with
   the caller alone rewritten and #2541's general splice on.
 
-Both versions must give the same function, counts and decisions. SROA's,
-the solver's and the inliner's results must also promote. A refusal both
-versions give alike is counted, not failed: `IR_ERROR_UNSUPPORTED`. Any other
+Each pass's result must verify, and the checks above hold. SROA's, the
+solver's and the inliner's results must also promote. A refusal is counted,
+not failed: `IR_ERROR_UNSUPPORTED`. Any other
 error or difference fails the command, with a line naming the file,
 function and pass; the inliner's unit of a caller with an unprototyped or
 variadic call is no refusal (its signature is that call's decision, #2721:
@@ -168,13 +179,9 @@ c-testsuite's subset and `sqlite3.c` had 7 and 219 such units). The correctness 
 frozen `sqlite3.c` and musl, every pass agreeing on all 5,807 functions.
 
 `./build/compiler benchmark-ir-source --passes [--only PASS] [preprocessor
-options] file...` times the same passes by both versions on the same inputs
-(by its one version where #2924 left one: the inliner, the unroller, the loop
-vectorizer, loop store motion, LICM and value numbering with memory).
+options] file...` times the same passes on the same inputs, including #866's solver.
 The inputs are prepared outside the time, and so are the callers' units that
-both inliner versions take. Each pass runs over the whole corpus by each
-version, in 21 rounds that alternate which runs first, after a warm-up of
-each. A run is the public call with its checks, analyses, rewrite and
+both inliner versions take. Each pass runs over the whole corpus in 21 rounds after warm-up. A run is the public call with its checks, analyses, rewrite and
 verification. The report gives each version's median total and its
 nanoseconds, cycles and instructions per lowered IR instruction. Run it
 under the 9700X's lock, pinned to one CPU.

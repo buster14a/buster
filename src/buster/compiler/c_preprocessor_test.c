@@ -9,10 +9,9 @@
 // Without files, it runs the built-in cases (pp_test_cases, runtime data under tests/preprocessor since #2053; the
 // comment above pp_test_fixture_root): small sources on the topics of the C standard's examples
 // (6.10.4.5), the cases where GCC's and clang's behavior was probed (docs/c-preprocessor.md), and inputs past the
-// vectorized kernels' limits, each written to a new directory under $TMPDIR (or /tmp) and preprocessed by the vectorized and the
-// scalar kernels, whose output streams must be the same token for token (kind, flags, value and location), whose
-// directive tables must be the same (pp_same_directive_tables), whose tokens' spellings must be the expected ones, and
-// which must give the expected number of warnings. A case can name more files and options for both sides (%d stands
+// vectorized kernels' limits. Each case runs in a new directory under $TMPDIR (or /tmp). Its token spellings, warnings,
+// printed output, directive tables and history are checked against its expectations and recorded digests. A case can
+// name more files and options for both sides (%d stands
 // for its directory), and the text -E prints with line markers. Then __TIMESTAMP__ must be each file's modification
 // time (pp_test_timestamps), and the -f options of #281's families must be refused or taken as clang's -E needs
 // (pp_test_option_refusals). With --clang, each case is also preprocessed by `clang -E`: it must give the same
@@ -24,15 +23,15 @@
 // give clang's tokens (pp_test_option_refusals).
 //
 // After the cases comes the fuzz batch (c_preprocessor_fuzz.c, #109): --fuzz generated cases in each mode (1,500 by
-// default, 0 for none), from --seed, by both kernels, which must agree, and with --clang against clang too.
+// default, 0 for none), from --seed, with default and 64-byte preparation windows, and with --clang against clang too.
 //
-// With files, each is preprocessed with the options (-I, -isystem, -D, -std=, -ffreestanding, ... as for -E) by both
-// kernels, which must agree, and with --clang compared with `clang -E` and the same options, spellings and line
+// With files, each is preprocessed with the options (-I, -isystem, -D, -std=, -ffreestanding, ... as for -E) in two
+// preparation configurations, which must agree, and with --clang compared with `clang -E` and the same options, spellings and line
 // markers: our side then reads clang's own predefines (`clang -dM -E` with the options, as --predefines), so that both
 // start from the same macros, and clang gets ours' search for --buster-headers (pp_clang_arguments, whose links' names
 // in its text, as clang escapes them, become those of the files they lead to). The first difference is printed with
-// the tokens around it (pp_test_files). In both, the vectorized printer's text must be the scalar printer's byte for
-// byte, with line markers and without, and must lex back into the stream's tokens. The macros at the file's end
+// the tokens around it (pp_test_files). The unmarked text must lex back into the stream's tokens. The marked text
+// supplies the line and file positions for comparison with Clang. The macros at the file's end
 // also compare against clang -dM with our own predefines (pp_test_macros).
 //
 // main.c includes this file after c_preprocessor.c. Layout: the token spellings of a stream and of a text, the
@@ -337,8 +336,26 @@ struct TestDigests
     bool unrecorded;
 };
 
+// A new fixture root or another in-process command must not retain a previous run's expectations.
+static void test_digests_reset(TestDigests* table)
+{
+    const char* path = table->path;
+    const char* record = table->record;
+    const bool unrecorded = table->unrecorded;
+    free(table->text);
+    free(table->keys);
+    free(table->digests);
+    free(table->any);
+    *table = (TestDigests){
+        .path = path,
+        .record = record,
+        .unrecorded = unrecorded,
+    };
+}
+
 static void test_digests_load(TestDigests* table)
 {
+    test_digests_reset(table);
     table->loaded = true;
     FILE* file = fopen(table->path, "rb");
     long size = -1;
@@ -821,47 +838,58 @@ static bool pp_test_run(Preprocessor* pp, InternTable* table, const PPOptions* o
     return result;
 }
 
+static bool pp_test_system_levels(const Preprocessor* a, const Preprocessor* b, const char* label);
+static bool pp_test_invocation_places(const Preprocessor* a, const char* label);
+
 // A run as the drivers make one, with its history deferred (PPOptions.defer_history), against one that records it, both
 // by the vectorized kernels without expansion starts: the same stream, errors and warnings, and the same diagnostics
 // printed byte for byte, notes and all (the deferred run prints its own by recording the history at its end); then a
 // diagnostic at the first output token a macro made (or the last token) through pp_diagnose_output, which records the
 // deferred history first, printed alike; and the same history, with nothing more printed. Returns whether they agree.
-static bool pp_test_deferred_history(const PPOptions* options, const char* path, const char* label)
+static bool pp_test_compile_kernels(const PPOptions* options, const char* path, const char* name, bool frozen)
 {
     static InternTable tables[2];
     static Preprocessor runs[2];
     char* texts[2] = { 0, 0 };
     size_t lengths[2] = { 0, 0 };
-    FILE* streams[2];
-    bool ready[2];
-    for (uint32_t k = 0; k < 2; k += 1)
+    FILE* streams[2] = { 0, 0 };
+    bool ready[2] = { false, false };
+    bool ran[2] = { false, false };
+    char label[4200];
+    snprintf(label, sizeof(label), "%s (as a compile runs it)", name);
+    bool initial_matches = true;
+    for (uint32_t k = 0; initial_matches && k < 2; k += 1)
     {
         PPOptions run = *options;
-        run.scalar = false;
         run.expansion_starts = false;
         run.defer_history = k == 1;
         run.timing = true;
         streams[k] = open_memstream(&texts[k], &lengths[k]);
         run.diagnostics = streams[k];
         ready[k] = streams[k] != 0 && intern_initialize(&tables[k]) && pp_initialize(&runs[k], &run, &tables[k]);
-        if (ready[k])
-        {
-            pp_run(&runs[k], path);
-        }
+        ran[k] = ready[k] && pp_run(&runs[k], path);
         if (streams[k] != 0)
         {
             fflush(streams[k]);
         }
+        if (k == 0)
+        {
+            // Forward the original diagnostics before replay can add any of its own.
+            FILE* output = options->diagnostics != 0 ? options->diagnostics : stderr;
+            initial_matches = ready[k] && (lengths[k] == 0 || fwrite(texts[k], 1, lengths[k], output) == lengths[k]) &&
+                              pp_test_invocation_places(&runs[k], label) && (!frozen || pp_kernel_digest_check(&runs[k], "compile", name));
+        }
     }
-    bool result = ready[0] && ready[1] && pp_tokens_same(&runs[0].output, &runs[1].output) && runs[0].errors == runs[1].errors &&
-                  runs[0].warnings == runs[1].warnings && lengths[0] == lengths[1] && (lengths[0] == 0 || memcmp(texts[0], texts[1], lengths[0]) == 0);
-    if (!result)
+    bool result = initial_matches && ready[1] && ran[0] == ran[1] && pp_test_system_levels(&runs[0], &runs[1], label) &&
+                  pp_tokens_same(&runs[0].output, &runs[1].output) && runs[0].errors == runs[1].errors && runs[0].warnings == runs[1].warnings &&
+                  lengths[0] == lengths[1] && (lengths[0] == 0 || memcmp(texts[0], texts[1], lengths[0]) == 0);
+    if (initial_matches && !result)
     {
         printf("%s: with its history deferred, a run gives other tokens or diagnostics (%u and %u errors, %u and %u warnings, %zu and %zu bytes printed)\n",
                label, runs[0].errors, runs[1].errors, runs[0].warnings, runs[1].warnings, lengths[0], lengths[1]);
     }
     // The statistics but the timing ones, which the deferred run's paths (the templates among them) must count as the
-    // recorded run's do.
+    // recording run's do.
     PPStatistics statistics[2] = { runs[0].statistics, runs[1].statistics };
     for (uint32_t k = 0; k < 2; k += 1)
     {
@@ -1025,57 +1053,6 @@ static bool pp_test_invocation_places(const Preprocessor* a, const char* label)
     return result;
 }
 
-// Both kernels again as a compile runs them, without the expansion starts that -E's line markers need: the main loop
-// takes some direct paths only then (pp_expand_file_direct, pp_emit_simple), so the streams, the expansion history and
-// the statistics (but the timing ones) must agree in this configuration too, and the vectorized run's with its history
-// deferred, as the drivers run it (pp_test_deferred_history). Returns whether they do.
-static bool pp_test_compile_kernels(const PPOptions* options, const char* path, const char* name, bool frozen)
-{
-    static InternTable tables[2];
-    static Preprocessor runs[2];
-    bool ready[2];
-    bool ran[2];
-    for (uint32_t k = 0; k < 2; k += 1)
-    {
-        PPOptions run = *options;
-        run.scalar = k == 1;
-        run.expansion_starts = false;
-        run.timing = true;
-        ready[k] = intern_initialize(&tables[k]) && pp_initialize(&runs[k], &run, &tables[k]);
-        ran[k] = ready[k] && pp_run(&runs[k], path);
-    }
-    char label[4200];
-    snprintf(label, sizeof(label), "%s (as a compile runs it)", name);
-    bool result = ready[0] && ready[1] && pp_same_streams(&runs[0], &runs[1], label) && (!frozen || pp_kernel_digest_check(&runs[0], "compile", name));
-    if (result && (ran[0] != ran[1] || runs[0].errors != runs[1].errors || runs[0].warnings != runs[1].warnings))
-    {
-        printf("%s: the vectorized and scalar kernels give %u and %u errors and %u and %u warnings\n", label, runs[0].errors, runs[1].errors, runs[0].warnings,
-               runs[1].warnings);
-        result = false;
-    }
-    PPStatistics statistics[2] = { runs[0].statistics, runs[1].statistics };
-    for (uint32_t k = 0; k < 2; k += 1)
-    {
-        statistics[k].include_ticks = 0;
-        statistics[k].embed_ticks = 0;
-    }
-    if (result && memcmp(&statistics[0], &statistics[1], sizeof(PPStatistics)) != 0)
-    {
-        printf("%s: the vectorized and scalar kernels count different statistics\n", label);
-        result = false;
-    }
-    result = result && pp_test_system_levels(&runs[0], &runs[1], label) && pp_test_invocation_places(&runs[0], label);
-    for (uint32_t k = 0; k < 2; k += 1)
-    {
-        if (ready[k])
-        {
-            pp_release(&runs[k]);
-        }
-        intern_release(&tables[k]);
-    }
-    return result && pp_test_deferred_history(options, path, label);
-}
-
 // The text -E prints for a run, in memory (null if it fails); `free` it.
 static char* pp_test_print(Preprocessor* pp, bool markers, size_t* length)
 {
@@ -1119,22 +1096,19 @@ static bool pp_compare_printed_spellings(Preprocessor* pp, const PPSpellings* ou
     return result;
 }
 
-// The text -E prints for a run, which must lex into the stream's spellings (with the EOF boundary above), and with a
-// built-in case's `key` give its recorded digest; the text with line markers must print too (clang checks the markers:
-// pp_test_markers).
-static bool pp_test_printed(Preprocessor* pp, const PPSpellings* ours, const char* name, const char* key)
+// Check the unmarked text against the stream's spellings and the built-in case's digest, when supplied.
+// Return the line-marked text for the marker and Clang checks. The caller frees it.
+static bool pp_test_printed(Preprocessor* pp, const PPSpellings* ours, const char* name, const char* key, String8* marked)
 {
     size_t length = 0;
     char* text = pp_test_print(pp, false, &length);
-    size_t marked_length = 0;
-    char* marked = pp_test_print(pp, true, &marked_length);
-    bool result = text != 0 && marked != 0;
+    marked->pointer = pp_test_print(pp, true, &marked->length);
+    bool result = text != 0 && marked->pointer != 0;
     if (!result && !pp_test_quiet)
     {
         printf("%s: -E can't print the run%s\n", name, text != 0 ? " with line markers" : "");
     }
     result = result && (key == 0 || pp_kernel_digest_matches(pp_kernel_fold(0xcbf29ce484222325ull, text, length), "print", key));
-    free(marked);
     PPSpellings printed = { 0 };
     if (result && (pp->options.dump_defines || pp->options.dump_includes))
     {
@@ -1267,6 +1241,8 @@ static PPClangOutput pp_test_clang_process(const char* executable, char** argume
 }
 
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_FRONTEND
+
+#include <poll.h>
 
 // Legacy fixture callers may compare the partial output of an intentionally rejected case. File-oracle callers
 // inspect PPClangOutput.status instead: a rejection is an explicit skip, a process/I/O failure is a failed run.
@@ -1523,8 +1499,6 @@ static bool pp_compare_placed(const PPPlaced* ours, const PPPlaced* theirs, cons
     return result;
 }
 
-// Our line markers against clang's (`theirs`, from pp_test_clang): the vectorized printer's text with markers must
-// place every token as clang's does.
 // Whether line [at, end) of a printed text is one of -dD's or -dI's directives (pp_print_events): a #define, an #undef,
 // or an include that ends in clang's ` /* clang -E -dI */`.
 static bool pp_test_directive_line(const char* text, size_t at, size_t end)
@@ -1621,21 +1595,19 @@ static void pp_test_directive_lines(char* text, size_t length, FILE* listing, co
 }
 
 // -dD's and -dI's directives in our text with line markers against clang's, where each is and what it says
-// (pp_test_directive_lines), then clang's blanked, as ours are for the comparisons of the tokens.
-static bool pp_test_dumped_directives(Preprocessor* pp, char* clang_text, size_t clang_length, const char* name)
+// (pp_test_directive_lines). Blank both texts' directives as they are collected so their remaining tokens keep their places.
+static bool pp_test_dumped_directives(const Preprocessor* pp, String8 marked, char* clang_text, size_t clang_length, const char* name)
 {
-    size_t length = 0;
-    char* text = pp_test_print(pp, true, &length);
     char* ours = 0;
     char* theirs = 0;
     size_t ours_length = 0;
     size_t theirs_length = 0;
     FILE* ours_stream = open_memstream(&ours, &ours_length);
     FILE* theirs_stream = open_memstream(&theirs, &theirs_length);
-    bool result = text != 0 && ours_stream != 0 && theirs_stream != 0;
+    bool result = ours_stream != 0 && theirs_stream != 0;
     if (result)
     {
-        pp_test_directive_lines(text, length, ours_stream, pp->options.predefines_path);
+        pp_test_directive_lines(marked.pointer, marked.length, ours_stream, pp->options.predefines_path);
         pp_test_directive_lines(clang_text, clang_length, theirs_stream, 0);
     }
     if (ours_stream != 0)
@@ -1651,24 +1623,17 @@ static bool pp_test_dumped_directives(Preprocessor* pp, char* clang_text, size_t
     {
         printf("%s: -dD's or -dI's directives differ from clang's:\n  ours:\n%s  clang's:\n%s", name, ours, theirs);
     }
-    free(text);
     free(ours);
     free(theirs);
     return result;
 }
 
-static bool pp_test_placed(Preprocessor* pp, const PPPlaced* theirs, const char* name)
+// The marked texts must place every token alike. In dump modes pp_test_dumped_directives has blanked the directives in both.
+static bool pp_test_placed(const Preprocessor* pp, String8 marked, const PPPlaced* theirs, const char* name)
 {
-    size_t length = 0;
-    char* text = pp_test_print(pp, true, &length);
-    if (text != 0 && (pp->options.dump_defines || pp->options.dump_includes))
-    {
-        pp_test_directive_lines(text, length, 0, 0);
-    }
     PPPlaced ours = { 0 };
-    const bool result = text != 0 && pp_placed_tokens((const uint8_t*)text, length, pp->split_kinds, pp_test_lex_flags(pp), &ours) && pp_compare_placed(&ours, theirs, name, "clang");
+    const bool result = pp_placed_tokens((const uint8_t*)marked.pointer, marked.length, pp->split_kinds, pp_test_lex_flags(pp), &ours) && pp_compare_placed(&ours, theirs, name, "clang");
     pp_placed_release(&ours);
-    free(text);
     return result;
 }
 
@@ -1718,12 +1683,6 @@ struct PPTestCase
 #include <fcntl.h>
 #include <limits.h>
 
-// 4,096 'A's: an identifier, and a header name too long for any path (#254's review), which the history's cases use.
-#define BUSTER_PP_TEST_A64 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-#define BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64 BUSTER_PP_TEST_A64
-#define BUSTER_PP_TEST_A4096 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512 BUSTER_PP_TEST_A512
-_Static_assert(sizeof(BUSTER_PP_TEST_A4096) == 4097, "BUSTER_PP_TEST_A4096 must be 4,096 letters");
-
 // Runtime header queries may get their identity through a macro. Raw-looking header bytes remain header bytes;
 // earlier and later macro definitions keep the prepared view that supplied their token indexes. Its own check
 // (pp_test_raw_query_views) keeps it in C; the cases' copy is tests/preprocessor/trees' raw-query.
@@ -1757,6 +1716,7 @@ static const PPTestFile pp_test_files_raw_query[] = {
 // or path, an unknown flag or tree, a file in either directory that no line names, or no case fails the run: no case is
 // skipped.
 static const char* pp_test_fixture_root = "tests";
+static char pp_test_digest_path[PATH_MAX];
 static const PPTestCase* pp_test_cases;
 static uint32_t pp_test_case_count;
 
@@ -1774,6 +1734,8 @@ struct PPTestFixtures
 {
     Arena storage;
     PPTestCase* cases;
+    uint8_t* rows;
+    size_t row_size;
     const char** identifiers;
     uint32_t count;
     PPTestFile* files;
@@ -1971,7 +1933,7 @@ static bool pp_test_fixture_lines(PPTestFixtures* fixtures, const char* director
             if (valid && !line(fixtures, directory, fields, number))
             {
                 char reason[sizeof(fixtures->problem)];
-                snprintf(reason, sizeof(reason), "%s", fixtures->problem);
+                snprintf(reason, sizeof(reason), "%s", fixtures->problem[0] != 0 ? fixtures->problem : "invalid case metadata");
                 snprintf(fixtures->problem, sizeof(fixtures->problem), "%s line %u: %s", path, number, reason);
                 valid = false;
             }
@@ -2076,6 +2038,52 @@ static bool pp_test_fixture_text(PPTestFixtures* fixtures, const char* directory
     uint64_t length = 0;
     *text = valid ? pp_test_fixture_read(fixtures, path, false, &length) : 0;
     return *text != 0;
+}
+
+// The smaller suites keep their own row types and execution loops. They share the catalog bounds,
+// raw text reader and orphan check with the main regression cases. All rows live until the suite ends.
+static void* pp_test_fixture_row(PPTestFixtures* fixtures, const char* id)
+{
+    bool valid = pp_test_fixture_word(id) && fixtures->count < BUSTER_PP_TEST_FIXTURE_CASES;
+    for (uint32_t i = 0; valid && i < fixtures->count; i += 1)
+    {
+        valid = strcmp(id, fixtures->identifiers[i]) != 0;
+    }
+    void* row = NULL;
+    if (valid)
+    {
+        row = fixtures->rows + fixtures->row_size * fixtures->count;
+        memset(row, 0, fixtures->row_size);
+        fixtures->identifiers[fixtures->count++] = id;
+    }
+    else
+    {
+        snprintf(fixtures->problem, sizeof(fixtures->problem), "invalid or duplicate case ID '%s'", id);
+    }
+    return row;
+}
+
+static bool pp_test_fixture_table(PPTestFixtures* fixtures, const char* suite, const char* header, uint32_t fields, size_t row_size,
+                                  bool (*read_row)(PPTestFixtures*, const char*, char**, uint32_t), const char** probe)
+{
+    *fixtures = (PPTestFixtures){
+        .storage = arena_reserve(UINT64_C(1) << 27),
+        .row_size = row_size,
+    };
+    fixtures->rows = arena_push(&fixtures->storage, row_size * BUSTER_PP_TEST_FIXTURE_CASES, 8);
+    fixtures->named = arena_push(&fixtures->storage, sizeof(*fixtures->named) * BUSTER_PP_TEST_FIXTURE_CASES * 4, 8);
+    fixtures->identifiers = arena_push(&fixtures->storage, sizeof(*fixtures->identifiers) * BUSTER_PP_TEST_FIXTURE_CASES, 8);
+    char directory[PATH_MAX];
+    const int length = snprintf(directory, sizeof(directory), "%s/preprocessor/%s", pp_test_fixture_root, suite);
+    const bool ready = length >= 0 && (size_t)length < sizeof(directory) && fixtures->rows != NULL && fixtures->named != NULL && fixtures->identifiers != NULL;
+    const bool valid = ready && (probe == NULL || pp_test_fixture_text(fixtures, directory, "probe", ".c", probe)) &&
+                       pp_test_fixture_lines(fixtures, directory, header, fields, read_row) && fixtures->count != 0 && pp_test_fixture_orphans(fixtures, directory);
+    if (!valid)
+    {
+        fprintf(stderr, "%s/catalog.tsv: %s\n", directory, fixtures->problem[0] ? fixtures->problem : "empty or invalid fixture table");
+        fixtures->count = 0;
+    }
+    return valid;
 }
 
 // A count flag's decimal value, 1 to UINT32_MAX, in `*value`; false for another value or a repeated flag.
@@ -2239,9 +2247,9 @@ static bool pp_test_write_file(const char* path, const char* text)
 
 // Writes a case's files into its directory (other.h, and the others with their directories, or links); returns the
 // main file's path (in `path`).
-static bool pp_test_write_case(const PPTestCase* test, const char* directory, char* path, uint32_t capacity)
+static bool pp_test_write_named_case(const PPTestCase* test, const char* directory, const char* name, char* path, uint32_t capacity)
 {
-    snprintf(path, capacity, "%s/case.c", directory);
+    snprintf(path, capacity, "%s/%s", directory, name);
     bool result = pp_test_write_file(path, test->source);
     char other[4096];
     if (result && test->other != 0)
@@ -2273,12 +2281,20 @@ static bool pp_test_write_case(const PPTestCase* test, const char* directory, ch
     return result;
 }
 
+static bool pp_test_write_case(const PPTestCase* test, const char* directory, char* path, uint32_t capacity)
+{
+    return pp_test_write_named_case(test, directory, "case.c", path, capacity);
+}
+
 // Removes the files pp_test_write_case wrote besides case.c, and their directories, innermost first.
 static void pp_test_remove_case(const PPTestCase* test, const char* directory)
 {
     char path[4096];
-    snprintf(path, sizeof(path), "%s/other.h", directory);
-    unlink(path);
+    if (test->other != NULL)
+    {
+        snprintf(path, sizeof(path), "%s/other.h", directory);
+        unlink(path);
+    }
     for (uint32_t i = 0; test->files != 0 && test->files[i].path != 0; i += 1)
     {
         snprintf(path, sizeof(path), "%s/%s", directory, test->files[i].path);
@@ -2301,14 +2317,17 @@ static void pp_test_remove_case(const PPTestCase* test, const char* directory)
 #define BUSTER_PP_TEST_MAX_ARGUMENTS 32
 
 // A case's arguments, for pp_parse_options and clang: -std= and its options with %d replaced by the directory, written
-// into `text`, then `path` after them (which clang's don't take). Returns how many come before `path`.
+// into `text`, then `path` after them (which clang's don't take). Returns how many come before `path`, or -1 when
+// the complete argument list does not fit. A catalog's options must never silently lose their final arguments.
 static int pp_test_arguments(const PPTestCase* test, const char* directory, const char* path, char* text, uint32_t capacity, char** arguments)
 {
-    uint32_t used = (uint32_t)snprintf(text, capacity, "-std=%s", test->standard) + 1;
+    const int standard = snprintf(text, capacity, "-std=%s", test->standard);
+    bool valid = standard >= 0 && (uint32_t)standard < capacity;
+    uint32_t used = valid ? (uint32_t)standard + 1 : 0;
     int count = 1;
     arguments[0] = text;
     const char* options = test->options != 0 ? test->options : "";
-    while (*options != 0 && count + 1 < BUSTER_PP_TEST_MAX_ARGUMENTS && used < capacity)
+    while (valid && *options != 0)
     {
         while (*options == ' ')
         {
@@ -2316,36 +2335,54 @@ static int pp_test_arguments(const PPTestCase* test, const char* directory, cons
         }
         if (*options != 0)
         {
-            arguments[count] = text + used;
-            count += 1;
-            while (*options != 0 && *options != ' ' && used + 4096 < capacity)
+            valid = count + 1 < BUSTER_PP_TEST_MAX_ARGUMENTS && used < capacity;
+            if (valid)
+            {
+                arguments[count++] = text + used;
+            }
+            while (valid && *options != 0 && *options != ' ')
             {
                 if (options[0] == '%' && options[1] == 'd')
                 {
-                    used += (uint32_t)snprintf(text + used, capacity - used, "%s", directory);
-                    options += 2;
+                    const size_t length = strlen(directory);
+                    valid = length < capacity - used;
+                    if (valid)
+                    {
+                        memcpy(text + used, directory, length);
+                        used += (uint32_t)length;
+                        options += 2;
+                    }
                 }
                 else
                 {
-                    text[used] = *options;
-                    used += 1;
-                    options += 1;
+                    valid = used + 1 < capacity;
+                    if (valid)
+                    {
+                        text[used++] = *options++;
+                    }
                 }
             }
-            text[used] = 0;
-            used += 1;
+            if (valid)
+            {
+                text[used++] = 0;
+            }
         }
     }
-    arguments[count] = (char*)path;
-    return count;
+    if (valid)
+    {
+        arguments[count] = (char*)path;
+    }
+    else
+    {
+        fprintf(stderr, "test-preprocessor: %s: fixture arguments exceed their bound\n", test->name);
+    }
+    return valid ? count : -1;
 }
 
 // A case's text with line markers (PPTestCase.markers, %d for its directory) against the vectorized printer's, byte for
 // byte: the first line that differs is printed.
-static bool pp_test_markers(Preprocessor* pp, const PPTestCase* test, const char* directory)
+static bool pp_test_markers(const char* text, size_t length, const PPTestCase* test, const char* directory)
 {
-    size_t length = 0;
-    char* text = pp_test_print(pp, true, &length);
     char* wanted = 0;
     size_t wanted_length = 0;
     FILE* stream = open_memstream(&wanted, &wanted_length);
@@ -2380,7 +2417,6 @@ static bool pp_test_markers(Preprocessor* pp, const PPTestCase* test, const char
         printf("%s: the line markers differ at byte %zu:\n  ours   %.*s\n  wanted %.*s\n", test->name, at, (int)((ours_end != 0 ? ours_end : text + length) - (text + line)),
                text + line, (int)((wanted_end != 0 ? wanted_end : wanted + wanted_length) - (wanted + line)), wanted + line);
     }
-    free(text);
     free(wanted);
     return result;
 }
@@ -2399,29 +2435,29 @@ struct PPTestSystemCase
     bool inexact;
 };
 
-static const PPTestSystemCase pp_test_system_cases[] = {
-    // A system header's macros, a paste and a stringification in it, invoked in the main file, and the main file's
-    // macro in the header: each token is where its outermost invocation is.
-    { "macros across a system header", "#define USERMAC 1\n#include <s.h>\nSYSMAC SYSFN(a) CALLS USERMAC CAT(x, y) STR(q)\n",
-      "#define SYSMAC user_token\n#define SYSFN(x) [x]\n#define CALLS USERMAC\n#define CAT(a, b) a ## b\n#define STR(x) #x\n"
-      "int header = SYSMAC + USERMAC + CALLS + CAT(1, 2);\n",
-      "sssssssssssuuuuuuuu" },
-    { "line markers", "#define USER(x) x\n# 1 \"fake-system.h\" 3\n#define SYS(x) (x)\nSYS(1) USER(2)\n# 5 \"main.c\"\nSYS(3) USER(4)\n", "", "ssssuuuu" },
-    { "an extern C header's line marker", "# 1 \"c-header.h\" 3 4\n#define E(x) x\nE(1) e\n", "", "ee" },
-    { "#pragma GCC system_header", "#define MAINMAC main_value\n#include \"other.h\"\nint c = BEFORE;\n",
-      "#define BEFORE before_value\nint a = BEFORE;\n#pragma GCC system_header\nint b = BEFORE + MAINMAC;\n", "uuuuusssssssuuuuu" },
-    // A line marker read while the arguments of a system header's F are collected in the user's file: F's body is where
-    // the invocation starts, before the marker, and its argument where it is read, after it; the runs would have both
-    // after it, and the body's own place is the system header. The second F is all after the marker.
-    { "a line marker among an invocation's arguments", "# 1 \"sys.h\" 3\n#define F(x) [x]\n# 5 \"user.c\"\nF(\n# 10 \"s.h\" 3\na) F(b)\n", "",
-      "ususss", true },
-};
+static bool pp_test_system_row(PPTestFixtures* table, const char* dir, char** fields, uint32_t line)
+{
+    (void)line;
+    PPTestSystemCase* row = pp_test_fixture_row(table, fields[0]);
+    bool valid = row != NULL && (strcmp(fields[1], "exact") == 0 || strcmp(fields[1], "inexact") == 0);
+    if (valid)
+    {
+        row->name = fields[2];
+        row->inexact = strcmp(fields[1], "inexact") == 0;
+        valid = pp_test_fixture_text(table, dir, fields[0], ".c", &row->source) && pp_test_fixture_text(table, dir, fields[0], ".h", &row->header) &&
+                pp_test_fixture_text(table, dir, fields[0], ".expected", &row->levels) && strspn(row->levels, "use") == strlen(row->levels);
+    }
+    return valid;
+}
 
-// Each of pp_test_system_cases, preprocessed as a compile runs it with its history: both paths must give its levels, or
+// Each system-level case, preprocessed as a compile runs it with its history: both paths must give its levels, or
 // its runs must say they can't. Returns whether every case does.
 static bool pp_test_system_case_levels(const char* directory)
 {
-    uint32_t failures = 0;
+    PPTestFixtures fixtures;
+    const bool loaded = pp_test_fixture_table(&fixtures, "system-levels", "buster-fixtures v1 preprocessor-system-levels", 3, sizeof(PPTestSystemCase), pp_test_system_row, NULL);
+    const PPTestSystemCase* cases = (const PPTestSystemCase*)fixtures.rows;
+    uint32_t failures = !loaded;
     char system[4096];
     char header[4096];
     char other[4096];
@@ -2431,9 +2467,9 @@ static bool pp_test_system_case_levels(const char* directory)
     snprintf(other, sizeof(other), "%s/other.h", directory);
     snprintf(path, sizeof(path), "%s/system-levels.c", directory);
     const bool made = mkdir(system, 0700) == 0 || errno == EEXIST;
-    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(pp_test_system_cases); c += 1)
+    for (uint32_t c = 0; c < fixtures.count; c += 1)
     {
-        const PPTestSystemCase* test = &pp_test_system_cases[c];
+        const PPTestSystemCase* test = &cases[c];
         static InternTable table;
         static Preprocessor pp;
         Arena arena = arena_reserve(1ull << 20);
@@ -2477,7 +2513,8 @@ static bool pp_test_system_case_levels(const char* directory)
     unlink(header);
     unlink(other);
     rmdir(system);
-    printf("system levels: %u of %lu cases written by hand differ\n", failures, (unsigned long)BUSTER_ARRAY_LENGTH(pp_test_system_cases));
+    printf("system levels: %u of %lu cases written by hand differ\n", failures, (unsigned long)fixtures.count);
+    arena_release(&fixtures.storage);
     return failures == 0;
 }
 
@@ -2512,71 +2549,60 @@ static bool pp_test_case(const PPTestCase* test, const char* directory, bool wit
     char* arguments[BUSTER_PP_TEST_MAX_ARGUMENTS + 1];
     const int argument_count = pp_test_arguments(test, directory, path, text, sizeof(text), arguments);
     Arena arena = arena_reserve(1ull << 20);
-    PPOptions options;
+    PPOptions options = { 0 };
     const char* input;
     const char* output;
     bool markers;
-    result = result && pp_parse_options(argument_count + 1, arguments, &options, &arena, &input, &output, &markers);
+    result = result && argument_count >= 0 && pp_parse_options(argument_count + 1, arguments, &options, &arena, &input, &output, &markers);
     // The cases are compared with clang: the feature queries answer as clang's.
     options.clang_features = true;
-    static InternTable tables[2];
-    static Preprocessor runs[2];
-    bool ran[2] = { false, false };
-    for (uint32_t k = 0; result && k < 2; k += 1)
-    {
-        options.scalar = k == 1;
-        // A case that fails prints its error; the expected output is then not compared.
-        ran[k] = pp_test_run(&runs[k], &tables[k], &options, path);
-    }
+    static InternTable table;
+    static Preprocessor run;
+    const bool ran = result && pp_test_run(&run, &table, &options, path);
     if (result)
     {
-        result = pp_same_streams(&runs[0], &runs[1], test->name) && pp_same_directive_tables(&runs[0], &runs[1], test->name) && ran[0] == ran[1] &&
-                 ran[0] != test->fails && pp_test_compile_kernels(&options, path, key, true) && pp_kernel_digest_check(&runs[0], "case", key);
-        if (ran[0] == test->fails)
+        result = ran != test->fails && pp_test_compile_kernels(&options, path, key, true) && pp_kernel_digest_check(&run, "case", key);
+        if (ran == test->fails)
         {
             printf("%s: %s\n", test->name, test->fails ? "should fail but doesn't" : "fails");
         }
-        for (uint32_t k = 0; k < 2; k += 1)
+        if (run.warnings != test->warnings)
         {
-            if (runs[k].warnings != test->warnings)
-            {
-                printf("%s: %u warnings (%s kernels), not %u\n", test->name, runs[k].warnings, k == 0 ? "vectorized" : "scalar", test->warnings);
-                result = false;
-            }
-            if (test->errors != 0 && runs[k].errors != test->errors)
-            {
-                printf("%s: %u errors (%s kernels), not %u\n", test->name, runs[k].errors, k == 0 ? "vectorized" : "scalar", test->errors);
-                result = false;
-            }
+            printf("%s: %u warnings, expected %u\n", test->name, run.warnings, test->warnings);
+            result = false;
+        }
+        if (test->errors != 0 && run.errors != test->errors)
+        {
+            printf("%s: %u errors, expected %u\n", test->name, run.errors, test->errors);
+            result = false;
         }
     }
     if (result && (!test->fails || test->expected[0] != 0))
     {
         PPSpellings ours = { 0 };
         PPSpellings expected = { 0 };
-        result = pp_stream_spellings(&runs[0], &ours) && pp_text_spellings((const uint8_t*)test->expected, strlen(test->expected), runs[0].split_kinds, pp_test_lex_flags(&runs[0]), &expected) &&
-                 pp_compare_spellings(&runs[0], &ours, &expected, test->name, "wanted") && pp_test_printed(&runs[0], &ours, test->name, key) &&
-                 (test->markers == 0 || pp_test_markers(&runs[0], test, directory));
+        String8 marked = { 0 };
+        result = pp_stream_spellings(&run, &ours) && pp_text_spellings((const uint8_t*)test->expected, strlen(test->expected), run.split_kinds, pp_test_lex_flags(&run), &expected) &&
+                 pp_compare_spellings(&run, &ours, &expected, test->name, "wanted") && pp_test_printed(&run, &ours, test->name, key, &marked) &&
+                 (test->markers == 0 || pp_test_markers(marked.pointer, marked.length, test, directory));
         if (result && with_clang)
         {
             size_t length;
             char* clang_text = pp_test_clang(arguments, argument_count, path, 0, &length);
             PPPlaced theirs = { 0 };
-            const bool plain = !runs[0].options.dump_defines && !runs[0].options.dump_includes;
-            result = clang_text != 0 && (plain || pp_test_dumped_directives(&runs[0], clang_text, length, test->name)) &&
-                     pp_placed_tokens((const uint8_t*)clang_text, length, runs[0].split_kinds, pp_test_lex_flags(&runs[0]), &theirs) &&
-                     pp_compare_printed_spellings(&runs[0], &ours, &theirs.spellings, test->name, "clang") && pp_test_placed(&runs[0], &theirs, test->name);
+            const bool plain = !run.options.dump_defines && !run.options.dump_includes;
+            result = clang_text != 0 && (plain || pp_test_dumped_directives(&run, marked, clang_text, length, test->name)) &&
+                     pp_placed_tokens((const uint8_t*)clang_text, length, run.split_kinds, pp_test_lex_flags(&run), &theirs) &&
+                     pp_compare_printed_spellings(&run, &ours, &theirs.spellings, test->name, "clang") && pp_test_placed(&run, marked, &theirs, test->name);
             pp_placed_release(&theirs);
             free(clang_text);
         }
+        free(marked.pointer);
         arena_release(&ours.arena);
         arena_release(&expected.arena);
     }
-    for (uint32_t k = 0; k < 2; k += 1)
-    {
-        pp_release(&runs[k]);
-        intern_release(&tables[k]);
-    }
+    pp_release(&run);
+    intern_release(&table);
     arena_release(&arena);
     pp_test_remove_case(test, directory);
     return result;
@@ -4048,7 +4074,7 @@ static bool pp_test_assembly_printing(const char* directory)
 
 static int64_t pp_directive_test_clang_guards(char** arguments, int argument_count, const char* path);
 
-// One accepted file, by both kernels, and (when supplied) against Clang's already-collected output. Adds to *guards
+// One accepted file, with the requested preparation and a second window size, and (when supplied) against Clang's already-collected output. Adds to *guards
 // (if it isn't null) the inclusions the run skipped by their guards, which pp_test_file compares with clang's (#120).
 static bool pp_test_file_output(const PPOptions* base, const char* path, bool with_clang, const char* text, size_t length, uint64_t* tokens, uint64_t* guards)
 {
@@ -4058,14 +4084,16 @@ static bool pp_test_file_output(const PPOptions* base, const char* path, bool wi
     bool ran[2];
     for (uint32_t k = 0; k < 2; k += 1)
     {
-        options.scalar = k == 1;
+        // Compare the default or whole-file setup with small windows, and an explicit window size with whole-file preparation.
+        options.window_bytes = k == 0 ? base->window_bytes : base->window_bytes == 0 || base->window_bytes == UINT32_MAX ? 64 : UINT32_MAX;
         ran[k] = pp_test_run(&runs[k], &tables[k], &options, path);
     }
     bool result = ran[0] && ran[1] && pp_same_streams(&runs[0], &runs[1], path) && pp_same_directive_tables(&runs[0], &runs[1], path) &&
-                  pp_test_compile_kernels(&options, path, path, false);
+                  pp_test_compile_kernels(base, path, path, false);
     *tokens += runs[0].output.count;
     PPSpellings ours = { 0 };
-    result = result && pp_stream_spellings(&runs[0], &ours) && pp_test_printed(&runs[0], &ours, path, 0);
+    String8 marked = { 0 };
+    result = result && pp_stream_spellings(&runs[0], &ours) && pp_test_printed(&runs[0], &ours, path, 0, &marked);
     if (result && with_clang)
     {
         // -dD's and -dI's directives against clang's, then blanked in a copy of clang's text (pp_test_dumped_directives).
@@ -4077,12 +4105,13 @@ static bool pp_test_file_output(const PPOptions* base, const char* path, bool wi
         }
         const char* clang_text = dumped ? copy : text;
         PPPlaced theirs = { 0 };
-        result = clang_text != 0 && (!dumped || pp_test_dumped_directives(&runs[0], copy, length, path)) &&
+        result = clang_text != 0 && (!dumped || pp_test_dumped_directives(&runs[0], marked, copy, length, path)) &&
                  pp_placed_tokens((const uint8_t*)clang_text, length, runs[0].split_kinds, pp_test_lex_flags(&runs[0]), &theirs) &&
-                 pp_compare_spellings(&runs[0], &ours, &theirs.spellings, path, "clang") && pp_test_placed(&runs[0], &theirs, path);
+                 pp_compare_spellings(&runs[0], &ours, &theirs.spellings, path, "clang") && pp_test_placed(&runs[0], marked, &theirs, path);
         pp_placed_release(&theirs);
         free(copy);
     }
+    free(marked.pointer);
     if (guards != 0)
     {
         *guards += runs[0].statistics.skipped_guards;
@@ -4183,7 +4212,7 @@ static bool pp_test_resource_names(char** text, size_t* length, const char* link
     return result;
 }
 
-// One of test-preprocessor's files (pp_test_files): by both kernels, and with `with_clang` against clang with
+// One of test-preprocessor's files (pp_test_files): with two window sizes, and with `with_clang` against clang with
 // `arguments` (pp_clang_arguments, whose links are in `links`, or null without them), whose predefines ours reads.
 static bool pp_test_file(int argument_count, char** arguments, const char* links, const PPOptions* base, const char* path, bool with_clang, const char* directory,
                          bool predefined, uint64_t* tokens)
@@ -4659,11 +4688,11 @@ static bool pp_test_raw_query_views(const char* directory)
     char* arguments[BUSTER_PP_TEST_MAX_ARGUMENTS + 1];
     const int count = pp_test_arguments(&test, directory, path, text, sizeof(text), arguments);
     Arena arena = arena_reserve(1ull << 20);
-    PPOptions options;
+    PPOptions options = { 0 };
     const char* input;
     const char* output;
     bool markers;
-    result = result && pp_parse_options(count + 1, arguments, &options, &arena, &input, &output, &markers);
+    result = result && count >= 0 && pp_parse_options(count + 1, arguments, &options, &arena, &input, &output, &markers);
     options.timing = true;
     static InternTable table;
     static Preprocessor run;
@@ -4856,194 +4885,40 @@ static bool pp_test_named_lines(const char* text, char* lines, size_t capacity, 
 // exactly Unicode's of a character the token may have is that character, without a diagnostic; where one starts a token
 // (an identifier, or an unknown token), a name not exactly Unicode's is an error at the name, with a note where it is
 // one loosely, and a character below U+00A0 an error at the backslash. In active text, a directive's line, a macro's
-// definition and an unused argument, and not in a skipped group, a literal or a comment; with and without line splices
-// and trigraphs, beside \u, \U and UTF-8 spellings of the same character. Each case's errors and notes must be the ones
+// definition and an unused argument; malformed names stay quiet in skipped groups, and literals and comments have no
+// raw-token diagnostics. With and without line splices and trigraphs, beside \u, \U and UTF-8 spellings of the same character.
+// Each case's errors and notes must be the ones
 // written for it, by both kernels, and with `with_clang` clang's (its -pedantic warnings aside).
+static bool pp_test_named_ucn_row(PPTestFixtures* table, const char* directory, char** fields, uint32_t line)
+{
+    (void)line;
+    PPNamedUcnCase* row = pp_test_fixture_row(table, fields[0]);
+    CLanguage language = { 0 };
+    bool valid = row != NULL && pp_parse_standard(fields[1], &language) && (strcmp(fields[2], "-") == 0 || strcmp(fields[2], "warnings") == 0);
+    if (valid)
+    {
+        row->name = fields[4];
+        row->standard = fields[1];
+        row->options = strcmp(fields[3], "-") == 0 ? NULL : fields[3];
+        row->warnings = strcmp(fields[2], "warnings") == 0;
+        valid = pp_test_fixture_text(table, directory, fields[0], ".c", &row->source) && pp_test_fixture_text(table, directory, fields[0], ".expected", &row->expected);
+    }
+    return valid;
+}
+
 static bool pp_test_named_ucns(const char* directory, bool with_clang)
 {
-    static const PPNamedUcnCase cases[] = {
-        {
-            .name = "a named UCN beside the character's other spellings",
-            .source = "int \\N{LATIN SMALL LETTER E WITH ACUTE} = 1;\nint f(void) { return \xC3\xA9; }\nint g(void) { return \\u00e9 + \\U000000E9 + \\u{e9}; }\n",
-            .standard = "gnu17",
-            .expected = "",
-        },
-        {
-            .name = "named UCNs in tokens, directives and macros",
-            .source = "x\\N{GREEK SMALL LETTER ALPHA}y\n"
-                      "1\\N{DIGIT ONE}\n"
-                      "\\N{GREEK SMALL LETTER ALPHA}\n"
-                      "x\\\\\nN{GREEK SMALL LETTER ALPHA}\n"
-                      "z\\N{GREEK SMALL\\\n LETTER ALPHA}\n"
-                      "#define A \\N{LATIN CAPITAL LETTER A}\n"
-                      "A A\n"
-                      "#define DROP(x) kept\n"
-                      "DROP(\\N{LINE FEED})\n"
-                      "#if \\N{GREEK SMALL LETTER ALPHA}\n"
-                      "#elif \\N{LATIN SMALL LETTER NOT A THING}\n"
-                      "#endif\n"
-                      "#if 0\n"
-                      "\\N{GREEK SMALL LETTER ALPHA} \\N{NOT A NAME}\n"
-                      "#endif\n"
-                      "\"\\N{GREEK SMALL LETTER ALPHA}\" '\\N{DIGIT ZERO}' /* \\N{GREEK SMALL LETTER ALPHA} */ // \\N{DIGIT ZERO}\n",
-            .standard = "gnu17",
-            .expected = "2:2: error: character '1' cannot be specified by a universal character name\n"
-                        "8:11: error: character 'A' cannot be specified by a universal character name\n"
-                        "11:6: error: universal character name refers to a control character\n"
-                        "13:10: error: 'LATIN SMALL LETTER NOT A THING' is not a valid Unicode character name\n"
-                        "13:7: error: invalid token at start of a preprocessor expression\n",
-        },
-        {
-            .name = "named UCNs whose backslashes are trigraphs",
-            .source = "x?" "?/N{GREEK SMALL LETTER ALPHA} ?" "?/N{DIGIT ZERO} ?" "?/N{greek small letter alpha}\n",
-            .standard = "c17",
-            .expected = "1:33: error: character '0' cannot be specified by a universal character name\n"
-                        "1:55: error: 'greek small letter alpha' is not a valid Unicode character name\n"
-                        "1:55: note: character names in Unicode escape sequences are sensitive to case and whitespaces\n",
-        },
-        {
-            .name = "names Unicode doesn't have, and basic and control characters",
-            .source = "\\N{LATIN SMALL LETTER NOT A THING}\na\\N{latin small letter a}\nb\\N{latin small letter e with acute}c \\N{LATIN SMALL LETTER E WITH ACUTE}\n"
-                      "\\N{SPACE}\\N{NULL}\n",
-            .standard = "gnu17",
-            .expected = "1:4: error: 'LATIN SMALL LETTER NOT A THING' is not a valid Unicode character name\n"
-                        "2:5: error: 'latin small letter a' is not a valid Unicode character name\n"
-                        "2:5: note: character names in Unicode escape sequences are sensitive to case and whitespaces\n"
-                        "2:2: error: character 'a' cannot be specified by a universal character name\n"
-                        "3:5: error: 'latin small letter e with acute' is not a valid Unicode character name\n"
-                        "3:5: note: character names in Unicode escape sequences are sensitive to case and whitespaces\n"
-                        "4:1: error: character ' ' cannot be specified by a universal character name\n"
-                        "4:10: error: universal character name refers to a control character\n",
-        },
-        {
-            // -Wunicode's warnings (#1447): a `\N` clang reads as no UCN, where a token starts or an identifier goes on, its
-            // backslash read as itself; a macro's definition's once, and none in a skipped group.
-            .name = "a \\N clang reads as no universal character name",
-            .source = "f\\N\n\\Nj\ng\\N{}\nh\\N{FOO\n#define X \\N\nX X\n#if 0\nk\\N\n#endif\n",
-            .standard = "gnu17",
-            .expected = "1:2: warning: incomplete universal character name; treating as '\\' followed by identifier\n"
-                        "2:1: warning: incomplete universal character name; treating as '\\' followed by identifier\n"
-                        "3:2: warning: empty delimited universal character name; treating as '\\' 'N' '{' '}'\n"
-                        "4:2: warning: incomplete delimited universal character name; treating as '\\' 'N' '{' identifier\n"
-                        "5:11: warning: incomplete universal character name; treating as '\\' followed by identifier\n",
-            .warnings = true,
-        },
-        {
-            // The same of a `\u` or `\U` clang reads as no universal character name (#1447): no hex digit after it, too few, or
-            // a delimited one's empty braces or missing brace, each naming its letter; at the line splice before it, and none
-            // in a skipped group.
-            .name = "a \\u or \\U clang reads as no universal character name",
-            .source = "f\\u\n\\Uj\ng\\u{}\nh\\u{12\ni\\u12\nj\\U0000004\nk\\u{zz}\n#if 0\nl\\u\n#endif\nm\\\n\\u\n",
-            .standard = "gnu17",
-            .expected = "1:2: warning: \\u used with no following hex digits; treating as '\\' followed by identifier\n"
-                        "2:1: warning: \\U used with no following hex digits; treating as '\\' followed by identifier\n"
-                        "3:2: warning: empty delimited universal character name; treating as '\\' 'u' '{' '}'\n"
-                        "4:2: warning: incomplete delimited universal character name; treating as '\\' 'u' '{' identifier\n"
-                        "5:2: warning: incomplete universal character name; treating as '\\' followed by identifier\n"
-                        "6:2: warning: incomplete universal character name; treating as '\\' followed by identifier\n"
-                        "7:2: warning: incomplete delimited universal character name; treating as '\\' 'u' '{' identifier\n"
-                        "11:2: warning: \\u used with no following hex digits; treating as '\\' followed by identifier\n",
-            .warnings = true,
-        },
-        {
-            // A `\u` or `\U` clang reads whole that starts a token, of a character below U+00A0 or a surrogate (#1447): its
-            // error at the backslash, whatever its digits' form; none of one past U+00A0 or past U+10FFFF.
-            .name = "a \\u or \\U of a basic or control character, or a surrogate",
-            .source = "\\u0041x g\\uD800 \\u0024a \\u0001b \\u{41}d e\\u0041 \\u{D800}h \\u007Fi \\u00e9j \\U00110000\n",
-            .standard = "gnu17",
-            .expected = "1:1: error: character 'A' cannot be specified by a universal character name\n"
-                        "1:10: error: invalid universal character\n"
-                        "1:17: error: character '$' cannot be specified by a universal character name\n"
-                        "1:25: error: universal character name refers to a control character\n"
-                        "1:33: error: character 'A' cannot be specified by a universal character name\n"
-                        "1:42: error: character 'A' cannot be specified by a universal character name\n"
-                        "1:49: error: invalid universal character\n"
-                        "1:59: error: universal character name refers to a control character\n",
-        },
-        {
-            // -pedantic's warning that a named UCN is clang's extension (#1447): one that starts a token, its name exactly
-            // Unicode's, at its backslash and before its character's error; none within an identifier, of a name that isn't
-            // Unicode's, in a skipped group, or in a macro's expansion (its definition's once).
-            .name = "named UCNs under -pedantic",
-            .source = "\\N{GREEK SMALL LETTER ALPHA}x a\\N{GREEK SMALL LETTER ALPHA} \\N{LATIN CAPITAL LETTER A} \\N{FOO}\n"
-                      "#define Y \\N{GREEK SMALL LETTER ALPHA}\nY Y\n#if 0\n\\N{GREEK SMALL LETTER ALPHA}\n#endif\n\\N{greek small letter alpha}\n",
-            .standard = "gnu17",
-            .expected = "1:1: warning: named escape sequences are a Clang extension\n"
-                        "1:61: warning: named escape sequences are a Clang extension\n"
-                        "1:61: error: character 'A' cannot be specified by a universal character name\n"
-                        "1:91: error: 'FOO' is not a valid Unicode character name\n"
-                        "2:11: warning: named escape sequences are a Clang extension\n"
-                        "7:4: error: 'greek small letter alpha' is not a valid Unicode character name\n"
-                        "7:4: note: character names in Unicode escape sequences are sensitive to case and whitespaces\n",
-            .options = "-pedantic",
-            .warnings = true,
-        },
-        {
-            .name = "named UCNs under -pedantic-errors",
-            .source = "\\N{GREEK SMALL LETTER ALPHA}x\n",
-            .standard = "gnu17",
-            .expected = "1:1: error: named escape sequences are a Clang extension\n",
-            .options = "-pedantic-errors",
-            .warnings = true,
-        },
-        {
-            .name = "named UCNs under -pedantic without the extension's warning",
-            .source = "\\N{GREEK SMALL LETTER ALPHA}x\n",
-            .standard = "gnu17",
-            .expected = "",
-            .options = "-pedantic -Wno-delimited-escape-sequence-extension",
-            .warnings = true,
-        },
-        {
-            // -Wunicode's options, -w and pragmas (#1934): off, promoted, silenced, and mapped from the pragma on.
-            .name = "-Wno-unicode",
-            .source = "f\\N\n",
-            .standard = "gnu17",
-            .expected = "",
-            .options = "-Wno-unicode",
-            .warnings = true,
-        },
-        {
-            .name = "-Werror=unicode",
-            .source = "f\\N\n",
-            .standard = "gnu17",
-            .expected = "1:2: error: incomplete universal character name; treating as '\\' followed by identifier\n",
-            .options = "-Werror=unicode",
-            .warnings = true,
-        },
-        {
-            .name = "-w over -Werror",
-            .source = "f\\N\n",
-            .standard = "gnu17",
-            .expected = "",
-            .options = "-w -Werror",
-            .warnings = true,
-        },
-        {
-            .name = "-Wunicode's pragmas",
-            .source = "#pragma clang diagnostic push\n#pragma clang diagnostic ignored \"-Wunicode\"\nf\\N\n#pragma clang diagnostic pop\ng\\N\n"
-                      "#pragma clang diagnostic error \"-Wunicode\"\nh\\N\n",
-            .standard = "gnu17",
-            .expected = "5:2: warning: incomplete universal character name; treating as '\\' followed by identifier\n"
-                        "7:2: error: incomplete universal character name; treating as '\\' followed by identifier\n",
-            .warnings = true,
-        },
-        {
-            .name = "-pedantic's warning under a pragma",
-            .source = "#pragma clang diagnostic ignored \"-Wpedantic\"\n\\N{GREEK SMALL LETTER ALPHA}x\n",
-            .standard = "gnu17",
-            .expected = "",
-            .options = "-pedantic",
-            .warnings = true,
-        },
-    };
-    uint32_t failures = 0;
+    PPTestFixtures catalog;
+    const bool loaded = pp_test_fixture_table(&catalog, "named-ucns", "buster-fixtures v1 preprocessor-named-ucns", 5, sizeof(PPNamedUcnCase), pp_test_named_ucn_row, NULL);
+    const PPNamedUcnCase* cases = (const PPNamedUcnCase*)catalog.rows;
+    const uint32_t count = catalog.count;
+    uint32_t failures = !loaded;
     enum
     {
         LINES = 4096,
     };
     char lines[LINES];
-    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    for (uint32_t c = 0; c < count; c += 1)
     {
         const PPTestCase test = { .name = cases[c].name, .source = cases[c].source, .standard = cases[c].standard, .expected = "", .options = cases[c].options };
         char path[4096];
@@ -5051,10 +4926,11 @@ static bool pp_test_named_ucns(const char* directory, bool with_clang)
         char text[16384];
         char* arguments[BUSTER_PP_TEST_MAX_ARGUMENTS + 1];
         const int argument_count = pp_test_arguments(&test, directory, path, text, sizeof(text), arguments);
+        result = result && argument_count >= 0;
         for (uint32_t k = 0; result && k < 2; k += 1)
         {
             Arena arena = arena_reserve(1ull << 20);
-            PPOptions options;
+            PPOptions options = { 0 };
             const char* input;
             const char* output;
             bool markers;
@@ -5097,7 +4973,8 @@ static bool pp_test_named_ucns(const char* directory, bool with_clang)
         failures += !result;
         pp_test_remove_case(&test, directory);
     }
-    printf("named UCNs: %u of %lu cases fail%s\n", failures, (unsigned long)BUSTER_ARRAY_LENGTH(cases), with_clang ? " (Clang oracle)" : "");
+    printf("named UCNs: %u of %u cases fail%s\n", failures, count, with_clang ? " (Clang oracle)" : "");
+    arena_release(&catalog.storage);
     return failures == 0;
 }
 
@@ -5348,7 +5225,7 @@ static bool pp_test_direct_argument_failures(void)
         const uint32_t captures = initialized ? pp.captures.capacity : 0;
         pp.fail_origin_growth = initialized && fault == 0;
         pp.arguments.capacity = initialized && fault == 1 ? 64 : capacity;
-        pp.captures.capacity = initialized && fault == 1 && !pp.vectorized ? 64 : captures;
+        pp.captures.capacity = initialized && fault == 1 && run >= 3 ? 64 : captures;
         const bool ran = initialized && pp_run_source(&pp, "direct-argument-failure.c", (const uint8_t*)source, length);
         const bool passed = initialized && (fault == 2 ? ran && !pp.fatal && pp.output.count == PP_TEST_DIRECT_TOKENS + 2
                                                        : !ran && pp.fatal && pp.errors == 1 && pp.output.count == 0);
@@ -5519,122 +5396,54 @@ struct PPTestOptionSet
     const char* refused;
 };
 
-static const PPTestOptionSet pp_test_option_sets[] = {
-    // Refused: each family buster doesn't follow, where its last option turns it on; -fzvector whatever follows it (clang's
-    // driver ignores -fno-zvector); and the options without a -fno- form.
-    { { "-fms-extensions" }, "-fms-extensions" },
-    { { "-fno-ms-extensions", "-fms-extensions" }, "-fms-extensions" },
-    { { "-fms-compatibility" }, "-fms-compatibility" },
-    { { "-fborland-extensions" }, "-fborland-extensions" },
-    { { "-fno-declspec", "-fdeclspec" }, "-fdeclspec" },
-    { { "-fzvector" }, "-fzvector" },
-    { { "-fzvector", "-fno-zvector" }, "-fzvector" },
-    // clang's -mzvector is -fzvector (predefines_alias), and -mno-zvector is -fno-zvector.
-    { { "-mzvector" }, "-fzvector" },
-    { { "-mzvector", "-mno-zvector" }, "-fzvector" },
-    { { "-fno-zos-extensions", "-fzos-extensions" }, "-fzos-extensions" },
-    { { "-ffixed-point" }, "-ffixed-point" },
-    { { "-fdefer-ts" }, "-fdefer-ts" },
-    { { "-fno-directives-only", "-fdirectives-only" }, "-fdirectives-only" },
-    { { "-fkeep-system-includes" }, "-fkeep-system-includes" },
-    { { "-fminimize-whitespace" }, "-fminimize-whitespace" },
-    { { "-fuse-line-directives" }, "-fuse-line-directives" },
-    { { "-frewrite-includes" }, "-frewrite-includes" },
-    { { "-frewrite-imports" }, "-frewrite-imports" },
-    // clang fails without the module it would otherwise build into its cache, so that nothing is written.
-    { { "-fno-implicit-modules", "-fno-modules", "-fmodules" }, "-fmodules" },
-    { { "-fimplicit-module-maps" }, "-fimplicit-module-maps" },
-    { { "-fbuiltin-module-map" }, "-fbuiltin-module-map" },
-    { { "-fmodule-name=probe" }, "-fmodule-name=probe" },
-    { { "-fmodule-map-file=%d/missing.modulemap" }, "-fmodule-map-file=" },
-    { { "-fdriver-only" }, "-fdriver-only" },
-    { { "-fproc-stat-report" }, "-fproc-stat-report" },
-    { { "-fmacro-prefix-map=%d=/remapped" }, "-fmacro-prefix-map=" },
-    { { "-ffile-prefix-map=%d=/remapped" }, "-ffile-prefix-map=" },
-    { { "-fexec-charset=UTF-8", "-fexec-charset=latin1" }, "-fexec-charset=latin1" },
-    { { "-finput-charset=UTF8" }, "-finput-charset=UTF8" },
-    // Taken: the modeled families, each refused family turned off again, -fzvector in assembly, digraphs on and off in
-    // any mode (c89 with them is C94, and C94 without them c89: #288), and raw strings off (buster lexes none), each in
-    // c17, where clang's lexes none either (a GNU mode's would differ); and UTF-8 charsets in any case.
-    { { "-std=c17", "-fgnu-keywords" }, 0 },
-    { { "-std=c17", "-fno-raw-string-literals", "-fraw-string-literals" }, 0 },
-    { { "-std=gnu89", "-fraw-string-literals" }, 0 },
-    { { "-std=gnu99", "-fraw-string-literals", "-fno-raw-string-literals", "-fraw-string-literals" }, 0 },
-    { { "-std=gnu23", "-fno-raw-string-literals" }, 0 },
-    { { "-x", "assembler-with-cpp", "-fno-raw-string-literals" }, 0 },
-    { { "-std=gnu17", "-fno-raw-string-literals", "-fno-asm" }, 0 },
-    { { "-std=c17", "-fno-dollars-in-identifiers" }, 0 },
-    { { "-std=c17", "-fno-signed-char" }, 0 },
-    { { "-std=c17", "-funsigned-char", "-fno-unsigned-char" }, 0 },
-    { { "-std=c17", "-fms-extensions", "-fno-ms-extensions" }, 0 },
-    { { "-std=c17", "-fms-compatibility", "-fno-ms-compatibility" }, 0 },
-    { { "-std=c17", "-fborland-extensions", "-fno-borland-extensions" }, 0 },
-    { { "-std=c17", "-fdeclspec", "-fno-declspec" }, 0 },
-    { { "-std=c17", "-fno-zvector" }, 0 },
-    { { "-std=c17", "-mno-zvector" }, 0 },
-    { { "-std=c17", "-x", "assembler-with-cpp", "-fzvector" }, 0 },
-    { { "-std=c17", "-fzos-extensions", "-fno-zos-extensions" }, 0 },
-    { { "-std=c17", "-ffixed-point", "-fno-fixed-point" }, 0 },
-    { { "-std=c17", "-fdefer-ts", "-fno-defer-ts" }, 0 },
-    { { "-std=c17", "-fno-digraphs", "-fdigraphs" }, 0 },
-    { { "-std=gnu89", "-fno-raw-string-literals", "-fdigraphs" }, 0 },
-    { { "-std=c17", "-fdigraphs", "-fno-digraphs" }, 0 },
-    { { "-std=c89", "-fdigraphs" }, 0 },
-    { { "-std=iso9899:199409", "-fno-digraphs" }, 0 },
-    { { "-std=iso9899:199409" }, 0 },
-    { { "-std=c89" }, 0 },
-    { { "-std=gnu17", "-fraw-string-literals", "-fno-raw-string-literals" }, 0 },
-    { { "-std=c17", "-fshort-wchar", "-fno-short-wchar" }, 0 },
-    // -fshort-wchar is predefines_option's, which #if's wide character constants follow.
-    { { "-std=c17", "-fno-short-wchar", "-fshort-wchar" }, 0 },
-    { { "-std=c17", "-fdirectives-only", "-fno-directives-only" }, 0 },
-    { { "-std=c17", "-fkeep-system-includes", "-fno-keep-system-includes" }, 0 },
-    { { "-std=c17", "-fminimize-whitespace", "-fno-minimize-whitespace" }, 0 },
-    { { "-std=c17", "-fuse-line-directives", "-fno-use-line-directives" }, 0 },
-    { { "-std=c17", "-frewrite-includes", "-fno-rewrite-includes" }, 0 },
-    { { "-std=c17", "-frewrite-imports", "-fno-rewrite-imports" }, 0 },
-    { { "-std=c17", "-fmodules", "-fno-modules" }, 0 },
-    { { "-std=c17", "-fimplicit-module-maps", "-fno-implicit-module-maps" }, 0 },
-    { { "-std=c17", "-fmodules-driver" }, 0 },
-    { { "-std=c17", "-fexec-charset=latin1", "-fexec-charset=UTF-8" }, 0 },
-    { { "-std=c17", "-finput-charset=Utf-8" }, 0 },
-};
+static bool pp_test_option_row(PPTestFixtures* table, const char* directory, char** fields, uint32_t line)
+{
+    (void)directory;
+    (void)line;
+    PPTestOptionSet* row = pp_test_fixture_row(table, fields[0]);
+    char* arguments = fields[2];
+    uint32_t count = 0;
+    bool valid = row != NULL && strlen(arguments) < 1000;
+    if (valid)
+    {
+        row->refused = strcmp(fields[1], "-") == 0 ? NULL : fields[1];
+    }
+    while (valid && arguments != NULL)
+    {
+        char* argument = strsep(&arguments, " ");
+        valid = *argument != 0 && count < BUSTER_PP_TEST_SET_ARGUMENTS;
+        if (valid)
+        {
+            row->arguments[count++] = argument;
+        }
+    }
+    return valid;
+}
 
-// What the families change in clang's -E: the names that are keywords under them, '$', digraphs and __STDC_VERSION__
-// (C94's with -fdigraphs in c89), "//" comments (none in c89 and C94), raw strings, character constants' signs,
-// __FILE__ (remapped) and __MODULE__ (named), and a system header for the output modes and the modules.
-static const char pp_test_option_probe[] =
-    "#include <stddef.h>\n"
-    "__is_identifier(__int64) __is_identifier(_pascal) __is_identifier(__declspec) __is_identifier(__vector) __is_identifier(__ptr32)\n"
-    "__is_identifier(_Accum) __is_identifier(_Defer) __is_identifier(asm) __is_identifier(typeof)\n"
-    "#define bb BB\naa$bb 1$bb\n"
-    "%:define DIGRAPH __STDC_VERSION__\nDIGRAPH <: :> <%= a //* c */ b x // y\n"
-    "#define R RR\n#define LR LRR\n#define uR uRR\n#define UR URR\n#define u8R u8RR\n"
-    "R\"x(raw)x\" LR\"(l)\" uR\"(u)\" UR\"(U)\" u8R\"(8)\"\n"
-    "#if (L'\\0' - 1) < 0\nwide_signed\n#endif\n"
-    "#if '\\xff' < 0\nchar_signed\n#endif\n"
-    "__FILE__ __MODULE__\n";
-
-// pp_test_option_sets: each set refused or taken as it says. With --clang, clang's -E of pp_test_option_probe must
+// Each option set is refused or taken as it says. With --clang, clang's -E of probe.c must
 // change with each refused set (from the set's -std= alone, or from no options), which is why buster refuses it, and
 // each taken set must give clang's tokens, by both kernels.
 static bool pp_test_option_refusals(const char* directory, bool with_clang)
 {
     char path[4096];
     snprintf(path, sizeof(path), "%s/options.c", directory);
-    bool result = pp_test_write_file(path, pp_test_option_probe);
+    PPTestFixtures table;
+    const char* probe = NULL;
+    bool result = pp_test_fixture_table(&table, "option-refusals", "buster-fixtures v1 preprocessor-option-refusals", 3, sizeof(PPTestOptionSet), pp_test_option_row, &probe) &&
+                  pp_test_write_file(path, probe);
+    const PPTestOptionSet* sets = (const PPTestOptionSet*)table.rows;
     uint32_t wrong = 0;
     uint32_t unchanged = 0;
     uint32_t different = 0;
     uint32_t refused_count = 0;
     // clang's -E of the probe with each base a refused set is compared with (its -std=, or none: "" here), run once each.
-    const char* base_keys[4] = { 0 };
-    PPClangOutput bases[4];
-    memset(bases, 0, sizeof(bases));
+    const char** base_keys = arena_push(&table.storage, sizeof(*base_keys) * table.count, 8);
+    PPClangOutput* bases = arena_push(&table.storage, sizeof(*bases) * table.count, 8);
+    result = result && base_keys != NULL && bases != NULL;
     uint32_t base_count = 0;
-    for (uint32_t s = 0; result && s < BUSTER_ARRAY_LENGTH(pp_test_option_sets); s += 1)
+    for (uint32_t s = 0; result && s < table.count; s += 1)
     {
-        const PPTestOptionSet* set = &pp_test_option_sets[s];
+        const PPTestOptionSet* set = &sets[s];
         char text[16384];
         char* arguments[BUSTER_PP_TEST_SET_ARGUMENTS + 1];
         char shown[1024];
@@ -5645,14 +5454,30 @@ static bool pp_test_option_refusals(const char* directory, bool with_clang)
         {
             // The argument with %d replaced by the directory.
             arguments[n] = text + used;
-            for (const char* at = set->arguments[n]; *at != 0 && used + 4200 < sizeof(text); at += 1)
+            for (const char* at = set->arguments[n]; *at != 0; at += 1)
             {
-                const bool directory_here = at[0] == '%' && at[1] == 'd';
-                used += directory_here ? (uint32_t)snprintf(text + used, sizeof(text) - used, "%s", directory) : (uint32_t)snprintf(text + used, sizeof(text) - used, "%c", *at);
-                at += directory_here;
+                const bool substitute = at[0] == '%' && at[1] == 'd';
+                const size_t size = substitute ? strlen(directory) : 1;
+                if (used + size >= sizeof(text))
+                {
+                    result = false;
+                    break;
+                }
+                memcpy(text + used, substitute ? directory : at, size);
+                used += (uint32_t)size;
+                at += substitute;
             }
-            used += 1;
+            if (!result)
+            {
+                break;
+            }
+            text[used++] = 0;
             shown_used += (uint32_t)snprintf(shown + shown_used, sizeof(shown) - shown_used, "%s%s", n != 0 ? " " : "", set->arguments[n]);
+        }
+        if (!result)
+        {
+            fprintf(stderr, "option-refusals: expanded arguments for %s exceed the staging buffer\n", table.identifiers[s]);
+            break;
         }
         arguments[n] = path;
         Arena arena = arena_reserve(1ull << 20);
@@ -5675,8 +5500,20 @@ static bool pp_test_option_refusals(const char* directory, bool with_clang)
         if (with_clang && right && set->refused != 0)
         {
             // clang's -E with the set, and with its -std= alone or nothing: with the oracle's own messages caught.
-            const int base = strncmp(arguments[0], "-std=", 5) == 0;
-            const char* key = base != 0 ? set->arguments[0] : "";
+            char* standard = NULL;
+            const char* key = "";
+            for (int i = 0; i < n && strcmp(arguments[i], "--") != 0; i += 1)
+            {
+                if (pp_option_takes_value(arguments[i]))
+                {
+                    i += 1;
+                }
+                else if (strncmp(arguments[i], "-std=", 5) == 0 || strcmp(arguments[i], "-ansi") == 0)
+                {
+                    standard = arguments[i];
+                    key = set->arguments[i];
+                }
+            }
             uint32_t b = 0;
             while (b < base_count && strcmp(base_keys[b], key) != 0)
             {
@@ -5684,16 +5521,16 @@ static bool pp_test_option_refusals(const char* directory, bool with_clang)
             }
             const int keep = pp_test_catch_stderr(&caught);
             PPClangOutput with = pp_test_clang_process("clang", arguments, n, path, false);
-            if (b == base_count && b < BUSTER_ARRAY_LENGTH(bases))
+            if (b == base_count)
             {
                 base_keys[b] = key;
-                bases[b] = pp_test_clang_process("clang", arguments, base, path, false);
+                bases[b] = pp_test_clang_process("clang", &standard, standard != NULL, path, false);
                 base_count += 1;
             }
             pp_test_release_stderr(keep, caught, messages, sizeof(messages));
-            const PPClangOutput* without = b < base_count ? &bases[b] : 0;
-            const bool changed = without != 0 && (with.status != without->status || with.length != without->length ||
-                                                  (with.length != 0 && memcmp(with.text, without->text, with.length) != 0));
+            const PPClangOutput* without = &bases[b];
+            const bool changed = with.status != without->status || with.length != without->length ||
+                                 (with.length != 0 && memcmp(with.text, without->text, with.length) != 0);
             if (!changed)
             {
                 printf("option sets: clang's -E doesn't change with %s, which buster refuses\n", shown);
@@ -5729,13 +5566,14 @@ static bool pp_test_option_refusals(const char* directory, bool with_clang)
         free(bases[b].diagnostics);
     }
     unlink(path);
-    printf("option sets: %u of %lu refused or taken wrongly", wrong, (unsigned long)BUSTER_ARRAY_LENGTH(pp_test_option_sets));
+    printf("option sets: %u of %lu refused or taken wrongly", wrong, (unsigned long)table.count);
     if (with_clang)
     {
         printf(", %u of %u refused ones change nothing in clang's -E and %u of %lu taken ones differ from clang's", unchanged, refused_count, different,
-               (unsigned long)BUSTER_ARRAY_LENGTH(pp_test_option_sets) - refused_count);
+               (unsigned long)table.count - refused_count);
     }
     printf("\n");
+    arena_release(&table.storage);
     return result && wrong == 0 && unchanged == 0 && different == 0;
 }
 
@@ -5929,11 +5767,11 @@ static bool pp_test_timestamps(const char* directory, bool with_clang)
         char* arguments[BUSTER_PP_TEST_MAX_ARGUMENTS + 1];
         const int argument_count = pp_test_arguments(&test, directory, path, text, sizeof(text), arguments);
         Arena arena = arena_reserve(1ull << 20);
-        PPOptions options;
+        PPOptions options = { 0 };
         const char* input;
         const char* output;
         bool markers;
-        result = pp_parse_options(argument_count + 1, arguments, &options, &arena, &input, &output, &markers);
+        result = argument_count >= 0 && pp_parse_options(argument_count + 1, arguments, &options, &arena, &input, &output, &markers);
         options.clang_features = true;
         static InternTable tables[2];
         static Preprocessor preprocessors[2];
@@ -6483,12 +6321,38 @@ static bool pp_test_parameter_index(void)
     return result;
 }
 
+// A single optional name at any position of the final partial replacement word must reach grammar validation.
+static bool pp_test_partial_body_names(void)
+{
+    uint8_t kinds[64];
+    uint32_t values[64] = { 0 };
+    memset(kinds, C_TOKEN_RAW_IDENTIFIER, sizeof(kinds));
+    const PPFileData data = { .kinds = kinds, .values = values };
+    for (uint32_t count = 1; count < 64; count += 1)
+    {
+        const PPMacro macro = { .body_end = count, .flags = BUSTER_PP_MACRO_VARIADIC };
+        for (uint32_t at = 0; at < count; at += 1)
+        {
+            bool pastes, hashes, optional;
+            values[at] = C_NAME_VA_OPT;
+            pp_scan_definition_body(&data, &macro, &pastes, &hashes, &optional);
+            values[at] = 0;
+            if (pastes || hashes || !optional)
+            {
+                printf("replacement body of %u tokens missed the optional name at %u\n", count, at);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // Large definitions, unused and invoked twice, with replacement identifiers in reverse order. These exercise every
 // stored ordinal rather than just the first/last, plus the small/vector/hash boundaries and the legal maximum.
 static bool pp_test_many_parameters(const char* directory, bool with_clang)
 {
     static const uint32_t counts[] = { 0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1000, 2000, 4000, BUSTER_PP_MAX_PARAMETERS };
-    bool result = pp_test_parameter_index();
+    bool result = pp_test_parameter_index() && pp_test_partial_body_names();
     for (uint32_t c = 0; result && c < BUSTER_ARRAY_LENGTH(counts); c += 1)
     {
         const uint32_t count = counts[c];
@@ -6548,6 +6412,26 @@ static bool pp_test_many_parameters(const char* directory, bool with_clang)
         free(expected);
     }
     static const PPTestCase operators[] = {
+        {
+            .name = "replacement operators across a full token packet",
+            .source = "#define E\n"
+                      "#define S(x) "
+                      "E E E E E E E E E E E E E E E E "
+                      "E E E E E E E E E E E E E E E E "
+                      "E E E E E E E E E E E E E E E E "
+                      "E E E E E E E E E E E E E E E #x\n"
+                      "#define V(x, ...) "
+                      "E E E E E E E E E E E E E E E E "
+                      "E E E E E E E E E E E E E E E E "
+                      "E E E E E E E __VA_OPT__(x) E E E E E E E E "
+                      "E E E E E E E E E E E E E E E E "
+                      "E E E x ## suffix\n"
+                      "S(word)\n"
+                      "V(arg)\n"
+                      "V(arg, yes)\n",
+            .standard = "c23",
+            .expected = "\"word\" argsuffix arg argsuffix",
+        },
         {
             .name = "indexed parameters: #, ##, variadics and __VA_OPT__",
             .source = "#define F(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,...) #q a##q __VA_OPT__(#a q __VA_ARGS__) other\n"
@@ -7417,6 +7301,27 @@ static PPTestChildCounts pp_test_child_part(const PPTestChildren* children, uint
     return counts;
 }
 
+// A child writes its counts after it has finished its work and stopped its Clang server. A closed pipe also
+// frees a slot. Leave the counts and output in place for test_process_finish to collect in input order.
+static uint32_t pp_test_finished_files(struct pollfd* pipes, uint32_t count)
+{
+    int ready;
+    do
+    {
+        ready = poll(pipes, count, -1);
+    } while (ready < 0 && errno == EINTR);
+    uint32_t finished = 0;
+    for (uint32_t i = 0; ready > 0 && i < count; i += 1)
+    {
+        if (pipes[i].revents != 0)
+        {
+            pipes[i].fd = -1;
+            finished += 1;
+        }
+    }
+    return finished;
+}
+
 // The work's parts, at most one per CPU at once (#465): each in a child process (test_process.c) with a directory of
 // its own (directory/headers-N, cases-N or files-N), its output printed in the parts' order and its counts sent back.
 // Returns their counts added up, with the first part's system_inexact_first that has one.
@@ -7427,13 +7332,42 @@ static PPTestChildCounts pp_test_children(const PPTestChildren* children)
     const uint32_t running = cpus < parts ? cpus : parts;
     TestProcess processes[BUSTER_PP_TEST_CHILDREN];
     PPTestChildCounts total = { .result = parts == children->parts };
+    struct pollfd pipes[BUSTER_PP_TEST_CHILDREN];
+    uint32_t active = 0;
     uint32_t started = 0;
     for (uint32_t finished = 0; finished < parts; finished += 1)
     {
-        while (started < parts && started - finished < running)
+        while (started < parts)
         {
+            if (active == running)
+            {
+                if (children->work != PP_TEST_CHILD_FILES || pipes[finished].fd < 0)
+                {
+                    break;
+                }
+                const uint32_t done = pp_test_finished_files(pipes + finished, started - finished);
+                if (done == 0)
+                {
+                    break;
+                }
+                active -= done;
+                if (pipes[finished].fd < 0)
+                {
+                    break;
+                }
+            }
             if (test_process_start(&processes[started]))
             {
+                // Only the parent collects older parts. Give their descriptors back before opening this part's files.
+                for (uint32_t i = finished; i < started; i += 1)
+                {
+                    if (processes[i].pid > 0)
+                    {
+                        fclose(processes[i].output);
+                        fclose(processes[i].errors);
+                        close(processes[i].result);
+                    }
+                }
                 char own[4200];
                 static const char* const kinds[] = { "headers", "cases", "files" };
                 snprintf(own, sizeof(own), "%s/%s-%u", children->directory, kinds[children->work], started);
@@ -7453,8 +7387,18 @@ static PPTestChildCounts pp_test_children(const PPTestChildren* children)
                 }
                 test_process_exit(&processes[started], &counts, sizeof(counts));
             }
+            if (processes[started].pid < 0 && started > finished)
+            {
+                // Buffered output can fill a low descriptor limit. Collect the oldest part before retrying.
+                PPTestChildCounts unused;
+                test_process_finish(&processes[started], &unused, sizeof(unused));
+                break;
+            }
+            pipes[started] = (struct pollfd){ .fd = processes[started].pid > 0 ? processes[started].result : -1, .events = POLLIN };
+            active += pipes[started].fd >= 0;
             started += 1;
         }
+        active -= pipes[finished].fd >= 0;
         PPTestChildCounts counts;
         const bool ran = test_process_finish(&processes[finished], &counts, sizeof(counts));
         if (!ran)
@@ -8853,6 +8797,7 @@ static bool pp_test_sections(PPTestDeal* deal, const char* directory, bool with_
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_forced_include_contexts(directory));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_direct_argument_failures());
     passed &= PP_TEST_SECTION(deal, 2, pp_test_nested_arguments());
+    passed &= PP_TEST_SECTION(deal, 2, pp_test_argument_separator_capacity());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_argument_links());
     passed &= PP_TEST_SECTION(deal, 4, pp_test_argument_slice_semantics(directory, with_clang));
     passed &= PP_TEST_SECTION(deal, 26, pp_test_option_refusals(directory, with_clang));
@@ -8892,8 +8837,11 @@ static bool pp_test_sections(PPTestDeal* deal, const char* directory, bool with_
 
 static int run_preprocessor_fixture_tests(int argument_count, char** arguments)
 {
+    pp_test_fixture_root = "tests";
+    test_digests_reset(&pp_kernel_digests);
     bool with_clang = false;
     bool keep = false;
+    bool named_ucns_only = false;
     // The fuzz batch (c_preprocessor_fuzz.c), which runs with the cases: --fuzz cases per mode, --seed, --std for one
     // mode, --jobs workers.
     PPFuzzOptions fuzz = {
@@ -8967,6 +8915,10 @@ static int run_preprocessor_fixture_tests(int argument_count, char** arguments)
         else if (strcmp(argument, "--keep") == 0)
         {
             keep = true;
+        }
+        else if (strcmp(argument, "--named-ucns-only") == 0)
+        {
+            named_ucns_only = true;
         }
         else if (strcmp(argument, "--fuzz") == 0 || strcmp(argument, "--seed") == 0 || strcmp(argument, "--jobs") == 0 || strcmp(argument, "--first") == 0)
         {
@@ -9054,9 +9006,22 @@ static int run_preprocessor_fixture_tests(int argument_count, char** arguments)
     fuzz.with_clang = with_clang;
     // --part deals the checks without files alone.
     valid = valid && (!parted || (file_count == 0 && !tables && !generate_targets && !print_case));
+    valid = valid && (!named_ucns_only || (!parted && file_count == 0 && !tables && !generate_targets && !print_case));
+    if (valid)
+    {
+        valid = test_fixture_path(pp_test_digest_path, sizeof(pp_test_digest_path), pp_test_fixture_root, "preprocessor-kernels/digests.tsv");
+        if (valid)
+        {
+            pp_kernel_digests.path = pp_test_digest_path;
+        }
+        else
+        {
+            fprintf(stderr, "test-preprocessor: fixture root is too long\n");
+        }
+    }
     if (!valid || fuzz.jobs == 0 || fuzz.jobs > BUSTER_PP_FUZZ_MAX_JOBS)
     {
-        fprintf(stderr, "usage: test-preprocessor [--clang] [--clang-server PATH [--differential]] [--keep] [--id-order N] [--fuzz N] [--first N] [--seed N] [--std c17|c23] [--jobs N] [--part K/N] [--print-case N] [--fixtures DIRECTORY] [options] [file...]\n");
+        fprintf(stderr, "usage: test-preprocessor [--clang] [--clang-server PATH [--differential]] [--keep] [--id-order N] [--fuzz N] [--first N] [--seed N] [--std c17|c23] [--jobs N] [--part K/N] [--print-case N] [--named-ucns-only] [--fixtures DIRECTORY] [options] [file...]\n");
     }
     if (valid && clang_server != 0)
     {
@@ -9075,6 +9040,10 @@ static int run_preprocessor_fixture_tests(int argument_count, char** arguments)
     {
         // c_predefines.c's generated tables, from clang (c_predefines_test.c).
         passed_all = predefines_test_print_tables(directory);
+    }
+    else if (passed_all && named_ucns_only)
+    {
+        passed_all = pp_test_named_ucns(directory, with_clang);
     }
     else if (passed_all && file_count == 0 && !pp_test_cases_load())
     {
@@ -9152,6 +9121,11 @@ static int run_preprocessor_fixture_tests(int argument_count, char** arguments)
     free(passed);
     free(clang_passed);
     free(files);
+    arena_release(&pp_test_fixtures.storage);
+    pp_test_fixtures = (PPTestFixtures){ 0 };
+    pp_test_cases = NULL;
+    pp_test_case_count = 0;
+    test_digests_reset(&pp_kernel_digests);
     return passed_all ? 0 : 1;
 }
 

@@ -15,7 +15,10 @@ static uint32_t check_warning_graph_first(const CheckGraph* graph, const Parser*
     {
         uint32_t token = graph->tokens[node];
         const uint8_t role = parser->tree.roles[token];
-        if (role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_KEYWORD)
+        // A builtin's graph carries its arguments without an ordinary call's callee operand (#2914). Recover its
+        // written callee here so reader and graph null-conversion events use the same source span and token.
+        const bool builtin = role == PARSE_ROLE_CLOSE_CALL && graph->ops[node] != CHECK_OP_CALL;
+        if (role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_KEYWORD || builtin)
         {
             uint32_t open = token;
             while (open != 0 && !(parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == token))
@@ -24,7 +27,11 @@ static uint32_t check_warning_graph_first(const CheckGraph* graph, const Parser*
             }
             if (parser->tokens.kinds[open] == PARSE_KIND_L_PAREN && parser->tree.parents[open] == token)
             {
-                token = role == PARSE_ROLE_CLOSE_KEYWORD && open != 0 ? open - 1 : open;
+                token = (role == PARSE_ROLE_CLOSE_KEYWORD || builtin) && open != 0 ? open - 1 : open;
+                while (builtin && token != 0 && parser->tokens.kinds[token] == PARSE_KIND_R_PAREN)
+                {
+                    token -= 1;
+                }
             }
         }
         first = token < first ? token : first;
@@ -1237,8 +1244,7 @@ static void check_warning_graph_pointer_cast(CheckInputReader* reader, const Che
     const bool from_pointer = from == BUSTER_TYPE_KIND_POINTER || array || from == BUSTER_TYPE_KIND_FUNCTION;
     const bool narrower = from_pointer && integer != BUSTER_TYPE_BOOL &&
                           (kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM || kind == BUSTER_TYPE_KIND_BIT_INT) && type_size(types, integer) < 8;
-    const uint32_t open = narrower && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = narrower ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     // (The operand as the cast reads it, which clang prints: an array's or a function's after its decay, without sugar.)
     const TypeId source = open >= parser->tokens.count ? 0 : array ? type_pointer(types, type_element(types, plain)) :
                           from == BUSTER_TYPE_KIND_FUNCTION ? type_pointer(types, written) : written;
@@ -1289,8 +1295,7 @@ static void check_warning_graph_int_pointer_cast(CheckInputReader* reader, const
     const bool atomic = stripped != 0 && type_kind(types, stripped) == BUSTER_TYPE_KIND_ATOMIC;
     const TypeId pointer = atomic ? type_unqualified(type_conversion_operand(types, stripped)) : stripped;
     const bool to_pointer = pointer != 0 && type_kind(types, type_strip_aligned(types, pointer)) == BUSTER_TYPE_KIND_POINTER;
-    const uint32_t open = narrow && !ice && to_pointer && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = narrow && !ice && to_pointer ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     if (open < parser->tokens.count)
     {
         const TypeId pointee = type_unqualified(type_strip_aligned(types, type_element(types, type_strip_aligned(types, pointer))));
@@ -1312,6 +1317,48 @@ static void check_warning_graph_int_pointer_cast(CheckInputReader* reader, const
     }
 }
 
+// Both a[c] and c[a] use the written index type before its integer promotion. Plain char is distinct from explicitly
+// signed or unsigned char. A nonnegative constant index is unambiguous; a negative char constant still warns.
+static void check_warning_graph_char_subscript(CheckInputReader* reader, const CheckStream* stream, uint32_t node)
+{
+    const CheckGraph* graph = &reader->output->graph;
+    const TypeTable* types = reader->types;
+    const Parser* parser = reader->parser;
+    const uint32_t left = graph->operand0[node];
+    const uint32_t right = graph->operand1[node];
+    const TypeId left_type = left < stream->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, left))) : 0;
+    const uint32_t index = left_type != 0 && type_kind(types, left_type) == BUSTER_TYPE_KIND_INTEGER ? left : right;
+    const TypeId type = index < stream->count ? type_unqualified(type_strip_aligned(types, check_stream_type(stream, index))) : 0;
+    bool warn = type == BUSTER_TYPE_CHAR;
+    if (warn && check_stream_constant_kind(stream, index) == CHECK_CONSTANT_INTEGER && (check_stream_flags(stream, index) & BUSTER_CHECK_ICE) != 0)
+    {
+        const CheckValue value = check_stream_value(stream, index);
+        uint32_t width = 0;
+        bool signed_type = false;
+        warn = value.fault == CHECK_FAULT_NONE && check_action_integer_type(types, type, &width, &signed_type) && signed_type &&
+               width != 0 && width <= 128 && (value.integer & ((unsigned __int128)1 << (width - 1))) != 0;
+    }
+    const uint32_t close = graph->tokens[node];
+    const uint32_t open = warn && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_SUBSCRIPT ?
+                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    if (open < parser->tokens.count)
+    {
+        const CheckWarningEvent event =
+        {
+            .id = CHECK_WARNING_ID_CHAR_SUBSCRIPTS,
+            .kind = CHECK_WARNING_EVENT_CHAR_SUBSCRIPT,
+            .token = open,
+            .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+            .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+            .completion = graph->source_positions[node],
+            // The char-typed operand is the left one in c[a]; retained for its diagnostic range (#2376).
+            .payload = { .token = graph->tokens[index] },
+        };
+        check_input_warning_once(reader, &event);
+    }
+}
+
 // GCC's cast to a union from a member's type (#2301, clang's CheckCStyleCast, BUSTER_CHECK_CONVERT_TO_UNION): the extension's
 // -Wgnu-union-cast at the cast's `(`, as soon as it is read, in an unevaluated operand too. Off by default.
 static void check_warning_graph_union_cast(CheckInputReader* reader, const CheckStream* stream, uint32_t node)
@@ -1321,8 +1368,7 @@ static void check_warning_graph_union_cast(CheckInputReader* reader, const Check
     const uint32_t close = graph->tokens[node];
     const bool to_union = node < stream->count && (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_TO_UNION) != 0 &&
                           stream->diagnostics[node] == CHECK_DIAG_NONE;
-    const uint32_t open = to_union && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = to_union ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     if (open < parser->tokens.count)
     {
         const uint32_t completion = graph->source_positions[node];
@@ -1354,8 +1400,7 @@ static void check_warning_graph_nonscalar_cast(CheckInputReader* reader, const C
     const uint8_t kind = target != 0 ? type_kind(types, type_unqualified(type_strip_aligned(types, target))) : BUSTER_TYPE_KIND_NONE;
     const bool same = (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION) && node < stream->count &&
                       (stream->conversions[node].operands[0].flags & BUSTER_CHECK_CONVERT_TO_UNION) == 0 && stream->diagnostics[node] == CHECK_DIAG_NONE;
-    const uint32_t open = same && close < parser->tokens.count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_CAST ?
-                          check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
+    const uint32_t open = same ? check_warning_graph_void_opener(parser, close) : BUSTER_CHECK_NONE;
     if (open < parser->tokens.count)
     {
         const uint32_t completion = graph->source_positions[node];
@@ -1761,6 +1806,7 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CONVERT)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_CALL)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_DEREFERENCE)) |
+                    _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_SUBSCRIPT)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_SIZEOF)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_ALIGNOF)) |
                     _mm512_mask_cmpeq_epi32_mask(lanes, ops, _mm512_set1_epi32(CHECK_OP_LOGICAL_AND)) |
@@ -1801,7 +1847,7 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                     // the event is not asked. (The node machine's test of this warning has the same rule,
                     // node_census_constant_logical.)
                     const bool boolean = check_warning_logical_boolean(graph->ops[graph->operand1[node]]);
-                    if (check_action_is_integer(types, left) && check_action_is_integer(types, right) &&
+                    if ((!boolean || input->default_path_counts != NULL) && check_action_is_integer(types, left) && check_action_is_integer(types, right) &&
                         type_unqualified(type_strip_aligned(types, left)) != BUSTER_TYPE_BOOL &&
                         !check_warning_graph_macro(parser, token) &&
                         !check_input_logical_enumerator(&staged, parser, token != 0 ? token - 1 : BUSTER_CHECK_NONE, token) &&
@@ -1874,8 +1920,13 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
                 {
                     check_warning_graph_operand(&reader, stream, node);
                 }
-                else if (op == CHECK_OP_CAST)
+                else if (op == CHECK_OP_SUBSCRIPT)
                 {
+                    check_warning_graph_char_subscript(&reader, stream, node);
+                }
+                else if (op == CHECK_OP_CAST && token < parser->tokens.count && parser->tree.roles[token] == PARSE_ROLE_CLOSE_CAST)
+                {
+                    // All four diagnostics describe a written cast. Discard wrappers use the same graph op.
                     check_warning_graph_pointer_cast(&reader, stream, node);
                     check_warning_graph_int_pointer_cast(&reader, stream, node);
                     check_warning_graph_union_cast(&reader, stream, node);

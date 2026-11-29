@@ -29,7 +29,7 @@ struct CheckCommonCandidates
 
 // The operators whose own reach can have a bit; comparisons have their own class so that -Wsign-compare and the
 // out-of-range comparison batches can select them separately. DISCARD covers both CAST and COMMA, whose first operand
-// may have an unused value. CALL includes the explicit library builtins' source-call receipts (BUILTIN_X86).
+// may have an unused value. CALL includes the explicit library builtins' source-call receipts (BUILTIN_X86 and BUILTIN_MISC).
 static const uint8_t check_common_candidate_classes[128] =
 {
     [CHECK_OP_NOT] = 1u << CHECK_COMMON_CANDIDATE_REACH,
@@ -64,6 +64,7 @@ static const uint8_t check_common_candidate_classes[128] =
     [CHECK_OP_SHIFT_RIGHT_ASSIGN] = (1u << CHECK_COMMON_CANDIDATE_REACH) | (1u << CHECK_COMMON_CANDIDATE_SHIFT),
     [CHECK_OP_SELECT] = 1u << CHECK_COMMON_CANDIDATE_SELECT,
     [CHECK_OP_BUILTIN_X86] = 1u << CHECK_COMMON_CANDIDATE_CALL,
+    [CHECK_OP_BUILTIN_MISC] = 1u << CHECK_COMMON_CANDIDATE_CALL,
 };
 _Static_assert(CHECK_OP_COUNT <= BUSTER_ARRAY_LENGTH(check_common_candidate_classes), "the candidate classes fit two byte-permute tables");
 _Static_assert(CHECK_COMMON_CANDIDATE_COUNT == 8, "one byte holds the common-warning candidate classes");
@@ -132,25 +133,29 @@ static bool check_common_candidates_build(const CheckGraph* graph, Arena* scratc
     return valid;
 }
 
+// Refill one bounded batch from a class's contiguous masks. Consumers can take the nodes individually or run a
+// vector kernel over the batch. The final nonempty block can add up to 16 entries to the list.
+static void check_common_candidate_list(const CheckCommonCandidates* candidates, CheckCommonCandidate kind, CheckCommonScan* scan)
+{
+    const uint32_t count = candidates->count;
+    const uint16_t* masks = candidates->masks + (uint64_t)kind * candidates->blocks;
+    scan->taken = 0;
+    scan->listed = 0;
+    while (scan->listed < BUSTER_CHECK_SCAN_ITEMS && scan->next < count)
+    {
+        const uint32_t first = scan->next;
+        const uint32_t live = count - first < 16 ? count - first : 16;
+        check_common_scan_list(scan, first, masks[first / 16]);
+        scan->next = first + live;
+    }
+}
+
 // A class's candidates in ascending node order, from a successfully built index.
 static uint32_t check_common_next_candidate(const CheckCommonCandidates* candidates, CheckCommonCandidate kind, CheckCommonScan* scan)
 {
-    const uint32_t count = candidates->count;
-    const uint16_t* masks = candidates->masks;
-    const uint64_t column = (uint64_t)kind * candidates->blocks;
-    if (scan->taken == scan->listed)
+    if (scan->taken == scan->listed && scan->next < candidates->count)
     {
-        scan->taken = 0;
-        scan->listed = 0;
-        while (scan->listed < BUSTER_CHECK_SCAN_ITEMS && scan->next < count)
-        {
-            const uint32_t first = scan->next;
-            const uint32_t live = count - first < 16 ? count - first : 16;
-            const uint32_t selected = masks[column + first / 16];
-            scan->next = first + live;
-            check_common_scan_list(scan, first, (__mmask16)selected);
-        }
+        check_common_candidate_list(candidates, kind, scan);
     }
-    const uint32_t result = check_common_scan_listed(scan, count);
-    return result;
+    return check_common_scan_listed(scan, candidates->count);
 }

@@ -102,7 +102,9 @@ IDs, separated by commas. Compare instructions add a predicate (`eq`, `ne`,
 `param` takes its parameter index; `stack_addr` a slot; `symbol_addr` a symbol.
 `address` takes `%base + %index * SCALE offset=DISPLACEMENT`, with the index
 term optional. Loads and stores carry `align=N`, optional `volatile` and, for an atomic access (#1059), `atomic ORDER`
-(a fence's order names).
+(a fence's order names). After any segment name, `copy_piece` carries the
+nonsemantic local-copy selection hint (#2818). The parser, printer and
+interpreter preserve the ordinary access semantics of that flag.
 Calls take `@SYMBOL(%ARGS) fixed=(TYPES) variadic=0|1`; indirect calls use
 `%TARGET` instead. A phi lists `[%VALUE, bPREDECESSOR]` pairs. Branches name
 blocks, conditional branches take `%CONDITION, bTRUE, bFALSE`, and switches
@@ -116,9 +118,10 @@ carry the shared verifier's diagnostic and source instruction location.
 ## Parser contract
 
 `ir_parse(source, output, scratch, result)` consumes one function and returns
-`IrParseResult`; `ir_parse_scalar` is its exact scalar twin. `consumed` lets a
+`IrParseResult`. `consumed` lets a
 caller advance through a sequence. Whitespace-only input returns `IR_PARSE_END`.
-The vector path classifies bounded 64-byte newline chunks with masked tails;
+It classifies bounded 64-byte newline chunks with masked tails (#2924 removed
+the scalar twin, which the newline scan beat by 7% on `tests/`' fixtures);
 the ordered grammar uses an explicit state and no recursion. Geometric scratch
 builders retain parsed rows and metadata during the single text pass. Final
 publication uses the same exact-size `ir_create` constructor as lowering.
@@ -156,8 +159,8 @@ CI step is needed.
 
 For each pair, the test reads both files, requires that they differ (a pair that
 tests no transformation fails), and requires each file to be exactly one
-function that both parser paths accept, consume the same bytes of and agree on
-column for column (`ir_parse` and `ir_parse_scalar`), and whose canonical print
+function that the parser accepts and that a second parse into the twin arena
+gives again, and whose canonical print
 is the file's bytes. It then runs the pass on the parsed before
 function by both optimizer twins, requires the vector twin's non-zero
 transformation counter, prints the vector result and requires its bytes to equal
@@ -289,6 +292,17 @@ from 113.2 s to 66.8 s, and CI's command on the subset's 220 programs from
 127.8 s to 57.3 s, as its fake stacks for each step's address-taken locals went
 too.
 
+Static locals, copied aggregate parameters and variadic anchor areas allocate
+byte-definedness maps only when the run enables `check_undefined`, as dynamic
+stack and native heap allocations already do. Without that check, their memory
+registrations carry a null map, so stores and representation copies maintain
+only the payload. Unwritten local storage is still zero-initialized, every
+object retains its exact registered extent and permissions, and memory checking
+remains independent.
+The option is fixed for the run; a later run with checking enabled creates fresh
+empty maps. IR instruction-definedness and simultaneous phi snapshots keep their
+existing representation.
+
 Callable program mappings share one symbol namespace: IDs zero and UINT32_MAX
 are reserved, and function, data and native IDs must be distinct. Different IDs
 may intentionally refer to the same address.
@@ -321,7 +335,7 @@ prototype, which passes its arguments as a variadic call does).
 supported data fixups, resolves global names across units and preserves local
 symbol identity. Unsupported data forms are reported rather than guessed.
 
-Heap definedness uses a byte map per allocation. Native free/realloc maintain it;
+With undefined-byte checking enabled, heap definedness uses a byte map per allocation. Native free/realloc maintain it;
 execution teardown releases those maps while preserving any unfreed program
 allocation, whose ownership remains with the caller. Memory bindings remain
 caller-owned. The generated-program comparison disables undefined-byte checks
@@ -337,7 +351,7 @@ may overlap as `memmove`'s, and leaves both bytes and metadata unchanged when ei
 fails its bound or permission check. Typed object locals (`local_classes ==
 VOID`, nonzero `local_sizes`, address-taken and with a validated alignment) own
 separate frame storage. Their registered extents exclude alignment padding,
-and their defined-byte maps start empty. Scalar views use the same object
+and their defined-byte maps start empty when checking is enabled. Scalar views use the same object
 width rules as Tier 0. A callee's objects are reclaimed on return; failed frame
 entry rolls back both the arena and memory registry without removing caller
 objects. Dynamic-stack restore cannot discard the static objects preceding it.
@@ -525,8 +539,8 @@ renaming, independent constant reordering, unused pure-value insertion, CFG edge
 splitting with phi predecessor repair, commutative operand exchange, and an
 unreachable block. Rebuilding validates the original and replacement. Its
 bounded SIMD ID-remap kernel has a scalar twin; canonical texts must match
-exactly. The complete verifier checks reachable dominance. Both text-parser
-paths must stabilize print/parse/print. For each variant, SCCP, DCE, CFG cleanup,
+exactly. The complete verifier checks reachable dominance. The text parser
+must stabilize print/parse/print. For each variant, SCCP, DCE, CFG cleanup,
 their combination with CFG cleanup's merges (Tier 1's, #139), GVN, LICM and
 scalar replacement run through their scalar and vector paths. Optimized arrays may differ; checked execution must preserve the
 independent result and guarded global-memory observations.

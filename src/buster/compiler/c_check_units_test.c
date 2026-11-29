@@ -54,7 +54,7 @@
 //   And the refusal of two units of one object's name in a child whose stack was filled with a mapping's address first
 //   (check_units_test_poison): it must exit with status 1 and its message, as with a clean stack, where a local the
 //   driver read before setting it would release an arena of that address and unmap the child's code.
-// - The merge on lanes (#778) against its twin, which one lane and the scalar path run: four units that define three
+// - The merge on lanes (#778) against one lane's merge (check_units_merge): four units that define three
 //   names twice, by --lanes 1, 2 and 8 and by the scalar path, refused with the same standard error, which names the
 //   first duplicate in the units' order (beta, which d3.c defines again, though alpha's first definition comes first)
 //   and the first definition's unit; and units of a pointer whose addend doesn't fit 32 bits (a wide addend) and of no
@@ -1206,7 +1206,7 @@ static void check_units_test_merge(CheckUnitsTestTally* tally, const char* execu
         written = parse_test_write(path, texts[f], strlen(texts[f]));
     }
     check_units_test_expect(tally, written, "write the merge's units", merge_directory);
-    // Each command's options before its units: one lane and the scalar path run the twin, the others the merge on lanes.
+    // Each command's options before its units: one lane runs check_units_merge, the others (the scalar path's too) the merge on lanes.
     static const char* const options[][5] = {
         { "--lanes", "1", NULL },
         { "--lanes", "2", NULL },
@@ -1476,8 +1476,27 @@ static void check_units_test_root_image(CheckUnitsTestTally* tally, const char* 
         { "a file of predefines, each release checked", { "--lanes", "1", "--poison-arenas", "--predefines", "../root_predefines.h", NULL },
           { "../root_0.c", "../root_1.c", "../root_2.c", "../root_3.c", NULL }, 0, 1, 0, 3 },
         { "a file of predefines that declares", { "--lanes", "1", "--predefines", "../root_declares.h", NULL }, { "../root_0.c", "../root_1.c", "../root_2.c", NULL }, 0, 0, 0, 0 },
-        // (Without attested declarations, whose second reading of a unit with a syntax error prints no parser's error.)
-        { "a unit its lane's root is dropped for", { "--lanes", "1", "--attested=off", NULL }, { "../root_repaired.c", "../root_0.c", "../root_1.c", "../root_2.c", NULL }, 1, 2, 1, 2 },
+        {
+            .name = "a unit its lane's root is dropped for",
+            .options =
+            {
+                "--lanes",
+                "1",
+                NULL,
+            },
+            .units =
+            {
+                "../root_repaired.c",
+                "../root_0.c",
+                "../root_1.c",
+                "../root_2.c",
+                NULL,
+            },
+            .failing = 1,
+            .captures = 2,
+            .drops = 1,
+            .starts = 2,
+        },
     };
     // The time's units spell one time in every run.
     const char* epoch = getenv("SOURCE_DATE_EPOCH");
@@ -1869,6 +1888,29 @@ static bool check_units_test_memory_report(const char* errors, unsigned long lon
 // the slow unit's lane, the last to stop taking units, keeps its pages for the exit.
 static void check_units_test_memory(CheckUnitsTestTally* tally, const char* executable, const char* directory)
 {
+    // A lane's base is a base-page prefix short of a huge-page boundary. The extra scratch must
+    // fit its unused credit after rounding, even when that credit ends one byte short of a boundary.
+    CheckUnitsLane* lane = calloc(1, sizeof(*lane));
+    check_units_test_expect(tally, lane != NULL, "allocate the scratch credit fixture", NULL);
+    if (lane != NULL)
+    {
+        CheckUnitsMemory budget = { .limit = UINT64_MAX };
+        const uint64_t huge = BUSTER_ARENA_HUGE_PAGE_BYTES;
+        const uint64_t prefix = BUSTER_ARENA_SMALL_BYTES;
+        lane->scratch.base = (uint8_t*)(uintptr_t)(2 * huge - prefix);
+        lane->memory = &budget;
+        lane->unit_need = check_units_estimate(100);
+        lane->held = lane->unit_need + 2 * huge + prefix - 1;
+        check_units_test_expect(tally, check_units_scratch_floor(lane) == huge + prefix, "round kept scratch down within the lane's credit", NULL);
+        lane->held = lane->unit_need + 10 * huge;
+        check_units_test_expect(tally, check_units_scratch_floor(lane) == 3 * huge + prefix, "bound kept scratch after a larger unit", NULL);
+        budget.waiting = 1;
+        check_units_test_expect(tally, check_units_scratch_floor(lane) == 0, "yield scratch when another lane waits", NULL);
+        budget.waiting = 0;
+        budget.limit = lane->held - 1;
+        check_units_test_expect(tally, check_units_scratch_floor(lane) == 0, "yield scratch when a unit exceeds the budget", NULL);
+        free(lane);
+    }
     char memory_directory[PATH_MAX];
     char path[PATH_MAX];
     char errors_path[PATH_MAX];
@@ -3069,6 +3111,16 @@ static int run_check_units_tests(int argc, char** argv)
     snprintf(directory, sizeof(directory), "%s/buster-check-units-XXXXXX", temporary);
     const bool made = parsed && mkdtemp(directory) != NULL;
     check_units_test_expect(&tally, made, "make the test's directory", directory);
+    // Multi-unit invariance checks compare Tier 0 single-unit objects against Tier 0 multi-unit/lane objects
+    // byte-for-byte; disable the separate direct-to-ELF64 fast path (#2850) while this suite runs.
+    const char* prev_no_direct = getenv("BUSTER_NO_DIRECT");
+    const bool had_no_direct = prev_no_direct != NULL;
+    char saved_no_direct[64] = { 0 };
+    if (had_no_direct)
+    {
+        snprintf(saved_no_direct, sizeof(saved_no_direct), "%s", prev_no_direct);
+    }
+    setenv("BUSTER_NO_DIRECT", "1", 1);
     if (made && corpus != NULL)
     {
         check_units_test_corpus(&tally, executable, corpus, options, option_count, directory);
@@ -3114,5 +3166,13 @@ static int run_check_units_tests(int argc, char** argv)
         printf("  kept %s\n", directory);
     }
     printf("check units: %llu checks, %llu failures\n", (unsigned long long)tally.checks, (unsigned long long)tally.failures);
+    if (had_no_direct)
+    {
+        setenv("BUSTER_NO_DIRECT", saved_no_direct, 1);
+    }
+    else
+    {
+        unsetenv("BUSTER_NO_DIRECT");
+    }
     return tally.failures == 0 ? 0 : 1;
 }

@@ -301,6 +301,24 @@ enum
     // pointer to void under it.
     CHECK_WARNING_ID_INT_TO_POINTER_CAST = 177,
     CHECK_WARNING_ID_INT_TO_VOID_POINTER_CAST = 178,
+    // Common expression and library-call warnings (#1394).
+    CHECK_WARNING_ID_TAUTOLOGICAL_SELF_COMPARE,
+    CHECK_WARNING_ID_POINTER_BOOL_CONVERSION,
+    CHECK_WARNING_ID_TAUTOLOGICAL_POINTER_COMPARE,
+    CHECK_WARNING_ID_STRING_COMPARE,
+    CHECK_WARNING_ID_NONNULL,
+    CHECK_WARNING_ID_FORTIFY_SOURCE,
+    CHECK_WARNING_ID_SIZEOF_POINTER_MEMACCESS,
+    CHECK_WARNING_ID_PARENTHESES_EQUALITY,
+    CHECK_WARNING_ID_SWITCH_BOOL,
+    CHECK_WARNING_ID_CHAR_SUBSCRIPTS,
+    CHECK_WARNING_ID_SIZEOF_ARRAY_ARGUMENT,
+    CHECK_WARNING_ID_FORMAT_SIGNEDNESS,
+    CHECK_WARNING_ID_FORMAT_NONLITERAL,
+    CHECK_WARNING_ID_FORMAT_ZERO_LENGTH,
+    CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE,
+    // A file-scope definition with external linkage and no preceding non-defining declaration (#2222).
+    CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS,
     CHECK_WARNING_ID_COUNT,
 };
 
@@ -621,6 +639,8 @@ typedef enum CheckWarningEventKind
     // An object's acting tentative definition, an array of unknown bound at the unit's end (#2238): "tentative array
     // definition assumed to have one element", at its name.
     CHECK_WARNING_EVENT_TENTATIVE_ARRAY,
+    // A file-scope variable definition without an earlier extern declaration (#2222); payload.name is its identifier.
+    CHECK_WARNING_EVENT_MISSING_VARIABLE_DECLARATIONS,
     // swift_newtype's and swift_wrapper's argument other than `struct` or `enum` (#1447, check_input_swift_newtype_parse),
     // at it: "'X' attribute argument not supported: 'Y'", Y the token's identifier or keyword as written (payload.token),
     // or "(null)" for another token, as clang streams the token's IdentifierInfo.
@@ -629,6 +649,11 @@ typedef enum CheckWarningEventKind
     // to smaller integer type T from P", payload.first_type the operand's type after decay and payload.name its typedef's
     // spelling, payload.second_type the cast's type and payload.data its.
     CHECK_WARNING_EVENT_POINTER_TO_INT_CAST,
+    // A plain char subscript, except a nonnegative integer constant expression (#1394).
+    CHECK_WARNING_EVENT_CHAR_SUBSCRIPT,
+    // sizeof of an adjusted array parameter (#1394): first_type the adjusted pointer, second_type its original array,
+    // payload.token the parameter declaration and payload.data its original type spelling.
+    CHECK_WARNING_EVENT_SIZEOF_ARRAY_ARGUMENT,
     // A default-initialized const object (#2168): payload.first_type its type, payload.data its typedef or typeof
     // specifier's spelling (check_input_specifier_spelling); its ID chooses the words.
     CHECK_WARNING_EVENT_DEFAULT_CONST_INIT,
@@ -682,6 +707,9 @@ typedef enum CheckWarningEventKind
     // T from smaller integer type S", payload.second_type the cast's type (its value type, unqualified) and payload.data its
     // typedef's spelling, payload.first_type the operand's type after its lvalue conversion and payload.name its spelling.
     CHECK_WARNING_EVENT_INT_TO_POINTER_CAST,
+    // A braced initializer's pointer conversion (#3563). first_type is the destination, second_type the source
+    // before decay, data its graph node, token the initializer's first token, detail the selected member (or 0).
+    CHECK_WARNING_EVENT_INITIALIZER_POINTER,
     CHECK_WARNING_EVENT_KIND_COUNT,
 } CheckWarningEventKind;
 
@@ -768,12 +796,16 @@ typedef enum CheckWarningNoteKind
     CHECK_WARNING_NOTE_PREVIOUS_ATTRIBUTE,
     // "'f' declared here" (clang's note_entity_declared_at), payload.name the entity's name.
     CHECK_WARNING_NOTE_DECLARED_HERE,
+    // "declared here", without an entity name, for an array parameter's original declaration (#1394).
+    CHECK_WARNING_NOTE_PARAMETER_DECLARED_HERE,
     // "from 'diagnose_if' attribute on 'f':" (#1447), payload.name the function's name.
     CHECK_WARNING_NOTE_DIAGNOSE_IF,
     // "attribute 'packed' here" (#1447, CHECK_WARNING_EVENT_ODR_ATTRIBUTE's), payload.name the attribute's name.
     CHECK_WARNING_NOTE_ATTRIBUTE_HERE,
     // "member 'm' declared 'const' here" (#2168), payload.name the member's name.
     CHECK_WARNING_NOTE_CONST_MEMBER,
+    // Suggest internal linkage at the definition's written type specifier (#2222).
+    CHECK_WARNING_NOTE_DECLARE_STATIC,
     // "use '=' to turn this equality comparison into an assignment" (payload.data BUSTER_CHECK_UNUSED_EQUALITY), or "use '|='
     // to turn this inequality comparison into an or-assignment" (BUSTER_CHECK_UNUSED_INEQUALITY).
     CHECK_WARNING_NOTE_COMPARISON_ASSIGNMENT,
@@ -875,6 +907,10 @@ struct CheckWarningEvent
     // Optional order inside a completed construct, independent of its source location and publication boundary.
     uint64_t suborder;
     CheckWarningPayload payload;
+    // Optional highlighted source range, in translation-unit parser [begin, end) coordinates. end == 0 means none.
+    // Kept where an event's diagnostic token is not its expression root (a nonliteral null conversion's, #2376).
+    uint32_t range_begin;
+    uint32_t range_end;
     uint32_t note_first;
     uint32_t note_count;
 };

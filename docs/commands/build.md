@@ -82,6 +82,9 @@ each, the longest first, 32.3 s and 233 s; with the homes, 25.3 s and 200 s
 (#270). Under `cores`, that is the grant. A build reports the units it
 compiled, its time and the three longest compiles, from Ninja's log.
 
+For per-step build timings and verbose Clang traces of units and IR partitions,
+see [measuring build latency](profiling.md#build-latency-and-clang-passes).
+
 ## Configurations
 
 One tree holds **Release**, **Debug** and **Develop**, in `CONFIG/`
@@ -252,6 +255,7 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | `BUSTER_BAKE` | `1` | `0` leaves the tables to be built when the executable runs |
 | `BUSTER_PGO` | `0` | `1` builds Release with a profile of the compiler's own compiles (below): a `-pgo` tree, Release alone |
 | `BUSTER_PGO_TRAIN` | none | with `BUSTER_PGO=1`, a bash script that trains the profile in place of those compiles |
+| `BUSTER_PGO_CORPUS` | none | with `BUSTER_PGO=1`, the frozen corpus `tools/ci/fetch-corpus.sh` writes, whose `sqlite3.c` trains the direct path's own profile (below) |
 | `BUSTER_TOOLCHAIN` | `ci` | `build.sh`'s alone: `ci` builds with CI's clang, CMake and Ninja ([The toolchain](#the-toolchain)), staged once where `PATH` hasn't them; `path` with `PATH`'s as found |
 | `BUSTER_PARALLEL_CODEGEN` | `auto` | CHECKER's and BACKEND's Release native code (a sanitizer build's too), and Develop's `main.c` units, in parallel parts (below): `auto` where the tools are, `1` requires them, `0` never |
 | `BUSTER_RELEASE_PARTS` | `0` | `1` builds Release's `main.c` units in parts before the optimizer, as Develop's, for a short edit with Release's optimization: a `-parts` tree, outside the 9700X job's floor ([Release in parts](#release-in-parts)) |
@@ -386,17 +390,35 @@ time (clang 18, locally).
 
 ### Unity test dependencies
 
-**Regression programs are runtime data** (#2053): a suite's ordinary inputs,
+**Regression programs are runtime data** (#2053, #3629): a suite's ordinary inputs,
 expected outputs and case list live under `tests/`, which the tests read when
 they run, so that editing a case or adding one compiles, links and bakes
 nothing. A new ordinary regression program goes there, not into a C string.
 The checker's suites are its shared source fixtures, `tests/checker/sources/`,
 and thirteen test files' own tables beside them ([the checker
 guide](checker.md#runtime-fixtures)); Tier 1's mask IR is `tests/tier1/masks/`
-and the IR parser's fixtures `tests/ir/catalog.tsv`'s.
+and the IR parser's canonical, invalid, overflow, reachability and diagnostic
+fixtures live under `tests/ir/`. The warning driver reads its case inventories
+and source bytes under `tests/driver/warnings/`; specialized driver programs
+and their frozen expectations live under `tests/driver/programs/`. Named-UCN
+preprocessor cases and their diagnostic goldens are under
+`tests/preprocessor/named-ucns/`.
 C keeps what isn't data: independent oracles, generated inputs, guarded
 memory and the checks themselves. Nothing under `tests/` is a build input:
 no generated C array, `#include` or `#embed` brings it back.
+
+The checker, checker driver, preprocessor, IR parser and mask commands accept
+`--fixtures DIR`. The selected root supplies inputs, catalogs and recorded
+expectations, including the checker and preprocessor digest tables. An absolute
+root works from another working directory. Catalogs reject malformed metadata,
+duplicate identities, missing inputs, orphan files and empty inventories.
+Special structural checks require their named cases; they do not freeze a
+catalog's total. `tools/ci/runtime-fixtures.c`, run by the correctness inventory,
+tests these contracts against an already built compiler using private copies
+of the data. A fixture edit or added ordinary case must leave Ninja with no
+compile, link or table-bake work; editing a runner still rebuilds its owner.
+The hosted producer checks those build dependencies synchronously before
+packing its product or starting runtime suites, using the focused mode below.
 
 The eleven `main.c` units share the compiler interfaces and the fixtures
 used across test families. Production bodies are limited to their consumers,
@@ -646,7 +668,9 @@ names, fixture names and explicit nonstandard roots seed a literal quoted-includ
 closure. Every active descendant is checked regardless of suffix, extension or
 directory, including headers, `.inc` files and generated fixture data. The
 default is exactly one unity owner. A shared root never exempts a new child or
-prefix. Important nonstandard paths also assert the command's exact owner.
+prefix. Any `tests/` path in those unity dependency records fails even with
+one owner: runtime data must not enter the compiler through an include or
+embedding. Important nonstandard paths also assert the command's exact owner.
 Production implementation boundaries have separate exact path/owner rows even
 when their filenames do not identify fixtures. A boundary may name several
 consumers; missing, added or substituted owners all fail. Configuration-specific
@@ -699,6 +723,31 @@ rebuild the compiler. The ordinary correctness inventory runs it against its
 own compiler, including on source-only PRs that do not trigger the separate
 build-regression workflow. Representative edit-plan checks remain in the full
 build regression to verify Ninja's actual invalidation behavior.
+
+`--runtime-fixtures-only [COMPILER]` first runs those ownership checks, then
+temporarily edits a runtime source, expected-output file and catalog, and adds
+a source/expected pair with its catalog row. After each edit, both Ninja's dry
+run and a real invocation must report no work; Ninja's command log and the
+compiler's inode, size and modification time must stay unchanged. The positive
+control edits the IR parser's C runner and requires a dry-run plan for BACKEND
+alone, followed by the link and bake, including configurations that generate
+the unit's native code in parts. That positive control builds nothing. The
+check restores every original byte and access/modification timestamp and
+removes its added files, including on ordinary failures and handled interrupts.
+It finally requires a clean graph again.
+
+Run this mutating mode on an **exclusive, already built checkout**:
+
+```sh
+/tmp/buster-build-regression --runtime-fixtures-only "$(./build.sh print-output --config Release)"
+```
+
+`tools/ci/hosted-product.sh ownership` runs it synchronously after the inventory's
+read-only ownership heading, before `pack` or any parallel correctness suites.
+Its complete log is retained in the product's ownership record. A failed check
+removes any earlier pass, so that product cannot be packed. The ordinary
+correctness inventory keeps its ownership heading read-only. The full build
+regression runs the fixture dependency probes after its own clean Release build.
 
 The [cleanup inventory](../build-dependency-cleanup.md) records completed packets,
 necessary sharing, remaining production boundaries and validation limits.
@@ -1398,6 +1447,32 @@ executable. On the 9700X, the compiler's own sources gave a better profile
 than the frozen `sqlite3.c`, musl and c-testsuite of buster-performance#182
 ("The compiler's own code and a profile", `docs/compile-time.md`).
 
+The direct path's unit (`c_direct.c`, the compiler a plain `-c` of one file
+takes) has a profile of its own (#3582). None of the training's compiles takes
+the direct path: their `-Wall` and `-Werror` keep every unit off it, and
+without them every unit but one 12 KB test leaves it at the `#pragma clang
+diagnostic` lines of clang's intrinsic headers. In the compiler's profile
+every count of its code is zero, which made `sqlite3.c`'s `-c` take 4.8% more
+user cycles than without a profile. So the unit compiles without a profile,
+as in a plain Release build, unless `BUSTER_PGO_CORPUS` names the frozen
+corpus (`tools/ci/fetch-corpus.sh DIR`; the 9700X keeps it in
+`/var/lib/buster-9700x/corpora/preprocessor-391e729af658`): then the
+instrumented executable's plain `-c` of its `sqlite3.c`, with its headers,
+trains `pgo/direct.profdata`, which that unit compiles with. The
+other units' profile is the same either way. On the 9700X, against the same
+source without a profile, every object the same ([buster-performance
+`pgo-direct-3582-2026-11-25`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/pgo-direct-3582-2026-11-25)):
+
+| user cycles | `BUSTER_PGO=1` before #3582 | without the corpus | with it |
+| --- | ---: | ---: | ---: |
+| `sqlite3.c`'s `-c`, the direct path | +4.8% | -0.1% | -3.2% |
+| Lua 5.4.8's 34 units without `-Wall -Wextra`, 29 direct | +0.1% | -3.4% | -5.0% |
+| musl's 1,336 units by `-std=gnu99`, 663 direct | -4.9% | -7.6% | -8.8% |
+| `sqlite3.c`'s `-c --no-direct` | -3.8% | -3.6% | -3.7% |
+| Lua's units with `-Wall -Wextra`, none direct | -8.4% | -8.3% | -8.3% |
+
+The corpus's training adds one compile of about a second.
+
 The mode isn't the default, and no CI job builds with it. Sanitizer builds and
 `lexer-variant` refuse it (the lexer variants change
 `main.c`'s code, so a profile of the build without them no longer matches it),
@@ -1678,6 +1753,52 @@ instruction TLB misses 68% to 95% less (48% in `-E -P`). The objects are the
 same bytes. What the executable still takes is its data: of `-c sqlite3.c`'s
 80 faults in it, 20 are in `.data.rel.ro`, 21 in the baked tables and 22 in
 `.bss`, where the text took 121 and the read-only data 29 before.
+
+## Read-only startup tables
+
+The static lld start-order script places the direct path's, frontend's and
+checker's relocated read-only data first in `.data.rel.ro.buster` (#2886),
+before the other units' tables and test fixtures. Each of those three input
+groups starts on a 64 KB boundary, the kernel's file fault-around window:
+the preceding group's size cannot shift its tables partway across a window.
+The selectors cover both whole-unit objects and the units in parts' `native.o`;
+the ordinary compiler-object selectors still collect every remaining input.
+
+This changes placement alone. The baked tables keep their existing order and
+2 MB alignment, the C library's writable relocation state stays outside the
+sealed section, and `bake_seal` still checks the segment before making it
+read-only. The exit helper uses its existing threshold of 64 mapped base pages
+per 2 MB range; ordering gathers the compile's tables without lowering that
+threshold.
+
+## Compact writable startup state
+
+The small globals a compile reads or writes belong together, away from the
+driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`lane.c`) puts
+the driver and checker units' zero-initialized arena policy, reservation and
+exit-helper state and small driver controls in `.bss.buster_start`. The static
+lld start-order script places that section after `.bss`, on a 4 KB boundary,
+and refuses a link whose collected state exceeds one page. It is `NOBITS`:
+the executable gains no file-backed zero array. Both sections remain inside
+`__bss_start` and `_end`, so `arena_static_base_pages` gives the new page the
+same base-page advice as the rest. Each marked object begins on a cache line,
+so the mutable atomic objects share no line with another object's controls.
+
+`CheckProgramLanes` also keeps every control field before its large array of
+per-lane arenas. The driver page-aligns its static instance, and a compile-time
+assertion keeps the controls within its first page. A command that needs no
+lane arena can initialize its controls without touching a page beyond the
+unused array. The record's size, the arenas' ownership and the reset for a
+reused command stay the same.
+
+The marker applies only to the static driver and checker units. Other units'
+private test/benchmark state stays in ordinary `.bss`; dynamic and sanitizer
+builds use ordinary declarations. A static link by another linker collects
+the inputs as ordinary `.bss` subsections, without the one-page guarantee.
+`test-lanes` checks the marked objects' placement and base-page advice when
+the lld script's bounds are present. `test-baked-tables` still checks the
+separate read-only tables and their bake. This layout does not change the
+exit helper's huge-page threshold or ask for more huge pages.
 
 ## Experiments
 

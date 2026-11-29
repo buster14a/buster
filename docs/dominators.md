@@ -127,46 +127,64 @@ membership/parents to group reducible loops, and retain RPO in flagged regions.
 
 ## Algorithms and bounded storage
 
-An iterative DFS from entry produces RPO, DFS ancestry intervals, and each
-preorder number's block and DFS parent. SEMI-NCA works in preorder numbers. It
-computes semidominators in decreasing order: a predecessor numbered below the
-block is a candidate itself, and one above contributes the least semidominator
-on its path through the forest of already-processed vertices, which an
-explicit stack compresses toward that forest's unprocessed root. Each immediate
-dominator is then, in increasing order, the nearest common dominator-tree
-ancestor of the DFS parent and the semidominator, found by walking up the
-finished part of the tree from the parent. Compression bounds
-the semidominators by O(E log B). The walk costs the depth between the parent
-and the immediate dominator: a step or two on goto ladders, nested ifs and `?:`
-chains, but O(B²) in total when a deep block has many DFS
-children each also reachable from far above it, which Cooper–Harvey–Kennedy's
-intersection walks too. Its scratch is two u32 columns from the DFS plus
-12 bytes per reachable block.
+An iterative DFS from entry builds preorder and reverse postorder, assigns
+each tree edge as the provisional immediate dominator, and records the
+preorder numbers of vertices with multiple incoming edges. If every
+non-tree edge returns to an unfinished ancestor, the DFS parents already
+give the dominator tree. Otherwise the solver initializes eight parent and
+least-label pairs at a time and visits joins in decreasing preorder. A
+predecessor with a smaller number contributes that number. A later
+predecessor contributes the minimum semidominator on its compressed path
+through the processed forest.
+
+In increasing preorder, each join takes the nearest common dominator-tree
+ancestor of its DFS parent and semidominator. Four ordinary parent hops
+handle short climbs. Longer queries build jump links along the finalized
+part of the tree. Two adjacent jumps of equal length coalesce, and each
+queried ancestor receives its cached link once. The implementation reuses
+semidominator scratch for these links.
 
 Counting, prefix sums and filling produce the children CSR. An explicit tree
-stack assigns intervals for constant-time dominance queries. Frontier
-construction walks each reachable edge's source up to the target's immediate
-dominator. For incoming edges to entry, it includes the root itself; this
-also handles a single self-loop without assuming a join has two predecessors.
-A walk stops at a block whose frontier already holds the target: an earlier
-predecessor's walk passed there and marked the rest of the same chain. The
-walks then cost the frontiers' total size plus the edges; without the stop, a
-join of many predecessors under a deep chain, as a `?:` chain's, made them
-O(E × depth). A goto ladder's frontiers are themselves quadratic in size.
+stack assigns intervals for constant-time dominance queries. The seven result
+columns share one allocation. Three temporary DFS index columns also share an
+allocation. The column order, alignment and arena rollback remain the same.
+
+For each reachable edge the frontier builder adds its target to the source
+and walks toward the target's immediate dominator. A repeated target ends the
+walk. Incoming edges to entry include the root, including a single self-loop.
+The builder records up to three ancestors directly. For longer paths it marks
+the outstanding 512-bit packets and propagates those packets to parents in
+reverse order. It clears the target bit at its immediate dominator. A goto
+ladder can still have a quadratic number of frontier members.
 
 Backedges are edges whose target dominates their source. All latches at one
-header contribute to one natural loop. Its body is walked over predecessor CSR
-with a mark-before-push worklist, stopping at the header.
+header contribute to one natural loop.
 
-The smallest strict containing natural loop is the parent. Loops sharing a
-header are merged first; natural loops with different headers are nested or
-disjoint. Membership counts give per-block depth. There is no recursion and
-no stack grows past the block count. The loop-parent scan is quadratic in the
-number of headers; the measurements must include that cost.
+Loops sharing a header are merged first; natural loops with different headers
+are nested or disjoint, and an outer loop's header dominates its inner loops'.
+`dominators_discover` therefore finds loops innermost first, by decreasing
+dominator-tree preorder of their headers. Each walks back from its latches over
+predecessor CSR and stops at its header. A block no loop has claimed becomes
+this loop's own: its innermost loop, one bit in its body row. A block that a
+loop found before claimed brings that loop's outermost discovered loop, by
+union-find, and this loop absorbs it whole: it becomes that loop's parent, the
+smallest strict containing natural loop; ORs that loop's body row into its own
+with 512-bit ORs; adds its size and irreducible flag; and walks on from its
+header. A walk leaves a natural loop only through its header, so each block is
+claimed once and each header's predecessors are read at most twice: the walks
+cost O(E α) and the bodies O(loops × row) vector ORs. Until #2953 a walk per
+loop cost the bodies' total size, quadratic in nesting depth, and the parent
+scan was quadratic in the number of loops. Depths follow the loop forest top
+down. There is no recursion and no stack grows past the block count.
 
-A reverse DFS walk assigns SCCs. A DFS retreating edge whose target does not
-dominate its source proves irreducibility; the module conservatively flags
-every block of that edge's full SCC, and every natural loop touching it.
+When loop output is requested, DFS marks sources of edges to unfinished
+ancestors in a one-bit-per-block table. Only these sources need a second
+look at their outgoing edges. A target is an ancestor when its DFS preorder
+and reverse postorder are both at most the source’s. If its
+target dominates its source, it identifies a natural-loop header. Otherwise
+the source witnesses irreducibility. Only graphs with such a witness need the
+reverse DFS walk to assign SCCs. Every block in a witness’s SCC and every
+natural loop touching it receives the conservative irreducibility flag.
 This deliberately excludes some legal motion in reducible subloops of such
 an SCC. It is a safe optimization boundary, not a minimal irreducible-cycle
 decomposition. Unreachable SCCs and acyclic exits remain unflagged.
@@ -177,8 +195,9 @@ bodies.
 
 ### Why it is scalar
 
-DFS/RPO, SEMI-NCA, the frontier walks, SCC traversal, the loop-body worklist
-and sparse bit enumeration are scalar. Until #2924 the module also had an
+DFS/RPO, SEMI-NCA, the frontier walks, SCC traversal and the loops' union-find
+walk are scalar; the loop bodies are combined by 512-bit ORs of whole rows
+(above). Until #2924 the module also had an
 AVX-512 path. Its bit-matrix solver started every reachable nonentry row at the
 reachable set and swept in RPO until stable, intersecting predecessor rows with
 `vpandq`; vector popcounts then made each block's largest strict dominator its
@@ -210,6 +229,27 @@ but quadratic in tree depth. A data-parallel solver that beats SEMI-NCA at every
 size must be another design than a dense matrix; #2953 tracks it. Raw logs:
 [the re-measurement](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-dominators-gate)
 and [#1352's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/dominators-semi-nca-1352-2026-11-07).
+
+#2953 measured such a design: one sweep over RPO in which a block's dominators
+among the 64 numbers above it are a u64 window, the AND of its forward
+predecessors' windows shifted by their distances, whose lowest set bit is the
+immediate dominator. Joins without a common dominator that close met by
+skew-binary jump pointers in O(log depth), and irreducible regions the sweep
+didn't settle took Cooper–Harvey–Kennedy passes. Its results equalled
+SEMI-NCA's on every sqlite3.c CFG and generated graph. On the 9700X (main
+`968a085f` against #2953's `6c67b3b8`, Release, CPU 2, the whole analysis per
+block, median of three processes), tree only:
+
+- **sqlite3.c's CFGs:** 1.00× SEMI-NCA's time for 2–4 blocks, 1.04× for 4–8,
+  0.94–0.98× for 8–64, 1.01× for 64–128 and 1.10–1.19× above 128 blocks, as
+  for `sqlite3VdbeExec`; 0.98× over all of them.
+- **Synthetic shapes:** 1.10× on 16-block diamonds, 1.19× on the 513-block
+  irreducible shape, 1.06×, 1.25× and 1.77× on the 8,192-block `fan-in`,
+  `nested-ifs` and `ladder`, and 2.75× on the random 2,049-block `dispatch`,
+  which its first sweep doesn't settle.
+
+So SEMI-NCA stays. The sweep is on the `claude/2953-window-sweep` branch, and
+#2953 has the measurements.
 
 ## Tests and benchmark
 
@@ -247,7 +287,10 @@ cycles. #2924's mutation check added three paths no generated shape takes: two
 6-block graphs on which SEMI-NCA's evaluation must climb through the vertex
 numbered right after the one being processed, and carry a compressed link's
 least semidominator; and a 3-block acyclic graph whose cross edge into a
-just-finished DFS subtree the SCC pass must not flag. CSR arrays end at
+just-finished DFS subtree the SCC pass must not flag. #2953's mutation check
+skipped an absorbed loop's body OR or its parent, found outer loops first, and
+took every predecessor of a header for a latch: each fails `test-dominators`.
+CSR arrays end at
 inaccessible pages. Malformed columns, mismatched CSR views, invalid IDs, arena
 exhaustion at every allocation, and matrix budgets one byte short of the
 frontiers alone, or of the frontiers and loop bodies, check rollback. These are

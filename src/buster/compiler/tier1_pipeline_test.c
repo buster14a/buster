@@ -114,7 +114,6 @@ struct Tier1PipelineTest
     Tier1PipelineMutant accepted[BUSTER_TIER1_PIPELINE_MUTANTS];
     uint32_t accepted_count;
     uint32_t fixture;
-    bool vector;
     bool rematerialize;
     Arena arenas[BUSTER_TIER1_PIPELINE_ARENAS];
     Tier0Tables tables;
@@ -130,7 +129,7 @@ static bool tier1_pipeline_expect(Tier1PipelineTest* test, bool passed, const ch
     {
         if (test->failures < 20)
         {
-            fprintf(stderr, "tier1-pipeline: %s (fixture=%u, vector=%u, remat=%u, seed=%" PRIu64 ")\n", message, test->fixture, test->vector, test->rematerialize, test->seed);
+            fprintf(stderr, "tier1-pipeline: %s (fixture=%u, remat=%u, seed=%" PRIu64 ")\n", message, test->fixture, test->rematerialize, test->seed);
         }
         test->failures += 1;
     }
@@ -744,7 +743,6 @@ static bool tier1_pipeline_upstream(Tier1PipelineTest* test, const Tier0Program*
     if (ok)
     {
         IrOptimizeOptions options = ir_optimize_options();
-        options.path = test->vector ? BUSTER_IR_OPTIMIZE_VECTOR : BUSTER_IR_OPTIMIZE_SCALAR;
         IrOptimizeResult result;
         const IrCheck check = ir_optimize(&promoted, &test->arenas[TIER1_PIPELINE_OPTIMIZED], scratch, options, &result);
         ok = tier1_pipeline_expect(test, check.error == IR_OK, "real SCCP, DCE and CFG optimization succeeds");
@@ -1395,7 +1393,6 @@ static void tier1_pipeline_supported(Tier1PipelineTest* test)
         const bool frozen = tier1_pipeline_freeze(test, &fixture, &original);
         if (frozen)
         {
-            test->vector = true;
             for (uint32_t remat = 0; remat < 2; remat += 1)
             {
                 test->rematerialize = remat != 0;
@@ -1434,9 +1431,9 @@ static void tier1_pipeline_supported(Tier1PipelineTest* test)
                         }
                         ok = ok && tier1_pipeline_expect(test, tier1_select_test_plan_again(&function, &dominance, &plan, true, &test->arenas[TIER1_PIPELINE_SELECTED], &test->arenas[TIER1_PIPELINE_SCRATCH]),
                                                          "the verified function's plan is the verifying plan's");
-                        const uint64_t mismatches = test->burs.mismatches + test->burs.uncovered;
+                        const uint64_t mismatches = test->burs.mismatches + test->burs.uncovered + test->burs.missing_rules;
                         tier1_burs_check_function(&test->burs, &function, &dominance, &test->arenas[TIER1_PIPELINE_SCRATCH]);
-                        ok = ok && tier1_pipeline_expect(test, test->burs.mismatches + test->burs.uncovered == mismatches,
+                        ok = ok && tier1_pipeline_expect(test, test->burs.mismatches + test->burs.uncovered + test->burs.missing_rules == mismatches,
                                                          "the bottom-up rewrite's children, states and rules hold their definitions, every covered class with a candidate");
                     }
                     Tier1EmitResult* emitted = &bodies[f];
@@ -1689,6 +1686,7 @@ static void tier1_pipeline_clang(Tier1PipelineTest* test, const char* clang)
 }
 
 #include "buster/compiler/tier1_pipeline_boundary_test.c"
+#include "buster/compiler/tier1_copy_source_test.c"
 
 static int run_tier1_pipeline_tests(int argc, char** argv)
 {
@@ -1752,6 +1750,7 @@ static int run_tier1_pipeline_tests(int argc, char** argv)
             if (cross_check && test.failures == 0)
             {
                 tier1_pipeline_clang(&test, clang);
+                tier1_pipeline_copy_source(&test, clang);
             }
             tier1_pipeline_expect(&test, test.native_results == BUSTER_TIER1_PIPELINE_CASES * 2 * BUSTER_TIER1_PIPELINE_INPUTS, "every supported path executes every input");
             tier1_pipeline_expect(&test, test.resolved_calls == BUSTER_TIER1_PIPELINE_CALL_CASES * 2, "every supported call path resolves its original local helper symbol");
@@ -1765,8 +1764,8 @@ static int run_tier1_pipeline_tests(int argc, char** argv)
                 tier1_pipeline_expect(&test, test.clang_results == BUSTER_TIER1_PIPELINE_CASES * 2 * BUSTER_TIER1_PIPELINE_INPUTS, "both Clang optimization levels check every original fixture/input");
             }
         }
-        printf("tier1 pipeline bottom-up rewrite: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " munch's, %" PRIu64 " broken definitions\n", test.burs.functions,
-               test.burs.nodes, test.burs.matched, test.burs.fallbacks, test.burs.mismatches);
+        printf("tier1 pipeline bottom-up rewrite: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " missing rules, %" PRIu64 " broken definitions\n", test.burs.functions,
+               test.burs.nodes, test.burs.matched, test.burs.missing_rules, test.burs.mismatches);
         printf("tier1 pipeline: %" PRIu64 " checks, %" PRIu64 " failures; native=%u clang=%u calls=%u stores=%" PRIu64 " reloads=%" PRIu64 " call-stores=%" PRIu64 " call-reloads=%" PRIu64 " rematerializations=%" PRIu64 " general=%u edge-moves=%" PRIu64 " edge-stubs=%" PRIu64 " certified=%" PRIu64 " certificate-facts=%" PRIu64 " code-certified=%" PRIu64 "/%" PRIu64  " mutants=%" PRIu64 " refused=%" PRIu64 " accepted-run=%" PRIu64 " prologue-mutants=%" PRIu64 "/%" PRIu64 " epilogue-mutants=%" PRIu64 "/%" PRIu64 " seed=%" PRIu64 "\n", test.checks, test.failures, test.native_results, test.clang_results, test.resolved_calls, test.stores, test.loads, test.call_stores, test.call_loads, test.rematerializations, test.general, test.edge_moves, test.edge_stubs, test.certified, test.certificate_facts, test.code_certified, (uint64_t)test.general, test.mutants, test.mutants_refused, test.mutants_run, test.frame_refused[0], test.frame_mutants[0], test.frame_refused[1], test.frame_mutants[1], seed);
         for (uint32_t a = 0; a < BUSTER_TIER1_PIPELINE_ARENAS; a += 1)
         {

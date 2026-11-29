@@ -30,8 +30,9 @@ requirements. [Command index](README.md).
   access column reaches the symbols a unit doesn't define through their GOT
   slots, and thread-locals by local-exec or initial-exec. Long double's values
   (class F80) live in a 16-byte frame slot per integer depth, each entry of
-  them deferred: loaded onto the x87, computed and stored back, its locals and
-  parameters objects and its constants an optional column. The 128-bit
+  them deferred. A sole consumer in the same region can take the value on
+  the x87 stack. The object pipeline loads literals at their x87 consumers
+  and uses a full-width nonwaiting copy when control flow requires a home. The 128-bit
   integers (I128 and U128, `__int128`'s) live in the same slots, each entry of
   them deferred too, their halves through scratch registers; a front end
   divides them, converts them to and from floating values and passes them
@@ -369,14 +370,19 @@ does are there.
   so that it makes the object `-c` does). The emission builds the callees' table once a unit
   for either tier (`check_tier1_inline_table`), and a unit with a callee runs
   #1282's two epochs (`CheckEmitRun.inline_table`): every part's lowering, then
-  every part's code.
+  every part's code. A simple ring of mutually recursive callees expands up to
+  its closing call, subject to the same depth and shape limits. The choice of
+  closing target is independent of lane and window order.
 - With `--tier0-inline-shapes` (step 5, off by default), a callee may have
   several returns, each a jump to its copy's end, and a result in memory, the
   hidden pointer bound to the call's result object (`tier0_inline_site_valid`).
-  On the 9700X the shapes cost the self-built lexer 1.7% more instructions:
-  spliced loops lose their locals' registers to a large caller's
-  ([the design](../tier0-inlining.md)'s "Several returns and results in
-  memory", #2841).
+  A loop-bearing expanded callee is accepted only if its surviving loop
+  locals keep their register homes in the actual spliced allocation (#2841,
+  `tier0_inline_homes_preserved`). A failed check retries once with loops
+  outlined and straight-line wrappers still eligible. This protects nested
+  expanded wrappers too. The shapes remain opt-in pending runtime acceptance;
+  [the design](../tier0-inlining.md)'s "Preserving loop homes with the shapes"
+  describes the check and its limits.
 - `--tier0-no-inline` keeps every call: the control, as `--tier1-no-inline` is
   Tier 1's.
 - **Callees nothing refers to are left out** (step 3), by Tier 1's dead
@@ -400,9 +406,14 @@ as `-c`'s option does (CI runs the fixture both ways). Without a file it takes
 the driver fixture below at x86-64-v4 (under a second), checks that at least 20
 calls were inlined, and folds the spliced streams (every column and the starts)
 into a digest that must equal the frozen one of its run
-(`BUSTER_TIER0_INLINE_TEST_DIGEST` and `_SHAPES_DIGEST`, taken where the splice's
-vector path and its former scalar twin gave the same bytes, #2924; a change to
-the splice, the lowering or the fixture moves them, and the run prints its own).
+(`BUSTER_TIER0_INLINE_TEST_DIGEST` and `_SHAPES_DIGEST`). The driver fixture
+also checks which recursive callees survive in the object and compares program
+output with clang -O0.
+The loop-home regressions (`tier0_inline_homes_test.c`) cover competing caller
+locals, expression-depth clobbers, safe splices, straight-line wrappers retained
+by the retry, forwarded-away locals, every argument-nesting level and an
+already-expanded scalar wrapper. They also compare the preflight homes with
+the actual emitted homes of each selected stream.
 Before the files it checks the splice's fills and Tier 1's unit-stage scan for
 the candidates whose address code takes (`check_tier1_inline_addressed_entries`)
 against their definitions on random columns, the scan at every count to 200
@@ -414,8 +425,8 @@ splice's shapes by default, with `--scalar` (the twins it still selects),
 `--tier0-no-inline` and `--tier0-inline-shapes` with and without `--scalar`:
 each runs as clang -O0's build does, the builds with and without `--scalar`
 are the same bytes, and the control's differs; the object
-leaves out the callees spliced at every call (with the shapes, the two returns'
-and the result in memory's too) and keeps those a call or an address refers to,
+leaves out the callees spliced at every call and keeps those a call or an
+address refers to, including loop callees retained by the shapes' home check,
 the same bytes by 1 and 4 lanes, with `--tier0-no-hold`, and by windows of one
 token.
 

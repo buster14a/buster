@@ -97,11 +97,12 @@ each of its items (see "The vector row"), with no emulation.
 Required native vector coverage of the measured `znver5` build comes from the real Ryzen 7 9700X, after
 both hosted variants pass on the same triggering revision. The hardware job
 asserts that `host_isa.h` takes its target, builds with `BUSTER_HOST_ARCH=znver5` and runs
-the complete suite before any benchmarks. A pull request never runs it (#2055,
+the native inventory before any benchmarks. A backlog state qualified by its full
+merge-queue vector run uses the [native smoke](../tools/ci/znver5-smoke.tests). A pull request never runs it (#2055,
 the owner's choice on 2026-11-10, after #1272 had dropped its native suite on
 2026-11-04): its hosted rows qualify it, and native correctness and
 measurements run on its merged first-parent state in the nightly window, and
-on dispatched runs. Hosted and hardware jobs read one
+on dispatched runs. Hosted and full native runs read one
 suite inventory, `tools/ci/correctness.tests`, with the same counts, seeds and
 external cross-checks. There is no vector emulation.
 Hosted runners are virtual machines, so the compiler runs there with
@@ -111,7 +112,7 @@ Baseline memory boundary tests also run with undefined-behavior checks.
 The hosted matrix additionally builds the entire compiler with each of
 `BUSTER_SANITIZER=address|thread|memory`, for the vector row's configurations
 (the `native` sanitizer rows went in #2032, the `x86-64` ones in #2924).
-Every variant runs `tools/ci/correctness.tests`, including the same corpus,
+Every full row runs `tools/ci/correctness.tests`, including the same corpus,
 seeds, lane counts, generated-code execution and external cross-checks. These
 are full suites, a row's shards together; the TSan and MSan rows are not
 reduced module lists.
@@ -710,6 +711,14 @@ collector always upload those ledgers as
 `vector-OOPT-ATTEMPT-rest-collect-LEVEL`. The verdict totals this attempt's
 ledgers, checks that completed draw/assignment records have ledgers, enforces
 the first-attempt ceiling and reports the before/after header observations.
+A ledger is its job's last upload, and the verdict job starts as the last job
+ends, sooner than the run's listing names what that job uploaded: on
+2026-11-24 a merge-queue verdict's download listed 31 of the fuzz row's 32
+records, all but the last candidate's ledger, and failed. So before its
+download the verdict job waits (`vector-draw.sh settle`, through the runtime
+action, listing every 2 s for at most 180 s) until the listing names every
+ledger the verdict requires of the records it lists; past that it warns, and
+the verdict fails what is still missing.
 The local request count is exact; the header delta includes other workflows
 sharing the token. If the quota window changed, it reports both observations
 without claiming a comparable delta.
@@ -779,8 +788,9 @@ assigned. Its control round uploads one name from every racer at once and
 reports how many succeeded. `bash tests/ci/vector-draw.sh` tests the script's
 collector, candidates (reruns among them), a pool's order, the product waits
 (an earlier attempt's product, a rerun builder's, a builder that ended without
-one, an item 1 no draw can assign), request budgets, quota guards, back-off and
-the verdict against fake runtime and REST services. The PR's `evidence` job
+one, an item 1 no draw can assign), request budgets, quota guards, back-off,
+the verdict's wait for the listing and the verdict against fake runtime and
+REST services. The PR's `evidence` job
 runs it and `node tests/ci/vector-runtime.cjs`, which verifies the runtime
 wire contract, duplicate/all-attempt semantics, malformed responses,
 completeness bound, secret-safe errors and shell action hand-off.
@@ -1206,6 +1216,25 @@ Every `9700x.yml` run has an `evidence` job, which must succeed:
   hosted rows: a pass is reused and a later failure isn't hidden. The window
   must also admit the run.
 
+  On a backlog dispatch, the measured `znver5` binary can run the
+  [four-command native smoke](../tools/ci/znver5-smoke.tests) when that same
+  source is a successful merge-queue run in this repository, its Integration
+  qualification passed and it has one successful explicit vector verdict
+  covering plain, address, thread and memory. The record names the mode
+  (`native_evidence=smoke`) and run ID (`native_source`). An incomplete API
+  read reruns the hosted rows and keeps the full native inventory. A
+  plain-only source or missing vector qualification also keeps the full native inventory.
+  The snapshot and manual full dispatch also run the full native inventory.
+
+  The smoke exercises lexer masks and page edges, baked backend tables,
+  the deferred checker's sparse-arena page policy, and emitted executables.
+  The full hosted inventory covers the broader compiler suite on the same
+  revision. The snapshot covers the rest of that suite on the measured host.
+  In the [24 November 9700X backlog run](https://github.com/buster14a/buster/actions/runs/45341344037/job/138265644831)
+  the four commands passed in 3.1, 0.2, 7.1 and 0.4 seconds respectively,
+  within a 172-second native step. Those are measured command times within
+  the full suite. The smoke uses the same eight-core parallel runner.
+
 Every run's `record` job writes `coverage-record-ATTEMPT`, kept 90 days. It
 holds the commit, tree, first parent and first-parent tree; the blobs of the
 workflow, selector, inventory, toolchain and corpus scripts; the selection; what
@@ -1435,6 +1464,22 @@ state; the remaining states; and evidence links. It warns when the week's
 arrivals exceed the completions observed per cycle, or when the oldest pending
 state is over three days old.
 
+**Full snapshot measurement** separately reports the latest admitted `snapshot`
+attempt for the report's cycle: its exact target SHA, whether it is the pin or
+a substitute, its run and attempt link, and its recorded coverage. Completion
+requires a harvested `complete` record with `full` coverage and admitted
+hardware. A targeted or plain completion, a successful coordinator, or a
+workflow success awaiting its record cannot supply that verdict. A newer
+unrecorded attempt remains in progress or awaiting its record; an unseen
+dispatch remains pending during its visibility grace. `Not observed` means
+the current inputs contain no admitted snapshot attempt. The report retains
+counts of failed, blocked and interrupted snapshot records across earlier
+attempts, even when a later attempt completes. This is the native correctness
+and full measurement verdict; it does not certify the snapshot's separate
+deferred full hosted/sanitizer/fuzz run. It uses the existing ledger and does
+not detect missing past cycles or change admission, retry or recovery policy.
+The independent calendar observer below supplies that historical observation.
+
 **Capacity.** In late October main gained 31 to 82 first-parent commits a day.
 Nightly runs are bounded at 25 minutes, but PR jobs took 4 to 5 minutes. A
 three-hour window holds about 25 to 30 such runs, so the backlog drains only
@@ -1456,6 +1501,141 @@ none, and a person dispatches `purpose: full` instead.
 - the ledger's publication token;
 - whether the coordinator's capacity drains the observed arrivals, which only
   enabled cycles will tell.
+
+### Independent calendar observer (#3627)
+
+`.github/workflows/nightly-observe.yml` observes closed nightly cycles on hosted
+runners at 10:17, 14:17 and 20:17 Europe/Madrid, and on manual dispatch. Its
+schedule and concurrency group are separate from the coordinator's; a green,
+failed, cancelled or missing coordinator does not decide its result. It reads
+the existing ledger, coverage artifacts and Actions run/job evidence through
+`tools/ci/nightly-observe.sh`; `nightly observe` makes the calendar and verdict
+decisions in C. It dispatches no work, changes no ledger row, and holds no
+hardware lock. Incomplete and unavailable observations remain visible in its
+job result, summary and retained artifacts.
+
+**Expected dates and deadlines.** Scheduled observation starts at the fixed
+date **2026-11-07**, the start of #3627's production-audit cohort. It enumerates
+every Madrid calendar date through the latest closed hardware window, including
+dates with no pin, no admission or no publication. After noon it still observes
+the window that ended that morning; the coordinator's switch to preparing
+tomorrow does not advance this observer past today's obligation. Calendar
+arithmetic uses Madrid's civil dates through both DST transitions. The limit
+is 1,024 cycles; exceeding it reports unavailable evidence rather than
+silently dropping the oldest dates. A manual `--since` subrange is diagnostic
+and is identified as a partial observation, not the scheduled history's pass.
+
+The **hardware completion deadline is 08:00 Europe/Madrid**. An immutable
+worker with the older 04:00-07:00 contract must still meet its own narrower
+window; its source is read as data, never edited or executed by the observer.
+The **publication/reporting grace is two hours**, ending at **10:00 Madrid**.
+That grace allows coverage evidence to arrive after hardware has finished; it
+never extends the measurement window. The native job's completion time and
+the coverage artifact's publication time are separate observations. A workflow's
+`updated_at` can include hosted reporting after measurement, so it cannot prove
+when hardware finished. A native job that completed late remains late even if
+its full record subsequently arrives. An on-time native job with a late record
+can gain confirmed measurement evidence while its reporting delay remains
+visible.
+
+**Evidence and verdicts.** Each expected date retains its pin SHA and
+coordinator, measured SHA, exact run/attempt, declared coverage, native
+qualification, hardware completion and publication observations. The latest
+admitted snapshot attempt decides the date's current measurement observation,
+as in the coordinator's snapshot report; a newer attempt awaiting evidence
+cannot inherit an earlier attempt's success. Earlier attempts and their
+failures, interruptions and recorded operator overrides remain in the report.
+
+| Observation | Meaning |
+| --- | --- |
+| `complete-at-pin` | A full native measurement of the cycle's original pin has matching evidence and met the hardware deadline. |
+| `complete-substitute` | A full native measurement of an eligible substitute has matching evidence, names the original pin and met the hardware deadline. |
+| `failed` | The admitted snapshot failed, was blocked or otherwise did not meet the full measurement obligation; the evidence identifies the cause. |
+| `interrupted` | The admitted snapshot was cancelled, timed out or otherwise ended without completing. |
+| `not-attempted` | The observed cycle has no admitted snapshot measurement; the report distinguishes a missing pin from preparation alone. |
+| `awaiting-evidence` | An admission is visible but its full, matching result cannot yet be established. |
+| `evidence-unavailable` | The overall report cannot substantiate its cohort because a source read failed, is stale, is incomplete, expired or malformed, or exceeded a collection limit. Affected dates remain `awaiting-evidence`; none supplies a pass. |
+
+A completed native measurement needs the exact attempt's valid coverage
+record: `purpose=snapshot`, its cycle's `admit` request, the matching pin and
+measured commit, `hardware=admit`, `coverage=full`, a full measurement
+selection, `native_evidence=run`, `native=passed`,
+`measurement_evidence=run` and a successful benchmark result. The matching
+native job must also succeed within the worker's window. Per-attempt job
+evidence and the attempt's start time prevent an inherited successful job from
+a previous attempt from qualifying a rerun. Missing or inconsistent identity
+remains unavailable evidence.
+
+The full selection is `measure=all`, or the existing snapshot convention
+`measure=-` with `changes_result=skipped`: snapshots skip the selector, and
+the native job defaults the missing selector output to `all`. The record
+preserves that absence rather than synthesizing a selector result. An explicit
+targeted selection, or a missing selection without a skipped selector, cannot
+prove the full measurement obligation. The workflow contract is checked by
+the C tool's source-policy fixtures.
+
+The snapshot's deferred full hosted/sanitizer/fuzz preparation is reported
+separately. An admitted snapshot may reuse plain hosted evidence and therefore
+have `scope=plain`; that says nothing about the full native measurement's
+coverage. A backlog's targeted success, its native smoke, a manual full run
+without the cycle's snapshot identity, and the coordinator's result cannot
+replace the daily obligation. The observer rereads coverage artifacts even
+when the coordinator already harvested a missing-record fallback for that
+attempt. A late record can therefore resolve awaiting evidence without
+rewriting the immutable ledger or hiding the earlier observation.
+
+**Collection and retention.** A current verdict requires a collection no more
+than 15 minutes old and a retained coordinator ledger artifact published no
+more than 36 hours old. The artifact's creation time supplies that publication
+timestamp; a failed or cancelled coordinator can still retain useful evidence.
+Collection has a 2,000-request and 720-second budget, with bounded input sizes
+and pagination. Partial listings, exhausted limits, unreadable jobs or
+artifacts, and stale sources are unavailable evidence, never empty successful
+observations. The report exposes its expected date range, collection time and
+source limitations so that its own stale output cannot be mistaken for a
+current pass. Multiple schedules permit later observation of a missed run;
+they do not guarantee delivery of GitHub schedules. If no fresh observer
+report exists, treat monitoring as unavailable and run the read-only observer
+manually.
+
+The workflow retains the report and its collected inputs for **90 days**.
+These are replay inputs and observation receipts, not another nightly ledger.
+Keep raw evidence needed longer in `buster-performance` before artifacts
+expire. Once required evidence expires, an old date remains unavailable
+unless retained inputs can substantiate it; the fixed start date does not
+move to erase that gap. Replaying inputs uses their recorded observation
+epoch and answers what was known then, not whether those inputs are fresh
+today. See [the commands and deterministic
+fixtures](commands/ci.md#observe-closed-nightly-calendar-cycles).
+
+**Bounded recovery.** First inspect the exact cycle, pin, run/attempt and
+failure, then record the operator's decision and reason on the associated
+issue or run discussion. Keep that decision linked to the original observer
+receipt and failed or interrupted attempt. The observer never retries a
+measurement itself.
+
+Within the original window, an operator may request **at most one full retry
+for that cycle**, after checking that no admission is still running and that
+the existing worker and coordinator bounds leave enough time in both windows.
+Retry the existing immutable snapshot through its normal checks, retaining
+its pin, full inventory and new attempt identity. Record the reason in the
+discussion; do not use an out-of-window `override` to make a retry fit. An
+early failure still consumes this retry allowance, and an unknown worker
+window or insufficient time leaves the obligation incomplete.
+
+After the hardware deadline, the missed calendar obligation stays missed.
+Link a later successful full run as recovery evidence on its actual date;
+neither it nor a later targeted completion repairs the earlier deadline.
+A lost date with no admission follows the same path. An immutable historical
+worker that contains a compiler or preparation failure remains historical:
+its owner fixes a new revision, and a later eligible full cycle demonstrates
+recovery. No recovery edits historical workers, weakens the inventory, widens
+the window, or suppresses the original failure or operator decision.
+
+The deterministic fixtures verify the observer's implementation without
+hardware. Production completion and timely report delivery still require
+separate observation after deployment; they are not established by these
+fixtures.
 
 ## Sanitizer builds and detection policy
 

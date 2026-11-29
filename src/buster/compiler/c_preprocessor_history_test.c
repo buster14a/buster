@@ -214,14 +214,13 @@ static bool pp_test_history_runs(void)
 static bool pp_test_history_copies(void)
 {
     uint32_t source_origins[96];
-    uint32_t copied[2][96];
+    uint32_t copied[96];
     const PPTokens source =
     {
         .origins = source_origins,
     };
-    static Preprocessor runs[2];
-    runs[0] = (Preprocessor){ .vectorized = true };
-    runs[1] = (Preprocessor){ 0 };
+    static Preprocessor pp;
+    pp = (Preprocessor){ 0 };
     bool result = true;
     for (uint32_t length = 0; result && length <= 65; length += 1)
     {
@@ -233,27 +232,22 @@ static bool pp_test_history_copies(void)
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(source_origins); i += 1)
             {
                 source_origins[i] = 1 + 37 * i;
-                copied[0][i] = 2 + 71 * i;
-                copied[1][i] = 2 + 71 * i;
+                copied[i] = 2 + 71 * i;
             }
-            for (uint32_t k = 0; k < 2; k += 1)
+            pp.captures = (PPTokens)
             {
-                Preprocessor* pp = &runs[k];
-                pp->captures = (PPTokens)
-                {
-                    .origins = copied[k],
-                    .origin_capacity = BUSTER_ARRAY_LENGTH(copied[k]),
-                };
-                pp->origin_peak[1] = 0;
-                pp_history_copy(pp, &pp->captures, at, kind == 0 ? &source : &pp->captures, begin, begin + length);
-                result = result && !pp->fatal && pp->origin_peak[1] == (length != 0 ? at + length : 0);
-            }
+                .origins = copied,
+                .origin_capacity = BUSTER_ARRAY_LENGTH(copied),
+            };
+            pp.origin_peak[1] = 0;
+            pp_history_copy(&pp, &pp.captures, at, kind == 0 ? &source : &pp.captures, begin, begin + length);
+            result = result && !pp.fatal && pp.origin_peak[1] == (length != 0 ? at + length : 0);
             for (uint32_t i = 0; result && i < BUSTER_ARRAY_LENGTH(source_origins); i += 1)
             {
                 const bool changed = i >= at && i < at + length;
                 const uint32_t from = changed ? begin + i - at : i;
                 const uint32_t expected = !changed ? 2 + 71 * i : kind == 0 ? 1 + 37 * from : 2 + 71 * from;
-                result = copied[0][i] == expected && copied[1][i] == expected && source_origins[i] == 1 + 37 * i;
+                result = copied[i] == expected && source_origins[i] == 1 + 37 * i;
             }
             if (!result)
             {
@@ -713,6 +707,107 @@ static uint32_t pp_test_diagnostic_note_includes(void)
     return failures;
 }
 
+// A diagnostic owns its hints and each note owns its own. Mutation of the producer's stack after collection cannot
+// change publication; an unhinted note or following diagnostic must not inherit them, including after suppression.
+static bool pp_test_diagnostic_hint_ownership(void)
+{
+    uint32_t failures = 0;
+    for (uint32_t mode = 0; mode < 8; mode += 1)
+    {
+        FILE* diagnostics = tmpfile();
+        const PPOptions options =
+        {
+            .language = { .standard = 2017, .gnu = true },
+            .diagnostics = diagnostics,
+            .no_standard_includes = true,
+            .collect_diagnostics = (mode & 1) != 0,
+            .carets = (mode & 2) != 0,
+            .suppress_warnings = (mode & 4) != 0,
+        };
+        InternTable identifiers = { 0 };
+        Preprocessor pp = { 0 };
+        const char source[] = "int value;\nint other;\n";
+        bool ready = diagnostics != NULL && intern_initialize(&identifiers) && pp_initialize(&pp, &options, &identifiers) &&
+                     pp_run_source(&pp, "hints.c", (const uint8_t*)source, sizeof(source) - 1) && pp.output.count == 6;
+        if (ready)
+        {
+            char replacement[] = "renamed";
+            char insertion[] = " = 0";
+            char message[] = "initialize";
+            PPOutputDiagnosticNote notes[] =
+            {
+                {
+                    .token = 4,
+                    .message = message,
+                    .ranges = { { .begin = 3, .end = 4, .pending = PP_RANGE_TOKENS } },
+                    .range_count = 1,
+                    .fixits =
+                    {
+                        { .range = { .begin = 4, .end = 4, .pending = PP_RANGE_INSERT_AFTER }, .text = insertion },
+                    },
+                    .fixit_count = 1,
+                },
+                {
+                    .token = 4,
+                    .message = "plain note",
+                },
+            };
+            pp.diagnostic_source = true;
+            pp_diagnostic_range_tokens(&pp, 1, 1);
+            pp_diagnostic_fixit_tokens(&pp, 1, 1, replacement);
+            pp_diagnose_output_notes_at(&pp, PP_SEVERITY_WARNING, 1, 1, notes, BUSTER_ARRAY_LENGTH(notes), "primary");
+            pp_diagnostic_ranges_clear(&pp);
+            pp_diagnostic_fixits_clear(&pp);
+            memset(replacement, 'X', sizeof(replacement) - 1);
+            memset(insertion, 'Y', sizeof(insertion) - 1);
+            memset(message, 'Z', sizeof(message) - 1);
+            notes[0].token = 0;
+            notes[0].range_count = 0;
+            notes[0].fixit_count = 0;
+            pp_diagnose_output_at(&pp, PP_SEVERITY_ERROR, 1, 5, "following");
+            pp_diagnostic_publish(&pp);
+        }
+        char* text = NULL;
+        size_t length = 0;
+        ready = ready && pp_test_read_output(diagnostics, &text, &length);
+        const char* prefix = options.suppress_warnings ? "" : options.carets ?
+            "hints.c:1:5: warning: primary\n"
+            "    1 | int value;\n"
+            "      |     ^~~~~\n"
+            "      |     renamed\n"
+            "hints.c:2:5: note: initialize\n"
+            "    2 | int other;\n"
+            "      | ~~~~^~~~~\n"
+            "      |           = 0\n"
+            "hints.c:2:5: note: plain note\n" :
+            "hints.c:1:5: warning: primary\n"
+            "hints.c:2:5: note: initialize\n"
+            "hints.c:2:5: note: plain note\n";
+        const char* suffix = options.carets ?
+            "hints.c:1:5: error: following\n"
+            "    1 | int value;\n"
+            "      |     ^\n" :
+            "hints.c:1:5: error: following\n";
+        const uint64_t prefix_length = strlen(prefix);
+        const bool exact = ready && length == prefix_length + strlen(suffix) && memcmp(text, prefix, prefix_length) == 0 &&
+                           strcmp(text + prefix_length, suffix) == 0 && pp.warnings == !options.suppress_warnings && pp.errors == 1 && !pp.fatal;
+        failures += !exact;
+        if (!exact)
+        {
+            printf("diagnostic hint ownership mode=%u: %s\n", mode, text != NULL ? text : "unavailable");
+        }
+        free(text);
+        pp_release(&pp);
+        intern_release(&identifiers);
+        if (diagnostics != NULL)
+        {
+            fclose(diagnostics);
+        }
+    }
+    printf("diagnostic hint ownership: %u of 8 fail (copied text and metadata, note isolation, carets disabled and suppression)\n", failures);
+    return failures == 0;
+}
+
 static bool pp_test_diagnostic_collection(void)
 {
     uint32_t failures = pp_test_diagnostic_note_includes();
@@ -924,282 +1019,156 @@ static bool pp_test_diagnostic_collection(void)
     return failures == 0;
 }
 
+static bool pp_test_history_row(PPTestFixtures* table, const char* directory, char** fields, uint32_t line)
+{
+    (void)line;
+    PPHistoryCase* row = pp_test_fixture_row(table, fields[0]);
+    const bool header = strcmp(fields[1], "header") == 0 || strcmp(fields[1], "header,parser") == 0;
+    const bool parser = strcmp(fields[1], "parser") == 0 || strcmp(fields[1], "header,parser") == 0;
+    bool valid = row != NULL && (header || parser || strcmp(fields[1], "-") == 0);
+    if (valid)
+    {
+        row->name = fields[2];
+        row->parser = parser;
+        valid = pp_test_fixture_text(table, directory, fields[0], ".c", &row->source) &&
+                (!header || pp_test_fixture_text(table, directory, fields[0], ".h", &row->header));
+    }
+    return valid;
+}
+
+typedef struct PPSnippetColumnCase PPSnippetColumnCase;
+struct PPSnippetColumnCase
+{
+    char input[5];
+    uint32_t size;
+    const char* output;
+    uint32_t columns[4];
+    uint32_t width;
+};
+
+static bool pp_test_snippet_row(PPTestFixtures* table, const char* directory, char** fields, uint32_t line)
+{
+    (void)directory;
+    (void)line;
+    PPSnippetColumnCase* row = pp_test_fixture_row(table, fields[0]);
+    const size_t digits = strcmp(fields[0], "empty") == 0 ? 0 : strlen(fields[0]);
+    bool valid = row != NULL && digits <= 8 && digits % 2 == 0 && (digits == 0 ? strcmp(fields[2], "-") == 0 : strlen(fields[2]) == digits / 2);
+    for (uint32_t i = 0; valid && i < digits / 2; i += 1)
+    {
+        const int32_t high = hex_digit_value(fields[0][2 * i]);
+        const int32_t low = hex_digit_value(fields[0][2 * i + 1]);
+        const int32_t width = hex_digit_value(fields[2][i]);
+        valid = high >= 0 && low >= 0 && (width >= 0 || (i != 0 && fields[2][i] == '-'));
+        if (valid)
+        {
+            row->input[row->size++] = (char)((high << 4) | low);
+            row->columns[i] = width < 0 ? UINT32_MAX : row->width;
+            row->width += width < 0 ? 0 : (uint32_t)width;
+        }
+    }
+    if (valid)
+    {
+        row->output = strcmp(fields[1], "=") == 0 ? row->input : fields[1];
+        valid = strlen(row->output) <= 32;
+    }
+    return valid;
+}
+
+// Move each spelling through the ends of 16- and 64-byte vectors. The tab following it counts source bytes,
+// including continuation bytes and escaped controls. Each output mode must preserve an already buffered prefix.
+static bool pp_test_snippet_columns(void)
+{
+    PPTestFixtures table;
+    const bool loaded = pp_test_fixture_table(&table, "snippet-columns", "buster-fixtures v1 preprocessor-snippet-columns", 3, sizeof(PPSnippetColumnCase), pp_test_snippet_row, NULL);
+    const PPSnippetColumnCase* cases = (const PPSnippetColumnCase*)table.rows;
+    Arena arena = arena_reserve_small(1 << 16, 1 << 16);
+    bool result = loaded && arena.base != 0;
+    uint32_t checked = 0;
+    for (uint32_t mode = 0; result && mode < 4; mode += 1)
+    {
+        for (uint32_t c = 0; result && c < table.count; c += 1)
+        {
+            for (uint32_t prefix = 0; result && prefix <= 65; prefix += 1)
+            {
+                uint8_t line[72];
+                memset(line, 'x', prefix);
+                memcpy(line + prefix, cases[c].input, cases[c].size);
+                const uint32_t tab = prefix + cases[c].size;
+                line[tab] = '\t';
+                line[tab + 1] = '\t';
+                const uint32_t spaces = 8 - tab % 8 + 8;
+                const uint32_t width = prefix + cases[c].width + spaces;
+                uint32_t columns[BUSTER_ARRAY_LENGTH(line) + 2];
+                memset(columns, 0x77, sizeof(columns));
+                char expected[128];
+                const int length = snprintf(expected, sizeof(expected), "!%.*s%s%*s\n", (int)prefix, line, cases[c].output, (int)spaces, "");
+                FILE* stream = tmpfile();
+                char buffer[128];
+                PPDiagnostic diagnostic =
+                {
+                    .stream = stream,
+                    .arena = mode == 1 ? &arena : NULL,
+                    .bytes = buffer,
+                    .capacity = mode == 0 ? sizeof(buffer) : 3,
+                    .direct = mode == 3,
+                };
+                if (stream == NULL)
+                {
+                    result = false;
+                    break;
+                }
+                pp_diagnostic_append(&diagnostic, "!");
+                result = pp_snippet_line(&diagnostic, line, tab + 2, columns) == width && diagnostic.direct == (mode >= 2);
+                result = result && (diagnostic.direct || diagnostic.bytes[diagnostic.count] == 0);
+                for (uint32_t i = 0; result && i < prefix; i += 1)
+                {
+                    result = columns[i] == i;
+                }
+                for (uint32_t i = 0; result && i < cases[c].size; i += 1)
+                {
+                    const uint32_t col = cases[c].columns[i];
+                    result = columns[prefix + i] == (col == UINT32_MAX ? col : prefix + col);
+                }
+                result = result && columns[tab] == prefix + cases[c].width && columns[tab + 1] == width - 8;
+                result = result && columns[tab + 2] == width && columns[tab + 3] == 0x77777777u;
+                pp_diagnostic_flush(&diagnostic);
+                char output[sizeof(expected)];
+                result = result && fseek(stream, 0, SEEK_SET) == 0 && fread(output, 1, sizeof(output), stream) == (size_t)length && memcmp(output, expected, (size_t)length) == 0;
+                fclose(stream);
+                arena.length = 0;
+                checked += 1;
+            }
+        }
+    }
+    arena_release(&arena);
+    arena_release(&table.storage);
+    printf("snippet columns: %s (%u spellings, positions and buffer modes)\n", result ? "pass" : "FAIL", checked);
+    return result;
+}
+
 static bool pp_test_history(const char* directory, bool with_clang)
 {
-    static const PPHistoryCase cases[] = {
-        {
-            .name = "undefined function-like name",
-            .source = "#if IS_IN (libc)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like name in elif",
-            .source = "#if 0\n#elif MISSING/**/(1) && 1\n#endif\n",
-        },
-        {
-            .name = "undefined function-like name in short-circuited operands",
-            .source = "#if 0 && MISSING(1)\n#endif\n#if 1 || UNKNOWN(2)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like alias",
-            .source = "#define ALIAS MISSING\n#if ALIAS(1)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like name in nested expansion",
-            .source = "#define INNER MISSING\n#define OUTER INNER\n#define ID(x) x\n#if ID(OUTER)(1)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like self expansion",
-            .source = "#define SELF SELF\n#if SELF(1)\n#endif\n",
-        },
-        {
-            .name = "disabled function-like recursive expansion",
-            .source = "#define F(x) F\n#if F(1)(2)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like Unicode name",
-            .source = "#if caf\\u00e9(1)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like long name is not truncated",
-            .source = "#if UNDEFINED_FUNCTION_WITH_A_NAME_LONGER_THAN_SIXTY_FOUR_BYTES_FOR_FULL_DIAGNOSTIC_SPELLING(1)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like name before a splice",
-            .source = "#if MISSING\\\n(1)\n#endif\n",
-        },
-        {
-            .name = "undefined function-like included name",
-            .source = "#line 40 \"caller.c\"\n#include \"history.h\"\n",
-            .header = "#define ALIAS UNKNOWN\n#line 70 \"renamed.h\"\n#if ALIAS(1)\n#endif\n",
-        },
-        {
-            .name = "number before parentheses keeps its operator diagnostic",
-            .source = "#define NUMBER 1\n#if NUMBER(2)\n#endif\n",
-        },
-        {
-            .name = "defined before parentheses keeps its operator diagnostic",
-            .source = "#if defined(X)(1)\n#endif\n",
-        },
-        {
-            .name = "name after a value keeps its operator diagnostic",
-            .source = "#if 1 MISSING(1)\n#endif\n",
-        },
-        {
-            .name = "parenthesized name keeps its operator diagnostic",
-            .source = "#if (MISSING)(1)\n#endif\n",
-        },
-        {
-            .name = "object",
-            .source = "#define OBJ \"bad\"\n#if OBJ\n#endif\n",
-        },
-        {
-            .name = "function",
-            .source = "#define FUN(x) \"bad\"\n#if FUN(1)\n#endif\n",
-        },
-        {
-            .name = "argument",
-            .source = "#define ID(x) x\n#if ID(\"bad\")\n#endif\n",
-        },
-        {
-            .name = "nested",
-            .source = "#define INNER \"bad\"\n#define OUT INNER\n#if OUT\n#endif\n",
-        },
-        {
-            .name = "argument prescan",
-            .source = "#define OBJ \"bad\"\n#define ID(x) x\n#define OUT(x) ID(x)\n#if OUT(OBJ)\n#endif\n",
-        },
-        {
-            .name = "paste",
-            .source = "#define CAT(a,b) a##b\n#if CAT(1,.2)\n#endif\n",
-        },
-        {
-            .name = "stringification",
-            .source = "#define S(x) #x\n#if S(a b)\n#endif\n",
-        },
-        {
-            .name = "invalid paste",
-            .source = "#define P(a,b) a##b\n#define OUT P(+,*)\nOUT\n",
-        },
-        {
-            .name = "arity",
-            .source = "#define BAD(x,y) x\n#define OUT BAD(1)\nOUT\n",
-        },
-        {
-            .name = "arity across contexts",
-            .source = "#define BAD(x,y) x\n#define NAME BAD\nNAME(1)\n",
-        },
-        {
-            .name = "extra arguments",
-            .source = "#define BAD(x) x\n#define OUT BAD(1,2)\nOUT\n",
-        },
-        {
-            .name = "line/include",
-            .source = "#line 30 \"caller.c\"\n#include \"history.h\"\n",
-            .header = "#define OBJ \"bad\"\n#line 70 \"renamed.h\"\n#if OBJ\n#endif\n",
-        },
-        {
-            .name = "output/redefinition",
-            .source = "#define OBJ missing\nint a=OBJ;\n#undef OBJ\n#define OBJ missing\nint b=OBJ;\n",
-            .parser = true,
-        },
-        {
-            .name = "output/nested",
-            .source = "#define OBJ missing\n#define OUT OBJ\nint a=OUT;\n",
-            .parser = true,
-        },
-        {
-            .name = "output/argument",
-            .source = "#define ID(x) x\n#define OBJ missing\nint a=ID(OBJ);\n",
-            .parser = true,
-        },
-        {
-            .name = "output/paste",
-            .source = "#define CAT(a,b) a##b\nint a=CAT(mis,sing);\n",
-            .parser = true,
-        },
-        {
-            .name = "empty paste left",
-            .source = "#define CAT(a,b) a##b\nint a=CAT(,missing);\n",
-            .parser = true,
-        },
-        {
-            .name = "empty paste right",
-            .source = "#define CAT(a,b) a##b\nint a=CAT(missing,);\n",
-            .parser = true,
-        },
-        {
-            .name = "cross-context invocation",
-            .source = "#define ALIAS F\n#define F(x) missing\nint a=ALIAS(1);\n",
-            .parser = true,
-        },
-        {
-            .name = "argument macro name",
-            .source = "#define CALL(f) f()\n#define F() missing\nint a=CALL(F);\n",
-            .parser = true,
-        },
-        {
-            .name = "forwarded function",
-            .source = "#define ID(x) x\n#define F(x) missing\nint a=ID(F)(1);\n",
-            .parser = true,
-        },
-        {
-            .name = "builtin",
-            .source = "#define FILE_NAME __FILE__\n#if FILE_NAME\n#endif\n",
-        },
-        {
-            .name = "empty stringification",
-            .source = "#define S(x) #x\n#if S()\n#endif\n",
-        },
-        {
-            .name = "header definition",
-            .source = "#include \"history.h\"\nint a=OBJ;\n",
-            .header = "#define OBJ missing\n",
-            .parser = true,
-        },
-        {
-            .name = "header errors",
-            .source = "#include \"history.h\"\n",
-            .header = "#define OBJ \"bad\"\n#if OBJ\n#endif\n#if OBJ\n#endif\n",
-        },
-        {
-            .name = "nested include stack",
-            .source = "#define STEP\n#include \"history.h\"\n",
-            .header = "#ifdef STEP\n#undef STEP\n#include \"history.h\"\n#else\n#define OBJ \"bad\"\n#if OBJ\n#endif\n#endif\n",
-        },
-        {
-            .name = "nested argument name",
-            .source = "#define CALL(f) f()\n#define OUT(x) CALL(x)\n#define F() missing\nint a=OUT(F);\n",
-            .parser = true,
-        },
-        {
-            .name = "CRLF",
-            .source = "#define OBJ \"bad\"\r\n#line 22 \"logical.c\"\r\n#if OBJ\r\n#endif\r\n",
-        },
-        // #254's review: header names written out that are too long for a path (clang's fatal error about the first
-        // path the search tries, and #embed's file not found), the header refused at the depth limit (one error, the
-        // includes of it after that left out: the main file includes itself to the limit), and the limit at a name a
-        // macro made (at its expansion, with the macro's note).
-        {
-            .name = "include: an angled name too long for a path",
-            .source = "#define " BUSTER_PP_TEST_A4096 " history.h\n#include <" BUSTER_PP_TEST_A4096 ">\n",
-            .header = "int found;\n",
-        },
-        {
-            .name = "include: a quoted name too long for a path",
-            .source = "#include \"" BUSTER_PP_TEST_A4096 "\"\n",
-        },
-        // A name with a part longer than a file name may be (NAME_MAX), in a path shorter than PATH_MAX: the open fails
-        // (ENAMETOOLONG), and the file cache's probe keeps the error for the search to report. And an absolute name too
-        // long for a path, which is the one place searched, not a name in the includer's directory.
-        {
-            .name = "include: a name with a part longer than NAME_MAX",
-            .source = "#include \"" BUSTER_PP_TEST_A512 ".h\"\n",
-        },
-        {
-            .name = "include: an absolute name too long for a path",
-            .source = "#include \"/" BUSTER_PP_TEST_A4096 "\"\n",
-        },
-        {
-            .name = "embed: an angled name too long for a path",
-            .source = "#define " BUSTER_PP_TEST_A4096 " history.h\n#embed <" BUSTER_PP_TEST_A4096 ">\n",
-            .header = "int found;\n",
-        },
-        // Extra tokens after a name written out are a warning at the first of them.
-        {
-            .name = "include: extra tokens after a name written out",
-            .source = "#include \"history.h\" junk\n#include <history.h> more junk\nint a = missing;\n",
-            .header = "int found;\n",
-            .parser = true,
-        },
-        {
-            .name = "include: the header refused at the depth limit",
-            .source = "#if __INCLUDE_LEVEL__ < 199\n#include \"history.c\"\n#else\n#include \"history.h\"\n#include \"history.h\"\n#endif\n#include \"history.h\"\n",
-            .header = "int leaf;\n",
-        },
-        {
-            .name = "include: the depth limit at a name a macro made",
-            .source = "#define H \"history.h\"\n#include H\n",
-            .header = "#include H\n",
-        },
-        // -Wunused-macros (#2222), which a pragma enables: the main file's unused definitions at its end, in clang's set's
-        // order, an #undef's at it; none for a header's, or for a definition used only in a #if line or by #ifdef.
-        {
-            .name = "unused macros, preprocessed",
-            .source = "#pragma clang diagnostic warning \"-Wunused-macros\"\n#include \"history.h\"\n#define A 1\n#define B A\n"
-                      "#define C 3\n#undef C\n#define D 4\n#if D\n#endif\n#define E 5\n#ifdef E\n#endif\n#define F(x) x\nF\n"
-                      "#undef HEADER\n#define G 7\n#define H 8\n#error stop\n",
-            .header = "#define HEADER 1\n#define HEADER_UNUSED 2\n",
-        },
-        // -Wgnu-line-marker (#2222), which a pragma enables: at a marker's name, or its line's end, numbered as before its
-        // own marker; in a header too.
-        {
-            .name = "gnu line markers, preprocessed",
-            .source = "#pragma clang diagnostic warning \"-Wgnu-line-marker\"\n#include \"history.h\"\n# 5\n# 10 \"history.c\"\n"
-                      "# 20 \"other.c\" 1\n#error stop\n",
-            .header = "# 7 \"history.h\"\nint h;\n",
-        },
-        {
-            .name = "unused macros: defined, push_macro and pop_macro, preprocessed",
-            .source = "#pragma clang diagnostic warning \"-Wunused-macros\"\n#define A 1\n#define B 2\n#if 0 && defined(A)\n#elif defined(B)\n"
-                      "#endif\n#define P 1\n#pragma push_macro(\"P\")\n#undef P\n#pragma pop_macro(\"P\")\n#define V 1\n"
-                      "#pragma push_macro(\"V\")\n#pragma pop_macro(\"V\")\n#error stop\n",
-        },
-    };
-    uint32_t failures = 0;
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
+    PPTestFixtures table;
+    const bool loaded = pp_test_fixture_table(&table, "history", "buster-fixtures v1 preprocessor-history", 3, sizeof(PPHistoryCase), pp_test_history_row, NULL);
+    const PPHistoryCase* cases = (const PPHistoryCase*)table.rows;
+    uint32_t failures = !loaded;
+    for (uint32_t i = 0; i < table.count; i += 1)
     {
         failures += !pp_test_history_case(&cases[i], directory, with_clang);
     }
-    printf("history diagnostics: %u of %lu fail%s\n", failures, (unsigned long)BUSTER_ARRAY_LENGTH(cases), with_clang ? " (Clang oracle)" : "");
+    printf("history diagnostics: %u of %lu fail%s\n", failures, (unsigned long)table.count, with_clang ? " (Clang oracle)" : "");
+    arena_release(&table.storage);
     const bool runs = pp_test_history_runs();
     const bool copies = pp_test_history_copies();
     const bool lifetimes = pp_test_history_lifetimes(directory);
     const bool places = pp_test_history_invocation_places(directory);
     const bool growth = pp_test_history_growth(directory, with_clang);
+    const bool snippet_columns = pp_test_snippet_columns();
     const bool diagnostic_buffer = pp_test_diagnostic_buffer();
     const bool publication = pp_test_history_publication();
     const bool collection = pp_test_diagnostic_collection();
-    return runs && copies && lifetimes && places && growth && diagnostic_buffer && publication && collection && failures == 0;
+    const bool hints = pp_test_diagnostic_hint_ownership();
+    return runs && copies && lifetimes && places && growth && snippet_columns && diagnostic_buffer && publication && collection && hints && failures == 0;
 }
 
 #endif

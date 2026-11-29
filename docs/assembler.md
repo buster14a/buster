@@ -2,8 +2,9 @@
 
 The frontend in [#222](https://github.com/buster14a/buster/issues/222)
 is a callable GNU-syntax assembler in the existing compiler executable. It uses
-AVX-512 throughout; only its layout's relaxation keeps a scalar twin
-(`AsmOptions.vectorized`), until #2924 decides between them. It selects the
+AVX-512 throughout, one implementation per step (#2924). Its layout's
+relaxation is scalar: the 16-fragment vector arms lost to it on every input,
+and #3429 asks for a vectorized form that wins. It selects the
 existing 16-byte `X86Instruction` records and emits the existing `Link` tables
 and ELF writer's output. The direct compiler path still emits records itself.
 No production command invokes another assembler or a C parser.
@@ -35,8 +36,7 @@ arena buffer in place. Input no longer has a 64 MiB ceiling (#1368).
 Default input syntax is AT&T; `--intel` selects Intel without register
 prefixes. `.intel_syntax noprefix` and `.att_syntax prefix` switch syntax in
 the source. The `prefix`/`noprefix` arguments control register spelling.
-`--scalar` selects the relaxation's scalar arms and the `.S` preprocessing's
-scalar path, and `--timing` prints initialization,
+`--timing` prints initialization,
 read, frontend phase, object/write and total times plus arena usage.
 
 Output feature admission uses the shared [target policy](x86-target.md), separate
@@ -330,15 +330,16 @@ Directives:
 
 | Purpose | Supported directives |
 | --- | --- |
-| Sections | `.text`, `.data`, `.bss`, named `.section` with `a/w/x/M/S/T/G` flags, `@progbits`/`@nobits`/`@note`/`@init_array`/`@fini_array`, merge entry sizes (merged strings of 1-, 2- and 4-byte characters); `.pushsection`/`.popsection` and `.previous` switch and return |
-| Symbols | `.globl`/`.global`, `.local`, `.weak`, `.hidden`, `.protected`, `.internal`, `.type` (`function/object/tls_object/notype`, prefixed by `@` or `%`), `.size`; `.comm` and `.lcomm` (below) |
+| Sections | `.text`, `.data`, `.bss`, named `.section` with `a/w/x/M/S/T/R/G` flags or linked-order `"awo"`, `@progbits`/`@nobits`/`@note`/`@init_array`/`@fini_array`, merge entry sizes (merged strings of 1-, 2- and 4-byte characters), optional `unique,ID`; `.pushsection`/`.popsection` and `.previous` switch and return |
+| Symbols | `.globl`/`.global`, `.local`, `.weak`, `.hidden`, `.protected`, `.internal`, `.type` (`function/object/tls_object/notype/gnu_indirect_function/gnu_unique_object`, prefixed by `@` or `%`), `.size`; `.comm` and `.lcomm` (below) |
 | Constants | `.equ`/`.set` (absolute and defined before use, and either may reassign; or a symbol plus a constant, below), `.equiv` (rejects redefinition) |
 | Data | `.byte`, `.word`/`.short`/`.value`, `.long`/`.int`, `.quad`, `.uleb128`, `.sleb128`, `.ascii`, `.asciz`/`.string`, `.base64` (GNU as 2.43's, which GCC 15 writes for string literals: groups of four characters, `=` padding the last), `.zero`, `.skip`/`.space` (each with an optional fill byte: clang writes `.zero 16,63`) |
+| Explicit relocations | `.reloc ., R_X86_64_KIND, symbol+addend`, for the link representation's named relocation kinds, followed by a zero field of the required width |
 | Alignment | `.align`/`.balign` with power-of-two byte alignment, `.p2align`; optional byte fill and maximum skip (0 is none); `.nops` writes NOPs of a given length |
 | Metadata | `.file "name"`, `.ident`, `.addrsig`, `.addrsig_sym`; numbered DWARF `.file` and `.loc`, which make GNU as's line table (below); LLVM's `.prefalign` is accepted but adds no alignment |
 | Unwind | `.cfi_startproc [simple]`, `.cfi_endproc`, CFA/register/offset rules, state save/restore, escapes, return column and signal-frame metadata |
 
-Each section is identified by its name and group, and keeps its own properties,
+Each section is identified by its name, group, linked symbol, retain flag and optional unique ID, and keeps its own properties,
 alignment, layout and atom, including
 `.text.*`, `.data.*`, `.rodata.*`, `.bss.*` and mergeable string sections.
 Redeclarations must preserve its properties; zero-fill sections accept only zero
@@ -363,7 +364,10 @@ Sections with the same name in different groups, and an ungrouped section of
 that name, remain distinct. Reopening one preserves its group and attributes;
 `.pushsection`, `.popsection` and `.previous` retain the full section identity.
 The same path handles executable `"axG"`, mergeable `"aMSG"` and TLS zero-fill
-groups. A uniquely named section can itself be a group signature; its section
+groups. Linked-order groups put the linked symbol before the group signature,
+as in `.section .entries,"awoG",@progbits,entry,signature,comdat`.
+The `R` flag preserves `SHF_GNU_RETAIN` and gives the object GNU's OSABI.
+A uniquely named section can itself be a group signature; its section
 symbol is used. Attributed section signatures, other linkage spellings and changes
 to an existing group's flags are diagnosed. Bare section-name expressions
 are diagnosed once multiple section identities have that name: GNU as versions
@@ -371,6 +375,38 @@ are diagnosed once multiple section identities have that name: GNU as versions
 and size directives naming a section are diagnosed before or after its
 declaration: the object writer does not yet preserve these section-symbol
 attributes.
+
+Standalone assembly accepts the patchable-entry table's linked-order syntax
+from `-S`, `.section name,"awo",@progbits,label[,unique,ID]`. The label may
+be defined later and must belong to an earlier section class. Each combination
+of section name, associated symbol and optional ID selects its own section,
+even when several targets lie in the same code section. The object writes the
+associated section's index in `sh_link`. Ordinary symbol definitions and
+explicit symbol directives take precedence over a linked-order table of the
+same name. A section reference can select a uniquely named table and is
+diagnosed when the name ultimately identifies multiple sections. Quote names
+such as `"123patch"` and `"."` to reference their sections. The unquoted `.`
+is the location counter. A defined ordinary COMDAT signature also takes
+precedence over a linked-order table with the same name.
+
+An explicit `unique,ID` is also accepted for ordinary and grouped sections.
+The ID is an unsigned 32-bit integer; `unique,0` differs from an omitted ID.
+Reusing the same ID and other identity fields reopens that section. A group
+without COMDAT selection leaves the linkage argument empty before its ID:
+`.section .plain,"aG",@progbits,signature,,unique,1`.
+
+`@gnu_unique_object` supplies both object type and GNU unique binding for a
+definition; a TLS section promotes its type to TLS. A subsequent `@object`
+preserves that binding, while another type restores the ordinary binding
+given by `.globl`, `.weak` or the local default. `.local` clears unique binding.
+Undefined unique declarations use ordinary global or weak binding. Unique
+definitions and `@gnu_indirect_function` definitions give the object GNU's OSABI.
+
+The assembly writer uses `.reloc` when a normal expression would choose a
+different ELF relocation kind. This escape accepts the current location,
+one symbol and a signed 64-bit addend. The following bytes must contain the
+entire zero-initialized field; zero-fill sections, overlapping fields and
+nonzero data are diagnosed. It does not accept an arbitrary relocation offset.
 
 `.set name, symbol + constant` (#1115: GCC's constant pools write one entry
 within another, `.set .LC4,.LC11+4`) is an alias, which may come before its
@@ -507,6 +543,8 @@ table unless a relocation needs the symbol itself, such as certain string-pool
 references. Ordinary named locals remain visible.
 
 CFI emits `.eh_frame` with GNU-as-compatible CIE/FDE bytes and PC32 relocations.
+An explicitly declared `.eh_frame` keeps its bytes and relocations; generated
+CFI follows them, with padding and relocation offsets relative to the section.
 `.cfi_sections` before the first procedure chooses `.eh_frame`, `.debug_frame`
 or both; GCC and Clang write `.cfi_sections .debug_frame` for `-g` without
 unwind tables (#1115). `.debug_frame` follows GNU as's form: CIEs of version 1
@@ -682,8 +720,11 @@ Each step is vectorized:
 
 1. The lexer classifies 64 source bytes, computes word/token boundary masks,
    compresses starts/ends/kinds in registers and transposes them into 16-byte
-   token records. Masked tails respect the logical slice. Long words and
-   comments/strings have bounded rare paths, which the scalar lexer takes.
+   token records. Masked tails respect the logical slice. Strings, comments
+   and stray bytes leave the block loop for a rare path that scans 64 bytes at
+   a time too: a string's escapes come from its backslash bits in order (a
+   carry crosses blocks), and a block comment's close is a `*` mask ANDed with
+   the next byte's `/` mask, its newlines emitted as line tokens (#3452).
 2. Eight bounded register spellings are classified together and cached in the
    token's existing reserved field. Two 32-entry tables in ZMM registers resolve
    short names by hash and full-key comparison; vector arithmetic handles
@@ -708,10 +749,11 @@ Each step is vectorized:
    separately as before. Encoder rows remain the encoding authority. This
    helper is the bounded shared slice of #221, not its IR semantics/effects work.
 4. Instruction-only layouts use the existing branch sizer after proving its
-   index-based contract (its vector path alone since #2924: `--scalar` no
-   longer selects a scalar sizer). Mixed assembly partitions fragments by
-   section and prefix-scans 16 sizes between alignment operations. The exact
-   path sums them individually. Scalar column loads/stores avoid Zen 5 gathers.
+   index-based contract (its vector path alone since #2924). Mixed assembly
+   partitions fragments by section and sums their sizes in order, recording
+   alignments', branches' and LEB128s' events. This step is scalar: summing 16
+   sizes at a time by a prefix network made layout 0.1% to 3.8% slower on every
+   input (#2924, #3429).
 5. Encoding batches up to 256 contiguous instructions through the existing
    AVX-512 encoder. The section allocation includes the
    encoder's required capacity and store padding beyond its logical size.
@@ -759,8 +801,7 @@ each later function a pass later), so a pass reads little. Only alignments,
 LEB128s and short branches that may grow change size. A pass reads those
 events' 32-byte records alone, as GNU as's frags hold the bytes between two
 variable parts. A label is its anchor event's end plus a fixed distance.
-Fragment offsets are written once, after the passes, by a prefix sum (sixteen
-at a time on the vector path). On a cloud host, not the 9700X, layout of those
+Fragment offsets are written once, after the passes, by a running sum. On a cloud host, not the 9700X, layout of those
 functions took 0.29 s against the round-based layout's 0.13 s; GNU as took
 1.1 s for the whole file. The `mixed` workload of `benchmark-assembler`, where
 no branch grows, lays out in the same time as before. A version that skipped
@@ -775,8 +816,7 @@ There is no implicit expansion that changes flags or registers.
 `test-assembler [--cross-check] [--keep] [--seed N] [--fuzz N]` folds token
 streams, diagnostics, ELF output, matches and inline code into a digest, which
 with the default seed and fuzz count must be the one recorded where the scalar
-paths gave the same outputs (#2924), and that the relaxation's scalar arms give
-the same objects. It checks valid
+paths gave the same outputs (#2924). It checks valid
 batches of 0..65 instructions at all 64 source misalignments, malformed text
 and binary bytes, and both ends of protected pages for lengths 0..1099.
 Fixtures cover immediate/operand boundaries, section changes, expressions,
@@ -844,8 +884,6 @@ standalone RIP operand to the full parser.
 ./build/compiler benchmark-assembler --workload registers
 ./build/compiler benchmark-assembler --workload simd
 ./build/compiler benchmark-assembler --workload att
-./build/compiler benchmark-assembler --only vector
-./build/compiler benchmark-assembler --only vector --after-scalar 100
 ./build/compiler benchmark-assembler --input /path/to/compiler-output.s --external
 ```
 
@@ -853,17 +891,14 @@ Run each separately under the 9700X lock with `taskset -c 2`. The default
 workload has 256 generated functions, including branches, memory, alignment,
 external references and section changes. These are controlled synthetic
 workloads, not a compatibility corpus. `--functions 1..2048` changes size.
-There are 21 interleaved samples after a warmup; output is checked outside the
+There are 21 samples after a warmup; output is checked outside the
 timed interval. Phase medians and whole-run medians are reported independently.
 `--input` reads a counted source once before timing, so the same phase/object
 measurements can cover frozen compiler output. Its printed function count is
 zero (unknown), not an inferred symbol count. The CFI column is a subset of
 encode/link time, not an additional phase to add to the total.
 Initialization and index/work-arena sizes are included in the report.
-`--only` measures one path back-to-back; `--after-scalar` warms scalar assembly
-outside each sample to expose the known Zen 5 transition state.
-
-`--external` rotates fresh Buster vector, Buster scalar, GNU as and Clang
+`--external` rotates fresh Buster, GNU as and Clang
 integrated-assembler processes. They read the same warm `.s` file and overwrite
 the same object path. All include startup, input and output I/O; none preprocess
 the input. The component benchmark excludes file I/O and reusable initialization,
@@ -979,7 +1014,9 @@ encoder calls remain independent; the default-path improvement is not a claim
 that every scalar workload improved.
 
 Separate `--only vector` runs, again three processes per cell, distinguish
-sustained work from work immediately following 100 ms of scalar assembly:
+sustained work from work immediately following 100 ms of scalar assembly
+(`--only` and `--after-scalar` were removed with the scalar paths in #2924;
+these tables record their measurements as they were):
 
 | Workload/state | Baseline ms [range] | Optimized ms [range] |
 | --- | ---: | ---: |
@@ -1093,7 +1130,7 @@ baseline and candidate; waiting CI and other owners run between invocations.
 There are three processes per workload and variant, each with 21 internal
 passes. The second round reverses baseline/candidate order. The mixed workload
 also runs `--external`; separate `--only vector` runs measure sustained work
-and work immediately after `--after-scalar 100`. Values are medians of the
+and work immediately after `--after-scalar 100` (flags since removed, #2924). Values are medians of the
 three process medians, with their full ranges in brackets; no samples are
 discarded. Input sizes and instruction counts match the earlier tables.
 
@@ -1164,7 +1201,8 @@ build has SHA-256
 
 Following the [profiling guide](profiling.md), a further 18 invocations check
 the integration: three processes each for mixed input with `--external` and
-SIMD input, plus three per mixed/SIMD and sustained/after-scalar cell. Each
+SIMD input, plus three per mixed/SIMD and sustained/after-scalar cell (the
+`--after-scalar` flag since removed, #2924). Each
 process uses 21 passes, CPU 2 and its own lock. The middle round reverses the
 workload order. This is a focused comparison with the frozen corrected
 candidate; it does not rerun registers or AT&T or replace the controlled
@@ -1225,7 +1263,7 @@ Disposition: retain shared form matching, cached register classification and
 direct Link output. `.S` text materialization and per-fragment layout are
 candidates only with producer + PP printing + lex/match/layout + object costs;
 a faster matcher alone cannot justify another token representation.
-`test-assembler --cross-check` checks scalar/vector/GNU as bytes and execution;
+`test-assembler --cross-check` checks bytes against GNU as's and execution;
 `benchmark-assembler` includes its documented phase/initialization/memory costs.
 The #233 compatibility corpus checks compiler-generated assembly through the
 same real producer/writer boundary, including exceptional syntax, capacities
@@ -1240,9 +1278,9 @@ It targets baseline x86-64, disables CET and PIC/PIE for this corpus, and asks
 Clang for GNU-compatible spelling with `-fno-integrated-as`. LLVM-only address
 significance annotations have separate acceptance/refusal fixtures.
 
-Every case requires byte-identical scalar/vector objects, GNU-as section
-properties/bytes/symbol/relocation comparison, and successful execution of all
-three objects linked to independently calculated results. The unwind callback
+Every case requires GNU-as section properties/bytes/symbol/relocation
+comparison and successful execution of both objects (ours and GNU as's) linked
+to independently calculated results. The unwind callback
 must identify both the assembled `corpus_call` and the caller's `main` by
 `_Unwind_GetRegionStart`, as well as reach the expected frame depth. GNU
 relocation records are sorted by offset using the existing importer sorter;
@@ -1328,7 +1366,7 @@ support for every instruction, assembler extension or CFI augmentation.
 
 ### Section-group regression coverage (#1268)
 
-`assembler_groups_test.c` checks scalar/vector identity, group headers and
+`assembler_groups_test.c` checks group headers and
 signature bindings, duplicate `.debug_macro` sections, group relocation
 membership, mergeable strings, TLS zero-fill, empty sections and malformed
 group metadata. Ninety-six same-name groups exercise hash-table growth and

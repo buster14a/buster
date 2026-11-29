@@ -46,13 +46,21 @@
 #define BUSTER_IR_SEGMENT_FS 1u
 #define BUSTER_IR_SEGMENT_GS 2u
 #define BUSTER_IR_SEGMENT_SS 3u
-#define BUSTER_IR_ACCESS_FLAGS (BUSTER_IR_VOLATILE | BUSTER_IR_ATOMIC | BUSTER_IR_ORDER | BUSTER_IR_SEGMENT)
+// A piece of a local COPY larger than 32 bytes (#2818), retained through promotion as an ordinary access. This is a
+// selection hint, not a no-alias promise: the late pairer proves the current source/destination ranges separately,
+// since forwarding and inlining can combine pieces from different original copies. A marked V4I32 load reads two
+// 8-byte halves so stores that built the local can forward into it; its store still writes 16 bytes at once.
+#define BUSTER_IR_COPY_PIECE (1u << 7)
+#define BUSTER_IR_ACCESS_FLAGS (BUSTER_IR_VOLATILE | BUSTER_IR_ATOMIC | BUSTER_IR_ORDER | BUSTER_IR_SEGMENT | BUSTER_IR_COPY_PIECE)
 // The accesses every pass keeps as they are and where they are: a volatile one, an atomic one and one in a segment.
 #define BUSTER_IR_OBSERVABLE (BUSTER_IR_VOLATILE | BUSTER_IR_ATOMIC | BUSTER_IR_SEGMENT)
 // An IR_STACK_SAVE's flag (#1847): the function's frame address, __builtin_frame_address(0), rather than rsp: its frame
 // pointer, rbp, the address of the caller's rbp its prologue pushed, as clang's and Tier 0's frames have it. The typed
 // stream's FRAME_ADDRESS. The function keeps a frame pointer (Tier 1's frame planner, BUSTER_TIER1_FRAME_KEEP_POINTER).
 #define BUSTER_IR_STACK_SAVE_FRAME 1
+
+// IR_CBR only. One outcome is strongly favored. Both successors remain reachable.
+#define BUSTER_IR_BRANCH_PREDICTABLE 1
 #define BUSTER_IR_SLOT_ADDRESS_TAKEN 1
 #define BUSTER_IR_SLOT_VOLATILE 2
 #define BUSTER_IR_SLOT_TEMPORARY 4
@@ -219,6 +227,11 @@ typedef enum IrOp
     // i) * scale, the lanes in order from lane 0, so that of two set lanes at one address the higher lane's bytes stay; a
     // clear lane writes nothing (vpscatterdd to vpscatterqq [a + zmm * scale]{k}, zmm). A store's effect, of any memory.
     IR_SCATTER,
+    // A secondary result of an asm body (#2144): a is the body's IR_CALL, and b its register code (GPR 0..15,
+    // XMM 16..31). The value is captured when the body finishes, together with the call's primary result, not when
+    // this projection is visited. It stays after that call in the same block; each secondary register has at most
+    // one projection. Ordinary value uses may read it in any block dominated by that definition.
+    IR_ASM_RESULT,
     IR_OP_COUNT,
 } IrOp;
 
@@ -523,9 +536,23 @@ struct IrAsmBody
     // Whether it moves an input into rsp (#1846: rsp's explicit register variable, Tier0AsmBody.stack): its function's
     // frame is then the program's, which the code certificate leaves uncertified.
     bool stack;
+    // The records reserve assembled bytes copied during final emission (#2351). Record transformations preserve
+    // their span, and a certificate of the placeholders cannot certify the bytes that replace them.
+    bool opaque;
+    // Named labels retained by the front end, relative to the body's first record (its count for the end). Their
+    // names are front-end indices passed through to emission. Such a body cannot be duplicated by the inliner.
+    const uint32_t* label_records;
+    const uint32_t* label_names;
+    uint32_t label_count;
     // Its register operands' registers (#2144), one location per argument past the block, `passed` of them.
     const AbiLocation* locations;
     uint32_t passed;
+    // Scalar register results (#2144): the primary register code plus one, or zero for a void call. Both masks use
+    // touched's GPR/XMM layout; result_registers includes the primary, and result_wide selects 8 rather than 4 bytes.
+    // GPR results are I32/I64 and XMM results F32/F64. IR_ASM_RESULT projects the other registers from this call.
+    uint8_t result;
+    uint32_t result_registers;
+    uint32_t result_wide;
 };
 
 
@@ -968,7 +995,8 @@ static const char* const ir_lane_type_names[3][IR_SIMD_LANE_COUNT] = {
     X("compress_store") \
     X("gather") \
     X("fma") \
-    X("scatter")
+    X("scatter") \
+    X("asm_result")
 static const char* const ir_op_names[IR_OP_COUNT] = { BUSTER_IR_OP_SPELLINGS(BUSTER_IR_NAME_TEXT) };
 static const uint8_t ir_op_name_lengths[IR_OP_COUNT] = { BUSTER_IR_OP_SPELLINGS(BUSTER_IR_NAME_LENGTH) };
 #undef BUSTER_IR_OP_SPELLINGS
@@ -1419,6 +1447,8 @@ typedef enum IrRule
     IR_RULE_GATHER,
     IR_RULE_FMA,
     IR_RULE_SCATTER,
+    IR_RULE_ASM_RESULT,
+    IR_RULE_COUNT,
 } IrRule;
 
 #define BUSTER_IR_INTS (((1u << (IR_I128 + 1)) - 1) & ~1u)
@@ -1497,7 +1527,8 @@ typedef enum IrRule
     X(IR_COMPRESS_STORE, 7, 7, 1u << IR_VOID, IR_RULE_MASKED_STORE, 0) \
     X(IR_GATHER,        7, 7, BUSTER_IR_VECTORS, IR_RULE_GATHER, 0) \
     X(IR_FMA,           7, 7, (1u << IR_F32) | (1u << IR_F64) | BUSTER_IR_VECTORS, IR_RULE_FMA, 0) \
-    X(IR_SCATTER,       3, 7, 1u << IR_VOID, IR_RULE_SCATTER, 0)
+    X(IR_SCATTER,       3, 7, 1u << IR_VOID, IR_RULE_SCATTER, 0) \
+    X(IR_ASM_RESULT,    1, 3, (1u << IR_I32) | (1u << IR_I64) | (1u << IR_F32) | (1u << IR_F64), IR_RULE_ASM_RESULT, 0)
 
 #define BUSTER_IR_OPERAND_ROW(op, uses, fields, types, rule, term) [op] = uses,
 static const uint8_t ir_operand_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_OPERAND_ROW) };
@@ -1505,14 +1536,20 @@ static const uint8_t ir_operand_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUS
 // The operands that are values where they aren't BUSTER_IR_NONE, as ir_operand_table's bits: an address's index (b),
 // a return's value (a), a call's destination for its aggregate result (c) and an atomic compare-exchange's desired
 // value (c, #1059), and an intrinsic's second input (b, absent for splat alone).
-static const uint8_t ir_optional_table[BUSTER_IR_OP_TABLE] = {
-    [IR_ADDRESS] = 2,
-    [IR_RET] = 1,
-    [IR_CALL] = 4,
-    [IR_CALL_INDIRECT] = 4,
-    [IR_ATOMIC_RMW] = 4,
-    [IR_INTRINSIC] = 2,
-};
+// Fixed operands come from the opcode rows. Optional value columns can carry BUSTER_IR_NONE.
+#define BUSTER_IR_OPTIONAL_BITS(op) (((op) == IR_ADDRESS || (op) == IR_INTRINSIC) ? 2 : (op) == IR_RET ? 1 : \
+                                     ((op) == IR_CALL || (op) == IR_CALL_INDIRECT || (op) == IR_ATOMIC_RMW) ? 4 : 0)
+#define BUSTER_IR_OPTIONAL_ROW(op, uses, fields, types, rule, term) [op] = BUSTER_IR_OPTIONAL_BITS(op),
+static const uint8_t ir_optional_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_OPTIONAL_ROW) };
+#undef BUSTER_IR_OPTIONAL_ROW
+// Keep the sign bit for opcodes that can own a separate operand list. A return from the remap
+// can then skip the extra-array pass for a slice containing only fixed operands.
+#define BUSTER_IR_EXTRA_OP(op) ((op) == IR_PHI || (op) == IR_CALL || (op) == IR_CALL_INDIRECT || (op) == IR_INTRINSIC || (op) == IR_SCATTER)
+#define BUSTER_IR_VALUE_ROW(op, uses, fields, types, rule, term) [op] = (uses) | BUSTER_IR_OPTIONAL_BITS(op) | (BUSTER_IR_EXTRA_OP(op) ? 0x80 : 0),
+static const uint8_t ir_value_columns[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_VALUE_ROW) };
+#undef BUSTER_IR_VALUE_ROW
+#undef BUSTER_IR_EXTRA_OP
+#undef BUSTER_IR_OPTIONAL_BITS
 #define BUSTER_IR_FIELD_ROW(op, uses, fields, types, rule, term) [op] = fields,
 static const uint8_t ir_field_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_FIELD_ROW) };
 #undef BUSTER_IR_FIELD_ROW
@@ -1525,7 +1562,23 @@ static const uint8_t ir_rule_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER
 #define BUSTER_IR_TERM_ROW(op, uses, fields, types, rule, term) [op] = term,
 static const uint8_t ir_terminator_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_TERM_ROW) };
 #undef BUSTER_IR_TERM_ROW
+// The row verifier needs these five properties together. Keep the scalar tables for their individual users.
+enum
+{
+    IR_BATCH_USES = IR_TYPE_COUNT,
+    IR_BATCH_FIELDS = IR_BATCH_USES + 3,
+    IR_BATCH_TERM = IR_BATCH_FIELDS + 3,
+    IR_BATCH_RULE = IR_BATCH_TERM + 1,
+};
+#define BUSTER_IR_BATCH_ROW(op, uses, fields, types, rule, term) \
+    [op] = (types) | ((uint32_t)(uses) << IR_BATCH_USES) | ((uint32_t)(fields) << IR_BATCH_FIELDS) | \
+           ((uint32_t)(term) << IR_BATCH_TERM) | ((uint32_t)(rule) << IR_BATCH_RULE),
+static const uint32_t ir_batch_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_BATCH_ROW) };
+#undef BUSTER_IR_BATCH_ROW
 #undef BUSTER_IR_ROWS
+_Static_assert(IR_BATCH_RULE < 32 && IR_RULE_COUNT - 1 <= (UINT32_MAX >> IR_BATCH_RULE), "packed row descriptors must fit a word");
+_Static_assert((BUSTER_IR_OP_TABLE & (BUSTER_IR_OP_TABLE - 1)) == 0, "opcode lookup masks require a power of two");
+
 _Static_assert(IR_OP_COUNT <= BUSTER_IR_OP_TABLE, "IR opcode tables must fit two byte-permute registers");
 
 static bool ir_vector_type(uint32_t type)
@@ -1927,7 +1980,7 @@ static uint32_t ir_row_type(uint32_t class, uint32_t bytes)
 static bool ir_row_call_valid(const IrFunction* f, const IrCall* call)
 {
     const Tier0Operation* row = call->row <= f->row_count ? &f->rows[call->row - 1] : 0;
-    bool valid = row != 0 && row->record_count <= BUSTER_TIER0_OPERATION_RECORDS && row->operand_count <= BUSTER_TIER0_OPERATION_OPERANDS && call->abi == 0 && !call->variadic &&
+    bool valid = row != 0 && row->asm_result == 0 && row->record_count <= BUSTER_TIER0_OPERATION_RECORDS && row->operand_count <= BUSTER_TIER0_OPERATION_OPERANDS && call->abi == 0 && !call->variadic &&
                  call->argument_count == row->operand_count && call->parameter_count == row->operand_count &&
                  ir_row_type(row->result_class, row->result_bytes) == call->result_type;
     for (uint32_t j = 0; valid && j < row->operand_count; j += 1)
@@ -1945,18 +1998,35 @@ static uint32_t ir_asm_body_block(const IrFunction* f, const IrCall* call, const
     return call->argument_count > body->passed ? f->extra[call->argument_first] : BUSTER_IR_NONE;
 }
 
+// A declared result's semantic type; an absent or out-of-range register is not a result. Result masks and types are
+// immutable producer metadata, with no instruction identities for ordinary IR rewrites to fix up.
+static uint8_t ir_asm_result_type(const IrAsmBody* body, uint32_t reg)
+{
+    const bool present = reg < 32 && ((body->result_registers >> reg) & 1u) != 0;
+    const bool wide = present && ((body->result_wide >> reg) & 1u) != 0;
+    return !present ? IR_VOID : reg < 16 ? (wide ? IR_I64 : IR_I32) : (wide ? IR_F64 : IR_F32);
+}
+
 // Whether a body call's descriptor fits its asm body (#1839): within the bodies, of no row, no ABI records and no variadic
-// arguments, void, and of one ptr argument, its block's address, or of none, then one argument of a scalar type per
+// arguments, and of one ptr argument, its block's address, or of none, then one argument of a scalar type per
 // register operand (#2144), each in a register; and the body's branch columns in order, each branch a record of it and
-// each target one of its records or its end.
+// each target one of its records or its end. A non-void call returns its primary register's declared scalar type;
+// every declared result is in a touched register, and only declared results have a width bit.
+// Named labels identify a record or the end and must remain unique through transformations (#2351).
 static bool ir_body_call_valid(const IrFunction* f, const IrCall* call)
 {
-    const IrAsmBody* body = call->body <= f->asm_body_count ? &f->asm_bodies[call->body - 1] : 0;
+    const IrAsmBody* body = call->body != 0 && call->body <= f->asm_body_count ? &f->asm_bodies[call->body - 1] : 0;
     const bool block = body != 0 && call->argument_count > body->passed;
-    bool valid = body != 0 && call->row == 0 && call->abi == 0 && !call->variadic && call->result_type == IR_VOID && call->argument_count - body->passed <= 1 &&
+    const bool result = body != 0 && body->result != 0;
+    bool valid = body != 0 && call->row == 0 && call->abi == 0 && !call->variadic && call->argument_count - body->passed <= 1 &&
                  call->argument_count >= body->passed && call->parameter_count == call->argument_count && (!block || f->call_types[call->type_first] == IR_PTR) &&
+                 (result ? body->result <= 32 && call->result_type != IR_VOID && call->result_type == ir_asm_result_type(body, body->result - 1u) :
+                           call->result_type == IR_VOID && body->result_registers == 0) &&
+                 (body->result_registers & ~body->touched) == 0 && (body->result_wide & ~body->result_registers) == 0 &&
+                 (body->result_registers & (1u << X86_REGISTER_RSP)) == 0 &&
                  (body->passed == 0 || body->locations != 0) &&
-                 (body->count == 0 || body->records != 0) && body->branch_count <= body->count && (body->branch_count == 0 || (body->branches != 0 && body->targets != 0));
+                 (body->count == 0 || body->records != 0) && body->branch_count <= body->count && (body->branch_count == 0 || (body->branches != 0 && body->targets != 0)) &&
+                 (body->label_count == 0 || (body->label_records != 0 && body->label_names != 0));
     for (uint32_t k = 0; valid && k < body->passed; k += 1)
     {
         const uint8_t type = f->call_types[call->type_first + (block ? 1 : 0) + k];
@@ -1965,6 +2035,10 @@ static bool ir_body_call_valid(const IrFunction* f, const IrCall* call)
     for (uint32_t k = 0; valid && k < body->branch_count; k += 1)
     {
         valid = body->branches[k] < body->count && (k == 0 || body->branches[k - 1] < body->branches[k]) && body->targets[k] <= body->count;
+    }
+    for (uint32_t k = 0; valid && k < body->label_count; k += 1)
+    {
+        valid = body->label_records[k] <= body->count;
     }
     return valid;
 }
@@ -2219,22 +2293,22 @@ static IrCheck ir_check_shape(const IrFunction* f)
     return check;
 }
 
-// Exact one-instruction oracle. The vector path calls this only for exceptional rules or a failing batch to obtain
-// the same first error. It never reads a value's type until its ID and the enclosing columns have been checked.
 // Whether an operation's flags and alignment_log2 are its IrMetadata's (#1840): a plain operation's flags none, its
 // lanes (ir_lane_valid), an intrinsic's kind's own (checked by its rule) or a stack save's frame flag, and its alignment
 // 0. The opcode is valid.
 static bool ir_check_metadata(uint32_t op, uint8_t flags, uint8_t alignment_log2)
 {
     const uint32_t metadata = ir_metadata_table[op];
-    const bool flags_valid = metadata == IR_METADATA_PLAIN  ? flags == 0 || op == IR_INTRINSIC || ir_lane_valid(op, flags) || (op == IR_STACK_SAVE && flags == BUSTER_IR_STACK_SAVE_FRAME) :
+    const bool flags_valid = metadata == IR_METADATA_PLAIN  ? flags == 0 || op == IR_INTRINSIC || ir_lane_valid(op, flags) ||
+                                                              (op == IR_STACK_SAVE && flags == BUSTER_IR_STACK_SAVE_FRAME) || (op == IR_CBR && flags == BUSTER_IR_BRANCH_PREDICTABLE) :
                              metadata == IR_METADATA_ACCESS ? ir_access_flags_valid(op, flags) :
                              metadata == IR_METADATA_RMW    ? ir_rmw_flags_valid(flags) :
                                                               ir_masked_lanes_valid(flags);
     return flags_valid && alignment_log2 <= ir_metadata_alignment[metadata];
 }
 
-static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
+// Reproduce the first column error for a lane that failed the batch checks, before reading any operand type.
+static IrCheck ir_check_row_fields(const IrFunction* f, uint32_t i)
 {
     const uint32_t op = f->op[i];
     const uint32_t type = f->type[i];
@@ -2258,7 +2332,6 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
     {
         check.error = IR_ERROR_METADATA;
     }
-    uint32_t operand_types[3] = { 0 };
     const uint32_t operands[3] = {
         a,
         b,
@@ -2272,16 +2345,35 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
             {
                 check = ir_check(IR_ERROR_OPERAND, i, p);
             }
-            else
-            {
-                operand_types[p] = f->type[operands[p]];
-            }
         }
+    }
+    return check;
+}
+
+// The batch checks every fixed operand's bounds and type before passing fields_checked. A non-plain
+// opcode can still impose metadata rules on zero flags (for example an atomic read/modify/write).
+static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i, bool fields_checked)
+{
+    const uint32_t op = f->op[i];
+    IrCheck check = ir_check(IR_OK, i, 0);
+    if (!fields_checked)
+    {
+        check = ir_check_row_fields(f, i);
+    }
+    else if (ir_metadata_table[op] != IR_METADATA_PLAIN && !ir_check_metadata(op, f->flags[i], f->alignment_log2[i]))
+    {
+        check.error = IR_ERROR_METADATA;
     }
     if (check.error == IR_OK)
     {
-        const uint32_t ta = operand_types[0];
-        const uint32_t tb = operand_types[1];
+        const uint32_t type = f->type[i];
+        const uint32_t a = f->a[i];
+        const uint32_t b = f->b[i];
+        const uint32_t c = f->c[i];
+        const uint32_t operands = ir_operand_table[op];
+        const uint32_t ta = (operands & 1) != 0 ? f->type[a] : 0;
+        const uint32_t tb = (operands & 2) != 0 ? f->type[b] : 0;
+        const uint32_t tc = (operands & 4) != 0 ? f->type[c] : 0;
         bool valid = true;
         switch (ir_rule_table[op])
         {
@@ -2298,7 +2390,7 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
             case IR_RULE_SHIFT: valid = ta == type && (ir_vector_type(type) ? tb == type : ir_integer(tb) && f->flags[i] == 0); break;
             case IR_RULE_ICMP: valid = ta == tb && c < IR_PREDICATE_COUNT && (ir_integer(ta) || (ta == IR_PTR && c <= IR_NE)); break;
             case IR_RULE_FCMP: valid = ta == tb && ir_floating(ta) && c <= IR_GE; break;
-            case IR_RULE_SELECT: valid = ta == IR_I1 && tb == type && operand_types[2] == type; break;
+            case IR_RULE_SELECT: valid = ta == IR_I1 && tb == type && tc == type; break;
             case IR_RULE_TRUNC: valid = ir_integer(ta) && ir_type_bits[ta] > ir_type_bits[type]; break;
             case IR_RULE_EXTEND: valid = ir_integer(ta) && ir_type_bits[ta] < ir_type_bits[type]; break;
             case IR_RULE_FTRUNC: valid = ir_floating(ta) && ir_type_bits[ta] > ir_type_bits[type]; break;
@@ -2326,7 +2418,7 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
                 valid = ir_vector_type(ta) && ta == tb && c < (ir_simd_lane_floating((IrSimdLane)f->flags[i]) ? IR_GE + 1u : (uint32_t)IR_PREDICATE_COUNT) &&
                         type == ir_lane_mask(ta, f->flags[i]);
                 break;
-            case IR_RULE_VECTOR_SELECT: valid = ir_vector_type(type) && ta == ir_lane_mask(type, f->flags[i]) && tb == type && operand_types[2] == type; break;
+            case IR_RULE_VECTOR_SELECT: valid = ir_vector_type(type) && ta == ir_lane_mask(type, f->flags[i]) && tb == type && tc == type; break;
             case IR_RULE_SLOT: valid = a < f->slot_count && (op != IR_LIFETIME || b <= 1); break;
             case IR_RULE_FENCE: valid = (a & ~(BUSTER_IR_FENCE_ORDER | BUSTER_IR_FENCE_SIGNAL)) == 0 && (a & BUSTER_IR_FENCE_ORDER) <= BUSTER_IR_FENCE_SEQ_CST; break;
             case IR_RULE_INTRINSIC:
@@ -2525,14 +2617,14 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
                         ir_atomic_access(type, f->alignment_log2[i]);
             } break;
             // A masked load's mask at its lanes and passthrough of its type, and a masked store's vector and mask so.
-            case IR_RULE_MASKED_LOAD: valid = ta == IR_PTR && ir_vector_type(type) && tb == ir_lane_mask(type, f->flags[i]) && operand_types[2] == type; break;
-            case IR_RULE_MASKED_STORE: valid = ta == IR_PTR && ir_vector_type(tb) && operand_types[2] == ir_lane_mask(tb, f->flags[i]); break;
+            case IR_RULE_MASKED_LOAD: valid = ta == IR_PTR && ir_vector_type(type) && tb == ir_lane_mask(type, f->flags[i]) && tc == type; break;
+            case IR_RULE_MASKED_STORE: valid = ta == IR_PTR && ir_vector_type(tb) && tc == ir_lane_mask(tb, f->flags[i]); break;
             // A gather's index of an element per lane, of 32 or 64 bits, and its mask at its lanes (#1840).
-            case IR_RULE_GATHER: valid = ta == IR_PTR && ir_vector_type(type) && ir_gather_index_valid(type, f->flags[i], tb) && operand_types[2] == ir_lane_mask(type, f->flags[i]); break;
+            case IR_RULE_GATHER: valid = ta == IR_PTR && ir_vector_type(type) && ir_gather_index_valid(type, f->flags[i], tb) && tc == ir_lane_mask(type, f->flags[i]); break;
             // A fused multiply-add's three operands are its result's type (#1840). A vector's lanes are floats or
             // doubles (#2806); a scalar's flags stay clear.
             case IR_RULE_FMA:
-                valid = ta == type && tb == type && operand_types[2] == type &&
+                valid = ta == type && tb == type && tc == type &&
                         (ir_vector_type(type) ? ir_lane_valid(op, f->flags[i]) : f->flags[i] == 0);
                 break;
             // A scatter's (#1840) `c` is its two extra values' index, no kind's: its stored vector's lanes, a dword's or a
@@ -2580,6 +2672,12 @@ static IrCheck ir_check_instruction(const IrFunction* f, uint32_t i)
                                 (abi == 0 || f->passed[abi->passed + p].size == 0 || f->type[value] == IR_PTR);
                     }
                 }
+            } break;
+            case IR_RULE_ASM_RESULT:
+            {
+                const IrCall* call = a < i && f->op[a] == IR_CALL && f->b[a] < f->call_count ? &f->calls[f->b[a]] : NULL;
+                const IrAsmBody* body = call != NULL && call->body != 0 && call->body <= f->asm_body_count ? &f->asm_bodies[call->body - 1] : NULL;
+                valid = body != NULL && b + 1u != body->result && type == ir_asm_result_type(body, b);
             } break;
             case IR_RULE_PHI: valid = b != 0 && b <= UINT32_MAX - 3 && ir_slice(a, (uint64_t)b * 2, f->extra_count); break;
             case IR_RULE_BRANCH: valid = a < f->block_count; break;
@@ -2663,7 +2761,7 @@ static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, 
 // A bit for every row needing the scalar semantic check. The common arithmetic, comparison, selection and memory
 // rules are checked here. Operand types are in-register byte permutes (ir_operand_types), whose invalid and unused
 // lanes are zero as the scalar gather's were.
-static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t first, uint32_t count, __mmask16* terminators)
+static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initial_high, uint32_t first, uint32_t count, __mmask16* terminators, __mmask16* fields_checked)
 {
     const __mmask16 active = (__mmask16)((1u << count) - 1u);
     const __m128i op_bytes = _mm_maskz_loadu_epi8(active, f->op + first);
@@ -2674,19 +2772,13 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t firs
     const __m512i a = _mm512_maskz_loadu_epi32(active, f->a + first);
     const __m512i b = _mm512_maskz_loadu_epi32(active, f->b + first);
     const __m512i c = _mm512_maskz_loadu_epi32(active, f->c + first);
-    const __m512i operands = ir_lookup_bytes(ir_operand_table, op_bytes);
-    const __m512i fields = ir_lookup_bytes(ir_field_table, op_bytes);
-    const __m512i rules = ir_lookup_bytes(ir_rule_table, op_bytes);
-    const __m512i terms = ir_lookup_bytes(ir_terminator_table, op_bytes);
-    // The result types' 128 words, 32 opcodes per permute, chosen by the opcode's bits 5 and 6.
-    const __m512i allowed_first = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_result_table), op, _mm512_loadu_si512(ir_result_table + 16));
-    const __m512i allowed_second = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_result_table + 32), op, _mm512_loadu_si512(ir_result_table + 48));
-    const __m512i allowed_third = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_result_table + 64), op, _mm512_loadu_si512(ir_result_table + 80));
-    const __m512i allowed_fourth = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_result_table + 96), op, _mm512_loadu_si512(ir_result_table + 112));
-    const __mmask16 odd = _mm512_test_epi32_mask(op, _mm512_set1_epi32(32));
-    const __m512i allowed_low = _mm512_mask_blend_epi32(odd, allowed_first, allowed_second);
-    const __m512i allowed_high = _mm512_mask_blend_epi32(odd, allowed_third, allowed_fourth);
-    const __m512i allowed = _mm512_mask_blend_epi32(_mm512_test_epi32_mask(op, _mm512_set1_epi32(64)), allowed_low, allowed_high);
+    // Mask untrusted opcodes before the table read. The original opcode still determines the diagnostic.
+    const __m512i descriptor = _mm512_i32gather_epi32(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)), ir_batch_table, 4);
+    const __m512i operands = _mm512_srli_epi32(descriptor, IR_BATCH_USES);
+    const __m512i fields = _mm512_srli_epi32(descriptor, IR_BATCH_FIELDS);
+    const __m512i rules = _mm512_srli_epi32(descriptor, IR_BATCH_RULE);
+    const __m512i terms = _mm512_srli_epi32(descriptor, IR_BATCH_TERM);
+    const __m512i allowed = descriptor;
     const __m512i one = _mm512_set1_epi32(1);
     const __m512i none = _mm512_set1_epi32(-1);
     const __m512i limit = _mm512_set1_epi32((int)f->instruction_count);
@@ -2707,19 +2799,19 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t firs
     bad |= use_b & over_b;
     bad |= use_c & over_c;
     // The gather's lane condition, computed once: a used operand whose index is in bounds.
-    const __mmask16 valid_a = use_a & ~over_a;
-    const __mmask16 valid_b = use_b & ~over_b;
+    const __mmask16 ret = _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_RET));
+    const __mmask16 valid_a = (use_a | ret) & ~over_a;
+    // ADDRESS has an optional I64 index. Read its type under the same bounds mask as a required operand.
+    const __mmask16 address = _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_ADDRESS));
+    const __mmask16 valid_b = (use_b | address) & ~over_b;
     const __mmask16 valid_c = use_c & ~over_c;
     const __mmask16 memory = _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_LOAD)) | _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_STORE));
-    bad |= memory & (_mm512_test_epi32_mask(flags, _mm512_set1_epi32(~BUSTER_IR_VOLATILE)) | _mm512_cmpgt_epu32_mask(align, _mm512_set1_epi32(31)));
+    bad |= memory & (_mm512_test_epi32_mask(flags, _mm512_set1_epi32(~(BUSTER_IR_VOLATILE | BUSTER_IR_COPY_PIECE))) | _mm512_cmpgt_epu32_mask(align, _mm512_set1_epi32(31)));
     bad |= ~memory & (_mm512_test_epi32_mask(flags, none) | _mm512_test_epi32_mask(align, none));
     // The 128 types that end with the batch's own: all of a function of at most 128 instructions.
     const uint32_t base = first + count > 2 * 64 ? first + count - 2 * 64 : 0;
-    const uint32_t window = f->instruction_count - base;
-    const __mmask64 low_types = window >= 64 ? (__mmask64)-1 : ((__mmask64)1 << window) - 1;
-    const __mmask64 high_types = window >= 2 * 64 ? (__mmask64)-1 : window > 64 ? ((__mmask64)1 << (window - 64)) - 1 : 0;
-    const __m512i types_low = _mm512_maskz_loadu_epi8(low_types, f->type + base);
-    const __m512i types_high = _mm512_maskz_loadu_epi8(high_types, f->type + base + (window < 64 ? window : 64));
+    const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
+    const __m512i types_high = base == 0 ? initial_high : _mm512_loadu_si512(f->type + base + 64);
     const __m512i ta = ir_operand_types(f, types_low, types_high, head, base, a, valid_a);
     const __m512i tb = ir_operand_types(f, types_low, types_high, head, base, b, valid_b);
     const __m512i tc = ir_operand_types(f, types_low, types_high, head, base, c, valid_c);
@@ -2748,8 +2840,46 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t firs
     // (a nonzero flag is deferred above; this is fadd's default I32, which no lanes are).
     const __mmask16 vector_result = _mm512_cmpge_epu32_mask(type, _mm512_set1_epi32(IR_V4I32)) & _mm512_cmple_epu32_mask(type, _mm512_set1_epi32(IR_V16I32));
     bad |= vector_result & _mm512_cmpge_epu32_mask(op, _mm512_set1_epi32(IR_FADD)) & _mm512_cmple_epu32_mask(op, _mm512_set1_epi32(IR_FDIV));
-    const __mmask16 defer = ~(same | shift | icmp | fcmp | select | memory | no_rule);
-    return active & (bad | defer);
+    // On a valid producer row the batch already proved the opcode, result type, fields, flags and fixed operands.
+    // Finish the common remaining rules here. A lane failing any predicate still takes the exact diagnostic path.
+    __mmask16 proved = same | shift | icmp | fcmp | select | memory | no_rule;
+    const __m512i blocks = _mm512_set1_epi32((int)f->block_count);
+    proved |= _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_BR)) & _mm512_cmplt_epu32_mask(a, blocks);
+    proved |= _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CBR)) & _mm512_cmpeq_epi32_mask(ta, _mm512_set1_epi32(IR_I1)) &
+              _mm512_cmplt_epu32_mask(_mm512_max_epu32(b, c), blocks);
+    proved |= _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_STACK_ADDR)) & _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->slot_count));
+    proved |= _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_SYMBOL_ADDR)) & _mm512_cmpneq_epi32_mask(a, _mm512_setzero_si512()) &
+              _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->symbol_count));
+    proved |= address & _mm512_cmpeq_epi32_mask(ta, _mm512_set1_epi32(IR_PTR)) & _mm512_cmplt_epu32_mask(c, _mm512_set1_epi32((int)f->address_count)) &
+              (_mm512_cmpeq_epi32_mask(b, none) | _mm512_cmpeq_epi32_mask(tb, _mm512_set1_epi32(IR_I64)));
+
+    // The integer types are ordered by increasing width. The result mask already restricts TRUNC and EXTEND to integers.
+    proved |= a_integer & ((_mm512_cmpeq_epi32_mask(rules, _mm512_set1_epi32(IR_RULE_TRUNC)) & _mm512_cmpgt_epu32_mask(ta, type)) |
+                           (_mm512_cmpeq_epi32_mask(rules, _mm512_set1_epi32(IR_RULE_EXTEND)) & _mm512_cmplt_epu32_mask(ta, type)));
+    proved |= ~vector_result & ((_mm512_cmpeq_epi32_mask(rules, _mm512_set1_epi32(IR_RULE_FROM_INT)) & a_integer) |
+                                (_mm512_cmpeq_epi32_mask(rules, _mm512_set1_epi32(IR_RULE_FROM_FLOAT)) & a_float));
+    proved |= _mm512_cmpeq_epi32_mask(rules, _mm512_set1_epi32(IR_RULE_FROM_POINTER)) & _mm512_cmpeq_epi32_mask(ta, _mm512_set1_epi32(IR_PTR));
+    proved |= ret & (f->result_type == IR_VOID ? _mm512_cmpeq_epi32_mask(a, none) :
+                     _mm512_cmpeq_epi32_mask(ta, _mm512_set1_epi32((int)f->result_type)));
+    const __m512i extra = _mm512_set1_epi32((int)f->extra_count);
+    proved |= _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_PHI)) & _mm512_cmpneq_epi32_mask(b, _mm512_setzero_si512()) &
+              _mm512_cmple_epu32_mask(a, extra) & _mm512_cmple_epu32_mask(b, _mm512_srli_epi32(_mm512_sub_epi32(extra, a), 1));
+
+    // Constants have a side-table payload. Only lanes with a valid type and in-bounds index may read it.
+    uint32_t constants = active & ~bad & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CONST)) &
+                         _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->constant_count));
+    while (constants != 0)
+    {
+        const uint32_t lane = (uint32_t)__builtin_ctz(constants);
+        constants &= constants - 1;
+        const uint32_t i = first + lane;
+        if (ir_constant_fits(f->constants[f->a[i]], f->type[i]))
+        {
+            proved |= (__mmask16)(1u << lane);
+        }
+    }
+    *fields_checked = active & ~bad;
+    return active & (bad | ~proved);
 }
 
 // The verifier's and the derived arrays' hot functions (this one, ir_cfg_validated, ir_check_dominance, ir_verify
@@ -2760,11 +2890,20 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
     uint32_t block = 0;
     uint32_t first = 0;
-    // The first 64 types, which only a function of more than 128 instructions looks up apart (ir_operand_types).
+    // The initial window covers the first eight batches and every row of a small function.
+    // Each later sliding window ends at the current batch's end, so both loads are full.
     __m512i head = _mm512_setzero_si512();
-    if (f->instruction_count > 2 * 64)
+    __m512i initial_high = _mm512_setzero_si512();
+    const uint32_t rows = f->instruction_count;
+    if (rows != 0)
     {
-        head = _mm512_loadu_si512(f->type);
+        const __mmask64 low = rows >= 64 ? UINT64_MAX : (UINT64_C(1) << rows) - 1;
+        head = _mm512_maskz_loadu_epi8(low, f->type);
+        if (rows > 64)
+        {
+            const __mmask64 high = rows >= 128 ? UINT64_MAX : (UINT64_C(1) << (rows - 64)) - 1;
+            initial_high = _mm512_maskz_loadu_epi8(high, f->type + 64);
+        }
     }
     while (check.error == IR_OK && first < f->instruction_count)
     {
@@ -2777,14 +2916,15 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
             block += 1;
         }
         __mmask16 actual = 0;
-        uint32_t pending = ir_check_batch(f, head, first, count, &actual);
+        __mmask16 fields_checked = 0;
+        uint32_t pending = ir_check_batch(f, head, initial_high, first, count, &actual, &fields_checked);
         const uint32_t bad_terms = actual ^ expected;
         pending |= bad_terms;
         while (check.error == IR_OK && pending != 0)
         {
             const uint32_t lane = (uint32_t)__builtin_ctz(pending);
             pending &= pending - 1;
-            check = ir_check_instruction(f, first + lane);
+            check = ir_check_instruction(f, first + lane, (fields_checked & (1u << lane)) != 0);
             if (check.error == IR_OK && (bad_terms & (1u << lane)) != 0)
             {
                 check = ir_check(IR_ERROR_TERMINATOR, first + lane, 0);
@@ -3198,21 +3338,42 @@ static IrCheck ir_check_use_batch(const IrUseBatch* batch, bool dominance)
 static IrCheck ir_check_operands(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t i)
 {
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
-    const uint64_t count = ir_operand_count(f, i);
-    const bool phi = f->op[i] == IR_PHI;
-    for (uint32_t p = 0; check.error == IR_OK && p < count; p += 1)
+    const uint32_t use_block = cfg->instruction_blocks[i];
+    if (f->op[i] == IR_PHI)
     {
-        const IrOperand operand = ir_operand(f, i, p, cfg->instruction_blocks[i]);
-        const uint32_t definition = cfg->instruction_blocks[operand.value];
-        const uint32_t position = phi ? f->block_offsets[operand.block + 1] - 1 : i;
-        bool invalid = operand.value >= position;
-        if (definition != operand.block)
+        // The join check proved that each input is non-void and belongs to a real predecessor edge.
+        // Within that predecessor any definition therefore precedes its void terminator.
+        for (uint32_t p = 0; dominance != NULL && check.error == IR_OK && p < f->b[i]; p += 1)
         {
-            invalid = dominance != 0 && (dominance->leave[definition] == 0 || dominance->leave[operand.block] == 0 || dominance->enter[definition] > dominance->enter[operand.block] || dominance->leave[definition] < dominance->leave[operand.block]);
+            const uint32_t at = f->a[i] + 2 * p;
+            const uint32_t predecessor = f->extra[at];
+            const uint32_t definition = cfg->instruction_blocks[f->extra[at + 1]];
+            if (definition != predecessor && (dominance->leave[definition] == 0 || dominance->leave[predecessor] == 0 ||
+                dominance->enter[definition] > dominance->enter[predecessor] || dominance->leave[definition] < dominance->leave[predecessor]))
+            {
+                check = ir_check(IR_ERROR_DOMINANCE, i, 3 + p);
+            }
         }
-        if (invalid)
+    }
+    else
+    {
+        const uint64_t count = ir_operand_count(f, i);
+        const uint32_t start = f->block_offsets[use_block];
+        const uint32_t end = f->block_offsets[use_block + 1];
+        for (uint32_t p = 0; check.error == IR_OK && p < count; p += 1)
         {
-            check = ir_check(IR_ERROR_DOMINANCE, i, operand.position);
+            const IrOperand operand = ir_operand(f, i, p, use_block);
+            bool invalid = operand.value >= i && operand.value < end;
+            if (dominance != NULL && (operand.value < start || operand.value >= end))
+            {
+                const uint32_t definition = cfg->instruction_blocks[operand.value];
+                invalid = dominance->leave[definition] == 0 || dominance->leave[use_block] == 0 ||
+                          dominance->enter[definition] > dominance->enter[use_block] || dominance->leave[definition] < dominance->leave[use_block];
+            }
+            if (invalid)
+            {
+                check = ir_check(IR_ERROR_DOMINANCE, i, operand.position);
+            }
         }
     }
     return check;
@@ -3235,7 +3396,7 @@ static __mmask16 ir_dominance_earlier(const IrCfg* cfg, const IrDominance* domin
     return bad;
 }
 
-// The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, a call's and a
+// The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, call's, scatter's or
 // ternary intrinsic's, whose operands are in extra; a use at or after its instruction, an error within the block; and,
 // with a dominator tree, a use of an earlier block's value whose block doesn't dominate the use's. Any other use is of
 // an earlier value of its own block, which needs nothing more (#786).
@@ -3257,7 +3418,8 @@ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const
     const __mmask16 ternary = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_INTRINSIC)) &
                              _mm512_cmpge_epu32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_TERNARY)) &
                              _mm512_cmplt_epu32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_TERNARY_END));
-    const __mmask16 extra = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_PHI)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL_INDIRECT)) | ternary;
+    const __mmask16 extra = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_PHI)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL_INDIRECT)) |
+                           _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_SCATTER)) | ternary;
     const __mmask16 direct = active & ~extra;
     const __mmask16 use_a = direct & (_mm512_test_epi32_mask(operands, one) | (_mm512_test_epi32_mask(optional, one) & _mm512_cmpneq_epi32_mask(a, none)));
     const __mmask16 use_b = direct & (_mm512_test_epi32_mask(operands, two) | (_mm512_test_epi32_mask(optional, two) & _mm512_cmpneq_epi32_mask(b, none)));
@@ -3371,11 +3533,12 @@ static __attribute__((unused)) IrCheck ir_verify_dominance(const IrFunction* f, 
     return check;
 }
 
-static IrCheck ir_check_graph(const IrFunction* f, const IrCfg* cfg, Arena* scratch, const IrDominance* dominance)
+static IrCheck ir_check_joins(const IrFunction* f, const IrCfg* cfg, Arena* scratch, const IrDominance* dominance)
 {
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
     bool ok = true;
     uint32_t* seen = ir_allocate(scratch, f->block_count, 4, &ok);
+    uint32_t* projected = NULL;
     if (!ok)
     {
         check.error = IR_ERROR_MEMORY;
@@ -3390,20 +3553,59 @@ static IrCheck ir_check_graph(const IrFunction* f, const IrCfg* cfg, Arena* scra
     {
         check = ir_check_dominance_view(f, dominance);
     }
-    // The phis and switches, found 64 operations at a time.
+    // The phis, switches and asm result projections, found 64 operations at a time. Projection masks are allocated
+    // only when the first projection is found: one word per call's instruction identity, not per reusable descriptor.
     for (uint32_t first = 0; check.error == IR_OK && first < f->instruction_count; first += 64)
     {
         const uint32_t remaining = f->instruction_count - first;
         const __mmask64 active = remaining >= 64 ? (__mmask64)-1 : ((__mmask64)1 << remaining) - 1;
         const __m512i op = _mm512_maskz_loadu_epi8(active, f->op + first);
-        uint64_t pending = _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_PHI)) | _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_SWITCH));
+        uint64_t pending = _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_PHI)) | _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_SWITCH)) |
+                           _mm512_mask_cmpeq_epi8_mask(active, op, _mm512_set1_epi8(IR_ASM_RESULT));
         while (check.error == IR_OK && pending != 0)
         {
             const uint32_t lane = (uint32_t)__builtin_ctzll(pending);
             pending &= pending - 1;
-            check = ir_check_join(f, cfg, scratch, seen, first + lane);
+            const uint32_t node = first + lane;
+            if (f->op[node] == IR_ASM_RESULT)
+            {
+                if (projected == NULL)
+                {
+                    projected = ir_allocate(scratch, f->instruction_count, 4, &ok);
+                }
+                // Row validation established the parent call and register's bounds. Projections are definitions at
+                // that call's position for allocation, so they stay in its block and name each output at most once.
+                const uint32_t parent = f->a[node];
+                const uint32_t bit = 1u << f->b[node];
+                if (!ok)
+                {
+                    check = ir_check(IR_ERROR_MEMORY, node, 0);
+                }
+                else if (cfg->instruction_blocks[parent] != cfg->instruction_blocks[node] || (projected[parent] & bit) != 0)
+                {
+                    check = ir_check(IR_ERROR_METADATA, node, f->b[node]);
+                }
+                else
+                {
+                    projected[parent] |= bit;
+                }
+            }
+            else
+            {
+                check = ir_check_join(f, cfg, scratch, seen, node);
+            }
         }
     }
+    if (check.error == IR_OK)
+    {
+        check.instruction = BUSTER_IR_NONE;
+    }
+    return check;
+}
+
+static IrCheck ir_check_graph(const IrFunction* f, const IrCfg* cfg, Arena* scratch, const IrDominance* dominance)
+{
+    IrCheck check = ir_check_joins(f, cfg, scratch, dominance);
     if (check.error == IR_OK)
     {
         check = ir_check_dominance(f, cfg, dominance);
@@ -3416,10 +3618,11 @@ static IrCheck ir_check_graph(const IrFunction* f, const IrCfg* cfg, Arena* scra
     return check;
 }
 
-// Full structural verification with its CFG retained for the next consumer of the same immutable revision.
+// Validate rows and joins before publishing the CFG. A caller that will check uses against a tree
+// can defer local ordering to that same walk. Until then the CFG is valid for graph analysis only.
 // The arenas are distinct: scratch is restored on every path; a failed check restores arena and leaves result
 // untouched. No proof or graph survives mutation, even when the function's pointers and counts stay equal.
-static __attribute__((unused)) IrCheck ir_verify_cfg(const IrFunction* f, Arena* arena, Arena* scratch, IrCfg* result)
+static IrCheck ir_prepare_cfg(const IrFunction* f, Arena* arena, Arena* scratch, IrCfg* result, bool check_order)
 {
     const uint64_t mark = arena->length;
     const uint64_t temporary = scratch->length;
@@ -3439,7 +3642,7 @@ static __attribute__((unused)) IrCheck ir_verify_cfg(const IrFunction* f, Arena*
     }
     if (check.error == IR_OK)
     {
-        check = ir_check_graph(f, &cfg, scratch, 0);
+        check = check_order ? ir_check_graph(f, &cfg, scratch, NULL) : ir_check_joins(f, &cfg, scratch, NULL);
     }
     if (check.error == IR_OK)
     {
@@ -3453,7 +3656,55 @@ static __attribute__((unused)) IrCheck ir_verify_cfg(const IrFunction* f, Arena*
     return check;
 }
 
-static __attribute__((noinline, aligned(64))) IrCheck ir_verify(const IrFunction* f, Arena* scratch, const IrDominance* dominance)
+static __attribute__((unused)) IrCheck ir_verify_cfg(const IrFunction* f, Arena* arena, Arena* scratch, IrCfg* result)
+{
+    return ir_prepare_cfg(f, arena, scratch, result, true);
+}
+
+// A freshly lowered function typically has no phi and defines its values before their uses. After row
+// validation, edge capacity and distinct switch cases are the remaining graph obligations. A forward use
+// can still be valid across blocks; let the full CFG decide if this proof is inconclusive.
+static bool ir_lowered_ordered(const IrFunction* f, Arena* scratch)
+{
+    // Ordinary branches add at most two edges. For a switch or indirect branch, conservatively
+    // include every additional raw target; the full CFG builder can deduplicate if this exceeds the limit.
+    uint64_t edges = (uint64_t)f->block_count * 2;
+    bool ordered = edges <= UINT32_MAX;
+    for (uint64_t start = 0; ordered && start < f->instruction_count; start += BUSTER_IR_VECTOR_COUNT)
+    {
+        const uint32_t first = (uint32_t)start;
+        const uint32_t remaining = f->instruction_count - first;
+        const uint32_t count = remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT;
+        const __mmask16 active = (__mmask16)((1u << count) - 1u);
+        const __m128i op = _mm_maskz_loadu_epi8(active, f->op + first);
+        ordered = _mm_cmpeq_epi8_mask(op, _mm_set1_epi8(IR_PHI)) == 0 &&
+                  (f->asm_body_count == 0 || _mm_cmpeq_epi8_mask(op, _mm_set1_epi8(IR_ASM_RESULT)) == 0);
+        uint32_t branches = _mm_cmpeq_epi8_mask(op, _mm_set1_epi8(IR_SWITCH)) | _mm_cmpeq_epi8_mask(op, _mm_set1_epi8(IR_BR_INDIRECT));
+        while (ordered && branches != 0)
+        {
+            const uint32_t row = first + (uint32_t)__builtin_ctz(branches);
+            branches &= branches - 1;
+            const uint32_t targets = ir_successor_count(f, row);
+            edges += targets > 2 ? targets - 2 : 0;
+            ordered = edges <= UINT32_MAX && (f->op[row] != IR_SWITCH || ir_switch_unique(f, row, scratch) == IR_OK);
+        }
+        uint32_t pending = ordered ? ir_dominance_batch(f, NULL, NULL, first, count) : 0;
+        while (ordered && pending != 0)
+        {
+            const uint32_t row = first + (uint32_t)__builtin_ctz(pending);
+            pending &= pending - 1;
+            const uint64_t uses = ir_operand_count(f, row);
+            for (uint32_t k = 0; ordered && k < uses; k += 1)
+            {
+                // A non-phi consumes every operand in its own block. Only its definition ID is needed here.
+                ordered = ir_operand(f, row, k, 0).value < row;
+            }
+        }
+    }
+    return ordered;
+}
+
+static __attribute__((noinline, aligned(64))) IrCheck ir_verify_path(const IrFunction* f, Arena* scratch, const IrDominance* dominance, bool lowered)
 {
     const uint64_t mark = scratch->length;
     IrCheck check = ir_check_shape(f);
@@ -3461,17 +3712,22 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_verify(const IrFunction
     {
         check = ir_check_rows(f);
     }
-    IrCfg cfg = { 0 };
-    if (check.error == IR_OK)
+    if (check.error == IR_OK && !(lowered && dominance == NULL && ir_lowered_ordered(f, scratch)))
     {
+        IrCfg cfg = { 0 };
         check.error = ir_cfg_validated(f, scratch, scratch, &cfg);
-    }
-    if (check.error == IR_OK)
-    {
-        check = ir_check_graph(f, &cfg, scratch, dominance);
+        if (check.error == IR_OK)
+        {
+            check = ir_check_graph(f, &cfg, scratch, dominance);
+        }
     }
     arena_pop_to(scratch, mark);
     return check;
+}
+
+static IrCheck ir_verify(const IrFunction* f, Arena* scratch, const IrDominance* dominance)
+{
+    return ir_verify_path(f, scratch, dominance, false);
 }
 
 
@@ -3759,7 +4015,8 @@ static IrError ir_print(const IrFunction* f, Arena* scratch, FILE* output)
         for (uint32_t k = 0; k < f->asm_body_count; k += 1)
         {
             const IrAsmBody* body = &f->asm_bodies[k];
-            fprintf(output, "  asm #%" PRIu32 " records=%" PRIu32 " branches=%" PRIu32 " touched=0x%08" PRIx32 "\n", k, body->count, body->branch_count, body->touched);
+            fprintf(output, "  asm #%" PRIu32 " records=%" PRIu32 " branches=%" PRIu32 " touched=0x%08" PRIx32 " result=%u results=0x%08" PRIx32 " wide=0x%08" PRIx32 "\n",
+                    k, body->count, body->branch_count, body->touched, body->result, body->result_registers, body->result_wide);
         }
         for (uint32_t s = 0; s < f->slot_count; s += 1)
         {
@@ -3855,6 +4112,7 @@ static IrError ir_print(const IrFunction* f, Arena* scratch, FILE* output)
                             fprintf(output, " into=%%%" PRIu32, c);
                         }
                     } break;
+                    case IR_ASM_RESULT: fprintf(output, " %%%" PRIu32 " register=%" PRIu32, a, b); break;
                     case IR_PHI:
                     {
                         for (uint32_t p = 0; p < b; p += 1)
@@ -3872,7 +4130,9 @@ static IrError ir_print(const IrFunction* f, Arena* scratch, FILE* output)
                             fprintf(output, "%s#%" PRIu32 "%s", p == 0 ? " [" : ", ", f->extra[b + p], p + 1 == c ? "]" : "");
                         }
                     } break;
-                    case IR_CBR: fprintf(output, " %%%" PRIu32 ", b%" PRIu32 ", b%" PRIu32, a, b, c); break;
+                    case IR_CBR:
+                        fprintf(output, " %%%" PRIu32 ", b%" PRIu32 ", b%" PRIu32 "%s", a, b, c, f->flags[i] == BUSTER_IR_BRANCH_PREDICTABLE ? " predictable" : "");
+                        break;
                     case IR_SWITCH:
                     {
                         fprintf(output, " %%%" PRIu32 ", default b%" PRIu32, a, f->extra[b]);
@@ -3969,6 +4229,10 @@ static IrError ir_print(const IrFunction* f, Arena* scratch, FILE* output)
                             if (segment != 0)
                             {
                                 fprintf(output, " %s", segment == BUSTER_IR_SEGMENT_FS ? "fs" : segment == BUSTER_IR_SEGMENT_GS ? "gs" : "ss");
+                            }
+                            if ((f->flags[i] & BUSTER_IR_COPY_PIECE) != 0)
+                            {
+                                fprintf(output, " copy_piece");
                             }
                         }
                     } break;

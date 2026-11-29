@@ -36,7 +36,6 @@
 #ifndef BUSTER_C_CHECK_DATA_INCLUDED
 #define BUSTER_C_CHECK_DATA_INCLUDED
 #define BUSTER_CHECK_DATA_WITNESS_PARTS 8u
-#define BUSTER_CHECK_DATA_VECTOR_BOUNDARIES 65536u
 
 #include <float.h>
 #include <limits.h>
@@ -530,7 +529,7 @@ static bool check_data_sort_fixups(CheckDataPlan* plan, Arena* scratch)
 }
 
 // Only bytes owned by this write are inspected. Bit-fields can begin/end inside a byte; the bulk is a bounded
-// byte slice with no readable padding, 64 bytes at a time, and a byte at a time past the last block.
+// byte slice with no readable padding, 64 bytes at a time, the last ones as one masked step.
 static bool check_data_nonzero_bits(const uint8_t* bytes, uint64_t begin, uint64_t end)
 {
     uint8_t nonzero = 0;
@@ -548,9 +547,10 @@ static bool check_data_nonzero_bits(const uint8_t* bytes, uint64_t begin, uint64
         nonzero = _mm512_test_epi64_mask(block, block) != 0;
         byte += 64;
     }
-    for (; nonzero == 0 && byte < byte_end; byte += 1)
+    if (nonzero == 0 && byte < byte_end)
     {
-        nonzero |= bytes[byte];
+        const __m512i block = _mm512_maskz_loadu_epi8(((__mmask64)1 << (byte_end - byte)) - 1, bytes + byte);
+        nonzero = _mm512_test_epi64_mask(block, block) != 0;
     }
     if (begin < end && (end % 8) != 0 && begin <= byte_end * 8)
     {
@@ -578,10 +578,9 @@ static uint32_t check_data_boundary_position(const uint64_t* boundaries, uint32_
     return begin;
 }
 
-// Reuse the existing stable scalar/vector radix kernel, whose key is the high 32-bit half. Rotate once to sort
-// the low half, then restore and sort the high half. Both buffers remain count-bounded; no gather/scatter is added.
-// The 9700X comparison retains scalar passes for small/mid sets and vector passes at the measured large-set
-// threshold. A half whose keys are all equal takes no pass.
+// Reuse the bindings' stable radix sort (c_bindings_sort), whose key is the high 32-bit half. Rotate once to sort the
+// low half, then restore and sort the high half. Both buffers remain count-bounded; no gather/scatter is added.
+// A constant half is skipped.
 static uint64_t* check_data_sort_boundaries(uint64_t* keys, uint64_t* temporary, uint32_t count)
 {
     for (uint32_t half = 0; half < 2; half += 1)
@@ -599,7 +598,7 @@ static uint64_t* check_data_sort_boundaries(uint64_t* keys, uint64_t* temporary,
         uint64_t* sorted = keys;
         if (varying != 0)
         {
-            sorted = c_bindings_sort(keys, temporary, count, count >= BUSTER_CHECK_DATA_VECTOR_BOUNDARIES, varying);
+            sorted = c_bindings_sort(keys, temporary, count, varying);
         }
         temporary = sorted == keys ? temporary : keys;
         keys = sorted;

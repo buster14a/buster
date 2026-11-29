@@ -1,0 +1,5 @@
+argument-origin.c:800:6: error: attempt to use a poisoned identifier
+argument-origin.c:800:139: error: character 'A' cannot be specified by a universal character name
+argument-origin.c:800:147: error: attempt to use a poisoned identifier
+argument-origin.c:800:281: error: invalid universal character
+argument-origin.c:800:288: error: attempt to use a poisoned identifier

@@ -194,6 +194,96 @@ analyzer failure also stops the rest of that candidate's run. An optional
 build configuration such as libFuzzer needs its own analysis invocation.
 [Hosted timing evidence](https://github.com/buster14a/buster-performance/tree/4087a9e563960f17e9e1fc2729f7904e12343270/docs/measurements/merge-queue-clang-analyzer-2026-11-18).
 
+## The compile's count before the merge
+
+No pull request or candidate reaches the 9700X, and hosted runners count no
+instructions, so a change's cost to the compile is counted another way before
+it merges (#2850). The compiler built with clang's `-fprofile-instr-generate`
+keeps a counter for each region of its own source; **the count** is their sum
+after one `-c` of the frozen `sqlite3.c` on one lane.
+
+**Count the compile against its base's** takes it on the vector row's plain
+shard 4, on pull requests and merge-queue candidates that change the compiler's
+sources, its build or the count's own files:
+
+- `tools/ci/compile-count.sh` builds the change and its first parent that
+  way, each from its own `print-sources` and Release flags at `-O0`. That
+  takes half a minute each, while shard 1 builds the row's product.
+- Each executable compiles the unit three times, with the corpus's headers
+  and predefines.
+- `tools/ci/compile-count.c` reads the raw profiles (format version 11, as
+  clang 23.1.4 writes it; another version is refused by its number) and
+  compares the two medians.
+
+The verdict:
+
+- A change may move the count by **half a percent**, above or below, without
+  saying so.
+- A change that means to move it further, a feature's cost or a cut's gain,
+  **states its move** in a file of its own,
+  `tools/ci/compile-count/NAME.txt`, NAME being its branch's last part. The
+  file's last line that isn't empty or a comment (`#`) is the move in percent
+  of its base's count and what moved it. The failing step prints the line to
+  write (`+7.25 what moved it`). The change is then held to within half a
+  percent of what it states.
+- A change's statements are the `*.txt` files there that it adds or changes
+  against its base; their percentages add up. Files its base holds the same
+  are earlier changes' statements, and no later change is held to them. A
+  change may delete them: a file it deletes states nothing.
+- Each change states in its own file because one shared line, which every
+  stating change replaced, made any two open changes that stated moves
+  conflict.
+- Runs of one executable more than 0.05% apart are no verdict (exit status
+  2), and neither are a build that fails, an executable that writes no
+  profile, and a statement file with no well-formed line. The CI glue
+  fixtures check every statement file in the tree is well formed.
+- The step is skipped where the change touches none of the compiler's
+  sources, its build, the count's own files, the toolchain's pin, the
+  corpus's fetch or the row's workflow.
+
+The base is counted on the same runner in the same step, so main's drift
+fails no change. A fixed baseline's does: the 9700X's instructions' baseline
+below had 0.11% left a day after it was set, and a branch run had crossed it.
+
+What the count is, measured at `ef3d4475f`
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/compile-count-2850-2026-11-24)):
+
+- 315,170,858 for `sqlite3.c`, of which a one-function unit's 5,387,592 are
+  the process's start and the tables a real executable has baked. The step
+  prints both sides' one-function counts, so that a move of the start can be
+  told from a move of the unit's work.
+- Runs of one executable are within 0.0005% of each other: about one run in
+  five counts up to 1,500 fewer of 315 million.
+- An `-O0` and an `-O1` build count the same, since the counters are placed
+  before any optimization, and so do a `native` build and the explicit vector
+  target's.
+- At #3381's merge, the regression the check was asked for, it counts 7.25%
+  over its parent (the instructions rose 7.0%), and the one-function unit's
+  count doesn't move.
+
+What it doesn't see: the count is how many times each region runs, not what a
+region costs. A change that makes a region slower without running any region
+more or less often, a slower vector kernel's straight-line code, a larger
+clear, time in the C library or the kernel, moves no counter. The
+executable is also unbaked, so a table the real executable has baked counts
+at its start (the one-function unit's count shows it). The 9700X's step,
+"Hold sqlite3.c's compile to its instructions' baseline" below, and its
+timings stay what tell of those, after a merge.
+
+The step is advisory (`continue-on-error`) until hosted runs of other changes
+have shown the specification's two other predictions: runs within 0.05% on the
+runners drawn, and the step under 12 minutes. Its own pull request's two runs
+did, on an EPYC 9V45 and a 9V74: three runs 0.0004% apart in 46 s, and three
+identical runs in 66 s. The two runners' counts were 0.00005% apart; the
+check compares none across runners.
+
+```sh
+bash tests/ci/compile-count.sh                      # in the CI glue fixtures job: the reader, the verdicts, fake checkouts
+git worktree add --detach build/count-base origin/main
+bash tools/ci/fetch-corpus.sh build/corpus
+bash tools/ci/compile-count.sh check build/count-base . build/corpus build/compile-count
+```
+
 ## Sharing the 9700X
 
 Correctness CI runs on GitHub-hosted Ubuntu 26.04 with the official stable
@@ -264,8 +354,10 @@ benchmarks, reusing one build and the existing shared lock. Pull requests never
 run it (#2055, the owner's choice on 2026-11-10): hosted correctness qualifies a
 pull request, and native correctness and measurements run on its merged
 first-parent state in the nightly window. The required aggregate passes a pull
-request on its hosted rows and says so. All correctness builds run
-the same suite inventory, `tools/ci/correctness.tests`. Failed, cancelled or
+request on its hosted rows and says so. Hosted rows and full native runs share `tools/ci/correctness.tests`.
+A backlog state reusing its exact merge-queue candidate's successful full vector
+contract runs `tools/ci/znver5-smoke.tests` on the measured binary. Snapshot and
+manual full runs exercise the complete native inventory. Failed, cancelled or
 skipped hosted tests cannot queue the hardware job; failed native tests cannot
 start benchmarks. A pull request's run stops at its first failure: its test rows
 fail fast, each shard stops at its first failing command (`parallel
@@ -348,7 +440,8 @@ there at a time, so everything takes one lock:
   count repeats to a thousandth on the 9700X, and a day of main's merges once
   moved it 15% unseen (11% of it one merge's regression). No pull request's or
   candidate's run reaches the 9700X, so the step tells after the merge, in the
-  nightly's runs:
+  nightly's runs ([the count before the merge](#the-compiles-count-before-the-merge)
+  is the hosted row's):
   - A change that means to move the count, a feature's cost or a cut's gain,
     states it: it writes the count the step prints into the file.
   - A count out of its band that no change meant is a regression. The
@@ -356,10 +449,20 @@ there at a time, so everything takes one lock:
     passed, each built as the job builds it.
   - The file's count is this job's build's (`BUSTER_HOST_ARCH=znver5`) on this
     host. A toolchain's upgrade moves it, and states it the same way.
-- A pull request that changes the checker's sources (the `changes` job's
-  `checker` output isn't `false`) also compares `-c sqlite3.c` by its base and
-  by its tree ("Compare check-expressions with the pull request's base over
-  placements", #1050). Each is linked at four within-page placements of
+- On a checker pull request, plain hosted vector shard 2 builds the first
+  parent of the tested merge while shard 1 builds the merge revision. Shard 2
+  compiles the same frozen `sqlite3.c` with both compilers and compares the
+  objects (#1572).
+  A change classified as diagnostic-only by `sqlite_stable` requires
+  byte-identical objects. For other checker changes, a byte difference
+  produces a GitHub warning with both file sizes. Growth or shrinkage
+  greater than 10% of the base object's bytes fails the shard. This allows
+  localized lowering changes such as #1376 while flagging large changes
+  across the amalgamation. Run `bash tests/ci/compare-sqlite-objects.sh`
+  to check the size boundaries and the diagnostic-only rule.
+- The 9700X placement benchmark ("Compare check-expressions with the pull
+  request's base over placements", #1050) uses the same object check.
+  Each compiler is linked at four within-page placements of
   `main_unit_checker.c` (`./build.sh shifts --checker-placements`).
   For an older base, both sides use the legacy ordinary `.text` sweep.
   The step then runs:
@@ -370,10 +473,7 @@ there at a time, so everything takes one lock:
   - the checker's functions' samples;
   - the forwarding failures by function.
 
-  When only selected diagnostic sources, tests and documentation change, the
-  resulting objects must be identical; other checker changes may legitimately
-  change code generation, so differences are reported with both object sizes
-  and the comparison continues (#1376, #1572). It takes about 90 s
+  The placement benchmark takes about 90 s
   (`docs/c-checker.md`, "The per-node machinery").
 - The `changes` job's selector is `tools/ci/changes.c`, with those tables:
   the job builds it with the hosted runner's `cc`, then `--self-test` checks it
@@ -534,6 +634,14 @@ names one the inventory doesn't have:
 cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o build/costs
 build/costs --self-test --root .
 ```
+
+The five active tables were recollected on 26 November 2026 from all 60 suite
+logs of passing merge candidates 45779319802, 45779273785 and 45778920528
+(#2658). The [reproduction record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-work-reuse-2658-2026-11-26)
+contains the exact logs, checksums, old and new schedules and held-out runs.
+Every current heading has three measured samples in each active row. The
+schedule comparisons predict shorter longest shards; they do not measure a
+whole-candidate speedup or include vector shard one's extra compilation.
 
 - **What a cost is.** A command's time times the CPUs it held (its heading's
   `[N CPUs]`, at most the runner's 4), in seconds: `parallel`'s unit. A
@@ -806,6 +914,65 @@ the policy. In short:
   `nightly --self-test`, which also fails if the build or the inventory ever
   calls `git`.
 
+## Observe closed nightly calendar cycles
+
+`nightly observe` assesses every expected closed Madrid date from
+**2026-11-07**, independently of the coordinator's success. Its read-only
+collector is `tools/ci/nightly-observe.sh`; its independent hosted workflow is
+`.github/workflows/nightly-observe.yml`, scheduled for 10:17, 14:17 and 20:17
+Europe/Madrid. It reads the existing ledger and exact coverage/run/attempt
+evidence, dispatches no work and creates no second ledger.
+
+The hardware deadline remains 08:00 Madrid, or the historical worker's earlier
+deadline. Publication/reporting has a separate two-hour grace until 10:00.
+Missing dates, failures and interruptions remain visible; targeted work cannot
+satisfy a full snapshot, and stale or unavailable evidence cannot pass. The
+report retains the original pin, a substitute's measured SHA, native
+qualification, coverage and prior attempts, with hosted preparation diagnostics
+separate. Read [the verdict, freshness, retention and recovery
+rules](../ci.md#independent-calendar-observer-3627) before interpreting results.
+
+Collect and assess the live sources on a hosted machine with read access to
+the repository and Actions artifacts, using a new output directory for each
+capture:
+
+```sh
+GITHUB_REPOSITORY=buster14a/buster bash tools/ci/nightly-observe.sh build/nightly-observation
+```
+
+To replay retained inputs without a network call, build the same C tool and
+pass the observation's recorded epoch. This example uses 12:00 UTC on
+2026-11-26; use the time that belongs to the retained inputs:
+
+```sh
+mkdir -p build
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o build/nightly
+build/nightly observe --since 2026-11-07 --now 1795694400 \
+    --ledger build/nightly-observation/ledger.tsv \
+    --observations build/nightly-observation/observations.tsv \
+    --attempts build/nightly-observation/attempts \
+    --records build/nightly-observation/records \
+    --report build/nightly-observation/replayed.md
+```
+
+A manual `--since` subrange is explicitly partial; scheduled runs retain the
+fixed start. The 1,024-cycle bound and expired evidence produce unavailable
+observations rather than dropping old dates. Replaying an old collection
+describes its historical observation, not current freshness. Preserve inputs
+needed beyond the workflow artifacts' 90 days in `buster-performance`.
+
+Run the offline observer and existing nightly regressions:
+
+```sh
+bash tests/ci/nightly-observe.sh
+bash tests/ci/nightly.sh
+```
+
+Fixtures cover whole-date loss, early failure, interruption, late records,
+substitution, later targeted success, reruns, source failures and both Madrid
+DST transitions. Passing them verifies implementation; production completion
+and report delivery must be observed separately.
+
 ## Queue and execution timing
 
 The hosted-only `CI latency report` workflow runs at 08:37 Europe/Madrid and
@@ -831,3 +998,22 @@ Read [the metric definitions, configuration and replay recipe](../ci.md#ci-laten
 before interpreting results. Run `bash tests/ci/timings.sh` for the network-free
 regressions. Store raw live evidence in `buster-performance`, not this
 repository's retired `docs/measurements` path.
+
+## Requested and nightly paired checker reports
+
+A trusted author can request a SQLite checker comparison by dispatching
+`9700x.yml` on the PR branch with purpose `full` and `paired_base` set to a
+full commit SHA from protected main. The dispatch measures its resolved head
+SHA. The existing nightly snapshot and checker-selected backlog runs use their
+first parent. The build barrier prepares both revisions and their four checker
+placements in the shared CPU budget. The existing host lock covers the native
+capture. The hosted coverage job evaluates the sealed observations.
+
+The run summary gives the paired verdict and independent-unit count. Dispatched
+runs retain `paired-verdict-ATTEMPT`, and a capture also produces
+`paired-checker-ATTEMPT` for evidence transfer to buster-performance. A skipped
+capture reports unmeasured coverage. A requested comparison that failed during
+preparation or capture reports incomplete coverage. Ordinary PRs and the merge
+queue use their existing correctness checks. The nightly ledger continues to
+record which jobs ran. Baseline promotion uses the explicit two-reference
+decision in the [paired reader guide](../performance/readers.md#input-identity-and-baseline-promotion).

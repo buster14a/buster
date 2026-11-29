@@ -4,7 +4,7 @@
 // Diagnostic-only recovery of completed statements in the first malformed declaration. The original parser has
 // already rejected the unit and erased that declaration's tree. Retain tokens through its last complete statement
 // or proven compound opening (an empty prefix can still retain an earlier original pragma),
-// close only original compound statements/function bodies, and reparse with the existing bounded scalar parser.
+// close only original compound statements/function bodies, and build a tree for the retained prefix.
 // An original `do {` additionally needs exactly `while (0);`; a private preprocessor-output view appends that integer
 // token for ordinary literal decoding. A recognized struct/union prefix can instead retain complete original
 // members and receive `};` tails. Only independently diagnosed incomplete members are publishable inside those
@@ -304,11 +304,6 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
         memcpy(view->tokens.names, original->tokens.names, (uint64_t)cut * sizeof(uint32_t));
         parse_copy_sources(view->tokens.sources, &original->tokens, 0, cut);
         memcpy(view->tokens.flags, original->tokens.flags, cut);
-        memset(view->meanings.meanings, PARSE_MEANING_ORDINARY, view->meanings.capacity);
-        for (uint32_t i = 0; i < BUSTER_PARSE_PREDECLARED_TYPEDEFS; i += 1)
-        {
-            view->meanings.meanings[view->predeclared[i]] = PARSE_MEANING_TYPEDEF;
-        }
         // A directive between the last retained token and the first excluded token belongs to the original
         // prefix. Its insertion position can equal cut, but its complete spelling remains in original PP output.
         while (view->tokens.pragma_count < original->tokens.pragma_count && original->tokens.pragma_positions[view->tokens.pragma_count] <= cut)
@@ -340,9 +335,11 @@ static CheckRepairStatus check_repair_make(CheckRepair* repair, const Parser* or
                 written += 5;
             }
         }
-        const ParseScalarResult parsed = parse_scalar(view->tokens.kinds, view->tokens.names, view->tokens.flags, total, view->language,
-                                                      &view->meanings, &view->tree, scratch, view->diagnostics, view->diagnostic_capacity,
-                                                      &view->diagnostic_count);
+        const ParseDiagnostic* diagnostic = original->diagnostics + repair->diagnostic;
+        const bool final_body = original->completed_body_owner == original && cut == count && total == cut + 1 &&
+                                original->diagnostic_count == 1 && diagnostic->message == PARSE_MESSAGE_EXPECTED_R_BRACE &&
+                                diagnostic->token == count && view->tokens.kinds[cut] == PARSE_KIND_R_BRACE;
+        const ParseScalarResult parsed = parse_repair_tree(view, scratch, final_body ? &original->completed_body : NULL);
         repair->status = parsed.out_of_memory ? CHECK_REPAIR_RESOURCE : parsed.errors != 0 ? CHECK_REPAIR_UNAVAILABLE : CHECK_REPAIR_READY;
     }
     for (uint32_t token = cut; repair->status == CHECK_REPAIR_READY && token < total; token += 1)
@@ -489,7 +486,7 @@ static bool check_repair_input_report(const CheckRepair* repair, const CheckInpu
                                                (report->message == CHECK_INPUT_CONTINUE && kind == PARSE_KIND_CONTINUE))) ||
                  ((report->message == CHECK_INPUT_DECLARATION || report->message == CHECK_INPUT_REGISTER_NAME) && asm_name) ||
                  // An unevaluated string literal's escape sequence (#147) is its own spelling's error, whatever follows.
-                 (report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && kind == PARSE_KIND_STRING) ||
+                 ((report->message == CHECK_INPUT_UNEVALUATED_ESCAPE || report->message == CHECK_INPUT_UNEVALUATED_KEPT) && kind == PARSE_KIND_STRING) ||
                  (report->message == CHECK_INPUT_RETURN && kind == PARSE_KIND_RETURN);
         // A retained ordinary malformed callee's unavailable use and declaration are both original (#2406).
         // Closing a later body cannot change that lookup; keep other availability errors outside this whitelist.
@@ -528,7 +525,7 @@ static bool check_repair_input_report(const CheckRepair* repair, const CheckInpu
             }
             result = ancestor < repair->original_end && view->tree.roles[ancestor] == PARSE_ROLE_CLOSE_BODY;
         }
-        result &= token < repair->record_begin;
+        result = (result && token < repair->record_begin) || report->member_operand;
         if (report->message == CHECK_INPUT_INCOMPLETE_MEMBER || report->message == CHECK_INPUT_INCOMPLETE_OBJECT)
         {
             uint32_t ancestor = token;

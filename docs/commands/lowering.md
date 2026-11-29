@@ -9,7 +9,7 @@ requirements. [Command index](README.md).
 `./build/compiler test-lowering --clang` compares selective function/object
 emission planning with an independent graph oracle and Clang object symbols
 on original, manually modeled C fixtures. `benchmark-lowering` measures
-synthetic graph preparation and vector/scalar selection; use the shared 9700X
+synthetic graph preparation and vector selection; use the shared 9700X
 lock and pin timings to CPU 2.
 
 On the source path, `check_program_select` (`c_check_program_select.c`) gives
@@ -214,7 +214,7 @@ A conditional's or a logical operator's value converted by its consumer meets
 its arms at a label, where no conversion folds, since a jump there brings the
 other arm's value. Where an arm is a constant (a conditional's arm by
 `check_lower_integer_constant`, a logical operator's 0 or 1) and the conversion
-is one that folds to an integer or `_Bool` (`check_lower_conditional_sinks`),
+is one that folds to an integer, `_Bool` or an exact floating value (`check_lower_conditional_sinks`),
 the conversion goes into the arms instead (`check_lower_conditional_target`,
 asked out of line by `check_lower_join` only where the task under the node's
 EXPRESSION is that conversion): its task, under the node's
@@ -225,13 +225,17 @@ logical operator writes its 0 or 1 in the target's class and converts its second
 operand's truth before the jump to the join. The join's JUMP_VALUE takes the
 target's class, and the other arm takes the CONVERT the join had. A known
 condition's single arm does the same; GNU's `x ?: y`, whose condition is its
-arm, keeps the join's. A floating target keeps it too: Tier 1 has no select of
-floating values, so the arms' floating constants would take a branch where the
-join's integer select is a `cmov` (on the 9700X, a `?:` of 3 and 1 summed into
-a `double` on a coin's condition took 223.4 ms for 40.5 with the conversion
-after the join, in `constant-arms-2678-2026-11-15`), and Tier 0 writes each
-arm's floating constant as a `movabs` and a `movq`, no fewer than its constant
-and the join's `cvtsi2sd`. The node machine leaves such a node to the tasks
+arm, keeps the join's. Tier 1 selects F32/F64 values without a branch (#2842).
+A floating target takes the arms where their conversions are exact: every
+joined integer through 32 bits fits F64, every one through 16 bits fits F32,
+and logical arms are always 0 or 1. Wider joins take it only when every
+evaluated arm is an integer constant whose two conversions fold exactly
+(`check_lower_conditional_constant`). The common type still comes first:
+`c ? -1 : 2u` returned as double yields 4294967295.0 for the true arm.
+Potentially rounding conversions stay after the integer join. Moving one
+into an arm would prevent if-conversion, since speculating it could set an
+inexact flag on a path that originally did not convert that value.
+The node machine leaves a sinking node to the tasks
 (`node_machine_sinks`), as it writes a record's conversion once, after its row.
 
 `tests/checker/constant-conversions` holds the regressions, which run natively
@@ -240,7 +244,9 @@ whose Tier 0 code has no `movslq` or `cvtsi2s` of a constant; every kind of
 conversion that folds, conditionals' and logical operators' arms among them,
 after which no integer CONST precedes a CONVERT on either lowering, and the node
 templates' entries are the tasks'; and the conversions that don't fold, a
-join's to `double` among them.
+join's potentially rounding conversion to F32/F64 among them. The Tier 1
+driver fixtures also check branchless code for exact mixed arms and logical
+truths, and guarded floating-environment behavior for inexact conversions.
 
 ## Conditions as branches (#2883)
 
@@ -369,6 +375,46 @@ macros, taken and counted apart. A new warning reported inside an expression nee
 line in that fixture: the census is where the machine's silence tests are
 written first. [The design](../node-machine.md)'s
 "Step 0: the census" has the results on `sqlite3.c`, Lua and musl.
+
+**Warning events outside expression spans (#3017).** The report also inventories
+every retained warning record in the reader's, stream's, initializer path's and
+final undefined-use analysis's event views. The corpus path uses the driver's
+initializer publication ownership: reader-owned null, noderef and selected-use
+facts seed the publisher before replay. Distinct records at the same token,
+including a single initializer walk's repeated noderef removals, remain distinct.
+The original `event ... expressions=N` rows identify only the first
+event that refuses each expression; `event-inventory` instead counts every record,
+including multiple warnings at one token. Each warning ID reports `kept`,
+`covered`, `outside` and `unlocated`, followed by the totals. `covered` means its
+token is in at least one counted expression's inclusive span, including refused
+expressions. `outside` includes `unlocated` records and warnings in declarations,
+file-scope initializers or code that the lowering did not visit. Being outside is
+an audit finding, not by itself an unsound-expression verdict.
+
+The inventory uses the same conservative unit warning policy and suppression
+flags as the event refusal. It inventories retained semantic event records, not
+rendered diagnostics or the graph's separate action-warning bits. The span union
+uses one bit per token; masked edge words and full interior words preserve overlap
+and the logical tail. It is built only by the census command, with no new column
+in ordinary compilation or the reader-time machine.
+
+`--list N` lists the first N outside records per warning ID, with the input unit,
+presumed source file and line, token and whether it has a location. For example:
+
+```sh
+./build/compiler measure-node-machine --list 20 -nostdinc tests/checker/node-census/event-spans.c
+```
+
+The original runtime fixture has six local nonliteral-null initializers beginning
+with parentheses or a selection keyword, a parenthesized deprecated use, and
+clean controls. A file-scope null initializer, an unknown declaration attribute
+and a used but undefined static function deliberately exercise the outside list.
+`test-checker` checks the complete
+per-warning inventory, plus frozen span unions at word boundaries, overlapping and
+invalid spans, multiple records at a token, disabled/suppressed records, and
+unlocated records. The fixture's ten primary warnings match pinned Clang 23.1.4:
+seven nonliteral-null, one unknown attribute, one deprecated use and one undefined
+internal function. Three retained events are outside the spans and seven are covered.
 
 ### The shadow (step 1)
 
@@ -2443,32 +2489,20 @@ survey of those passes, what it measured and its gates.
   the count through the record before its operand's first and the count
   through its last: two loads where its summary's record is written, and
   no step of the sweep is an expression's own.
-- **Its root's return fact** (`check_program_return_facts`: a stop, an
-  unknown, which `-Wreturn-type` reads). A call of a plain function's name
-  has none: the name of a function that is not declared noreturn and whose
-  name is none of the library's that the flow leaves unknown. A function's
-  declaration's line has a bit for that and one for noreturn
+- **Its root's return fact** records whether the expression can stop, must
+  stop or has an unknown contract. The `-Wreturn-type` walk reads it.
+  An ordinary function call has no stop fact. A function's
+  declaration line has a bit for ordinary calls and one for noreturn
   (`BUSTER_NODE_TESTS_LINE_PLAIN` and `_STOPS`, made with the line), and the
   tests' sweep copies a name's leaf's line's byte to `window_x_lines`. The
   tests' loop (`node_tests_window_loop_by`) gives each block a mask of its
   other calls, those whose callee is no plain function's leaf in the block
   or the block before. The sweep lists the ones the kernel placed, and each
   is asked its own fact a record at a time (`node_rows_summary_call`, the
-  flow's `check_program_return_call` by the callee's record's byte: a stop
-  where it is the leaf of a function declared noreturn, none where it is a
-  plain function's; for a pointer object's leaf a stop where its function
-  type is noreturn and none otherwise (#1393, `node_tests_window_returns`);
-  and an unknown for any other: a call through another value, or of a
-  library's name the flow leaves unknown). The flow reads a callee
-  through `*` and `&` to a function's name; C lists an expression that
-  calls `*f` or `&f` of one, so the window asks no such call. An
-  expression's fact is its calls' facts together, but where a call stops
-  and the expression has an `&&`, an `||` or a `?:`: that expression has
-  the flow's reduction over its records (`node_rows_summary_reduce`). In a
-  unit with a function the flow leaves unknown from a declaration on
-  (`check_program_return_unknowns`, made at the reader's start) no call is
-  plain: each is asked a record at a time, and a call of such a function
-  after that declaration is unknown.
+  flow's `check_program_return_call`). A declaration line records direct noreturn and analyzer
+  contracts. The callee record's function type carries GNU noreturn for calls through pointer
+  expressions. When a call stops and its expression contains `&&`, `||` or `?:`, the window
+  reduces the expression's records with `node_rows_summary_reduce`.
 - **A condition's truth and a constant's fold** are a summary node's
   value's to answer, with nothing in the side record.
   `check_program_branch_truth` knows a branch's condition's truth where the
@@ -2540,7 +2574,7 @@ with an arm that stops (in chunks one after another: the reduction's bytes
 of one chunk's records are the next's to clear) and a call that stops; and
 calls whose callee is before the block before. A
 second (`node_summary_test_unknowns_source`) is a unit with a function
-unknown from a declaration on. `node_summary_test_fixture` pins each count
+marked analyzer_noreturn on a later declaration. `node_summary_test_fixture` pins each count
 (`NodeSummaryExpected`), asks that no fact differ and that the switch keep
 none with the same tapes, and runs the control
 (`BUSTER_NODE_READER_WINDOW_SUMMARY_FAULT`): reader time keeps each

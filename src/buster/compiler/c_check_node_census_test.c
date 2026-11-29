@@ -214,6 +214,23 @@ static const char node_census_test_quiet[] =
 #define BUSTER_NODE_CENSUS_TEST_SEVENTY(name)                                                                                                                                 \
     BUSTER_NODE_CENSUS_TEST_TEN(name) " + " BUSTER_NODE_CENSUS_TEST_TEN(name) " + " BUSTER_NODE_CENSUS_TEST_TEN(name) " + " BUSTER_NODE_CENSUS_TEST_TEN(name) " + "             \
     BUSTER_NODE_CENSUS_TEST_TEN(name) " + " BUSTER_NODE_CENSUS_TEST_TEN(name) " + " BUSTER_NODE_CENSUS_TEST_TEN(name)
+static const char node_census_test_common_expressions[] =
+    "int global;\n"
+    "int fun(int);\n"
+    "int expressions(int x, int y, int* p, int a[5], char c) {\n"
+    "    int z = 0;\n"
+    "    z = x < x; // refuse: unmodeled-warning\n"
+    "    z = x < y; // take\n"
+    "    z = &global == 0; // refuse: unmodeled-warning\n"
+    "    z = p == 0; // take\n"
+    "    if (fun) z++; // refuse: unmodeled-warning\n"
+    "    if ((x == y)) z++; // refuse: unmodeled-warning\n"
+    "    z = a[c]; // refuse: unmodeled-warning\n"
+    "    z = sizeof(a); // refuse: warning-event\n"
+    "    z = sizeof(p); // take\n"
+    "    return z;\n"
+    "}\n";
+
 static const char node_census_test_defaults[] =
     "enum A { A0, A1 };\n"
     "enum B { B0, B1 };\n"
@@ -2022,14 +2039,15 @@ struct NodeProducerExpected
 // The refusals that stand for what the walk's actions and the passes after it would say (#2850's gate against the
 // diagnostics), each with a body beside it that is taken. Taken: `present` and `calls` (an internal function the unit
 // defines, named; and the unit declares a function with a result's attribute, which is no unit's reason), `same` (one
-// enumeration's values stored, passed and compared), `kept`, `exact` and `halves` (a
-// conditional whose arms its conversion keeps: small integers to a floating type, floats to a double), `narrow` (a
+// enumeration's values stored, passed and compared), `halves` (a conditional whose float-to-double conversion stays
+// after its join), `narrow` (a
 // compound shift inside its operand's own width). A root that may be warned of: `mixed` (two enumerations' enumerators
 // compared), `stored` and `passed` (an enumeration's value to another's object and parameter), `armed` and `started` (a
 // conditional's floating arms converted to an integer, by a return and by an initialization), `inexact` (an integer arm
 // a float does not hold), `narrowed` (double arms to a float). A token's kind: `pragmatic` (a pragma in the body), `undefined` (an internal function the
 // unit does not define, named). The machine's: `shifted` (a compound shift by its operand's own width, the census's
-// constants'). Something said of it before the walk: `said` (a tag a prototype's list declares, -Wvisibility). An
+// constants'), `kept` and `exact` (the tasks now fold both integer arms into exact floating constants, #2842).
+// Something said of it before the walk: `said` (a tag a prototype's list declares, -Wvisibility). An
 // initialization of another form: `aligned` and `typed` (an object aligned past 8 bytes, by its attribute and by its
 // type, whose local is a frame object). A gate of the controls': `bounded` (a parameter whose array's bound the
 // function's entry evaluates).
@@ -2211,6 +2229,176 @@ static bool node_census_test_fixture(const char* directory, const char* name, co
     free(census.records);
     unlink(path);
     return valid;
+}
+
+// Exercise the production publisher, not an inventory-wide deduplication rule. Reader-owned facts must not replay
+// in the initializer view, even when suppressed. Different message facts at that token and a single walk's repeated
+// noderef removals remain separate records; the latter are then owned when a later walk replays them.
+static void node_census_test_event_ownership(CheckTest* test)
+{
+    const CheckWarningEvent source[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 7, .flags = BUSTER_CHECK_WARNING_SUPPRESSED },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 7 },
+        { .id = CHECK_WARNING_ID_UNDEFINED_INTERNAL, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7, .payload = { .first_type = 1 } },
+        { .id = CHECK_WARNING_ID_DEPRECATED_DECLARATIONS, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7 },
+    };
+    const CheckWarningEvents reader = { .events = source, .count = BUSTER_ARRAY_LENGTH(source) };
+    CheckWarningEvent replay[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 7 },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 7 },
+        { .id = CHECK_WARNING_ID_UNDEFINED_INTERNAL, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7, .payload = { .first_type = 1 } },
+        { .id = CHECK_WARNING_ID_EXCESS_INITIALIZERS, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7 },
+        { .id = CHECK_WARNING_ID_DEPRECATED_DECLARATIONS, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 8 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 8 },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 9, .suborder = 1 },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 9, .suborder = 2 },
+    };
+    Arena retained = arena_reserve(UINT64_C(1) << 16);
+    Arena output = { 0 };
+    Arena scratch = { 0 };
+    CheckWarningBuffer published = { .arena = &retained };
+    CheckWarningSet keys = { .arena = &retained };
+    CheckInitWarningSink sink = { .events = &published, .event_keys = &keys };
+    CheckInitWarningCollector collector = { .sink = &sink };
+    CheckInitWalker walker = {
+        .warnings = &collector,
+        .warning_events = { .events = replay, .count = BUSTER_ARRAY_LENGTH(replay) },
+        .output = &output,
+        .scratch = &scratch,
+    };
+    bool valid = retained.base != NULL && check_initializers_warning_seed(&keys, &reader) && keys.count == 3;
+    check_test_expect(test, valid, "node-census initializer ownership seeds null, noderef and selected-use facts, including suppressed reader records");
+    static const uint32_t expected[] = { 3, 4, 5, 7, 8, 4 };
+    for (uint32_t pass = 0; pass < 2; pass += 1)
+    {
+        const uint32_t count = BUSTER_ARRAY_LENGTH(expected) - 1 + pass;
+        valid = valid && check_init_semantic_publish(&walker) && published.count == count && keys.count == 6;
+        for (uint32_t i = 0; valid && i < count; i += 1)
+        {
+            const CheckWarningEvent* event = published.events + i;
+            const CheckWarningEvent* wanted = replay + expected[i];
+            valid = event->id == wanted->id && event->kind == wanted->kind && event->token == wanted->token && event->suborder == wanted->suborder;
+        }
+        check_test_expect(test, valid, pass == 0 ? "node-census initializer publication drops reader aliases while retaining distinct same-token messages and noderef repeats" :
+                                                 "node-census initializer replay retains generic records but does not republish owned source facts");
+    }
+    arena_release(&retained);
+}
+
+// Frozen bitsets check inclusive edges, overlap, an interior word and the logical tail independently of the events.
+// The guard words must survive invalid spans too, including an empty input and a token just past its logical end.
+static void node_census_test_event_inventory(CheckTest* test)
+{
+    node_census_test_event_ownership(test);
+    const uint64_t guard = UINT64_C(0x7ac35b29e140d68f);
+    uint64_t storage[] = { guard, 0, 0, 0, 0, guard };
+    uint64_t* const covered = storage + 1;
+    node_census_cover(covered, 193, 63, 192);
+    check_test_expect(test, storage[0] == guard && storage[5] == guard && covered[0] == (UINT64_C(1) << 63) &&
+                           covered[1] == UINT64_MAX && covered[2] == UINT64_MAX && covered[3] == 1,
+                      "node-census inventory covers edge masks and complete interior words without writing its guards");
+    memset(covered, 0, 4 * sizeof(uint64_t));
+    node_census_cover(covered, 129, 0, 0);
+    node_census_cover(covered, 129, 63, 64);
+    node_census_cover(covered, 129, 127, 128);
+    node_census_cover(covered, 129, 63, 64);
+    node_census_cover(covered, 129, 3, 2);
+    node_census_cover(covered, 129, 0, 129);
+    node_census_cover(covered, 0, 0, 0);
+    node_census_cover(covered, 129, UINT32_MAX, UINT32_MAX);
+    check_test_expect(test, storage[0] == guard && storage[5] == guard && covered[0] == UINT64_C(0x8000000000000001) &&
+                           covered[1] == UINT64_C(0x8000000000000001) && covered[2] == 1 && covered[3] == 0,
+                      "node-census inventory unions overlapping spans and ignores absent or invalid spans at the logical tail");
+
+    static Preprocessor pp;
+    const CheckInput input = { 0 };
+    const Parser parser = { .tokens = { .count = 129 } };
+    const CheckProgram program = {
+        .input = &input,
+        .parser = &parser,
+    };
+    NodeCensusScratch scratch = {
+        .program = &program,
+        .pp = &pp,
+        .covered_tokens = covered,
+    };
+    const CheckWarningEvent first[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 0 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 63 },
+        { .id = CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, .token = 63 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 65 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 64, .flags = BUSTER_CHECK_WARNING_SUPPRESSED },
+        { .id = CHECK_WARNING_ID_SIGN_COMPARE, .token = 128, .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED },
+        { .id = CHECK_WARNING_ID_COUNT, .token = 0 },
+    };
+    const CheckWarningEvent second[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 128 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 129 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 0, .flags = BUSTER_CHECK_WARNING_UNLOCATED },
+    };
+    const CheckWarningEvent third[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 0 },
+    };
+    const CheckWarningEvent fourth[] = {
+        { .id = CHECK_WARNING_ID_UNDEFINED_INTERNAL, .token = 66, .completion_kind = CHECK_WARNING_COMPLETE_TU_END },
+    };
+    const CheckWarningEvents views[] = {
+        { .events = first, .count = BUSTER_ARRAY_LENGTH(first) },
+        { .events = second, .count = BUSTER_ARRAY_LENGTH(second) },
+        { .events = third, .count = BUSTER_ARRAY_LENGTH(third) },
+        { .events = fourth, .count = BUSTER_ARRAY_LENGTH(fourth) },
+    };
+    NodeCensus census = { 0 };
+    const uint32_t saved = node_census_list;
+    node_census_list = 0;
+    node_census_event_inventory(&census, &scratch, views, BUSTER_ARRAY_LENGTH(views));
+    node_census_event_inventory(&census, &scratch, NULL, 0);
+    node_census_list = saved;
+    const NodeCensusEvents* nulls = census.events + CHECK_WARNING_ID_NON_LITERAL_NULL;
+    const NodeCensusEvents* attributes = census.events + CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE;
+    const NodeCensusEvents* undefined = census.events + CHECK_WARNING_ID_UNDEFINED_INTERNAL;
+    check_test_expect(test, nulls->kept == 7 && nulls->outside == 3 && nulls->unlocated == 2 && attributes->kept == 1 &&
+                           attributes->outside == 0 && undefined->kept == 1 && undefined->outside == 1 && undefined->unlocated == 0 &&
+                           census.events[CHECK_WARNING_ID_SIGN_COMPARE].kept == 0,
+                      "node-census inventory counts every producer record and warning at a shared token, excluding suppressed and disabled events");
+
+    char path[PATH_MAX];
+    const bool named = check_test_fixture_path(path, sizeof(path), "checker/node-census/event-spans.c");
+    char* options[] = { "-nostdinc" };
+    NodeCensus file = { 0 };
+    const bool counted = named && node_census_file(&file, path, options, BUSTER_ARRAY_LENGTH(options)) && file.files == 1 && file.failures == 0;
+    static const struct
+    {
+        uint32_t id;
+        uint64_t kept;
+        uint64_t outside;
+    } expected[] = {
+        { CHECK_WARNING_ID_NON_LITERAL_NULL, 7, 1 },
+        { CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, 1, 1 },
+        { CHECK_WARNING_ID_DEPRECATED_DECLARATIONS, 1, 0 },
+        { CHECK_WARNING_ID_UNDEFINED_INTERNAL, 1, 1 },
+    };
+    bool same = counted;
+    for (uint32_t id = 0; counted && id < CHECK_WARNING_ID_COUNT; id += 1)
+    {
+        uint64_t kept = 0;
+        uint64_t outside = 0;
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(expected); i += 1)
+        {
+            kept += expected[i].id == id ? expected[i].kept : 0;
+            outside += expected[i].id == id ? expected[i].outside : 0;
+        }
+        const NodeCensusEvents* events = file.events + id;
+        const bool held = events->kept == kept && events->outside == outside && events->unlocated == 0;
+        if (!held)
+        {
+            fprintf(stderr, "test-checker: node-census inventory id=%u kept=%" PRIu64 " (wanted %" PRIu64 ") outside=%" PRIu64 " (wanted %" PRIu64 ") unlocated=%" PRIu64 "\n",
+                    id, events->kept, kept, events->outside, outside, events->unlocated);
+        }
+        same = same && held;
+    }
+    check_test_expect(test, same, "node-census inventories initializer events and all four producer views, including file-scope and final-use events outside");
 }
 
 // What the tests on the window count on a fixture, which the verdicts don't show: the expressions they run on; the
@@ -4508,15 +4696,8 @@ static const char node_rows_test_branch_source[] =
 // function's name as a value and by its address; a call through a pointer, the pointer its reference; a function's
 // static object; a static function; an array of pointers; a string literal subscripted, cast and dereferenced; a call
 // with no value; and a condition's, a loop's, a `for` statement's clauses' and a `switch`'s.
-// `facts`: a plain call; calls through a pointer, a member, a pointer dereferenced and a conditional; a function's name
-// dereferenced and by its address, which are the function; an unknown in an argument, an arm, an operand, a condition
-// and a comma; a call that stops, by the attribute and by the keyword; a conditional with one arm that stops, with
-// both and with a condition that does; `&&` and `||` with an operand that stops on either side; an argument that
-// stops, and one with an arm that does; an arm that stops beside one that is unknown, on either side; both beside an
-// unknown; an unknown before a stop with no operator that selects; an `&&`'s second operand that is unknown over an
-// argument that stops; an arm that stops past a block's records from its expression's first; a call the kernel does
-// not place (a `sizeof`'s operand's, which the front leaves to the walk); and the library's names the flow leaves
-// unknown.
+// `facts` covers calls through compound pointer expressions and expressions that combine
+// ordinary calls with terminating calls in conditions, arms, arguments, and comma operands.
 // `truths`: a branch's condition whose second operand's truth is known, of each operator, under a `!` and under
 // another operator, and an address constant's; a value's with one; conditions with none, an object's lvalue for a
 // second operand among them;
@@ -5006,10 +5187,8 @@ static const char node_summary_test_source[] =
     "    return a;\n"
     "}\n";
 
-// And a unit with a function the return flow leaves unknown from one of its declarations on
-// (check_program_return_unknowns): no call of such a unit's is a plain one, and each is asked a record at a time. A
-// call of the function before that declaration has no fact and one after it is unknown; a function with the attribute
-// at its first declaration is unknown at every call.
+// Direct calls before and after an analyzer_noreturn declaration exercise the line's
+// declaration contract and its inheritance independently of the callee type.
 static const char node_summary_test_unknowns_source[] =
     "int f(int);\n"
     "void later(int);\n"
@@ -5786,6 +5965,7 @@ static bool node_facts_test_operators(const char* directory, uint32_t mode, uint
     NodeCensus census = { .shadow = &shadow };
     fflush(stdout);
     valid = valid && node_census_file(&census, path, options, option_count) && census.files == 1 && census.failures == 0;
+    // The warning tests retain q == q, q < q and the array's truth conversion in if (ga) on the graph path.
     // Each operator's records, those the kernel made, and of them those a class's loop made (the rest by a rule).
     static const struct
     {
@@ -5804,11 +5984,11 @@ static bool node_facts_test_operators(const char* directory, uint32_t mode, uint
         { CHECK_OP_REMAINDER, 1, 1, 1 },
         { CHECK_OP_SHIFT_LEFT, 2, 2, 1 },
         { CHECK_OP_SHIFT_RIGHT, 1, 1, 1 },
-        { CHECK_OP_LESS, 2, 1, 1 },
+        { CHECK_OP_LESS, 1, 1, 1 },
         { CHECK_OP_LESS_EQUAL, 1, 1, 1 },
         { CHECK_OP_GREATER, 1, 1, 1 },
         { CHECK_OP_GREATER_EQUAL, 1, 1, 1 },
-        { CHECK_OP_EQUAL, 4, 3, 1 },
+        { CHECK_OP_EQUAL, 3, 3, 1 },
         { CHECK_OP_NOT_EQUAL, 2, 2, 1 },
         { CHECK_OP_BIT_AND, 2, 2, 1 },
         { CHECK_OP_BIT_OR, 2, 2, 1 },
@@ -5818,12 +5998,12 @@ static bool node_facts_test_operators(const char* directory, uint32_t mode, uint
         { CHECK_OP_CONDITIONAL, 6, 5, 0 },
         { CHECK_OP_CAST, 12, 8, 8 },
         { CHECK_OP_ADDRESS, 7, 7, 7 },
-        { CHECK_OP_ASSIGN, 100, 97, 95 },
+        { CHECK_OP_ASSIGN, 98, 95, 93 },
         { CHECK_OP_COMMA, 1, 1, 0 },
         { CHECK_OP_SIZEOF, 3, 3, 0 },
         { CHECK_OP_ALIGNOF, 1, 1, 0 },
         { CHECK_OP_CONVERT, 1, 1, 1 },
-        { CHECK_OP_CONDITION, 6, 5, 4 },
+        { CHECK_OP_CONDITION, 5, 5, 4 },
         { CHECK_OP_PRE_INCREMENT, 1, 1, 1 },
         { CHECK_OP_PRE_DECREMENT, 2, 2, 2 },
         { CHECK_OP_POST_INCREMENT, 7, 7, 7 },
@@ -7098,6 +7278,7 @@ static void node_alone_test_scans(CheckTest* test)
 
 static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
 {
+    node_census_test_event_inventory(test);
     node_alone_test_scans(test);
     node_window_test_compile(test, false, false);
     node_window_test_compile(test, false, true);
@@ -7125,6 +7306,9 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
                       "node-census refuses nothing for warnings that are off by default");
     check_test_expect(test, ready && node_census_test_fixture(directory, "atomic.c", node_census_test_atomic, quiet, BUSTER_ARRAY_LENGTH(quiet), &system),
                       "node-census refuses atomic record accesses by type without refusing ordinary members or the whole unit");
+    char* subscripts[] = { "-nostdinc", "-Wchar-subscripts" };
+    check_test_expect(test, ready && node_census_test_fixture(directory, "common.c", node_census_test_common_expressions, subscripts, BUSTER_ARRAY_LENGTH(subscripts), &system),
+                      "node-census retains common warnings and accepts their quiet counterparts");
     check_test_expect(test, ready && node_census_test_fixture(directory, "defaults.c", node_census_test_defaults, quiet, BUSTER_ARRAY_LENGTH(quiet), &system),
                       "node-census refuses what warns without an option, by its test, with the default warnings alone");
     CheckTestFixtures character_storage = { .storage = arena_reserve(UINT64_C(1) << 20) };
@@ -7438,6 +7622,12 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     check_test_expect(test, ready && node_tests_test_fixture(directory, "atomic.c", node_census_test_atomic, quiet, BUSTER_ARRAY_LENGTH(quiet),
                                                              BUSTER_NODE_FRONT_AFTER, 2, 0, windowed_atomic),
                       "node-tests: at reader time atomic record accesses are refused by type");
+    const NodeTestsWindowed windowed_common = {
+        .expressions = 11, .decided = 11, .quiet = 2, .values = 3, .spared = 10, .direct = 10, .apart = 2,
+    };
+    check_test_expect(test, ready && node_tests_test_fixture(directory, "common.c", node_census_test_common_expressions, subscripts, BUSTER_ARRAY_LENGTH(subscripts),
+                                                             BUSTER_NODE_FRONT_AFTER, 5, 1, windowed_common),
+                      "both reader paths retain common expression warnings");
     check_test_expect(test, ready && node_tests_test_fixture(directory, "defaults.c", node_census_test_defaults, quiet, BUSTER_ARRAY_LENGTH(quiet),
                                                              BUSTER_NODE_FRONT_AFTER, 198, 28, windowed_defaults),
                       "node-tests: at reader time the tests refuse what warns without an option, with the default warnings alone");
@@ -7573,10 +7763,11 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     check_test_expect(test, written && node_tests_test_fixture(directory, "system.c", node_census_test_system, isystem, BUSTER_ARRAY_LENGTH(isystem),
                                                                BUSTER_NODE_FRONT_AFTER, 0, 0, windowed_system),
                       "node-tests: at reader time a system header's macros in a user's expression refuse nothing");
-    // C on the window: its own fixture's counts, each rule on both sides.
+    // C on the window: its own fixture's counts, each rule on both sides. Floating targets list four more joins
+    // (#2842): three whose exact integer/logical conversion sinks, and the conservative float-to-double case.
     static const NodeContextsExpected contexts_expected = {
         .expressions = 2536,
-        .decided = 2276,
+        .decided = 2272,
         .refused = 61,
         .strides = 241,
         .asked = 7,
@@ -7587,11 +7778,11 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
         .branched = 1722,
         .branched_roots = 523,
         .valued = 470,
-        .sunk = 18,
+        .sunk = 22,
         .commas = 224,
         .listed = {
             [BUSTER_NODE_CONTEXTS_REASON_CALL] = 44,
-            [BUSTER_NODE_CONTEXTS_REASON_LOGICAL] = 183,
+            [BUSTER_NODE_CONTEXTS_REASON_LOGICAL] = 187,
             [BUSTER_NODE_CONTEXTS_REASON_UPDATE] = 15,
             [BUSTER_NODE_CONTEXTS_REASON_COMMA] = 5,
             [BUSTER_NODE_CONTEXTS_REASON_DIVISION] = 2,
@@ -7679,13 +7870,13 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     check_test_expect(test, ready && node_rows_test_fixture(directory, "rows.c", node_rows_test_source, quiet, BUSTER_ARRAY_LENGTH(quiet), &rows_expected),
                       "node-rows: X's rows on the window make each shape's entries' kinds and classes as X does on T's columns, and list what they don't make");
     static const NodeRowsExpected rows_contexts_expected = {
-        .expressions = 2215,
-        .taken = 2194,
-        .entries = 20965,
+        .expressions = 2211,
+        .taken = 2191,
+        .entries = 20932,
         .listed_update = 0,
         .listed_branches = 5,
         .listed_conversion = 10,
-        .listed_floating = 6,
+        .listed_floating = 5,
         .written = 23354,
         .words = 537,
         .lines = 501,
@@ -7702,7 +7893,7 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
         },
         .numbered = 223,
         .steps = 1895,
-        .control_valued = 548,
+        .control_valued = 547,
         .chunks = 23,
     };
     check_test_expect(test, ready && node_rows_test_fixture(directory, "rows-contexts.c", node_contexts_test_source, quiet, BUSTER_ARRAY_LENGTH(quiet), &rows_contexts_expected),
@@ -7794,8 +7985,7 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     };
     check_test_expect(test, ready && node_rows_test_fixture(directory, "rows-values.c", node_rows_test_values_source, quiet, BUSTER_ARRAY_LENGTH(quiet), &rows_values_expected),
                       "node-rows: X's rows on the window make each entry's value as X does on T's columns: a line's field, a stride, a fixed number or its number in its expression");
-    // A summary's side facts on the window: its own fixture's, and a unit's with a function the return flow leaves
-    // unknown from a declaration on.
+    // Check summary facts for ordinary calls and source-ordered analyzer annotations.
     check_test_expect(test, node_summary_test_selectors(quiet, BUSTER_ARRAY_LENGTH(quiet), false) && node_summary_test_selectors(loud, BUSTER_ARRAY_LENGTH(loud), true),
                       "node-summary: a switch retains its selector type before promotion and the comparison catches every changed type");
     static const NodeSummaryExpected summary_expected = {
@@ -7804,8 +7994,8 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
         .program_references = 801,
         .listed = 808,
         .suspects = 222,
-        .unknowns = 5,
-        .stops = 74,
+        .unknowns = 0,
+        .stops = 76,
         .reduced = 141,
         .decided = 9,
         .conditions = 16,
@@ -7837,9 +8027,9 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
         .references = 15,
         .program_references = 14,
         .listed = 15,
-        .suspects = 15,
-        .unknowns = 5,
-        .stops = 2,
+        .suspects = 8,
+        .unknowns = 0,
+        .stops = 7,
         .reduced = 1,
         .decided = 0,
         .conditions = 2,
@@ -7852,7 +8042,7 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     };
     check_test_expect(test, ready && node_summary_test_fixture(directory, "summaries-unknowns.c", node_summary_test_unknowns_source, quiet, BUSTER_ARRAY_LENGTH(quiet),
                                                                &summary_unknowns_expected),
-                      "node-summary: in a unit with a function unknown from a declaration on, each call is asked a record at a time, and one after that declaration is unknown");
+                      "node-summary: in a unit with analyzer_noreturn, calls stop only where the declaration is visible");
     if (written)
     {
         unlink(header);
@@ -8037,7 +8227,7 @@ static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
     // The refusals that stand for a diagnostic of the walk's or of a pass after it, each beside a body that is taken; and
     // the two units that take no body for a member's mark and for a result's attribute on a type.
     NodeProducerExpected produced_silent = {
-        .reasons = { [NODE_PRODUCER_TAKEN] = 7, [NODE_PRODUCER_SAID] = 1, [NODE_PRODUCER_TOKEN] = 2, [NODE_PRODUCER_GATE] = 1, [NODE_PRODUCER_MACHINE] = 1,
+        .reasons = { [NODE_PRODUCER_TAKEN] = 5, [NODE_PRODUCER_SAID] = 1, [NODE_PRODUCER_TOKEN] = 2, [NODE_PRODUCER_GATE] = 1, [NODE_PRODUCER_MACHINE] = 3,
                      [NODE_PRODUCER_INITIALIZER] = 2,
                      [NODE_PRODUCER_LOUD] = 7 },
     };

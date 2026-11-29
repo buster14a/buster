@@ -17,6 +17,47 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The invalid-identifier UCN recovery continuation of #1447 and the
+transparent-union printer and `regparm` continuations of #1844 use original
+project code and fixtures, with changes to the lexer retaining its component
+terms below. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` is the external diagnostic,
+type-identity and generated-program oracle. At that revision,
+`clang/lib/Lex/Lexer.cpp`, `clang/lib/Lex/UnicodeCharSets.h`,
+`clang/lib/Frontend/TextDiagnostic.cpp`, `clang/lib/Frontend/DiagnosticRenderer.cpp`,
+`clang/lib/Edit/EditedSource.cpp`,
+`clang/lib/Sema/SemaChecking.cpp`, `clang/include/clang/CodeGen/CGFunctionInfo.h`
+and `clang/lib/CodeGen/CGCall.cpp` were consulted for recovery contexts,
+diagnostic edits, synthetic printer arguments and ABI arrangement identity. No upstream
+implementation, fixture or generated data is imported.
+
+The cached-include classification fix and original regression fixtures for
+#3613 use the project default terms. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` is the external behavioral oracle;
+its `clang/lib/Lex/HeaderSearch.cpp` was consulted for the distinction between
+directory searches and absolute lookups. No upstream implementation or test
+fixture is imported.
+
+The diagnostic fix-it ownership and insertion-line renderer, generated-spelling
+excerpts, macro edit-boundary mapping, declaration-time initializer macro
+visibility, header/directive repairs, Unicode-name correction metadata,
+range producers and original caret fixtures completing #2376 use
+the project default terms. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` is an external behavioral oracle.
+No upstream implementation or test fixture was imported for this continuation;
+the existing Unicode width tables retain their separately recorded terms.
+
+The remaining checker-gap implementations for #1447 (`format_matches`
+contracts, non-VLA invalid-record recovery, segment-address-space atomic/asm
+accesses and hard UCN diagnostics in inactive preprocessor groups), their
+private test helpers and original runtime fixtures use the project default
+terms. LLVM revision `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`'s
+`clang/lib/Sema/SemaDeclAttr.cpp` and `clang/lib/Sema/SemaChecking.cpp` were
+consulted for attribute validation, format compatibility and diagnostic
+behavior. Clang 23.1.4 at that revision is the external diagnostic and
+generated-program oracle. No upstream implementation, fixture or generated
+data is imported by these changes.
+
 The `-Wconstant-logical-operand` warning facts, their constant/type-query and
 checked-graph producers, and the original `constant_logical_*.c` driver fixtures
 (#2900) use the project default terms. Clang 23.1.4, LLVM revision
@@ -293,7 +334,7 @@ Paths below are relative to the repository root. "Default" means
 | `src/buster/compiler/x86_64_encoder.c`, `src/buster/compiler/x86_64_encoder_test.c` | Original encoder, handwritten form families and tests; Default. Tool-oracle and catalogue distinctions below. |
 | `src/buster/compiler/branch_sizing.c`, `src/buster/compiler/branch_sizing_benchmark.c`, [measurement evidence](https://github.com/buster14a/buster-performance/tree/a00d16e47b6f1090b8a0424ab0dd8cb4e6016713/docs/measurements/x86-lengths-2026-10-23/) | Original branch-sizing integration, lengths-only SIMD implementation, scalar reference, tests, timing and scaling harnesses, and generated observations for #305; Default. Existing repository generators supply the inputs. AMD's Zen 5 guide supplies architectural guidance, not copied implementation. Clang, GNU as and Linux perf run externally; no tool implementation or external fixture corpus is imported. The measurement record identifies source revisions, compiler/CPU identities, exact commands, hashes and qualification limits. |
 | `src/buster/compiler/x86_semantics.c`, `src/buster/compiler/x86_semantics_test.c`, `src/buster/compiler/x86_semantics_benchmark.c`, `docs/x86-semantics.md` | Original form-effects tables, immediate contracts, form choice, tests, benchmark and documentation; Default. Intel and AMD manuals supply architectural facts, not copied implementation. The existing encoder catalogue and branch-sizing generator are reused; original fixtures execute on the processor, and GNU as runs externally as a byte oracle. The benchmark's measurement helpers are original to the module. No external implementation or fixture corpus is imported. |
-| `src/buster/compiler/assembler.c`, `src/buster/compiler/assembler_words.c`, `src/buster/compiler/assembler_test.c`, `src/buster/compiler/assembler_benchmark.c`, `src/buster/compiler/x86_match.c`, `docs/assembler.md` | Original assembly frontend, register classifier, matcher, tests, benchmark and documentation; Default. Encoder form facts and the project's validation and ELF interfaces are reused. GNU as and Clang run externally on original fixtures; their implementation is not imported. uops.info supplies measured instruction costs. The digit pair/quartet multiply-add reduction is implemented from the arithmetic, without copied source. |
+| `src/buster/compiler/assembler.c`, `src/buster/compiler/assembler_words.c`, `src/buster/compiler/assembler_test.c`, `src/buster/compiler/assembler_benchmark.c`, `src/buster/compiler/x86_match.c`, `docs/assembler.md` | Original assembly frontend, register classifier, matcher, tests, benchmark and documentation; Default. Encoder form facts and the project's validation and ELF interfaces are reused. GNU as and Clang run externally on original fixtures; their implementation is not imported. uops.info supplies measured instruction costs. The digit pair/quartet multiply-add reduction is implemented from the arithmetic, without copied source. The string scan's escaped-byte mask uses the published odd-backslash-run addition (as described for simdjson), written here from the method, not copied. |
 | `src/buster/compiler/assembler_sections.c`, `src/buster/compiler/assembler_cfi.c`, `src/buster/compiler/assembler_lines.c`, `src/buster/compiler/assembler_compat_test.c`, `src/buster/compiler/assembler_corpus_test.c`, `src/buster/compiler/assembler_programs_test.c`, `examples/assembler/compiler-corpus.c`, `examples/assembler/compiler-caller.c`, `examples/assembler/program-floating.c`, `examples/assembler/program-storage.c`, `examples/assembler/program-strings.c`, `examples/assembler/program-switch.c`, `examples/assembler/program-gather.c` | Original GNU assembly section/CFI adapters, differential fixtures and independent executable/unwind corpus, and #1115's original whole-program corpus, whose assembly GCC and Clang generate at test time (GCC 13.3 and Clang 23.1.5 when it was written) and whose objects GNU as's are compared with; Default. GNU as documentation and observed output supply syntax/encoding behavior; ELF and DWARF describe format facts. GCC 16.2.1 and Clang 23.1.1 generate assembly at test time from the original C corpus, and GNU as runs externally as its object oracle. No external implementation or fixture corpus is incorporated. #1115's line table (`assembler_lines.c`: `.file N`, `.loc` and view numbers) follows GNU as's behavior, read from binutils 2.42's and 2.47's `gas/dwarf2dbg.c` and `gas/as.c` (GPL-3.0-or-later, read for behavior only) and checked against GNU as's objects; none of their code or text is incorporated. Its `.debug_frame` (`assembler_cfi.c`, `.cfi_sections`) likewise follows GNU as's behavior, read from binutils 2.42's and 2.47's `gas/dw2gencfi.c` (GPL-3.0-or-later, read for behavior only) and checked against GNU as's objects, with none of its code or text incorporated. The recovered syntax/corpus work is this same repository's original stopped #233 attempt; its source and recovery boundaries are recorded with the qualification evidence. |
 | `src/buster/compiler/x86_zen5.c`, `src/buster/compiler/x86_zen5_measure.c`, `src/buster/compiler/x86_zen5_test.c`, `docs/x86-zen5.md`, [measurement evidence](https://github.com/buster14a/buster-performance/tree/a00d16e47b6f1090b8a0424ab0dd8cb4e6016713/docs/measurements/x86-zen5-2026-10-22/) | Original partial instruction-cost model, C microbenchmark generator, tests and hardware observations; Default. Inputs are this repository's encoder forms and original operand fixtures executed on the owner's Ryzen 7 9700X. No external timing dataset or benchmark implementation is imported. Clang and Linux perf are external tools; PMCx0C1 is the architectural retired-macro-op event, not executed micro-ops. The guide records the generation procedure and evidence. |
 | `src/buster/compiler/x86_target.c`, `src/buster/compiler/x86_target_forms.c`, `src/buster/compiler/x86_target_test.c`, `docs/x86-target.md` | Original target policy, form requirement rows, tests, benchmark and documentation; Default. CPUID fields and psABI levels are architectural facts. Macro/profile and builtin-query data were checked against Clang 23.1.3; the live tests rerun Clang as an external oracle. LLVM's target parser, target macro and host-detection sources were consulted for behavior, not copied. The existing encoder's original form-family macros are reused. Sources and reproduction are recorded in `docs/x86-target.md`. |
@@ -367,6 +408,7 @@ Paths below are relative to the repository root. "Default" means
 | `src/buster/compiler/c_parser_binding_trace.c`, `src/buster/compiler/c_parser_bindings.c`, `src/buster/compiler/c_parser_bindings_test.c`, `src/buster/compiler/c_parser_bindings_benchmark.c` | Original parser-to-binding source-event adapter, declaration columns, scope fixtures, seeded source generator and source benchmark; Default. Existing project grammar, arenas and original binding benchmark helpers are reused. Clang is an external acceptance oracle. SQLite 3.53.4, Zig 0.14.1 libc and c-testsuite at `5c7275656d751de0e68b2d340a95b5681858ed07` are external validation inputs, read at run time and not incorporated; input identities are recorded in `docs/c-bindings.md`. |
 | `build.sh`, `.gitignore`, `.gitattributes`, `.github/workflows/9700x.yml` | Original build/configuration; Default. The referenced GitHub action runs externally and is not vendored. |
 | `.github/actions/vector-runtime/`, `tests/ci/vector-runtime.cjs`, and the request accounting in `tools/ci/vector-draw.sh` and `tests/ci/vector-draw.sh` | Original same-run artifact protocol glue, bounded REST reads, request ledgers and offline fixtures for #2309; Default. The runtime token and Results service contracts were read in actions/runner `8cfa1049f86781d141056082d73802d56cd2b433` and actions/toolkit `0c3a9c332b678ff1e776f93d728a4ad279803abe`, with exact source URLs in the action header. No runner/toolkit implementation, package or generated client is copied or vendored. JavaScript is confined to the Node action runtime that receives GitHub's artifact credentials. |
+| `tools/performance/dev.sh`, `paths.sh`, `function.py` and their profiling guide | Original developer tools, Default. GNU binutils, perf, LLVM tools and the optional [XED-to-XML](https://github.com/andreas-abel/XED-to-XML) Python binding run externally. The user-supplied [uops.info measurement XML](https://uops.info/xml.html) is external data. |
 | `CMakeLists.txt`, `CMakePresets.json`, `cmake/*.cmake`, `tools/ci/build_regression.c`, `tools/ci/setup-build-tools.sh`, `.github/workflows/build.yml` | Original CMake build description, presets, post-link/print/call-graph scripts, regression checks and tool staging for #1182; Default. They use CMake's and Ninja's documented interfaces; no CMake module or third-party build code is copied. CI downloads the official CMake 4.4.3 and Ninja 1.13.2 releases, verified by SHA-256, as external tools; they are not vendored. |
 | `tools/allcore/allcore.c`, `docs/commands/all-core.md` | Original all-core gauge for #2536's step 0: a cohort runner, CPU-wide cycle sampling read from the kernel's perf_event ring buffers, ELF symbol anchors of the stage clock, and the stage and whole-compile reductions; Default. Its runner and reductions adapt the measurement record's own first-party `allcore.c` ([buster-performance at `eaa710db`](https://github.com/buster14a/buster-performance/blob/eaa710db255e42520666aaea225b142aa74a2bde/docs/measurements/all-core-design-672-2026-11-12/scripts/tools/allcore.c), the same author and terms); the `perf_event_open` ABI and the ELF layouts are Linux's and System V's interfaces, from the system's headers. No external implementation is copied. |
 | `tools/codegen/split.c`, `tools/codegen/split_bitcode.cpp` | Original order-preserving partition of a unit's optimized module for parallel native generation; Default. They use LLVM's documented C API and, for the bitcode writer's use-list-order argument the C API lacks, its C++ `WriteBitcodeToFile`; the installed LLVM libraries are external build dependencies, not vendored, and no LLVM implementation is copied. |
@@ -384,6 +426,7 @@ Paths below are relative to the repository root. "Default" means
 | `AGENTS.md`, `CLAUDE.md`, `docs/coding-style.md` | Original project/contributor guidance; Default. The style adapts conventions, not a grant to import old compiler code. |
 | `docs/c-lexer.md`, `docs/x86-64-encoder.md`, `docs/object-writer-and-linker.md`, `docs/c-refinement.md`, `docs/c-preprocessor.md` | Original design/measurement reports; Default. Referenced tools, articles and measurements are distinguished from vendored source. |
 | [measurement evidence](https://github.com/buster14a/buster-performance/tree/a00d16e47b6f1090b8a0424ab0dd8cb4e6016713/docs/measurements/header-replay-2026-10-23/) | Original isolated header transcript experiment, C batch/equivalence/guarded-tail probes, fixtures, run glue and observations for #111; Default. Its patches apply to the identified Buster revision, and generated inputs use this project's #109 generator with seed 111. musl 1.2.5, Lua 5.4.8, Zig's libc corpus and installed Clang/system headers are external runtime inputs, not imported source or fixtures. The record separates local diagnostic checks from locked 9700X qualification. No external implementation or corpus is vendored. |
+| `tools/ci/compile-count.c`, `tools/ci/compile-count.sh`, `tools/ci/compile-count/*.txt`, `tests/ci/compile-count.sh` and "The compile's count before the merge" in `docs/commands/ci.md` | Original reader of clang's raw profile, verdict, build-and-count script, statement files, fixtures and documentation for #2850; Default. The raw profile (version 11) is read as an external data format: its header's first words and its sections' order as LLVM's "Instrumentation Profile Format" documentation gives them, and its header's length and record layout from files that the official clang 23.1.4 release's instrumented programs wrote. No LLVM or compiler-rt source is copied; clang and its profile runtime run externally. The self-test embeds one generated file of 368 bytes: the raw profile that release's `-O0 -fprofile-instr-generate` build of the 17-line original program in the test's comment wrote on x86-64 Linux, which holds that program's counters, its functions' hashes and compressed names, and that run's addresses. |
 | `README.md`, `LICENSING.md`, `CONTRIBUTING.md`, this file | Original adoption documentation; Default, except quoted upstream notices retain their terms. |
 | `LICENSE`, `DCO`, `LICENSES/*` | Retained legal/attribution texts; their own terms. These are not original project prose. |
 
@@ -608,6 +651,15 @@ it is not presented as a recovered original checkout identifier. Both the
 referenced interface and inspected implementation have the same MIT grant.
 
 ## Encoder, tools and other generated material
+
+The runtime-fixture follow-up (#3629) relocates original test literals and
+metadata from the compiler's checker, driver, preprocessor and IR parser tests
+at `8e4d32879e17b7d9548cad54257a2f8461328366` into `tests/`. The extracted sources,
+expected text and catalogs keep the project's `Apache-2.0 WITH LLVM-exception`
+terms. Host Clang 23.1.4 was used to dump the existing C literals for byte
+comparison, and remains an external test oracle. No upstream implementation,
+fixture or new external corpus was imported. Existing notices and provenance
+for other runtime fixtures remain unchanged.
 
 [PR #14](https://github.com/buster14a/buster/pull/14), introducing the
 encoder in `55f05ac`, explicitly records that no code was copied from

@@ -30,6 +30,14 @@ _Static_assert(BUSTER_TIER1_ACCESS_DIRECT == BUSTER_TIER0_ACCESS_DIRECT && BUSTE
                "Tier 1 reads Tier 0's access column");
 _Static_assert(BUSTER_TIER1_EMIT_LITERAL == BUSTER_EMITTED_LITERAL, "Tier 1's literals' targets are the emitted code's (#2744)");
 
+// #3641's runtime vector construction uses the existing EVEX lane inserts, splats and width changes. Preserve the
+// memory construction at narrower output targets, where those operations would introduce a selection refusal.
+static bool check_tier1_vector_construction(uint64_t features)
+{
+    const uint64_t required = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512BW) | BUSTER_X86_FEATURE(AVX512DQ) | BUSTER_X86_FEATURE(AVX512VL);
+    return (features & required) == required;
+}
+
 // The emitter's nested cause domains, indexed by Tier1EmitCause. The public emitter error wraps these; the outcome
 // keeps the nested cause and error too, and the full table is regression-tested below (test-check-lanes).
 static const CheckTier1Cause check_tier1_emission_causes[] = {
@@ -65,7 +73,8 @@ static CheckTier1Outcome check_tier1_failure(CheckTier1Stage stage, CheckTier1Ca
     switch (cause)
     {
         case CHECK_TIER1_CAUSE_ADMISSION:
-            category = error == BUSTER_CHECK_TIER1_NAKED || error == BUSTER_CHECK_TIER1_RETURNS_TWICE ? CHECK_TIER1_UNSUPPORTED : category;
+            category = error == BUSTER_CHECK_TIER1_NAKED || error == BUSTER_CHECK_TIER1_RETURNS_TWICE || error == BUSTER_CHECK_TIER1_GUARDED ||
+                               error == BUSTER_CHECK_TIER1_TRACKED ? CHECK_TIER1_UNSUPPORTED : category;
             break;
         case CHECK_TIER1_CAUSE_IR:
             category = error == IR_ERROR_UNSUPPORTED ? CHECK_TIER1_UNSUPPORTED : error == IR_ERROR_MEMORY || error == IR_ERROR_LIMIT ? CHECK_TIER1_RESOURCE_FAILURE : category;
@@ -410,8 +419,8 @@ _Static_assert(BUSTER_CHECK_TIER1_UNROLL_OUTCOMES == IR_UNROLL_OUTCOME_COUNT, "a
 // The pipeline's last steps on `function`, whose columns the lane owns: #2592's operand sink, in place, and the optimizer
 // (SCCP, dead-code removal, CFG cleanup and its merges as --tier1-passes= leaves them), whose function goes to `output`
 // and its verified analysis to `analyses` under `revision`. check_tier1_passes ends with them, and so does a candidate's
-// own code that the unroller changed after its summary (check_tier1_unroll_own).
-static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunction* function, bool scalar, bool certify, const CheckTier1Fault* fault, Arena* output, Arena* analyses,
+// own code that unrolling or COPY pairing changed after its summary (check_tier1_finish_own).
+static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunction* function, bool verified, bool certify, const CheckTier1Fault* fault, Arena* output, Arena* analyses,
                                                    IrVerifiedRevision* revision, CheckTier1Passes* passes)
 {
     Arena* scratch = &lane->scratch;
@@ -442,8 +451,10 @@ static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunct
         IrOptimizeOptions options = ir_optimize_options();
         options.passes = (on & (BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE)) | BUSTER_IR_OPTIMIZE_LAYOUT |
                         BUSTER_IR_OPTIMIZE_IDENTITY | ((on & BUSTER_CHECK_TIER1_PASS_MEMORY) != 0 ? BUSTER_IR_OPTIMIZE_MEMORY : 0);
-        options.scalar = scalar;
-        const IrCheck check = ir_optimize_verified(function, output, analyses, scratch, options, revision, &passes->optimized, &passes->analysis);
+        // Promotion checks its result with dominance. Each step either retains a proof of this exact
+        // revision or invalidates it. A new sink order and --verify both require fresh preparation.
+        const IrCheck check = ir_optimize_verified_path(function, output, analyses, scratch, options, revision, &passes->optimized, &passes->analysis,
+                                                       verified && !certify && passes->sunk == 0);
         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
         outcome.dominance_checked = check.dominance_checked;
         outcome.operation = check.instruction < function->instruction_count ? function->op[check.instruction] : IR_OP_COUNT;
@@ -457,7 +468,7 @@ static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunct
 // `revision`. A function's own pipeline runs them (check_tier1_compile) and so does a candidate's summary, once for the
 // unit (c_check_tier1_inline.c's check_tier1_inline_build), whose callers copy its result and whose own code goes on
 // from it. The outcome is the first failing pass's, as check_tier1_step classifies it.
-static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTier1PassesInput* input, const X86Target* target, bool scalar, bool certify, const CheckTier1Fault* fault,
+static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTier1PassesInput* input, const X86Target* target, bool certify, const CheckTier1Fault* fault,
                                             Arena* promotion, Arena* output, Arena* analyses, IrVerifiedRevision* revision, CheckTier1Passes* passes)
 {
     *passes = (CheckTier1Passes){ 0 };
@@ -480,8 +491,9 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
     if (vectors && !input->numbered)
     {
         IrGvnOptions options = ir_gvn_options();
-        options.scalar = scalar;
+        options.apply_only = true;
         options.vectors = true;
+        options.validated = input->verified;
         if (!check_tier1_lane_reserve(lane, 0))
         {
             outcome = check_tier1_step(CHECK_TIER1_RESOURCE, CHECK_TIER1_CAUSE_ARENA, BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, NULL);
@@ -594,6 +606,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         outcome.operation = check.instruction < promoted.instruction_count ? promoted.op[check.instruction] : IR_OP_COUNT;
         stage = outcome.stage;
     }
+    bool verified = !certify && !wide.split;
     // The 128-bit integers' frame objects in registers (#3299): the checker gives an __int128 local, parameter and
     // temporary a 16-byte object, which the lowering copies by 8-byte pieces and reads and writes whole, so that promotion
     // keeps it in memory and each operation's value went through its slot. The split makes every access of such an object
@@ -609,7 +622,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
     if (stage == CHECK_TIER1_COMPILED && wide.split)
     {
         IrSroaOptions options = ir_sroa_options();
-        options.scalar = scalar;
         options.simd = true;
         options.flagged = true;
         IrSroaResult fields = { 0 };
@@ -636,13 +648,14 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
         stage = outcome.stage;
         wide.function = stage == CHECK_TIER1_COMPILED ? pieces.function : wide.function;
+        verified &= !pieces.split;
     }
     if (stage == CHECK_TIER1_COMPILED)
     {
         // The lane owns these columns, including the borrowed promoted columns when no wide split was needed.
         // No later consumer reads their old operands and no analysis revision has been published. Simplify before
         // optimizer preparation builds uses, then let its DCE and final SSA verification consume the new operands.
-        ir_truth_simplify(&wide.function);
+        ir_truth_simplify_rules(&wide.function, false, &verified);
     }
     if (stage == CHECK_TIER1_COMPILED)
     {
@@ -657,6 +670,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         if (stage == CHECK_TIER1_COMPILED && threaded.rounds != 0)
         {
+            verified = false;
             wide.function = threaded.function;
             ir_truth_simplify(&wide.function);
         }
@@ -671,6 +685,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
         stage = outcome.stage;
         wide.function = stage == CHECK_TIER1_COMPILED ? converted.function : wide.function;
+        verified &= converted.regions == 0;
     }
     // #3298's switches whose arms only give constants (ir_switch_table.c): the dispatch's jump table holds the constants
     // and the dispatch loads its value, in steps[6] with if-conversion's result, whose arms it then leaves to the
@@ -685,6 +700,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         wide.function = stage == CHECK_TIER1_COMPILED ? switched.function : wide.function;
         passes->table_values = stage == CHECK_TIER1_COMPILED ? switched.values : NULL;
         passes->tables_converted = stage == CHECK_TIER1_COMPILED ? switched.converted : 0;
+        verified &= switched.converted == 0;
     }
     // --tier1-passes=+numbering (#2719's measurement): the solver on the promoted function under the pressure policy
     // (IrGvnOptions.pressure), in steps[13], after if-conversion and before LICM, where it sees the values promotion made
@@ -700,7 +716,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         else
         {
             IrGvnOptions options = ir_gvn_options();
-            options.scalar = scalar;
+            options.apply_only = true;
             options.pressure = true;
             options.validated = true;
             IrGvnResult numbered_ssa = { 0 };
@@ -711,6 +727,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
             outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
             wide.function = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? numbered_ssa.function : wide.function;
             passes->gvn_removed += check.error == IR_OK ? numbered_ssa.removed : 0;
+            verified |= check.error == IR_OK && check.dominance_checked;
         }
         stage = outcome.stage;
     }
@@ -742,6 +759,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
             outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
             outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
             wide.function = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? moved.function : wide.function;
+            verified |= check.error == IR_OK && check.dominance_checked;
             passes->licm_moved = check.error == IR_OK ? moved.moved : 0;
         }
         stage = outcome.stage;
@@ -758,6 +776,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
         stage = outcome.stage;
         wide.function = stage == CHECK_TIER1_COMPILED && vectorized.changed ? vectorized.function : wide.function;
+        verified &= !vectorized.changed;
         const uint32_t counts[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS] = {
             vectorized.loops,
             vectorized.vectorized,
@@ -784,6 +803,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
         stage = outcome.stage;
         wide.function = stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? unrolled.function : wide.function;
+        verified &= unrolled.outcomes[IR_UNROLL_UNROLLED] == 0;
         for (uint32_t k = 0; check.error == IR_OK && k < IR_UNROLL_OUTCOME_COUNT; k += 1)
         {
             passes->unroll_outcomes[k] = (uint16_t)(unrolled.outcomes[k] < UINT16_MAX ? unrolled.outcomes[k] : UINT16_MAX);
@@ -810,39 +830,75 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         passes->pre_blocks = schedule_stats.segments;
         passes->pre_moved = schedule_stats.moved;
+        verified = false;
+    }
+    // #2818: only pieces that survived SROA/promotion are widened, before the sink and final DCE/verification.
+    // A cached summary stays scalar for its callers' SROA; its own code pairs in check_tier1_finish_own.
+    if (stage == CHECK_TIER1_COMPILED && !input->summary)
+    {
+        uint32_t copy_pairs = 0;
+        const IrError error = ir_copy_pair(&wide.function, scratch, &copy_pairs);
+        outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, BUSTER_IR_NONE, 0, NULL);
+        stage = outcome.stage;
+        verified &= copy_pairs == 0;
     }
     if (stage == CHECK_TIER1_COMPILED)
     {
-        outcome = check_tier1_sink_optimize(lane, &wide.function, scalar, certify, fault, output, analyses, revision, passes);
+        outcome = check_tier1_sink_optimize(lane, &wide.function, verified, certify, fault, output, analyses, revision, passes);
     }
     return outcome;
 }
 
 
-// A candidate's own code from its summary (#2541) under --tier1-passes=+unroll (#2755): the summary skipped the unroller,
-// so that its callers' expansions unroll what they expand once and its size (which their decisions read) is the loop's
-// own. Its own code takes the unroller here, on the summary's optimized function (left as it is: the copy is in
-// steps[11]), and where a loop unrolled, the sink and the optimizer again, into steps[2] and steps[3] under a revision
-// of their own. Rerunning the whole pipeline instead (no summary) made -c of sqlite3.c 23% slower.
-static CheckTier1Outcome check_tier1_unroll_own(CheckTier1Lane* lane, bool scalar, bool certify, const CheckTier1Fault* fault, IrVerifiedRevision* revision, CheckTier1Passes* passes)
+// A candidate's own code from its summary (#2541): the summary skipped --tier1-passes=+unroll (#2755), so its callers
+// unroll what they expand once and its size remains the loop's own. It also skipped COPY pairing (#2818), so callers'
+// SROA still sees scalar pieces. The summary stays immutable: the unroller owns its columns in steps[11]; otherwise
+// only a function with marked i64 load candidates copies the columns that pairing and sinking change into steps[6].
+// A changed function takes the sink and final optimizer into steps[2]/steps[3] under its own revision. Rerunning the
+// whole pipeline instead (no summary) made -c of sqlite3.c 23% slower.
+static CheckTier1Outcome check_tier1_finish_own(CheckTier1Lane* lane, bool certify, const CheckTier1Fault* fault, IrVerifiedRevision* revision, CheckTier1Passes* passes)
 {
-    IrUnrollOptions options = ir_unroll_options();
-    IrUnrollResult unrolled = { 0 };
-    const IrCheck check = ir_optimize_unroll(&passes->optimized.function, &lane->steps[11], &lane->scratch, options, &unrolled);
-    const IrError error = check.error == IR_ERROR_UNSUPPORTED ? IR_OK : check.error;
-    CheckTier1Outcome outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
-    for (uint32_t k = 0; check.error == IR_OK && k < IR_UNROLL_OUTCOME_COUNT; k += 1)
+    IrFunction function = passes->optimized.function;
+    bool changed = false;
+    CheckTier1Outcome outcome = check_tier1_step(CHECK_TIER1_COMPILED, CHECK_TIER1_CAUSE_IR, 0, BUSTER_IR_NONE, 0, NULL);
+    if ((check_tier1_passes_on(lane) & BUSTER_CHECK_TIER1_PASS_UNROLL) != 0)
     {
-        passes->unroll_outcomes[k] = (uint16_t)(unrolled.outcomes[k] < UINT16_MAX ? unrolled.outcomes[k] : UINT16_MAX);
+        const IrUnrollOptions options = ir_unroll_options();
+        IrUnrollResult unrolled = { 0 };
+        const IrCheck check = ir_optimize_unroll(&function, &lane->steps[11], &lane->scratch, options, &unrolled);
+        const IrError error = check.error == IR_ERROR_UNSUPPORTED ? IR_OK : check.error;
+        outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
+        for (uint32_t k = 0; check.error == IR_OK && k < IR_UNROLL_OUTCOME_COUNT; k += 1)
+        {
+            passes->unroll_outcomes[k] = (uint16_t)(unrolled.outcomes[k] < UINT16_MAX ? unrolled.outcomes[k] : UINT16_MAX);
+        }
+        passes->unroll_copies = check.error == IR_OK ? unrolled.copies : 0;
+        passes->unroll_reductions = check.error == IR_OK ? unrolled.reductions : 0;
+        passes->unroll_added = check.error == IR_OK ? unrolled.added : 0;
+        changed = check.error == IR_OK && unrolled.outcomes[IR_UNROLL_UNROLLED] != 0;
+        function = changed ? unrolled.function : function;
     }
-    passes->unroll_copies = check.error == IR_OK ? unrolled.copies : 0;
-    passes->unroll_reductions = check.error == IR_OK ? unrolled.reductions : 0;
-    passes->unroll_added = check.error == IR_OK ? unrolled.added : 0;
-    if (outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK && unrolled.outcomes[IR_UNROLL_UNROLLED] != 0)
+    if (outcome.stage == CHECK_TIER1_COMPILED && ir_copy_pair_candidates(&function))
     {
-        IrFunction function = unrolled.function;
+        if (!changed)
+        {
+            Tier1ScheduleIrOriginal copy = { 0 };
+            const bool copied = tier1_schedule_ir_copy(&function, &lane->steps[6], &copy);
+            outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, copied ? IR_OK : IR_ERROR_MEMORY, BUSTER_IR_NONE, 0, NULL);
+            function = copied ? copy.function : function;
+        }
+        if (outcome.stage == CHECK_TIER1_COMPILED)
+        {
+            uint32_t copy_pairs = 0;
+            const IrError error = ir_copy_pair(&function, &lane->scratch, &copy_pairs);
+            outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, BUSTER_IR_NONE, 0, NULL);
+            changed |= copy_pairs != 0;
+        }
+    }
+    if (outcome.stage == CHECK_TIER1_COMPILED && changed)
+    {
         *revision = (IrVerifiedRevision){ 0 };
-        outcome = check_tier1_sink_optimize(lane, &function, scalar, certify, fault, &lane->steps[2], &lane->steps[3], revision, passes);
+        outcome = check_tier1_sink_optimize(lane, &function, false, certify, fault, &lane->steps[2], &lane->steps[3], revision, passes);
     }
     return outcome;
 }
@@ -874,6 +930,21 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     if (stage == CHECK_TIER1_COMPILED && function->calls_returns_twice)
     {
         outcome = check_tier1_failure(CHECK_TIER1_LOWERING, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_RETURNS_TWICE, UINT32_MAX, 0);
+        stage = outcome.stage;
+    }
+    // So is a function the stack protector guards (#3558, Tier0Function.stack_protector): Tier 1's frame has no guard yet,
+    // and Tier 0's does.
+    if (stage == CHECK_TIER1_COMPILED && function->stack_protector == BUSTER_TIER0_GUARD_ON)
+    {
+        outcome = check_tier1_failure(CHECK_TIER1_LOWERING, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_GUARDED, UINT32_MAX, 0);
+        stage = outcome.stage;
+    }
+    // So is a function whose indirect branches' targets are marked (#3570, Tier0Function.branch_tracking) where it has
+    // labels (a label's address, a jump table) or calls __builtin_setjmp: Tier 0 marks them (tier0_mark_branches), and
+    // Tier 1's code has no marks yet. Its entry's endbr64 is the emission's, either tier's.
+    if (stage == CHECK_TIER1_COMPILED && function->branch_tracking && (function->label_count != 0 || function->returns_twice))
+    {
+        outcome = check_tier1_failure(CHECK_TIER1_LOWERING, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_TRACKED, UINT32_MAX, 0);
         stage = outcome.stage;
     }
     // A candidate whose summary is ready (#2541, c_check_tier1_inline.c's check_tier1_inline_own) goes on from it to
@@ -955,13 +1026,18 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             lowered_verified = false;
         }
     }
-    if (stage == CHECK_TIER1_COMPILED && !own && !sroa && ((!expanding && lowered.parameter_passed != 0) || scalar_arguments != 0))
+    // #3641: a non-inlined body's vector literals need the same construction pass as an expanded body. The source's
+    // vector flag excludes COPY's synthetic vector pieces, and functions without slots have no private construction.
+    const bool vector_construction = check_tier1_vector_construction(target->features);
+    const bool vector_slots = stage == CHECK_TIER1_COMPILED && !own && !sroa && !expanding && vector_construction &&
+                              function->vectors && lowered.slot_count != 0 && ir_function_has_vectors(&lowered);
+    if (stage == CHECK_TIER1_COMPILED && !own && !sroa && ((!expanding && lowered.parameter_passed != 0) || scalar_arguments != 0 || vector_slots))
     {
         IrSroaOptions options = ir_sroa_options();
-        options.scalar = scalar;
         options.simd = true;
         options.flagged = true;
         options.widen = true;
+        options.construct = vector_construction;
         IrSroaResult split = { 0 };
         const IrCheck check = ir_optimize_sroa(&lowered, &lane->steps[5], scratch, options, &split);
         const IrError error = check.error == IR_ERROR_UNSUPPORTED ? IR_OK : check.error;
@@ -982,10 +1058,10 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     if (stage == CHECK_TIER1_COMPILED && sroa)
     {
         IrSroaOptions options = ir_sroa_options();
-        options.scalar = scalar;
         options.simd = true;
         options.flagged = true;
         options.widen = true;
+        options.construct = vector_construction;
         IrSroaResult split = { 0 };
         const IrCheck check = ir_optimize_sroa(&lowered, &lane->steps[8], scratch, options, &split);
         const IrError error = check.error == IR_ERROR_UNSUPPORTED ? IR_OK : check.error;
@@ -1027,7 +1103,8 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
     if (stage == CHECK_TIER1_COMPILED && gvn)
     {
         IrGvnOptions options = ir_gvn_options();
-        options.scalar = scalar;
+        options.apply_only = true;
+        options.validated = lowered_verified;
         const IrCheck check = ir_optimize_gvn(&lowered, &lane->steps[7], scratch, options, &gvn_result);
         outcome = check_tier1_step(CHECK_TIER1_VALUE_NUMBERING, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
         outcome.dominance_checked = check.dominance_checked;
@@ -1051,7 +1128,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .tables = tables,
             .table_count = table_count,
         };
-        outcome = check_tier1_passes(lane, &input, target, scalar, certify, fault, &lane->steps[1], &lane->steps[2], &lane->steps[3], &revision, &passes);
+        outcome = check_tier1_passes(lane, &input, target, certify, fault, &lane->steps[1], &lane->steps[2], &lane->steps[3], &revision, &passes);
         stage = outcome.stage;
         inlined_calls = passes.unexpanded ? 0 : inlined_calls;
     }
@@ -1062,12 +1139,9 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         revision.number = 1;
         passes.analysis.owner = &revision;
         passes.analysis.revision = revision.number;
-        // --tier1-passes=+unroll (#2755): the summary skipped the unroller; its own code takes it here.
-        if ((on & BUSTER_CHECK_TIER1_PASS_UNROLL) != 0)
-        {
-            outcome = check_tier1_unroll_own(lane, scalar, certify, fault, &revision, &passes);
-            stage = outcome.stage;
-        }
+        // The summary skipped unrolling and COPY pairing; only its own code takes these final steps.
+        outcome = check_tier1_finish_own(lane, certify, fault, &revision, &passes);
+        stage = outcome.stage;
     }
     const IrVerifiedAnalysis analysis = passes.analysis;
     const uint32_t pre_blocks = passes.pre_blocks;
@@ -1130,7 +1204,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .sources = sources,
         };
         uint32_t node = BUSTER_IR_NONE;
-        Tier1EmitError error = tier1_emit_function(&plan, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
+        Tier1EmitError error = tier1_emit_function_cfg(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
         bool forced_nested = false;
         if (error == TIER1_EMIT_OK && fault != NULL && fault->stage == CHECK_TIER1_EMISSION && fault->cause != CHECK_TIER1_CAUSE_EMISSION)
         {
@@ -1181,12 +1255,15 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             v += 1;
         }
     }
-    // Each label's first record, where the emission defines its symbol (#789).
-    uint32_t* labels = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)emitted.label_count + 1) : 0;
+    // Each label's first record, where the emission defines its symbol (#789). The asm bodies' labels follow the C
+    // labels, so one contiguous span protects both sets during post-allocation scheduling (#2351).
+    const uint64_t label_count = (uint64_t)emitted.label_count + emitted.asm_label_count;
+    uint32_t* labels = stage == CHECK_TIER1_COMPILED && label_count <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, label_count + 1) : 0;
+    uint32_t* asm_names = stage == CHECK_TIER1_COMPILED && emitted.asm_label_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, emitted.asm_label_count) : 0;
     // Its frame's events (#1056); with -g, source/storage ranges are published only after final record scheduling.
     EmissionFrameEvent* frames = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, EmissionFrameEvent, (uint64_t)emitted.frame_event_count + 1) : 0;
     if (stage == CHECK_TIER1_COMPILED && (records == 0 || branches == 0 || targets == 0 || references == 0 || labels == 0 || frames == 0 ||
-                                          (emitted.literal_count != 0 && literals == 0) || !values_copied))
+                                          (emitted.literal_count != 0 && literals == 0) || (emitted.asm_label_count != 0 && asm_names == 0) || !values_copied))
     {
         arena_pop_to(output, mark);
         outcome = check_tier1_failure(CHECK_TIER1_PUBLICATION, CHECK_TIER1_CAUSE_ARENA, BUSTER_CHECK_TIER1_ARENA_OUTPUT, BUSTER_IR_NONE, 0);
@@ -1216,6 +1293,11 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         if (emitted.label_count != 0)
         {
             memcpy(labels, emitted.label_records, (uint64_t)emitted.label_count * sizeof(uint32_t));
+        }
+        if (emitted.asm_label_count != 0)
+        {
+            memcpy(labels + emitted.label_count, emitted.asm_label_records, (uint64_t)emitted.asm_label_count * sizeof(uint32_t));
+            memcpy(asm_names, emitted.asm_label_names, (uint64_t)emitted.asm_label_count * sizeof(uint32_t));
         }
         *counts = (CheckTier1Counts){
             .records = selected->count,
@@ -1263,7 +1345,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         // make; the body's start and the epilogue's are cuts with or without -g, so that -g doesn't change the code.
         CheckTier1ScheduleResult scheduled = { .verified = true, .ready = true };
         uint32_t* record_order = NULL;
-        if (lane->schedule == BUSTER_CHECK_TIER1_SCHEDULE_POST)
+        if (lane->schedule == BUSTER_CHECK_TIER1_SCHEDULE_POST && !emitted.prepared.asm_opaque)
         {
             record_order = sources ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)selected->count + 1) : NULL;
             const uint32_t anchors[2] = { emitted.body_record, epilogue };
@@ -1276,11 +1358,13 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
                 .references = references,
                 .reference_count = emitted.reference_count,
                 .labels = labels,
-                .label_count = emitted.label_count,
+                .label_count = (uint32_t)label_count,
                 .frames = frames,
                 .frame_count = emitted.frame_event_count,
                 .anchors = anchors,
                 .anchor_count = 2,
+                .fixed_ranges = emitted.asm_ranges,
+                .fixed_range_count = emitted.asm_range_count,
                 .record_order = record_order,
             };
             scheduled = sources && record_order == NULL ? (CheckTier1ScheduleResult){ 0 } : check_tier1_schedule_code(scratch, &schedule, certify || sources);
@@ -1304,6 +1388,9 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
             .value_table_count = value_table_count,
             .label_records = labels,
             .label_count = emitted.label_count,
+            .asm_label_records = emitted.asm_label_count != 0 ? labels + emitted.label_count : 0,
+            .asm_label_names = asm_names,
+            .asm_label_count = emitted.asm_label_count,
             .local_count = sources ? function->local_count : 0,
             .local_ranges = debug.local_ranges,
             .local_range_count = debug.local_range_count,

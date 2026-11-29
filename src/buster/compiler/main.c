@@ -194,6 +194,9 @@ int run_lane_benchmark(int argc, char** argv);
 int run_dataflow_benchmark(int argc, char** argv);
 // The tier-neutral emission metadata protocol's tests, for test-emission-metadata.
 int run_emission_metadata_tests(int argc, char** argv);
+// Fused AVX-512 direct-to-ELF64 C17 compiler (#2850).
+#include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape.h"
 
 // Entry-rooted dominance, frontiers and natural loops over borrowed CFG columns.
 #if BUSTER_BACKEND_CONSUMER
@@ -454,6 +457,10 @@ int run_branch_sizing_benchmark(int argc, char** argv);
 #if BUSTER_IN_UNIT(BUSTER_UNIT_ASSEMBLER)
 #include "buster/compiler/assembler_benchmark.c"
 #endif
+// The tier-neutral source and frame events and their resolution against a final layout (#1056), shared by assembly
+// presentation and the frame emitters below.
+#include "buster/compiler/emission_metadata.c"
+
 // The assembly sink (#1362): a unit of the link representation as GNU as's AT&T source, from the emission's symbolic view
 // (the link and each function's sized records), which -S writes (the emission keeps the records for it), and its
 // tests, for the test-assembly-output command, which take the assembler's matcher for their fixtures' records and its
@@ -583,10 +590,6 @@ int run_builtin_benchmark(int argc, char** argv);
 #include "buster/compiler/calling_convention_test.c"
 #endif
 int run_calling_convention_benchmark(int argc, char** argv);
-
-// The tier-neutral source and frame events and their resolution against a final layout (#1056), which the frame
-// emitters below publish and the emission consumes.
-#include "buster/compiler/emission_metadata.c"
 
 // Frame storage, explicit prologue/epilogue planning and its native instruction consumer.
 #if BUSTER_BACKEND_CONSUMER
@@ -864,6 +867,7 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 #if BUSTER_BACKEND_CONSUMER
 #include "buster/compiler/ir.c"
+#include "buster/compiler/ir_copy_pair.c"
 #include "buster/compiler/ir_simd_typed.c"
 #include "buster/compiler/ir_lower.c"
 #include "buster/compiler/ssa_ir.c"
@@ -940,9 +944,6 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #endif
 // #2755: Tier 1's loop unroller, --tier1-passes=+unroll.
 #include "buster/compiler/ir_optimize_unroll.c"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
-#include "buster/compiler/ir_optimize_unroll_test.c"
-#endif
 // #3309: loop store motion, before promotion.
 #include "buster/compiler/ir_store_motion.c"
 #include "buster/compiler/ir_optimize_sroa.c"
@@ -961,6 +962,7 @@ int run_tier1_frame_benchmark(int argc, char** argv);
 #include "buster/compiler/ir_vectorize_loops.c"
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/ir_vectorize_loops_test.c"
+#include "buster/compiler/ir_optimize_unroll_test.c"
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_BACKEND)
 #include "buster/compiler/ir_store_motion_test.c"
@@ -2569,6 +2571,18 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-carets") == 0)
     {
         result = run_caret_tests(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-direct") == 0)
+    {
+        result = run_c_direct_tests(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-tape") == 0)
+    {
+        result = run_c_tape_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)

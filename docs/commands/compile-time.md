@@ -12,9 +12,12 @@ requirements. [Command index](README.md).
   `time-write` lines (#778), the release; on several lanes their run is one stage, `lanes`), with its system time,
   page faults and peak resident set added, and the process's resource use, with the lanes its session asked for and
   ran on (#905: `lanes-asked` and `lanes`), whether transparent huge pages were off for it (#1109: `huge-pages`, `off`,
-  `busy` or `system`; `lane.c`'s `arena_page_policy` turns them off on a virtual machine or by `BUSTER_HUGE_PAGES=0`,
+  `busy`, `medium` or `system`; `lane.c`'s `arena_page_policy` turns them off on a virtual machine or by `BUSTER_HUGE_PAGES=0`,
   `BUSTER_HUGE_PAGES=1` leaves them as the system has them, and `busy` means the process's arenas alone took base pages
-  on a host busy when it started, #672: its tasks runnable at least a quarter of its CPUs online), how many of its
+  on a host busy when it started, #672: its tasks runnable at least a quarter of its CPUs online; `medium`, that they
+  took pages of 64 KB there, on a host that gives them, #2536), how many of the command's arenas are warm (#2850:
+  `warm-arenas`, 3 with `BUSTER_ARENA_POOL` naming a directory whose file it could claim, [arena
+  memory](../arena-memory.md#warm-arenas-2850)), how many of its
   units were preprocessed a second time for their expansion history (#2850: `history-replays`; a unit that says nothing
   must read 0, since only a diagnostic or a warning's test of a macro asks for the history), the tiles its parses
   took and the units a tile sent to be parsed as one (#2536: `parse-tiles` and `parse-tiles-refused`, for a unit parsed
@@ -36,7 +39,8 @@ requirements. [Command index](README.md).
   where FILE states no count, and where the host counts no instructions. It prints the count to write where a change
   means to move it. The 9700X job's last measurement runs it on `sqlite3.c` against
   `tools/ci/compile-instructions.txt` ([CI](ci.md)); a test's switch, `BUSTER_TEST_MEASURE_INSTRUCTIONS=N`, gives the
-  count in the median's place.
+  count in the median's place. Before a merge, where no run counts instructions, the hosted row compares a change with
+  its base by [the compile's count](ci.md#the-compiles-count-before-the-merge).
 
 With `-flazy-system-headers --time-stages`, each planned translation unit also
 prints `time-lazy planner=eager|tree|bindings tokens=N scalar-replay-tokens=N

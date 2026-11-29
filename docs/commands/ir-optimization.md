@@ -18,13 +18,13 @@ requirements. [Command index](README.md).
   begin it), through the same steps, and its per-callee limits and caller-only
   rewrite); `test-ir-optimize` also runs
   #175's hand-written `tests/ir/optimize/*.ir` before/after pairs in the text form
-  through both parser paths, both twins, the canonical printer and the
-  independent executor (`--print-text` prints them for review).
+  through the parser, the pass, the canonical printer and the independent
+  executor (`--print-text` prints them for review).
   #1729's join chains (arms of distinct constants, of the parameter's sums and
-  of one constant, meeting at one phi) run through both twins against the
+  of one constant, meeting at one phi) run through the optimizer against the
   executor, and chains of 4,096 arms bound the incoming values SCCP's phi
-  transfers examine (`sccp_phi_incoming`) to four per arm on both paths, which
-  the worklist path exceeded before the change.
+  transfers examine (`sccp_phi_incoming`) to four per arm, which the worklist
+  exceeded before the change.
   #1450's SIMD fixtures exercise constant lane folding against the lane model
   and interpreter, wide phi/bitcast propagation, exact-bit splats, GVN's complete
   vector payload keys and LICM's integer-lane motion. A floating
@@ -41,8 +41,8 @@ requirements. [Command index](README.md).
   and an overflow fixture. `benchmark-ir-source --passes` times its `memory`
   row once. [Its guide](../../docs/ir-memory-value-numbering.md) has the rules,
   the vector phases and the measurements.
-- #139's acceptance on real C: `test-ir-source --passes` runs every pass's
-  vector and scalar versions on every function of c-testsuite's subset, the
+- #139's acceptance on real C: `test-ir-source --passes` runs every pass
+  on every function of c-testsuite's subset, the
   frozen `sqlite3.c` and musl in the correctness list, and
   `benchmark-ir-source --passes` times them on the 9700X ([the IR
   guide](ir.md)). The C driver's `--tier1-passes=LIST` turns each pass of
@@ -54,6 +54,47 @@ requirements. [Command index](README.md).
   blocks, the merged joins' phis and the dropped source regions.
   [The optimization guide](../../docs/ir-optimization.md) records supported inputs,
   the pass order and #139's measurements.
+
+## Local-copy halves (#2818)
+
+`ir_copy_pair.c` runs at the end of `check_tier1_passes`, after SROA and
+promotion and before operand sinking, DCE and final verification. Its 16-instruction
+screens find four marked memory events in one block: an i64 load/store,
+then a second load/store at source and destination offsets eight bytes later.
+Only pure address/value definitions can intervene; each load has exactly its
+store as a use, including scalar debugger bindings in that count.
+
+The flag is a hint, so the pass independently checks the current ranges. The
+source is a bounded ordinary stack object. The destination is the same range,
+a disjoint range in that object, another bounded stack object, a symbol or
+an incoming parameter. A pointer loaded from memory can capture an escaped
+source and is left alone. Inlined parameters have already become their actual
+arguments. Volatile, atomic and segment accesses and incoming-frame anchor
+slots never pair. Address normalization is bounded to 32 links, with checked
+constant-offset arithmetic. The second load/store become unused `undef`s;
+the ordinary optimizer removes them and verifies the changed first load's
+`v4i32` type before any analysis is published.
+
+Cached inline summaries retain their scalar pieces for callers' SROA. Their
+own emitted bodies take the same pairing in `check_tier1_finish_own`, copying
+mutable columns only when the candidate screen finds two marked i64 loads.
+Only a changed body reruns the sink and final optimizer; the shared summary
+and its verified analysis remain immutable.
+
+Functions without two marked loads allocate nothing; unmarked chunks read
+only the flags column. Candidates use four scratch
+bytes per instruction for use counts and restore that scratch on every exit;
+failure precedes all rewrites. The exact-length columns have no padding, and
+masked tails flush at each block boundary. `test-ir` covers 19 window shapes
+at 32 placements with guarded columns, before/after interpretation, aliasing,
+extra uses, barriers, short slots, scalar debug bindings and allocation failure.
+`test-ir-lowering` checks the hint on all sizes 1–256, ordinary and volatile;
+`test-ir-parse` round-trips `copy-pieces.ir`, including paired vector accesses.
+The `sroa-widen` text fixture marks its narrow loads and stores and checks
+that widening removes their hint when it replaces the access with a conversion.
+`test-tier1-pipeline --cross-check` also checks a cached candidate's own
+paired body and a later caller's scalar use of its untouched summary, using
+one emission lane so the candidate's own finishing step runs before the caller.
 
 ## Switches of constants (#3298)
 
@@ -84,14 +125,25 @@ with its unreachable stub, an `int` induction's clamp, byte arithmetic through
 32-bit lanes, population counts, a stencil whose exit test is `i + 1 < n`, an
 in-place `y[i] += k * x[i]`, an `fma`, an `sitofp` of `i32` to `f32`, an invariant start and index offset, a uniform load,
 a sum of a uniform (no vector load or store), two loops and a nested one; and one fixture per refusal (a prefix sum, a
-histogram, a strided store, the induction as data, a call, a volatile load, a
+histogram, the induction as data, a call, a volatile load, a
 division, FNV-1a's recurrence, a float sum, bytes summed into a 64-bit total (a width no vector holds), more guards
 than the limit, a reduction's partial value read, an early exit, a step of two). #2808's fixtures, past the frozen
 digest's: counts of comparisons (`count-u8`, `count-i32`), strided loads (`aos-sum`, `rgb-gray` through 32-bit
 indices, `strided-pairs-i16`, `stride8-u8`, and `stride8-i64`, whose last element ends the interpreter's buffer, so a
 load past it faults) and a 32-bit index that wraps within a vector (`narrow-wrap`, whose input and result must fault
-alike).
-Each runs by both parser paths and the pass at six targets of every operation
+alike). The former `refuse-strided` fixture now expects its strided store to
+vectorize. Further #2808 fixtures cover positive and negative strides, strides
+beyond eight, dword/qword gathers and scatters, sparse masked byte/word stores,
+opposite source/destination directions, and overlap fallback. Large dword
+strides that need qword indices use fewer data lanes so the index vector fits.
+Exact first/last-byte bindings check that no access crosses the scalar range;
+overlapping elements still refuse. Shared structure loads have explicit load
+counts (`aos-sum`: two instead of four; `rgb-gray`: one instead of three),
+members visited out of address order, partial structures, different element
+widths, and reads separated by a store. A signed/unsigned index-extension
+fixture makes the proposed field relation false without an index wrapping,
+so it independently checks the starting-pointer equality guard.
+Each runs by the parser and the pass at six targets of every operation
 the IR has: at most 64, 32 and 16 bytes wide with masked moves, 64 bytes without
 them or masks from a general register, 64 bytes with them but no select of 32-
 or 64-bit lanes, and 64 bytes with them but no mask of 8 lanes or fewer from a
@@ -99,22 +151,37 @@ general register (an AVX512F target without DQ's `kmovb`) (#2807). Its
 result and counts are folded into a frozen digest (#2924), and the kinds and the
 refusing kinds' scan are checked against their definitions. A fixture expects how
 many loops each width vectorizes, or its refusal's reason, and how many of them
-have a masked tail: every integer loop's where the target has masked moves (a
+have a masked tail: an integer loop's where its accesses are consecutive and the target has masked moves (a
 reduction's only where it has the selects too, and a loop of 8-byte lanes only
-where it has the byte mask), and none of a floating loop's. Each changed result, and its form after
+where it has the byte mask), and none of a floating or strided loop's. Each changed result, and its form after
 the ordinary optimizer (whose final verification checks dominance), runs in the
 shared interpreter against the input on one buffer, its pointers placed apart,
 at one address, a byte, an element and a vector apart either way, at lengths
 around the vectors' boundaries (signed bounds negative too): the same bytes,
-value and status. Seven mutants (`BUSTER_IR_VECTORIZE_MUTATE_*`: no overlap
-test, an unrounded tail, a wrong reduction identity, lanes of the wrong width, a
-masked tail's mask of one lane more, no 32-bit index wrap test, a strided load's
-wrong lane) must each be rejected on some fixture. `--print NAME` prints a fixture's
+value and status. The twelve `BUSTER_IR_VECTORIZE_MUTATE_*` modes are the
+unchanged transform and eleven injected faults: no overlap test, an unrounded
+tail, a wrong reduction identity, lanes of the wrong width, a masked tail's
+mask of one lane more, no 32-bit index wrap test, a strided load's wrong lane,
+the wrong reverse direction, a sparse store writing a gap, a shared load
+selecting the wrong member, and no shared-member relation guard. Every fault
+must be rejected on some fixture. `--print NAME` prints a fixture's
 64-byte result. `test-checker-driver`'s inlining unit compiles a C fixture of
 loops by `--tier1 --tier1-passes=+vectorize --verify` at x86-64 to x86-64-v4 and znver5 by
 both paths, checks the loops each target vectorizes and that both paths give one
 object, and runs it as clang -O0's build does. [The design and its
 status](../tier1-loop-vectorization.md) has the rules and the measurements.
+
+`tests/driver/tier1_strided.c` is the native C differential for the remaining
+#2808 memory rules; its header has the standalone compile/link/run commands.
+The correctness suite builds the same kernels with Clang -O0 as the oracle
+and with Buster's strict, verified Tier 1 path at x86-64, x86-64-v3,
+x86-64-v4 and znver5. Both subject builds use `-fno-strict-aliasing`, and
+packed access types permit the deliberately misaligned addresses. It compares
+results and every writable byte for overlapping and disjoint pointers, vector
+boundaries, exact page ends, and float/double copies including IEEE payloads.
+Sparse byte streams cross inaccessible pages between selected elements;
+large virtual gaps force qword gather/scatter indices. CI also checks the
+qword-index instructions in the emitted objects at the AVX-512 targets.
 
 The optional `BUSTER_IR_OPTIMIZE_LAYOUT` pass (#1218) changes the rewrite's
 block visitation order, using `ir_optimize_layout.c`'s fall-through chains.
@@ -190,6 +257,15 @@ short output arena are covered. `test-ir-optimize` runs its text pair
 on c-testsuite's subset, the frozen `sqlite3.c` and musl, where each unrolled
 function must verify with dominance.
 
+The same command feeds the loop vectorizer's real output through unrolling and
+the optimizer, at 16-, 32- and 64-byte vector widths, with masked and scalar
+tails and factors 2, 4 and 8. Interpreter comparisons cover vector/chunk
+boundaries, zero-length null-pointer inputs and overlapping arrays. Conditional
+entry edges retain the producer's guard and bypass phi values. Integer vector
+reductions use lane-width identities and combining operations; floating,
+saturating and vector-select recurrences stay ordered. The pass remains opt-in;
+the historical scalar performance record does not qualify the extension.
+
 ## Loop store motion (#3309, #3346)
 
 `ir_store_motion.c` is the pass `--tier1-passes=+storemotion` runs on the
@@ -258,7 +334,7 @@ an iteration in a loop that needs its registers.
 every symbol listed, and `benchmark-ir-source --passes --only store-motion`
 times it ([the IR guide](ir.md)).
 
-## Vectors assembled in memory (#1344)
+## Vectors assembled in memory (#1344, #3641)
 
 clang's headers write `_mm512_set1_epi8`, `_mm512_setzero_si512`,
 `_mm512_set_epi64` and their kin as vector compound literals, and the typed
@@ -266,10 +342,9 @@ stream initializes such a literal as an object: each element's store, then one
 load of the whole vector. With the `simd` and `flagged` options, SROA's
 `ir_sroa_assemble` turns that load back into a value before the fields are
 made. It walks each reachable block's loads and stores of the slots that are
-not refused and hold at most 64 bytes, and keeps for each slot the bytes the
-block's stores wrote, which of them are constants', and whether every store
-wrote the same scalar. A vector load whose every byte they wrote becomes, in
-place:
+not refused and hold at most 64 bytes, and keeps the bytes the block's stores
+wrote, which of them are constants', and whether every store wrote the same
+scalar. A vector load whose every byte they wrote becomes:
 
 - an `IR_VCONST` of the bytes, where each is a constant's (read through the
   truncations, extensions and copies the typed stream leaves between a literal
@@ -277,27 +352,101 @@ place:
 - a splat of the scalar, where every store wrote the same one at offsets that
   are multiples of its size. A slot's repeated loads with no store between
   count as one scalar, since the typed stream reads a parameter again for each
-  element.
+  element; or
+- with `IrSroaOptions.construct`, a construction from complete runtime integer
+  lanes and constant lanes. Each byte records its latest defining store, so a
+  lane is accepted only when all its bytes belong to one intact, aligned store
+  of that lane's width. A complete later overwrite is supported; a torn lane
+  or missing byte is refused.
 
 The element stores then reach no load and go with their fields. The walk
 assumes nothing across blocks: a slot that isn't refused has no access but its
 loads and stores, and a dead store's bytes are read by no load, so within a
-block it sees every write of the bytes it decides. A literal whose elements are
-distinct scalars stays in memory. `IrSroaResult.assembled` counts the loads,
-and the C driver's Tier 1 path takes SROA's result when it is nonzero, as when
-a slot was split. `test-ir-inline` runs four fixtures in the typed stream's
-shape through SROA and promotion on both twins and on the interpreter: a splat
-of 64 bytes read from the parameter's object with a second 16-byte load, a
-zeroed object's quadword constants, and two that must stay memory (the
-scalar's object written between its loads, and one lane another scalar's).
+block it sees every write of the bytes it decides. Runtime sources remain SSA
+values in their original order: a volatile read, call or write to a source
+object is not replayed or removed. Volatile construction accesses and an
+escaping construction object remain in memory. The complete-use scan precedes
+rewriting; remaining loads or out-of-bounds accesses prevent removal of a
+construction object's stores. This also permits zero-initializing eightbyte
+stores followed by narrower integer lane stores without treating their dead
+overlap as a live field.
 
-On the compiler's own lexer by `--tier1`, `c_tokenize` went from 30.20 to
-14.62 instructions per byte on a 9,076-byte file (clang -O2: 3.06), every
-instruction counted; the record is
-[buster-performance's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-vector-lexer-breakdown-1344-2026-11-14).
-What it leaves are true constants that Tier 1's constant rule still builds
-below `rsp` (#2744), but for those whose quadwords are one value, which are a
-`mov` and a `vpbroadcastq` at EVEX targets (13.46 instructions per byte).
+The runtime recipe uses existing IR and selection rules. A low integer scalar
+with a zero tail is bitcast to its scalar SSE carrier and widened directly
+(byte and word values are zero-extended first). Other constructions build
+independent 16-byte pieces with lane inserts, then join them with a balanced
+tree of widening and half insertion. Empty upper halves need only widening.
+Constant lanes in these mixed constructions use scalar constants and lane
+inserts; the optimizer may fold a wholly constant piece to an `IR_VCONST`.
+The existing all-constant and splat paths are unchanged, and Tier 1's literal
+pool handles nonuniform vector constants (#2744).
+
+The C driver and inline expander enable runtime construction only at output
+targets with AVX512F, AVX512BW, AVX512DQ and AVX512VL, which the existing lane
+and width selection rules require. Other targets retain the memory path.
+The default C path also visits a source vector function's local construction
+slots when no inline expansion runs, including `noinline` functions and
+`--tier1-passes=-inline`; ordinary scalar functions do not enter this extra
+path. Byte-source tables are allocated only for eligible vector-load slots,
+and construction recipes only for candidate loads. `IrSroaResult.assembled`
+counts recovered loads; the C driver takes a nonzero result as it does a split
+slot.
+
+`test-ir-inline` checks the original constant/splat fixtures and a matrix of
+1-, 2-, 4- and 8-byte integer lanes at 16, 32 and 64 vector bytes. It compares
+the original, reconstructed and promoted functions against independently
+expected bytes, including zero tails, alternating/distinct inputs, constants,
+store-order changes, full overwrites, source effects, conservative refusals,
+disabled construction, and arena rollback. The source regression in
+`tests/driver/tier1_patterns.c` compiles the vector constructors separately for
+Zen 5 with strict Tier 1 and verifies the selection report. It links them to
+an independent byte/effect oracle, also runs the same source through Clang,
+and checks the pure constructors for one vector output store and no temporary
+memory construction or call. Nine pure constructors have no stack access;
+the eight-distinct-input case may save and reload only its output pointer,
+matched at the same stack address and used by the final store. Its eight
+scalar inputs otherwise occupy all available general registers. An
+always-inline helper checks the expanded path. A second constructor compile
+with `--tier1-passes=-inline` checks the ordinary path, including the same
+bytes/effects and pure shapes; the deliberately uninlined helper caller keeps
+its semantic check. The older scalar pattern fixtures keep their original
+output target.
+
+In the November 14 census, against main `ca2bd994`, this change took
+`c_tokenize` from 30.20 to 14.62 instructions per byte on a 9,076-byte file
+(clang -O2: 3.06), with every instruction of one call counted. The quadword
+splat rule, a `mov` and a `vpbroadcastq` at EVEX targets, reduced that to
+13.46. These are historical results for #2742, retained in the
+[measurement record](https://github.com/buster14a/buster-performance/tree/6a1fcbc6beb4e842ef4a16510049d94477e145f6/docs/measurements/tier1-vector-lexer-breakdown-1344-2026-11-14),
+not measurements of current main or a reproduction of #1344's original
+Clang -O3 comparison.
+
+Those revisions still built general vector constants below `rsp`. #2794
+subsequently replaced that construction with the
+[literal pool](../tier1-selection.md#the-literal-pool-2744): general vector
+constants are no longer constructed by storing their words below `rsp`. #2790 also enabled
+[vector-only value numbering and LICM](#vector-and-mask-values-by-default-2781)
+by default. The reconstruction of runtime scalar lanes from local vector
+initializers is described above (#3641).
+
+## Mask round trips (#1344)
+
+The C intrinsic interfaces carry a comparison's mask as an integer before a
+masked consumer converts it back. Tier 1's existing identity pass now forwards
+an exact `m8`, `m16`, `m32` or `m64` value through a bitcast to an integer and
+back to the same mask type. The existing forwarding map and dead-code pass
+remove the conversions when they have no other users. An observable integer
+use keeps its conversion; integer computation and changes of mask width are
+not treated as this identity.
+
+`test-ir-optimize` checks all four mask widths through the independent IR
+interpreter, including retained integer uses and conversions that change the
+bits. `tests/driver/tier1_patterns.c` compiles real compare-to-blend and
+compare-to-compress chains strictly with Tier 1 and `--verify`, compares them
+with a Clang-built byte model, and requires no general-register/opmask moves
+in the pure chains. A shared mask still returns its integer bits with one
+opmask-to-general-register move. The native cases cover every mask bit,
+unaligned buffers, integer XOR and narrowing followed by zero extension.
 
 ## Register-class aggregates in registers (#3311)
 
@@ -443,12 +592,16 @@ at most four non-constant rows, each join takes at most four selects, and the
 moved rows' cost plus two per select is at most eight. Since #2842 a join's
 `f32` and `f64` phis convert too, their rows constants, copies, selects,
 bitcasts, negations and proven loads, none of which raises a floating
-exception; floating arithmetic, comparisons and conversions keep their arm's
-branch. These are policy bounds, not timings; [the design](../ir-optimization.md#scalar-if-conversion-1382) has
+exception. Integer-to-floating conversions move when their entire source range
+fits the target's precision: through `i16` for `f32`, through `i32` for `f64`,
+or a wider input with a qualifying zero/sign extension of those widths. A sign
+extension only proves a signed conversion's range; looking through a zero
+extension changes the proof to unsigned. Unproven conversions, floating
+arithmetic and comparisons keep their arm's branch. These are policy bounds, not timings; [the design](../ir-optimization.md#scalar-if-conversion-1382) has
 the rules.
 
 `test-ir-optimize` runs `ir_if_convert_test.c`: complete SSA verification,
-independent execution before/after cleanup, every result folded into a frozen
+independent execution before/after cleanup, randomized results folded into a frozen
 digest (#2924), the scans (conditional branches, barriers, keys' filter)
 against their definitions on random columns, every guarded candidate-scan tail, multi-phi edge polarity, both triangle
 orientations, sequential, nested and three-predecessor regions over rounds,
@@ -458,7 +611,9 @@ refusal of unsafe or expensive speculation, the reload and truth fixtures,
 addition, a subtraction, a multiplication, a division and a dead comparison
 refused, a floating load speculated behind the head's integer access of its
 bytes and refused past them or volatile, drawing their trials from a stream of
-their own),
+their own), exact integer-to-floating conversions through both triangle
+orientations and a diamond (including extension chains and unsigned
+reinterpretations that must keep their branch),
 a running maximum kept as a branch (and converted with a constant bound), and
 the loop's conditional sum sunk below its addition.
 The reload fixtures reuse a reload, speculate it behind a store or a fence, and
@@ -471,29 +626,32 @@ and nested) and conditional arithmetic, no select of a tested truth value (no
 `cmov` whose flags a `test` wrote) and no conditional branch for the `&&`/`||`
 values (#2677; their `cmov`s are #2676's fused selects of comparisons), and
 `cmov` with only the loop's branch for the conditional sum and the `?:` sum. They also
+check that a strong `__builtin_expect` hint keeps its conditional jump and a
+balanced or dynamic expectation still permits a conditional move. They
 require the branches to remain for loads, division, variable shifts, calls, a
 reload after a call and the running max. #2842's floating selects (the issue's
 kernels, the six double comparisons, `!(a < b)` and `!(a == b)`, the float
 comparisons `<`, `!(a > b)` and `!=`, a mixed width, a triangle, sequential and
 nested clamps, a magnitude, a reused load and a nested choice) are compiled at
 x86-64, x86-64-v3 and x86-64-v4 and run against clang -O0 on NaNs, signed
-zeros, infinities and both conditions; their decoded code has its blends
+zeros, infinities and both conditions. Under an integer condition, two private
+floating literals use an integer conditional move on their bits and a single
+transfer to the floating register. The other selections use blends
 (`kmovw` and `vpblendmq` under k1 at x86-64-v4 for an integer condition, at
 either width, `cmps*` and `pand` otherwise) and no branch but a loop's, the
 nested clamp's outer test and those of an unproven load and a division.
 
 ## Dominator analysis (#1352, #2924)
 
-The AUTO transformation heuristic still chooses scalar SCCP/DCE/CFG kernels
-for small or branchy functions. The dominator analysis they prepare and verify
-with has one path, SEMI-NCA and the scalar loop bodies, whatever the heuristic
-or the scalar control ([why it is scalar](../dominators.md#why-it-is-scalar)).
-Other internal preparation callers retain their scalar argument's meaning.
+The SCCP/DCE/CFG passes are scalar worklists since #2924 (#860's AUTO bound
+and the vector passes went with it). The dominator analysis they prepare and
+verify with has one path, SEMI-NCA and the scalar loop bodies
+([why it is scalar](../dominators.md#why-it-is-scalar)).
 
 The 64 MiB matrix budget bounds the frontier rows and the loop bodies; it is a
 memory limit, not a measured crossover.
 
-The verified-handoff fixtures check preparation under AUTO and the explicit
-scalar control, empty graphs and the independently known diamond relation.
+The verified-handoff fixtures check preparation, empty graphs and the
+independently known diamond relation.
 Every existing fixture still compares ordinary/verified optimized IR and all
 dominance relations against a fresh rebuild.

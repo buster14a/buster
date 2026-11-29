@@ -10,9 +10,9 @@ SSA construction remains [#134](https://github.com/buster14a/buster/issues/134).
 Include `ir_optimize.c` after `ir.c` and `dominators.c`.
 `ir_optimize(function, output_arena, scratch_arena, options, result)` returns
 an `IrCheck`. `ir_optimize_options()` selects SCCP, dead-code removal and CFG
-cleanup, a 64-sweep limit, and the vector path. The `passes` bits are
+cleanup. The `passes` bits are
 `BUSTER_IR_OPTIMIZE_SCCP`, `BUSTER_IR_OPTIMIZE_DCE` and
-`BUSTER_IR_OPTIMIZE_CFG`; `scalar` selects the worklist twins. Tier 1 also
+`BUSTER_IR_OPTIMIZE_CFG`. Tier 1 also
 asks for `_LAYOUT` (#1218), `_IDENTITY` (#2554), `_MERGE`, CFG cleanup's
 merges of single-predecessor chains (#139, `ir_optimize_merges`: "#139's
 acceptance" below and [the Tier 1 guide](tier1.md)), and `_MEMORY`, value
@@ -76,8 +76,9 @@ rows.
 Then only the rows the join's phis need, through their represented operands,
 move to the head's end, before its branch. Each needed row must be total:
 constants, copies, wrapping integer arithmetic, bitwise operations, integer
-comparisons, selects, integer and pointer conversions, addresses, shifts by
-an in-range constant, and floating negations (#2842, below). A plain load is speculated where the head made a plain
+comparisons, selects, integer and pointer conversions, exact integer-to-floating
+conversions, addresses, shifts by an in-range constant, and floating negations
+(#2842, below). A plain load is speculated where the head made a plain
 load or store of the same address, of at least its size, after its last
 release. A call, a stack restore or a lifetime marker counts as a release,
 since it could unmap or reuse the memory. Nothing else proves an address.
@@ -120,6 +121,18 @@ Two cost rules keep a branch or move a select:
   or appends a missing width once to a private copy. In both orientations the
   accumulator waits only for the operation. A binding of the repurposed arm
   row becomes unavailable.
+  A diamond whose two arms compute `s op x` and `s op y` can instead select
+  `x` or `y` and apply the common operation once (#2932). This two-arm fold
+  accepts i8, i16, i32 and i64 addition, OR and XOR with the common operand
+  on either side; subtraction requires `s` on the left in both arms. Both
+  results must be private to that join's phi. After row ordering, the later
+  arm row becomes the select, the phi becomes the common operation, and
+  ordinary dead-code removal drops the earlier arm operation. Reusing the
+  later row keeps both differing operands available without allocating a
+  new row or requiring an identity constant. Its old debug binding and
+  region become unavailable. When the condition, `x` and `y` are independent
+  of `s`, the accumulator's recurrence then contains only the common
+  operation, including when a floating comparison controls the select.
 
 A converted head whose single-predecessor chain climbs to a conditional branch
 may now be an outer region's arm (a nested `?:`, `||` inside `&&`). In that
@@ -151,8 +164,14 @@ floating exception, so that a moved row sets no status flag C's code wouldn't
 have (the optimizer keeps the floating operations as roots for the same
 reason): of the total operations a copy, a select, a bitcast and a negation
 (C's `-x` and IEC 60559's negate are quiet) make one, besides a constant and a
-proven load. Floating arithmetic, comparisons and conversions have no cost:
-they stay in their arm, which then refuses the region, so `x < 0 ? -x : x` and
+proven load. An integer-to-floating conversion also moves when the full source
+range fits the destination's precision: through `i16` for `f32`, and through
+`i32` for `f64`. A zero extension proves the narrower unsigned range for either
+conversion, and a sign extension proves the narrower signed range only for
+`sitofp`; a zero extension between the sign extension and conversion removes
+that signed proof. These conversions cannot round or raise an exception.
+Unproven wider conversions, floating arithmetic and comparisons stay in their
+arm, which then refuses the region, so `x < 0 ? -x : x` and
 `s += p[i] > 0 ? 3.0 : 1.0` convert, and `c ? a / b : 1.0` or the outer test of
 `x < 0 ? 0 : x > 1 ? 1 : x` (its arm's comparison) stay branches. Each arm moves at most four non-constant rows, and
 its blocks hold at most 32 rows in all, needed or not. Each join takes at most
@@ -160,9 +179,14 @@ four selects. The moved rows' cost plus two per select is at most eight: a
 constant costs nothing, an integer multiply three, a select two, and other
 admitted rows (a speculated load among them) one. These conservative bounds
 limit speculation and added live values; they are not measured target
-latencies. The IR has no branch-probability metadata (`__builtin_expect`
-currently lowers to its value), so a predictable branch converts unless the
-recurrence rule keeps it. Functions containing indirect-branch labels remain
+latencies. A `cbr` marked `predictable` stays a branch. Direct truth tests of
+`__builtin_expect` with a constant expectation carry this flag, including
+negated tests and integer comparisons with a constant. For `__builtin_expect_with_probability`, the threshold is 90%
+for either truth outcome. A probability of at most 10% for equality to zero
+therefore qualifies. Equality to any explicitly rare value qualifies, as does
+a rare zero or one for a boolean operand. For a general
+integer, rarely equalling one leaves the probability of zero unknown.
+Functions containing indirect-branch labels remain
 unchanged.
 
 `ir_if_convert(function, output, scratch, scalar, result)` requires verified
@@ -241,10 +265,41 @@ early exit, clang vectorized the scan into AVX-512 masked gathers, which
 MemorySanitizer reports as reading uninitialized lanes.
 
 SCCP tracks a state and two-word constant per instruction and an executable
-byte per deduplicated CFG edge. It sweeps executable blocks in reverse
-postorder, with 16-instruction transfer batches; the scalar solver queues
+byte per deduplicated CFG edge. Its worklist queues
 changed SSA users and instructions affected by newly executable edges, phis in a
-queue of their own (below). Integer
+queue of their own (below).
+
+Dead-code removal classifies sixteen instructions of each reachable block at
+a time. An opcode lookup identifies unconditional effects, possible faults and
+floating-point SIMD effects. The constant state and lane type decide which
+instructions must survive. Forwarded instructions enter the worklist only if
+another live instruction needs them. The initial pass marks each root and
+appends its instruction number. The operand walk marks each newly live
+instruction before appending it, so a function needs at most one worklist
+entry per instruction. Phi operands enter only along executable edges.
+
+The earlier vector passes
+(SCCP sweeping executable blocks in reverse postorder with 16-instruction fold
+batches, dead-code sweeps, pointer jumping for the threads, sixteen-lane ranks,
+roots and identity candidates) took 1.02 to 1.44 times their ticks when forced,
+more with size, on Tier 1's pipeline over `sqlite3.c`, Lua and musl ([#2924's
+6987893038](https://github.com/buster14a/buster/issues/2924#issuecomment-6987893038)).
+#860's AUTO bound kept SCCP's and DCE's sweeps off below 8,192 instructions, but
+some vector arms ran in every compile: every rewrite (LICM's, GVN's, SROA's)
+threaded blocks by the vector pointer jumping, and SROA's split ran DCE's vector
+roots and sweeps. The deletion's whole-compile run on the 9700X measured their
+replacement: 1,372 of 1,372 objects identical, and `sqlite3.c`'s and Lua's Tier 1
+compiles took 0.4 to 1.2% fewer user cycles
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/scalar-paths-removal-2924-2026-11-17/c-ir-optimize-deletion)).
+#860 had measured the vector passes 9 to 11% ahead at 16K+ instructions in a
+near-single-block shape, which no corpus function reaches (the densest real
+function, `chacha_block`, has 247 instructions a block, where they lost 5%); the
+owner's decision
+([7112387760](https://github.com/buster14a/buster/issues/2924#issuecomment-7112387760))
+was asked without it, corrected in
+[7122231079](https://github.com/buster14a/buster/issues/2924#issuecomment-7122231079).
+#3445 compares the current worklist on that shape and on the verified pipeline
+over the real compiler inputs. Integer
 operations support all IR integer widths, including scalar i128 handling.
 Copies, phis, selects, integer/pointer conversions, bitcasts and floating sign
 negation preserve exact constant bits. Floating arithmetic, comparisons and
@@ -267,8 +322,7 @@ constant, is visited twice rather than once per arm. An unknown phi (its first
 visit) and an overdefined one are visited in turn, as before; the queue is
 reserved, unzeroed, by the first phi moved.
 `IrOptimizeResult.sccp_phi_incoming` counts the incoming values the phi
-transfers examined. The order of visits doesn't change the fixed point, which
-the vector sweeps' exact agreement with the worklist checks.
+transfers examined. The order of visits doesn't change the fixed point.
 
 ### Constant SIMD lanes (#1450)
 
@@ -284,9 +338,9 @@ restores the public call's arenas.
 SCCP folds 8-, 16-, 32- and 64-bit wrapping lane arithmetic, total packed shifts,
 bitwise operations, integer comparisons, lane selects, raw-bit
 scalar splats, copies, phis, scalar selects and 128-bit scalar/vector bitcasts.
-Integer lanes feed the existing bounded 16-item fold batches and their scalar
-twin; oversized packed shifts produce zero or the sign fill, rather than
-using scalar shift refusal. Tests compare both paths against
+Integer lanes feed the existing bounded 16-item fold batches; oversized packed
+shifts produce zero or the sign fill, rather than
+using scalar shift refusal. Tests compare the folds against
 `ir_simd_model.c` and execute complete before/after functions through the
 shared interpreter.
 
@@ -304,16 +358,29 @@ where every lane does. Folding never removes the operation: its row stays, with
 its operands live, ahead of the constant its users receive, for its flags and
 traps.
 
-Neither path reads or writes the compiler's own MXCSR. The scalar twin
+Vector `fma`, `sitofp`, `uitofp`, `fptosi` and `fptoui` (#2806) use the
+stricter exact-and-quiet rule of the scalar conversion folder. A conversion
+must be exact and in range, with no subnormal input; a fractional float-to-int
+conversion stays at run time even when its truncated value is in range. FMA
+forms the unrounded significand product and sum in bounded 128-bit integer
+arithmetic, then checks the final result's representability once. A rounded
+multiply followed by a rounded add is never used as its fold. NaNs,
+subnormals, invalid operations, inexact results and cancellation to a
+rounding-dependent signed zero remain unfolded. The whole vector folds only
+when every lane qualifies, and the original operation and its operands remain
+live for the runtime floating effects, as with the other vector floating rows.
+The new folds never touch the compiler's MXCSR. Their tests compare against
+packed hardware operations under all four rounding modes and all four DAZ/FTZ
+combinations, including fused cancellation, unsigned limits, and exact normal
+results whose intermediate product alone would overflow or underflow.
+
+The folds never read or write the compiler's own MXCSR: a lane
 (`ir_optimize_simd_float_lane`) is integer arithmetic on significands and
 exponents: a sum aligned in 128 bits, a product of significands, a quotient's
 divisibility of odd parts, each refused past the format's precision or range.
-The vector path rounds every lane down and up by AVX-512's embedded rounding,
-with exceptions suppressed, and folds the lanes where the two agree. A zero that
-no operand makes exact is refused, since the host's own FTZ would flush a tiny
-result alike in both directions. Comparisons are integer operations on ordered
-keys on both paths, because Clang drops a comparison's suppressed exceptions.
-`test-ir-optimize` checks both paths against a rule taken from the model alone:
+Comparisons are integer operations on ordered keys. (#2924 removed the vector
+form beside it, which rounded every lane down and up by AVX-512's embedded
+rounding.) `test-ir-optimize` checks the folds against a rule taken from the model alone:
 a lane folds exactly where `ir_simd_model.c` gives the default environment's bits
 when rounding down, up and toward zero and under FTZ with DAZ, and has no
 subnormal operand without a NaN. It runs the lane fixtures over
@@ -326,8 +393,8 @@ one-off run of 409,600 pairs also passed. Tier 1's existing native MXCSR fixture
 
 Scalar `fadd`, `fsub`, `fmul`, `fdiv` and `fcmp` of `f32` and `f64` fold as a
 one-lane vector of the transfer above, so a result folds only where every
-floating environment gives the same bits. A folded scalar row is a kind-2 root
-(`ir_optimize_roots`): its constant discharges it and the row goes, so nothing
+floating environment gives the same bits. A folded scalar row is a potentially trapping root
+(`IROPT_MAY_TRAP`): its constant discharges it and the row goes, so nothing
 is left to raise a flag. A scalar operation therefore folds only where it raises
 no exception flag at all: beyond the lanes' rule (an exact, normal result of
 normal operands), no operand may be a NaN (a signaling one raises invalid, and
@@ -360,21 +427,18 @@ belong to scratch and do not survive the pass; folded `vconst` payloads append
 to the fresh output's vector-constant table. These changes make no throughput
 claim; target-host measurement remains required.
 
-Dead-code removal classifies roots by a vector opcode-table lookup, skips
-empty liveness batches, and propagates dependencies backwards. A separate
-worklist implementation supplies the exact scalar result and completes a
-bounded sweep. It skips dependencies of folded values and removed conditional
+Dead-code removal classifies each instruction's root by its opcode's table
+entry and propagates dependencies backwards by a worklist. It skips
+dependencies of folded values and removed conditional
 branches, and follows only executable phi edges. Vector floating operations
 stay roots, folded or not, so their dependencies stay live; a scalar one stays
 a root until it folds, which it does only where it raises no flag (#2720).
 
 CFG cleanup compacts unreachable blocks, collapses single-successor
-conditionals, and threads transparent jumps. Pointer jumping and propagated
-minimum IDs canonicalize an empty jump cycle to its smallest member, which
-retains a self-loop and therefore nontermination. Up to 64 target IDs are
-looked up by register permutations; larger graphs use bounded scalar indexed
-loads. The scalar twin walks each functional-graph component with an explicit
-path. Phi destinations stop threading, preserving predecessor identity.
+conditionals, and threads transparent jumps. Each functional-graph component
+is walked once with an explicit path, and an empty jump cycle resolves to its
+smallest member, which retains a self-loop and therefore nontermination. Phi
+destinations stop threading, preserving predecessor identity.
 Merging nonempty one-predecessor blocks is still pending.
 
 The rewrite preserves surviving block order and ordinary instruction order.
@@ -397,10 +461,8 @@ operand are refused. Shift counts retain their own width; a wide count is not
 truncated to the shifted value's width. Refusal leaves the output untouched. Refusing to fold an
 operation does not authorize its removal or its motion to a different block.
 
-`ir_optimize_fold_vector` handles at most 16 independent ready transfers with
-two eight-lane AVX-512 groups. Arithmetic, bitwise operations, shifts and
-comparisons run in vector lanes. Division and remainder use the exact scalar
-transfer. The scalar batch entry point is `ir_optimize_fold_scalar`.
+`ir_optimize_fold_batch` handles at most 16 independent ready transfers, one at
+a time by `ir_optimize_fold_one`.
 
 The producer supplies contiguous operation and width columns of `uint32_t`
 and left/right/result columns of `uint64_t`. The operation column is a transfer
@@ -423,9 +485,7 @@ widths and counts, signed extremes, and random mixtures of operations.
 The analysis lattice has unknown, constant and overdefined states. Unknown
 means that the analysis has not learned a value; an IR `undef` must be
 overdefined. A phi meets only incoming values on executable predecessor
-edges. A branch on an overdefined value exposes every successor. A sweep
-limit must finish the fixed point with the worklist solver before any result
-is used for a rewrite.
+edges. A branch on an overdefined value exposes every successor.
 
 Stores, calls, volatile operations, terminators and potentially faulting
 operations remain liveness roots unless the pass has a separate proof that
@@ -438,8 +498,10 @@ table that contains a value identifier.
 ## Tests and measurements
 
 `test-ir-optimize [--seed N]` checks independent wide arithmetic, guarded
-columns, deterministic functional-graph cycle resolution, exact scalar/vector
-rewrites, forced fallback, invalid SSA and allocation rollback. Its independent
+columns, deterministic functional-graph cycle resolution, the rewrites, whose
+results fold into a digest frozen in #2924 while the vector passes were beside
+them (`BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST`, the default seed), invalid SSA
+and allocation rollback. Its independent
 bounded interpreter checks returns, termination or faults, calls, stores and
 volatile load order for constructed diamonds, loops, switches, jump chains
 and cycles, effects, mixed-width shifts and random arithmetic DAGs. It reads
@@ -463,28 +525,23 @@ are checked. Leaving a threaded label at its old block, a dead label at its
 old block, the labels unrenumbered, or a call's destination unremapped each
 fails the test.
 
-`benchmark-ir-optimize [--instructions N] [--samples 1..21]
-[--only scalar|vector] [--pass all|sccp|dce|cfg] [--after-scalar MS]` measures
+`benchmark-ir-optimize [--instructions N] [--blocks N] [--samples 1..21]
+[--pass all|sccp|dce|cfg]` measures
 complete public calls on frozen small/large arithmetic DAGs, a phi diamond,
 a loop and a jump chain. It includes input validation, CFG/use/dominator
 construction, analysis, allocation, compaction and final SSA verification.
-It checks exact output agreement before timing. Repetitions are calibrated
-once per path to target 2 ms; later samples can be shorter as execution
-conditions change. Default samples alternate which path runs first. `--only`
-isolates one path, and `--after-scalar` runs lighter scalar work before every
-vector sample. The benchmark shares the original test fixture builders and
-is included after `ir_optimize_test.c`. The default 9700X job runs it, and
-`benchmark-ir-optimize-passes`, after the tests, pinned to one allowed CPU;
-on the daily and dispatched runs and on pull requests that change `ir.c`,
-`ir_validate.c` or `ir_optimize*.c`, each also with `--only vector
---after-scalar 200`. Like the others, their measurements are informational.
+Repetitions are calibrated once to target 2 ms; later samples can be shorter as
+execution conditions change. The benchmark shares the original test fixture
+builders and is included after `ir_optimize_test.c`. The default 9700X job runs
+it, and `benchmark-ir-optimize-passes`, after the tests, pinned to one allowed
+CPU. Like the others, their measurements are informational.
 
 The output reports nanoseconds, TSC ticks (not core cycles), useful input
 instructions per second, output size and retained analysis workspace. That
 workspace count excludes temporary verifier and dominance allocations; it is
 not a peak-memory measurement. For real source-derived IR, `benchmark-ir-source`
-prepares the files as `test-ir-source` does and now runs both GVN paths once on
-every function before timing `gvn` and `gvn-scalar` with the same medians. Its
+prepares the files as `test-ir-source` does and runs GVN once on every function
+before measuring it. Its
 #866 results are in [the value-numbering guide](ir-value-numbering.md)'s
 performance acceptance. No benchmark result or speed claim is recorded
 yet. Local ASan/UBSan diagnostic checks passed 189,731 checks with zero
@@ -556,7 +613,20 @@ pressure policy (`hoist`, #2719); the loop vectorizer (`vectorize`, #2743: [its
 guide](tier1-loop-vectorization.md)); the unroller (`+unroll`, #2755); and the optimizer,
 which runs SCCP, the identities, value numbering with memory (`+memory`,
 #2718), dead-code removal, CFG cleanup and its merges and layout, then the
-final verification that selection reads. `--tier1-passes=` turns each pass on
+final verification that selection reads. When promotion has already verified the
+input with dominance, optimizer preparation can reuse that proof across
+passes that borrow it. For truth simplification, the driver checks each
+rewritten comparison’s row and verifies that its new operands came from
+a comparison that fed it through copies or extensions. Other edits
+invalidate the proof, and `--verify` checks the input afresh.
+The final verifier checks the rewritten function before selection.
+
+On the 9700X, compiling Lua 5.4.8's `lvm.c` with `--tier1 --lanes=1`
+reduced calls to `ir_check_rows` from 163 to 146, `ir_check_dominance`
+from 178 to 115 and `ir_cfg_validated` from 265 to 198 across 32 functions.
+The emitted object had the same SHA-256 digest. [Compiler change and measurement record](https://github.com/buster14a/buster/pull/3554)
+
+`--tier1-passes=` turns each pass on
 or off ([the Tier 1 guide](tier1.md)). By default SCCP, dead-code removal, CFG
 cleanup, the merges, the inlining, the switches of constants, the
 vector/mask-only passes and the loop vectorizer run; unrestricted LICM and its pressure policy
@@ -676,8 +746,8 @@ The optimizer's rows and LICM take the promoted form, 480,852 instructions.
 The merges cost 2.2 ms over CFG cleanup alone on the vector path (1.3 ms on
 the scalar), or 4 ns a lowered instruction. Their predecessor counts are one
 scalar pass over the executable edges, a scatter of one count per edge, which
-that bound includes; the chain heads come from the threading's pointer jumping,
-with its vector and scalar twins.
+that bound includes; the chain heads come from the threading's walk, one scalar
+path since #2924 (its pointer jumping went then).
 
 The whole driver, `--tier1 --lanes 1 -c sqlite3.c`, 11 runs each by
 `time-runs`, in user cycles:

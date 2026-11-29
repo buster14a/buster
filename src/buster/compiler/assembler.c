@@ -90,6 +90,9 @@ struct AsmSymbol
     // An explicit binding, visibility, type or size directive named this symbol.
     bool section_attributes;
     uint8_t flags;
+    // @gnu_unique_object temporarily supplies the binding. Another non-object type restores the ordinary one.
+    uint8_t unique_binding;
+    bool unique_explicit_binding;
     bool defined;
     bool absolute;
     bool explicit_binding;
@@ -111,6 +114,8 @@ struct AsmSymbol
     // An alias of it names it (#1115): GNU as lists an undefined weak symbol only when something uses it, a relocation
     // or an alias, and every other undefined symbol the source names (asm_object_options).
     bool used;
+    // A quoted reference with a spelling that can only name a section.
+    bool section_only;
     // A size that reaches past its section's end, which GNU as writes and the Link's symbol, within its atom, can't
     // hold: the object's st_size (ObjectOptions.symbol_sizes), or 0.
     uint64_t beyond;
@@ -127,6 +132,8 @@ struct AsmSymbol
     // GCC's `.loc ... view .LVU3` names it (#1115): the line row whose view number it is, plus one, which data reads
     // (asm_resolve; assembler_lines.c).
     uint32_t view;
+    // The next pending linked-table reference plus one, or zero when unqueued.
+    uint32_t pending_name_next;
 };
 
 #define ASM_COMMON_GLOBAL 1
@@ -142,6 +149,7 @@ typedef enum AsmFragmentKind
     ASM_ALIGN,
     ASM_ULEB,
     ASM_SLEB,
+    ASM_RELOCATION,
 } AsmFragmentKind;
 
 // How an ASM_ALIGN fragment pads: with its fill byte, or in code (no fill, or 0x90) with GNU as's NOPs, which start
@@ -168,6 +176,8 @@ struct AsmFragment
     uint32_t section;
     uint8_t fill;
     uint8_t padding;
+    // A zero-width .reloc fragment at this location; the following bytes own its field.
+    uint8_t relocation;
 };
 
 typedef struct AsmInstruction AsmInstruction;
@@ -195,12 +205,21 @@ struct AsmInstruction
 typedef struct AsmOptions AsmOptions;
 struct AsmOptions
 {
-    bool vectorized;
     bool intel;
+    // The C driver's -S sink keeps the matched records before this assembly's parser is discarded.
+    bool keep_records;
     // A C unit's assembly (inline templates and file-scope asm), which follows clang's integrated assembler where it
     // differs from GNU as: `.comm` without an alignment and `.lcomm` align to 1 (#2304). `.s` files keep GNU as's rules,
     // which test-assembler's cross-check compares.
     bool integrated;
+};
+
+typedef struct AsmRecordSpan AsmRecordSpan;
+struct AsmRecordSpan
+{
+    X86Instruction* records;
+    uint32_t* offsets;
+    uint32_t count;
 };
 
 typedef struct AsmAbsolute AsmAbsolute;
@@ -222,6 +241,9 @@ typedef struct AsmResult AsmResult;
 struct AsmResult
 {
     Link link;
+    // Indexed by this result's AtomId. Offsets are bytes in that atom, with data and padding between the records.
+    AsmRecordSpan* record_spans;
+    uint32_t record_span_count;
     String8 source_name;
     ObjectOptions object_options;
     const char* error;
@@ -230,6 +252,12 @@ struct AsmResult
     uint32_t location;
     uint32_t rounds;
     uint32_t instructions;
+    // The matched instructions, retained in the result's arena. Inline-assembly placement uses their effects even
+    // when directives, prefixes or fixed branches require the whole assembler's byte layout.
+    const AsmInstruction* template_instructions;
+    const AsmFragment* template_fragments;
+    // Procedures whose CFI cannot be spliced into the caller's frame, including .debug_frame-only descriptions.
+    uint32_t cfi_procedures;
     // The source's absolute (`.set`) symbols with names, as GNU as and clang keep them locally: another template of the
     // same C unit doesn't see them (the checker refuses such a reference by name), and -c's object has none.
     AsmAbsolute* absolutes;
@@ -262,8 +290,13 @@ struct AsmSection
 {
     ObjectAtomSection object;
     uint32_t group;
+    uint32_t linked_symbol;
+    // The GNU unique ID plus one, so an omitted ID differs from `unique,0`.
+    uint64_t unique;
     uint32_t name_symbol;
     bool name_ambiguous;
+    // This spelling also names an ordinary or grouped section and is reserved in symbol expressions.
+    bool name_binds_section;
     uint32_t size;
     AtomId atom;
     uint8_t class;
@@ -384,6 +417,7 @@ struct AsmParser
     uint32_t* fragment_order;
     uint32_t* fragment_begin;
     uint32_t instruction_count;
+    bool explicit_relocations;
     uint32_t numeric[10];
     AsmSection* sections;
     uint32_t* section_slots;
@@ -450,6 +484,7 @@ struct AsmParser
     uint32_t* line_strings;
     AsmLineFixup* line_fixups;
     uint32_t line_fixup_count;
+    uint32_t pending_names;
 };
 
 static uint64_t asm_clock(void)
@@ -483,118 +518,163 @@ static bool asm_word_byte(uint8_t byte)
     return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_' || byte == '.';
 }
 
-static uint32_t asm_word_length(const uint8_t* source, uint32_t length, bool vectorized)
+static uint32_t asm_word_length(const uint8_t* source, uint32_t length)
 {
-    (void)vectorized;
-
     uint32_t count = 0;
-    if (BUSTER_VECTOR_PATH(vectorized))
+    bool stopped = false;
+    while (count < length && !stopped)
     {
-        while (count < length)
-        {
-            const uint32_t left = length - count;
-            const uint32_t n = left < 64 ? left : 64;
-            const uint64_t valid = n == 64 ? UINT64_MAX : (1ull << n) - 1;
-            const __m512i bytes = _mm512_maskz_loadu_epi8(valid, source + count);
-            const __m512i lower = _mm512_or_si512(bytes, _mm512_set1_epi8(32));
-            uint64_t word = _mm512_cmple_epu8_mask(_mm512_sub_epi8(lower, _mm512_set1_epi8('a')), _mm512_set1_epi8(25));
-            word |= _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
-            word |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('_')) | _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('.'));
-            const uint64_t stop = valid & ~word;
-            count += stop != 0 ? __builtin_ctzll(stop) : n;
-            if (stop != 0)
-            {
-                break;
-            }
-        }
-    }
-    else
-    {
-        while (count < length && asm_word_byte(source[count]))
-        {
-            count += 1;
-        }
+        const uint32_t left = length - count;
+        const uint32_t n = left < 64 ? left : 64;
+        const uint64_t valid = n == 64 ? UINT64_MAX : (1ull << n) - 1;
+        const __m512i bytes = _mm512_maskz_loadu_epi8(valid, source + count);
+        const __m512i lower = _mm512_or_si512(bytes, _mm512_set1_epi8(32));
+        uint64_t word = _mm512_cmple_epu8_mask(_mm512_sub_epi8(lower, _mm512_set1_epi8('a')), _mm512_set1_epi8(25));
+        word |= _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+        word |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('_')) | _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('.'));
+        const uint64_t stop = valid & ~word;
+        stopped = stop != 0;
+        count += stopped ? (uint32_t)__builtin_ctzll(stop) : n;
     }
     return count;
 }
 
-static void asm_lex_scalar(AsmParser* parser)
+// The rare starts of a token, which asm_lex_vector's 64-byte classification leaves out: a string, a comment ('#', "//" or
+// a block), a lone '/', NUL and bytes from 0x80 up. Each is found by 64-byte scans; the token it makes is appended, and
+// the offset after it returned. A line comment ends before its '\n', which the next block takes. The scans read blocks
+// from `origin`, the block in which the lexer met the rare byte at `at` (origin <= at < origin + 64), with the bits below
+// where the token's scan starts cleared; that block's bytes are `first`, the lexer's own load of them, so a token that
+// ends in its block costs no load.
+
+// The first offset from `from` of a '\n', reading blocks from `origin` (origin <= from), or `length`.
+static uint32_t asm_scan_line_end(const uint8_t* source, uint32_t length, uint32_t origin, __m512i first, uint32_t from)
 {
-    const uint8_t* bytes = (const uint8_t*)parser->source.pointer;
-    const uint32_t length = parser->source.length;
-    uint32_t at = 0;
-    while (at < length && parser->result.error == 0)
+    uint32_t result = length;
+    uint32_t block = origin;
+    while (block < length && result == length)
     {
-        const uint32_t start = at;
-        const uint8_t byte = bytes[at++];
-        uint16_t kind = byte;
-        if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\v' || byte == '\f')
-        {
-            continue;
-        }
-        if (byte == '#' || (byte == '/' && at < length && bytes[at] == '/'))
-        {
-            while (at < length && bytes[at] != '\n')
-            {
-                at += 1;
-            }
-            continue;
-        }
-        if (byte == '/' && at < length && bytes[at] == '*')
-        {
-            at += 1;
-            while (at + 1 < length && !(bytes[at] == '*' && bytes[at + 1] == '/'))
-            {
-                // A block comment is whitespace; newlines still terminate assembly statements.
-                if (bytes[at] == '\n')
-                {
-                    parser->tokens[parser->token_count++] = (AsmToken){.start = at, .end = at + 1, .kind = '\n'};
-                }
-                at += 1;
-            }
-            if (at + 1 >= length)
-            {
-                asm_fail(parser, start, "unterminated block comment");
-            }
-            at += 2;
-            continue;
-        }
-        if (asm_word_byte(byte))
-        {
-            at = start + asm_word_length(bytes + start, length - start, BUSTER_VECTOR_PATH(parser->options.vectorized));
-            kind = BUSTER_ASM_WORD;
-        }
-        else if (byte == '"')
-        {
-            bool closed = false;
-            while (at < length && !closed && bytes[at] != '\n')
-            {
-                if (bytes[at] == '\\' && at + 1 < length)
-                {
-                    at += 2;
-                }
-                else
-                {
-                    closed = bytes[at++] == '"';
-                }
-            }
-            if (!closed)
-            {
-                asm_fail(parser, start, "unterminated string");
-            }
-            kind = BUSTER_ASM_STRING;
-        }
-        else if (byte == ';')
-        {
-            kind = '\n';
-        }
-        else if (byte == 0 || byte >= 128)
-        {
-            asm_fail(parser, start, "unsupported source byte");
-        }
-        parser->tokens[parser->token_count++] = (AsmToken){.start = start, .end = at, .kind = kind};
+        const uint32_t n = length - block < 64 ? length - block : 64;
+        const uint64_t below = from > block ? _bzhi_u64(~0ull, from - block) : 0;
+        const __m512i bytes = block == origin ? first : _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, n), source + block);
+        const uint64_t found = _mm512_mask_cmpeq_epi8_mask(_bzhi_u64(~0ull, n) & ~below, bytes, _mm512_set1_epi8('\n'));
+        result = found != 0 ? block + (uint32_t)__builtin_ctzll(found) : result;
+        block += n;
     }
-    parser->tokens[parser->token_count] = (AsmToken){.start = length, .end = length, .kind = 0};
+    return result;
+}
+
+// A string from its '"' at `at`: up to the first '"' or '\n' that no backslash escapes, a backslash escaping the byte
+// after it whatever it is (a line end too), as GNU as reads one. The escaped bytes of each 64 come from its runs of
+// backslashes by one addition (simdjson's method); a run that escapes past a block's end escapes the next block's
+// first byte. Returns the offset past the closing '"', or the '\n' or end that leaves it open.
+static uint32_t asm_scan_string(const uint8_t* source, uint32_t length, uint32_t origin, __m512i first, uint32_t at, bool* closed)
+{
+    uint32_t result = length;
+    uint32_t block = origin;
+    const uint32_t start = at + 1;
+    uint64_t carried = 0;
+    *closed = false;
+    while (block < length && result == length)
+    {
+        const uint32_t n = length - block < 64 ? length - block : 64;
+        // The bytes before the string's first, which reach past the lexer's block when the quote is its last byte.
+        const uint64_t below = start > block ? _bzhi_u64(~0ull, start - block) : 0;
+        const __mmask64 valid = _bzhi_u64(~0ull, n) & ~below;
+        const __m512i bytes = block == origin ? first : _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, n), source + block);
+        const uint64_t quotes = _mm512_mask_cmpeq_epi8_mask(valid, bytes, _mm512_set1_epi8('"'));
+        const uint64_t ends = quotes | _mm512_mask_cmpeq_epi8_mask(valid, bytes, _mm512_set1_epi8('\n'));
+        // A run of backslashes escapes the byte after it when the run, less a first backslash the previous block
+        // escaped, has odd length: adding each run's odd-position start to the backslashes carries through the run
+        // and leaves the bit after it set exactly when its start and length differ in parity from the even bits.
+        const uint64_t even = UINT64_C(0x5555555555555555);
+        const uint64_t backslashes = _mm512_mask_cmpeq_epi8_mask(valid, bytes, _mm512_set1_epi8('\\')) & ~carried;
+        const uint64_t follows = (backslashes << 1) | carried;
+        const uint64_t odd_starts = backslashes & ~even & ~follows;
+        uint64_t sum = 0;
+        carried = __builtin_add_overflow(odd_starts, backslashes, &sum) ? 1 : 0;
+        const uint64_t escaped = (even ^ (sum << 1)) & follows;
+        const uint64_t stop = ends & ~escaped;
+        result = stop != 0 ? block + (uint32_t)__builtin_ctzll(stop) : result;
+        // Whether the first stop is a quote, from the masks rather than a load of the byte at `result`.
+        *closed = (stop & (0 - stop) & quotes) != 0;
+        block += n;
+    }
+    return *closed ? result + 1 : result;
+}
+
+// A block comment from its "/*" at `at`: through the first "*/" from the byte after its '*' on, its line ends
+// appended as '\n' tokens (statements end at them). Returns the offset past the "*/", or `length` with *closed false.
+static uint32_t asm_scan_block_comment(AsmParser* parser, const uint8_t* source, uint32_t length, uint32_t origin, __m512i first, uint32_t at, bool* closed)
+{
+    uint32_t result = length;
+    uint32_t block = origin;
+    const uint32_t start = at + 2;
+    *closed = false;
+    while (block + 1 < length && !*closed)
+    {
+        const uint32_t n = length - 1 - block < 64 ? length - 1 - block : 64;
+        // The bytes before the comment's own "*/" may start, its "/*" included: they reach into the next block when
+        // the '/' is the lexer's block's last byte, whose '*' must not close it ("/*/").
+        const uint64_t below = start > block ? _bzhi_u64(~0ull, start - block) : 0;
+        const __mmask64 valid = _bzhi_u64(~0ull, n) & ~below;
+        const __m512i here = block == origin ? first : _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, n), source + block);
+        const __m512i next = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, n), source + block + 1);
+        const uint64_t close = _mm512_mask_cmpeq_epi8_mask(valid, here, _mm512_set1_epi8('*')) & _mm512_mask_cmpeq_epi8_mask(valid, next, _mm512_set1_epi8('/'));
+        uint64_t lines = _mm512_mask_cmpeq_epi8_mask(valid, here, _mm512_set1_epi8('\n'));
+        lines &= close != 0 ? _bzhi_u64(~0ull, (uint32_t)__builtin_ctzll(close)) : ~0ull;
+        for (; lines != 0; lines &= lines - 1)
+        {
+            const uint32_t line = block + (uint32_t)__builtin_ctzll(lines);
+            parser->tokens[parser->token_count++] = (AsmToken){.start = line, .end = line + 1, .kind = '\n'};
+        }
+        *closed = close != 0;
+        result = close != 0 ? block + (uint32_t)__builtin_ctzll(close) + 2 : result;
+        block += n;
+    }
+    return result;
+}
+
+// Inlined into asm_lex_vector's block loop: a call there costs the loop its vector constants, which every ZMM register's
+// being caller-saved spills and reloads around it, and made a 1-byte string or comment a line lex 5-15% slower on the
+// 9700X than the scalar walk it replaced.
+static inline __attribute__((always_inline)) uint32_t asm_lex_rare(AsmParser* parser, const uint8_t* source, uint32_t length, uint32_t origin, __m512i first, uint32_t at)
+{
+    const uint8_t byte = source[at];
+    uint32_t end = at + 1;
+    if (byte == '"')
+    {
+        bool closed = false;
+        end = asm_scan_string(source, length, origin, first, at, &closed);
+        if (!closed)
+        {
+            asm_fail(parser, at, "unterminated string");
+        }
+        parser->tokens[parser->token_count++] = (AsmToken){.start = at, .end = end, .kind = BUSTER_ASM_STRING};
+    }
+    else if (byte == '#' || (byte == '/' && end < length && source[end] == '/'))
+    {
+        end = asm_scan_line_end(source, length, origin, first, at);
+    }
+    else if (byte == '/' && end < length && source[end] == '*')
+    {
+        bool closed = false;
+        end = asm_scan_block_comment(parser, source, length, origin, first, at, &closed);
+        if (!closed)
+        {
+            asm_fail(parser, at, "unterminated block comment");
+        }
+    }
+    else if (byte == '/')
+    {
+        parser->tokens[parser->token_count++] = (AsmToken){.start = at, .end = end, .kind = '/'};
+    }
+    else
+    {
+        // The byte's own token, as the lexer leaves it after the error.
+        asm_fail(parser, at, "unsupported source byte");
+        parser->tokens[parser->token_count++] = (AsmToken){.start = at, .end = end, .kind = byte};
+    }
+    return end;
 }
 
 // Transpose compacted columns into the parser's fixed 16-byte records, four records per store. The lexer computes
@@ -644,6 +724,7 @@ static void asm_lex_vector(AsmParser* parser)
         special |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('/')) | _mm512_cmpeq_epi8_mask(bytes, _mm512_setzero_si512());
         special |= _mm512_movepi8_mask(bytes);
         special &= valid;
+        const uint32_t origin = at;
         if (special != 0)
         {
             n = __builtin_ctzll(special);
@@ -696,56 +777,17 @@ static void asm_lex_vector(AsmParser* parser)
             parser->token_count += start_count;
             at += n;
         }
-        else if (asm_word_byte(source[at]))
+        else if (special == 0)
         {
-            const uint32_t end = at + asm_word_length(source + at, length - at, true);
+            // A word as long as the block, which no special byte ends.
+            const uint32_t end = at + asm_word_length(source + at, length - at);
             parser->tokens[parser->token_count++] = (AsmToken){.start = at, .end = end, .kind = BUSTER_ASM_WORD};
             at = end;
         }
-        else
+        // The rare byte that ended this block's tokens, or began the block, starts its own here, from the block at hand.
+        if (special != 0)
         {
-            uint32_t end = at + 1;
-            if (source[at] == '"')
-            {
-                while (end < length && source[end] != '"' && source[end] != '\n')
-                {
-                    end += source[end] == '\\' && end + 1 < length ? 2 : 1;
-                }
-                end += end < length && source[end] == '"';
-            }
-            else if (source[at] == '#' || (source[at] == '/' && end < length && source[end] == '/'))
-            {
-                while (end < length && source[end] != '\n')
-                {
-                    end += 1;
-                }
-            }
-            else if (source[at] == '/' && end < length && source[end] == '*')
-            {
-                end += 1;
-                while (end + 1 < length && !(source[end] == '*' && source[end + 1] == '/'))
-                {
-                    end += 1;
-                }
-                end = end + 1 < length ? end + 2 : length;
-            }
-            AsmParser rare = *parser;
-            rare.source = (String8){.pointer = parser->source.pointer + at, .length = end - at};
-            rare.tokens += parser->token_count;
-            rare.token_count = 0;
-            rare.options.vectorized = false;
-            asm_lex_scalar(&rare);
-            for (uint32_t i = 0; i < rare.token_count; i += 1)
-            {
-                rare.tokens[i].start += at;
-                rare.tokens[i].end += at;
-            }
-            if (rare.result.error != 0)
-            {
-                asm_fail(parser, at + rare.result.location, rare.result.error);
-            }
-            parser->token_count += rare.token_count;
-            at = end;
+            at = asm_lex_rare(parser, source, length, origin, bytes, at);
         }
     }
     parser->tokens[parser->token_count] = (AsmToken){.start = length, .end = length, .kind = 0};
@@ -875,19 +917,51 @@ static uint32_t asm_find_section(const AsmParser* parser, String8 name, uint32_t
 static uint32_t asm_find_latest_section(const AsmParser* parser, String8 name);
 static void asm_line_instruction(AsmParser* parser, uint32_t location);
 
-static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t location, bool internal)
+static uint32_t asm_name_section(const AsmParser* parser, String8 name)
 {
-    if (name.length == 0 || (name.pointer[0] >= '0' && name.pointer[0] <= '9') || (name.length == 1 && name.pointer[0] == '.'))
+    return parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name) : asm_find_section(parser, name, 0);
+}
+
+// An ordinary or grouped section reserves its spelling. A linked-order table can instead share a symbol's name.
+static bool asm_section_binds_name(const AsmParser* parser, uint32_t section)
+{
+    return section != 0 && (parser->section_name_slots == 0 || parser->sections[section].name_binds_section);
+}
+
+static uint32_t asm_symbol_section(const AsmParser* parser, String8 name)
+{
+    const uint32_t section = asm_name_section(parser, name);
+    return asm_section_binds_name(parser, section) ? section : 0;
+}
+
+static bool asm_symbol_name_valid(String8 name)
+{
+    return name.length != 0 && !(name.pointer[0] >= '0' && name.pointer[0] <= '9') && !(name.length == 1 && name.pointer[0] == '.');
+}
+
+static uint32_t asm_symbol_slot(const AsmParser* parser, String8 name, bool internal)
+{
+    uint32_t slot = (link_hash((const uint8_t*)name.pointer, name.length) ^ (internal ? 0x9e3779b9u : 0)) & parser->symbol_mask;
+    while (parser->symbol_slots[slot] != 0)
+    {
+        const AsmSymbol* symbol = &parser->symbols[parser->symbol_slots[slot]];
+        if (symbol->internal == internal && symbol->name.length == name.length && memcmp(symbol->name.pointer, name.pointer, name.length) == 0)
+        {
+            break;
+        }
+        slot = (slot + 1) & parser->symbol_mask;
+    }
+    return slot;
+}
+
+static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t location, bool internal, bool section_only)
+{
+    if (!section_only && !asm_symbol_name_valid(name))
     {
         asm_fail(parser, location, "invalid symbol name");
     }
-    uint32_t slot = (link_hash((const uint8_t*)name.pointer, name.length) ^ (internal ? 0x9e3779b9u : 0)) & parser->symbol_mask;
+    const uint32_t slot = asm_symbol_slot(parser, name, internal);
     uint32_t result = parser->symbol_slots[slot];
-    while (result != 0 && (parser->symbols[result].internal != internal || parser->symbols[result].name.length != name.length || memcmp(parser->symbols[result].name.pointer, name.pointer, name.length) != 0))
-    {
-        slot = (slot + 1) & parser->symbol_mask;
-        result = parser->symbol_slots[slot];
-    }
     if (result == 0)
     {
         if (parser->symbol_count >= parser->capacity)
@@ -897,7 +971,13 @@ static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t loca
         else
         {
             result = parser->symbol_count++;
-            parser->symbols[result] = (AsmSymbol){.name = name, .location = location, .internal = internal};
+            parser->symbols[result] = (AsmSymbol)
+            {
+                .name = name,
+                .location = location,
+                .internal = internal,
+                .section_only = section_only,
+            };
             if (!internal && name.length != 0 && name.pointer[0] == '.')
             {
                 const uint32_t section = asm_find_section(parser, name, 0);
@@ -910,18 +990,34 @@ static uint32_t asm_symbol_scoped(AsmParser* parser, String8 name, uint32_t loca
     return result;
 }
 
+static void asm_pending_section_name(AsmParser* parser, uint32_t id)
+{
+    AsmSymbol* symbol = &parser->symbols[id];
+    if (id != 0 && symbol->pending_name_next == 0 && !symbol->defined && !symbol->section_attributes && symbol->common == 0)
+    {
+        symbol->pending_name_next = parser->pending_names + 1;
+        parser->pending_names = id;
+    }
+}
+
 // Bind earlier unresolved section-name expressions when the first section of that name is created.
 static void asm_bind_forward_section(AsmParser* parser, String8 name, uint32_t section)
 {
-    uint32_t slot = link_hash((const uint8_t*)name.pointer, name.length) & parser->symbol_mask;
-    uint32_t id = parser->symbol_slots[slot];
-    while (id != 0 && (parser->symbols[id].internal || parser->symbols[id].name.length != name.length ||
-                       memcmp(parser->symbols[id].name.pointer, name.pointer, name.length) != 0))
+    const uint32_t id = parser->symbol_slots[asm_symbol_slot(parser, name, false)];
+    if (parser->sections[section].linked_symbol != 0)
     {
-        slot = (slot + 1) & parser->symbol_mask;
-        id = parser->symbol_slots[slot];
+        if (id != 0 && parser->symbols[id].referenced)
+        {
+            asm_pending_section_name(parser, id);
+        }
+        // An expression can already have selected an earlier ordinary section with this spelling.
+        const uint32_t earlier = asm_name_section(parser, name);
+        if (earlier != 0 && parser->sections[earlier].name_symbol != 0)
+        {
+            asm_pending_section_name(parser, parser->sections[earlier].name_symbol);
+        }
     }
-    if (id != 0)
+    else if (id != 0)
     {
         AsmSymbol* symbol = &parser->symbols[id];
         if ((symbol->defined && !symbol->absolute && !symbol->alias) || symbol->common != 0)
@@ -932,7 +1028,7 @@ static void asm_bind_forward_section(AsmParser* parser, String8 name, uint32_t s
         {
             asm_fail(parser, symbol->location, "section symbol attributes are not supported");
         }
-        else if (symbol->referenced && !symbol->defined && !symbol->alias && !symbol->section_start)
+        else if (symbol->referenced && !symbol->defined && !symbol->alias && !symbol->section_start && symbol->pending_name_next == 0)
         {
             symbol->section_start = true;
             symbol->section_index = section;
@@ -943,7 +1039,7 @@ static void asm_bind_forward_section(AsmParser* parser, String8 name, uint32_t s
 
 static uint32_t asm_symbol(AsmParser* parser, String8 name, uint32_t location)
 {
-    const uint32_t result = asm_symbol_scoped(parser, name, location, false);
+    const uint32_t result = asm_symbol_scoped(parser, name, location, false, false);
     parser->symbols[result].ordinary = true;
     return result;
 }
@@ -953,7 +1049,7 @@ static uint32_t asm_symbol(AsmParser* parser, String8 name, uint32_t location)
 static void asm_section_attribute(AsmParser* parser, AsmSymbol* symbol, String8 name, uint32_t location)
 {
     symbol->section_attributes = true;
-    const uint32_t section = parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name) : asm_find_section(parser, name, 0);
+    const uint32_t section = asm_symbol_section(parser, name);
     if (section != 0)
     {
         asm_fail(parser, location, "section symbol attributes are not supported");
@@ -979,7 +1075,7 @@ static uint32_t asm_numeric(AsmParser* parser, uint32_t digit, bool forward, boo
     else
     {
         memcpy(copy, name, length);
-        result = asm_symbol_scoped(parser, (String8){.pointer = copy, .length = length}, location, true);
+        result = asm_symbol_scoped(parser, (String8){.pointer = copy, .length = length}, location, true, false);
     }
     return result;
 }
@@ -1333,9 +1429,13 @@ static AsmExpr asm_expression_mode(AsmParser* parser, uint32_t end, bool address
                         {
                             asm_fail(parser, token.start, "expected address register");
                         }
-                        const uint32_t section = parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, text) : asm_find_section(parser, text, 0);
+                        const uint32_t section = asm_name_section(parser, text);
                         uint32_t symbol = 0;
-                        if (section != 0)
+                        if (token.kind != BUSTER_ASM_STRING && text.length == 1 && text.pointer[0] == '.')
+                        {
+                            symbol = asm_dot(parser, token.start);
+                        }
+                        else if (asm_section_binds_name(parser, section))
                         {
                             // GNU as versions disagree on which same-name section a bare section name denotes.
                             // Do not silently pick a different relocation target than the assembler in use.
@@ -1358,7 +1458,12 @@ static AsmExpr asm_expression_mode(AsmParser* parser, uint32_t end, bool address
                         }
                         else
                         {
-                            symbol = text.length == 1 && text.pointer[0] == '.' ? asm_dot(parser, token.start) : asm_symbol(parser, text, token.start);
+                            const bool section_only = token.kind == BUSTER_ASM_STRING && text.length != 0 && !asm_symbol_name_valid(text);
+                            symbol = section_only ? asm_symbol_scoped(parser, text, token.start, false, true) : asm_symbol(parser, text, token.start);
+                            if (section != 0 || section_only)
+                            {
+                                asm_pending_section_name(parser, symbol);
+                            }
                         }
                         parser->symbols[symbol].referenced = true;
                         if (parser->at < end && parser->tokens[parser->at].kind == '@')
@@ -3041,7 +3146,7 @@ static void asm_common_directive(AsmParser* parser, uint32_t token, uint32_t end
     {
         const String8 name = asm_name_text(parser, parser->at++);
         const uint32_t id = asm_symbol(parser, name, location);
-        const uint32_t section = parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name) : asm_find_section(parser, name, 0);
+        const uint32_t section = asm_symbol_section(parser, name);
         if (section != 0)
         {
             asm_fail(parser, location, "section name already defined as a symbol");
@@ -3268,6 +3373,46 @@ static void asm_resolve_aliases(AsmParser* parser)
 #include "assembler_cfi.c"
 #include "assembler_lines.c"
 
+// The assembly sink's exact relocation escape. Restrict the location to the current byte and the target to one
+// symbol plus an addend, so fixups retain the Link's ordered, nonoverlapping field contract.
+static void asm_explicit_relocation(AsmParser* parser, uint32_t location, uint32_t end)
+{
+    const bool here = parser->at < end && asm_is(parser, parser->at, ".");
+    parser->at += here;
+    uint8_t kind = BUSTER_LINK_FIXUP_NONE;
+    if (!here || !asm_take(parser, ','))
+    {
+        asm_fail(parser, location, ".reloc requires the current location followed by a comma");
+    }
+    else if (parser->at < end)
+    {
+        for (uint8_t k = 1; k < BUSTER_LINK_FIXUP_KINDS; k += 1)
+        {
+            kind = asm_is(parser, parser->at, object_relocation_names[k]) ? k : kind;
+        }
+        parser->at += 1;
+    }
+    if (parser->result.error == NULL && (kind == BUSTER_LINK_FIXUP_NONE || !asm_take(parser, ',')))
+    {
+        asm_fail(parser, location, "unsupported .reloc type or missing target");
+    }
+    if (parser->result.error == NULL)
+    {
+        const AsmExpr target = asm_expression(parser, end);
+        if (target.plus == 0 || target.minus != 0 || target.relocation != ASM_RELOCATION_NONE || target.value < INT64_MIN || target.value > INT64_MAX)
+        {
+            asm_fail(parser, location, ".reloc requires a symbol and a signed 64-bit addend");
+        }
+        else
+        {
+            const uint32_t fragment = asm_fragment(parser, ASM_RELOCATION, location);
+            parser->fragments[fragment].expression = target;
+            parser->fragments[fragment].relocation = kind;
+            parser->explicit_relocations = true;
+        }
+    }
+}
+
 static void asm_directive(AsmParser* parser, uint32_t end)
 {
     const uint32_t token = parser->at++;
@@ -3278,6 +3423,10 @@ static void asm_directive(AsmParser* parser, uint32_t end)
         // caller assembles the unit whole (asm_assemble) when this says a template has such a directive.
         parser->directive = true;
         asm_fail(parser, location, "inline assembly takes no directive but .intel_syntax and .att_syntax");
+    }
+    else if (asm_is(parser, token, ".reloc"))
+    {
+        asm_explicit_relocation(parser, location, end);
     }
     else if (asm_is(parser, token, ".intel_syntax") || asm_is(parser, token, ".att_syntax"))
     {
@@ -3424,7 +3573,15 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             const String8 name = asm_name_text(parser, parser->at++);
             AsmSymbol* symbol = &parser->symbols[asm_symbol(parser, name, location)];
             asm_section_attribute(parser, symbol, name, location);
-            symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_BINDING) | binding;
+            if (binding != BUSTER_LINK_SYMBOL_LOCAL && (symbol->flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_UNIQUE)
+            {
+                symbol->unique_binding = binding;
+                symbol->unique_explicit_binding = true;
+            }
+            else
+            {
+                symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_BINDING) | binding;
+            }
             symbol->explicit_binding = true;
         } while (asm_take(parser, ','));
     }
@@ -3460,7 +3617,7 @@ static void asm_directive(AsmParser* parser, uint32_t end)
             {
                 asm_section_attribute(parser, symbol, name, location);
             }
-            const uint32_t section = parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name) : asm_find_section(parser, name, 0);
+            const uint32_t section = asm_symbol_section(parser, name);
             if (section != 0 && (asm_is(parser, token, ".equ") || asm_is(parser, token, ".equiv") || asm_is(parser, token, ".set")))
             {
                 asm_fail(parser, location, "section name already defined as a symbol");
@@ -3485,9 +3642,34 @@ static void asm_directive(AsmParser* parser, uint32_t end)
                 {
                     type = BUSTER_LINK_SYMBOL_TLS;
                 }
+                else if (asm_is(parser, parser->at, "gnu_indirect_function"))
+                {
+                    type = BUSTER_LINK_SYMBOL_IFUNC;
+                }
+                else if (asm_is(parser, parser->at, "gnu_unique_object"))
+                {
+                    type = BUSTER_LINK_SYMBOL_OBJECT;
+                }
                 else if (!asm_is(parser, parser->at, "notype"))
                 {
                     asm_fail(parser, location, "unsupported symbol type");
+                }
+                const bool unique = asm_is(parser, parser->at, "gnu_unique_object");
+                const uint8_t binding = symbol->flags & BUSTER_LINK_SYMBOL_BINDING;
+                if (unique)
+                {
+                    if (binding != BUSTER_LINK_SYMBOL_UNIQUE)
+                    {
+                        symbol->unique_binding = binding;
+                        symbol->unique_explicit_binding = symbol->explicit_binding;
+                    }
+                    symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE;
+                    symbol->explicit_binding = true;
+                }
+                else if (binding == BUSTER_LINK_SYMBOL_UNIQUE && type != BUSTER_LINK_SYMBOL_OBJECT)
+                {
+                    symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_BINDING) | symbol->unique_binding;
+                    symbol->explicit_binding = symbol->unique_explicit_binding;
                 }
                 symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_TYPE) | type;
                 parser->at += 1;
@@ -3850,7 +4032,7 @@ static void asm_parse(AsmParser* parser)
             else
             {
                 id = asm_symbol(parser, name, location);
-                const uint32_t section = parser->code ? 0 : parser->section_name_slots != 0 ? asm_find_latest_section(parser, name) : asm_find_section(parser, name, 0);
+                const uint32_t section = asm_symbol_section(parser, name);
                 if (section != 0)
                 {
                     asm_fail(parser, location, "section name already defined as a symbol");
@@ -3942,8 +4124,13 @@ static void asm_parse(AsmParser* parser)
         parser->at = end;
     }
     asm_place_commons(parser);
+    asm_resolve_linked_section_names(parser);
     asm_resolve_aliases(parser);
-    asm_line_finish(parser);
+    // A failed section-index allocation leaves no table for line finalization's section lookups.
+    if (parser->result.error == 0)
+    {
+        asm_line_finish(parser);
+    }
     asm_cfi_finish(parser);
     if (parser->cfi_active)
     {
@@ -4211,15 +4398,6 @@ static bool asm_layout_records(AsmParser* parser)
     return eligible;
 }
 
-static __m512i asm_prefix16(__m512i values)
-{
-    values = _mm512_add_epi32(values, _mm512_maskz_permutexvar_epi32(0xfffe, _mm512_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), values));
-    values = _mm512_add_epi32(values, _mm512_maskz_permutexvar_epi32(0xfffc, _mm512_setr_epi32(0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13), values));
-    values = _mm512_add_epi32(values, _mm512_maskz_permutexvar_epi32(0xfff0, _mm512_setr_epi32(0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), values));
-    values = _mm512_add_epi32(values, _mm512_maskz_permutexvar_epi32(0xff00, _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7), values));
-    return values;
-}
-
 // DWARF's variable-length integers, as GNU as's .uleb128 and .sleb128 write them. Compiler debug sections use them for
 // constant offsets, label differences and label offsets, which asm_leb_value reduces to one value.
 static uint32_t asm_leb_size(__int128 value, bool is_signed)
@@ -4402,9 +4580,10 @@ static uint32_t asm_relax_role(const AsmRelax* relax, const AsmFragment* fragmen
     return leb ? ASM_RELAX_LEB : branch ? ASM_RELAX_BRANCH : ASM_RELAX_PLAIN;
 }
 
-// GNU as's first addresses, every branch short and every LEB128 one byte, recording the section's events. Between
-// alignments, the vector path computes sixteen offsets by a prefix network; the exact path is a plain sum. Scalar
-// column loads/stores avoid Zen 5's costly gather/scatter.
+// GNU as's first addresses, every branch short and every LEB128 one byte, recording the section's events. The offsets
+// are a plain running sum: sixteen at a time by a prefix network made layout 0.1% to 3.8% slower on every input
+// (#2924), as each fragment's size and role are reached through `fragment_order` either way. #3429 asks for a
+// vectorized form that wins.
 static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section)
 {
     const uint32_t* order = parser->fragment_order;
@@ -4427,45 +4606,6 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
             region += 1;
             offset += fragment->size;
             at += 1;
-        }
-        else if (BUSTER_VECTOR_PATH(parser->options.vectorized))
-        {
-            uint32_t sizes[16] = {0};
-            uint32_t offsets[16];
-            uint32_t count = 0;
-            uint64_t total = offset;
-            while (count < 16 && at + count < end && parser->fragments[order[at + count]].kind != ASM_ALIGN)
-            {
-                sizes[count] = parser->fragments[order[at + count]].size;
-                total += sizes[count++];
-            }
-            const __m512i values = _mm512_loadu_si512(sizes);
-            const __m512i prefix = asm_prefix16(values);
-            _mm512_storeu_si512(offsets, _mm512_add_epi32(_mm512_sub_epi32(prefix, values), _mm512_set1_epi32(offset)));
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                const uint32_t member = order[at + i];
-                AsmFragment* placed = &parser->fragments[member];
-                placed->offset = offsets[i];
-                const uint32_t role = asm_relax_role(relax, placed, member);
-                if (role != ASM_RELAX_PLAIN)
-                {
-                    asm_relax_add(relax, placed, member, region << 2 | role, &event_end);
-                }
-            }
-            if (total > BUSTER_ASM_MAX_SECTION)
-            {
-                // Name the fragment that crosses the limit, as the exact path does, not the group's first.
-                uint64_t crossed = offset;
-                uint32_t i = 0;
-                while ((crossed += sizes[i]) <= BUSTER_ASM_MAX_SECTION)
-                {
-                    i += 1;
-                }
-                asm_fail(parser, parser->fragments[order[at + i]].location, "section exceeds the 256 MiB layout limit");
-            }
-            offset = (uint32_t)total;
-            at += count;
         }
         else
         {
@@ -4616,8 +4756,8 @@ static bool asm_relax_pass(AsmParser* parser, AsmRelax* relax, uint32_t section)
     return stretched;
 }
 
-// Every fragment's offset from the passes' sizes: one prefix sum per section, sixteen at a time on the vector path,
-// with no alignment to stop at, as the events' sizes are final.
+// Every fragment's offset from the passes' sizes: one running sum per section, with no alignment to stop at, as the
+// events' sizes are final.
 static void asm_relax_place(AsmParser* parser, const AsmRelax* relax, uint32_t section)
 {
     for (uint32_t e = relax->event_begin[section]; e < relax->event_begin[section + 1]; e += 1)
@@ -4630,32 +4770,10 @@ static void asm_relax_place(AsmParser* parser, const AsmRelax* relax, uint32_t s
     uint32_t offset = 0;
     while (at < end)
     {
-        if (BUSTER_VECTOR_PATH(parser->options.vectorized))
-        {
-            uint32_t sizes[16] = {0};
-            uint32_t offsets[16];
-            const uint32_t count = end - at < 16 ? end - at : 16;
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                sizes[i] = parser->fragments[order[at + i]].size;
-            }
-            const __m512i values = _mm512_loadu_si512(sizes);
-            const __m512i prefix = asm_prefix16(values);
-            _mm512_storeu_si512(offsets, _mm512_add_epi32(_mm512_sub_epi32(prefix, values), _mm512_set1_epi32(offset)));
-            for (uint32_t i = 0; i < count; i += 1)
-            {
-                parser->fragments[order[at + i]].offset = offsets[i];
-            }
-            offset = offsets[count - 1] + sizes[count - 1];
-            at += count;
-        }
-        else
-        {
-            AsmFragment* fragment = &parser->fragments[order[at]];
-            fragment->offset = offset;
-            offset += fragment->size;
-            at += 1;
-        }
+        AsmFragment* fragment = &parser->fragments[order[at]];
+        fragment->offset = offset;
+        offset += fragment->size;
+        at += 1;
     }
 }
 
@@ -5147,6 +5265,12 @@ static void asm_emit(AsmParser* parser)
             }
             continue;
         }
+        // Unique binding belongs to a definition. An undefined declaration keeps its ordinary binding instead.
+        if (!symbol->defined && (symbol->flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_UNIQUE)
+        {
+            symbol->flags = (symbol->flags & ~BUSTER_LINK_SYMBOL_BINDING) | symbol->unique_binding;
+            symbol->explicit_binding = symbol->unique_explicit_binding;
+        }
         // A group-only signature is a local NOTYPE symbol of its SHT_GROUP section, not an undefined Link symbol.
         // An explicitly global or referenced signature, and any definition, retain their ordinary symbol instead.
         if (symbol->group != 0 && !symbol->defined && !symbol->alias && symbol->common == 0 &&
@@ -5175,8 +5299,9 @@ static void asm_emit(AsmParser* parser)
             asm_fail(parser, symbol->location, "undefined local symbol");
             continue;
         }
-        // An undefined symbol is global unless weak: also one `.local` names, which GNU as lists as a global (#1115).
-        if (!symbol->defined && (!symbol->explicit_binding || (symbol->flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL))
+        // An undefined symbol is global unless weak: also one `.local` names, which GNU as lists as a global.
+        const uint8_t binding = symbol->flags & BUSTER_LINK_SYMBOL_BINDING;
+        if (!symbol->defined && (!symbol->explicit_binding || binding == BUSTER_LINK_SYMBOL_LOCAL))
         {
             symbol->flags = (uint8_t)((symbol->flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_GLOBAL);
         }
@@ -5267,7 +5392,20 @@ static void asm_emit(AsmParser* parser)
             const uint32_t f = parser->fragment_order[position];
             AsmFragment* fragment = &parser->fragments[f];
             uint8_t* bytes = link->atoms.bytes[atom];
-            if (fragment->kind == ASM_VALUE)
+            if (fragment->kind == ASM_RELOCATION)
+            {
+                const AsmExpr target = asm_resolve(parser, fragment->expression, fragment->location);
+                const uint8_t kind = fragment->relocation;
+                const uint32_t width = link_fixup_kinds[kind].width;
+                const bool valid = target.plus != 0 && target.minus == 0 && target.value >= INT64_MIN && target.value <= INT64_MAX &&
+                                   bytes != NULL && (uint64_t)fragment->offset + width <= link->atoms.size[atom] &&
+                                   link_add_fixup(link, atom, fragment->offset, kind, parser->symbols[target.plus].link, (int64_t)target.value) != 0;
+                if (!valid)
+                {
+                    asm_fail(parser, fragment->location, "invalid or overlapping .reloc field");
+                }
+            }
+            else if (fragment->kind == ASM_VALUE)
             {
                 asm_data_value(parser, atom, fragment);
             }
@@ -5363,6 +5501,27 @@ static void asm_emit(AsmParser* parser)
                 {
                     asm_fail(parser, fragment->location, ".bss may contain only zero fill");
                 }
+            }
+        }
+    }
+    // Explicit relocation fields have the Link's zero-byte representation. Check after all following data has
+    // been written: .reloc itself consumes no bytes, and a later nonzero datum must not be silently discarded.
+    for (uint32_t f = 0; parser->explicit_relocations && parser->result.error == NULL && f < parser->fragment_count; f += 1)
+    {
+        const AsmFragment* fragment = &parser->fragments[f];
+        if (fragment->kind == ASM_RELOCATION)
+        {
+            const AtomId atom = parser->sections[fragment->section].atom;
+            const uint8_t* bytes = link->atoms.bytes[atom];
+            const uint32_t width = link_fixup_kinds[fragment->relocation].width;
+            bool zero = bytes != NULL && (uint64_t)fragment->offset + width <= link->atoms.size[atom];
+            for (uint32_t i = 0; zero && i < width; i += 1)
+            {
+                zero = bytes[fragment->offset + i] == 0;
+            }
+            if (!zero)
+            {
+                asm_fail(parser, fragment->location, ".reloc requires a zero-initialized field");
             }
         }
     }
@@ -5466,6 +5625,58 @@ static void asm_parse_source(AsmParser* parser)
     }
 }
 
+// Keep the assembler's selected instruction forms for -S, after layout and fixups. No disassembly is involved;
+// prefix-only and 32-bit-address instructions remain exact byte fragments around their symbolic data fields.
+static void asm_keep_records(AsmParser* parser)
+{
+    Link* link = &parser->result.link;
+    const uint32_t atom_count = link->atoms.count;
+    AsmRecordSpan* spans = BUSTER_ARENA_PUSH_ARRAY(parser->arena, AsmRecordSpan, atom_count);
+    X86Instruction* records = BUSTER_ARENA_PUSH_ARRAY(parser->arena, X86Instruction, (uint64_t)parser->instruction_count + 1);
+    uint32_t* offsets = BUSTER_ARENA_PUSH_ARRAY(parser->arena, uint32_t, (uint64_t)parser->instruction_count + 1);
+    if (spans == NULL || records == NULL || offsets == NULL)
+    {
+        asm_fail(parser, 0, "arena exhausted retaining assembly instruction records");
+    }
+    else
+    {
+        memset(spans, 0, (uint64_t)atom_count * sizeof(AsmRecordSpan));
+        uint32_t at = 0;
+        for (uint32_t section = 1; section < parser->section_count; section += 1)
+        {
+            const AtomId atom = parser->sections[section].atom;
+            if (atom == 0)
+            {
+                continue;
+            }
+            AsmRecordSpan* span = &spans[atom];
+            span->records = records + at;
+            span->offsets = offsets + at;
+            const uint32_t end = parser->fragment_begin[section + 1];
+            for (uint32_t position = parser->fragment_begin[section]; position < end; position += 1)
+            {
+                const AsmFragment* fragment = &parser->fragments[parser->fragment_order[position]];
+                if (fragment->kind == ASM_INSTRUCTION && !parser->instructions[fragment->instruction].address32)
+                {
+                    X86Instruction record = parser->instructions[fragment->instruction].record;
+                    if ((record.mode & BUSTER_X86_MODE_RIP) != 0)
+                    {
+                        // A local RIP reference is resolved directly into the bytes by asm_instruction_fixups.
+                        const uint32_t distance = x86_fixup_distance(record.form, X86_FIXUP_DISPLACEMENT);
+                        memcpy(&record.displacement, link->atoms.bytes[atom] + fragment->offset + fragment->size - distance, 4);
+                    }
+                    records[at] = record;
+                    offsets[at] = fragment->offset;
+                    at += 1;
+                    span->count += 1;
+                }
+            }
+        }
+        parser->result.record_spans = spans;
+        parser->result.record_span_count = atom_count;
+    }
+}
+
 static AsmResult asm_assemble(String8 source, const X86MatchIndex* index, AsmOptions options, Arena* arena)
 {
     AsmParser parser =
@@ -5508,6 +5719,10 @@ static AsmResult asm_assemble(String8 source, const X86MatchIndex* index, AsmOpt
     {
         asm_emit(&parser);
     }
+    if (parser.result.error == NULL && options.keep_records)
+    {
+        asm_keep_records(&parser);
+    }
     const uint64_t emitted = asm_clock();
     parser.result.lex_ns = lexed - start;
     parser.result.parse_ns = parsed - lexed;
@@ -5516,6 +5731,9 @@ static AsmResult asm_assemble(String8 source, const X86MatchIndex* index, AsmOpt
     parser.result.emit_ns = emitted - laid_out;
     parser.result.cfi_ns = cfi_emitted - laid_out;
     parser.result.instructions = parser.instruction_count;
+    parser.result.template_instructions = parser.result.error == NULL ? parser.instructions : NULL;
+    parser.result.template_fragments = parser.result.error == NULL ? parser.fragments : NULL;
+    parser.result.cfi_procedures = parser.result.error == NULL ? parser.procedure_count : 0;
     if (parser.result.error != 0)
     {
         arena->length = saved;
@@ -5524,6 +5742,8 @@ static AsmResult asm_assemble(String8 source, const X86MatchIndex* index, AsmOpt
         parser.result.absolutes = 0;
         parser.result.absolute_count = 0;
         parser.result.directives = 0;
+        parser.result.record_spans = NULL;
+        parser.result.record_span_count = 0;
     }
     return parser.result;
 }

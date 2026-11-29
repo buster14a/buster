@@ -12,34 +12,15 @@ struct CheckDriverAssertFile
     CheckDriverDefaultWarningFixture fixture;
 };
 
-static const CheckDriverDefaultWarningFixture check_driver_assert_bool_fixtures[] =
-{
-    {
-        // A `<<` of literals and a conditional of integer literals as a static assertion's condition, at file scope, among
-        // a record's members and in a block, where the shift's count gives no warning of its own; a runtime one's does.
-        .name = "static assertions' conditions converted to booleans",
-        .source = "_Static_assert(1 << 40, \"big\");\n"
-                  "struct Y { int a; _Static_assert(1 << 40, \"big\"); };\n"
-                  "void f(void) { _Static_assert(1 << 40, \"big\"); if (1 << 40) {} }\n"
-                  "_Static_assert(1 << 4, \"a\");\n"
-                  "_Static_assert(2 ? 3 : 4, \"c\");\n"
-                  "_Static_assert(1 ? 1 : 0, \"d\");\n"
-                  "_Static_assert((1 << 4) != 0, \"e\");\n",
-        .warnings = 7,
-        .compare_warning_text = true,
-    },
-};
-
 static void check_test_driver_assert_bool(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
-    check_test_driver_warning_fixtures(test, clang, executable, directory, check_driver_assert_bool_fixtures,
-                                      BUSTER_ARRAY_LENGTH(check_driver_assert_bool_fixtures));
+    check_test_driver_warning_suite(test, clang, executable, directory, "driver/warnings/assert-bool", false);
     // Failed assertions never reach the ordinary warning walk. The runtime sources also retain successful assertions,
     // plain failures and an explicit comparison, so recovery must neither repeat a warning nor invent one for a control.
     static const CheckDriverAssertFile failed[] =
     {
         {
-            .path = "tests/driver/assert_bool_comma.c",
+            .path = "driver/assert_bool_comma.c",
             .fixture =
             {
                 .name = "failed assertions retain comma warnings in source and deferred order",
@@ -50,7 +31,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_comma.c",
+            .path = "driver/assert_bool_comma.c",
             .fixture =
             {
                 .name = "failed assertion comma warnings retain C23 behavior",
@@ -62,7 +43,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_comma.c",
+            .path = "driver/assert_bool_comma.c",
             .fixture =
             {
                 .name = "failed assertion comma warnings precede the error limit",
@@ -72,7 +53,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_comma.c",
+            .path = "driver/assert_bool_comma.c",
             .fixture =
             {
                 .name = "failed assertion comma warnings precede fatal errors",
@@ -82,7 +63,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_comma_block.c",
+            .path = "driver/assert_bool_comma_block.c",
             .fixture =
             {
                 .name = "failed assertion comma warnings keep lexical and function-end phases",
@@ -92,7 +73,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_comma_block.c",
+            .path = "driver/assert_bool_comma_block.c",
             .fixture =
             {
                 .name = "fatal assertion errors suppress later deferred comma warnings",
@@ -101,7 +82,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_comma_policy.c",
+            .path = "driver/assert_bool_comma_policy.c",
             .fixture =
             {
                 .name = "failed assertion comma warnings retain pragma and macro policy",
@@ -111,7 +92,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_detached.c",
+            .path = "driver/assert_bool_detached.c",
             .fixture =
             {
                 .name = "failed assertions retain detached selection condition warnings",
@@ -121,7 +102,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_detached.c",
+            .path = "driver/assert_bool_detached.c",
             .fixture =
             {
                 .name = "failed detached condition warnings retain C23 behavior",
@@ -132,7 +113,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_detached.c",
+            .path = "driver/assert_bool_detached.c",
             .fixture =
             {
                 .name = "detached condition warnings precede the assertion error limit",
@@ -142,7 +123,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_detached.c",
+            .path = "driver/assert_bool_detached.c",
             .fixture =
             {
                 .name = "detached condition warnings precede a fatal assertion error",
@@ -152,7 +133,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_detached_nested.c",
+            .path = "driver/assert_bool_detached_nested.c",
             .fixture =
             {
                 .name = "a nested failed assertion owns its condition and comma warnings",
@@ -161,7 +142,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_detached_policy.c",
+            .path = "driver/assert_bool_detached_policy.c",
             .fixture =
             {
                 .name = "detached condition warnings retain pragma and macro policy",
@@ -171,7 +152,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested.c",
+            .path = "driver/assert_bool_nested.c",
             .fixture =
             {
                 .name = "failed assertions retain nested boolean conversions in order",
@@ -183,7 +164,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested.c",
+            .path = "driver/assert_bool_nested.c",
             .fixture =
             {
                 .name = "failed nested assertion conversions retain C23 and enabled signed shifts",
@@ -195,7 +176,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested.c",
+            .path = "driver/assert_bool_nested.c",
             .fixture =
             {
                 .name = "failed nested assertion warnings precede the error limit",
@@ -205,7 +186,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested.c",
+            .path = "driver/assert_bool_nested.c",
             .fixture =
             {
                 .name = "failed nested assertion warnings precede fatal errors",
@@ -215,7 +196,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested_controls.c",
+            .path = "driver/assert_bool_nested_controls.c",
             .fixture =
             {
                 .name = "failed assertion traversal respects explicit casts and unevaluated operands",
@@ -224,7 +205,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested_deep.c",
+            .path = "driver/assert_bool_nested_deep.c",
             .fixture =
             {
                 .name = "failed assertion traversal grows its frontier and follows builtin arguments",
@@ -234,7 +215,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_nested_policy.c",
+            .path = "driver/assert_bool_nested_policy.c",
             .fixture =
             {
                 .name = "failed nested assertion warnings keep pragma and macro policy",
@@ -244,7 +225,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_failed.c",
+            .path = "driver/assert_bool_failed.c",
             .fixture =
             {
                 .name = "failed assertions retain boolean warnings in every scope",
@@ -254,7 +235,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_failed.c",
+            .path = "driver/assert_bool_failed.c",
             .fixture =
             {
                 .name = "failed assertions retain boolean warnings in C23",
@@ -265,7 +246,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_failed.c",
+            .path = "driver/assert_bool_failed.c",
             .fixture =
             {
                 .name = "failed assertion warnings precede the error limit",
@@ -278,7 +259,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_failed.c",
+            .path = "driver/assert_bool_failed.c",
             .fixture =
             {
                 .name = "failed assertion warnings precede fatal errors",
@@ -291,7 +272,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_policy.c",
+            .path = "driver/assert_bool_policy.c",
             .fixture =
             {
                 .name = "failed assertion warnings follow source policy",
@@ -300,7 +281,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_default_ignored.c",
+            .path = "driver/assert_bool_default_ignored.c",
             .fixture =
             {
                 .name = "failed assertion signed shift warnings are ignored by default",
@@ -308,7 +289,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_default_ignored.c",
+            .path = "driver/assert_bool_default_ignored.c",
             .fixture =
             {
                 .name = "failed assertion signed shift warnings can be enabled",
@@ -321,7 +302,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_macro.c",
+            .path = "driver/assert_bool_macro.c",
             .fixture =
             {
                 .name = "failed assertion warnings keep macro expansion notes",
@@ -331,7 +312,7 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
             },
         },
         {
-            .path = "tests/driver/assert_bool_recovery.c",
+            .path = "driver/assert_bool_recovery.c",
             .fixture =
             {
                 .name = "failed assertion warnings coexist with unrelated errors",
@@ -342,10 +323,11 @@ static void check_test_driver_assert_bool(CheckTest* test, const char* clang, co
     };
     for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(failed); f += 1)
     {
-        const int file = open(failed[f].path, O_RDONLY | O_CLOEXEC);
+        char path[PATH_MAX];
+        const int file = check_test_fixture_path(path, sizeof(path), failed[f].path) ? open(path, O_RDONLY | O_CLOEXEC) : -1;
         char* source = NULL;
         const bool read = file >= 0 && check_test_driver_read_file(file, &source);
-        check_test_expect(test, read, "failed assertion runtime fixture is read (run from the repository root)");
+        check_test_expect(test, read, "failed assertion runtime fixture is read");
         if (read)
         {
             CheckDriverDefaultWarningFixture fixture = failed[f].fixture;

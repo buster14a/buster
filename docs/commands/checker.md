@@ -66,6 +66,11 @@ unused-warning fixtures also check exact scope-completion tokens.
   does, at clang's places (#1127), and only a refusal runs them; a constant
   before a unit's first syntax error, which only the parse reached, is checked
   first, so that its error is clang's first (`c_checker_driver.c`);
+  after a missing statement terminator or a malformed record member, the
+  diagnostic reparse also retains completed expression operands, array bounds
+  and bit-field widths for lookup in their original scope (#1249). A misplaced
+  member bracket keeps its source location and is diagnosed after its bound.
+  The original parse failure still prevents object emission;
   its expression graph's walk has a vector path, the coded walk
   (`c_check_expression_input.c`, #1038), which acts at the compacted tokens by
   each one's class, numbers their nodes into a batch whose columns it writes 16
@@ -74,19 +79,20 @@ unused-warning fixtures also check exact scope-completion tokens.
   an entry in, as 16-token blocks behind a directory (`docs/compile-time.md`'s
   "The sparse output columns", #628), and `attributes` as a wide one, of 64-bit
   values ("The attributes column", #1167); `c_check_binding.c` publishes each use's retained answer from those events
-  directly (`--scalar`: the independent stack replay); `benchmark-checker-bindings
+  directly; `benchmark-checker-bindings
   [--pipeline] [--only MODE [--after-scalar MS]] [-E's options] file.c` times the whole reader
   including initialization, or fresh parsing through expression checking and cleanup with `--pipeline`
   with each handoff ([the binding handoff](../../docs/c-check-bindings.md), #336). `compiler check [--scalar] [--dump-typed] [--dump-static] file.c`
   and the default C command (`-fsyntax-only`, `-c`) use it; `compiler parse`
   keeps the parser's driver alone. Unsupported syntax is diagnosed.
   `test-checker-driver --executable ./build/compiler [--part K/N]
-  [--lazy-system-headers | --cpu-dispatch-only | --pic-only | --target-versions-only | --type-sugar-only |
-  --asm-definitions-only | --call-counts-only | --fp-contract-only | --imaginary-bit-int-only | --operand-diagnostics-only | --label-attributes-only |
-  --attribute-recovery-only | --initializer-diagnostics-only | --malformed-calls-only | --string-plus-only | --assert-bool-only | --assert-diagnostics-only | --query-bool-only | --constant-logical-only | --unused-comparison-only |
-  --float-precision-only |
-  --record-extensions-only | --auto-qualifiers-only |
-  --run-modes-only] [--in-process] [--clang-server PATH]
+  [--lazy-system-headers | --cpu-dispatch-only | --pic-only | --stack-protector-only | --cf-protection-only | --visibility-only |
+  --target-versions-only | --type-sugar-only |
+  --asm-definitions-only | --tier1-asm-only | --call-counts-only | --fp-contract-only | --imaginary-bit-int-only | --operand-diagnostics-only | --label-attributes-only |
+  --attribute-recovery-only | --initializer-diagnostics-only | --malformed-calls-only | --string-plus-only | --assert-bool-only | --assert-diagnostics-only | --query-bool-only | --constant-logical-only | --quiet-roots-only | --unused-comparison-only |
+  --float-precision-only | --reach-filter-only | --branch-truth-only |
+  --record-extensions-only | --auto-qualifiers-only | --invalid-records-only | --format-matches-only | --hex-escape-recovery-only |
+  --run-modes-only | --common-warnings-only | --missing-variable-only] [--in-process] [--clang-server PATH]
   [--differential] [--carets | --carets-all]` and `test-checker-asm`
   check the driver and inline assembly against Clang (named UCNs too, #1447,
   `check_test_driver_named_ucns`; a generated unit of about 180,000 tokens as
@@ -121,7 +127,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   limit, 60 s) runs as a child (#2263);
   every other run is a child as before: a response file's, a jobserver dry
   run's, and one whose process-start inputs (`BUSTER_HUGE_PAGES`,
-  `BUSTER_TEST_HOST_BUSY`, the lanes' test hooks, the transparent huge pages
+  `BUSTER_TEST_HOST_BUSY`, `BUSTER_TEST_MEDIUM_PAGES`, the lanes' test hooks, the transparent huge pages
   setting) differ from the test's own at its start. `--differential` also
   runs each such command as a child and fails on a difference in a complete server reply's status or
   output. A request with no complete reply uses the child's result without a differential comparison (#2421).
@@ -143,9 +149,22 @@ unused-warning fixtures also check exact scope-completion tokens.
   plain row; `--cpu-dispatch-only` runs the `cpu_specific` and
   `cpu_dispatch` section alone, #1447; `--pic-only` runs `-fPIC`'s, `-fpic`'s
   and `-shared`'s section alone (#2101, `c_check_pic_driver_test.c`: its shared
-  libraries against clang's, run by the same programs); `--target-versions-only` runs GNU multiversioning's `target` and
+  libraries against clang's, run by the same programs); `--stack-protector-only`
+  runs the stack protector's section alone (#3558, `c_check_stack_protector_driver_test.c`:
+  each option's guarded functions against clang `-O0`'s, and a smashed buffer of
+  each frame's shape aborting); `--cf-protection-only` runs CET's section alone
+  (#3570, `c_check_cf_protection_driver_test.c`: each spelling's `endbr64` and
+  `notrack` marks per function and its note against clang `-O0`'s, a program
+  through the marks, and the refusals); `--visibility-only` runs visibility's
+  section alone (`c_check_visibility_driver_test.c`: the pragmas' symbols and
+  diagnostics against clang's, and #3576's `-fvisibility=` objects' symbols and
+  `-fPIC` accesses at both tiers and a hidden library's exports); `--target-versions-only` runs GNU multiversioning's `target` and
   `target_clones` section alone, #1838 (inline assembly in `target_clones` copies at both tiers among it, #2247); `--asm-definitions-only` runs what
-  inline assembly defines against clang's objects alone, #1848; `--operand-diagnostics-only` runs
+  inline assembly defines against clang's objects alone, #1848; `--tier1-asm-only` runs the
+  Tier 1 asm body suite and `tests/driver/asm-body-results.c` against Clang. It checks
+  multiple register outputs at both tiers, repeated inlining, aliasing, flags, scalar
+  floating-point values, spills, both schedulers, and emitted code certificates and
+  frame accesses (#2144). `--operand-diagnostics-only` runs
   the original runtime sources in `tests/driver/operand_diagnostics/` against Clang's complete
   diagnostics for invalid record and atomic operators, statement conditions, assertions and
   case labels and enumerators (#2441). Enum controls also check implicit successors,
@@ -155,6 +174,28 @@ unused-warning fixtures also check exact scope-completion tokens.
   typedef and qualifier spelling, and valid scalar/record/atomic-lvalue controls. The
   atomic conditional controls also compile, link and execute selections of integer,
   floating, pointer and aligned values through Clang and all three Buster routes.
+  `--invalid-records-only` runs `c_check_invalid_record_driver_test.c` (#1447):
+  typed member and bit-field errors, invalid-record propagation, valid sibling
+  diagnostics, independent initializer errors, and preserved output after a
+  rejected compilation. `--format-matches-only` runs
+  `c_check_format_matches_driver_test.c` (#1447): reference contracts,
+  declaration visibility, body checking, malformed strings, source locations
+  and warning policy. Both use original runtime fixtures and compare complete
+  ordered Clang diagnostics in GNU17/C23 through one and three requested lanes
+  and deferred bodies.
+  `--hex-escape-recovery-only` runs `c_check_hex_escape_recovery_driver_test.c`
+  (#1447 C8 item 4). A plain `\x` without hexadecimal digits keeps its
+  unevaluated attribute or assertion while reporting the literal error. Original
+  runtime fixtures compare complete ordered Clang diagnostics and fixed diagnostic
+  counts in GNU17/GNU23: later semantic errors, deprecation and unavailability,
+  `nodiscard`, assertion messages with embedded NULs, concatenated and raw strings,
+  macros, encoding prefixes and warning policy. One and three requested lanes,
+  deferred bodies and rejected object output preservation are checked; valid
+  escaped-backslash and hexadecimal literals remain controls.
+  A later escape that invalidates the string drops its attribute while the
+  declaration and following uses remain checked. C23 lists and shared declarators
+  retain each parser diagnostic once. A `diagnose_if` error cuts its containing
+  expression while independent operands and later `enable_if` calls remain checked.
   `--float-precision-only` runs `c_check_float_precision_driver_test.c` (#1875):
   `-Wimplicit-float-conversion`'s and `-Wliteral-range`'s floating comparisons
   against clang's complete output, with their controls and policies
@@ -184,6 +225,15 @@ unused-warning fixtures also check exact scope-completion tokens.
   shared warning-policy, reader and requested-lane matrix. A separate safety
   fixture checks assertion errors, diagnostic counts and preserved output for
   complex attributed forms that deliberately retain their source spelling.
+  `--quiet-roots-only` runs `-Wunsequenced`'s fixtures and the quiet roots' checks (#1340,
+  `c_check_quiet_roots_driver_test.c`, [the design](../c-checker.md#the-quiet-roots-1340)): the common warnings' loop
+  leaves out the roots its classes call quiet, and `BUSTER_TEST_DEFAULT_PATH_LOG` visits every root all the same. A
+  unit of each kind of root, with frozen counts of its roots and its quiet ones and clang's diagnostics, and 48
+  generated units compile both ways to the same diagnostics, in the same order, and the same object, with no quiet
+  root's visit that acted; the unit and every other generated unit also behind a filler table of 8,400 tokens, past
+  which the reader leaves the statements' discard wrappers out. The
+  warning sweeps hold every fixture's compile with the switch to clang and to its own object the same way, and
+  `test-checker-driver` prints the sweeps' roots and quiet roots.
   `--constant-logical-only` runs the original `constant_logical_*.c` sources for
   `-Wconstant-logical-operand` (#2900). The standalone group is on by default.
   Integer logical operators warn for independently constant right operands other
@@ -212,6 +262,15 @@ unused-warning fixtures also check exact scope-completion tokens.
   arithmetic diagnostics on newly folded const reads are isolated in that row;
   direct invalid arithmetic and its diagnostic order have a separate full-output
   fixture.
+  `--branch-truth-only` runs the check of the bit before a branch condition's
+  fold (#1340, `check_cfg_decidable` in `c_check_program_cfg.c`), which the
+  default run has as one of its sweeps: a node whose bit is clear is one the
+  fold leaves undecided and at which clang's CFG builder's rules fire no event,
+  by the driver's `--branch-truth-census` over a unit with a condition for each
+  rule the bit is derived from and each shape it rejects and over
+  `tests/checker/cfg-pruning`'s units (their counts frozen), over every unit of
+  `tests/driver/warnings` that compiles alone, and over generated units of
+  random conditions (`c_check_branch_truth_driver_test.c`).
   `--query-bool-only` runs the original `tests/driver/query_bool_*.c` sources for
   boolean conversions in erased query/type expressions and successful selections
   (#2899). Complete Clang diagnostics cover integer and floating conditions,
@@ -236,8 +295,12 @@ unused-warning fixtures also check exact scope-completion tokens.
   The shared harness checks suppression/promotion, scalar/default readers, one/three
   requested lanes, syntax/object modes, rejected-output preservation and accepted object twins.
   `--initializer-diagnostics-only` runs the runtime `tests/checker/initializer-comma/`
-  catalogue alone in GNU17 and C23 (#2441). It compares complete Clang diagnostics
-  and exit status for multiple incompatible elements, independent nested excess
+  and `tests/driver/warnings/pointer-initializers/` catalogues in GNU17 and C23 (#2441, #3563).
+  The pointer catalogue covers qualifier loss in braced scalar, array and member initializers,
+  array arguments, typedef spelling, GNU ranges, compound literals, pointer sign and nested
+  qualifiers, with explicit casts, qualification additions and null pointers as quiet controls.
+  Both compare complete Clang diagnostics and exit status. The comma catalogue covers
+  multiple incompatible elements, independent nested excess
   warnings, invalid compound-literal dependencies and atomic conditional deduction.
   The cases retain comma-warning order, matching conditional-arm typedefs,
   later independent errors and accepted sibling values. Command-line and scoped
@@ -302,7 +365,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   tested standard. This focused section supports sanitizer and in-process/child
   differential checks without running the unrelated recovery fixtures.
   `--malformed-calls-only` runs the ordinary and builtin type-first call recovery
-  cases in `tests/checker/parse-recovery/malformed-calls.*` (#2406), comparing
+  cases in `tests/checker/parse-recovery/malformed-calls/` (#2406), comparing
   complete GNU89/GNU17/C23 diagnostics and status, both readers, syntax/object
   output, warning policies, `-fno-builtin` and error limits. Mixed ordinary and
   attribute-led macro calls cover multiple rounds and repaired/rejected views;
@@ -339,12 +402,18 @@ unused-warning fixtures also check exact scope-completion tokens.
   `tests/driver/fp_contract.c` for float/double result bits, expression
   boundaries, option ordering, scoped pragmas and dynamic rounding. It covers
   both readers, object/direct output and strict Tier 1 without fallback,
-  with transition verification enabled). `--imaginary-bit-int-only` runs
+  with transition verification enabled). It also runs #2806's
+  `tests/ir/vectorize/float-convert.c` and `float-convert-main.c`: packed
+  FMA and all signed/unsigned same-width integer/float conversions, at
+  x86-64, x86-64-v3 and x86-64-v4, against Clang's scalar loops with the
+  same contraction policy. The full driver suite includes that check with
+  its loop-vectorization cases. `--imaginary-bit-int-only` runs
   `c_check_imaginary_bit_int_driver_test.c` (#2219):
-  `tests/driver/imaginary-bit-int/`'s diagnostics sources (constants in every
+  `tests/driver/imaginary-bit-int/diagnostics/`'s sources (constants in every
   spelling and constant context, refused suffixes, the complex `_BitInt` types
   in errors and failed static assertions' printing) in the standards
-  `cases.txt` names, by the shared default-warning harness, and its program
+  `catalog.tsv` names, by the shared default-warning harness, and the native
+  program catalog under `tests/driver/programs/imaginary-bit-int/`
   (arithmetic, comparisons, parts, casts, static and automatic initializers,
   calls, returns and `va_arg` of complex `_BitInt`s of 3 to 256 bits and
   `_Complex __int128`), whose output at Tier 0 and strict Tier 1, by both
@@ -376,7 +445,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   regions") and of the transitions ("Memoized transitions"), opt-in (the driver's `--check-transitions`) while they
   don't save a large fraction of `check-expressions`. With them, `--time-stages` reports their hits, misses, folds and entries as `time-check
   transition-*` lines, and the driver's `--verify` runs every hit's action too and fails on a difference.
-  `test-checker [--seed N] [--clang PATH] [--fixtures DIR] [--part K/N] [--program-initializers|--program-vectors|--program-library|--embed-initializers|--requests|--attested|--transitions]` compares fresh scalar/vector tables,
+  `test-checker [--seed N] [--clang PATH] [--fixtures DIR] [--part K/N] [--program-initializers|--program-fixtures|--program-vectors|--program-library|--embed-initializers|--requests|--attested|--transitions]` compares fresh scalar/vector tables,
   protected tails and original source fixtures against Clang, and checks the constraint catalogue
   (`c_check_constraints_test.c`): for every Constraints paragraph of C17's 6.4 to 6.10 a violation of each rule and
   a valid twin, and the conversions, constant expressions and initializers, each checked as the corpus check checks a
@@ -384,11 +453,16 @@ unused-warning fixtures also check exact scope-completion tokens.
   `--part K/N` runs the K-th of N parts that the default run's sections and `check_test_programs`' programs are dealt
   to in turn (`CheckTestPart`); part 1 also runs the sections that share the run's type table and graph arenas.
   `--program-selection` selects the emission-selection, constant-if and constant-switch regressions alone.
-  Set `BUSTER_CHECKER_PROFILE_DIR` to an existing writable absolute directory when profiling the native checker
+  `--program-fixtures` selects the constant-conversion, branch-condition and
+  implicit-int native catalogs alone, including their structural checks and
+  Clang comparisons. Like the other focused selections, it cannot be combined
+  with `--part`.
+  Set `BUSTER_TEST_PROFILE_DIR` to an existing writable absolute directory when profiling the native checker
   oracles. `test-checker` leaves each executed `run` ELF at its original path under that directory, so a profiler
   can open it after the child exits. Set the variable in the profiler's launch environment when running the tests
   through `compiler parallel`; the checker shards inherit it. Use a fresh directory per capture and remove it
   after the profiler has processed the capture. Failed fixtures keep their usual diagnostic files.
+  The older `BUSTER_CHECKER_PROFILE_DIR` name also works.
   The switch fixtures (#1192, `c_check_program_switch_test.c`) cover matching/default/no-match dispatch,
   fallthrough, converted values, range ordering, label/declaration/inner-break fallbacks, nonfoldable selectors,
   nested scopes, cleanups, VLAs and dropped statics. The constant-if fixtures include #1194's
@@ -684,6 +758,15 @@ unused-warning fixtures also check exact scope-completion tokens.
   (`check_common_unreachable`): the walk starts at each statement expression's first entry too, taken as reached, so
   code after a `return` inside one is dropped as well. Still different: a comparison as its last value warns as a
   comparison where clang says "expression result unused".
+  Nested statement expressions reuse the inner-root sort buffers for memoized enclosing roots and compressed
+  consumed-node runs (#2995). Every run retains its owning parser region: it can be skipped only after that region
+  is proved inside the current one, preserving the first outside boundary even with discontiguous graph tokens.
+  Original root ownership and descending order within each region survive compaction and the existing stable sort.
+  Only evaluated statement expressions initialize the buffers; no additional allocation is made.
+  `test-checker-driver --common-warnings-only --in-process` checks exact ownership, ordering, gates, guarded scratch
+  tails, sibling boundaries and bounded traversal work through 4,096 nested regions. The runtime fixture
+  `tests/driver/warnings/inner-roots/nested.c` compares complete Clang diagnostics under `-Wall`, `-Werror` and `-w`.
+  These are correctness and work-bound checks, not a physical-host throughput measurement.
   A folded shift's warnings take clang's words (#1447, `check_driver_shift_message`): "shifting a negative signed
   value is undefined", and "signed shift result (0x…) requires N bits to represent, but 'T' only has W bits", the
   result's hexadecimal and its significant bits. Its `-Wshift-negative-value` is a runtime one like its counts: the
@@ -784,19 +867,17 @@ unused-warning fixtures also check exact scope-completion tokens.
   and warning policy. The shared default-warning harness covers syntax checking and object publication through
   both kernels and requested one/three-lane options, including `-Werror`, output preservation and `-w`.
   The ordinary vector-shift exclusion control is syntax-only because baseline x86-64 cannot lower its vector shift.
-  `c_check_return_flow.c` supplies source return-warning facts for checked graphs. Ordinary direct calls no longer
-  suppress a function's `-Wreturn-type` warning; a proven direct `noreturn` call or terminating builtin ends only its
-  own warning-flow edge. Short circuit, conditional and unevaluated operands retain their execution rules, and
-  emission reachability is unchanged. A call through a pointer object's name returns unless its type is noreturn, as
-  clang's CFG reads the callee's type (#1393, `check_program_return_indirect`: GNU `noreturn` on its declaration or the
-  typedefs and typeofs its specifiers name; the node machine's lines answer the same, `node_tests_window_returns`). The
-  query builtins return: `__builtin_constant_p`'s operand is visited, the object size queries' left out. Overloads,
-  analyzer annotations, conditional classifier contracts, library-policy contracts (`-ffreestanding`, `-fno-builtin`,
-  `jmp_buf`) and other indirect callees (a member, an element, a cast, a conditional, a comma, a call's result, whose
-  types the node machine's window can't answer yet) remain conservative.
-  `c_check_return_call_driver_test.c` exercises direct-call fall-off,
-  path-local termination, initializer/comma operands, warning flags and those conservative boundaries through the
-  ordinary, scalar and deferred readers against Clang, with independent warning counts.
+  `c_check_return_flow.c` follows each reachable path for `-Wreturn-type`. An ordinary call returns.
+  A direct call can terminate the path through its visible declaration, including a selected overload or an
+  inherited analyzer annotation. An indirect call uses the complete callee expression's function type.
+  GNU `noreturn` survives typedefs, member selection, casts and pointer results. A conditional pointer
+  keeps it when both alternatives carry it. C11 `_Noreturn` and C23 `[[noreturn]]` apply to the declaration.
+  Library declarations acquire their builtin type contract according to linkage, compiler options and typedef
+  visibility. The warning walk visits `__builtin_fpclassify` selectors and the operand of `__builtin_constant_p`.
+  It skips object-size query operands and ends a path at `__builtin_assume(0)`.
+  When only one arm of `?:`, `&&` or `||` executes a terminating call, the other can reach
+  the end, and Clang's diagnostic includes “in all control paths”.
+  The return-call driver tests compare diagnostics and warning policies with Clang through both readers.
   `c_check_data.c` and `c_check_data_input.c` turn selected static scalar definitions into real
   Link atoms/fixups; their tests compare emitted ELF bytes with Clang objects.
   `c_check_string_pool.c` shares exact decoded literal storage after selection, keeping
@@ -845,7 +926,87 @@ So must the longer wrappers' (`fgets`, `fread`, `wcscpy`, `wcsncat`, `strlcpy`,
 result depends on glibc's version. One program runs those wrappers within their
 objects, against clang too.
 
+## Generic association lookup
+
+Both `_Generic` readers use the same association set. Up to 16 associations fit inline.
+Larger sets index enum tags by identity and ordinary function prototypes by return
+shape, arity, variadic flag, and the shapes of the first and last parameters.
+The integer/enum lists also admit candidates of the other kind. Old-style
+functions and functions with a directly passed union at a sampled position keep a
+broader list. Each lookup checks candidates in source order with `type_compatible_at`
+at the selection's source position, including after an enum completes or a union
+acquires its transparent attribute.
+
+`test-checker` counts duplicate and control queries on families of up to 257
+associations, checks mixed lists against the exact predicate, and checks both
+readers against Clang. Types with indistinguishable shapes can still require
+pairwise comparisons. When the directory exceeds the available scratch space,
+the readers scan packed keys in source order.
+
 ## Runtime fixtures
+
+Complete driver programs, companion headers and expected output live under
+`tests/driver/programs/SUITE/`. Each catalog starts with
+`buster-fixtures v1 driver-programs` and the suite's input roles, separated
+by tabs. Each later row supplies a stable ID and a filename for each role,
+in header order. Rows may share files. Add a row to run the same compile,
+link, native execution and output checks on another complete case. The
+runner stages input under the original logical filenames. Hardware and
+toolchain gates, temporary output paths and independent oracles remain in
+the specialized C check.
+
+The v2 `driver-programs` header has the same role columns and also accepts
+`@PATH` references relative to the selected fixture root, so two suites can
+share an existing source without copying it. Each component must be a simple
+filename; absolute paths, empty components, `.` and `..` are rejected. Every
+catalog row and referenced file is checked before callbacks begin. Local files
+that no row names fail the inventory check. The loader releases each case's
+input storage after its callback and releases the catalog when the suite ends.
+
+The default-warning driver sweeps read `tests/driver/warnings/SUITE/catalog.tsv`.
+Use `test-checker-driver --fixtures DIR` to select the root containing
+`driver/` and `checker/`. Each v2 catalog starts with
+`buster-fixtures v2 checker-warnings`. Rows have eight tab-separated fields.
+
+```text
+ID    FILE.c    WARNINGS    ERRORS    NOTES    FLAGS    OPTIONS    NAME
+```
+
+Use a stable ID and an adjacent source file. Several rows may name the same
+file to exercise different policies. The runner stages its exact bytes as
+`default-warning.c`. The three decimal counts describe the independent Clang
+result before promotion or suppression. FLAGS is a comma-separated list of
+`c23`, `syntax-only`, `warning-text` and `node-window`. OPTIONS holds up to
+four space-separated compiler arguments in order. Use `-` for either empty
+list. Lines beginning with `#` are comments. Add ordinary cases here in
+execution order. The default, condition and shift-count sweeps deal rows to
+the driver's parts. Generated matrices and diagnostic spelling comparisons
+run in their original C harnesses.
+
+The v3 warning format adds a ninth field immediately before NAME:
+
+```text
+ID    FILE.c    WARNINGS    ERRORS    NOTES    FLAGS    OPTIONS    COMPANIONS    NAME
+```
+
+COMPANIONS is `-` or up to four comma-separated adjacent `.h` files. Rows may
+share source and companion files. A row with companions may use the ordered
+option pair `-isystem @suite`; the runner resolves `@suite` to that catalog's
+directory under the selected fixture root. The entire inventory is validated
+before any row runs: missing files, duplicate IDs, repeated companions within
+a row, invalid flags or counts, unsafe paths, empty catalogs and unlisted files
+fail the suite. The 42 auto-qualifier policies use v2; the 44 record-extension
+policies use v3 for their system header. Their GNU17/C23 order and the eight
+imaginary-bit-int diagnostic policies are explicit rows. Call, expression and
+syntax warning cases also use v2 catalogs under `driver/warnings/`.
+
+The malformed-call sweep reads
+`checker/parse-recovery/malformed-calls/catalog.tsv` under the same root. Its
+header is `buster-fixtures v1 malformed-calls`; each row holds the numeric
+stable case ID, source filename, later-error count, accepted bit and language
+mask (GNU89=1, GNU17=2, GNU23=4). IDs are unique, and all source files and row
+metadata are validated before the existing dialect/policy checks run. The
+compiled tree probes continue to refer to their stable IDs.
 
 `test-checker`'s shared source fixtures (`check_test_sources`) are
 runtime data (#2053): `tests/checker/sources/` holds `catalog.tsv` and one file
@@ -876,8 +1037,10 @@ byte for byte when they moved (buster-performance's
 Each case `check_test_source` accepts also checks the reader's graph and
 enumerations (what its two paths' comparison reads: every node's columns and
 leaf, the arguments, the overload calls, the tokens' nodes and the enumeration
-records) against `tests/checker/source-digests.tsv`, from the repository's
-root, keyed by the case's name and its source's hash (#2924). The digests were
+records) against `checker/source-digests.tsv` under the selected fixture root,
+keyed by the case's name and its source's hash (#2924). Both checker commands
+reset their owned digest caches and resolve their paths when parsing a new
+run, including when a process reuses a command with another root. The digests were
 recorded where the reader's vector path and its scalar twin agreed. A case
 with no line passes: a new case, or an edited source (a new key), has no such
 agreement to record, and clang's acceptance and first error and the checker's
@@ -888,7 +1051,7 @@ FILE's lines unique, and put them after the table's three comment lines; the
 PR says what vouches for the changed graphs.
 
 The checker's typed streams are recorded the same way, in
-`tests/checker/stream-digests.tsv` (#2924, C12c-3): each source fixture's
+`checker/stream-digests.tsv` under that root (#2924, C12c-3): each source fixture's
 stream, keyed as above, and each comparison's reference stream (a generated
 graph's, a builtin or x86 graph's, the transitions' and the scheduler's), keyed
 by its site and the graph (`check_test_graph_key`: its nodes, columns, leaves,
@@ -898,6 +1061,21 @@ depend on the tests run before it (a part's against a whole run's). A case with
 no line passes, as above. A checker change that changes a recorded stream
 records again with `BUSTER_CHECK_RECORD_STREAM_DIGESTS=FILE`, every part and a
 whole run, a key with two digests `-`.
+
+Native source catalogs under `checker/constant-conversions` and
+`checker/branch-conditions` retain mandatory named cases for their specialized
+structural assertions. They also execute additional ordinary rows; their
+inventories are not capped at the original three and four programs. The
+`checker/programs/implicit-int` catalog holds the three original implicit-int
+programs. Each row runs in both strict C89 and GNU89 with the original native
+comparison harness. Editing or adding an ordinary program needs no host rebuild.
+
+The correctness inventory runs `tools/ci/runtime-fixtures.c` against one built
+compiler. It copies catalogs to temporary roots outside the checkout, mutates
+inputs and expectations, checks missing/duplicate/orphan/malformed cases, and
+adds ordinary rows. Successful additions and rejected mutations use that same
+binary throughout; root and digest checks therefore cover data changes without
+a rebuild.
 
 Thirteen test files' own source tables, 967 cases, are runtime data in the same
 format, a directory a suite under `tests/checker/`, which `check_test_suite`
@@ -924,6 +1102,32 @@ are no generated cases.
 | `transparent` | 8 | the end of `check_test_transparent_calls` (`c_check_transparent_test.c`) |
 | `transparent-types` | 17 | the end of `check_test_transparent_types` (`c_check_transparent_type_test.c`) |
 
+The following private oracles read the same case format at their original
+call sites. They retain their temporary filenames, diagnostic policies and
+scalar/vector comparisons.
+
+| Suite | Cases | Oracle detail |
+| --- | ---: | --- |
+| `constant-expressions` | 193 | Includes the full-width Clang/GCC probe and generated nested expressions |
+| `enum-sources` | 42 | Each case runs as `enum.c` |
+| `vla-sources` | 51 | Includes the generated repeated-size expression |
+| `const-objects` | 63 | The sparse-array probe retains its independent smaller Clang input |
+| `bit-builtins` | 30 | GNU17 Clang oracle per char signedness, with the recorded checker standard |
+| `stdc-bit-builtins` | 10 | Groups by GNU17 or GNU23 |
+| `typeof-compound` | 20 | Groups by GNU17 or GNU23 |
+| `function-name-semantics` | 10 | Retains the quiet Clang syntax check |
+| `integer-extension-sources` | 13 | Stages each source as `oracle.c` |
+| `context-selections` | 8 | Stages each source as `selection-N.c` |
+| `atomic-vector-constraints` | 2 | Individual Clang and checker runs |
+| `function-name-objects` | 20 | `FILE.c.expected` supplies the plain name and pretty signature on two newline-terminated lines |
+
+Add an ordinary regression by adding a catalog row and its files. In suites
+with generators or independently modeled inputs, the FILE column can also name
+a C-defined `@name`. Each binding must occur exactly once. Generated inputs
+stay at the catalog positions the original oracle used. The deep function-name
+case still follows the 20 ordinary cases. The integer fold operation/operand
+model and its generated expected bits remain in the integer checker.
+
 `tests/checker/overload-placeholders` (#2935) is a warning catalog of
 `test-checker-driver`'s (`check_test_driver_warning_catalog`, as
 `initializer-comma` is: `buster-fixtures v1 checker-warnings`, then FILE,
@@ -935,6 +1139,14 @@ programs that `check_test_constant_conversions`
 (`c_check_constant_conversion_test.c`) runs natively against clang by
 `check_test_program_source`, whose catalog names select the checks of their
 entries and code ([the lowering guide](lowering.md#node-templates-1048)).
+The ordinary native program groups in `tests/checker/programs/` use the
+checker-source catalog format and the `test-checker --fixtures` root. A
+catalog occupies one call site so its rows inherit the same feature gates,
+shard, and position relative to generated and structural checks. Append a
+program with its stable name and the flag `-` or `unsigned-char`. Each
+program runs through the native harness against Clang. Existing names also
+select the original per-program machine-code assertions.
+
 `tests/checker/branch-conditions` (#2883) is too: three programs that
 `check_test_branch_conditions` (`c_check_branch_condition_test.c`) runs the same
 way ([the lowering guide](lowering.md#conditions-as-branches-2883)), the third
@@ -974,17 +1186,15 @@ clang code tests `isInSystemMacro` itself: a conversion's context
 (`check_common_unused_quiet`), a format call's extra argument and an array
 index both a system header spells.
 
-`tests/checker/return-calls` (#1393) is one too: `-Wreturn-type` past calls
-(`c_check_return_flow.c`), a direct call's by its declaration, a call through
-a pointer object's name by its type's noreturn (GNU's attribute through its
-declaration, typedefs and typeofs), and the query builtins, which return
-(`__builtin_constant_p`'s operand visited, the object size queries' left
-out).
+`tests/checker/return-calls` (#1393) checks fall-off after direct and indirect calls, source-visible
+library and declaration contracts, and query builtins.
 
 A table's comments are `#` lines of its catalog, above the cases they described.
-The other test files' tables stay C for now: they build their sources when they
-run, pair each case with data of their own, or pick cases by index (#2053 lists
-them). Outside the checker, Tier 1's mask IR (`tests/tier1/masks`,
+Generated source matrices, independent oracle functions, guarded setup and
+structural assertions remain in their C harnesses. Complete ordinary source
+programs, fixed output and per-case policies belong in runtime catalogs, including
+when a specialized check refers to a case by its stable name. Outside the checker,
+Tier 1's mask IR (`tests/tier1/masks`,
 [the selection guide](../tier1-selection.md)) and the IR parser's canonical
 fixtures (`tests/ir/catalog.tsv`, [the IR tools guide](ir-tools.md)) are runtime
 data too.
@@ -994,7 +1204,7 @@ data too.
 The source reader maps parser tokens' source indices to system-header bits in
 `check_input_system_token_map`. It clamps indices at or beyond the preprocessor
 output count to the user-file sentinel, gathers the low level byte in groups of
-16 and finishes the tail with the scalar twin. History/run selection, arena
+16 and takes the last tokens as one masked step (#3448). History/run selection, arena
 ownership and the graph's final sentinel remain in `check_input_system_tokens`.
 
 The mapping kernel is deliberately `noinline`. In the pinned LLVM 23.1.4
@@ -1045,14 +1255,26 @@ semantic/bounds coverage and need not reproduce the large-reader threshold.
 
 ## Object and linkage options (#1124)
 
-The C driver refuses an effective `-ffunction-sections`,
-`-fdata-sections`, non-default `-fvisibility=hidden|protected|internal`, or
-`-fvisibility-ms-compat` when writing an object (`-c`, including `check -c`)
+The C driver refuses an effective `-ffunction-sections` or
+`-fdata-sections` when writing an object (`-c`, including `check -c`)
 or linking an executable. The diagnostic names the option:
 `error: unsupported code generation option '…'`. This is an explicit
 unsupported boundary, not implementation of these features. The refusal
 precedes input processing and output creation, including multi-file commands,
 and preserves an existing destination in both Tier 0 and Tier 1.
+
+`-fvisibility=hidden|protected|internal` and `-fvisibility-ms-compat` are
+implemented (#3576). As clang's do, they give the unit's definitions of
+external linkage the visibility neither an attribute nor a
+`#pragma GCC visibility` gives them (`predefines_default_visibility`,
+`CheckProgram.visibility`, `check_program_visibility`): functions, objects,
+tentative definitions and their `-fcommon` commons, thread-locals, weak
+definitions, aliases and ifuncs, multiversioned functions' symbols and
+`#pragma weak` aliases. Declarations, weak references and an inline-only
+function the unit doesn't emit keep the default. `internal` lowers to hidden,
+and `-fvisibility-ms-compat` is hidden in C. Under `-fPIC` such a definition is
+no other module's to preempt: it is reached directly, and a thread-local by
+local-dynamic accesses. `-shared` exports none of them.
 
 `-fcommon` is implemented (#147). When it comes after any `-fno-common`,
 every tentative definition of external linkage is an `SHN_COMMON` symbol,
@@ -1063,8 +1285,7 @@ Each family has independent last-option-wins state.
 retain the current output and cancel an earlier request in their own family.
 For visibility, the last of `-fvisibility=…` and `-fvisibility-ms-compat`
 decides, as clang's driver reads them: an earlier malformed value is ignored,
-a malformed last value keeps clang's `invalid value` diagnostic, and an
-effective `-fvisibility-ms-compat` (clang's hidden default) is refused by name.
+and a malformed last value keeps clang's `invalid value` diagnostic.
 Option values consumed by another option (such as `-include -fvisibility=hidden`)
 are filenames, not code-generation requests.
 
@@ -1074,7 +1295,14 @@ Explicit source visibility attributes and pragmas are unaffected. The real-drive
 regressions in `c_check_pic_driver_test.c`, included by `test-checker-driver`,
 cover these boundaries, both option orders, the effective visibility spelling,
 `-fvisibility-ms-compat`, scalar/default paths, both tiers, output preservation
-and the original two-unit tentative-definition example.
+and the original two-unit tentative-definition example; `--visibility-only`
+compares the visibility options' objects and libraries with clang's. It also
+checks every global and weak symbol of `target`, `target_clones` and
+`cpu_specific`/`cpu_dispatch` groups inside nested hidden, protected and default
+pragma scopes (#3578), at both tiers, with and without `-fPIC`, and under each
+default visibility. The synthetic objects inherit their source declaration's
+visibility; ordinary declarations after each pop keep the restored visibility.
+Each resulting object is linked and executes every group.
 
 ## Unsupported hardening requests
 
@@ -1103,9 +1331,12 @@ are refused by the semantic option admission boundary below. The resolved
 admitting either never admits a `-fsanitize-coverage-*` prefix. Negative flags
 are admitted only by an explicit owner or compatibility entry. Within these families, any unsupported request is an error
 even when a later option requests an inactive/default form; this is not
-Clang's last-option-wins policy. Unlike `-fstack-protector*` and
-`-fcf-protection=*`, which are resolved separately and do honor a later
-disabling spelling, a later inactive spelling cannot cancel an earlier request.
+Clang's last-option-wins policy: a later inactive spelling
+cannot cancel an earlier request. `-fstack-protector`, `-fstack-protector-strong`,
+`-fstack-protector-all` and `-fno-stack-protector` are taken, the last
+deciding (#3558, [the checker's guide](../c-checker.md)'s "The stack protector"),
+and so are `-fcf-protection` and its `=full`, `=branch`, `=return` and `=none`
+(#3570, "CET's protection" there).
 The diagnostic retains the first unsupported spelling from this refusal table
 (`check_request_codegen_option` in `c_check_request.c`, which every client
 that reads the driver's options shares).
@@ -1246,7 +1477,7 @@ spellings, macro locations, comma groups, missing initializers, recovered types,
 later errors and accepted neighboring declarations are checked in GNU17 and
 C23, including preservation of output after a rejected unit. A C23 constexpr
 comma group guards the continuation flags. The source names and expected
-diagnostic counts come from the runtime `cases.txt` catalog.
+diagnostic counts come from the runtime `catalog.tsv`, with one row per dialect.
 The same catalog checks `_Atomic __auto_type` pointer initializers: exact
 placeholder and source-type spellings, nested and qualified pointers, typedefs,
 macro notes, comma declarators, recovered invalid uses, later errors and warning
@@ -1265,3 +1496,35 @@ policy, `-Werror` and `-w`, through both kernels and requested lane counts;
 promoted errors must preserve existing output. This is the bit-precise
 subscope of #1392. Boolean-valued `int` expressions and typedef-sugar spelling
 remain separate work; this change does not advertise complete parity.
+
+## Missing variable declarations (#2222)
+
+`-Wmissing-variable-declarations` diagnoses a file-scope definition with external
+linkage when no non-defining declaration precedes that definition. A block's
+`extern` declaration counts too. Initialized objects warn after their initializer's
+semantic diagnostics and before queued runtime warnings. Tentative objects warn at
+the unit's end, in their first tentative definition's order, at their last tentative
+definition's name. A later `extern` alone does not suppress an earlier definition.
+The attached note points to the written type specifier, including a record or enum
+body's opening keyword and the type inside `_Atomic(T)`.
+
+The reader retains this warning's declaration metadata only when command-line
+policy or a source pragma can enable it. Its cold pass selects accepted object
+declarations from the binding stream in masked 64-event blocks and joins them by
+canonical object identity. Two temporary token-indexed `uint32_t` columns retain
+the first extern declaration and the accepted binding handle; they remain private
+to this reader and its existing tentative-definition pass. Ordinary compilations
+allocate neither column. Failed initializer checking allocates a separate byte mask
+only for rejected definitions. The driver uses it before warning promotion to suppress
+invalid definitions and resolve provisional tentative definitions, while retaining
+warnings after nonconstant initializers and recoverable pointer/integer conversions.
+Recovery reads preserve the original declaration's warning decision and a type-valid
+block extern declaration whose initializer was rejected.
+
+`test-checker-driver --missing-variable-only --in-process` runs the original
+`tests/driver/warnings/missing-variable/` catalog through the shared warning harness.
+It compares complete Clang diagnostics and exit status, source-policy changes,
+system headers, macro notes, syntax/object modes and requested lane counts, including
+preservation of an existing output after rejection. The ordinary checker-driver
+inventory distributes the suite's individual fixtures across its test parts. Clang
+is an external oracle; no implementation or fixture was imported.

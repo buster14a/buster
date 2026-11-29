@@ -3,9 +3,10 @@
 //
 // Entry-rooted dominators, frontiers and natural loops for a borrowed CSR CFG. Include after lane.c.
 // dominators_analyze validates both CSR views, computes reachable reverse postorder and DFS preorder, solves by
-// SEMI-NCA, then builds the tree and the requested frontier/loop sets. SEMI-NCA and the loop-body walk are scalar:
-// on the 9700X they beat the AVX-512 bit-matrix solver and loop-body sweep they replaced at every measured size
-// (#1352, #2924; docs/dominators.md, "Why it is scalar").
+// SEMI-NCA, then builds the tree and the requested frontier/loop sets. Loops are found innermost first and absorb their
+// inner loops' body rows by 512-bit ORs (dominators_discover, #2953). SEMI-NCA and the loops' union-find walk are scalar:
+// on the 9700X SEMI-NCA beat the AVX-512 bit-matrix solver it replaced and the window sweep #2953 measured at the large
+// sizes (#1352, #2924, #2953; docs/dominators.md, "Why it is scalar").
 // All input-dependent walks use explicit stacks. No source or implementation from another compiler is copied.
 //
 // The caller owns the input arrays throughout the call; each offsets array has block_count + 1 u32 elements,
@@ -17,8 +18,9 @@
 // stays inside its allocated row. Recompute after any CFG mutation. See docs/dominators.md for the stage contract.
 //
 // Layout: dominators_validate; dominators_order; dominators_semi_nca; dominators_tree/frontiers;
-// dominators_components; dominators_loop_body/loops; dominators_analyze; the consumer query helpers.
+// dominators_components; dominators_outermost/discover/loops; dominators_analyze; the consumer query helpers.
 
+#include <immintrin.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -226,14 +228,33 @@ static DominatorStatus dominators_validate(const DominatorCfg* cfg, Arena* scrat
     return status;
 }
 
-// One DFS from entry: each block's preorder number (dfs_begin) and subtree end, each number's block and DFS parent
-// number, and RPO.
-static void dominators_order(const DominatorCfg* cfg, Dominators* result, DominatorFrame* stack, uint32_t* dfs_begin, uint32_t* dfs_end, uint32_t* vertices, uint32_t* parents)
+// DFS numbers reachable blocks in preorder and reverse postorder. The DFS parent immediately
+// dominates a block with just one incoming edge. Joins retain their preorder number for the semidominator pass. If
+// loops are requested, record the sources of edges to ancestors still on the active DFS stack.
+static uint32_t dominators_order(const DominatorCfg* cfg, Dominators* result, DominatorFrame* stack, uint32_t* dfs_begin, uint64_t* back_edge_sources, uint32_t* vertices, uint32_t* parents, uint32_t* joins)
 {
     const uint32_t count = cfg->block_count;
     memset(result->rpo_index, 0xff, (uint64_t)count * sizeof(uint32_t));
     memset(dfs_begin, 0xff, (uint64_t)count * sizeof(uint32_t));
-    memset(dfs_end, 0xff, (uint64_t)count * sizeof(uint32_t));
+    if (back_edge_sources != NULL)
+    {
+        memset(back_edge_sources, 0, ((uint64_t)count + 63) / 64 * sizeof(uint64_t));
+    }
+    memset(result->idom, 0xff, (uint64_t)count * sizeof(uint32_t));
+    result->idom[cfg->entry] = cfg->entry;
+    // Child offsets are free until tree construction. Classify predecessor counts in source order.
+    uint8_t* const is_join = (uint8_t*)result->tree_offsets;
+    for (uint64_t first = 0; first < count; first += 16)
+    {
+        const uint32_t width = count - first >= 16 ? 16 : (uint32_t)(count - first);
+        const __mmask16 active = (__mmask16)_bzhi_u32(UINT16_MAX, width);
+        const __m512i starts = _mm512_maskz_loadu_epi32(active, cfg->predecessor_offsets + first);
+        const __m512i ends = _mm512_maskz_loadu_epi32(active, cfg->predecessor_offsets + first + 1);
+        const __mmask16 multiple = _mm512_cmpgt_epu32_mask(_mm512_sub_epi32(ends, starts), _mm512_set1_epi32(1));
+        _mm_mask_storeu_epi8(is_join + first, active, _mm_maskz_set1_epi8(multiple, 1));
+    }
+    uint32_t join_count = 0;
+    bool has_alternate_entry = false;
     uint32_t entered = 1;
     uint32_t finished = 0;
     uint64_t depth = 1;
@@ -253,6 +274,10 @@ static void dominators_order(const DominatorCfg* cfg, Dominators* result, Domina
             frame->next += 1;
             if (dfs_begin[target] == BUSTER_DOMINATOR_NONE)
             {
+                // Its DFS parent is the immediate dominator if this is its only incoming edge.
+                result->idom[target] = frame->block;
+                joins[join_count] = entered;
+                join_count += is_join[target];
                 vertices[entered] = target;
                 parents[entered] = dfs_begin[frame->block];
                 dfs_begin[target] = entered;
@@ -263,31 +288,38 @@ static void dominators_order(const DominatorCfg* cfg, Dominators* result, Domina
                 };
                 depth += 1;
             }
+            else
+            {
+                // An edge to a block still on the DFS stack goes back to an ancestor. With only
+                // tree and back edges, each DFS parent already dominates its entire child subtree.
+                const bool finished_target = result->rpo_index[target] != BUSTER_DOMINATOR_NONE;
+                has_alternate_entry |= finished_target;
+                if (!finished_target && back_edge_sources != NULL)
+                {
+                    back_edge_sources[frame->block / 64] |= UINT64_C(1) << (frame->block % 64);
+                }
+            }
         }
         else
         {
-            result->rpo[finished] = frame->block;
+            const uint32_t order = count - 1 - finished;
+            result->rpo[order] = frame->block;
+            result->rpo_index[frame->block] = order;
             finished += 1;
-            dfs_end[frame->block] = entered;
             depth -= 1;
         }
     }
     result->reachable_count = finished;
-    for (uint32_t i = 0; i < finished / 2; i += 1)
+    if (finished < count)
     {
-        const uint32_t other = finished - i - 1;
-        const uint32_t block = result->rpo[i];
-        result->rpo[i] = result->rpo[other];
-        result->rpo[other] = block;
+        memmove(result->rpo, result->rpo + (count - finished), (uint64_t)finished * sizeof(uint32_t));
+        for (uint32_t i = 0; i < finished; i += 1)
+        {
+            result->rpo_index[result->rpo[i]] = i;
+        }
+        memset(result->rpo + finished, 0xff, (uint64_t)(count - finished) * sizeof(uint32_t));
     }
-    for (uint32_t i = 0; i < finished; i += 1)
-    {
-        result->rpo_index[result->rpo[i]] = i;
-    }
-    for (uint32_t i = finished; i < count; i += 1)
-    {
-        result->rpo[i] = BUSTER_DOMINATOR_NONE;
-    }
+    return has_alternate_entry ? join_count : 0;
 }
 
 // The least semidominator number on number's processed path, up to and excluding the first ancestor numbered below
@@ -320,44 +352,114 @@ static uint32_t dominators_evaluate(DominatorLink* links, uint32_t* stack, uint3
     return result;
 }
 
+// Populate a compressed ancestor path on first use. A larger jump combines two equal-length
+// jumps below the parent. Once populated, each vertex can service weighted-ancestor queries
+// without climbing each contributing dominator-tree level.
+static __attribute__((noinline)) uint32_t dominators_cached_ancestor(uint32_t candidate, uint32_t limit, const uint32_t* parents, DominatorLink* links,
+                                                                     uint32_t* stack, uint32_t* ready, uint32_t reachable, bool* initialized)
+{
+    if (!*initialized)
+    {
+        *initialized = true;
+        memset(ready, 0, ((uint64_t)reachable + 31) / 32 * sizeof(uint32_t));
+        ready[0] = 1;
+        links[0] = (DominatorLink){0};
+    }
+    uint32_t length = 0;
+    uint32_t top = candidate;
+    while (!(ready[top / 32] & (1u << (top % 32))))
+    {
+        stack[length++] = top;
+        top = parents[top];
+    }
+    while (length)
+    {
+        const uint32_t node = stack[--length];
+        const uint32_t parent = parents[node];
+        const uint32_t skip = links[parent].ancestor;
+        const uint32_t twice = links[skip].ancestor;
+        const uint32_t above = links[parent].least - links[skip].least;
+        const uint32_t further = links[skip].least - links[twice].least;
+        links[node].ancestor = above == further ? twice : parent;
+        links[node].least = links[parent].least + 1;
+        ready[node / 32] |= 1u << (node % 32);
+    }
+    while (candidate > limit)
+    {
+        const uint32_t skip = links[candidate].ancestor;
+        candidate = skip > limit ? skip : parents[candidate];
+    }
+    return candidate;
+}
+
 // SEMI-NCA in DFS preorder numbers: semidominators in decreasing order through the compressed forest of processed
 // vertices, then each idom is the nearest common dominator-tree ancestor of its DFS parent and semidominator, by a
 // walk up the finished tree that is short unless a deep block has many DFS children dominated from far above it.
 // One pass; parents is overwritten by the idom numbers.
-static void dominators_semi_nca(const DominatorCfg* cfg, Dominators* result, const uint32_t* dfs_begin, const uint32_t* vertices, uint32_t* parents, uint32_t* semi, DominatorLink* links, uint32_t* stack)
+static void dominators_semi_nca(const DominatorCfg* cfg, Dominators* result, const uint32_t* dfs_begin, const uint32_t* vertices, uint32_t* parents, uint32_t* semi, DominatorLink* links, uint32_t* stack, const uint32_t* joins, uint32_t join_count)
 {
     const uint32_t reachable = result->reachable_count;
-    for (uint32_t number = 0; number < reachable; number += 1)
+    // A single-predecessor vertex's least label is its parent. Path compression reads these
+    // labels only on processed vertices. A join's own label is final before it can be consulted.
+    for (uint64_t i = 0; i < reachable; i += 8)
     {
-        links[number] = (DominatorLink){
-            .ancestor = parents[number],
-            .least = number,
-        };
+        const uint32_t n = reachable - i < 8 ? (uint32_t)(reachable - i) : 8;
+        const __mmask8 valid = (__mmask8)((1u << n) - 1);
+        const __m256i parent = _mm256_maskz_loadu_epi32(valid, parents + i);
+        const __m512i wide = _mm512_cvtepu32_epi64(parent);
+        _mm512_mask_storeu_epi64(links + i, valid, _mm512_or_si512(wide, _mm512_slli_epi64(wide, 32)));
     }
-    for (uint32_t number = reachable - 1; number != 0; number -= 1)
+    for (uint32_t j = join_count; j != 0;)
     {
+        const uint32_t number = joins[--j];
         const uint32_t block = vertices[number];
         uint32_t least = parents[number];
         for (uint32_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[(uint64_t)block + 1]; edge += 1)
         {
             const uint32_t source = dfs_begin[cfg->predecessors[edge]];
-            if (source != BUSTER_DOMINATOR_NONE)
+            if (source < least)
             {
-                const uint32_t candidate = source <= number ? source : dominators_evaluate(links, stack, source, number + 1);
+                least = source;
+            }
+            else if (source > number && source != BUSTER_DOMINATOR_NONE && least != 0)
+            {
+                const uint32_t candidate = dominators_evaluate(links, stack, source, number + 1);
                 least = candidate < least ? candidate : least;
             }
         }
         semi[number] = least;
         links[number].least = least;
     }
-    memset(result->idom, 0xff, (uint64_t)cfg->block_count * sizeof(uint32_t));
-    result->idom[cfg->entry] = cfg->entry;
-    for (uint32_t number = 1; number < reachable; number += 1)
+    // Auxiliary jump links are created only for ancestor paths actually queried. Each vertex
+    // is initialized once. Equal-length jumps coalesce, yielding logarithmically many hops.
+    bool initialized = false;
+    uint32_t* ready = result->preorder;
+    for (uint32_t j = 0; j < join_count; ++j)
     {
+        const uint32_t number = joins[j];
+        const uint32_t limit = semi[number];
         uint32_t candidate = parents[number];
-        while (candidate > semi[number])
+        if (candidate == limit)
         {
-            candidate = parents[candidate];
+            // DFS already stored this parent in both representations.
+            continue;
+        }
+        if (limit == 0)
+        {
+            candidate = 0;
+        }
+        else
+        {
+            unsigned steps = 4;
+            while (candidate > limit && steps != 0)
+            {
+                candidate = parents[candidate];
+                --steps;
+            }
+            if (candidate > limit)
+            {
+                candidate = dominators_cached_ancestor(candidate, limit, parents, links, stack, ready, reachable, &initialized);
+            }
         }
         parents[number] = candidate;
         result->idom[vertices[number]] = vertices[candidate];
@@ -374,57 +476,73 @@ static void dominators_set(uint64_t* row, uint32_t bit)
     row[bit / 64] |= UINT64_C(1) << (bit % 64);
 }
 
-static void dominators_tree(Dominators* result, DominatorFrame* stack, uint32_t* cursors)
+static void dominators_tree(Dominators* result, DominatorFrame* stack)
 {
     const uint32_t count = result->block_count;
-    memset(result->tree_offsets, 0, ((uint64_t)count + 1) * sizeof(uint32_t));
-    // Empty intervals for unreachable blocks are directly consumable by IrDominance's enter/leave view.
-    memset(result->preorder, 0, (uint64_t)count * sizeof(uint32_t));
-    memset(result->subtree_end, 0, (uint64_t)count * sizeof(uint32_t));
-    for (uint32_t order = 1; order < result->reachable_count; order += 1)
+    uint32_t* offsets = result->tree_offsets;
+    memset(offsets, 0, (uint64_t)count * sizeof(uint32_t));
+    if (result->reachable_count != count)
     {
-        result->tree_offsets[(uint64_t)result->idom[result->rpo[order]] + 1] += 1;
+        memset(result->preorder, 0, (uint64_t)count * sizeof(uint32_t));
+        memset(result->subtree_end, 0, (uint64_t)count * sizeof(uint32_t));
     }
     for (uint32_t block = 0; block < count; block += 1)
     {
-        result->tree_offsets[(uint64_t)block + 1] += result->tree_offsets[block];
-        cursors[block] = result->tree_offsets[block];
-    }
-    for (uint32_t block = 0; block < count; block += 1)
-    {
-        if (block != result->entry && result->idom[block] != BUSTER_DOMINATOR_NONE)
+        const uint32_t parent = result->idom[block];
+        if (parent != BUSTER_DOMINATOR_NONE && block != result->entry)
         {
-            const uint32_t parent = result->idom[block];
-            result->tree_children[cursors[parent]] = block;
-            cursors[parent] += 1;
+            offsets[parent] += 1;
+        }
+    }
+    uint32_t end = 0;
+    for (uint32_t block = 0; block < count; block += 1)
+    {
+        end += offsets[block];
+        offsets[block] = end;
+    }
+    offsets[count] = end;
+    // Filling each interval backwards restores its start and leaves siblings in ascending block order.
+    for (uint32_t block = count; block != 0;)
+    {
+        block -= 1;
+        const uint32_t parent = result->idom[block];
+        if (parent != BUSTER_DOMINATOR_NONE && block != result->entry)
+        {
+            result->tree_children[--offsets[parent]] = block;
         }
     }
     uint32_t entered = 1;
-    uint64_t depth = 1;
-    result->preorder[result->entry] = 0;
-    stack[0] = (DominatorFrame){
-        .block = result->entry,
-        .next = result->tree_offsets[result->entry],
-    };
-    while (depth != 0)
+    uint32_t block = result->entry;
+    uint32_t next = offsets[block];
+    uint64_t depth = 0;
+    result->preorder[block] = 0;
+    for (;;)
     {
-        DominatorFrame* frame = &stack[depth - 1];
-        if (frame->next < result->tree_offsets[(uint64_t)frame->block + 1])
+        if (next < offsets[(uint64_t)block + 1])
         {
-            const uint32_t child = result->tree_children[frame->next];
-            frame->next += 1;
-            result->preorder[child] = entered;
-            entered += 1;
-            stack[depth] = (DominatorFrame){
-                .block = child,
-                .next = result->tree_offsets[child],
-            };
-            depth += 1;
+            const uint32_t child = result->tree_children[next++];
+            result->preorder[child] = entered++;
+            if (offsets[child] == offsets[(uint64_t)child + 1])
+            {
+                result->subtree_end[child] = entered;
+            }
+            else
+            {
+                stack[depth++] = (DominatorFrame){ .block = block, .next = next };
+                block = child;
+                next = offsets[child];
+            }
         }
         else
         {
-            result->subtree_end[frame->block] = entered;
-            depth -= 1;
+            result->subtree_end[block] = entered;
+            if (depth == 0)
+            {
+                break;
+            }
+            const DominatorFrame frame = stack[--depth];
+            block = frame.block;
+            next = frame.next;
         }
     }
 }
@@ -441,116 +559,279 @@ static bool dominators_dominates(const Dominators* dominators, uint32_t dominato
     return result;
 }
 
-// Each predecessor's walk climbs the tree to the block's idom. One that reaches a runner whose frontier already holds
-// the block stops: an earlier predecessor's walk passed there and marked the same chain on up (#1352). That keeps the
-// walks to the frontiers' total size plus the edges, where a join of many predecessors under a deep chain was quadratic.
-static void dominators_frontiers(const DominatorCfg* cfg, Dominators* result)
+// A short predecessor walk writes its frontier bits immediately. At the first unfinished
+// ancestor, remember which result packets still need to travel up the dominator tree.
+static __attribute__((noinline)) void dominators_frontiers(const DominatorCfg* cfg, Dominators* result, uint32_t* low, uint32_t* high)
 {
-    memset(result->frontiers, 0, (uint64_t)cfg->block_count * result->row_words * sizeof(uint64_t));
+    const uint64_t row_words = result->row_words;
+    memset(result->frontiers, 0, (uint64_t)cfg->block_count * row_words * sizeof(uint64_t));
+    bool pending = false;
     for (uint32_t order = 0; order < result->reachable_count; order += 1)
     {
         const uint32_t block = result->rpo[order];
-        // Entry can have incoming reachable edges: its own frontier contains entry in that case.
+        const uint32_t begin = cfg->predecessor_offsets[block];
+        const uint32_t end = cfg->predecessor_offsets[(uint64_t)block + 1];
+        if (end - begin <= 1 && block != cfg->entry)
+        {
+            continue;
+        }
         const uint32_t stop = block == cfg->entry ? BUSTER_DOMINATOR_NONE : result->idom[block];
-        for (uint32_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[(uint64_t)block + 1]; edge += 1)
+        const uint64_t word = block / 64;
+        const uint64_t bit = UINT64_C(1) << (block % 64);
+        const uint32_t packet = block / BUSTER_DOMINATOR_VECTOR_BITS;
+        for (uint32_t edge = begin; edge < end; edge += 1)
         {
             uint32_t runner = cfg->predecessors[edge];
-            if (result->rpo_index[runner] != BUSTER_DOMINATOR_NONE)
+            if (result->rpo_index[runner] == BUSTER_DOMINATOR_NONE)
             {
-                while (runner != stop && !dominators_bit(result->frontiers + (uint64_t)runner * result->row_words, block))
-                {
-                    dominators_set(result->frontiers + (uint64_t)runner * result->row_words, block);
-                    runner = runner == cfg->entry ? BUSTER_DOMINATOR_NONE : result->idom[runner];
-                }
+                continue;
             }
+            for (uint32_t step = 0; runner != stop; step += 1)
+            {
+                uint64_t* slot = result->frontiers + (uint64_t)runner * row_words + word;
+                if ((*slot & bit) != 0)
+                {
+                    break;
+                }
+                *slot |= bit;
+                const uint32_t parent = runner == cfg->entry ? BUSTER_DOMINATOR_NONE : result->idom[runner];
+                if (step == 2 && parent != stop)
+                {
+                    if (!pending)
+                    {
+                        memset(high, 0, (uint64_t)cfg->block_count * sizeof(*high));
+                        pending = true;
+                    }
+                    low[runner] = high[runner] == 0 || packet < low[runner] ? packet : low[runner];
+                    high[runner] = packet + 1 > high[runner] ? packet + 1 : high[runner];
+                    break;
+                }
+                runner = parent;
+            }
+        }
+    }
+    if (!pending)
+    {
+        return;
+    }
+    for (uint32_t order = result->reachable_count; order != 0; order -= 1)
+    {
+        const uint32_t block = result->rpo[order - 1];
+        const uint32_t limit = high[block];
+        if (limit == 0)
+        {
+            continue;
+        }
+        uint64_t* row = result->frontiers + (uint64_t)block * row_words;
+        // A target leaves the propagated frontier at its immediate dominator. All
+        // direct children, including ones outside the inherited packets, have clear final bits.
+        for (uint32_t c = result->tree_offsets[block]; c < result->tree_offsets[(uint64_t)block + 1]; c += 1)
+        {
+            const uint32_t child = result->tree_children[c];
+            row[child / 64] &= ~(UINT64_C(1) << (child % 64));
+        }
+        if (block != cfg->entry)
+        {
+            const uint32_t first = low[block];
+            const uint32_t parent = result->idom[block];
+            uint64_t* dest = result->frontiers + (uint64_t)parent * row_words;
+            for (uint32_t packet = first; packet < limit; packet += 1)
+            {
+                const uint64_t word = (uint64_t)packet * BUSTER_DOMINATOR_VECTOR_WORDS;
+                _mm512_store_si512(dest + word, _mm512_or_si512(_mm512_load_si512(dest + word), _mm512_load_si512(row + word)));
+            }
+            low[parent] = high[parent] == 0 || first < low[parent] ? first : low[parent];
+            high[parent] = limit > high[parent] ? limit : high[parent];
         }
     }
 }
 
 // Kosaraju's reverse walk, followed by DFS-ancestor edge tests. Mark whole SCCs, a conservative LICM boundary.
-static void dominators_components(const DominatorCfg* cfg, Dominators* result, uint32_t* component, uint32_t* stack, uint8_t* flags, const uint32_t* dfs_begin, const uint32_t* dfs_end)
+static void dominators_components(const DominatorCfg* cfg, Dominators* result, uint32_t* component, uint32_t* stack, uint8_t* headers, const uint32_t* dfs_begin, const uint64_t* back_edge_sources)
 {
-    memset(component, 0xff, (uint64_t)cfg->block_count * sizeof(uint32_t));
-    memset(flags, 0, cfg->block_count);
-    uint32_t components = 0;
-    for (uint32_t order = 0; order < result->reachable_count; order += 1)
+    // loop_depth is available until the natural-loop forest is built.
+    uint32_t* witnesses = result->loop_depth;
+    uint32_t witness_count = 0;
+    memset(headers, 0, cfg->block_count);
+    for (uint64_t first = 0; first < cfg->block_count; first += 64)
     {
-        const uint32_t root = result->rpo[order];
-        if (component[root] == BUSTER_DOMINATOR_NONE)
+        uint64_t bits = back_edge_sources[first / 64];
+        while (bits != 0)
         {
-            uint64_t depth = 1;
-            stack[0] = root;
-            component[root] = components;
-            while (depth != 0)
+            const uint32_t block = (uint32_t)first + (uint32_t)__builtin_ctzll(bits);
+            bits &= bits - 1;
+            bool irregular = false;
+            for (uint32_t edge = cfg->successor_offsets[block]; edge < cfg->successor_offsets[(uint64_t)block + 1]; ++edge)
             {
-                depth -= 1;
-                const uint32_t block = stack[depth];
-                for (uint32_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[(uint64_t)block + 1]; edge += 1)
+                const uint32_t target = cfg->successors[edge];
+                // A DFS ancestor precedes the source in both orders. An earlier sibling follows it in RPO.
+                if (dfs_begin[target] <= dfs_begin[block] && result->rpo_index[target] <= result->rpo_index[block])
                 {
-                    const uint32_t source = cfg->predecessors[edge];
-                    if (result->rpo_index[source] != BUSTER_DOMINATOR_NONE && component[source] == BUSTER_DOMINATOR_NONE)
+                    const bool dominates = result->preorder[target] <= result->preorder[block] && result->preorder[block] < result->subtree_end[target];
+                    if (dominates)
                     {
-                        component[source] = components;
-                        stack[depth] = source;
-                        depth += 1;
+                        headers[target] = 1;
                     }
+                    irregular |= !dominates;
                 }
             }
-            components += 1;
-        }
-    }
-    for (uint32_t order = 0; order < result->reachable_count; order += 1)
-    {
-        const uint32_t block = result->rpo[order];
-        for (uint32_t edge = cfg->successor_offsets[block]; edge < cfg->successor_offsets[(uint64_t)block + 1]; edge += 1)
-        {
-            const uint32_t target = cfg->successors[edge];
-            const bool ancestor = dfs_begin[target] <= dfs_begin[block] && dfs_begin[block] < dfs_end[target];
-            if (ancestor && !dominators_dominates(result, target, block))
+            if (irregular)
             {
-                flags[component[block]] = 1;
+                witnesses[witness_count++] = block;
             }
         }
     }
-    for (uint32_t block = 0; block < cfg->block_count; block += 1)
+    if (witness_count == 0)
     {
-        result->irreducible[block] = component[block] == BUSTER_DOMINATOR_NONE ? 0 : flags[component[block]];
+        memset(result->irreducible, 0, cfg->block_count);
+    }
+    else
+    {
+        // Only a non-dominating DFS back edge requires the conservative whole-component LICM boundary.
+        memset(component, 0xff, (uint64_t)cfg->block_count * sizeof(uint32_t));
+        uint32_t components = 0;
+        for (uint32_t order = 0; order < result->reachable_count; order += 1)
+        {
+            const uint32_t root = result->rpo[order];
+            if (component[root] == BUSTER_DOMINATOR_NONE)
+            {
+                uint64_t depth = 1;
+                stack[0] = root;
+                component[root] = components;
+                while (depth != 0)
+                {
+                    depth -= 1;
+                    const uint32_t block = stack[depth];
+                    for (uint32_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[(uint64_t)block + 1]; edge += 1)
+                    {
+                        const uint32_t source = cfg->predecessors[edge];
+                        if (result->rpo_index[source] != BUSTER_DOMINATOR_NONE && component[source] == BUSTER_DOMINATOR_NONE)
+                        {
+                            component[source] = components;
+                            stack[depth] = source;
+                            depth += 1;
+                        }
+                    }
+                }
+                components += 1;
+            }
+        }
+        // The reverse walk is finished. Reuse its stack to mark components with a witness.
+        memset(stack, 0, (uint64_t)components * sizeof(uint32_t));
+        for (uint32_t i = 0; i < witness_count; i += 1)
+        {
+            stack[component[witnesses[i]]] = 1;
+        }
+        for (uint32_t block = 0; block < cfg->block_count; block += 1)
+        {
+            result->irreducible[block] = component[block] == BUSTER_DOMINATOR_NONE ? 0 : (uint8_t)stack[component[block]];
+        }
     }
 }
 
-// The natural loop of header: header, and every reachable block that reaches one of its latches without passing it.
-static void dominators_loop_body(const DominatorCfg* cfg, const Dominators* result, uint32_t header, uint64_t* body, uint32_t* stack)
+// The outermost discovered loop containing loop, by union-find with path compression.
+static uint32_t dominators_outermost(uint32_t* outer, uint32_t loop)
 {
-    dominators_set(body, header);
-    uint64_t depth = 0;
-    for (uint32_t edge = cfg->predecessor_offsets[header]; edge < cfg->predecessor_offsets[(uint64_t)header + 1]; edge += 1)
+    uint32_t root = loop;
+    while (outer[root] != root)
     {
-        const uint32_t latch = cfg->predecessors[edge];
-        if (dominators_dominates(result, header, latch) && !dominators_bit(body, latch))
-        {
-            dominators_set(body, latch);
-            stack[depth] = latch;
-            depth += 1;
-        }
+        root = outer[root];
     }
-    while (depth != 0)
+    uint32_t step = loop;
+    while (outer[step] != root)
     {
-        depth -= 1;
-        const uint32_t block = stack[depth];
-        for (uint32_t edge = cfg->predecessor_offsets[block]; edge < cfg->predecessor_offsets[(uint64_t)block + 1]; edge += 1)
+        const uint32_t next = outer[step];
+        outer[step] = root;
+        step = next;
+    }
+    return root;
+}
+
+// Natural loops innermost first: by decreasing dominator-tree preorder of their headers, since an outer loop's header
+// dominates its inner loops'. Each loop walks back from its latches and stops at its header. A block no loop has
+// claimed becomes this loop's own; a block in a loop found before is in that loop's outermost discovered loop, which
+// this one absorbs whole: it becomes that loop's parent, ORs that loop's body row into its own with 512-bit ORs, and
+// walks on from that loop's header. A walk leaves a natural loop only through its header, so each block is claimed
+// once and each header's predecessors are read at most twice: O(E α) to walk and O(loops × row) to OR the bodies,
+// where a walk per loop costs the bodies' total size. by_number holds each block's preorder number's block.
+static void dominators_discover(const DominatorCfg* cfg, Dominators* result, const uint32_t* by_number, const uint32_t* loop_of, uint32_t* outer, uint32_t* stack)
+{
+    const uint32_t* offsets = cfg->predecessor_offsets;
+    const uint32_t* predecessors = cfg->predecessors;
+    const uint32_t* rpo_index = result->rpo_index;
+    const uint64_t row_words = result->row_words;
+    uint32_t* block_loop = result->block_loop;
+    uint64_t* bodies = result->loop_bodies;
+    for (uint32_t number = result->reachable_count; number != 0; number -= 1)
+    {
+        const uint32_t header = by_number[number - 1];
+        const uint32_t loop = loop_of[header];
+        if (loop != BUSTER_DOMINATOR_NONE)
         {
-            const uint32_t source = cfg->predecessors[edge];
-            if (result->rpo_index[source] != BUSTER_DOMINATOR_NONE && !dominators_bit(body, source))
+            uint64_t* body = bodies + (uint64_t)loop * row_words;
+            uint32_t size = 1;
+            uint8_t irreducible = result->irreducible[header];
+            outer[loop] = loop;
+            block_loop[header] = loop;
+            dominators_set(body, header);
+            uint64_t depth = 0;
+            uint32_t walked = header;
+            bool latches = true;
+            while (latches || depth != 0)
             {
-                dominators_set(body, source);
-                stack[depth] = source;
-                depth += 1;
+                if (!latches)
+                {
+                    depth -= 1;
+                    walked = stack[depth];
+                }
+                for (uint32_t edge = offsets[walked]; edge < offsets[(uint64_t)walked + 1]; edge += 1)
+                {
+                    const uint32_t source = predecessors[edge];
+                    const bool reachable = rpo_index[source] != BUSTER_DOMINATOR_NONE;
+                    // From the header, only its latches: the predecessors it dominates.
+                    // Absorbed inner loops have already added every member to this row.
+                    if (reachable && !dominators_bit(body, source) && (!latches || dominators_dominates(result, header, source)))
+                    {
+                        const uint32_t claimed = block_loop[source];
+                        if (claimed == BUSTER_DOMINATOR_NONE)
+                        {
+                            block_loop[source] = loop;
+                            dominators_set(body, source);
+                            size += 1;
+                            irreducible |= result->irreducible[source];
+                            stack[depth] = source;
+                            depth += 1;
+                        }
+                        else
+                        {
+                            const uint32_t inner = dominators_outermost(outer, claimed);
+                            if (inner != loop)
+                            {
+                                outer[inner] = loop;
+                                result->loop_parent[inner] = loop;
+                                const uint64_t* inner_body = bodies + (uint64_t)inner * row_words;
+                                for (uint64_t word = 0; word < row_words; word += BUSTER_DOMINATOR_VECTOR_WORDS)
+                                {
+                                    const __m512i merged = _mm512_or_si512(_mm512_load_si512(body + word), _mm512_load_si512(inner_body + word));
+                                    _mm512_store_si512(body + word, merged);
+                                }
+                                size += result->loop_size[inner];
+                                irreducible |= result->loop_irreducible[inner];
+                                stack[depth] = result->loop_header[inner];
+                                depth += 1;
+                            }
+                        }
+                    }
+                }
+                latches = false;
             }
+            result->loop_size[loop] = size;
+            result->loop_irreducible[loop] = irreducible;
         }
     }
 }
 
-static DominatorStatus dominators_loops(Arena* arena, Arena* scratch, const DominatorCfg* cfg, DominatorOptions options, Dominators* result, uint32_t* workspace, const uint32_t* dfs_begin, const uint32_t* dfs_end, uint64_t scratch_start)
+static DominatorStatus dominators_loops(Arena* arena, Arena* scratch, const DominatorCfg* cfg, DominatorOptions options, Dominators* result, uint32_t* workspace, const uint32_t* dfs_begin, const uint64_t* back_edge_sources, uint64_t scratch_start)
 {
     const uint32_t count = cfg->block_count;
     const uint64_t row_bytes = result->row_words * sizeof(uint64_t);
@@ -565,22 +846,15 @@ static DominatorStatus dominators_loops(Arena* arena, Arena* scratch, const Domi
     DominatorStatus status = result->loop_depth != 0 && result->block_loop != 0 && result->irreducible != 0 && stack != 0 && flags != 0 ? DOMINATOR_OK : DOMINATOR_NO_MEMORY;
     if (status == DOMINATOR_OK)
     {
-        dominators_components(cfg, result, workspace, stack, flags, dfs_begin, dfs_end);
-        memset(flags, 0, count);
-        for (uint32_t order = 0; order < result->reachable_count; order += 1)
-        {
-            const uint32_t block = result->rpo[order];
-            for (uint32_t edge = cfg->successor_offsets[block]; edge < cfg->successor_offsets[(uint64_t)block + 1]; edge += 1)
-            {
-                const uint32_t target = cfg->successors[edge];
-                flags[target] |= dominators_dominates(result, target, block);
-            }
-        }
+        dominators_components(cfg, result, workspace, stack, flags, dfs_begin, back_edge_sources);
         for (uint32_t block = 0; block < count; block += 1)
         {
             result->loop_count += flags[block];
         }
-        memset(result->loop_depth, 0, (uint64_t)count * sizeof(uint32_t));
+        if (result->loop_count == 0)
+        {
+            memset(result->loop_depth, 0, (uint64_t)count * sizeof(uint32_t));
+        }
         memset(result->block_loop, 0xff, (uint64_t)count * sizeof(uint32_t));
     }
     const uint64_t body_bytes = (uint64_t)result->loop_count * row_bytes;
@@ -604,65 +878,47 @@ static DominatorStatus dominators_loops(Arena* arena, Arena* scratch, const Domi
         {
             status = DOMINATOR_NO_MEMORY;
         }
+        uint32_t* by_number = arena_push_array(scratch, result->reachable_count, sizeof(uint32_t), _Alignof(uint32_t));
+        uint32_t* outer = arena_push_array(scratch, result->loop_count, sizeof(uint32_t), _Alignof(uint32_t));
+        if (by_number == 0 || outer == 0)
+        {
+            status = DOMINATOR_NO_MEMORY;
+        }
         if (status == DOMINATOR_OK)
         {
             memset(result->loop_bodies, 0, body_bytes);
+            memset(result->loop_parent, 0xff, (uint64_t)result->loop_count * sizeof(uint32_t));
+            // Loop IDs by ascending header block ID; the SCC pass is done with workspace.
+            uint32_t* loop_of = workspace;
             uint32_t loop = 0;
-            for (uint32_t header = 0; header < count; header += 1)
+            for (uint32_t block = 0; block < count; block += 1)
             {
-                if (flags[header] != 0)
+                loop_of[block] = flags[block] != 0 ? loop : BUSTER_DOMINATOR_NONE;
+                if (flags[block] != 0)
                 {
-                    result->loop_header[loop] = header;
-                    uint64_t* body = result->loop_bodies + (uint64_t)loop * result->row_words;
-                    dominators_loop_body(cfg, result, header, body, stack);
-                    uint32_t size = 0;
-                    uint8_t irreducible = 0;
-                    for (uint64_t word = 0; word < result->row_words; word += 1)
-                    {
-                        uint64_t bits = body[word];
-                        while (bits != 0)
-                        {
-                            const uint32_t block = (uint32_t)(word * 64 + __builtin_ctzll(bits));
-                            bits &= bits - 1;
-                            size += 1;
-                            result->loop_depth[block] += 1;
-                            irreducible |= result->irreducible[block];
-                        }
-                    }
-                    result->loop_size[loop] = size;
-                    result->loop_irreducible[loop] = irreducible;
+                    result->loop_header[loop] = block;
                     loop += 1;
                 }
+                if (result->rpo_index[block] != BUSTER_DOMINATOR_NONE)
+                {
+                    by_number[result->preorder[block]] = block;
+                }
             }
-            for (uint32_t inner = 0; inner < result->loop_count; inner += 1)
+            dominators_discover(cfg, result, by_number, loop_of, outer, stack);
+            // Depths top down: an outer loop's header has the lower preorder number. outer now holds each loop's depth.
+            for (uint32_t number = 0; number < result->reachable_count; number += 1)
             {
-                uint32_t parent = BUSTER_DOMINATOR_NONE;
-                uint32_t smallest = UINT32_MAX;
-                for (uint32_t outer = 0; outer < result->loop_count; outer += 1)
+                const uint32_t header_loop = loop_of[by_number[number]];
+                if (header_loop != BUSTER_DOMINATOR_NONE)
                 {
-                    const uint64_t* body = result->loop_bodies + (uint64_t)outer * result->row_words;
-                    if (inner != outer && result->loop_size[outer] > result->loop_size[inner] && (parent == BUSTER_DOMINATOR_NONE || result->loop_size[outer] < smallest) && dominators_bit(body, result->loop_header[inner]))
-                    {
-                        parent = outer;
-                        smallest = result->loop_size[outer];
-                    }
+                    const uint32_t parent = result->loop_parent[header_loop];
+                    outer[header_loop] = parent == BUSTER_DOMINATOR_NONE ? 1 : outer[parent] + 1;
                 }
-                result->loop_parent[inner] = parent;
-                const uint64_t* body = result->loop_bodies + (uint64_t)inner * result->row_words;
-                for (uint64_t word = 0; word < result->row_words; word += 1)
-                {
-                    uint64_t bits = body[word];
-                    while (bits != 0)
-                    {
-                        const uint32_t block = (uint32_t)(word * 64 + __builtin_ctzll(bits));
-                        bits &= bits - 1;
-                        const uint32_t previous = result->block_loop[block];
-                        if (previous == BUSTER_DOMINATOR_NONE || result->loop_size[inner] < result->loop_size[previous])
-                        {
-                            result->block_loop[block] = inner;
-                        }
-                    }
-                }
+            }
+            for (uint32_t block = 0; block < count; block += 1)
+            {
+                const uint32_t innermost = result->block_loop[block];
+                result->loop_depth[block] = innermost == BUSTER_DOMINATOR_NONE ? 0 : outer[innermost];
             }
         }
     }
@@ -699,50 +955,65 @@ static DominatorStatus dominators_analyze(Arena* arena, Arena* scratch, const Do
         }
         DominatorFrame* frames = 0;
         uint32_t* dfs_begin = 0;
-        uint32_t* dfs_end = 0;
+        uint64_t* back_edge_sources = NULL;
         uint32_t* workspace = 0;
         uint32_t* dfs_vertex = 0;
         uint32_t* dfs_parent = 0;
         if (status == DOMINATOR_OK && count != 0)
         {
-            candidate.idom = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.rpo = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.rpo_index = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.tree_offsets = arena_push_array(arena, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.tree_children = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.preorder = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
-            candidate.subtree_end = arena_push_array(arena, count, sizeof(uint32_t), _Alignof(uint32_t));
+            // The seven tree columns have the same element type, alignment and lifetime. Keep
+            // the extra end offset between tree_offsets and tree_children in their shared storage.
+            uint32_t* tree = arena_push_array(arena, 7 * (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t));
+            if (tree != NULL)
+            {
+                candidate.idom = tree;
+                candidate.rpo = candidate.idom + count;
+                candidate.rpo_index = candidate.rpo + count;
+                candidate.tree_offsets = candidate.rpo_index + count;
+                candidate.tree_children = candidate.tree_offsets + count + 1;
+                candidate.preorder = candidate.tree_children + count;
+                candidate.subtree_end = candidate.preorder + count;
+            }
             frames = arena_push_array(scratch, count, sizeof(DominatorFrame), _Alignof(DominatorFrame));
             dfs_begin = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            dfs_end = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            workspace = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            dfs_vertex = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            dfs_parent = arena_push_array(scratch, count, sizeof(uint32_t), _Alignof(uint32_t));
-            if (candidate.idom == 0 || candidate.rpo == 0 || candidate.rpo_index == 0 || candidate.tree_offsets == 0 || candidate.tree_children == 0 || candidate.preorder == 0 || candidate.subtree_end == 0 || frames == 0 || dfs_begin == 0 || dfs_end == 0 || workspace == 0 || dfs_vertex == 0 || dfs_parent == 0)
+            if ((options.outputs & BUSTER_DOMINATOR_LOOPS) != 0)
+            {
+                back_edge_sources = arena_push_array(scratch, ((uint64_t)count + 63) / 64, sizeof(uint64_t), _Alignof(uint64_t));
+            }
+            workspace = arena_push_array(scratch, 3 * (uint64_t)count, sizeof(uint32_t), _Alignof(uint32_t));
+            if (workspace != NULL)
+            {
+                dfs_vertex = workspace + count;
+                dfs_parent = dfs_vertex + count;
+            }
+            if (tree == NULL || frames == NULL || dfs_begin == NULL || ((options.outputs & BUSTER_DOMINATOR_LOOPS) != 0 && back_edge_sources == NULL) || workspace == NULL)
             {
                 status = DOMINATOR_NO_MEMORY;
             }
         }
         if (status == DOMINATOR_OK && count != 0)
         {
-            dominators_order(cfg, &candidate, frames, dfs_begin, dfs_end, dfs_vertex, dfs_parent);
+            const uint32_t joins = dominators_order(cfg, &candidate, frames, dfs_begin, back_edge_sources, dfs_vertex, dfs_parent, candidate.tree_children);
             const uint64_t phase_start = scratch->length;
-            DominatorLink* links = arena_push_array(scratch, candidate.reachable_count, sizeof(DominatorLink), _Alignof(DominatorLink));
-            uint32_t* stack = arena_push_array(scratch, candidate.reachable_count, sizeof(uint32_t), _Alignof(uint32_t));
-            if (links == 0 || stack == 0)
+            if (joins != 0)
             {
-                status = DOMINATOR_NO_MEMORY;
-            }
-            else
-            {
-                dominators_semi_nca(cfg, &candidate, dfs_begin, dfs_vertex, dfs_parent, workspace, links, stack);
+                DominatorLink* links = arena_push_array(scratch, candidate.reachable_count, sizeof(DominatorLink), _Alignof(DominatorLink));
+                uint32_t* stack = arena_push_array(scratch, candidate.reachable_count, sizeof(uint32_t), _Alignof(uint32_t));
+                if (links == 0 || stack == 0)
+                {
+                    status = DOMINATOR_NO_MEMORY;
+                }
+                else
+                {
+                    dominators_semi_nca(cfg, &candidate, dfs_begin, dfs_vertex, dfs_parent, workspace, links, stack, candidate.tree_children, joins);
+                }
             }
             dominators_record_scratch(&candidate, scratch, scratch_start);
             arena_pop_to(scratch, phase_start);
         }
         if (status == DOMINATOR_OK && count != 0)
         {
-            dominators_tree(&candidate, frames, workspace);
+            dominators_tree(&candidate, frames);
             if ((options.outputs & BUSTER_DOMINATOR_FRONTIERS) != 0)
             {
                 candidate.frontiers = arena_push(arena, matrix_bytes, BUSTER_DOMINATOR_VECTOR_BYTES);
@@ -756,12 +1027,12 @@ static DominatorStatus dominators_analyze(Arena* arena, Arena* scratch, const Do
                     {
                         candidate.matrix_peak_bytes = matrix_bytes;
                     }
-                    dominators_frontiers(cfg, &candidate);
+                    dominators_frontiers(cfg, &candidate, dfs_vertex, dfs_parent);
                 }
             }
             if (status == DOMINATOR_OK && (options.outputs & BUSTER_DOMINATOR_LOOPS) != 0)
             {
-                status = dominators_loops(arena, scratch, cfg, options, &candidate, workspace, dfs_begin, dfs_end, scratch_start);
+                status = dominators_loops(arena, scratch, cfg, options, &candidate, workspace, dfs_begin, back_edge_sources, scratch_start);
             }
         }
         dominators_record_scratch(&candidate, scratch, scratch_start);

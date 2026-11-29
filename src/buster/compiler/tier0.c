@@ -433,6 +433,11 @@ struct Tier0Operation
     uint8_t operand_bytes[BUSTER_TIER0_OPERATION_OPERANDS];
     uint8_t result_class;
     uint8_t result_bytes;
+    // A secondary asm-body result (#2144): its register in BUSTER_TIER0_XMM's layout plus one, or zero for an ordinary
+    // operation. Such a row has no operands or records. CALL, SET_LOCAL, then one X86/SET_LOCAL pair per secondary
+    // result form one indivisible group; Tier 0 captures every result at CALL before restoring live values. The
+    // register alone makes this row reusable when an always_inline callee's operations are shared between sites.
+    uint8_t asm_result;
 };
 
 // An asm statement placed in its caller (#1839): a CALL whose callee is this body, not a symbol (Tier0Function.call_asm),
@@ -484,9 +489,14 @@ struct Tier0AsmBody
     // through a copy of the stores of its own where the body has stores (tier0_emit_call_record).
     uint32_t exits;
     uint32_t goto_labels;
-    // The general register its call row's result is in (#2144: an asm statement's register output, which the body then
-    // doesn't store), plus one; 0 for a row of no result or an asm goto's exit in eax.
+    // The register its call row's primary result is in (#2144: an asm statement's scalar output, which the body then
+    // doesn't store), in BUSTER_TIER0_XMM's layout plus one; 0 for a row of no result or an asm goto's exit in eax.
     uint8_t result;
+    // All scalar register results, including `result`, and the subset that has eight bytes. A nonzero mask requires
+    // the contiguous result group above; the old single-result form leaves both masks zero. General registers hold
+    // I32/U32/I64/U64, XMM registers F32/F64. The masks contain no frame register and are subsets of `touched`.
+    uint32_t result_registers;
+    uint32_t result_wide;
     // Whether the template returns (#1839): its `ret`, and the records on the straight way to it (`leave`, `pop`), leave
     // the function as clang's object does, past the epilogue. Its function keeps no local and no value in a
     // callee-saved register, as one that calls __builtin_setjmp keeps none (tier0_leaves_callee_saved), so that the way
@@ -495,6 +505,9 @@ struct Tier0AsmBody
     // Whether it moves an input into rsp before its template (#1846: rsp's explicit register variable), as clang's code
     // does: the frame is then the program's to keep, which the frame verifier doesn't read (tier0_asm_stack).
     bool stack;
+    // Some records reserve an opaque assembled byte span. They keep their order and length until emission copies
+    // that span into the caller. The front end checks the matched instructions and the declared clobbers.
+    bool opaque;
 };
 
 // The most a function may have of each (the columns' indices are 32-bit), and of its objects' bytes, each object's
@@ -639,6 +652,8 @@ struct Tier0Function
     const uint8_t* classes;
     const uint64_t* values;
     uint32_t count;
+    // Optional bit per typed entry. A set bit on a conditional branch asks Tier 1 to keep it.
+    const uint64_t* predictable_branches;
     const uint8_t* local_classes;
     const uint8_t* local_flags;
     uint32_t local_count;
@@ -671,6 +686,8 @@ struct Tier0Function
     const uint64_t* x87_constants;
     uint32_t x87_constant_count;
     bool x87;
+    // The output consumer resolves BUSTER_EMITTED_LITERAL references and places the read-only bytes.
+    bool pool_x87_constants;
     bool int128;
     // Whether the function saves every callee-saved register and restores it, as LLVM's llvm.eh.unwind.init makes a
     // function that calls __builtin_unwind_init (#148): its frame then holds their values, which an unwinder reads.
@@ -743,6 +760,24 @@ struct Tier0Function
     // tier0_emit_stack), so that no frame or allocation steps over a guard page. Tier 1's frame takes it too
     // (BUSTER_TIER1_FRAME_PROBE_STACK).
     bool probe_stack;
+    // The stack protector (#3558, -fstack-protector, -fstack-protector-strong and -fstack-protector-all, the lowering's
+    // check_lower_guard): BUSTER_TIER0_GUARD_ON for a function whose frame keeps a guard, a copy of the thread's canary
+    // (fs:0x28) in a slot above its objects (Tier0Frame.guard), which the prologue stores and which the epilogue and each
+    // musttail call compare with the canary before the frame goes, calling `stack_check_fail` (__stack_chk_fail's symbol)
+    // where they differ (tier0_emit_guard_check); BUSTER_TIER0_GUARD_EXEMPT for one whose no_stack_protector attribute
+    // keeps it unguarded whatever the callees spliced into it need (tier0_inline); NONE for any other. Tier 1 leaves a
+    // guarded function to Tier 0 (check_tier1_compile).
+    uint8_t stack_protector;
+    SymbolId stack_check_fail;
+    // Indirect branch tracking (#3570, -fcf-protection=branch and =full, CET's IBT), as LLVM's X86IndirectBranchTracking
+    // and its jump tables' lowering have it (tier0_mark_branches): an endbr64 right after each direct call of a function
+    // that returns twice (one of `twice_symbols`, twice_symbol_count of them), where its longjmp's indirect jump comes back,
+    // and at each label whose address the code takes (label_tables' 0s), where a goto * lands; and each jump table's jump
+    // (table_jumps) a notrack jmp, so that its labels need none. The function's own entry's endbr64 is the emission's,
+    // which decides it by the unit's references (check_program_emit_code). Tier 1 leaves a function with labels to Tier 0.
+    bool branch_tracking;
+    const SymbolId* twice_symbols;
+    uint32_t twice_symbol_count;
     // The registers the function keeps for its caller past System V's callee-saved ones (#147, #1447): preserve_most's
     // and preserve_all's (and no_caller_saved_registers', as clang's x86 handlers keep them), but those its result returns
     // in, which the caller reads (tier0_preserved_general, tier0_preserved_vectors). `preserve_general` has a bit per
@@ -790,6 +825,10 @@ struct Tier0Function
 #define BUSTER_TIER0_INTERRUPT_HANDLER 1
 #define BUSTER_TIER0_INTERRUPT_ERROR_CODE 2
 
+#define BUSTER_TIER0_GUARD_NONE 0
+#define BUSTER_TIER0_GUARD_ON 1
+#define BUSTER_TIER0_GUARD_EXEMPT 2
+
 #define BUSTER_TIER0_LIFETIME_END 0x80000000u
 #define BUSTER_TIER0_FRAME_POINTER_NONE 0
 #define BUSTER_TIER0_FRAME_POINTER_ALL 1
@@ -819,6 +858,8 @@ static bool tier0_asm_bodies_valid(const Tier0Function* function);
 static __attribute__((noinline)) bool tier0_frame_input_valid(const Tier0Function* function)
 {
     bool valid = function->local_count <= BUSTER_TIER0_MAX_LOCALS && function->parameter_count <= function->local_count;
+    // A guarded frame's check calls the C library's report, whose symbol it has (#3558).
+    valid = valid && function->stack_protector <= BUSTER_TIER0_GUARD_EXEMPT && (function->stack_protector != BUSTER_TIER0_GUARD_ON || function->stack_check_fail != 0);
     const AbiCall* incoming = function->incoming_variadic;
     if (incoming != 0)
     {
@@ -870,6 +911,20 @@ struct Tier0Home
     uint8_t padding;
 };
 
+// A literal of a body's code (#2744): read-only bytes its code loads rip-relative, a constant of `width` bytes (16,
+// 32 or 64), its words little-endian, those past the width zero. A reference whose target is BUSTER_EMITTED_LITERAL + k
+// is to the code's literal k while the body compiles on its lane, which numbers no unit symbol: the emission's merge
+// gives each distinct literal of the unit an entry of its pool (.rodata.cst16, .rodata.cst32 or .rodata.cst64, aligned
+// to its width) and its symbol, and renames the references to it (check_program_emit_literals). No symbol of a unit
+// reaches the tag: the merge refuses a unit of as many.
+typedef struct EmittedLiteral EmittedLiteral;
+struct EmittedLiteral
+{
+    uint64_t words[8];
+    uint32_t width;
+};
+#define BUSTER_EMITTED_LITERAL 0x80000000u
+
 // A function's code: `count` records (prologue, body, epilogue), the branches' record indices and targets (contract 1:
 // every branch a rel8 with displacement 0, indices ascending, a target the record its label marks or the count for the
 // end), and a LinkReference per symbolic field, its instruction a record index. With Tier0Function.entry_records,
@@ -905,6 +960,8 @@ struct Tier0Code
     uint32_t branch_count;
     LinkReference* references;
     uint32_t reference_count;
+    EmittedLiteral* literals;
+    uint32_t literal_count;
     uint32_t* entry_records;
     uint32_t entry_count;
     // Stable body homes, retained only with source metadata. A zero mode and is_register mean unavailable.
@@ -1448,15 +1505,14 @@ static uint32_t tier0_parts_of(const uint8_t* registers, bool high, bool low, bo
 // next argument's).
 static bool tier0_aggregate_whole(AbiLocation location)
 {
-    return location.kind == BUSTER_ABI_LOCATION_STACK && (location.flags & (BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW)) == 0;
+    return location.kind == BUSTER_ABI_LOCATION_STACK && (abi_location_flags(location) & (BUSTER_ABI_FLAG_HIGH | BUSTER_ABI_FLAG_LOW)) == 0;
 }
 
 // The bytes of an aggregate of `size` bytes that `location` carries: its size, or at a FIRST location its first 16 bytes
-// alone (#1844: a transparent union of a stack slot of its own past 16 bytes, in its member's registers or eightbytes'
-// slots, whose bytes past them are padding).
+// alone, or the exact PREFIX byte count (#1844: a transparent union's first member, whose bytes past it are padding).
 static uint32_t tier0_location_size(AbiLocation location, uint32_t size)
 {
-    return (location.flags & BUSTER_ABI_FLAG_FIRST) != 0 && size > BUSTER_ABI_REGISTER_BYTES ? BUSTER_ABI_REGISTER_BYTES : size;
+    return abi_location_size(location, size);
 }
 
 // The bytes a copy of an aggregate of `size` bytes on the stack whole at `location` moves: its size, or at a PAYLOAD
@@ -1465,7 +1521,7 @@ static uint32_t tier0_location_size(AbiLocation location, uint32_t size)
 static uint32_t tier0_whole_bytes(AbiLocation location, uint32_t size)
 {
     size = tier0_location_size(location, size);
-    return (location.flags & BUSTER_ABI_FLAG_PAYLOAD) != 0 ? abi_vector_payload_bytes(size) : size;
+    return (abi_location_flags(location) & BUSTER_ABI_FLAG_PAYLOAD) != 0 ? abi_vector_payload_bytes(size) : size;
 }
 
 // The bytes of the stack an aggregate of `size` bytes on the stack whole at `location` takes: its size rounded up to 8,
@@ -1473,16 +1529,18 @@ static uint32_t tier0_whole_bytes(AbiLocation location, uint32_t size)
 static uint64_t tier0_whole_slot(AbiLocation location, uint32_t size)
 {
     size = tier0_location_size(location, size);
-    const bool payload = (location.flags & BUSTER_ABI_FLAG_PAYLOAD) != 0;
-    return payload ? abi_vector_register_bytes(abi_vector_payload_bytes(size)) : ((uint64_t)size + 7) & ~UINT64_C(7);
+    const bool payload = (abi_location_flags(location) & BUSTER_ABI_FLAG_PAYLOAD) != 0;
+    const bool prefix = (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0 && size > BUSTER_ABI_SLOT_BYTES;
+    return payload || prefix ? abi_vector_register_bytes(abi_vector_payload_bytes(size)) : ((uint64_t)size + 7) & ~UINT64_C(7);
 }
 
 // The parts of an aggregate argument or parameter of `size` bytes at `location` (none on the stack whole or ignored).
 static uint32_t tier0_location_parts(AbiLocation location, uint32_t size, Tier0Part* parts)
 {
     size = tier0_location_size(location, size);
-    const bool high = (location.flags & BUSTER_ABI_FLAG_HIGH) != 0;
-    const bool low = location.kind == BUSTER_ABI_LOCATION_STACK && (location.flags & BUSTER_ABI_FLAG_LOW) != 0;
+    const uint8_t flags = abi_location_flags(location);
+    const bool high = (flags & BUSTER_ABI_FLAG_HIGH) != 0;
+    const bool low = location.kind == BUSTER_ABI_LOCATION_STACK && (flags & BUSTER_ABI_FLAG_LOW) != 0;
     const bool registers = location.kind == BUSTER_ABI_LOCATION_REGISTERS || location.kind == BUSTER_ABI_LOCATION_SPLIT;
     const bool slot = location.kind == BUSTER_ABI_LOCATION_STACK && (high || low);
     return registers || slot ? tier0_parts_of(location.registers, high, low, location.kind != BUSTER_ABI_LOCATION_REGISTERS, size, parts) : 0;
@@ -1501,7 +1559,7 @@ static bool tier0_parameter_in_place(const Tier0Function* function, uint32_t p)
     const bool aligned = alignment_log2 <= BUSTER_TIER0_FRAME_ALIGNMENT_LOG2 && location.stack_offset % (1u << alignment_log2) == 0;
     // A PAYLOAD slot (#2113) holds the payload alone, which may end before the object's size: its bytes are copied.
     // So does a FIRST one (#1844), of the object's first 16 bytes alone.
-    const bool payload = (location.flags & (BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) != 0;
+    const bool payload = (abi_location_flags(location) & (BUSTER_ABI_FLAG_PAYLOAD | BUSTER_ABI_FLAG_FIRST)) != 0 || (location.flags & BUSTER_ABI_FLAG_PREFIX) != 0;
     return tier0_is_object(function, p) ? tier0_aggregate_whole(location) && aligned && !payload : location.kind == BUSTER_ABI_LOCATION_STACK;
 }
 
@@ -1663,14 +1721,16 @@ static bool tier0_parts_valid(const uint8_t* registers, bool high, bool split, u
 // an 8-byte slot, as is the high or the low eightbyte alone on the stack, with no register.
 static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, uint64_t stack_bytes)
 {
+    const uint8_t flags = abi_location_flags(location);
+    const bool prefix_valid = abi_location_prefix_valid(location, size);
     // FIRST, of a value past 16 bytes, isn't PAYLOAD's.
-    const bool first = (location.flags & BUSTER_ABI_FLAG_FIRST) != 0;
-    const bool first_valid = !first || (size > BUSTER_ABI_REGISTER_BYTES && (location.flags & BUSTER_ABI_FLAG_PAYLOAD) == 0 && location.kind != BUSTER_ABI_LOCATION_IGNORE);
+    const bool first = (flags & BUSTER_ABI_FLAG_FIRST) != 0;
+    const bool first_valid = !first || (size > BUSTER_ABI_REGISTER_BYTES && (flags & BUSTER_ABI_FLAG_PAYLOAD) == 0 && location.kind != BUSTER_ABI_LOCATION_IGNORE);
     size = tier0_location_size(location, size);
-    const bool high = (location.flags & BUSTER_ABI_FLAG_HIGH) != 0;
-    const bool low = (location.flags & BUSTER_ABI_FLAG_LOW) != 0;
+    const bool high = (flags & BUSTER_ABI_FLAG_HIGH) != 0;
+    const bool low = (flags & BUSTER_ABI_FLAG_LOW) != 0;
     const bool whole = tier0_aggregate_whole(location);
-    const bool payload = (location.flags & BUSTER_ABI_FLAG_PAYLOAD) != 0;
+    const bool payload = (flags & BUSTER_ABI_FLAG_PAYLOAD) != 0;
     const uint64_t slot = whole ? tier0_whole_slot(location, size) : BUSTER_ABI_SLOT_BYTES;
     const bool stack = location.kind == BUSTER_ABI_LOCATION_STACK || location.kind == BUSTER_ABI_LOCATION_SPLIT;
     bool valid = location.kind == BUSTER_ABI_LOCATION_IGNORE || stack || location.kind == BUSTER_ABI_LOCATION_REGISTERS;
@@ -1687,7 +1747,7 @@ static bool tier0_aggregate_location_valid(AbiLocation location, uint32_t size, 
     // LOW is a STACK location's alone, and PAYLOAD a whole one's, of a record past its payload (#2113).
     valid = valid && (!low || location.kind == BUSTER_ABI_LOCATION_STACK);
     valid = valid && (!payload || (whole && size > abi_vector_payload_bytes(size) && size <= 64));
-    return valid && first_valid;
+    return valid && first_valid && prefix_valid;
 }
 
 // How many x87 registers a result comes back in: st0, or st0 and st1 (a COMPLEX_X87 one), each part 16 bytes after the
@@ -2067,6 +2127,8 @@ struct Tier0RecordSpec
 // STORE and SET share RETURN's otherwise unused variant number.
 #define BUSTER_TIER0_VARIANT_ATOMIC 30
 #define BUSTER_TIER0_VARIANT_WIDE_SCALE 31
+// A VECTOR LOAD, unary X86 row and SET sharing the row's register (#2815).
+#define BUSTER_TIER0_VARIANT_VECTOR_REGISTER 31
 #define BUSTER_TIER0_VARIANT_CONVERT_HOME 16
 // A compare's alone, so they share their numbers with a store's INDEX_CONST to OFFSET_HOME.
 #define BUSTER_TIER0_VARIANT_FLAGS 21
@@ -3715,8 +3777,8 @@ static void tier0_define_templates(void)
         tier0_end(BUSTER_TYPED_JUMP_VALUE, class, BUSTER_TIER0_VARIANT_PLAIN, 0);
     }
     // Vectors: every entry tier0_emit_vector's, as the memory classes' are, but DISCARD and JUMP_VALUE, whose values stay
-    // in their slots; and the machine operations of every result class. Each is its key's plain variant alone: no
-    // constant, local or address fuses into one.
+    // in their slots; and the machine operations of every result class. A unary row can share a register with its
+    // adjacent LOAD and SET (tier0_operation_effects).
     static const uint8_t vector_kinds[] = {
         BUSTER_TYPED_CONST, BUSTER_TYPED_DUP, BUSTER_TYPED_LOAD, BUSTER_TYPED_STORE, BUSTER_TYPED_SET, BUSTER_TYPED_LOCAL, BUSTER_TYPED_STORE_LOCAL,
         BUSTER_TYPED_SET_LOCAL,
@@ -3758,6 +3820,9 @@ static void tier0_define_templates(void)
             tier0_defer(BUSTER_TYPED_X86, class, BUSTER_TIER0_VARIANT_PLAIN);
         }
     }
+    tier0_defer(BUSTER_TYPED_LOAD, BUSTER_TYPED_CLASS_VECTOR, BUSTER_TIER0_VARIANT_VECTOR_REGISTER);
+    tier0_defer(BUSTER_TYPED_X86, BUSTER_TYPED_CLASS_VECTOR, BUSTER_TIER0_VARIANT_VECTOR_REGISTER);
+    tier0_defer(BUSTER_TYPED_SET, BUSTER_TYPED_CLASS_VECTOR, BUSTER_TIER0_VARIANT_VECTOR_REGISTER);
 }
 
 // Whether the form choice may take inc and dec for add and sub of 1 and -1 (BUSTER_X86_CONTEXT_INC_DEC, which the
@@ -3977,9 +4042,18 @@ _Static_assert(BUSTER_TYPED_GLOBAL == 4 && BUSTER_TYPED_GLOBAL_ADDRESS == 5 && B
 // kind, class and variant), whether a later entry absorbs it, its effects on the two stacks (with its absorbed
 // entries'), the depths before it, its template (or ABSORBED or DEFERRED; with HOME_DEPENDENT until the homes are
 // known), its records' count and its first record's index.
+typedef struct Tier0X87Source Tier0X87Source;
+struct Tier0X87Source
+{
+    uint32_t target;
+    uint16_t form;
+};
+
 typedef struct Tier0Entries Tier0Entries;
 struct Tier0Entries
 {
+    // For pooled F80 entries, the top two operands' sources. A CONST's first source is its private copy, if needed.
+    Tier0X87Source (*x87_sources)[2];
     uint8_t* key_kinds;
     uint8_t* key_classes;
     uint8_t* variants;
@@ -4001,6 +4075,9 @@ struct Tier0Entries
     // them (tier0_count_call's).
     uint32_t tail_finish;
     uint32_t eh_finish;
+    // In a guarded frame (#3558, Tier0Frame.guard), the branch and the reference each musttail call's guard check adds
+    // (tier0_tail_guard): 1, else 0.
+    uint32_t tail_guard;
     // A function that calls __builtin_setjmp: the words of each depth's snapshot below a call (tier0_returns_twice_snapshot),
     // and its depths, once the frame is known, 0 for none, and whether it takes snapshots at all (of the masks and deep
     // values too): tier0_count_call's.
@@ -4183,16 +4260,22 @@ static bool tier0_takes_last(const Tier0Function* function, uint32_t i)
     return tier0_shapes[kind].last == BUSTER_TIER0_STACK_OPERAND && !(kind == BUSTER_TYPED_RETURN && function->classes[i] == BUSTER_TYPED_CLASS_VOID);
 }
 
-// The X86 entries' effects, from their rows' operands and results, in place of the shape's that phase 1 gives them (one
-// push of their class): a pass of its own, made after P1 over a function with vectors alone, so that the others' fusion
-// has no look for the kind. No X86 entry absorbs or is absorbed: their keys have no
-// fused variants.
+static __m512i tier0_bytes_at(const uint8_t* column, int64_t first, uint32_t count);
+
+// Replace the X86 entries' stack effects from P1 with their rows' actual effects. Mark a unary vector row between a
+// matching LOAD and SET so all three can use VECTOR(0). Each entry keeps its own effect and memory access. A branch
+// entering at the row or SET needs the ordinary slot, as does a piece wider than the target's register.
 static __attribute__((noinline)) void tier0_operation_effects(const Tier0Function* function, Tier0Entries* entries)
 {
-    for (uint32_t i = 0; i < function->count; i += 1)
+    const uint32_t count = function->count;
+    const uint32_t width = function->vector_bytes == 0 ? 64 : function->vector_bytes;
+    for (uint32_t first = 0; first < count; first += 64)
     {
-        if (function->kinds[i] == BUSTER_TYPED_X86)
+        const __m512i kinds = tier0_bytes_at(function->kinds, first, count);
+        const uint64_t rows = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_X86));
+        for (uint64_t left = rows; left != 0; left &= left - 1)
         {
+            const uint32_t i = first + (uint32_t)__builtin_ctzll(left);
             const Tier0Operation* operation = &function->operations[function->values[i]];
             int32_t counts[3] = { 0, 0, 0 };
             for (uint32_t j = 0; j < operation->operand_count; j += 1)
@@ -4202,6 +4285,16 @@ static __attribute__((noinline)) void tier0_operation_effects(const Tier0Functio
             counts[tier0_stack(function->classes[i])] += 1;
             entries->integer_effects[i] = (int8_t)counts[1];
             entries->floating_effects[i] = (int8_t)counts[2];
+            // Validation has matched the LOAD and SET widths and classes to this row's input and output.
+            if (operation->operand_count == 1 && tier0_class_vector(operation->operand_classes[0]) && tier0_class_vector(operation->result_class) &&
+                operation->operand_bytes[0] <= width && operation->result_bytes <= width && i != 0 && i + 1 < count &&
+                function->kinds[i - 1] == BUSTER_TYPED_LOAD && function->kinds[i + 1] == BUSTER_TYPED_SET &&
+                !tier0_label(entries->labels, i) && !tier0_label(entries->labels, i + 1))
+            {
+                entries->variants[i - 1] = BUSTER_TIER0_VARIANT_VECTOR_REGISTER;
+                entries->variants[i] = BUSTER_TIER0_VARIANT_VECTOR_REGISTER;
+                entries->variants[i + 1] = BUSTER_TIER0_VARIANT_VECTOR_REGISTER;
+            }
         }
     }
 }
@@ -4334,6 +4427,12 @@ struct Tier0Frame
     // and realignment (tier0_probes_reservation, tier0_emit_probed_reservation, tier0_emit_realignment) and ALLOCA's
     // (tier0_emit_stack).
     bool probe;
+    // Whether the frame keeps the stack protector's guard (#3558, Tier0Function.stack_protector): 8 bytes at `guard_area`,
+    // right above the objects and below anything the prologue pushed, so that a write past an object's end reaches the
+    // guard before a saved register or the return address (tier0_layout_frame). The prologue stores the thread's canary
+    // there and each way out compares it (tier0_emit_guard_store, tier0_emit_guard_check).
+    bool guard;
+    uint32_t guard_area;
     // Whether the function calls __builtin_eh_return (#148, Tier0Function.eh_return): `pushes` counts rdx's and rax's,
     // pushed after the callee-saved registers, which its ordinary teardown steps over and its eh_return's pops.
     bool eh_return;
@@ -4975,15 +5074,22 @@ static bool tier0_layout_frame(const Tier0Function* function, Tier0Frame* frame,
     bool objects = false;
     offset = tier0_frame_slots_vector(function, homes, references, offset, &objects);
     offset = objects ? tier0_frame_objects_vector(function, frame, homes, offset, &aligned) : offset;
+    // The stack protector's guard (#3558, Tier0Frame.guard): the 8 bytes past the objects, the frame's highest place but
+    // an interrupt service routine's temporaries.
+    offset = frame->guard ? (offset + 7) & ~UINT64_C(7) : offset;
+    valid = valid && offset <= INT32_MAX;
+    frame->guard_area = frame->guard && valid ? (uint32_t)offset : 0;
+    offset += frame->guard ? 8 : 0;
     // With the pushes and the return address, a multiple of 16 at every call, for an object aligned to 16, and with a
-    // frame pointer, under which every allocation keeps it so. A realigned frame's rsp is rounded down to its alignment
-    // after the reservation instead, which keeps it so too.
+    // frame pointer, under which every allocation keeps it so; and in a guarded frame, whose check may call
+    // __stack_chk_fail from anywhere the body may return (#3558). A realigned frame's rsp is rounded down to its
+    // alignment after the reservation instead, which keeps it so too.
     // A preserving function's block below the pushes counts with them (#147, Tier0Frame.preserve_bytes). An interrupt
     // service routine with an error code is entered 8 bytes off a call's alignment (Tier0Function.interrupt).
     const uint64_t above = 8 * frame->pushes + 8 + frame->preserve_bytes;
     const uint64_t entered = above + (frame->interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 8 : 0);
     const bool realigned = frame->alignment_log2 != 0;
-    if ((frame->calls || aligned || frame->pointer) && !realigned)
+    if ((frame->calls || aligned || frame->pointer || frame->guard) && !realigned)
     {
         offset = (offset + entered + 15) / 16 * 16 - entered;
     }
@@ -5404,32 +5510,43 @@ static void tier0_extend(Tier0Writer* writer, uint32_t class, uint32_t reg)
 // copy-shapes-2693-2026-11-15).
 #define BUSTER_TIER0_COPY_NARROW_BYTES 32
 
-// A COPY's move form (#1373): its `value` past BUSTER_TIER0_MAX_COPY_BYTES, BUSTER_TIER0_MOVE_VALUE of its bytes, from
-// BUSTER_TIER0_COPY_NARROW_BYTES + 1 to BUSTER_TIER0_MAX_MOVE_BYTES, so that every value to BUSTER_TIER0_MAX_COPY_VALUE
-// is a copy's or a move's: a plain memmove of such a constant size, which the lowering computes in place as clang's
-// code does. Its 16-byte pieces, at most 8, are all loaded, into the floating stack's free registers from its first
-// (tier0_copy_move), before any is stored.
-#define BUSTER_TIER0_MAX_MOVE_BYTES 128
-#define BUSTER_TIER0_MOVE_VALUE(bytes) ((uint64_t)(bytes) + BUSTER_TIER0_MAX_COPY_BYTES - BUSTER_TIER0_COPY_NARROW_BYTES)
-#define BUSTER_TIER0_MAX_COPY_VALUE BUSTER_TIER0_MOVE_VALUE(BUSTER_TIER0_MAX_MOVE_BYTES)
+// Each range encodes a move length and a vector width, with at most eight live pieces.
+// Keep all values contiguous so the typed validators can use a single upper bound.
+#define BUSTER_TIER0_MOVE_PIECES 8u
+#define BUSTER_TIER0_MAX_MOVE_BYTES (64u * BUSTER_TIER0_MOVE_PIECES)
+#define BUSTER_TIER0_MOVE_XMM_BIAS (BUSTER_TIER0_MAX_COPY_BYTES - BUSTER_TIER0_COPY_NARROW_BYTES)
+#define BUSTER_TIER0_MOVE_XMM_LAST (BUSTER_TIER0_MOVE_XMM_BIAS + 16u * BUSTER_TIER0_MOVE_PIECES)
+#define BUSTER_TIER0_MOVE_YMM_BIAS (BUSTER_TIER0_MOVE_XMM_LAST - BUSTER_TIER0_COPY_NARROW_BYTES)
+#define BUSTER_TIER0_MOVE_YMM_LAST (BUSTER_TIER0_MOVE_YMM_BIAS + 32u * BUSTER_TIER0_MOVE_PIECES)
+#define BUSTER_TIER0_MOVE_ZMM_BIAS (BUSTER_TIER0_MOVE_YMM_LAST + 1u - 64u)
+#define BUSTER_TIER0_MAX_COPY_VALUE (BUSTER_TIER0_MOVE_ZMM_BIAS + BUSTER_TIER0_MAX_MOVE_BYTES)
 
-// Whether a COPY's `value` is its move form's.
 static inline bool tier0_copy_moves(uint64_t value)
 {
     return value > BUSTER_TIER0_MAX_COPY_BYTES;
 }
 
-// A COPY's bytes, its move form's too.
-static inline uint32_t tier0_copy_bytes(uint64_t value)
+static inline uint64_t tier0_move_value(uint32_t bytes, uint32_t width)
 {
-    return (uint32_t)(tier0_copy_moves(value) ? value - (BUSTER_TIER0_MAX_COPY_BYTES - BUSTER_TIER0_COPY_NARROW_BYTES) : value);
+    return bytes + (width == 64 ? BUSTER_TIER0_MOVE_ZMM_BIAS : width == 32 ? BUSTER_TIER0_MOVE_YMM_BIAS : BUSTER_TIER0_MOVE_XMM_BIAS);
 }
 
-// The 16-byte pieces a move of `size` bytes (BUSTER_TIER0_COPY_NARROW_BYTES + 1 to BUSTER_TIER0_MAX_MOVE_BYTES) takes:
-// the floating registers it holds at once.
-static inline uint32_t tier0_move_pieces(uint32_t size)
+static inline uint32_t tier0_copy_bytes(uint64_t value)
 {
-    return (size + 15) / 16;
+    const uint32_t bias = value > BUSTER_TIER0_MOVE_YMM_LAST ? BUSTER_TIER0_MOVE_ZMM_BIAS :
+                          value > BUSTER_TIER0_MOVE_XMM_LAST ? BUSTER_TIER0_MOVE_YMM_BIAS :
+                          tier0_copy_moves(value) ? BUSTER_TIER0_MOVE_XMM_BIAS : 0;
+    return (uint32_t)value - bias;
+}
+
+static inline uint32_t tier0_move_shift(uint64_t value)
+{
+    return value > BUSTER_TIER0_MOVE_YMM_LAST ? 6 : value > BUSTER_TIER0_MOVE_XMM_LAST ? 5 : 4;
+}
+
+static inline uint32_t tier0_move_pieces(uint64_t value)
+{
+    return 1 + ((tier0_copy_bytes(value) - 1) >> tier0_move_shift(value));
 }
 
 // The widest piece a copy of `size` bytes uses: 8 for a small aggregate, 16 for a larger one.
@@ -5480,22 +5597,23 @@ static void tier0_copy(Tier0Writer* writer, uint8_t to, int32_t to_displacement,
     }
 }
 
-// A move of `size` bytes (COPY's move form) from [from] to [to], whose ranges may overlap: each 16-byte piece, the last
-// ending at the end, loaded into XMM register `xmm` and the ones after it, all before the first store, so that a store
-// overwrites no byte a later piece reads; then the stores, the last piece's first. clang's code moves llvm.memmove's
-// bytes so, in its widest vectors. A load and a store per piece (tier0_move_pieces).
-static void tier0_copy_move(Tier0Writer* writer, uint8_t to, uint8_t from, uint32_t size, uint8_t xmm)
+// Keep every source piece in a register before writing either overlapping range. The last piece ends at the size.
+static void tier0_copy_move(Tier0Writer* writer, uint8_t to, uint8_t from, uint64_t value, uint8_t xmm)
 {
-    const uint32_t pieces = tier0_move_pieces(size);
+    const uint32_t size = tier0_copy_bytes(value);
+    const uint32_t width = 1u << tier0_move_shift(value);
+    const uint32_t pieces = tier0_move_pieces(value);
+    const uint32_t load = width == 64 ? X86_FORM_VMOVDQU64_Z_ZM512 : width == 32 ? X86_FORM_VMOVDQU_Y_YM256 : X86_FORM_MOVUPS_X_XM;
+    const uint32_t store = width == 64 ? X86_FORM_VMOVDQU64_ZM512_Z : width == 32 ? X86_FORM_VMOVDQU_YM256_Y : X86_FORM_MOVUPS_XM_X;
     for (uint32_t p = 0; p < pieces; p += 1)
     {
-        const int32_t at = (int32_t)(p + 1 < pieces ? 16 * p : size - 16);
-        tier0_put(writer, tier0_instruction(X86_FORM_MOVUPS_X_XM, (uint8_t)(xmm + p), from, BUSTER_X86_MEMORY_BASE, at, 0));
+        const int32_t at = (int32_t)(p + 1 < pieces ? width * p : size - width);
+        tier0_put(writer, tier0_instruction(load, (uint8_t)(xmm + p), from, BUSTER_X86_MEMORY_BASE, at, 0));
     }
     for (uint32_t p = pieces; p-- > 0;)
     {
-        const int32_t at = (int32_t)(p + 1 < pieces ? 16 * p : size - 16);
-        tier0_put(writer, tier0_instruction(X86_FORM_MOVUPS_XM_X, (uint8_t)(xmm + p), to, BUSTER_X86_MEMORY_BASE, at, 0));
+        const int32_t at = (int32_t)(p + 1 < pieces ? width * p : size - width);
+        tier0_put(writer, tier0_instruction(store, (uint8_t)(xmm + p), to, BUSTER_X86_MEMORY_BASE, at, 0));
     }
 }
 
@@ -6079,7 +6197,8 @@ static void tier0_memory_tops(const Tier0Function* function, const Tier0Entries*
         const bool from_x87 = kind == BUSTER_TYPED_CONVERT && !tier0_class_x87(class);
         integer = kind >= BUSTER_TYPED_EQ && kind <= BUSTER_TYPED_GE ? depth - 1 : -1;
         integer = from_x87 && tier0_class_integer(class) ? (class == BUSTER_TYPED_CLASS_U64 ? depth : depth - 1) : integer;
-        floating = from_x87 && tier0_class_floating(class) ? (int32_t)entries->floating_depths[i] : -1;
+        const bool literal_copy = function->pool_x87_constants && kind == BUSTER_TYPED_CONST;
+        floating = literal_copy || (from_x87 && tier0_class_floating(class)) ? (int32_t)entries->floating_depths[i] : -1;
     }
     *integer_top = integer > *integer_top ? integer : *integer_top;
     *floating_top = floating > *floating_top ? floating : *floating_top;
@@ -6267,6 +6386,55 @@ static __attribute__((noinline, cold)) void tier0_emit_preserve(const Tier0Funct
     }
 }
 
+// The stack protector's records (#3558, Tier0Frame.guard), as clang's code has them: the canary is the thread's, at
+// fs:0x28 (glibc's and musl's stack guard in the thread control block on x86-64). The prologue's two (tier0_emit_guard_store)
+// and a way out's four (tier0_emit_guard_check), with one branch and one reference.
+#define BUSTER_TIER0_GUARD_CANARY 0x28
+#define BUSTER_TIER0_GUARD_STORE_RECORDS 2u
+#define BUSTER_TIER0_GUARD_CHECK_RECORDS 4u
+
+// The guard's place, from the frame's base (rsp's, rbp's with a frame pointer or r15's: Tier0Frame.base and bias).
+static int32_t tier0_guard_place(const Tier0Frame* frame)
+{
+    return (int32_t)((int64_t)frame->guard_area + frame->bias);
+}
+
+// The prologue's guard, once the frame is reserved (and realigned, its base set): mov r11, fs:[0x28]; mov [guard], r11,
+// through r11, which no parameter arrives in and which no move to a home has written yet.
+static void tier0_emit_guard_store(const Tier0Frame* frame, Tier0Writer* writer)
+{
+    tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64 + BUSTER_X86_FORM_FS, X86_REGISTER_R11, 0, BUSTER_X86_MEMORY_ABSOLUTE, BUSTER_TIER0_GUARD_CANARY, 0));
+    tier0_put(writer, tier0_instruction(X86_FORM_MOV_RM64_R64, X86_REGISTER_R11, frame->base, BUSTER_X86_MEMORY_BASE, tier0_guard_place(frame), 0));
+}
+
+// A way out's check of the guard, before anything of the frame goes: mov reg, [guard]; xor reg, fs:[0x28]; je past; call
+// __stack_chk_fail (Tier0Function.stack_check_fail), which doesn't return; past:. Through `reg`, which holds nothing
+// there: r11 in the epilogue, whose result registers it isn't, rax at a musttail call, whose arguments it isn't (neither
+// the call nor the function is variadic) and whose indirect target is r11. The frame keeps rsp a multiple of 16 for
+// the call (tier0_layout_frame), and the unwind tables still describe the body's frame there.
+static void tier0_emit_guard_check(const Tier0Function* function, const Tier0Frame* frame, uint8_t reg, Tier0Writer* writer)
+{
+    tier0_put(writer, tier0_instruction(X86_FORM_MOV_R64_RM64, reg, frame->base, BUSTER_X86_MEMORY_BASE, tier0_guard_place(frame), 0));
+    tier0_put(writer, tier0_instruction(X86_FORM_XOR_R64_RM64 + BUSTER_X86_FORM_FS, reg, 0, BUSTER_X86_MEMORY_ABSOLUTE, BUSTER_TIER0_GUARD_CANARY, 0));
+    const uint32_t past = tier0_put_local_branch(writer, X86_FORM_JE_REL8, 0);
+    if (writer->records != 0)
+    {
+        writer->references[writer->reference_count] = (LinkReference){
+            .instruction = writer->count,
+            .field = X86_FIXUP_DISPLACEMENT,
+            .kind = BUSTER_LINK_FIXUP_CALL,
+            .target = function->stack_check_fail,
+            .addend = 0,
+        };
+    }
+    writer->reference_count += 1;
+    tier0_put(writer, tier0_instruction(X86_FORM_CALL_REL32 | BUSTER_X86_FORM_FIXUP, 0, 0, 0, 0, 0));
+    if (writer->records != 0)
+    {
+        writer->targets[past] = writer->count;
+    }
+}
+
 // The frame released (with a frame pointer, rsp back from rbp, past what the body allocated, or the reservation added
 // back) and the saved registers popped, rbp last with a frame pointer: the epilogue's before its ret, and a tail call's
 // before its jump (tier0_emit_tail). An eh_return function's (Tier0Frame.eh_return) steps over rax's and rdx's slots,
@@ -6336,15 +6504,23 @@ static uint32_t tier0_count_tail_finish(const Tier0Function* function, const Tie
     const bool hidden = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->local_count != 0 &&
                         !(homes[0].is_register && homes[0].reg == X86_REGISTER_RDI);
     // __builtin_eh_return's (Tier0Frame.eh_return): the CFA's lea, the teardown with rax's and rdx's pops, rsp's mov and
-    // the jump (tier0_emit_tail).
+    // the jump (tier0_emit_tail). A guarded frame's musttail call checks its guard first (#3558, tier0_emit_guard_check);
+    // __builtin_eh_return doesn't, as clang's code checks only before its returns and musttail calls.
     return eh ? 1 + tier0_count_teardown(frame) + BUSTER_TIER0_EH_PUSHES + 2 :
-                (hidden ? 1 : 0) + (tier0_tail_zeroes_upper(function) ? 1 : 0) + tier0_count_teardown(frame) + 1;
+                (hidden ? 1 : 0) + (frame->guard ? BUSTER_TIER0_GUARD_CHECK_RECORDS : 0) + (tier0_tail_zeroes_upper(function) ? 1 : 0) + tier0_count_teardown(frame) + 1;
 }
 
 // The records call `call`'s tail ends with besides its stack arguments' copy (Tier0Entries.tail_finish or eh_finish).
 static uint32_t tier0_tail_finish(const Tier0Function* function, const Tier0Entries* entries, uint32_t call)
 {
     return function->call_tails[call] == BUSTER_TIER0_TAIL_EH ? entries->eh_finish : entries->tail_finish;
+}
+
+// The branches, and the references, that call `call`'s tail adds for its guard check (#3558, Tier0Entries.tail_guard):
+// a musttail call's in a guarded frame, none for __builtin_eh_return's.
+static uint32_t tier0_tail_guard(const Tier0Function* function, const Tier0Entries* entries, uint32_t call)
+{
+    return function->call_tails[call] == BUSTER_TIER0_TAIL_EH ? 0 : entries->tail_guard;
 }
 
 // The hidden pointer a call whose result goes through one passes in rdi, after its arguments' moves, which leave rdi alone
@@ -6390,6 +6566,11 @@ static void tier0_emit_tail_jump(const Tier0Function* function, const Tier0Frame
         const uint8_t base = frame->pointer ? X86_REGISTER_RBP : X86_REGISTER_RSP;
         const int32_t incoming = frame->pointer ? 16 : frame->incoming;
         tier0_copy(writer, base, incoming, X86_REGISTER_RSP, 0, bytes, X86_REGISTER_RAX, 15, false);
+    }
+    // A guarded frame's check (#3558), through rax, once the copy that read it is done.
+    if (frame->guard)
+    {
+        tier0_emit_guard_check(function, frame, X86_REGISTER_RAX, writer);
     }
     // A dirty upper state cleared before the teardown (#3335), so that the unwind tables still find it right before the
     // jump, but where an argument is live in a ymm or zmm register.
@@ -6553,9 +6734,113 @@ static const Tier0AsmBody* tier0_call_body(const Tier0Function* function, uint32
     return index != 0 && index <= function->asm_body_count ? &function->asm_bodies[index - 1] : 0;
 }
 
+static const Tier0Operation* tier0_asm_projection(const Tier0Function* function, uint32_t entry)
+{
+    const bool row = entry < function->count && function->kinds[entry] == BUSTER_TYPED_X86 &&
+                     function->values[entry] < function->operation_count && function->operations != NULL;
+    const Tier0Operation* operation = row ? function->operations + function->values[entry] : NULL;
+    return operation != NULL && operation->asm_result != 0 ? operation : NULL;
+}
+
+static bool tier0_asm_result_class(const Tier0AsmBody* body, uint32_t reg, uint32_t class)
+{
+    const uint32_t bit = reg < 32 ? 1u << reg : 0;
+    const bool wide = (body->result_wide & bit) != 0;
+    const bool typed = reg >= 16 ? class == (wide ? BUSTER_TYPED_CLASS_F64 : BUSTER_TYPED_CLASS_F32) :
+                       wide ? class == BUSTER_TYPED_CLASS_I64 || class == BUSTER_TYPED_CLASS_U64 :
+                              class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_U32;
+    return (body->result_registers & bit) != 0 && typed;
+}
+
+// Validate the whole result group before any consumer captures registers. The primary CALL and every secondary X86
+// projection are followed by their own SET_LOCAL, in source output order, each declared register exactly once.
+// The result is the last SET_LOCAL's entry, or UINT32_MAX. At most 32 outputs are representable by the mask.
+static uint32_t tier0_asm_result_group(const Tier0Function* function, uint32_t entry, const Tier0AsmBody* body)
+{
+    bool valid = body->result != 0 && body->result <= 32 && body->result_registers != 0;
+    uint32_t remaining = body->result_registers;
+    uint32_t reg = valid ? body->result - 1u : 0;
+    uint32_t class = function->classes[entry];
+    uint32_t at = entry;
+    while (valid && remaining != 0)
+    {
+        valid = tier0_asm_result_class(body, reg, class) && (remaining & (1u << reg)) != 0 && at + 1 < function->count;
+        if (valid)
+        {
+            at += 1;
+            const uint64_t local = function->values[at];
+            valid = function->kinds[at] == BUSTER_TYPED_SET_LOCAL && function->classes[at] == class && local < function->local_count &&
+                    function->local_classes[local] == class && !tier0_is_object(function, local) &&
+                    (function->local_flags[local] & (BUSTER_TYPED_LOCAL_ADDRESS_ONLY | BUSTER_TYPED_LOCAL_VOLATILE)) == 0;
+            remaining &= ~(1u << reg);
+        }
+        if (valid && remaining != 0)
+        {
+            at += 1;
+            const Tier0Operation* operation = tier0_asm_projection(function, at);
+            valid = operation != NULL && operation->asm_result <= 32 && operation->operand_count == 0 && operation->record_count == 0 &&
+                    operation->result_class == function->classes[at] && operation->result_bytes == 0;
+            reg = valid ? operation->asm_result - 1u : 0;
+            class = valid ? operation->result_class : BUSTER_TYPED_CLASS_VOID;
+        }
+    }
+    return valid ? at : UINT32_MAX;
+}
+
+// The entry after a validated result group, or after this one entry. Capturing directly into the locals absorbs
+// every SET_LOCAL and projection, so a deep call must restore the stack depths after the whole group (#2144).
+static uint32_t tier0_asm_result_end(const Tier0Function* function, uint32_t entry)
+{
+    const bool call = function->asm_body_count != 0 && function->kinds[entry] == BUSTER_TYPED_CALL;
+    const Tier0AsmBody* body = call ? tier0_call_body(function, (uint32_t)function->values[entry]) : NULL;
+    return body != NULL && body->result_registers != 0 ? entry + 2u * (uint32_t)__builtin_popcount(body->result_registers) : entry + 1;
+}
+
+// A projection is meaningful only in the contiguous group of the preceding body call. This also rejects one in a
+// function with no asm bodies, without adding a full-function scan to the common function-header validator.
+static bool tier0_asm_projection_valid(const Tier0Function* function, uint32_t entry)
+{
+    uint32_t at = entry;
+    bool valid = false;
+    for (uint32_t n = 0; !valid && at >= 2 && n < 32; n += 1)
+    {
+        if (function->kinds[at - 1] != BUSTER_TYPED_SET_LOCAL)
+        {
+            break;
+        }
+        at -= 2;
+        if (function->kinds[at] == BUSTER_TYPED_CALL && function->values[at] < function->call_count)
+        {
+            const Tier0AsmBody* body = tier0_call_body(function, (uint32_t)function->values[at]);
+            const uint32_t last = body != NULL ? tier0_asm_result_group(function, at, body) : UINT32_MAX;
+            valid = last != UINT32_MAX && entry < last;
+            break;
+        }
+        if (tier0_asm_projection(function, at) == NULL)
+        {
+            break;
+        }
+    }
+    return valid;
+}
+
+static bool tier0_asm_result_interior(const Tier0Function* function, uint32_t entry)
+{
+    bool interior = tier0_asm_projection(function, entry) != NULL;
+    if (!interior && entry != 0 && entry < function->count && function->kinds[entry] == BUSTER_TYPED_SET_LOCAL)
+    {
+        const uint32_t prior = entry - 1;
+        const bool call = function->kinds[prior] == BUSTER_TYPED_CALL && function->values[prior] < function->call_count;
+        const Tier0AsmBody* body = call ? tier0_call_body(function, (uint32_t)function->values[prior]) : NULL;
+        interior = tier0_asm_projection(function, prior) != NULL || (body != NULL && body->result_registers != 0);
+    }
+    return interior;
+}
+
 // Whether the asm bodies (#1839) are as Tier0AsmBody has them: each named by call rows of the body target alone (whose
-// arguments are its register operands, in their registers), which only CALL entries of class VOID (or I32, an asm goto's exit) make; its block an object of the function's; and its touched
-// registers none that holds the frame (rsp, rbp, r15). Out of line and cold: few functions have them.
+// arguments are its register operands, in their registers), which CALL entries of class VOID, I32 (an asm goto's exit)
+// or a declared scalar result make; its block an object of the function's; and its touched registers none that holds
+// the frame (rsp, rbp, r15). Out of line and cold: few functions have them.
 static __attribute__((noinline, cold)) bool tier0_asm_bodies_check(const Tier0Function* function)
 {
     bool valid = function->call_asm != 0 && (function->asm_body_count == 0 || function->asm_bodies != 0);
@@ -6565,6 +6850,9 @@ static __attribute__((noinline, cold)) bool tier0_asm_bodies_check(const Tier0Fu
         valid = (body->block == BUSTER_TIER0_ASM_NO_BLOCK || (body->block < function->local_count && tier0_is_object(function, body->block))) &&
                 (body->count == 0 || body->records != 0) &&
                 (body->touched & (1u << X86_REGISTER_RSP | 1u << X86_REGISTER_RBP | 1u << X86_REGISTER_R15)) == 0;
+        valid = valid && (body->result_wide & ~body->result_registers) == 0 && (body->result_registers & ~body->touched) == 0 &&
+                (body->result_registers == 0 || (body->result != 0 && body->result <= 32 &&
+                                                (body->result_registers & (1u << (body->result - 1))) != 0 && body->exits == 0 && !body->leaves));
         valid = valid && body->branch_count <= body->count && (body->branch_count == 0 || (body->branches != 0 && body->targets != 0));
         for (uint32_t b = 0; valid && b < body->branch_count; b += 1)
         {
@@ -6604,10 +6892,19 @@ static __attribute__((noinline, cold)) bool tier0_asm_bodies_check(const Tier0Fu
         const uint32_t class = function->classes[i];
         const bool returned = asm_body != 0 && asm_body->result != 0;
         valid = !body || (kind == BUSTER_TYPED_CALL && asm_body != 0 &&
-                          (returned ? asm_body->result <= 16 && asm_body->result - 1 != X86_REGISTER_RSP && asm_body->exits == 0 &&
+                          (asm_body->result_registers != 0 ? tier0_asm_result_group(function, i, asm_body) != UINT32_MAX :
+                           returned ? asm_body->result <= 16 && asm_body->result - 1 != X86_REGISTER_RSP && asm_body->exits == 0 &&
                                           ((asm_body->touched >> (asm_body->result - 1)) & 1) != 0 &&
                                           (class == BUSTER_TYPED_CLASS_I32 || class == BUSTER_TYPED_CLASS_U32 || class == BUSTER_TYPED_CLASS_I64 || class == BUSTER_TYPED_CLASS_U64) :
                                       (class == BUSTER_TYPED_CLASS_VOID || class == BUSTER_TYPED_CLASS_I32)));
+        if (valid && kind >= BUSTER_TYPED_BRANCH_FALSE && kind <= BUSTER_TYPED_JUMP_VALUE && function->values[i] < function->count)
+        {
+            valid = !tier0_asm_result_interior(function, (uint32_t)function->values[i]);
+        }
+    }
+    for (uint32_t l = 0; valid && l < function->label_count; l += 1)
+    {
+        valid = function->label_entries != NULL && !tier0_asm_result_interior(function, function->label_entries[l]);
     }
     return valid;
 }
@@ -6622,6 +6919,30 @@ static uint8_t tier0_call_result_register(const Tier0Function* function, uint32_
 {
     const Tier0AsmBody* body = tier0_call_body(function, call);
     return body != 0 && body->result != 0 ? (uint8_t)(body->result - 1) : X86_REGISTER_RAX;
+}
+
+// Result locals cannot occupy any register the body touches: tier0_assign_homes excludes the call's complete
+// clobber mask. Thus these direct stores need no scratch or sequential register shuffle, even with many outputs,
+// repeated destination locals, deep value stacks or a result live in a register the call will restore afterwards.
+static void tier0_emit_asm_results(const Tier0Function* function, const Tier0Home* homes, uint32_t entry, const Tier0AsmBody* body, Tier0Writer* writer)
+{
+    const uint32_t count = (uint32_t)__builtin_popcount(body->result_registers);
+    uint32_t reg = body->result - 1u;
+    for (uint32_t k = 0; k < count; k += 1)
+    {
+        const uint32_t at = entry + 1 + 2 * k;
+        const uint32_t class = function->classes[at];
+        const Tier0Home home = homes[function->values[at]];
+        const bool wide = tier0_class_bytes(class) == 8;
+        const uint32_t form = reg >= 16 ? (wide ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSS_XM32_X) :
+                                        (wide ? X86_FORM_MOV_RM64_R64 : X86_FORM_MOV_RM32_R32);
+        tier0_put(writer, tier0_instruction(form, (uint8_t)(reg & 15), home.reg, home.is_register ? BUSTER_X86_REGISTER_DIRECT : home.mode,
+                                            home.is_register ? 0 : home.displacement, 0));
+        if (k + 1 < count)
+        {
+            reg = function->operations[function->values[at + 1]].asm_result - 1u;
+        }
+    }
 }
 
 // How many of the `below` integer depths under call row `call`'s operands it saves around itself: those in caller-saved
@@ -7023,7 +7344,12 @@ static inline __attribute__((always_inline)) void tier0_emit_call(const Tier0Fun
         }
         tier0_emit_call_record(function, entries, homes, i, writer);
         const uint32_t result = tier0_stack(function->classes[i]);
-        if (object != 0 && returned.kind == BUSTER_ABI_RESULT_REGISTERS)
+        const Tier0AsmBody* body = tier0_call_body(function, call);
+        if (body != NULL && body->result_registers != 0)
+        {
+            tier0_emit_asm_results(function, homes, i, body, writer);
+        }
+        else if (object != 0 && returned.kind == BUSTER_ABI_RESULT_REGISTERS)
         {
             tier0_store_result(writer, returned, homes[object - 1]);
         }
@@ -7183,7 +7509,7 @@ static void tier0_emit_copy(const Tier0Function* function, const Tier0Entries* e
     const uint32_t depth = entries->depths[i];
     if (tier0_copy_moves(function->values[i]))
     {
-        tier0_copy_move(writer, tier0_integer_depths[depth - 2], tier0_integer_depths[depth - 1], size, entries->floating_depths[i]);
+        tier0_copy_move(writer, tier0_integer_depths[depth - 2], tier0_integer_depths[depth - 1], function->values[i], entries->floating_depths[i]);
     }
     else
     {
@@ -7196,14 +7522,14 @@ static void tier0_emit_copy(const Tier0Function* function, const Tier0Entries* e
 static uint32_t tier0_count_copy(const Tier0Function* function, uint32_t i)
 {
     const uint64_t value = function->values[i];
-    return tier0_copy_moves(value) ? 2 * tier0_move_pieces(tier0_copy_bytes(value)) : tier0_copy_records((uint32_t)value, tier0_copy_local_source(function, i));
+    return tier0_copy_moves(value) ? 2 * tier0_move_pieces(value) : tier0_copy_records((uint32_t)value, tier0_copy_local_source(function, i));
 }
 
 // The floating registers past its first free one that COPY entry `i` writes: a move's pieces after the first.
 static uint32_t tier0_copy_reach(const Tier0Function* function, uint32_t i)
 {
     const uint64_t value = function->values[i];
-    return tier0_copy_moves(value) ? tier0_move_pieces(tier0_copy_bytes(value)) - 1 : 0;
+    return tier0_copy_moves(value) ? tier0_move_pieces(value) - 1 : 0;
 }
 
 // ALLOCA's records, and STACK_SAVE's, STACK_RESTORE's and FRAME_ADDRESS's (tier0_emit_stack's). A probed ALLOCA's
@@ -7367,10 +7693,47 @@ static void tier0_x87_truncate(Tier0Writer* writer, uint8_t scratch)
     tier0_put(writer, tier0_red_zone(writer, X86_FORM_FLDCW_M16, 0, 1));
 }
 
+// The use of a literal owns its PC-relative relocation, in the same order as other deferred references.
+static void tier0_put_x87_source(Tier0Writer* writer, Tier0X87Source source, uint8_t reg)
+{
+    X86Instruction record = { .form = source.form };
+    if (source.target != 0)
+    {
+        if (writer->records != 0)
+        {
+            writer->references[writer->reference_count] = (LinkReference){
+                .instruction = writer->count,
+                .field = X86_FIXUP_DISPLACEMENT,
+                .kind = BUSTER_LINK_FIXUP_PC32,
+                .target = source.target,
+            };
+        }
+        writer->reference_count += 1;
+        record.form |= BUSTER_X86_FORM_FIXUP;
+        record.mode = BUSTER_X86_MEMORY_RIP;
+        record.reg = reg;
+    }
+    tier0_put(writer, record);
+}
+
+static void tier0_x87_operand(Tier0Writer* writer, const Tier0Entries* entries, const Tier0Frame* frame, uint32_t i, uint32_t slot)
+{
+    const Tier0X87Source source = entries->x87_sources != NULL ? entries->x87_sources[i][entries->depths[i] - 1 - slot] : (Tier0X87Source){ 0 };
+    if (source.form != 0)
+    {
+        tier0_put_x87_source(writer, source, 0);
+    }
+    else
+    {
+        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, slot, 0));
+    }
+}
+
 // A long double entry's records (tier0_memory_entry's): its operands loaded onto the x87 stack from their slots (an F80
 // operand at integer depth d in slot d), the x87 operation, and its result stored into its own slot (or its register, for
 // an integer or a floating class), leaving the x87 stack empty. With d the entry's integer depth:
-//   - CONST: its constant's 10 bytes stored into slot d as immediates;
+//   - CONST: a pooled literal at its consumer, or a nonwaiting copy to slot d when a home is needed. Record-only callers
+//     without a pool write its 10 bytes as immediates;
 //   - LOAD, STORE, SET: the value through the address in the register at d − 1 (or d − 2, a store's), STORE's kept in
 //     slot d − 2 too; DUP: slot d − 1 copied into slot d; LOCAL: its object's 10 bytes into slot d; STORE_LOCAL and
 //     SET_LOCAL: slot d − 1 into its object; NEG: fchs;
@@ -7394,7 +7757,18 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     const uint32_t class = entries->key_classes[i];
     const uint32_t depth = entries->depths[i];
     const uint32_t floating = entries->floating_depths[i];
-    if (kind == BUSTER_TYPED_CONST)
+    if (kind == BUSTER_TYPED_CONST && entries->x87_sources != NULL)
+    {
+        const Tier0X87Source source = entries->x87_sources[i][0];
+        if (source.form != 0)
+        {
+            tier0_put_x87_source(writer, source, (uint8_t)floating);
+            X86Instruction store = tier0_memory_slot(X86_FORM_MOVUPS_XM_X, frame, depth, 0);
+            store.reg = (uint8_t)floating;
+            tier0_put(writer, store);
+        }
+    }
+    else if (kind == BUSTER_TYPED_CONST)
     {
         const uint64_t constant = function->values[i];
         const uint64_t significand = function->x87_constants[2 * constant];
@@ -7416,7 +7790,7 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     }
     else if (kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET)
     {
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        tier0_x87_operand(writer, entries, frame, i, depth - 1);
         if (kind == BUSTER_TYPED_STORE)
         {
             tier0_put(writer, tier0_x87_register(X86_FORM_FLD_ST, 0));
@@ -7429,7 +7803,7 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     }
     else if (kind == BUSTER_TYPED_DUP)
     {
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        tier0_x87_operand(writer, entries, frame, i, depth - 1);
         tier0_put(writer, tier0_memory_slot(X86_FORM_FSTP_M80, frame, depth, 0));
     }
     else if (kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL)
@@ -7437,22 +7811,28 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
         // The object's first 10 bytes into slot d, or slot d − 1's into them (tier0_value_object's).
         const Tier0Home home = homes[function->values[i]];
         const bool local = kind == BUSTER_TYPED_LOCAL;
-        tier0_put(writer, local ? tier0_instruction(X86_FORM_FLD_M80, 0, home.reg, home.mode, home.displacement, 0)
-                                : tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        if (local)
+        {
+            tier0_put(writer, tier0_instruction(X86_FORM_FLD_M80, 0, home.reg, home.mode, home.displacement, 0));
+        }
+        else
+        {
+            tier0_x87_operand(writer, entries, frame, i, depth - 1);
+        }
         tier0_put(writer, local ? tier0_memory_slot(X86_FORM_FSTP_M80, frame, depth, 0)
                                 : tier0_instruction(X86_FORM_FSTP_M80, 0, home.reg, home.mode, home.displacement, 0));
     }
     else if (kind == BUSTER_TYPED_NEG)
     {
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        tier0_x87_operand(writer, entries, frame, i, depth - 1);
         tier0_put(writer, tier0_instruction(X86_FORM_FCHS, 0, 0, 0, 0, 0));
         tier0_put(writer, tier0_memory_slot(X86_FORM_FSTP_M80, frame, depth - 1, 0));
     }
     else if (kind >= BUSTER_TYPED_ADD && kind <= BUSTER_TYPED_DIV)
     {
         static const uint16_t operations[4] = { X86_FORM_FADDP_ST_ST0, X86_FORM_FSUBP_ST_ST0, X86_FORM_FMULP_ST_ST0, X86_FORM_FDIVP_ST_ST0 };
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 2, 0));
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        tier0_x87_operand(writer, entries, frame, i, depth - 2);
+        tier0_x87_operand(writer, entries, frame, i, depth - 1);
         tier0_put(writer, tier0_x87_register(operations[kind - BUSTER_TYPED_ADD], 1));
         tier0_put(writer, tier0_memory_slot(X86_FORM_FSTP_M80, frame, depth - 2, 0));
     }
@@ -7462,8 +7842,8 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
         const bool swapped = kind == BUSTER_TYPED_LT || kind == BUSTER_TYPED_LE;
         const uint8_t result = tier0_integer_depths[depth - 2];
         const uint8_t scratch = tier0_integer_depths[depth - 1];
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, swapped ? depth - 2 : depth - 1, 0));
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, swapped ? depth - 1 : depth - 2, 0));
+        tier0_x87_operand(writer, entries, frame, i, swapped ? depth - 2 : depth - 1);
+        tier0_x87_operand(writer, entries, frame, i, swapped ? depth - 1 : depth - 2);
         tier0_put(writer, tier0_x87_register(X86_FORM_FUCOMIP_ST0_ST, 1));
         tier0_put(writer, tier0_x87_register(X86_FORM_FSTP_ST, 0));
         if (kind == BUSTER_TYPED_EQ || kind == BUSTER_TYPED_NE)
@@ -7520,7 +7900,7 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
     {
         // CONVERT from F80 to float or double.
         const bool single = class == BUSTER_TYPED_CLASS_F32;
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        tier0_x87_operand(writer, entries, frame, i, depth - 1);
         tier0_put(writer, tier0_red_zone(writer, single ? X86_FORM_FSTP_M32 : X86_FORM_FSTP_M64, 0, 0));
         tier0_put(writer, tier0_red_zone(writer, single ? X86_FORM_MOVSS_X_XM32 : X86_FORM_MOVSD_X_XM64, (uint8_t)floating, 0));
     }
@@ -7529,7 +7909,7 @@ static void tier0_emit_x87(const Tier0Function* function, const Tier0Entries* en
         // CONVERT from F80 to an integer class, truncating.
         const uint8_t result = tier0_integer_depths[depth - 1];
         tier0_x87_truncate(writer, result);
-        tier0_put(writer, tier0_memory_slot(X86_FORM_FLD_M80, frame, depth - 1, 0));
+        tier0_x87_operand(writer, entries, frame, i, depth - 1);
         if (class == BUSTER_TYPED_CLASS_U64)
         {
             const uint8_t high = tier0_integer_depths[depth];
@@ -7565,7 +7945,11 @@ static uint32_t tier0_count_x87(const Tier0Entries* entries, uint32_t i)
     const uint32_t kind = entries->key_kinds[i];
     const uint32_t class = entries->key_classes[i];
     uint32_t count = 0;
-    if (kind == BUSTER_TYPED_CONST || kind == BUSTER_TYPED_NEG)
+    if (kind == BUSTER_TYPED_CONST && entries->x87_sources != NULL)
+    {
+        count = entries->x87_sources[i][0].form != 0 ? 2 : 0;
+    }
+    else if (kind == BUSTER_TYPED_CONST || kind == BUSTER_TYPED_NEG)
     {
         count = 3;
     }
@@ -8056,6 +8440,20 @@ static bool tier0_vector_zero(const Tier0Function* function, uint64_t k)
 
 #include "tier0_vector_baseline.inc"
 
+// A deep stack window may spill or fill registers between adjacent entries. Its slots already carry the value
+// across those transitions. Otherwise a unary vector row's VECTOR(0) is the first free floating register at all three entries.
+static bool tier0_vector_in_register(const Tier0Entries* entries, uint32_t i)
+{
+    bool direct = entries->variants[i] == BUSTER_TIER0_VARIANT_VECTOR_REGISTER;
+    if (direct && entries->deep != NULL)
+    {
+        const uint32_t kind = entries->key_kinds[i];
+        const uint32_t load = kind == BUSTER_TYPED_LOAD ? i : kind == BUSTER_TYPED_X86 ? i - 1 : i - 2;
+        direct = (entries->deep[load] | entries->deep[load + 1] | entries->deep[load + 2]) == 0;
+    }
+    return direct;
+}
+
 // A VECTOR entry's records (tier0_vector_entry's but X86's), its value through zmm16 (BUSTER_TIER0_VECTOR_SCRATCH), with
 // d the entry's integer depth:
 //   - CONST: zeros by vpxord and a store into slot d; any other constant, its words up to its bytes stored into slot d as
@@ -8072,7 +8470,14 @@ static void tier0_emit_vector_value(const Tier0Function* function, const Tier0En
     const uint32_t depth = entries->depths[i];
     const uint64_t value = function->values[i];
     const uint8_t scratch = BUSTER_TIER0_VECTOR_SCRATCH;
-    if (function->vector_bytes != 0 && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, value)))
+    if (tier0_vector_in_register(entries, i))
+    {
+        const bool load = kind == BUSTER_TYPED_LOAD;
+        const uint32_t form = load ? tier0_vector_target_load(function, (uint32_t)value) : tier0_vector_target_store(function, (uint32_t)value);
+        const uint8_t base = tier0_integer_depths[depth - (load ? 1 : 2)];
+        tier0_put(writer, tier0_instruction(form, entries->floating_depths[i], base, BUSTER_X86_MEMORY_BASE, 0, 0));
+    }
+    else if (function->vector_bytes != 0 && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, value)))
     {
         tier0_emit_vector_baseline(function, entries, frame, homes, i, writer);
     }
@@ -8139,7 +8544,11 @@ static uint32_t tier0_count_vector_value(const Tier0Function* function, const Ti
     const uint32_t kind = entries->key_kinds[i];
     const uint64_t value = function->values[i];
     uint32_t count = kind == BUSTER_TYPED_STORE ? 3 : 2;
-    if (kind == BUSTER_TYPED_CONST && !tier0_vector_zero(function, value))
+    if (tier0_vector_in_register(entries, i))
+    {
+        count = 1;
+    }
+    else if (kind == BUSTER_TYPED_CONST && !tier0_vector_zero(function, value))
     {
         count = 0;
         for (uint32_t w = 0; w < tier0_vector_words(function, value); w += 1)
@@ -8147,7 +8556,7 @@ static uint32_t tier0_count_vector_value(const Tier0Function* function, const Ti
             count += tier0_vector_word_fits(function, value, w) ? 1 : 2;
         }
     }
-    if (function->vector_bytes != 0 && (kind != BUSTER_TYPED_CONST || tier0_vector_zero(function, value)))
+    else if (function->vector_bytes != 0)
     {
         const uint32_t bytes = tier0_vector_baseline_copy_bytes(function, kind, value);
         const uint32_t chunks = (bytes + function->vector_bytes - 1) / function->vector_bytes;
@@ -8735,9 +9144,10 @@ static uint32_t tier0_count_operation_masks(const Tier0Operation* operation, con
 // unspecified bytes past the value (#556's review); the row's records with their roles placed
 // (tier0_operation_placement, and its masks' by tier0_operation_mask_plan in a function with masks, around which
 // tier0_emit_operation_masks saves and loads back the masks the records would overwrite); and a VECTOR result stored
-// whole from VECTOR(0) into its slot.
+// whole from VECTOR(0) into its slot. For a register-resident piece the adjacent LOAD and SET supply both moves.
 static void tier0_emit_operation(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, uint32_t i, Tier0Writer* writer)
 {
+    const bool in_register = tier0_vector_in_register(entries, i);
     const Tier0Operation* operation = &function->operations[function->values[i]];
     Tier0Placement placement = tier0_operation_placement(operation, entries->depths[i], entries->floating_depths[i]);
     Tier0MaskPlan plan;
@@ -8749,18 +9159,21 @@ static void tier0_emit_operation(const Tier0Function* function, const Tier0Entri
         tier0_operation_mask_place(operation, &plan, &placement);
         tier0_emit_operation_masks(operation, frame, &plan, true, writer);
     }
-    for (uint32_t j = 0; j < operation->operand_count; j += 1)
+    if (!in_register)
     {
-        if (tier0_class_vector(operation->operand_classes[j]))
+        for (uint32_t j = 0; j < operation->operand_count; j += 1)
         {
-            tier0_put(writer, tier0_vector_slot(tier0_vector_target_load(function, operation->operand_bytes[j]), frame, placement.operands[j], (uint8_t)(placement.vector + j)));
+            if (tier0_class_vector(operation->operand_classes[j]))
+            {
+                tier0_put(writer, tier0_vector_slot(tier0_vector_target_load(function, operation->operand_bytes[j]), frame, placement.operands[j], (uint8_t)(placement.vector + j)));
+            }
         }
     }
     for (uint32_t r = 0; r < operation->record_count; r += 1)
     {
         tier0_put(writer, tier0_operation_place(operation->records[r], &placement));
     }
-    if (tier0_class_vector(operation->result_class))
+    if (!in_register && tier0_class_vector(operation->result_class))
     {
         tier0_put(writer, tier0_vector_slot(tier0_vector_target_store(function, function->vector_bytes == 0 ? 64 : operation->result_bytes), frame, (uint32_t)placement.result_depth, placement.vector));
     }
@@ -8773,11 +9186,16 @@ static void tier0_emit_operation(const Tier0Function* function, const Tier0Entri
 // How many records tier0_emit_operation writes for entry i (tier0_count_deferred's).
 static uint32_t tier0_count_operation(const Tier0Function* function, const Tier0Entries* entries, uint32_t i)
 {
+    const bool in_register = tier0_vector_in_register(entries, i);
     const Tier0Operation* operation = &function->operations[function->values[i]];
-    uint32_t count = operation->record_count + (tier0_class_vector(operation->result_class) ? 1u : 0u);
-    for (uint32_t j = 0; j < operation->operand_count; j += 1)
+    uint32_t count = operation->record_count;
+    if (!in_register)
     {
-        count += tier0_class_vector(operation->operand_classes[j]) ? 1 : 0;
+        count += tier0_class_vector(operation->result_class) ? 1 : 0;
+        for (uint32_t j = 0; j < operation->operand_count; j += 1)
+        {
+            count += tier0_class_vector(operation->operand_classes[j]) ? 1 : 0;
+        }
     }
     if (entries->mask_depths != 0)
     {
@@ -9046,15 +9464,16 @@ static Tier0DeepEntry tier0_deep_entry(const Tier0Function* function, const Tier
     const uint32_t stack = tier0_stack(function->classes[i]);
     const Tier0Shape shape = tier0_shapes[kind];
     const bool jump_value = kind == BUSTER_TYPED_JUMP_VALUE;
+    const uint32_t end = tier0_asm_result_end(function, i);
     // The stack the entry leaves a value on (1 or 2), or 0.
-    const uint32_t leaves = kind == BUSTER_TYPED_CALL || jump_value || shape.push == BUSTER_TIER0_STACK_CLASS ? stack
+    const uint32_t leaves = end != i + 1 ? 0 : kind == BUSTER_TYPED_CALL || jump_value || shape.push == BUSTER_TIER0_STACK_CLASS ? stack
                             : shape.push == BUSTER_TIER0_STACK_INTEGER                                     ? 1
                                                                                                            : 0;
     Tier0DeepEntry deep;
     deep.before[0] = entries->deep_depths[i];
     deep.before[1] = entries->deep_floating_depths[i];
-    deep.exit[0] = entries->deep_depths[i + 1] + (jump_value && stack == 1 ? 1 : 0);
-    deep.exit[1] = entries->deep_floating_depths[i + 1] + (jump_value && stack == 2 ? 1 : 0);
+    deep.exit[0] = entries->deep_depths[end] + (jump_value && stack == 1 ? 1 : 0);
+    deep.exit[1] = entries->deep_floating_depths[end] + (jump_value && stack == 2 ? 1 : 0);
     deep.window[0] = entries->depths[i];
     deep.window[1] = entries->floating_depths[i];
     deep.result[0] = leaves == 1;
@@ -9295,6 +9714,12 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
             tier0_put(writer, tier0_instruction(X86_FORM_MOV_R32_IMM32, 0, X86_REGISTER_RAX, 0, 0, function->calls[call].vector_registers));
         }
         tier0_emit_call_record(function, entries, homes, i, writer);
+        const Tier0AsmBody* body = tier0_call_body(function, call);
+        const bool asm_results = body != NULL && body->result_registers != 0;
+        if (asm_results)
+        {
+            tier0_emit_asm_results(function, homes, i, body, writer);
+        }
         if (snapshot)
         {
             tier0_deep_snapshot(entries, frame, call, i, below, floating_below, true, writer);
@@ -9308,7 +9733,7 @@ static void tier0_emit_deep_call(const Tier0Function* function, const Tier0Entri
         {
             tier0_put(writer, tier0_memory_slot(X86_FORM_FSTP_M80, frame, below, 0));
         }
-        else if (result != 0)
+        else if (result != 0 && !asm_results)
         {
             // An integer result from its register: rax, or an asm body's own (#2144).
             const uint32_t stack = result - 1;
@@ -9678,7 +10103,9 @@ static inline __attribute__((always_inline)) uint32_t tier0_count_call(const Tie
     const uint32_t result = tier0_stack(function->classes[i]);
     // An integer result is moved from its register (rax, or an asm body's own: #2144) where its depth's register is another.
     const bool moved = below < BUSTER_TIER0_INTEGER_DEPTHS && tier0_integer_depths[below] != tier0_call_result_register(function, call);
-    count += !stored && ((result == 1 && (moved || (memory && tier0_class_x87(function->classes[i])))) || (result == 2 && floating_below != 0)) ? 1 : 0;
+    const Tier0AsmBody* body = tier0_call_body(function, call);
+    count += body != NULL && body->result_registers != 0 ? (uint32_t)__builtin_popcount(body->result_registers) :
+             !stored && ((result == 1 && (moved || (memory && tier0_class_x87(function->classes[i])))) || (result == 2 && floating_below != 0)) ? 1u : 0u;
     *references += tail && !indirect ? 1 : 0;
     return count;
 }
@@ -9717,6 +10144,9 @@ static inline __attribute__((always_inline)) uint32_t tier0_count_deferred(const
     else if (kind == BUSTER_TYPED_TAIL_CALL)
     {
         count = tier0_count_tail_call(function, entries, i, memory, references);
+        const uint32_t guard = tier0_tail_guard(function, entries, (uint32_t)function->values[i]);
+        *references += guard;
+        *branches += guard;
     }
     else if (kind == BUSTER_TYPED_FENCE)
     {
@@ -9963,6 +10393,11 @@ static void tier0_emit_prologue(const Tier0Function* function, const Tier0Frame*
     {
         tier0_emit_realignment(frame, writer);
     }
+    // The stack protector's guard (#3558), once its place is reachable.
+    if (frame->guard)
+    {
+        tier0_emit_guard_store(frame, writer);
+    }
     if (function->incoming_variadic != 0)
     {
         // Snapshot before any parameter home move can overwrite an unnamed argument. Full unaligned baseline
@@ -10062,7 +10497,7 @@ static uint32_t tier0_count_prologue(const Tier0Function* function, const Tier0F
 {
     uint32_t count = frame->pushes + (frame->pointer ? 1 : 0) + tier0_reservation_records(frame->probe, frame->size, frame->alignment_log2, frame->moves) +
                      tier0_realignment_records(frame->probe, frame->alignment_log2) + (frame->based ? 1 : 0) + tier0_preserve_records(function, true) +
-                     (frame->interrupt == 0 ? 0 : frame->interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 3 : 2);
+                     (frame->interrupt == 0 ? 0 : frame->interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 3 : 2) + (frame->guard ? BUSTER_TIER0_GUARD_STORE_RECORDS : 0);
     count += function->incoming_variadic != 0 ? BUSTER_ABI_INTEGER_ARGUMENTS + BUSTER_ABI_VECTOR_ARGUMENTS : 0;
     const bool objects = frame->object_parameters;
     for (uint32_t p = 0; p < function->parameter_count; p += 1)
@@ -10158,15 +10593,26 @@ static bool tier0_epilogue_zeroes_upper(const Tier0Function* function)
     return __builtin_expect(function->zero_upper, 0) && !tier0_result_wide(function);
 }
 
-// The epilogue: an aggregate result's registers loaded (tier0_load_result), or a long double's st0 from slot 0, while the
-// frame they may be in (and what the body allocated) is still there; a preserving function's vector and mask registers
-// loaded back (tier0_emit_preserve); then the frame released (with a frame pointer, rsp
-// back from rbp, past what the body allocated), the saved registers popped (and rbp last: tier0_emit_teardown), ret.
-static void tier0_emit_epilogue(const Tier0Function* function, const Tier0Frame* frame, Tier0Writer* writer)
+// The epilogue: a guarded frame's check of its guard (#3558, tier0_emit_guard_check); an aggregate result's registers
+// loaded (tier0_load_result), or a long double's st0 from slot 0, while the frame they may be in (and what the body
+// allocated) is still there; a preserving function's vector and mask registers loaded back (tier0_emit_preserve); then
+// the frame released (with a frame pointer, rsp back from rbp, past what the body allocated), the saved registers popped
+// (and rbp last: tier0_emit_teardown), ret.
+static void tier0_emit_epilogue(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, Tier0Writer* writer)
 {
+    // A guarded frame's check (#3558), first: every RETURN comes here, and the unwind tables find the preserve block's
+    // loads and the teardown right before the ret.
+    if (frame->guard)
+    {
+        tier0_emit_guard_check(function, frame, X86_REGISTER_R11, writer);
+    }
     if (function->result_size != 0)
     {
         tier0_load_result(function, writer);
+    }
+    else if (frame->x87_result && entries->x87_sources != NULL && entries->x87_sources[function->count][0].form != 0)
+    {
+        tier0_put_x87_source(writer, entries->x87_sources[function->count][0], 0);
     }
     else if (frame->x87_result)
     {
@@ -10192,14 +10638,15 @@ static void tier0_emit_epilogue(const Tier0Function* function, const Tier0Frame*
     tier0_put(writer, tier0_instruction(frame->interrupt != 0 ? X86_FORM_IRETQ : X86_FORM_RET, 0, 0, 0, 0, 0));
 }
 
-// How many records tier0_emit_epilogue writes, without writing them: the result's loads (tier0_result_records), a
-// preserving function's loads (tier0_preserve_records), the frame's release (an add, or with a frame pointer the lea or
-// mov), the pops (tier0_count_teardown) and the ret (an interrupt service routine's iretq, after its add over the error
-// code where it has one).
+// How many records tier0_emit_epilogue writes, without writing them: a guarded frame's check, the result's loads
+// (tier0_result_records), a preserving function's loads (tier0_preserve_records), the frame's release (an add, or with a
+// frame pointer the lea or mov), the pops (tier0_count_teardown) and the ret (an interrupt service routine's iretq, after
+// its add over the error code where it has one).
 static uint32_t tier0_count_epilogue(const Tier0Function* function, const Tier0Frame* frame)
 {
     const uint32_t records = tier0_count_teardown(frame) + 1 + tier0_preserve_records(function, false) +
-                             (frame->interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 1 : 0) + (tier0_epilogue_zeroes_upper(function) ? 1 : 0);
+                             (frame->interrupt == BUSTER_TIER0_INTERRUPT_ERROR_CODE ? 1 : 0) + (tier0_epilogue_zeroes_upper(function) ? 1 : 0) +
+                             (frame->guard ? BUSTER_TIER0_GUARD_CHECK_RECORDS : 0);
     return records + (function->result_size != 0 ? tier0_result_records(function) : frame->x87_result ? 1 : 0);
 }
 
@@ -10442,6 +10889,8 @@ static Tier0Error tier0_select_deep(const Tier0Function* function, Tier0Entries*
             if (kind == BUSTER_TYPED_CALL || kind == BUSTER_TYPED_TAIL_CALL)
             {
                 const uint32_t call = (uint32_t)function->values[i];
+                const uint32_t end = tier0_asm_result_end(function, i);
+                const uint32_t after[2] = { entries->deep_depths[end], entries->deep_floating_depths[end] };
                 // A tail call leaves the function: nothing after it to fill.
                 const bool fills = kind == BUSTER_TYPED_CALL;
                 bool aggregates = false;
@@ -10463,7 +10912,9 @@ static Tier0Error tier0_select_deep(const Tier0Function* function, Tier0Entries*
                 }
                 for (uint32_t s = 0; s < 2 && deep; s += 1)
                 {
-                    flags |= BUSTER_TIER0_DEEP_CALL | (before[s] <= limits[s] ? spill_flags[s] : 0) | (exit[s] <= limits[s] && fills ? fill_flags[s] : 0);
+                    // An asm result group's SET_LOCAL rows are absorbed. Refill at the group's net exit, even when
+                    // the primary's transient push put CALL past the line and its following SET_LOCAL came back.
+                    flags |= BUSTER_TIER0_DEEP_CALL | (before[s] <= limits[s] ? spill_flags[s] : 0) | (after[s] <= limits[s] && fills ? fill_flags[s] : 0);
                     slots[s] = before[s] > slots[s] ? before[s] : slots[s];
                     slots[s] = exit[s] > slots[s] ? exit[s] : slots[s];
                 }
@@ -10598,7 +11049,9 @@ static uint32_t tier0_count_deep(const Tier0Function* function, const Tier0Entri
         count += function->call_variadic[call] ? 1 : 0;
         uint32_t references = tail && !indirect ? 1 : 0;
         count += !tail ? tier0_count_call_record(function, entries, i, &references) : (stack_bytes != 0 ? tier0_copy_records(stack_bytes, false) : 0) + tier0_tail_finish(function, entries, call);
-        count += !stored && tier0_stack(function->classes[i]) != 0 ? 1 : 0;
+        const Tier0AsmBody* body = tier0_call_body(function, call);
+        count += body != NULL && body->result_registers != 0 ? (uint32_t)__builtin_popcount(body->result_registers) :
+                 !stored && tier0_stack(function->classes[i]) != 0 ? 1u : 0u;
         count += 2 * tier0_saved_masks(entries, i);
         uint32_t integer_arguments = 0;
         uint32_t floating_arguments = 0;
@@ -10610,8 +11063,9 @@ static uint32_t tier0_count_deep(const Tier0Function* function, const Tier0Entri
         }
         const uint32_t below = deep.before[0] - integer_arguments - (indirect ? 1 : 0);
         count += !tail ? tier0_snapshot_records(entries, i, below, deep.before[1] - floating_arguments, true) : 0;
-        counts->references += references;
-        counts->branches += !tail ? tier0_count_call_branches(function, entries, i) : 0;
+        const uint32_t guard = tail ? tier0_tail_guard(function, entries, call) : 0;
+        counts->references += references + guard;
+        counts->branches += !tail ? tier0_count_call_branches(function, entries, i) : guard;
     }
     else
     {
@@ -10795,6 +11249,7 @@ static bool tier0_push_entries(Tier0Entries* entries, Arena* scratch, uint32_t c
     entries->snapshot_depths = 0;
     entries->snapshot = false;
     entries->labels = 0;
+    entries->x87_sources = 0;
     entries->direct = 0;
     entries->call_slots = 0;
     return entries->words != 0 && entries->key_kinds != 0 && entries->key_classes != 0 && entries->variants != 0 && entries->absorbed != 0 && entries->integer_effects != 0 &&
@@ -10865,12 +11320,14 @@ static void tier0_apply_choices_vector(X86Instruction* records, const Tier0Choic
 // its local's home is read into. A shared scalar pass, which the vector path runs too: such a function is rare, and only
 // its marked entries' records are read. False where a record's form has no form with SS's override (x86_form_has_segment:
 // APX's EVEX forms, which Tier 0 doesn't select), whose record keeps none.
+#define BUSTER_TIER0_ACCESS_VOLATILE_MARK 4u
+
 static bool tier0_apply_segments(X86Instruction* records, const uint32_t* positions, uint32_t count, const uint8_t* segments, const Tier0Frame* frame)
 {
     bool valid = true;
     for (uint32_t i = 0; i < count; i += 1)
     {
-        const uint32_t segment = segments[i];
+        const uint32_t segment = segments[i] & 3u;
         for (uint32_t r = segment != 0 ? positions[i] : positions[i + 1]; r < positions[i + 1]; r += 1)
         {
             X86Instruction* record = records + r;
@@ -10966,7 +11423,25 @@ static __attribute__((noinline, cold)) Tier0Error tier0_asm_direct(const Tier0Fu
     {
         const bool row = function->kinds[i] == BUSTER_TYPED_CALL && entries->absorbed[i] == 0 && function->values[i] < function->call_count;
         const Tier0AsmBody* body = row ? tier0_call_body(function, (uint32_t)function->values[i]) : 0;
-        if (body != 0 && body->exits != 0 && entries->labels != 0 && tier0_asm_dispatch(function, entries, i, body))
+        if (body != NULL && body->result_registers != 0)
+        {
+            const uint32_t last = tier0_asm_result_group(function, i, body);
+            error = last != UINT32_MAX ? TIER0_OK : TIER0_ERROR_INVALID;
+            for (uint32_t e = i + 1; error == TIER0_OK && e <= last; e += 1)
+            {
+                if (entries->labels != NULL && tier0_label(entries->labels, e))
+                {
+                    error = TIER0_ERROR_INVALID;
+                }
+                else
+                {
+                    entries->absorbed[e] = 1;
+                    entries->templates[e] = BUSTER_TIER0_ENTRY_ABSORBED;
+                    entries->words[e] = BUSTER_TIER0_WORD_ABSORBED | BUSTER_TIER0_WORD_NO_HOLES;
+                }
+            }
+        }
+        else if (body != 0 && body->exits != 0 && entries->labels != 0 && tier0_asm_dispatch(function, entries, i, body))
         {
             const uint64_t words = (uint64_t)function->count / 64 + 1;
             if (entries->direct == 0)
@@ -11028,106 +11503,199 @@ static uint32_t tier0_x87_transfer_slot(const X86Instruction* record, const Tier
 // Labels, calls, control flow and unrecognized memory classes discard the unfinished lifetimes. Deep functions keep
 // their established emission: their byte depths name a moving window rather than a physical memory-class slot.
 //
-// Raw m80 inputs retain their transfers until their SNaN/unsupported-encoding effects are proved on both vendors.
-// Arithmetic and widening conversions produce canonical values; NEG and copies may propagate that proof. The shared
-// bounded planner preserves the selected order and the waiting boundary, and leaves all record indices intact.
-#define BUSTER_TIER0_X87_CANONICAL 0x80
-static void tier0_x87_transfers(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, Tier0Code* code, Arena* scratch)
+static __attribute__((noinline)) void tier0_x87_transfers(const Tier0Function* function, const Tier0Entries* entries, const Tier0Frame* frame, Tier0Code* code, const uint8_t* accesses, Arena* scratch)
 {
-    if (function->x87 && entries->deep == 0)
+    const uint64_t mark = scratch->length;
+    const uint32_t count = code->count;
+    const uint32_t entry_count = function->count;
+    const uint32_t depths = frame->memory_depths > BUSTER_TIER0_INTEGER_DEPTHS ? frame->memory_depths : BUSTER_TIER0_INTEGER_DEPTHS;
+    X86Instruction* const records = code->records;
+    const uint32_t* const positions = entries->positions;
+    // Tokens and slots share the all-ones sentinel. Annotations and the count+1 boundaries start clear.
+    const uint64_t words = (uint64_t)count + depths;
+    uint32_t* tokens = arena_push(scratch, words * sizeof(*tokens) + (uint64_t)count * 2 + 1, _Alignof(uint32_t));
+    if (tokens != NULL)
     {
-        const uint64_t mark = scratch->length;
-        const uint32_t count = code->count;
-        const uint32_t entry_count = function->count;
-        const uint32_t depths = frame->memory_depths > BUSTER_TIER0_INTEGER_DEPTHS ? frame->memory_depths : BUSTER_TIER0_INTEGER_DEPTHS;
-        X86Instruction* const records = code->records;
-        const uint32_t* const positions = entries->positions;
-        uint32_t* tokens = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
-        uint32_t* slots = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, depths);
-        uint8_t* uses = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
-        uint8_t* eligible = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
-        uint8_t* boundaries = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
-        const bool ready = tokens != 0 && slots != 0 && uses != 0 && eligible != 0 && boundaries != 0;
-        if (ready)
+        uint32_t* const slots = tokens + count;
+        uint8_t* const annotations = (uint8_t*)(tokens + words);
+        uint8_t* const boundaries = annotations + count;
+        bool has_store = false;
+        memset(tokens, 0xff, words * sizeof(*tokens));
+        // The upper bits of a store annotation count reloads, saturating at two. Its low bits are
+        // the published store/reload tags, so no separate per-record use column is needed.
+        enum { read_once = 4, read_twice = 8 };
+        memset(annotations, 0, (uint64_t)count * 2 + 1);
+        boundaries[0] = BUSTER_X87_TRANSFER_BOUNDARY | BUSTER_X87_TRANSFER_CUT;
+        boundaries[count] = BUSTER_X87_TRANSFER_BOUNDARY | BUSTER_X87_TRANSFER_CUT;
+        for (uint32_t i = 0; i < entry_count; i += 1)
         {
-            memset(tokens, 0xff, (uint64_t)count * sizeof(uint32_t));
-            memset(slots, 0xff, (uint64_t)depths * sizeof(uint32_t));
-            memset(uses, 0, count);
-            memset(eligible, 0, count);
-            memset(boundaries, 0, (uint64_t)count + 1);
-            boundaries[0] = BUSTER_X87_TRANSFER_BOUNDARY | BUSTER_X87_TRANSFER_CUT;
-            boundaries[count] = BUSTER_X87_TRANSFER_BOUNDARY | BUSTER_X87_TRANSFER_CUT;
-            for (uint32_t i = 0; i < entry_count; i += 1)
+            const uint32_t first = positions[i];
+            const uint32_t end = positions[i + 1];
+            const uint32_t kind = entries->key_kinds[i];
+            const uint32_t class = entries->key_classes[i];
+            const uint32_t depth = entries->depths[i];
+            const bool label = entries->labels != 0 && tier0_label(entries->labels, i);
+            const bool cut = kind == BUSTER_TYPED_CALL || kind >= BUSTER_TYPED_BRANCH_FALSE || class >= BUSTER_TYPED_CLASS_I128 || (accesses != NULL && accesses[i] != 0);
+            boundaries[first] |= BUSTER_X87_TRANSFER_BOUNDARY | (label || cut ? BUSTER_X87_TRANSFER_CUT : 0);
+            boundaries[end] |= BUSTER_X87_TRANSFER_BOUNDARY | (cut ? BUSTER_X87_TRANSFER_CUT : 0);
+            if (label || cut)
             {
-                const uint32_t first = positions[i];
-                const uint32_t end = positions[i + 1];
-                const uint32_t kind = entries->key_kinds[i];
-                const uint32_t class = entries->key_classes[i];
-                const uint32_t depth = entries->depths[i];
-                const bool label = entries->labels != 0 && tier0_label(entries->labels, i);
-                const bool cut = kind == BUSTER_TYPED_CALL || kind >= BUSTER_TYPED_BRANCH_FALSE || class >= BUSTER_TYPED_CLASS_I128;
-                boundaries[first] |= BUSTER_X87_TRANSFER_BOUNDARY | (label || cut ? BUSTER_X87_TRANSFER_CUT : 0);
-                boundaries[end] |= BUSTER_X87_TRANSFER_BOUNDARY | (cut ? BUSTER_X87_TRANSFER_CUT : 0);
-                if (label || cut)
+                memset(slots, 0xff, (uint64_t)depths * sizeof(uint32_t));
+            }
+            const bool from_x87 = kind == BUSTER_TYPED_CONVERT && entries->variants[i] == BUSTER_TYPED_CLASS_F80;
+            const bool x87 = class == BUSTER_TYPED_CLASS_F80 || from_x87;
+            if (!cut && x87 && entries->absorbed[i] == 0)
+            {
+                const bool binary = (kind >= BUSTER_TYPED_ADD && kind <= BUSTER_TYPED_DIV) || (kind >= BUSTER_TYPED_EQ && kind <= BUSTER_TYPED_GE);
+                const bool unary = kind == BUSTER_TYPED_NEG || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_SET_LOCAL ||
+                                   kind == BUSTER_TYPED_DISCARD || (from_x87 && class != BUSTER_TYPED_CLASS_F80);
+                const uint32_t consumed = binary ? 2 : unary ? 1 : 0;
+                uint32_t previous[2] = { BUSTER_X87_TRANSFER_NONE, BUSTER_X87_TRANSFER_NONE };
+                for (uint32_t k = 0; k < consumed; k += 1)
                 {
-                    memset(slots, 0xff, (uint64_t)depths * sizeof(uint32_t));
+                    previous[k] = depth > k && depth - 1 - k < depths ? slots[depth - 1 - k] : BUSTER_X87_TRANSFER_NONE;
                 }
-                const bool from_x87 = kind == BUSTER_TYPED_CONVERT && entries->variants[i] == BUSTER_TYPED_CLASS_F80;
-                const bool x87 = class == BUSTER_TYPED_CLASS_F80 || from_x87;
-                if (!cut && x87 && entries->absorbed[i] == 0)
+                if (kind == BUSTER_TYPED_CONST && depth < depths)
                 {
-                    const bool binary = (kind >= BUSTER_TYPED_ADD && kind <= BUSTER_TYPED_DIV) || (kind >= BUSTER_TYPED_EQ && kind <= BUSTER_TYPED_GE);
-                    const bool unary = kind == BUSTER_TYPED_NEG || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_SET_LOCAL ||
-                                       kind == BUSTER_TYPED_DISCARD || (from_x87 && class != BUSTER_TYPED_CLASS_F80);
-                    const uint32_t consumed = binary ? 2 : unary ? 1 : 0;
-                    uint32_t previous[2] = { BUSTER_X87_TRANSFER_NONE, BUSTER_X87_TRANSFER_NONE };
-                    for (uint32_t k = 0; k < consumed; k += 1)
+                    slots[depth] = BUSTER_X87_TRANSFER_NONE;
+                }
+                for (uint32_t r = first; r < end; r += 1)
+                {
+                    const uint32_t form = records[r].form;
+                    const uint32_t slot = form == X86_FORM_FLD_M80 || form == X86_FORM_FSTP_M80 ? tier0_x87_transfer_slot(&records[r], frame) : BUSTER_X87_TRANSFER_NONE;
+                    if (slot != BUSTER_X87_TRANSFER_NONE && form == X86_FORM_FLD_M80)
                     {
-                        previous[k] = depth > k && depth - 1 - k < depths ? slots[depth - 1 - k] : BUSTER_X87_TRANSFER_NONE;
-                    }
-                    const uint32_t source = depth != 0 && depth - 1 < depths ? slots[depth - 1] : BUSTER_X87_TRANSFER_NONE;
-                    const bool inherited = source != BUSTER_X87_TRANSFER_NONE && (uses[source] & BUSTER_TIER0_X87_CANONICAL) != 0;
-                    const bool arithmetic = kind >= BUSTER_TYPED_ADD && kind <= BUSTER_TYPED_DIV;
-                    const bool converted = kind == BUSTER_TYPED_CONVERT && class == BUSTER_TYPED_CLASS_F80 && !from_x87;
-                    const bool copied = kind == BUSTER_TYPED_NEG || kind == BUSTER_TYPED_DUP || kind == BUSTER_TYPED_STORE;
-                    const bool canonical = arithmetic || converted || (copied && inherited);
-                    for (uint32_t r = first; r < end; r += 1)
-                    {
-                        const uint32_t form = records[r].form;
-                        const uint32_t slot = form == X86_FORM_FLD_M80 || form == X86_FORM_FSTP_M80 ? tier0_x87_transfer_slot(&records[r], frame) : BUSTER_X87_TRANSFER_NONE;
-                        if (slot != BUSTER_X87_TRANSFER_NONE && form == X86_FORM_FLD_M80)
-                        {
-                            const uint32_t token = slots[slot];
-                            if (token != BUSTER_X87_TRANSFER_NONE)
-                            {
-                                tokens[r] = token;
-                                const uint8_t reads = uses[token] & ~BUSTER_TIER0_X87_CANONICAL;
-                                uses[token] = (uses[token] & BUSTER_TIER0_X87_CANONICAL) | (reads < 2 ? reads + 1 : 2);
-                            }
-                        }
-                        else if (slot != BUSTER_X87_TRANSFER_NONE)
-                        {
-                            tokens[r] = r;
-                            slots[slot] = r;
-                            uses[r] = canonical ? BUSTER_TIER0_X87_CANONICAL : 0;
-                        }
-                    }
-                    for (uint32_t k = 0; k < consumed; k += 1)
-                    {
-                        const uint32_t token = previous[k];
+                        const uint32_t token = slots[slot];
                         if (token != BUSTER_X87_TRANSFER_NONE)
                         {
-                            eligible[token] = uses[token] == (BUSTER_TIER0_X87_CANONICAL | 1);
-                            const uint32_t slot = depth - 1 - k;
-                            slots[slot] = slots[slot] == token ? BUSTER_X87_TRANSFER_NONE : slots[slot];
+                            tokens[r] = token;
+                            annotations[r] = BUSTER_X87_TRANSFER_RELOAD;
+                            annotations[token] += (annotations[token] & read_twice) == 0 ? read_once : 0;
                         }
+                    }
+                    else if (slot != BUSTER_X87_TRANSFER_NONE)
+                    {
+                        tokens[r] = r;
+                        slots[slot] = r;
+                    }
+                }
+                for (uint32_t k = 0; k < consumed; k += 1)
+                {
+                    const uint32_t token = previous[k];
+                    if (token != BUSTER_X87_TRANSFER_NONE)
+                    {
+                        const uint8_t reads = annotations[token] & (read_once | read_twice);
+                        const bool single = reads == read_once;
+                        annotations[token] = reads | (single ? BUSTER_X87_TRANSFER_STORE : 0);
+                        has_store |= single;
+                        const uint32_t slot = depth - 1 - k;
+                        slots[slot] = slots[slot] == token ? BUSTER_X87_TRANSFER_NONE : slots[slot];
                     }
                 }
             }
-            (void)x87_transfer_records(records, count, tokens, eligible, boundaries, true);
         }
-        arena_pop_to(scratch, mark);
+        if (has_store)
+        {
+            (void)x87_transfer_records(records, count, tokens, annotations, boundaries);
+        }
     }
+    arena_pop_to(scratch, mark);
+}
+
+// Follow a constant through straight-line leaves to the instruction that consumes its stack slot.
+// Kept locals, DUP, control edges and deep stack windows require the original ten bytes in a home.
+static uint32_t tier0_x87_literal_consumer(const Tier0Function* function, const Tier0Entries* entries, uint32_t definition, uint32_t* operand)
+{
+    const uint32_t count = function->count;
+    const uint32_t slot = entries->depths[definition];
+    uint32_t consumer = definition;
+    for (uint32_t i = definition + 1; entries->deep == NULL && i < count && i - definition <= BUSTER_X87_TRANSFER_RECORDS; i += 1)
+    {
+        if (entries->labels == NULL || tier0_label(entries->labels, i) || entries->absorbed[i] != 0)
+        {
+            break;
+        }
+        const uint32_t kind = entries->key_kinds[i];
+        const uint32_t class = entries->key_classes[i];
+        const uint32_t depth = entries->depths[i];
+        const bool binary = (kind >= BUSTER_TYPED_ADD && kind <= BUSTER_TYPED_DIV) || (kind >= BUSTER_TYPED_EQ && kind <= BUSTER_TYPED_GE);
+        const bool unary = kind == BUSTER_TYPED_NEG || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_SET_LOCAL;
+        const bool converts = kind == BUSTER_TYPED_CONVERT && entries->variants[i] == BUSTER_TYPED_CLASS_F80 && class != BUSTER_TYPED_CLASS_F80;
+        const uint32_t consumed = class == BUSTER_TYPED_CLASS_F80 && binary ? 2 : (class == BUSTER_TYPED_CLASS_F80 && unary) || converts ? 1 : 0;
+        if (depth > slot && depth - slot <= consumed)
+        {
+            *operand = depth - 1 - slot;
+            consumer = i;
+            break;
+        }
+        // A literal leaf's only return enters the epilogue by fallthrough. Other returns share slot zero.
+        if (definition == 0 && count == 2 && kind == BUSTER_TYPED_RETURN && class == BUSTER_TYPED_CLASS_F80)
+        {
+            consumer = count;
+            break;
+        }
+        const bool leaf = kind >= BUSTER_TYPED_CONST && kind <= BUSTER_TYPED_GLOBAL_ADDRESS;
+        if (!leaf && !(kind == BUSTER_TYPED_LOAD && depth > slot + 1))
+        {
+            break;
+        }
+    }
+    return consumer;
+}
+
+// List F80 constant entries by mask. Each contributes at most one literal and one reference.
+// The unit pool interns the final bytes across all bodies. A use spanning an unproven lifetime
+// gets a nonwaiting 16-byte copy at its definition, including the zeroed private-slot padding.
+static bool tier0_x87_literals(const Tier0Function* function, Tier0Entries* entries, Tier0Code* code, Arena* scratch, Arena* output)
+{
+    const uint32_t count = function->count;
+    const uint32_t blocks = (count + 63) / 64;
+    uint64_t* masks = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, blocks);
+    uint32_t constants = 0;
+    for (uint32_t b = 0; masks != NULL && b < blocks; b += 1)
+    {
+        const uint32_t first = b * 64;
+        const uint32_t left = count - first;
+        const __mmask64 lanes = left >= 64 ? UINT64_MAX : (UINT64_C(1) << left) - 1;
+        const __m512i kinds = _mm512_maskz_loadu_epi8(lanes, function->kinds + first);
+        const __m512i classes = _mm512_maskz_loadu_epi8(lanes, function->classes + first);
+        masks[b] = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_CONST)) & _mm512_cmpeq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_F80));
+        constants += (uint32_t)__builtin_popcountll(masks[b]);
+    }
+    bool valid = masks != NULL;
+    if (valid && constants != 0)
+    {
+        entries->x87_sources = arena_push(scratch, ((uint64_t)count + 1) * sizeof(*entries->x87_sources), _Alignof(Tier0X87Source));
+        code->literals = BUSTER_ARENA_PUSH_ARRAY(output, EmittedLiteral, constants);
+        valid = entries->x87_sources != NULL && code->literals != NULL;
+        if (valid)
+        {
+            memset(entries->x87_sources, 0, ((uint64_t)count + 1) * sizeof(*entries->x87_sources));
+            for (uint32_t b = 0; b < blocks; b += 1)
+            {
+                for (uint64_t mask = masks[b]; mask != 0; mask &= mask - 1)
+                {
+                    const uint32_t i = 64 * b + (uint32_t)__builtin_ctzll(mask);
+                    const uint64_t* words = function->x87_constants + 2 * function->values[i];
+                    uint32_t operand = 0;
+                    const uint32_t use = tier0_x87_literal_consumer(function, entries, i, &operand);
+                    uint64_t bits = words[0];
+                    const uint16_t form = use == i ? X86_FORM_MOVUPS_X_XM : x87_literal_bits(words[0], (uint16_t)words[1], &bits);
+                    uint32_t target = 0;
+                    if (form != X86_FORM_FLDZ && form != X86_FORM_FLD1)
+                    {
+                        target = BUSTER_EMITTED_LITERAL + code->literal_count;
+                        code->literals[code->literal_count++] = (EmittedLiteral){
+                            .words = { bits, use == i || form == X86_FORM_FLD_M80 ? (uint16_t)words[1] : 0 },
+                            .width = 16,
+                        };
+                    }
+                    entries->x87_sources[use][operand] = (Tier0X87Source){ .target = target, .form = form };
+                }
+            }
+        }
+    }
+    return valid;
 }
 
 // A function's compile in progress: what its passes hand one another, from its entries' columns to its code (#2874). A
@@ -11184,6 +11752,8 @@ static inline __attribute__((always_inline)) void tier0_job_select(Tier0Job* job
         memset(frame, 0, sizeof(*frame));
         // Stack-clash protection's probes (#177): the prologue's and ALLOCA's.
         frame->probe = function->probe_stack;
+        // The stack protector's guard (#3558).
+        frame->guard = function->stack_protector == BUSTER_TIER0_GUARD_ON;
         Tier0Error error = tier0_frame_input_valid(function) ? TIER0_OK : TIER0_ERROR_UNSUPPORTED;
         // The frame's alignment past 16 bytes, if it needs one, which the integer depths the selections leave depend on.
         frame->alignment_log2 = error == TIER0_OK ? (uint8_t)tier0_frame_alignment_vector(function) : 0;
@@ -11246,6 +11816,7 @@ static inline __attribute__((always_inline)) void tier0_job_homes(Tier0Job* job,
             error = tier0_layout_frame(function, frame, homes, references) ? TIER0_OK : TIER0_ERROR_UNSUPPORTED;
             entries->tail_finish = error == TIER0_OK && function->call_tails != 0 ? tier0_count_tail_finish(function, frame, homes, false) : 0;
             entries->eh_finish = error == TIER0_OK && function->call_tails != 0 && frame->eh_return ? tier0_count_tail_finish(function, frame, homes, true) : 0;
+            entries->tail_guard = error == TIER0_OK && frame->guard ? 1 : 0;
             entries->snapshot_words = error == TIER0_OK && frame->snapshot_depths != 0 ? frame->snapshot_masks / (8 * frame->snapshot_depths) : 0;
             entries->snapshot_depths = error == TIER0_OK ? frame->snapshot_depths : 0;
             entries->snapshot = error == TIER0_OK && frame->snapshot_bytes != 0;
@@ -11268,15 +11839,21 @@ static inline __attribute__((always_inline)) void tier0_job_measure(Tier0Job* jo
     Tier0Choices* choices = &job->choices;
     const Tier0Home* homes = job->homes;
     const uint32_t* references = job->references;
+    if (job->error == TIER0_OK && function->pool_x87_constants && function->x87_constant_count != 0 && !tier0_x87_literals(function, entries, code, scratch, output))
+    {
+        job->error = TIER0_ERROR_MEMORY;
+    }
     if (job->error == TIER0_OK)
     {
         Tier0Error error = TIER0_OK;
         // The calls' entries in the thread's table (tier0_call_memo_find), where the function's calls can take it.
         entries->call_slots = tier0_call_memo_function(function, entries, frame) ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)function->count + 64) : 0;
         Tier0Counts counts = tier0_measure_vector(function, entries, homes, tier0_count_prologue(function, frame, homes, references), frame->memory);
+        counts.references += code->literal_count;
         const uint32_t epilogue = tier0_count_epilogue(function, frame);
-        // The prologue's branches: a probe's loop's (#177).
-        counts.branches += tier0_prologue_branches(frame);
+        // The prologue's branches: a probe's loop's (#177); and the epilogue's guard check's branch and reference (#3558).
+        counts.branches += tier0_prologue_branches(frame) + (frame->guard ? 1 : 0);
+        counts.references += frame->guard ? 1 : 0;
         // The requests' columns, with room for the last compressed store of 8, and the deferred entries' references,
         // before emission merges them with the templates' (#2874), in one push (tier0_column).
         const uint64_t requests = (uint64_t)counts.choices + 8;
@@ -11341,9 +11918,9 @@ static inline __attribute__((always_inline)) void tier0_job_finish(Tier0Job* job
         {
             error = !tier0_apply_segments(code->records, entries->positions, function->count, job->segments, frame) && error == TIER0_OK ? TIER0_ERROR_UNSUPPORTED : error;
         }
-        if (error == TIER0_OK)
+        if (error == TIER0_OK && function->x87 && entries->deep == 0)
         {
-            tier0_x87_transfers(function, entries, frame, code, scratch);
+            tier0_x87_transfers(function, entries, frame, code, job->segments, scratch);
         }
         if (function->entry_records)
         {
@@ -11436,12 +12013,173 @@ static Tier0Code tier0_conclude(Tier0Code code, Tier0Error error, Arena* output,
     return code;
 }
 
+// How many of the sorted `points` (`count` of them) are below `x`: a binary search.
+static uint32_t tier0_points_below(const uint32_t* points, uint32_t count, uint32_t x)
+{
+    uint32_t low = 0;
+    uint32_t high = count;
+    while (low < high)
+    {
+        const uint32_t middle = low + (high - low) / 2;
+        low = points[middle] < x ? middle + 1 : low;
+        high = points[middle] < x ? high : middle;
+    }
+    return low;
+}
+
+// A record index past the endbr64s inserted before `points` (tier0_mark_branches): a record's own index (its record moves
+// past every endbr64 inserted before it, `own`), or a place where something starts (a branch's target, a label's or an
+// entry's first record, `own` false), which stays on an endbr64 inserted there for a label, `leading`'s bit, and moves past
+// one inserted there for a call before it.
+static uint32_t tier0_points_shift(const uint32_t* points, const uint8_t* leading, uint32_t count, uint32_t x, bool own)
+{
+    const uint32_t below = tier0_points_below(points, count, x);
+    const bool at = below < count && points[below] == x;
+    return x + below + (at && (own || leading[below] == 0) ? 1 : 0);
+}
+
+// Indirect branch tracking's marks (#3570, Tier0Function.branch_tracking), out of line and cold: a function without it
+// never reaches them. Each table jump (table_jumps), its entry's JMP_RM64 through a register, becomes notrack jmp; then an
+// endbr64 is inserted at each label whose address the code takes (its first record, Tier0Code.label_records) and right after
+// each direct call of a function that returns twice (a CALL fixup's record whose target is one of twice_symbols), one
+// where both fall at a place, as LLVM's X86IndirectBranchTracking places them. Every index into the records moves with
+// them (tier0_points_shift): the branches' and their targets, the references', the entries', the labels', the asm
+// bodies' labels and the tail calls'. The prologue, which no label or call precedes, stays the code's first records,
+// and the epilogue its last, as the unwind tables read them. A new records column from `output`, with the vector
+// expansion's room past it as tier0_push_output gives it.
+static __attribute__((noinline, cold)) Tier0Error tier0_mark_branches(const Tier0Function* function, const Tier0Entries* entries, Arena* output, Tier0Code* code)
+{
+    Tier0Error error = TIER0_OK;
+    for (uint32_t t = 0; t < function->table_count; t += 1)
+    {
+        const uint32_t entry = function->table_jumps[t];
+        for (uint32_t r = entries->positions[entry]; r < entries->positions[entry + 1] && r < code->count; r += 1)
+        {
+            X86Instruction* record = &code->records[r];
+            const bool jump = record->form == X86_FORM_JMP_RM64 && record->mode == BUSTER_X86_REGISTER_DIRECT;
+            record->form = jump ? (uint16_t)X86_FORM_NOTRACK_JMP_R64 : record->form;
+        }
+    }
+    // The places: the taken labels' (leading, the label's own), then the returns' of calls that return twice.
+    uint32_t count = 0;
+    for (uint32_t k = 0; k < code->label_count; k += 1)
+    {
+        const bool taken = function->label_tables == 0 || function->label_tables[k] == 0;
+        count += taken && code->label_records[k] < code->count ? 1 : 0;
+    }
+    for (uint32_t i = 0; function->twice_symbol_count != 0 && i < code->reference_count; i += 1)
+    {
+        count += code->references[i].kind == BUSTER_LINK_FIXUP_CALL ? 1 : 0;
+    }
+    uint64_t* keys = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint64_t, count) : 0;
+    error = count == 0 || keys != 0 ? TIER0_OK : TIER0_ERROR_MEMORY;
+    uint32_t found = 0;
+    for (uint32_t k = 0; keys != 0 && k < code->label_count; k += 1)
+    {
+        const bool taken = function->label_tables == 0 || function->label_tables[k] == 0;
+        if (taken && code->label_records[k] < code->count)
+        {
+            keys[found++] = (uint64_t)code->label_records[k] << 1 | 1;
+        }
+    }
+    for (uint32_t i = 0; keys != 0 && function->twice_symbol_count != 0 && i < code->reference_count; i += 1)
+    {
+        const LinkReference* reference = &code->references[i];
+        bool twice = false;
+        for (uint32_t k = 0; reference->kind == BUSTER_LINK_FIXUP_CALL && k < function->twice_symbol_count; k += 1)
+        {
+            twice |= function->twice_symbols[k] == reference->target;
+        }
+        const bool call = twice && reference->instruction < code->count && (code->records[reference->instruction].form & BUSTER_X86_FORM_NUMBER) == X86_FORM_CALL_REL32;
+        if (call)
+        {
+            keys[found++] = (uint64_t)(reference->instruction + 1) << 1;
+        }
+    }
+    // Sorted by place (insertion: they are few), one a place, leading where a label's is there.
+    for (uint32_t i = 1; i < found; i += 1)
+    {
+        const uint64_t key = keys[i];
+        uint32_t j = i;
+        while (j > 0 && keys[j - 1] > key)
+        {
+            keys[j] = keys[j - 1];
+            j -= 1;
+        }
+        keys[j] = key;
+    }
+    uint32_t* points = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, found) : 0;
+    uint8_t* leading = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, found) : 0;
+    error = error == TIER0_OK && (found == 0 || (points != 0 && leading != 0)) ? TIER0_OK : TIER0_ERROR_MEMORY;
+    uint32_t marks = 0;
+    for (uint32_t i = 0; error == TIER0_OK && i < found; i += 1)
+    {
+        const uint32_t place = (uint32_t)(keys[i] >> 1);
+        const bool fresh = marks == 0 || points[marks - 1] != place;
+        marks -= fresh ? 0 : 1;
+        leading[marks] = (uint8_t)((fresh ? 0 : leading[marks]) | (keys[i] & 1));
+        points[marks] = place;
+        marks += 1;
+    }
+    const uint64_t total = (uint64_t)code->count + marks;
+    X86Instruction* records = marks != 0 && error == TIER0_OK && total <= UINT32_MAX - BUSTER_TIER0_TEMPLATE_RECORDS ?
+                                  BUSTER_ARENA_PUSH_ARRAY(output, X86Instruction, total + BUSTER_TIER0_TEMPLATE_RECORDS) : 0;
+    error = marks == 0 || records != 0 ? error : TIER0_ERROR_MEMORY;
+    if (marks != 0 && records != 0)
+    {
+        memset(records + total, 0, BUSTER_TIER0_TEMPLATE_RECORDS * sizeof(X86Instruction));
+        uint32_t from = 0;
+        uint32_t to = 0;
+        for (uint32_t m = 0; m < marks; m += 1)
+        {
+            memcpy(records + to, code->records + from, (uint64_t)(points[m] - from) * sizeof(X86Instruction));
+            to += points[m] - from;
+            from = points[m];
+            records[to++] = tier0_instruction(X86_FORM_ENDBR64, 0, 0, 0, 0, 0);
+        }
+        memcpy(records + to, code->records + from, (uint64_t)(code->count - from) * sizeof(X86Instruction));
+        for (uint32_t i = 0; i < code->branch_count; i += 1)
+        {
+            code->branches[i] = tier0_points_shift(points, leading, marks, code->branches[i], true);
+            code->targets[i] = tier0_points_shift(points, leading, marks, code->targets[i], false);
+        }
+        for (uint32_t i = 0; i < code->reference_count; i += 1)
+        {
+            code->references[i].instruction = tier0_points_shift(points, leading, marks, code->references[i].instruction, true);
+        }
+        for (uint32_t e = 0; code->entry_records != 0 && e <= code->entry_count; e += 1)
+        {
+            code->entry_records[e] = tier0_points_shift(points, leading, marks, code->entry_records[e], false);
+        }
+        for (uint32_t k = 0; k < code->label_count; k += 1)
+        {
+            const uint32_t record = code->label_records[k];
+            code->label_records[k] = record <= code->count ? tier0_points_shift(points, leading, marks, record, false) : record;
+        }
+        for (uint32_t k = 0; k < code->asm_label_count; k += 1)
+        {
+            const uint32_t record = code->asm_label_records[k];
+            code->asm_label_records[k] = record <= code->count ? tier0_points_shift(points, leading, marks, record, false) : record;
+        }
+        for (uint32_t k = 0; k < code->tail_count; k += 1)
+        {
+            code->tail_records[k] = tier0_points_shift(points, leading, marks, code->tail_records[k], true);
+        }
+        code->records = records;
+        code->count = (uint32_t)total;
+    }
+    return error;
+}
+
 // The last of a job's passes: the labels' records and the tail calls' (tier0_label_records, tier0_tail_records), from
-// the positions measuring gave.
+// the positions measuring gave, then indirect branch tracking's marks where the function asks for them
+// (tier0_mark_branches, #3570).
 static void tier0_job_records(Tier0Job* job, Arena* output)
 {
     job->error = job->error == TIER0_OK ? tier0_label_records(job->function, &job->entries, output, &job->code) : job->error;
     job->error = job->error == TIER0_OK ? tier0_tail_records(job->function, &job->entries, output, &job->code) : job->error;
+    const bool tracking = __builtin_expect(job->function->branch_tracking, 0);
+    job->error = job->error == TIER0_OK && tracking ? tier0_mark_branches(job->function, &job->entries, output, &job->code) : job->error;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -11759,6 +12497,13 @@ static bool tier0_operation_valid(const Tier0Operation* operation)
     valid = valid && (result == BUSTER_TYPED_CLASS_VOID || tier0_class_integer(result) || tier0_class_floating(result) ||
                       (tier0_class_vector(result) && tier0_vector_value_bytes_valid(operation->result_bytes)) ||
                       (tier0_class_mask(result) && tier0_mask_bytes_valid(operation->result_bytes)));
+    if (operation->asm_result != 0)
+    {
+        const uint32_t reg = operation->asm_result - 1u;
+        valid = valid && reg < 32 && operation->record_count == 0 && operation->operand_count == 0 && operation->result_bytes == 0 &&
+                (reg >= 16 ? tier0_class_floating(result) : tier0_class_integer(result)) &&
+                (tier0_class_bytes(result) == 4 || tier0_class_bytes(result) == 8);
+    }
     // A row with masks (#179) names k1 to k7 by role alone, and its mask operands (or its result) and its mask scratch
     // registers come to no more than the seven a row past the mask registers borrows.
     const Tier0Masks masks = tier0_operation_masks(operation);
@@ -11924,6 +12669,10 @@ static void tier0_validate_vector(const Tier0Function* function, Tier0Validator*
         if (operation == 0 || operation->result_class != class)
         {
             tier0_reject(validator, i, "an X86 entry past the operations, or of another class than its row's result");
+        }
+        if (operation != NULL && operation->asm_result != 0 && !tier0_asm_projection_valid(function, i))
+        {
+            tier0_reject(validator, i, "an asm result projection outside its body's complete result group");
         }
         if (operation != 0 && !function->masks && (tier0_operation_masks(operation).operands != 0 || tier0_class_mask(operation->result_class)))
         {
@@ -14570,7 +15319,10 @@ static inline __attribute__((always_inline)) void tier0_emit_vector_entries(cons
         writer.reference_count = template_references + deferred_references;
     }
     writer.count = positions[count];
-    tier0_emit_epilogue(function, frame, &writer);
+    // The epilogue's branch (a guard check's, #3558), a record's target, after the body's.
+    writer.branch_count = branches;
+    tier0_emit_epilogue(function, entries, frame, &writer);
+    branches = writer.branch_count;
     tier0_branch_targets(targets, branches, positions);
     // An asm body's own branches (#1839) are a deferred entry's, written after the branches of the entries after it.
     bool body_branches = false;
@@ -14578,7 +15330,8 @@ static inline __attribute__((always_inline)) void tier0_emit_vector_entries(cons
     {
         body_branches |= function->asm_bodies[b].branch_count != 0;
     }
-    if (deep || frame->probe || body_branches)
+    // A guarded frame's musttail calls have branches of their own too (#3558), deferred entries' among the templates'.
+    if (deep || frame->probe || body_branches || frame->guard)
     {
         tier0_sort_branches(branch_records, targets, branches);
     }
@@ -14748,7 +15501,7 @@ static void tier0_segments_strip(const Tier0Function* function, uint64_t* values
                             kind == BUSTER_TYPED_ATOMIC_CAS;
         const bool marked = kind == BUSTER_TYPED_LOAD || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_COPY;
         values[i] = access ? value & ~(BUSTER_TYPED_ACCESS_SEGMENT | BUSTER_TYPED_ACCESS_VOLATILE) : marked ? value & ~BUSTER_TYPED_ACCESS_VOLATILE : value;
-        segments[i] = access ? (uint8_t)segment : 0;
+        segments[i] = (access ? (uint8_t)segment : 0) | (marked && (value & BUSTER_TYPED_ACCESS_VOLATILE) != 0 ? BUSTER_TIER0_ACCESS_VOLATILE_MARK : 0);
     }
 }
 
@@ -14772,8 +15525,8 @@ static __attribute__((noinline)) Tier0Code tier0_compile_segments(const Tier0Fun
         stripped.values = values;
         stripped.segments = false;
         stripped.volatiles = false;
-        // A function with volatile accesses alone has no override to add.
-        const uint8_t* overrides = function->segments ? segments : 0;
+        // Preserve volatile boundaries for the x87 transfer pass as well as segment overrides.
+        const uint8_t* overrides = function->segments || function->x87 ? segments : 0;
         code = tier0_compile_entries(&stripped, overrides, output);
     }
     scratch_end(scratch);

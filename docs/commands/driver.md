@@ -19,7 +19,7 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--tape` (and `BUSTER_TAPE` set to anything but `0`) sending a plain `-c` first to [the tape path](tape.md) (`c_tape.c`, tested by `./build/compiler test-tape`, #3743), which hands a unit it leaves to the direct path, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
   lowering every definition, referenced or not (#129's test option; `-c` and
@@ -38,6 +38,12 @@ requirements. [Command index](README.md).
   (`selection-census-statements`, step 2.2c.3's), and its left-out ranges
   against the writer's, with whether the lowering's locals over each are the
   same (`selection-census-ranges`, step 2.2c.4's),
+  `--branch-truth-census` checking the bit before a branch condition's fold
+  against the fold at every node of the unit, asked every way a condition is
+  (#1340's test option, `check_cfg_decidable`: one line on stderr with the
+  nodes and conditions the bit keeps and the fold decides, and `unsound`, the
+  nodes with a clear bit that the fold decided or an observer heard, which
+  fails the compile where it isn't 0; no change to the object),
   `--provisional-selection` numbering -c's code by that pass's selection, made
   before the bodies' loop and filled in after it, its extra symbols
   placeholders the object leaves out, its builtins, initializers' plans, asm
@@ -143,6 +149,15 @@ requirements. [Command index](README.md).
   mapped the executable's code and read-only data and asks the kernel for huge pages of the 2 MB ranges it used
   (#2873, `lane_exit_look`; `BUSTER_EXECUTABLE_HUGE_PAGES=0` turns both off): the
   [build guide](build.md#the-executable-in-huge-pages) has what that takes and saves.
+  `BUSTER_ARENA_POOL=DIRECTORY` has the command's arena, its output's and its scratch keep their pages in a file of
+  the directory from one compile to the next (#2850, warm arenas: `lane.c`'s `arena_reserve_warm`), so that a compile
+  finds them resident where the kernel would clear fresh ones: 7.3 ms of sqlite3.c's 113 on the 9700X, with the
+  directory on a tmpfs mounted `huge=always`. Off unless the variable names a directory; a file that can't be claimed (another process
+  holds each, the directory is on no tmpfs or on one that gives base pages, the file is another user's or open to
+  others) leaves the command as without it, and so does a tmpfs that runs out of room, from the commit it refuses on.
+  The object and the diagnostics are the same either way. [Arena memory](../arena-memory.md#warm-arenas-2850) has the
+  claim, the slots and what the files hold, and the tests' switches (`BUSTER_TEST_ARENA_FILL`,
+  `BUSTER_TEST_ARENA_BASE_PAGES`).
   The checker reads
   a unit in source order; `--deferred-bodies` reads its function bodies apart on
   those lanes too (#113's deferred reader, `check_input_deferred_compile`), where
@@ -230,6 +245,403 @@ requirements. [Command index](README.md).
   No benchmark's timed code calls these tests.
   A new test of the checker's goes inside them; a test whose own code is its
   time (a fuzzer's loop, an interpreter) doesn't.
+
+## The direct path's diagnostics (#3577)
+
+A plain `-c` of one C file goes first to the fused direct compiler
+(`c_direct.c`, #2850), which leaves the unit to the full pipeline, writing
+nothing, wherever its result could differ: a construct it doesn't compile, and
+anything the full pipeline diagnoses. Each default warning and error has a
+check that refuses the unit (but one, below), so a compile's standard error and
+exit status are the full pipeline's alone, and the direct path only writes the
+object sooner.
+
+The macro argument collector keeps tokens without their individual source
+lines. If a call crosses lines and an argument's prescan reaches `__LINE__`,
+including through another macro, the direct path leaves the unit to the full
+pipeline (#3718). A macro body's `__LINE__` still uses the closing parenthesis's
+line. Unexpanded arguments, stringization and a same-line prescan remain direct.
+The unused-argument shortcut checks fixed and variadic arity, including an empty
+parameter list (#3601). `tests/direct/macro-arguments/` records both refusals and
+the cases that stay direct; `test-direct` runs them across block placements and
+with both window and file-tail collection.
+
+The remaining parser-strictness cases from #3601 are runtime fixtures under
+`tests/direct/strict-types/` and `tests/direct/strict-semantics/`. They cover
+constant type names and declarators, `main` parameter types, aliases, address
+expressions, pointer casts and bit-field conversions. Member access preserves
+the record's `const` and `volatile` qualifiers, including nested members and
+array decay. `test-direct` requires malformed or diagnosed cases to leave before
+publishing an object, retains positive controls, and executes a program that
+reads qualified members and writes through their stored pointers.
+
+`BUSTER_TEST_DIRECT_BAILS=FILE` appends a line of the refusing rule and the
+input to FILE each time it refuses one (read on that fallback alone). The
+checks are written for [the compile's count](ci.md#the-compiles-count-before-the-merge):
+comparisons combined bitwise with one rarely taken branch, cold functions for
+the rare cases, macros where a helper's entry would count at every use.
+
+`-Wunsequenced` keeps no log as an expression compiles. Only the variables its
+`++`, `--` and assignments modify are counted, by name. At the expression's end,
+none, or one whose modification is its last operator (an assignment's operands
+are evaluated before it stores), is quiet; so is each modified variable's name
+appearing once among the expression's tokens (a warning needs a second use or
+modification of the same variable). Any other expression, about 140 of
+sqlite3.c's 47,000, is compiled again from its first token without code, with
+the log of every use and sequence point, whose check is the full pipeline's
+(`fast_cc_sequenced_again`). The body is compiled twice, without the log and
+with it (`fast_cc_expr_compile`), so the common one carries none of it; that
+one level of recursion is `call_graph.c`'s allowed cycle.
+
+An expression compiles without code (`eval_only`) in three places: an
+unevaluated operand (`sizeof`'s, `_Alignof`'s, `_Generic`'s controlling
+expression), the dead arm of a constant condition (#3592's dead branches) and
+the compile again for `-Wunsequenced`'s log. The checks are the same in all
+three but for what C's unevaluated operands alone change, which
+`FastExprCtx.unevaluated` counts: a side effect there is
+`-Wunevaluated-expression`, its names are not in the `-Wunsequenced` log, a
+discarded comma operand is quiet, a comparison's `-Wtautological-compare` and
+`-Wstring-compare` are quiet, and its names are no use. A value made without
+code keeps the kind, marks and constants the checks read (an object's address,
+a member's bit-field, a call's effect); a use in a dead branch counts for the
+unit's end (`-Wundefined-internal`) but readies no body. Probes of each
+diagnostic live, in `if (0)`, the else of `if (1)`, a constant `?:`'s arm, a
+decided `&&` or `||` and `sizeof`, against `--no-direct`, cover this.
+
+A comparison whose operands are two lvalues at one place reads its tokens
+(`fast_cc_same_paths`, from the operator's position in `FastExprOp.lbl2`):
+one access path on both sides, parentheses aside, is the full pipeline's
+self-comparison. So does a relational pointer sum (`fast_cc_sum_bounds`). A
+string literal keeps `BUSTER_FVAL_LASTING_STRING` through parentheses and casts
+for `-Wstring-compare`. The tokens don't say whether a macro made an operand,
+which takes the full pipeline's warning away: such a unit leaves the direct
+path.
+
+An inline function's body is checked where it is defined, in the scope it has
+there (a later declaration isn't visible to it), its code dropped. One with
+internal linkage is compiled again at the unit's end only where something
+references it, so unused helpers emit nothing; C99's and GNU's inline
+definitions with external linkage are emitted as the unit's end decides from
+all the function's declarations (#3595). Such a definition that names a static
+function or object (`-Wstatic-in-inline`), or that the unit's end decides and
+declares a modifiable static local (`-Wstatic-local-in-inline`), is the full
+pipeline's. A long double, which the direct path doesn't compile, is taken in a
+checked body whose code is dropped (`fast_cc_checked_long_double`, its type the
+16-byte scalar with `BUSTER_FTYPE_SCALAR_LONG`, unlike `_Float128`'s and
+`_Complex`'s): as a parameter, a local, the return type, a copy to its own type,
+a void cast, a comparison of two (checked as two doubles') and a long double
+parameter's argument, whose rules are a double's. Anything else leaves, and so
+does such a body where it is emitted. musl's `<math.h>` defines `__islessl` and
+its kin this way, and its `libm.h` `fp_barrierl` and `fp_force_evall`: 53 of
+musl's units, which main's direct path compiled, take it again.
+
+`tests/` alone doesn't show that: many families of warnings appear there only
+in files that leave the direct path for another reason first (the flags each
+file prints with `--no-direct`, against its bail log's reason, show which).
+Each family of the full pipeline's default warnings was probed with variants
+against `--no-direct`, which found main's direct path quiet on fifteen more
+(among them `-Wreturn-stack-address`, `-Warray-bounds`,
+`-Waddress-of-packed-member`, `-Wsizeof-pointer-memaccess`, `-Wfortify-source`
+and the pointer-to-int casts); the variants that touch types ran or asserted
+their sizes as well, and found three of its layouts and values wrong (an
+enumerator past `INT64_MAX`, a `(*p)[N]` parameter, packed records with
+alignments). Running each case against the full pipeline's object found more:
+an array of unknown size took its count from its initializer's commas in a
+block (`int a[] = { [5] = 1 }` was one int, `struct P a[] = { 1, 2, 3, 4 }` four
+records), and every completion wrote the count into the array's type, so a
+typedef's `int[]` or `char[]` took its first object's size. A block's count is
+now exact or leaves (`fast_cc_incomplete_array_count`: a designator, or an
+aggregate element's elided braces, need the initializer's walk), and each
+completion is a copy (`fast_cc_completed_array`); a compound literal of unknown
+size takes its elements' count the same way (musl's `(long[]){s, ns}`, which
+the direct path had refused). `-Wfortify-source` (a memcpy, memset, strcpy or strncpy family
+call's constant amount past the object its destination points into) walks the
+destination's tokens as the full pipeline's `check_common_call_object` walks
+its expression, and reads where it points from the value: a local's or a
+global's array or address, or a register's sum of one with a constant, which
+keeps that place (`BUSTER_FVAL_LASTING_ADDRESS`) through a spill. A sweep of
+the flags no probe had reached found four more, main's too: a bit-field wider
+than its type and an `inline` main (errors), a string longer than its array
+(`-Wexcess-initializers`), and a condition that is a parenthesized `==` with a
+modifiable left operand (`-Wparentheses-equality`), which a macro's grouping
+quiets: a `(` from a macro's body has data 1 (the `#define`'s loop marks it), so
+`if (IS1(x))` and sqlite's `ALWAYS(X)` stay direct, while one from a macro's
+argument (`ID((x == 1))`) leaves although the full pipeline is quiet. The
+window's emitter writes no punctuator's data, so a punctuator in the slot of a
+macro name whose expansion was empty kept the name's id: `if (EMPTY (x == y))`
+read as a macro's grouping and `s EMPTY .a == s.a` as two paths, both quiet
+where the full pipeline warns. The slot is cleared before the expansion, and
+an identity wrapper's `(` (`ALWAYS(X)`, whose name goes and whose `(` is the
+file's) is marked as its body's. `-Wsizeof-pointer-memaccess` compares the
+destination with `sizeof`'s operand without any of their parentheses, as the
+full pipeline does: `memset(s->buf, 0, sizeof((s)->buf))`, and a macro's
+grouping (`sizeof(FIELD(s))` of `((p)->buf)`), are one expression.
+#3596's reader of `#define NAME digits` lines (`fast_pp_decimal_defines`)
+binds a macro without the directive reader, so it leaves to that reader a name
+defined before (whose redefinition is compared), a builtin's, and in the
+predefines a `__STDC` macro or `__FLT_EVAL_METHOD__` (the full pipeline's own,
+which no `#undef` removes quietly), and keeps the text after the name that a
+later redefinition compares. A predefines file (`--predefines`) doesn't define
+`__FLT_EVAL_METHOD__` (clang's `-dM` leaves the builtin out), so the direct path
+defines it after either predefines, from the value the full pipeline takes
+(`pp_predefines_eval_method`); without it `#ifdef __FLT_EVAL_METHOD__` took the
+other branch and its `#undef` was quiet.
+`returns_twice` (a function's), `format_arg(N)` (a prototyped function's whose
+parameter N and value point to a character type) and `may_alias` (anything's)
+are taken as the full pipeline takes them, where musl's `<setjmp.h>`,
+`<libintl.h>` and its word types put them.
+printf, fprintf, sprintf and snprintf, whose formats the full pipeline checks
+by their names, no longer leave at every call: `fast_cc_format_quiet` reads a
+literal format as `check_common_format` does (flags, a width and a precision
+that may take an int's argument, a length, the conversion, the next argument
+of the class they name, none left over or missing), in a dead branch's or
+sizeof's call too, and leaves at anything past that (positions, `%n`, the wide
+and binary forms, `%Lf`); a non-literal format is quiet with arguments and
+`-Wformat-security`'s without. A function with a `format` attribute of its own
+still leaves at a call. A pointer to `long` and one to `long long` (or their
+unsigned kinds, at any depth) are incompatible, the full pipeline's
+`-Wincompatible-pointer-types` error, which main's direct path compiled
+quietly in an initializer, an assignment, an argument or a return: the implicit
+conversion's check compares the pointees' `BUSTER_FTYPE_SCALAR_LONG` too. A
+`mode` attribute after a declarator, glibc's `typedef int register_t
+__attribute__ ((__mode__ (__word__)))` among them, was ignored (register_t an
+int, 4 bytes), and one among the specifiers gave DI and word a long long and
+an SF on an int a float: either now gives its type as the full pipeline does
+(`fast_cc_mode_type`), an 8-byte mode long, as clang gives it. A mode whose
+size this path doesn't model (`BUSTER_FMODE_UNMODELED`, kept at the base
+type's before) in a pair the full pipeline takes quietly (TI on an integer;
+TF, XF, KF and HF on a floating type; TC on a `_Complex`) leaves on an object,
+a member or a parameter, and where a typedef with it is used: some glibc
+versions declare `__cfloat128` with `mode(TC)` for clang (the corpus's headers
+do, which CI's count compiles sqlite3.c with), and never use it. Any other (a
+class that isn't the type's, an unknown or vector mode, a `_Bool`'s, an
+enum's, a record's, one on a pointer's, an array's or a function's declarator)
+is the full pipeline's error or warning, or a type it doesn't model, and leaves
+where it is declared. An attribute after a bit-field's width (`int a : 3
+__attribute__((packed))`) was taken for another member's start, an int; it
+leaves. So does an `__int128` bit-field (#3587). Its 16-byte unit was read
+through 4 bytes, and from the unit's start for a member past its first 64 bits.
+A static initializer merged it through a `uint64_t`, overflowing the stack.
+
+Three of Lua 5.4.8's constructs kept 13 of its 34 units off the direct path
+(#3592); with them, 31 compile on it with its Makefile's flags but `-Wall
+-Wextra` and the host's glibc headers:
+- **Noreturn functions.** A function is noreturn where any declaration so far
+  says so: GNU's attribute, from the specifiers (every declarator's) or its own
+  declarator, or `_Noreturn` (`FastSym.is_noreturn`, as the full pipeline's
+  binder carries it to later declarations). A call of one by name, or of
+  `__builtin_unreachable`, that is its expression's whole (`f(args);`, the name
+  the expression's first token and a `;` after its `)`) ends the path
+  (`fast_cc_noreturn_statement` clears `cc->live`). The full pipeline's
+  warning CFG stops at any evaluated call that never returns, so this is its
+  narrower part: a cast's, `sizeof`'s, a conditional's or `&&`'s call, a
+  function pointer's, a shadowing parameter's and a typedef's noreturn keep the
+  path live. A noreturn definition's (Lua's `l_noret`, musl's `_Exit` and its
+  kin) `return`, reached or not, and an end that may be reached are
+  `-Winvalid-noreturn`, and leave; so does a definition without the attribute
+  after a declaration with it, which main's direct path compiled quietly where
+  the full pipeline warns. A non-void function's end past such a call is no
+  longer `-Wreturn-type`'s.
+- **A function pointer against `void *`** for `==` and `!=` (Lua's `f !=
+  NULL`): clang questions the pair only with `-pedantic`. A relational
+  comparison is `-Wcompare-distinct-pointer-types`, and a conditional's arms
+  `-Wpointer-type-mismatch` (`fast_cc_pointer_pair_valid`'s `FTOK_QUESTION`);
+  both leave.
+- **`__extension__` in a type name.** It is GNU's unary operator there, so
+  `(__extension__ (lua_CFunction)(p))`, Lua's `cast_func`, is a parenthesized
+  expression. `(__extension__ long) x`, `sizeof (__extension__ int)` and
+  `(__extension__ T) 1` are the full pipeline's "expected expression", which
+  main's direct path compiled as casts (`BUSTER_FTOK_TYPE_NAME_KEYWORDS`).
+  Before a block's declaration or a `for`'s first clause it is quiet
+  (`fast_cc_is_declaration_start`).
+
+Two more of Lua's units, `lbaselib.c` and `lstrlib.c`, compile on it since
+glibc's `tolower` and `toupper` do (#3592), so 33 of its 34 units do:
+- **glibc's `__tobody`.** Under `__OPTIMIZE__`, `<ctype.h>` makes `tolower`,
+  `toupper`, `tolower_l` and `toupper_l` a statement expression. A definition of
+  `__tobody` that is glibc's, token for token, takes as its body the
+  conditional expression it computes, made of its own tokens
+  (`fast_pp_tobody_body`): `((int) (sizeof (c) > 1 ? (__builtin_constant_p (c)
+  ? ((int) (c) < -128 || (int) (c) > 255 ? (int) (c) : (a)[(int) (c)]) : f args)
+  : (a)[(int) (c)]))`. Both conditions are constants, so the arm they select is
+  compiled and the others are checked as dead arms. `c` is evaluated once, by
+  that arm. A redefinition is still checked against the definition's text, and
+  any other body keeps its tokens, so a use of it leaves at its `({`.
+  `tolower(*p++)` still leaves: the increment is in `sizeof`'s operand.
+- **`__builtin_constant_p`'s operand** with a side effect is compiled without
+  code and gives 0, as the full pipeline and clang give
+  (`fast_cc_constant_p_effects`). A side effect means an increment, a decrement,
+  an assignment, a brace, or a call (a `(` after a name, a `]` or a `)` that
+  doesn't close a cast's type name). Main's direct path compiled the operand as
+  a call's argument, so `__builtin_constant_p(g())` called `g`. Any other
+  operand compiles as before.
+
+What keeps `lvm.c` off: its computed `goto` (`&&L_OP_MOVE` in its dispatch
+table), and a conditional of two enumerators passed to an enum parameter (a
+conditional's arms carry no enum).
+`if (x);` and `switch (x);` leave on any line. A loop's empty body (`for (...);`)
+is `-Wempty-body` only where the `;` is on the `)`'s line, the loop is a block's
+own statement and the next statement is a block or starts past the keyword's
+column, in bytes (#3667). The tokens keep no lines or columns, so a `for` or
+`while` the preprocessor reads from a file's text has its place as its data
+(`BUSTER_FTOK_PLACED`: its offset in the main file, or its address's low bits
+in another; the window's emitter records it in the branch its macro names
+already take, the keywords added to that stop set, and so does
+`fast_pp_single_token`). At a loop whose `)` a `;` follows (asked there, not at
+each empty statement: `sqlite3.c`'s asserts make 7,508; 20 of its loops ask),
+`fast_cc_empty_statement` finds the text (another file's in the mappings the
+compile kept) and reads it again from the keyword to the next statement's first
+token: the header 64 bytes a step (`fast_cc_raw_header`: its parentheses' and
+`;`s' bits in order, its literals masked, its newlines counted, its names; a
+comment or a longer header a token at a time), the `;` right after the `)`, and
+past an `#endif`, an `#else`'s groups and the directives that give no token.
+The header's names are the stream's, or every macro they reach is balanced with
+no `;`, so the text's `)` is the stream's. A keyword an expansion gives, a text
+it can't read, a conditional it can't judge and a statement an empty macro may
+start leave; a system header's loop and `-w` stay quiet. On the 9700X it adds
+42 K instructions to `sqlite3.c`'s 212 M, all in those 20 reads.
+
+A skipped group is a walk along the list of directive lines that the front's
+first pass leaves ([#3703](https://github.com/buster14a/buster/issues/3703)'s
+step 3; `fast_pp_skip_group`, `FastScan`): the scan reads the text 64 bytes a
+block and settles where comments and literals are and which `#` are the first
+of their lines, and the walk reads nothing of the group but each directive's
+name. A line splice joins its lines as the full pipeline's reading does: a `#`
+after a splice starts a directive only where its line held nothing but blanks
+(or comments) before it, so `int x \` then `#else` is no directive and a lone
+`\` then `#else` is one, with `\r\n` and blanks between the backslash and its
+newline too (the list takes a backslash right before the newline; the walk
+checks the line before a `#` for the splices with blanks). A literal that a
+splice carries on hides its next line (a comment's start there is none). A
+splice inside or right after a skipped conditional's name, or between its `#`
+and its name, leaves where the name it makes is another conditional (`#el\`
+then `se`, `#\` then `endif`), and so do a UCN's backslash outside comments
+and literals, a raw string literal and a block comment between a `#` and a
+conditional's name (`#/**/else`). A directive whose name starts with another
+letter than `i` or `e` is no conditional and is passed by that letter. C23: an
+apostrophe after a name's or a number's character that may be a digit
+separator leaves only where the rest of its line holds what one of the two
+readings hides in a literal (a comment's start, a UCN, a raw string's quote).
+
+Two fronts run in one process on random texts (#3703's step 3) found the
+front before #3715's misreading five texts (#3716); the two-pass front reads
+them as the full pipeline does, or leaves at a `//` comment that a backslash,
+blanks and a newline splice. `test-direct` holds each of them at 140 offsets
+of the blocks. Two that it still read otherwise leave the direct path: a line
+splice in a literal right after an escaped backslash (`\\` and a newline,
+pass A's byte machine), where C's translation phases splice first and the
+escape takes the byte after the splice; and a C23 `u8` string, whose type is
+`char8_t`'s array. `__LINE__` in an argument of a call that spans lines is
+#3718's.
+
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
+
+A list's separators and closers are the full pipeline's (#3601). A sweep that
+deleted or duplicated one token at a time in the 515 C files under `tests/`
+and c-testsuite's that the direct path compiles (up to 400 mutants a file,
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-mutants-3601-2026-11-28))
+found the direct path compiling mutants the full pipeline refuses, and one it
+never finished: a member list whose last declarator a `}` follows looped
+without reading a token. Each list now ends where C's does. A member's, a
+declaration's, a `for` clause's and a parameter list's declarators end at a
+`,` or the list's end, and a declarator follows each `,`; enumerators do the
+same. An initializer's element follows the list's `{`, a `,` or a
+designator's `=`, and a braced scalar's `}` closes it. An attribute's name
+follows `((` or a `,`, a `for`'s step ends at its `)`, a function pointer
+parameter's group closes after its name, and a type name's declarator names
+nothing. A specifier list's named types (a typedef's name, a tag, `__int128`,
+`__builtin_va_list`) are counted as its keywords are, and a pointer's
+qualifier given twice is `-Wduplicate-decl-specifier`. An initializer that
+reaches a flexible array member leaves: it is an error in a block, and a
+static object it lengthens lost its elements on main's direct path (a 4-byte
+object where the full pipeline writes 12). Run again on this change, the
+sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
+#3601 lists them.
+
+A line's first `#` among a function-like macro call's arguments starts a
+directive there (#3717). C leaves it undefined; the full pipeline acts on it
+before the call ends, or refuses it (`#include`, `#pragma`, `#embed`), so the
+unit leaves. The parentheses' skipper of a body that names no parameter
+(`testcase`, `assert` under `NDEBUG`) gives up at any `#`, and the expansion
+engine's reader of the arguments refuses one that starts a line. A window ends
+at such a `#`, so the window's bulk arguments never hold one, and the identity
+wrapper (`ALWAYS(x)`, whose `(x)` the window gives) is taken only where the
+window holds its `)`. Before, an unused or stringified argument read the
+directive as tokens and a wrapper's acted on it mid-call, each a different
+object from the full pipeline's (#3703's spine census found it; no corpus unit
+has such a call).
+
+`./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
+DIRECTORY...` compiles every C file under the directories with this
+executable twice, each run a child of its own (standard input `/dev/null`,
+without `BUSTER_NO_DIRECT` or `SOURCE_DATE_EPOCH`, which turn the direct path
+off): by default and with `--no-direct`. The two must exit alike and print the
+same bytes, standard output and errors together; the first 20 differences
+print each run's first line that differs. A file is the direct path's where
+its default run exited 0 without a line in its bail log, and fewer such files
+than `--direct-floor` fail the run, as the comparison would leave the direct
+path out. CI runs it on `tests/` with a floor of 260 (286 of 4,578 files on
+2026-11-25, 9.2 s on 4 CPUs in a Release build), in the sanitizer rows too,
+where a sanitizer's report in one run is a difference.
+
+## The direct path's sink, image and join (#3703, step 5)
+
+The direct path's generator doesn't write its object as it goes. Whoever
+compiles, a function's body or the file scope between two bodies, writes a
+**sink** (`FastObj`, `c_direct_x86.c`): code into its text, data into its
+sections, relocations against symbols of its own. What a sink took between two
+cuts is a **fragment**, and the **join** (`fast_join`) places a unit's
+fragments in the unit's order into the **image** (`FastImage`), the object as
+written. What only that order decides is the join's:
+
+- `.text` is parts of the sinks' texts, each at a 16-byte boundary after its
+  nops, gathered when the object is written. No byte of code is copied.
+- `.rodata`, `.data`, `.data.rel.ro` and `.bss` are a fragment's allocations
+  placed again one by one, each at its alignment from where its section stands
+  then. A place in one is named by a symbol of its allocation (an anchor),
+  never by its section's symbol and an offset, which the join would not know
+  how to move.
+- A file-scope symbol's place in `.symtab` is its first mention in the unit's
+  order, a static local's number is its turn among the unit's, and a constant
+  the unit keeps one copy of (a sign mask, 2^63) is the unit's first.
+
+A sink is **attached** to the image or **its own**. One sink that takes a unit
+in order is attached: its sections, relocations and unwind records are the
+image's own buffers, each byte written where it stays, and its one fragment,
+the whole file, joins at the unit's end. A sink of its own has buffers the
+join copies from, as each lane's will where a unit's bodies compile on several
+(step 5c); it is what the tests below build.
+
+`test-direct` checks the join three ways:
+
+- Three sinks of their own whose fragments alternate as lanes' would, two of
+  one sink joined out of order: every place the join computes (allocations,
+  the one copy of a constant two sinks made, strings, the text's parts and
+  nops, unwind records, each symbol and relocation) is stated by hand, and the
+  object is written from the parts.
+- A fragment of 300 functions after another sink's one: the loops that move
+  unwind records eight at a time, and relocations, on counts past a vector's
+  and a byte's.
+- A unit with every kind of thing the join places, compiled by the attached
+  sink and by a sink of its own joined body by body, with PIC and without:
+  the two objects are the same bytes.
+
+Each was tried on mutated copies of the join (23 mutants, all caught).
+The corpus's objects (12,824 compiles with PIC and 6,407 with `-fno-pic`,
+buster-performance's `direct-bodies-3703-2026-11-28` scripts) are main's with
+the attached sink and with a sink of its own (`c_direct_test_own_sink`
+initialized true in a throwaway build).
+
+What it costs one lane, on the 9700X's `sqlite3.c`: the generator's stage
++0.73 M cycles of 46.9 M (+1.6%) and +0.96 M instructions of 119.4 M, of which
+the join at the unit's end is 0.97 M instructions in 3 calls and the symbols'
+names, which main makes too, 0.39 M of those. Joined after every body it was
++1.49 M cycles: 807 instructions a body, most of them what a call costs
+however little its fragment holds.
 
 ## Build-system integration (#1113)
 
@@ -534,26 +946,57 @@ was.
 The emission keeps each function's records for it (`CheckProgramLanes.assembly`,
 `CheckProgramCode.assembly_code`: copies of the records and branch columns in
 the emission's output arena, after branch sizing) and runs the bodies in one
-window (`--emit-window` is 0 under `-S`), whose records it keeps whole; nothing
-else changes, and a command without `-S` copies nothing.
+window (`--emit-window` is 0 under `-S`). Only assembly output requests these copies.
 
-What it doesn't print yet it refuses by name, before the source is read where
-the options say so, and otherwise naming the source and the symbol:
+Inline statements placed as direct rows or asm bodies print with their
+containing function (#2351). A template assembled whole retains its final
+record boundaries and byte spans: ordinary instructions keep their symbolic
+spelling, while the spans print their actual bytes, labels and relocations.
+Matched instructions with symbolic fields retain their records too, so GOT
+loads and signed absolute addresses keep their instruction relocations. The
+listing preserves the alignment and compacted layout that `-c` publishes.
 
-- debug information (`-g`) and inline assembly (asm statements, naked
-  functions, file-scope assembly): the design's stages 3 and 4;
-- thread-local storage, section groups, multiversioned functions' resolvers,
-  and the other refusals of the sink below;
-- assembly and linker inputs beside the C sources.
+With `-g`, the assembly contains the same DWARF 5 section contributions as
+`-c -g`, including the line program, scopes, address table, ranges and
+variable location lists. Section offsets use symbolic `.long` directives.
+Function and variable addresses use `.quad` directives referring to local
+labels on their definitions. These references survive linking several units
+and linking code or data in named sections.
 
-The unwind tables are the `.eh_frame` section's bytes with their symbolic
-relocations (`.long function-.`), as `-c`'s object has them, not CFI
-directives, which are stage 4's. With `-fPIC` (#2101) an FDE of a global
-function names a local label the sink puts at it (`.long .Lbuster.lN-.`), as
-`-c`'s object names its section's symbol, so that GNU as's object links into a
-shared library. A position-independent unit that reaches a thread-local is
-refused by name: its accessors are code without instruction records, and the
-sink doesn't print thread-local storage yet. `-save-temps` is still an unknown argument.
+Inline assembly, naked functions and file-scope assembly retain the matched
+instruction records and final layout used by `-c`. Instructions use canonical
+AT&T syntax, interleaved with labels, data, alignment bytes and symbolic
+relocations. The constraint and integrated-assembler limits are the same as
+for object emission. For inline assembly with integer constant inputs, `-S` preserves a single
+`.ascii "…"` directive after operand substitution, including the literal text
+that kernel build scripts extract. It retains the directive at the same
+in-function byte span where `-c` places it. A single raw `->…` line is also supported.
+The compiler emits it at the statement's instruction boundary so a script
+can read it directly from the assembly listing. Both forms accept basic asm
+or extended asm with no outputs, clobbers or goto labels.
+
+Thread-local definitions keep their `.tdata` or `.tbss` sections and TLS symbol
+types. Local-exec, initial-exec, general-dynamic and local-dynamic references
+retain their relocation kinds, including the dynamic accessors' relaxation
+prefixes. Multiversioned functions retain their implementations, dispatchers,
+IFUNC symbols and resolver instructions. Section groups and GNU unique object
+symbols keep their ELF identities.
+
+A placed directive template uses a reserved byte span at its final position in the containing function.
+The writer emits its bytes, symbolic fixups and extraction anchors in that order.
+
+Generated unwind tables use `.cfi_startproc`, explicit callee-saved baseline rules, CFA and saved-register
+directives at the final instruction boundaries, and `.cfi_endproc`. The
+assembler may encode or share CIEs differently, so the round-trip comparison
+checks each FDE's function range and unwind rules at every transition. It
+still compares the other sections, symbols and relocations. Source-supplied
+unwind tables retain their bytes and symbolic relocations. With `-fPIC`, their
+references to defined global functions use local labels, as `-c`'s object
+uses section symbols, so the resulting object links into a shared library.
+
+Assembly and linker inputs beside the C sources remain refused, as do the
+sink's unsupported shapes below. A refusal names the source and relevant
+symbol. `-save-temps` is still an unknown argument.
 
 The acceptance (`test-assembly-output --c-testsuite DIRECTORY --subset FILE`,
 the inventory's row): each program of `tests/c-testsuite/subset.txt`, at Tier 0
@@ -577,13 +1020,17 @@ compile.
 
 `src/buster/compiler/assembly_output.c` prints a unit of the link
 representation as GNU as's AT&T assembly: the text `-S` writes ([the
-design](https://github.com/buster14a/buster/issues/1362#issuecomment-6721142506)'s
-stages 1 and 2), which describes the object `-c` writes. It prints from the symbolic emission
+design](https://github.com/buster14a/buster/issues/1362#issuecomment-6721142506)),
+which describes the object `-c` writes. It prints from the symbolic emission
 view (`AssemblyView`), never from the object: the link's atoms, symbols and
 fixups, which hold every relocation's target and addend, and each `TEXT` atom's
 instruction records as the emission sized and encoded them, with their branch
-columns (`AssemblyCode`). It reads the encoder's form table, the matcher's suffix
-widths and the disassembler's register names, and changes none of them.
+columns (`AssemblyCode`). Source assembly retains matched records at their
+final offsets so code and data can share an atom. The existing byte-emitting
+multiversion resolvers have a bounded record capture before object construction;
+their relocation targets remain the link's symbolic fixups. It reads the
+encoder's form table, the matcher's suffix widths and the disassembler's register
+names, and changes none of them.
 
 The form contract, which its tests hold GNU as to:
 
@@ -599,7 +1046,9 @@ The form contract, which its tests hold GNU as to:
   record GNU as encodes otherwise whatever it is written as
   (`assembly_escaped`: the encoder tests' `x86_assembler_prefers_another_form`
   in 64-bit mode, such as `81 /0` with an immediate an imm8 holds) is its bytes,
-  `.byte`, after a comment naming it; never another encoding.
+  `.byte`, after a comment naming it. A relocated field in such a record uses
+  its symbolic data directive between the opcode and other literal bytes,
+  preserving the selected instruction length and exact relocation.
 - **Relocations.** A fixup is its target's name and its addend as the source
   writes it, never a field's bytes: a PC-relative field's addend is the link's
   plus the distance from the field to the instruction's end
@@ -607,7 +1056,12 @@ The form contract, which its tests hold GNU as to:
   `name@PLT`, a GOT slot `name@GOTPCREL(%rip)`, an absolute immediate `$name`
   (R_X86_64_32, 32S or 64 by the instruction's field), an absolute displacement
   `name(%base,%index,scale)` (32S), and data `.quad name`, `.long name`, `.long
-  name-.`, `.quad name-.` and `@SIZE`.
+  name-.` and `.quad name-.`. TLS references use `@TPOFF`, `@GOTTPOFF`,
+  `@TLSGD`, `@TLSLD` and `@DTPOFF` as required by the field. Data relocation
+  kinds without an equivalent `.long` or `.quad` spelling use
+  `.reloc ., R_X86_64_KIND, symbol+addend` followed by a zero field, retaining
+  the exact ELF kind and addend. Buster's assembler accepts this current-location
+  form, and diagnoses short, overlapping or nonzero fields.
 - **Labels and names.** A symbol's label at its offset, under its own name
   (quoted where GNU as's plain names don't spell it), but an unnamed or
   temporary symbol's and each branch target's under a local `.Lbuster.` name,
@@ -623,15 +1077,26 @@ The form contract, which its tests hold GNU as to:
   its visibility and the linker allocates its storage. The writer prints a
   patchable function's exact NOP sled around its function label, with a
   pointer to the sled's start in a writable linked-order table section.
-  GNU as assembles those sections using `"awo"`, an associated label and
-  `unique` to keep same-name entries distinct. Buster's assembler does not
-  read this section syntax yet.
+  Buster's assembler and GNU as read those sections using `"awo"`, an
+  associated label and `unique` to keep same-name entries distinct. The writer
+  quotes section names with dollar signs. Buster's assembler also accepts a
+  table whose name matches an ordinary symbol, a spelling GNU as 2.44 refuses.
+  COMDAT and other section groups retain their signatures and member identities;
+  `G`, `R` and `T` preserve group, retain and TLS flags. A `unique` identity
+  separates same-name sections when their descriptors, object classes or groups differ.
+  GNU unique objects use `.type name, @gnu_unique_object`, with the GNU OSABI
+  in the resulting object, and IFUNCs use `@gnu_indirect_function`.
+- **Unwind.** The final emission's frame rows become CFI directives at the
+  corresponding code offsets. Only the generated unwind atom is replaced;
+  imported source tables stay intact. Invalid frame ranges or transitions
+  inside an instruction or relocation are diagnosed before output is published.
 
 What the sink doesn't print yet it refuses with the reason naming it
-(`ASSEMBLY_UNSUPPORTED`): thread-local storage, section groups, other
-linked-order section types and flags, unique symbols, code without records (inline assembly's),
-the C runtime's `.init` and `.fini` fragments, and fixups GNU as can't spell
-where they are. A view that contradicts itself (records that don't encode to
+(`ASSEMBLY_UNSUPPORTED`): section types or flags outside its descriptor contract,
+code without retained records, unknown C runtime fragments, unique symbols
+whose type GNU as cannot represent, and fixups GNU as can't spell where they
+are. Source `.init` and `.fini` fragments with retained records are supported.
+A view that contradicts itself (records that don't encode to
 their atom's bytes, a symbol inside an instruction, a branch without a target, a
 fixup off every field) is `ASSEMBLY_INVALID`, an internal error. An arena too
 small for the text or the tables is `ASSEMBLY_FULL`; each failure leaves both
@@ -664,9 +1129,13 @@ PC-relative reference to a local symbol in the same section, such as
 `call helper@PLT` to a static function. The comparator applies those
 relocations in both objects before checking the bytes. GNU as also lists an undefined
 `_GLOBAL_OFFSET_TABLE_` in an object with a GOT reference, which the comparison
-skips. The same comparison covers patchable entries at both tiers, including
-several table sections with the same name and entries associated with
-different code sections. The reassembled program must link and run.
+skips. The patchable-entry fixture compares Buster's reassembled objects at
+both tiers and GNU as's with `--cross-check`. It includes several table sections
+with the same name and entries associated with different code sections. Each
+reassembled program must link and run. A second fixture compares sections
+named after functions with Buster's direct object emission, in both orders of
+the table and the function definition. It also checks relocations to undefined
+function and data symbols whose names match tables.
 Then the form sweep: every form the matcher admits for a target of every
 feature but the branches (whose targets are labels, the program fixture's), two
 random records each, printed and assembled each in a 16-byte slot of its own,

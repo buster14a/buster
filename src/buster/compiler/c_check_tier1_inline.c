@@ -659,7 +659,7 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
         // The unit: the caller and its callees, by symbol (a radix sort of the keys, as the bindings' are).
         keys[count] = (uint64_t)own << 32 | UINT32_MAX;
         const uint32_t members = count + 1;
-        const uint64_t* sorted = ordered && previous <= own ? keys : c_bindings_sort(keys, sorting, members, !BUSTER_SCALAR_PATH(scalar), varying);
+        const uint64_t* sorted = ordered && previous <= own ? keys : c_bindings_sort(keys, sorting, members, varying);
         // The unit's columns precede the inliner's output (steps[4]), whose unused tail its inputs mustn't share, as they
         // mustn't its scratch.
         Arena* columns = &lane->steps[4];
@@ -744,10 +744,10 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
     if (aggregates || (*vectors && ir_function_has_vectors(&current)) || current.parameter_passed != 0)
     {
         IrSroaOptions options = ir_sroa_options();
-        options.scalar = scalar;
         options.simd = true;
         options.flagged = true;
         options.widen = true;
+        options.construct = check_tier1_vector_construction(target->features);
         IrSroaResult split = { 0 };
         const IrCheck check = ir_optimize_sroa(&current, &lane->steps[5], scratch, options, &split);
         if (check.error == IR_OK && (split.split_slots != 0 || split.assembled != 0 || split.widened_slots != 0))
@@ -792,7 +792,9 @@ static IrCheck check_tier1_lower_body(const CheckTier1Lane* lane, const Tier0Fun
 // with promotion in steps[2]), whose function and analysis go to this lane's two arenas of the run
 // (check_tier1_inline_arena); the steps are free after. A body that calls a function that returns twice (#1847) is
 // refused, as LLVM's isInlineViable keeps it: its callers would hold the call without
-// Tier0Function.calls_returns_twice, and its own code is Tier 0's.
+// Tier0Function.calls_returns_twice, and its own code is Tier 0's. So is a body the stack protector guards (#3558): its
+// buffers would reach a caller whose frame Tier 1 doesn't guard, and its own code is Tier 0's. And so is a body whose
+// indirect branches' targets Tier 0 marks (#3570, check_tier1_compile's): a caller's Tier 1 code would have them unmarked.
 static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inline* inlining, uint32_t b, bool scalar, bool certify)
 {
     const CheckProgram* program = inlining->program;
@@ -805,7 +807,10 @@ static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inlin
     Arena* analyses = check_tier1_inline_arena(lane, 1);
     const uint64_t scratch_mark = scratch->length;
     IrFunction lowered = { 0 };
-    IrCheck check = ir_check(output != 0 && analyses != 0 && !function->calls_returns_twice ? IR_OK : IR_ERROR_UNSUPPORTED, BUSTER_IR_NONE, 0);
+    const bool tracked = function->branch_tracking && (function->label_count != 0 || function->returns_twice);
+    IrCheck check = ir_check(output != 0 && analyses != 0 && !function->calls_returns_twice && function->stack_protector != BUSTER_TIER0_GUARD_ON && !tracked ? IR_OK :
+                                                                                                                                                       IR_ERROR_UNSUPPORTED,
+                             BUSTER_IR_NONE, 0);
     if (check.error == IR_OK)
     {
         // As the function's own pipeline lowers it (check_tier1_compile): a vector wider than the target moves whole is taken,
@@ -845,7 +850,7 @@ static void check_tier1_inline_build(CheckTier1Lane* lane, const CheckTier1Inlin
             .table_count = table_count,
         };
         IrVerifiedRevision revision = { 0 };
-        const CheckTier1Outcome outcome = check_tier1_passes(lane, &input, target, scalar, certify, NULL, &lane->steps[2], output, analyses, &revision, &summary.passes);
+        const CheckTier1Outcome outcome = check_tier1_passes(lane, &input, target, certify, NULL, &lane->steps[2], output, analyses, &revision, &summary.passes);
         built = outcome.stage == CHECK_TIER1_COMPILED;
         // The converted tables' values, from steps[6], which is emptied below, into the summary's arena.
         int32_t** values = built && summary.passes.tables_converted != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, int32_t*, table_count) : NULL;

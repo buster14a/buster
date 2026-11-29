@@ -1070,11 +1070,13 @@ struct PredefinesOptions
     // What the sanitizers' rules read besides: the last of -mexecute-only, -mno-execute-only and their aliases -mpure-code
     // and -mno-pure-code (null for none), the last -flto value (-flto is "full", null for none or -fno-lto), the last
     // -fvisibility= value when no -fvisibility-ms-compat follows it, whether any -fvisibility= was given, and the last
-    // option of each -f/-fno- pair.
+    // option of each -f/-fno- pair. And whether the last of -fvisibility= and -fvisibility-ms-compat is the second, whose
+    // default visibility is hidden (#3576, predefines_default_visibility).
     const char* execute_only;
     const char* lto;
     const char* visibility;
     bool visibility_given;
+    bool visibility_ms_compat;
     uint8_t rtti;
     uint8_t wrapv;
     uint8_t wrapv_pointer;
@@ -2137,6 +2139,7 @@ static __attribute__((unused)) PredefinesParse predefines_option_match(Predefine
         const bool value = argument[12] == '=';
         options->visibility = value ? argument + 13 : 0;
         options->visibility_given |= value;
+        options->visibility_ms_compat = !value;
     }
     else if (match.exact == C_OPTION_FBLOCKS || match.exact == C_OPTION_FNO_BLOCKS)
     {
@@ -3609,6 +3612,14 @@ static bool predefines_slow_unaligned(const char* name, uint32_t length)
     return slow;
 }
 
+// Selected with an AVX-512F target, these tunings prefer 256-bit memory operations in clang 23.1.4.
+static bool predefines_prefer_256(const char* tuning, size_t length)
+{
+    return predefines_name_in(tuning, length,
+        "x86-64-v4,skylake-avx512,skx,cascadelake,cooperlake,cannonlake,icelake-client,rocketlake,icelake-server,tigerlake,"
+        "sapphirerapids,graniterapids,graniterapids-d,emeraldrapids,diamondrapids,c86-4g-m7,c86-4g-m8");
+}
+
 static bool predefines_target(const PredefinesOptions* options, X86Target* target, X86Architecture* tune)
 {
     PredefinesFeatures features;
@@ -3629,7 +3640,19 @@ static bool predefines_target(const PredefinesOptions* options, X86Target* targe
     *tune = options->mtune != 0 ? predefines_x86_architecture(options->mtune) : X86_ARCH_BASELINE;
     // The tuning CPU: -mtune's, else -march's (x86-64's generic tuning without one).
     const char* tuning = options->mtune != 0 ? options->mtune : march;
-    target->slow_unaligned_16 = predefines_slow_unaligned(tuning, (uint32_t)strlen(tuning));
+    if (options->mtune == NULL && result && profile.architecture == X86_ARCH_NATIVE)
+    {
+        tuning = predefines_cpus[cpu].name;
+    }
+    else if (strcmp(tuning, "native") == 0)
+    {
+        PredefinesFeatures listed;
+        PredefinesFeatures detected;
+        tuning = predefines_host(&listed, &detected);
+    }
+    const uint32_t length = (uint32_t)strlen(tuning);
+    target->slow_unaligned_16 = predefines_slow_unaligned(tuning, length);
+    target->prefer_256 = predefines_prefer_256(tuning, length);
     return result;
 }
 
@@ -3758,6 +3781,7 @@ static __attribute__((unused)) X86Target predefines_function_target(const Predef
         }
     }
     const uint32_t tuning = name_lengths[1] != 0 ? 1 : 0;
+    result.prefer_256 = name_lengths[tuning] != 0 ? predefines_prefer_256(names[tuning], name_lengths[tuning]) : unit.prefer_256;
     result.slow_unaligned_16 = name_lengths[tuning] != 0 ? predefines_slow_unaligned(names[tuning], name_lengths[tuning]) : unit.slow_unaligned_16;
     return result;
 }
@@ -4046,6 +4070,51 @@ static __attribute__((unused)) bool predefines_stack_clash(const PredefinesOptio
     return options->stack_clash_protection == BUSTER_PREDEFINES_ON;
 }
 
+// The stack protector the predefined macros say (__SSP__, __SSP_STRONG__ and __SSP_ALL__): the last of
+// -fstack-protector, -fstack-protector-strong, -fstack-protector-all and -fno-stack-protector, as clang's driver reads
+// it, else the default of the clang the compiler was built with (BUSTER_PREDEFINES_SSP_DEFAULT), which an explicit
+// -fstack-protector doesn't weaken. One of BUSTER_PREDEFINES_SSP_OFF, _ON, _STRONG and _ALL.
+static uint8_t predefines_stack_protector(const PredefinesOptions* options)
+{
+    const uint8_t requested = options->stack_protector;
+    const bool weaker = requested == BUSTER_PREDEFINES_SSP_ON && BUSTER_PREDEFINES_SSP_DEFAULT > BUSTER_PREDEFINES_SSP_ON;
+    return requested == 0 || weaker ? BUSTER_PREDEFINES_SSP_DEFAULT : requested;
+}
+
+// CET's protection the code has (#3570): -fcf-protection's bits, the last of its spellings deciding (BUSTER_PREDEFINES_CF_*:
+// branch's, whose indirect branches' targets the code marks with endbr64, and return's, which no code needs), as the
+// predefined __CET__ says. An invalid last value is predefines_finish's error before any code is made.
+#define BUSTER_PREDEFINES_CF_BRANCH 1u
+#define BUSTER_PREDEFINES_CF_RETURN 2u
+static __attribute__((unused)) uint8_t predefines_cf_protection(const PredefinesOptions* options)
+{
+    return options->cf_protection & (BUSTER_PREDEFINES_CF_BRANCH | BUSTER_PREDEFINES_CF_RETURN);
+}
+
+// The visibility the unit's definitions of external linkage take where none of their own is given (#3576): the last of
+// -fvisibility= (whose value predefines_finish_options checked) and -fvisibility-ms-compat, as clang's driver reads them
+// (BUSTER_PREDEFINES_VISIBILITY_*). Internal visibility is hidden's, as clang lowers it on x86-64, and
+// -fvisibility-ms-compat is hidden's in C, whose types have no visibility of their own.
+#define BUSTER_PREDEFINES_VISIBILITY_DEFAULT 0u
+#define BUSTER_PREDEFINES_VISIBILITY_HIDDEN 1u
+#define BUSTER_PREDEFINES_VISIBILITY_PROTECTED 2u
+static __attribute__((unused)) uint8_t predefines_default_visibility(const PredefinesOptions* options)
+{
+    const char* value = options->visibility_ms_compat ? "hidden" : options->visibility != 0 ? options->visibility : "default";
+    return strcmp(value, "hidden") == 0 || strcmp(value, "internal") == 0 ? BUSTER_PREDEFINES_VISIBILITY_HIDDEN :
+           strcmp(value, "protected") == 0                                 ? BUSTER_PREDEFINES_VISIBILITY_PROTECTED :
+                                                                             BUSTER_PREDEFINES_VISIBILITY_DEFAULT;
+}
+
+// The stack protector the code has (#3558), which the lowering guards the functions by (Tier0Function.stack_protector):
+// the macros' (predefines_stack_protector) where an option of the four asks for one, and none without, whatever default
+// the macros take from the clang that built the compiler, so that a build's code never depends on that clang (the
+// 9700X's defaults to -fstack-protector-strong, CI's to none) and a command line without the options compiles as it did.
+static __attribute__((unused)) uint8_t predefines_stack_guard(const PredefinesOptions* options)
+{
+    return options->stack_protector == 0 ? BUSTER_PREDEFINES_SSP_OFF : predefines_stack_protector(options);
+}
+
 // -fpatchable-function-entry=N[,M[,SECTION]]'s value (#1447), as clang's driver reads the last one: N, then optionally a
 // comma and M, then optionally a comma and a section of at least one byte (commas and all), each number decimal digits that
 // fit in 32 bits, unsigned (clang's consumeInteger). Whether it is one, with them in *count, *offset and *section (the
@@ -4144,10 +4213,7 @@ static __attribute__((unused)) uint32_t predefines_text(const PredefinesOptions*
         }
     }
     // The stack protector.
-    const uint8_t requested = options->stack_protector;
-    const uint8_t ssp = requested == 0 ? BUSTER_PREDEFINES_SSP_DEFAULT
-                        : requested == BUSTER_PREDEFINES_SSP_ON && BUSTER_PREDEFINES_SSP_DEFAULT > BUSTER_PREDEFINES_SSP_ON ? BUSTER_PREDEFINES_SSP_DEFAULT
-                                                                                                                              : requested;
+    const uint8_t ssp = predefines_stack_protector(options);
     length = ssp == BUSTER_PREDEFINES_SSP_ON       ? predefines_append(buffer, length, capacity, "#define __SSP__ 1\n")
              : ssp == BUSTER_PREDEFINES_SSP_STRONG ? predefines_append(buffer, length, capacity, "#define __SSP_STRONG__ 2\n")
              : ssp == BUSTER_PREDEFINES_SSP_ALL    ? predefines_append(buffer, length, capacity, "#define __SSP_ALL__ 3\n")

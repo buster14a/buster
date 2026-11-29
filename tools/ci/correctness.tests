@@ -12,6 +12,11 @@ bash tools/ci/feedback.sh smoke
 # work/byte records, real excessive-work mutations and a check that production builds cannot enable the counters.
 # The standalone harnesses inherit this row's host and sanitizer flags; no elapsed time or RSS decides their verdict.
 bash tests/work-contracts/run.sh
+== Test runtime fixture roots and catalog contracts [1 CPU]
+# #3629: the same executable consumes private data trees outside the checkout. Mutations must fail, restorations
+# and added cases must pass, and catalogs must preserve required structural coverage without compiled case totals.
+cc -std=c17 -O2 -Wall -Wextra -Werror tools/ci/runtime-fixtures.c -o build/runtime-fixtures
+build/runtime-fixtures "$BUSTER_COMPILER" "$(command -v clang)" "$PWD"
 == Check unity fixture ownership without rebuilding
 # The existing compiler's dependency graph keeps private fixtures, arbitrary nested includes and test headers in
 # one main unit. Exact shared exceptions and shared-root structure may not grow silently; stale/incomplete records
@@ -130,6 +135,25 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
     --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory build
 == Test the direct path's executables [8 CPUs]
 "$BUSTER_COMPILER" test-executable
+== Test the fused direct-to-object compiler [1 CPU]
+# #2850: a plain -c's compiler of one pass (c_direct.c). Its sources compile to well-formed objects; what it must leave
+# to the full compiler writes nothing; and its lexer's tokens do not depend on where the text falls in the lexer's
+# 64-byte blocks: 105 token sequences at each of 131 offsets after the last comment or literal before them, between six
+# separators, with an inactive group whose lines meet the skipper's blocks at each offset too.
+"$BUSTER_COMPILER" test-direct
+== Test the tape path [1 CPU]
+# #3743: a plain -c's one-core compiler built for throughput (c_tape.c), opt-in with --tape. 42 small programs compiled
+# by it are loaded and run in the test's process against frozen results, clang's for the same sources; each is compiled
+# again at three small window sizes and must be the same bytes; ten units it must leave are left with nothing written;
+# and a generated unit of 1,500 functions crosses the windows of the usual size.
+"$BUSTER_COMPILER" test-tape
+== Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+# #3577: every C file under tests/ compiled with -c by default, which the direct path takes where it can and leaves to
+# the full pipeline where it can't, and with --no-direct, the full pipeline alone: each must exit alike and print the
+# same bytes, so that the direct path's diagnostics are the full pipeline's. The direct path must compile 260 of them
+# itself (285 of 4,578 on 2026-11-25), or the comparison would leave it out. In a sanitizer row, each compile runs
+# under the row's sanitizer, and a report of it is a difference.
+"$BUSTER_COMPILER" test-direct --differential --jobs "${CORES:-4}" --direct-floor 260 tests
 == Test the lanes [8 CPUs]
 "$BUSTER_COMPILER" test-lanes
 == Test the per-file jobs on the repository's sources, flat [8 CPUs]
@@ -145,10 +169,9 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # undefined, pushed and poisoned, macros of their own by the hundred, headers read once, lines moved, a fatal include),
 # each after the others on one lane, from the lane's root image: every object and diagnostic its own alone, and under
 # --poison-arenas every byte the root keeps the image's after each unit. Then the units with syntax errors, one of
-# which the checker reads through a copy of the preprocessor (the root dropped and captured again), without attested
-# declarations, whose second reading of such a unit prints no parser's error.
+# which the checker reads through a copy of the preprocessor (the root dropped and captured again).
 "$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image --option --lanes --option 1
-"$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image/errors --option --lanes --option 1 --option --attested=off
+"$BUSTER_COMPILER" test-check-units --corpus tests/units/root-image/errors --option --lanes --option 1
 == Test the driver's commands of several source files [8 CPUs]
 # #152: generated programs of several units, and one of synth's shape, compiled by one command into executables
 # that run as clang's builds of them do and define what cc's links of their units' objects do, at every lane count
@@ -169,6 +192,31 @@ mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
 test "${#host_flags[@]}" -gt 0
 clang -std=c17 -O2 "${host_flags[@]}" -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/multicore.c -o build/test-driver-multicore
 ./build/test-driver-multicore "$BUSTER_COMPILER"
+== Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
+# #2850: a warm arena (lane.c's arena_reserve_warm, docs/arena-memory.md) holds an earlier compile's bytes where an
+# ordinary arena's are zero, so code that read a byte of one before writing it would give an object that depends on
+# them. BUSTER_TEST_ARENA_FILL=1 has the command's warm arenas hold a pattern instead: each unit's status, diagnostics
+# and object must be the plain compile's.
+unset CPATH C_INCLUDE_PATH
+directory=$(mktemp -d build/warm-arenas.XXXXXX)
+trap 'rm -rf "$directory"' EXIT
+test -f "$BUSTER_CORPUS/sqlite/sqlite3.c"
+test -f build/c-testsuite/tests/single-exec/00001.c
+compiled=0
+for source in "$BUSTER_CORPUS/sqlite/sqlite3.c" build/c-testsuite/tests/single-exec/*.c; do
+    plain=0
+    filled=0
+    "$BUSTER_COMPILER" -c -o "$directory/plain.o" "$source" > "$directory/plain.txt" 2>&1 || plain=$?
+    BUSTER_TEST_ARENA_FILL=1 "$BUSTER_COMPILER" -c -o "$directory/filled.o" "$source" > "$directory/filled.txt" 2>&1 || filled=$?
+    test "$plain" -eq "$filled" || { echo "$source: status $plain plain and $filled filled"; exit 1; }
+    cmp "$directory/plain.txt" "$directory/filled.txt" || { echo "$source: the diagnostics differ"; exit 1; }
+    if [ "$plain" -eq 0 ]; then
+        cmp "$directory/plain.o" "$directory/filled.o" || { echo "$source: the objects differ"; exit 1; }
+        compiled=$((compiled + 1))
+    fi
+done
+echo "warm arenas filled: $compiled units' objects are the plain compiles'"
+test "$compiled" -ge 200
 == Test c-testsuite's programs end to end [4 CPUs]
 # #145: each program checked, lowered, compiled by Tier 0 and linked by the direct path, by the vector paths and
 # the scalar twins, these with the identifiers' ids in another order (#153's --id-order), into the same bytes,
@@ -823,8 +871,8 @@ awk 'BEGIN { print "int ladder(int lim)\n{\n    int n = 0;\n    int m = 0;"; for
 # libc_nonshared.a's members, with readelf's.
 "$BUSTER_COMPILER" test-import --cross-check
 == Test Make dependency-rule serialization
-# #805's serializer, standalone until the driver calls it: the native build's AVX-512BW path (the host's alone since
-# #2924) over generated names against an independent quoting implementation, guarded tails, malformed records and
+# #805's serializer, standalone until the driver calls it: the native build's AVX-512 scan (VBMI's vpermb; the host's
+# alone since #2924) over generated names against an independent quoting implementation, guarded tails, malformed records and
 # capacities, and --oracle's -MT/-MQ target rules against the installed gcc and clang's -MM output.
 clang -std=c17 -O2 -march=native -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror tests/driver/dependency_rule.c -o build/test-dependency-rule-native
 ./build/test-dependency-rule-native --oracle
@@ -915,7 +963,7 @@ rm -rf "$directory"
 # make an 80-byte frame, resolved. A command without files prints its usage and fails.
 directory=$(mktemp -d)
 printf 'int g(char*);\nint f(int x) { char b[4096]; b[x & 4095] = 1; return g(b); }\nint leaf(int x) { return x + 1; }\n' > "$directory/f.c"
-"$BUSTER_COMPILER" -c -o "$directory/t0.o" "$directory/f.c"
+"$BUSTER_COMPILER" --no-direct -c -o "$directory/t0.o" "$directory/f.c"
 "$BUSTER_COMPILER" -c -fno-omit-frame-pointer -o "$directory/t0fp.o" "$directory/f.c"
 "$BUSTER_COMPILER" --tier1 --tier1-strict -c -fno-omit-frame-pointer -o "$directory/t1fp.o" "$directory/f.c"
 "$BUSTER_COMPILER" --tier1 --tier1-strict -c -fno-omit-frame-pointer -momit-leaf-frame-pointer -o "$directory/t1leaf.o" "$directory/f.c"
@@ -1163,6 +1211,36 @@ if grep -E 'v?p(min|max)[su]d' "$objects/scalar.s"; then exit 1; fi
 "$BUSTER_COMPILER" --tier1 --tier1-strict -march=x86-64-v4 -c "$kernels" -o "$objects/default.o"
 cmp "$objects/buster.o" "$objects/default.o"
 rm -r "$objects"
+# #2808: affine streams in both directions, shared struct fields, exact sparse writes, alias fallback and page
+# boundaries against Clang -O0. Huge sparse mappings also require signed qword gather/scatter indices.
+objects=$(mktemp -d)
+trap 'rm -rf "$objects"' EXIT
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+clang -std=c17 -O0 -fno-strict-aliasing "${sanitizer_flags[@]}" -DBUSTER_STRIDED_SUBJECT -DBUSTER_STRIDED_REFERENCE -c tests/driver/tier1_strided.c -o "$objects/reference.o"
+for target in x86-64 x86-64-v3 x86-64-v4 znver5; do
+    "$BUSTER_COMPILER" --tier1 --tier1-strict --tier1-passes=+vectorize --verify -O2 -fno-strict-aliasing -march="$target" -DBUSTER_STRIDED_SUBJECT -c tests/driver/tier1_strided.c -o "$objects/subject.o"
+    clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "${sanitizer_flags[@]}" tests/driver/tier1_strided.c "$objects/reference.o" "$objects/subject.o" -o "$objects/test"
+    "$objects/test"
+    if [ "$target" = x86-64-v4 ] || [ "$target" = znver5 ]; then
+        objdump -d --disassemble=checked_huge_i32 "$objects/subject.o" > "$objects/huge-i32.s"
+        objdump -d --disassemble=checked_huge_i64 "$objects/subject.o" > "$objects/huge-i64.s"
+        grep -q 'vpgatherqd' "$objects/huge-i32.s"
+        grep -q 'vpscatterqd' "$objects/huge-i32.s"
+        grep -q 'vpgatherqq' "$objects/huge-i64.s"
+        grep -q 'vpscatterqq' "$objects/huge-i64.s"
+    fi
+    if [ "$target" = znver5 ]; then
+        # VBMI is required for byte permutes. Prove both protected-page kernels reach the sparse vector path.
+        for function in checked_page_stride_u8 checked_page_reverse_u8; do
+            objdump -d --disassemble="$function" "$objects/subject.o" > "$objects/sparse-byte.s"
+            grep -Eq 'vperm[ti]2b' "$objects/sparse-byte.s"
+            grep -Eq 'vmovdqu8[[:space:]].*\),[[:space:]]*%[xyz]mm[0-9]+\{%k[1-7]\}' "$objects/sparse-byte.s"
+            grep -Eq 'vmovdqu8[[:space:]]+%[xyz]mm[0-9]+,[[:space:]]*.*\)\{%k[1-7]\}' "$objects/sparse-byte.s"
+        done
+    fi
+done
+rm -r "$objects"
+trap - EXIT
 "$BUSTER_COMPILER" test-ir-inline
 == Test dataflow bitsets
 "$BUSTER_COMPILER" test-dataflow

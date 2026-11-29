@@ -37,19 +37,26 @@ Preprocessing, `check` without `-c`, and `-fsyntax-only` retain predefine modeli
 observed in a non-emitting action is not a promise that Buster can generate the
 corresponding instrumentation or parallel runtime calls.
 
-The driver gives Clang's common default and `-Wall`/`-Wextra` warnings for
-constant conversions and bounds, shifts and division, parenthesization, unused
-results and names, format calls, returned stack addresses, uninitialized reads
-and enum switches, with Clang's messages, places, notes and
-`#pragma clang diagnostic` policy; `-Werror` and its `=group` and
-`-Wno-error=` forms promote them. The remaining gaps are the full
-`-Wuninitialized` dataflow, the `scanf`/`strftime` `format` archetypes,
-computed `case` expressions in `-Wswitch`, and several rarer
-`-Wparentheses`/`-Wreturn-stack-address` shapes,
-so Clang remains a separate diagnostic check for source that relies on those. The implemented families,
-their boundaries and their differential tests are described in "Common
-warnings (#823)" below; the remaining work stays tracked in
-[#823](https://github.com/buster14a/buster/issues/823).
+The driver checks common default and `-Wall`/`-Wextra` warnings for conversions,
+bounds, shifts, parenthesization, unused results and names, format calls,
+returned stack addresses, uninitialized reads and enum switches. Warning
+groups, `-Werror` promotion and source diagnostic pragmas apply to these checks.
+
+The [#1394](https://github.com/buster14a/buster/issues/1394) cases include
+discarding a GNU `warn_unused_result` or C23 `nodiscard` return value, passing a
+null constant to a parameter with a visible `nonnull` contract, copying a
+known byte count or literal string past the destination, and using the
+pointer itself as the operand of `sizeof` in a memory call. The checker also
+diagnoses the reported self, pointer and string comparisons, a function in a
+truth condition, an extra pair of parentheses around an equality condition,
+a logical negation on the left of bitwise AND, a boolean switch, and `sizeof`
+on an adjusted array parameter. Plain `char` subscripts and unused labels
+warn under `-Wall`. Fortify warnings require a provable destination extent.
+
+“Common warnings (#823)” below describes individual checks and their
+differential tests. Remaining coverage gaps include full `-Wuninitialized`
+dataflow, `scanf`/`strftime` format checking, computed `case` expressions in
+`-Wswitch`, and some `-Wparentheses` and `-Wreturn-stack-address` cases.
 
 `-c` and the direct path lower only the definitions that the unit's roots reach,
 as clang does ([#129](https://github.com/buster14a/buster/issues/129),
@@ -213,12 +220,13 @@ existing language, include-path and macro-definition options.
 
 The semantic driver refuses unsupported hardening, instrumentation and ABI
 options by name rather than silently producing an object without them (#814).
-This includes stack protection, CET, stack-clash checking, `-pg`, function
+This includes stack-clash checking (`-fstack-check`), GCC's
+`-fstack-protector-explicit`, `-pg`, function
 instrumentation and profile-generation forms, coverage flags, explicit TLS models, `-mno-red-zone`,
 `-fno-plt`, and the unsupported structure-return, short-double and
-wide-execution-character options. The last stack-protector and CET option
-decides those families, so `-fno-stack-protector` and `-fcf-protection=none`
-can turn them off. The other listed options are conservatively refused even if
+wide-execution-character options. The stack protector's other options
+guard the code ("The stack protector" below, #3558), and CET's mark it ("CET's
+protection" below, #3570), the last of each family deciding. The other listed options are conservatively refused even if
 a later argument would disable them. The separate `-E` preprocessor retains
 its predefined-macro behavior; it emits no object. This list does not cover
 sanitizer options.
@@ -246,11 +254,16 @@ Both modes use the same checked-reference selection for object publication;
 tests require equal objects for valid inputs. Performance comparisons use the
 default mode, with any lazy-mode measurements reported separately.
 
-Before planning, the compile driver checks whether missing expansion history
-or the existing opaque-reference policy already requires every body: assembly
-or an `alias`, `ifunc` or `cleanup` name. In that case it uses the ordinary
-reader directly, without allocating body records, a mask or binding events.
-This proof does not depend on how complicated a declaration is.
+When assembly, an `alias`, `ifunc` or `cleanup` name, or explicitly disabled
+history requires every body, the driver goes straight to the ordinary reader.
+Only `--time-stages` asks it to finish counting bodies after that decision.
+
+Lazy syntax checks and object compiles can defer macro expansion history just
+as eager compiles do. The planner looks up a file token's system level at its
+source location and a macro token's level in the preprocessor's output runs.
+If a macro invocation spans a system-level change, the runs can be inexact.
+The planner then requests the full history before it selects any body. Debug
+line rows, lazy links and scalar checking still record history up front.
 
 Otherwise the lazy planner first tries a certificate from the completed parser
 tree (#1364). It identifies simple function declarations and their complete
@@ -267,10 +280,16 @@ checks headers and demanded bodies in original source order, and emission
 still follows the checked semantic references. With `--time-stages`, a
 `time-lazy` row reports the route (`eager`, `tree` or `bindings`), scalar-replay token count, body selection, skipped headers,
 references and retained bytes; planning remains charged to `check-input`.
-Use those counters to distinguish an admitted tree plan from a grammar fallback
-when measuring a workload. The new planner's performance requires the approved
-9700X campaign; its structural removal of a replay alone is not a measured
-whole-compilation speedup.
+On the Ryzen 7 9700X, the eager and lazy whole-process medians for #1364
+were 101.76 / 101.73 ms for the CI SQLite object, 68.31 / 68.35 ms for the
+380-header syntax check and 63.96 / 63.93 ms for the mixed-library syntax
+check. Each difference was within the spread of the repeated eager controls.
+With only `<immintrin.h>` and an empty `main`, lazy checking reduced the
+median from 40.59 to 15.52 ms. The campaign used three balanced rounds on
+CPU 2 with the original issue inputs. The three controls took the opaque
+route. On the intrinsic workload, one of 14,837 user-cycle samples in the
+compiler fell on the sparse macro-run search.
+[9700X timings, controls and profile](https://github.com/buster14a/buster-performance/tree/dd263b0b017f3a5d9969ffc0d80a5a0acca51289/docs/measurements/lazy-system-headers-1364-2026-11-24).
 
 Unsupported source constructs produce an explicit diagnostic. `-c` also
 requires the checked program to be representable by the current backend; a
@@ -889,6 +908,23 @@ A variably modified member's bound is read without a runtime capture. Its
 comma warnings are retained, the field and record are marked invalid, and
 later members and declarations still receive diagnostics (#2252). Ordinary
 references to the invalid field produce no extra error.
+
+Other invalid members recover independently too (#1447): a field of void,
+incomplete or function type, and a bit-field with a nonintegral type, negative
+or excessive width, or a named zero width. Their retained type, width and
+source locations give the specific diagnostic and an incomplete tag's
+forward-declaration note. The declarator reader continues through subsequent
+members, declarators and declarations. An invalid named field remains
+findable without secondary use errors; valid siblings still receive their
+ordinary conversion diagnostics. An invalid anonymous record contributes no
+promoted fields. Invalidity propagates through named record fields and arrays
+of those records, but omitting an invalid anonymous member does not invalidate
+its enclosing record. Initializers of invalid records still check their
+expressions and independent errors, while omitting the invalid aggregate's
+conversion and constant-initializer verdicts. The original sources in
+`tests/driver/invalid_records/` compare complete ordered diagnostics against
+Clang in GNU17 and C23, with one and three lanes and deferred body reading;
+a rejected object compilation must leave an existing output untouched.
 
 Differences left include statement expressions in rejected member bounds,
 and constant evaluation after a reference to an invalid field or a query of
@@ -1861,11 +1897,11 @@ at every count to 80 limbs). A sum's carries cross the limbs through the compare
 masks: where a limb's sum wrapped it generates a carry, where it is all ones it
 propagates one, and the carries into the limbs are `((G << 1 | c) + P) ^ P`.
 Shifts are `vpshldvq`/`vpshrdvq` of masked loads of neighbouring limbs.
-Products (64 x 64 -> 128-bit limb products, which AVX-512 has no instruction
-for), quotients and remainders (shift and subtract from the dividend's top bit)
-and decimal printing (`check_wide_decimal`, repeated division by 10^19) stay
-scalar: no unit of the corpus has a wide constant, and these run once a
-folded node.
+Wide division estimates one base-2^32 quotient digit from the leading digits of
+the remainder and divisor, then subtracts eight partial products per vector.
+When the estimate is high, it restores the divisor in groups of sixteen digits.
+Both operations mask their final chunk. Products of whole wide constants and
+decimal printing (`check_wide_decimal`, repeated division by 10^19) stay scalar.
 
 `float`, `double` and x86 `long double` folding uses those formats, including
 rounding arithmetic results to their destination precision. Converting a
@@ -2116,12 +2152,11 @@ remain outside this string-specific scaling claim.
 
 ### String literal blocks (#1388)
 
-`check_literal_strings` decodes an ordinary or UTF-8 string literal's body 64
-source bytes at a time (`check_literal_string_blocks`) on a host with the
-vector ISA, and through `check_literal_string_part_scalar`, its twin and
-oracle, with `--scalar` or on any other host. Each block is one masked load
-that reads no byte past its part. Escapes start where simdjson finds them, at
-the backslashes ending an odd run (the run's carry crossing blocks), and
+`check_literal_strings` validates each part of a group before allocating
+its decoded bytes. It reuses the first part's validated span when measuring
+and writing the group. For an ordinary or UTF-8 quoted string, the block
+reader processes up to 64 source bytes with a bounded load. Escapes start where simdjson
+finds them, at the backslashes ending an odd run (the run's carry crossing blocks), and
 `vpermi2b` tables give each byte its digit value and flags and a simple
 escape's value, with `vpermb` moving each class one lane down so that a byte
 sees what follows it. Masks of plain bytes, simple escapes, `\x` with one or
@@ -2133,7 +2168,25 @@ a quote, line break or NUL, and the unit holding the first byte UTF-8
 validation (Keiser and Lemire's, run only on a block with a byte past 127)
 rejects. A block takes at most 60 bytes unless it is the part's last, so every
 unit it decodes (four bytes at most) ends in it. Wide, UTF-16 and UTF-32
-literals and raw ones take the scalar step. `test-checker` decodes 30,000
+quoted literals use the character reader for escapes and ordinary characters.
+
+For an ordinary or UTF-8 raw literal, the checker compares the opening
+and closing delimiters within the token. It validates UTF-8 and searches
+for internal closing sequences in 64-byte blocks. The byte writer copies
+complete characters and resumes at a leading byte that crosses a block
+boundary. Protected-page fixtures check a near-matching 16-byte delimiter,
+an internal terminator and a malformed four-byte character at each offset
+through 65.
+
+Raw groups with UTF-16, UTF-32 or wide element types use the same byte
+validation. The writer widens ASCII directly and gathers complete UTF-8
+characters by their leading bytes. Each UTF-16 supplementary character
+produces an adjacent surrogate pair. The output length includes both
+units, including when an ordinary raw token adopts the encoding of a
+later part. Protected-page fixtures check the target bytes and failure
+index for both orders of concatenation.
+
+`test-checker` decodes 30,000
 random groups of one to three parts both ways, each part ending at a
 `PROT_NONE` page, half of them 60 to 68 or 124 to 132 bytes long
 (`check_test_string_literal_blocks`), and both must agree on every field and
@@ -2547,6 +2600,151 @@ that preempts the library's object, thread-local and function, and a `dlopen`
 harness; then executables of a program and the `-c` object, linked by the
 driver and by `cc`.
 
+### The stack protector
+
+`-fstack-protector`, `-fstack-protector-strong` and `-fstack-protector-all`
+guard functions as clang's code does on x86-64 Linux (#3558); the last of them
+and `-fno-stack-protector` decides. Every request takes them: distributions'
+package builds pass `-fstack-protector-strong` by default.
+`check_request_program_options` sets `CheckProgramOptions.stack_protector` from
+`predefines_stack_guard`, which is the predefined macros' level
+(`predefines_stack_protector`, the stronger of an explicit `-fstack-protector`
+and the building clang's default) when one of the four options is given, and
+none without one. So a command line without them compiles as before, whatever
+default the macros record from the clang that built the compiler. GCC's
+`-fstack-protector-explicit` and the `-mstack-protector-guard*` options stay
+refused by name.
+
+**Which functions.** The lowering decides per body (`check_lower_guard`) into
+`Tier0Function.stack_protector`:
+
+| option | a guard for |
+|---|---|
+| `-fstack-protector` | an `ALLOCA` (a variable-length array's or `alloca`'s), or a parameter or declared local that holds a buffer: an array of 8 bytes or more of one-byte elements (`char`, `signed char`, `unsigned char`, `_Bool`, a one-byte enum or `_BitInt`), the object's own type or a member's of its structs and unions at any depth (`check_lower_guard_buffer`) |
+| `-fstack-protector-strong` | an `ALLOCA`, or any local whose address the stream takes (`BUSTER_TYPED_LOCAL_ADDRESS_TAKEN`, but the variadic frame's two anchors): every frame object, so every array, struct and union, and every scalar whose address the code takes |
+| `-fstack-protector-all` | every function |
+
+A `no_stack_protector` attribute on a declaration at or before the definition
+(`CheckProgram.object_unguarded`, `check_program_unguarded`) exempts its body
+(`BUSTER_TIER0_GUARD_EXEMPT`); one after the definition is ignored, as clang
+ignores it. A naked function has no frame to guard.
+
+These are LLVM's `StackProtector` rules on the C types and the stream rather
+than on clang's IR, and the sets differ from clang's where the IR isn't the
+C type. Clang's `-fstack-protector` also counts the arrays of bytes its IR
+pads a union or an over-aligned struct with (`union { double d; int x[3]; }`
+lays out as `{ double, [8 x i8] }`); the C types have none, so those functions
+stay unguarded here. `-fstack-protector-strong` guards a superset of clang
+`-O0`'s: every struct or union local, as the stream doesn't tell a member's
+access from an address that escapes, where clang's guards one only where its
+address is taken (a call's argument, a copy); and a function with a volatile
+scalar, which the stream keeps address-taken.
+
+**The code.** Tier 0's frame keeps the guard in 8 bytes right above its
+objects (`Tier0Frame.guard_area`), below the saved registers and the return
+address, so that a write past an object's end reaches the guard first. A
+guarded frame keeps rsp a multiple of 16 for the check's call. After the
+reservation and realignment, the prologue stores the thread's canary there
+(`tier0_emit_guard_store`: `mov r11, fs:[0x28]` and a store). The epilogue,
+before anything else, and each `musttail` call, before its teardown, compare it
+(`tier0_emit_guard_check`: a load, `xor` with `fs:[0x28]`, `je` past `call
+__stack_chk_fail`), through r11 in the epilogue and rax at a tail call, which
+hold nothing there. `__builtin_eh_return` doesn't check, as clang's doesn't.
+The lowering marks `__stack_chk_fail` called
+(`CHECK_LOWER_RUNTIME_STACK_CHK_FAIL`) and gives its symbol to the function
+(`Tier0Function.stack_check_fail`). The check sits before the epilogue's preserve
+loads and teardown, so the unwind tables still describe the body's frame there.
+
+**Inlining and Tier 1.** Tier 0's inliner guards a splice whose caller or a
+callee is guarded, unless the caller is exempt, as LLVM's inliner raises its
+caller's protector. Tier 1 leaves a guarded function to Tier 0 (admission's
+`BUSTER_CHECK_TIER1_GUARDED`, as a caller of a function that returns twice),
+and its inliner doesn't expand a guarded callee into a caller whose frame it
+doesn't guard. Tier 1's own frame doesn't keep a guard yet.
+
+`test-checker-driver --stack-protector-only`
+(`c_check_stack_protector_driver_test.c`) compares each option's guarded
+functions with clang `-O0`'s on fixtures where the two rules agree, runs a
+smashed buffer to glibc's "stack smashing detected" abort at both tiers and by
+`musttail`, and checks that without the options, or with `-fno-stack-protector`
+last, the objects are byte for byte the default's.
+
+### CET's protection
+
+`-fcf-protection` (`=full`), `=branch` and `=return` mark the code as clang's
+does on x86-64 Linux (#3570); the last of them and `=none` decides. Every
+request takes them: distributions' package builds pass `-fcf-protection` by
+default on x86-64. `check_request_program_options` sets
+`CheckProgramOptions.cf_protection` from `predefines_cf_protection`, the bits
+the predefined `__CET__` says (`BUSTER_PREDEFINES_CF_BRANCH`, `_RETURN`).
+Without the options the objects are the default's bytes.
+
+**The note.** With either bit, `-c`'s object (and `-S`'s text) has a
+`.note.gnu.property` section (`SHT_NOTE`, `SHF_ALLOC`, 8-byte aligned) of one
+`NT_GNU_PROPERTY_TYPE_0` note whose `GNU_PROPERTY_X86_FEATURE_1_AND` is IBT for
+`branch` and SHSTK for `return`, clang's bytes
+(`check_program_emit_property`, `CheckProgramCode.property_atom`), which a
+linker ANDs over its inputs. `return` needs no code of its own: neither tier
+writes a return address but by a call. An executable that buster's own linker
+writes takes no note (its inputs' notes are dropped, `import.c`), so it stays
+unmarked.
+
+**Which entries.** Under `branch`, a function's code starts with an `endbr64`
+where an indirect call may reach it, as LLVM's `X86IndirectBranchTracking`
+gives one: a function of external linkage, and one of internal linkage whose
+address the unit takes (`check_program_branch_entries`, per body, before any
+body's code, into `CheckEmitRun.entry_marks`). Taken means a VALUE node of the
+graph outside a direct call's callee (one the lowering calls directly:
+`check_lower_call_body`'s `direct`, or a function's own designator), an alias's,
+ifunc's or weakref's target and base, and a declaration with `used`,
+`constructor`, `destructor`, `interrupt`, `cpu_specific` or `retain`. The
+graph's operators are found 16 a vector (CALL's, then VALUE's); a callee's
+nodes are walked to at most 64. A reference the unit never emits takes the
+function too: `(void)&f;`, a `sizeof`'s operand or an unselected `_Generic`
+arm give an `endbr64` clang's code hasn't, never one fewer. Every body is
+marked where the references aren't all in the graph: `--node-bodies`' taken
+bodies, a deferred lowering's loop, `#pragma weak A = T`, and an overloaded
+function's address. The `endbr64` is emitted with the encoded code, before
+`patchable_function_entry`'s entry NOPs as clang places it, through the same
+shift of the fixups, labels, rows and unwind events
+(`check_program_emit_patchable`), so either tier's code takes it.
+
+**Inside a body.** Tier 0 marks the rest after its passes
+(`tier0_mark_branches`, `Tier0Function.branch_tracking`): an `endbr64` right
+after each direct call of a function that returns twice
+(`Tier0Function.twice_symbols`: the callees `check_lower_calls_twice` names,
+and `__builtin_setjmp`'s leaf, whose `__builtin_longjmp` jumps back there), and
+at each label whose address the code takes, where a `goto *` lands; and each
+jump table's jump (`Tier0Function.table_jumps`) becomes `notrack jmp`, so its
+labels need none. The records are copied once with the `endbr64`s in place, and
+every index into them moves (branches and targets, references, entries,
+labels, asm labels, tail calls). The prologue stays the first records and the
+epilogue the last, as the unwind tables read them.
+
+**Tier 1 and inlining.** Tier 1 leaves a function with labels or
+`__builtin_setjmp` to Tier 0 under `branch` (admission's
+`BUSTER_CHECK_TIER1_TRACKED`), and its inliner doesn't expand such a callee;
+a caller of a function that returns twice is Tier 0's already. Tier 0's
+inliner splices no callee that calls a function that returns twice, so a
+spliced function's `twice_symbols` are its caller's.
+
+**Refused.** `nocf_check` under `branch`, part of its function's type there
+(a redeclaration without it conflicts) and dropping its `endbr64`, which the
+types don't hold; `__builtin_setjmp` and `__builtin_longjmp` under `return`,
+whose shadow stack's pointer LLVM's SjLj lowering saves and restores
+(`emitSetJmpShadowStackFix`, `emitLongJmpShadowStackFix`); multiversioned
+functions under `branch`, whose resolvers are byte templates without an
+`endbr64`; and a naked function whose assembly takes directives, where its
+`endbr64` is due.
+
+`test-checker-driver --cf-protection-only` (`c_check_cf_protection_driver_test.c`)
+compares each spelling's marks per function (an entry `endbr64`, the
+`endbr64`s and the `notrack` jumps) and note with clang `-O0`'s on a fixture of
+where they agree, by Tier 0 and `--tier1`; runs a program whose function
+pointers, setjmp, `__builtin_setjmp`, jump table and computed goto pass through
+the marks; checks the refusals; and checks that without the options, or with
+`-fcf-protection=none` last, the objects are the default's bytes.
+
 What the lowering covers past scalars (#145's programs):
 
 - **Local objects.** Local arrays, structs and unions are Tier 0 frame objects
@@ -2847,30 +3045,47 @@ What the lowering covers past scalars (#145's programs):
   the member's alignment, and a member of 8 bytes or less whose copy takes
   more (`GROWN`) is the integer of its C size where clang has no general
   register left, as clang's `getIndirectResult` makes it. A first member
-  that passes as a vector wider than 16 bytes or as an `_Atomic` value in
-  memory (which clang passes uncounted) is still refused by name,
-  and so is a printer's such union of `__builtin_dump_struct`. And a union made transparent, by a
-  later declaration's attribute, after a function definition or a static
-  object's initializer that names a function, whose first member passes
-  otherwise than the union does (its registers, its stack or its extension):
-  clang's code classifies a function's type where it first meets it, which an
-  object's initializer does where clang's code emits the object, and keeps
-  that for the type's every use (`check_lower_transparent_late`; clang 23.1.4
-  passes `void f(union U)` as the union in a call after the attribute when a
-  definition before it met the type, or an initializer such as
-  `void (*p)(union U) = f;`). The lowering takes the earliest such place in the
-  unit (`check_lower_first_classification`, the first body or an earlier
-  initializer that names any function), the first time a lane asks, which
-  only such a union makes it do. So a union only made transparent inside a
-  body, or after a static object's initializer, which clang's code emits only
-  once a function uses the object, or after one that names a function of
-  another type, is refused so too, though clang's code would pass it as its
-  member. `test-checker`'s programs
+  that passes as a wider vector uses the target's vector registers and the
+  union's own byval slot when Clang exhausts them; a named variadic vector
+  uses its member's value-sized stack slot instead. Atomic members keep
+  Clang's uncounted memory convention. A tagged location records the exact
+  member prefix (including 24, 40, 48 and 56 bytes), so a union's extra
+  padding is never mistaken for payload.
+
+  A union made transparent by a later declaration preserves Clang's first
+  arrangement of each complete function signature
+  (`c_check_program_transparent.c`). Calls, function addresses, definitions,
+  aliases and ifunc declarations can arrange a signature; a prototype alone
+  does not. The source emission walk supplies eager bodies' closing points
+  and retained initializer function leaves. Deferred static definitions and
+  objects, dead constant branches and unevaluated operands do not freeze an
+  earlier ABI. An unrelated signature does not freeze the union either.
+  Variadic calls include their promoted actual tail and required argument
+  count in the key; static-chain calls have a separate key. A function's
+  written `regparm` presence and count also belong to that key, including
+  the distinction between no attribute and `regparm(0)`.
+  Every lowering lane shares this immutable directory;
+  arguments of a signature arranged before the attribute use ordinary-union
+  rows appended only to the ABI table, leaving language types unchanged.
+  `__builtin_dump_struct`'s generated printer lines join the same directory
+  at the builtin's eager emission point. Their signatures retain promoted
+  values, `size_t` bit widths, string pointers and qualified field addresses;
+  source calls and generated calls can arrange each other's signatures.
+  A generated pointer absent from the frozen type table is compared through
+  its canonical pointee. The printer's transparent context uses the same
+  ordinary-union rows and own-slot copies as a source call.
+  Late unions whose ABI changes also retain a named refusal when the unit
+  carries `noescape`, object-size or retained-result function
+  attributes whose extra ABI-cache metadata is not represented in the type
+  table. Ignored attributes and unions whose ABI is unchanged remain accepted.
+  `test-checker`'s programs
   (`c_check_program_transparent_test.c`) run each kind of member value, union
   values, unnamed arguments and `va_arg`, in registers and on the stack, and
   unions of a slot of their own of each such member
   (`BUSTER_CHECK_TEST_TRANSPARENT_OWN_UNIONS`, and
-  `BUSTER_CHECK_TEST_TRANSPARENT_GROWN_UNIONS` for `LARGER` members),
+  `BUSTER_CHECK_TEST_TRANSPARENT_GROWN_UNIONS` for `LARGER` members), the
+  `transparent-union-members` fixtures at baseline, v3 and v4 targets, and
+  `transparent-union-late` fixtures for signature-specific arrangements,
   against clang -O0's build of the same source, calling the harness's clang
   functions and called by them through pointers, with the registers a
   `short`, an `unsigned short` and a `_Bool` arrive in read as 32 bits; and
@@ -3157,7 +3372,14 @@ What the lowering covers past scalars (#145's programs):
   `(*p).y` (`check_vector_arrow`): the source reader decodes a `->` member's
   name as a swizzle only in a unit whose type table has an extended vector
   (`TypeTable.ext_vectors`), growing its list past the `.` members it counted;
-  a struct's `->` member is unaffected. Swizzles aren't lowered: `-c` refuses
+  a struct's `->` member is unaffected. Graph arrows borrow the sorted selector
+  slice in `CheckAction` and search it only after the checked operand identifies
+  a pointer to an extended vector (#2278). Ordinary arrows perform no selector
+  search, even in a unit that also declares extended vectors. The slice and its
+  lane storage stay live and unchanged through the action or batch. A positive
+  `vector_member_count` selects this borrowed slice; zero selects the nullable
+  direct `vector_member` used by dot actions and pre-graph type queries. The
+  count occupies existing action padding. Swizzles aren't lowered: `-c` refuses
   both spellings as a member access. The cold diagnostic renderer gives clang's
   vector member errors (#2096): the first illegal component character at its
   operator-relative byte, an out-of-range component at the operator, duplicate
@@ -4298,7 +4520,8 @@ What the lowering covers past scalars (#145's programs):
   has the harness, counters and limitations.
   The lowering's preparation chains each struct's units once, from its first
   member (an anonymous struct's are its own, as clang's), into a column of 2
-  bytes per member: the member's bit in its unit and the unit's bytes. A
+  bytes per member encoding the member's bit in its first eight-byte chunk
+  and the number of bytes covered by the chunks it touches. A
   bit-field access reads its member's, the one its name finds
   (`check_lower_bit_unit_place`). A constant address of a field's lvalue
   (a local's or a global's, the checker's of the field's first byte) is its
@@ -4309,20 +4532,18 @@ What the lowering covers past scalars (#145's programs):
   units: a run's declared type at its first field, which the fields after it
   share while they start before its end (`{ unsigned x : 3, y : 7; unsigned
   short z : 5; }` an `i32` at 0 and an `i16` at 4), and an `ms_struct` union's
-  its declared type. A unit of 9 to 16 bytes (a packed run's `i72` to `i128`)
-  is its first 8 bytes and the rest's pieces, as clang's -O0 code moves it: a
-  field in one of the two takes that part alone, where clang's code moves both,
-  and a field across them both (a packed field of up to 64 bits off a byte
-  boundary in 9 bytes of its own is one, #2999) takes both, joined by shifts
-  on a read and split on a store (`check_lower_bit_wide`, out of line, apart
-  from the tasks' always-inlined store). A local's initializer stores a field
-  through its member's unit too, found by going down the object's elements and
-  members to it (`check_lower_bit_init_unit`), after the object's zeros, as
-  clang's initialization does, but in an object with a volatile part, whose
-  stores are its plan's. A unit wider than 16 bytes, an initializer's cleared
-  bits and `__builtin_dump_struct`'s reads take the bytes that hold the
-  field's bits. A field wider than
-  64 bits (a `_BitInt`'s) is refused. `c_check_program_bit_unit_test.c`
+  its declared type. Units wider than eight bytes are divided into eight-byte
+  chunks from the start of the unit. A shorter final chunk uses the pieces
+  that fit before the end. A field crossing a chunk boundary takes both
+  chunks, joined by shifts on a read and split on a store
+  (`check_lower_bit_wide`). A local initializer clears or sets a bit-field
+  through the unit found by walking its object's elements and members
+  (`check_lower_bit_init_unit`). A dump of a record keeps each bit-field's
+  member ID and uses its unit at the field's offset in the dumped object.
+  Initializers of objects with volatile parts retain their planned accesses.
+  Volatile dumps and volatile member accesses in units wider than 16 bytes
+  use the bytes holding the field's bits. A field wider than 64 bits is
+  refused. `c_check_program_bit_unit_test.c`
   checks each fixture's loads and stores against clang's units and runs them
   against clang's code.
 - **Variable-length arrays.** Their objects live on the stack, as clang's do.
@@ -4472,12 +4693,15 @@ What the lowering covers past scalars (#145's programs):
   first, from its `CheckArgAlignment` ("passing 4-byte aligned argument to
   8-byte aligned parameter 1 of 'f' may result in an unaligned pointer
   access", `check_input_cleanup_alignment`), and on its own where the types
-  are compatible; after the unit's first error, the driver's later rounds give
-  the errors without it. A pointer of another signedness or
+  are compatible. The driver's recovery rounds retain a fresh cleanup's
+  alignment warning before its type error, with the source warning policy
+  and diagnostic limit applied in that order; previously published events
+  are not repeated (`cleanup-recovery` warning fixtures). A pointer of another signedness or
   to a pointer of other qualifiers, which an assignment only warns about, is
   an error here. An `__auto_type` variable's parameter type is checked once
   its initializer gives the type (`check_input_cleanup_deduced`, from the
-  initializer's finish), as clang checks it against the deduced type; the
+  initializer's finish), as clang checks it against the deduced type without
+  introducing a new alignment warning at deduction; the
   rest, and the variable's record, at its declaration. Another count of
   arguments is "'cleanup' attribute takes one argument" on a variable it
   applies to (clang checks the subject first). The last of a declaration's
@@ -5365,7 +5589,7 @@ arguments in normally closed calls, member callees, mismatched delimiters, and s
 nested calls, initializers or return expressions retain the existing recovery.
 
 `test-checker-driver --malformed-calls-only` reads the original runtime source
-and case catalog in `tests/checker/parse-recovery/malformed-calls.*`. It compares
+and case catalog in `tests/checker/parse-recovery/malformed-calls/`. It compares
 complete diagnostics and status with Clang in GNU89, GNU17 and C23, including
 warning promotion/suppression, `-fno-builtin` and error limits, through both
 readers and syntax/object output with one/three requested lanes and deferred
@@ -6725,6 +6949,18 @@ or with `--scalar` and for a unit whose runs can't say, by the expansion
 history (`pp_system_levels_history`); `docs/c-preprocessor.md`'s "System
 levels" has both.
 
+The initializer walker retains a braced scalar's, array element's or member's
+accepted pointer conversion warning before static-constant validation (#3563).
+Its sparse event records the original source type, selected destination and
+member spelling, including a member array's elements. Revisited compound literals
+and GNU ranges publish each source conversion once. The driver renders these
+events in initializer order under the source warning policy; unbraced scalar
+conversions stay with the expression graph. Argument warning replay preserves
+an array's qualifiers until `type_element` transfers them to the decayed pointee.
+The pointer-initializer driver catalogue compares complete Clang diagnostics,
+including typedefs, parenthesized and macro locations, parameter notes, promotion,
+suppression, rejected outputs and accepted scalar/vector object twins.
+
 An option or a pragma can demote or ignore those groups, as clang's (#1963).
 `-Wno-error=` makes one a warning, `-Wno-` drops it, and a pragma's `warning`,
 `ignored` or `error` sets it where it applies. Each group's parents count:
@@ -6753,6 +6989,16 @@ function's `return;`. Each takes clang's error words
 an argument's parameter note, and its group's severity at its token. A call's
 argument's takes its place among the call's conversion warnings, as its error
 does (#2481). An error among them rejects the unit.
+
+The recheck's source is the stream's value before its lvalue conversions, so
+the driver converts it first as the checker did
+(`check_driver_default_error_source`): a function designator to its pointer
+(#2424), an array to the pointer to its element, qualifiers kept (#3559), and
+any other lvalue to its value's type, without `_Atomic` and its own qualifiers
+(#3565). A compatible decayed array, string literal or `_Atomic` pointer is
+then no conversion to report.
+The pointer type is the one the checker's conversion interned. Without it, a
+function designator is a resource failure and an array isn't rechecked.
 
 Left: without a demotion, an initializer with two failed members still gives
 only its first error (`struct S { int *m; long n; } s = { 7, &g0 };`), where
@@ -7580,26 +7826,175 @@ and unevaluated scans with their definitions at every length to 300. The tree
 tests also compare the root bitmap with an independent edge walk on valid and
 rejected trees and verify cached and uncached root enumeration.
 
-The expression walk starts only at a root that reaches something or whose
-discarded expression may get the statement's unused-value warning, and enters
-only the subtrees that hold its walk's bit; every warning keeps its order. The default-ignored warnings' work runs only
-where the command line or a source pragma may enable them: the comparison bit
-for `-Wsign-compare` (and, while `-Wtautological-constant-out-of-range-compare`
-is on and `-Wsign-compare` off, only for a comparison whose constant is out of
-the other operand's range, `check_common_range_out`: the reach scan's 16-node
-operator blocks (`check_common_next_reach_op`) compress their comparisons
-into a list, and its batches of 16 (`check_common_range_lanes`) gather the
-operands' value flags, types, operators and payload values, testing only the
-lanes of a comparison one of whose operands is an integer constant expression,
-where the other one, if only one is, is neither an `int` or `long` class
-builtin that covers the constant's type nor a narrow builtin compared with an
-`int` or `unsigned` constant in its range, but for a boolean operator's; the
-scalar path, the twin, tests every comparison; #2451), a plain `x = y` for `-Wself-assign`, and the
-`-Wuninitialized` pass for it and `-Wunused-but-set-parameter`, as Clang skips
-an analysis whose diagnostics are ignored. The token passes find their roles
-and kinds 64 tokens at a time, the node passes their operators 16 nodes at a
-time through an operator bitset, and `-Wuninitialized`'s declaration loops a
-sparse column's next entry by its directory (`check_sparse_next`).
+The reach scan lists its candidates by operator, and most of them have no bit:
+on the frozen sqlite3.c, 78,286 nodes for 2,292. A filter
+(`c_check_common_reach_filter.c`, #1340) takes out the candidates whose bits
+can only be zero, before they are listed, so that `check_common_own_reach`,
+still the one implementation of a node's bits, visits 7,691. What the filter
+gives is a necessary condition of each family of that test, read off its code
+(the derivations are at `check_common_reach_step`):
+
+- three bytes a node, made 64 nodes at a time: its traits, from its operator
+  and constant kind (an integer, floating or address constant; a conditional
+  or a comma; a `<<` or an implicit conversion; a selection; a cast; a leaf);
+  its operator's families; and what its children are, which each node with a
+  trait stores at its parent, the facts' tree's;
+- a class byte a type, a byte permute of the type table's kinds (real
+  floating, enumeration, array, `nullptr_t`; a wrapper has every class);
+- 64 candidates at a time, byte tests of those columns: an assignment, an
+  initialization or a conversion needs a child that is a constant, a
+  conditional, a comma, a `<<`, a conversion or a selection (or an
+  enumeration's target); a truth context a floating constant, a `<<`, a
+  conditional, a conversion or a selection; a division a constant, cast,
+  converted or const object's operand; a dereference a constant, cast or
+  converted one or one of `nullptr_t`'s type; a subscript a constant index
+  and an array base; a call an argument slot that asks what a source does,
+  against its parameter's type and that type's default promotion (one pass
+  over the slots marks the calls);
+- the nodes left, about one in ten, take a few scalar loads each: an integer
+  constant converted between builtin integer types to one at least as wide is
+  taken out, unless an assignment stores to a bit-field; a base's or an
+  operand's type's class; and for a conversion edge
+  (`-Wimplicit-const-int-float-conversion`), which needs a constant,
+  conditional, comma or selection child, the node's row of conversions, for a
+  floating type among its targets. The rows are cold by then, so a chunk of
+  512 nodes asks for its rows before it reads any.
+
+It has no gather: a 16-lane `vpgatherdd` is 64 uops on Zen 5, and the filter's
+first form, which gathered each candidate's operands' traits, types and rows,
+cost as much on the 9700X as the scan it replaced.
+
+An operator without a derivation is kept, and which nodes the scan lists stays
+`check_common_reach_selected`'s answer. The options the exact test reads take
+their families' conditions away: `-Wsign-compare` keeps every comparison,
+`-Wimplicit-float-conversion` every assignment, initialization, conversion,
+compound assignment and call, and under `-Wdouble-promotion` or
+`-Wimplicit-int-float-conversion` the scan lists every candidate, as it does
+for a stream of whole values and in the fallback.
+
+A node wrongly taken out would lose a warning, so the filter has three checks.
+`test-checker-driver` (alone: `--reach-filter-only`, which prints its counts
+by operator) generates trees and streams whose columns end at `PROT_NONE`
+pages, a third of their nodes written over with the shape their family's test
+looks for, and asserts, under each of the 256 sets of the options, that no node the
+filter takes out has a bit of its own reach, and that every family's
+operators have nodes with a bit and nodes taken out. The test hook
+`BUSTER_TEST_COMMON_REACH_AUDIT`, read once a unit in every build as
+`BUSTER_TEST_COMMON_WARNING_FAIL_AT` is, makes the facts list every candidate
+as before the filter, ask `check_common_own_reach` of each, and fail the unit
+(`common warning capacity exhausted`, after a line on stderr naming the first
+node) where one the filter took out has a bit; where it names an absolute
+path, each unit appends its counts to that file. The warning sweeps
+(`check_test_driver_warning_fixtures_dealt`) compile every default-warning
+fixture once more under it, with the fixture's own options, and expect the
+plain run's status and diagnostics.
+
+The expression walk starts at roots that reach a candidate or discard a value
+that may warn. The comparison pass uses the shared operator masks.
+`-Wsign-compare` takes every comparison. When it is off and
+`-Wtautological-constant-out-of-range-compare` is on,
+`check_common_range_candidates` collects a bounded batch of comparison nodes.
+`check_common_range_lanes` tests up to 16 at a time using the operands' ICE
+flags, types, operators and constant values (#2451). It checks the remaining
+candidates' ranges and marks their ancestors. A floating conversion on the
+same comparison can still set its own reach bit. Its range is tested once.
+
+### The quiet roots (#1340)
+
+The roots' loop (`check_common_graph_warnings`) keeps clang's order of the
+deferred warnings: each root's walks, the brace initializers' plans between
+them, and `-Wunsequenced`'s check after each. Most roots have nothing to do,
+and the loop does not visit them. `check_common_root_classes` classifies the
+unit's roots before the loop, 64 nodes at a time, into two bitmaps: the loud
+roots, and `-Wunsequenced`'s candidates. The loop's body stays the one
+implementation of a root's visit; a root the classes call loud for no reason
+is visited as before.
+
+A root is quiet where every step of the body does nothing for it:
+
+- it is evaluated (no stashed shift, no unevaluated value's call);
+- its reach is 0 (no walk, no atomic or detached scan);
+- its discarded expression's operator (`check_common_discarded`) asks nothing:
+  it is no comma's, and no call's but one whose callee's name says its result
+  can't warn (`check_common_ignored_wanted`, the first step of
+  `check_common_ignored_of`: a bit of the marked functions' names, the name's
+  byte of the builtin table, and whether the unit marks any return type);
+- the statement's marker has nothing to say: the operator isn't one
+  `check_common_marker_op` takes, or the expression isn't in a discarded place
+  (`check_common_discarded_place`: a brace initializer's value under its
+  declaration's `;`), or it is a cast to void (`check_common_void_cast`);
+- `-Wunsequenced` has no candidate in it.
+
+The operators' classes are a byte each, built from the body's own predicates,
+and one byte-table lookup gives 64 nodes' classes. The masks settle the roots
+whose own operator answers. The cast roots, the marker roots and the call
+roots ask the body's own functions, a root at a time with plain loads: a
+`vpgatherdd` of them costs Zen 5 64 uops.
+
+The marker's visit of a root that reaches nothing marks the root and its
+expression walked (`BUSTER_CHECK_EMITTED_TREE`). In a verified tree nothing
+reads those two marks after that visit, so leaving it out changes nothing:
+a walk's frame reaches a node from its parent only, a plan walks its parts
+at or before their visit, and the last scan takes the nodes with a bit of
+reach, which these don't have. Outside a verified tree those roots stay loud.
+
+The loop's ordered state is the plans' cursors. A quiet root's visit emits
+no plan while every pending plan's key is past its node, so the roots' order
+(`CheckCommonRootOrder.loud` and `.limit`) leaves out the quiet roots below
+the least pending key: the natural ones 16 nodes at a time before they are
+listed, a displaced one where it comes. A root at or past a pending key is
+visited whatever its class. The places only grow along the order and the keys
+along their lists, so a root left out under one limit is below every later
+key too.
+
+`-Wunsequenced`'s marks are made in the same pass (`check_unseq_mark`): a
+word's modifications climb before its roots read their marks. Each climb also
+marks the reader of a marked node (`BUSTER_CHECK_UNSEQ_INNER`), so "the outer
+modification is the only one" is one bit of that modification's node, where
+it was three loads of its operands' marks. A candidate's name filter
+(`check_unseq_repeats`) scans a unary wrapper's operand's range, not the
+wrapper's: a statement's condition stands after its body, whose nodes the
+range from the condition's first node to the wrapper would take in.
+
+`BUSTER_TEST_DEFAULT_PATH_LOG=FILE` visits every root all the same and writes
+a line of counts: the roots, the quiet ones, and the quiet ones whose visit
+acted (pushed a frame, walked for `-Wunsequenced`, reported, emitted a plan,
+took a stashed shift, or marked the root other than as walked).
+`test-checker-driver` holds a compile without the switch to one with it
+(`c_check_quiet_roots_driver_test.c`): the same diagnostics in the same order,
+the same object, and no quiet visit that acted, over a unit of each kind of
+root with frozen counts, whose diagnostics are also clang's, over 48 generated
+units, and over every warning fixture of the sweeps, whose compiles with the
+switch are also held to clang. The reader leaves a statement's discard wrapper
+out only in a unit of 8,192 tokens or more (`CheckInput.discard_roots`), so
+the unit and every other generated unit are also compiled behind a filler
+table that long: there a statement's root is its assignment, its call or its
+cast to void itself.
+
+On the 9700X the frozen `sqlite3.c` has 58,722 roots, of which 56,443 are
+quiet; the measurements and what the remaining roots cost are in
+[the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/root-loop-1340-2026-11-24).
+
+The floating-conversion scan also reads the result types of 16 operators at
+a time. A unary sign or ordinary arithmetic operation with a successfully
+checked builtin integer result has no floating operand conversion. Other
+checks on the same operator, such as division by zero, keep their own mask.
+
+On a tree, each operand has one reader and one conversion edge. When the
+warning walk visits a call, it reads the target type at the current argument
+index and carries it in the deferred conversion frame. Even when only the
+last argument warns, the walk reads the argument list in linear time. A
+graph with shared operands uses the existing first-matching-edge lookup.
+
+The token passes find roles and kinds 64 tokens at a time. A plain assignment
+is a candidate for `-Wself-assign` when the command line or a source pragma
+enables it. The `-Wuninitialized` and `-Wunused-but-set-parameter` analysis
+finds declarations through the sparse column directory (`check_sparse_next`).
+The control-flow queue counts each reached entry once. A fully reached body
+needs no further scan. For other bodies, the evaluation pass takes the zero
+bytes in the reachability marks 64 entries at a time and clears their
+expression roots and initializer values.
+
 A static selection's unselected arms and controlling expression
 (`check_common_unselected_roots`, which `check_common_evaluated` and the
 returned-address check use) are the roots inside its range, from past its
@@ -9799,6 +10194,14 @@ clang does (`check_input_attribute_subjects`, `c_check_attribute.c`).
   is written without its scope, and the type is as clang spells it, its
   typedef first ('T' (aka 'int')). This covers the specifiers' attributes too,
   for each declarator.
+  A valid `regparm` is retained in the function type even on x86-64, where
+  it does not change register assignment. Its written count (zero through
+  six), including the distinction between zero and no attribute, participates
+  in canonical identity, compatibility and the late transparent-union
+  arrangement key. A later bare declaration or definition inherits the
+  previous declaration's count; an explicit new count gets Clang's attribute
+  mismatch and previous-declaration note. Typedefs, pointers, aligned types,
+  composites, GNU `noreturn`, salt changes and deferred bodies retain it.
 - **Their order and their type.** clang warns of a declarator's function
   types' attributes as `GetFullTypeForDeclarator` builds its type, before
   `ProcessDeclAttributes` warns of the declaration's attributes. So
@@ -10420,7 +10823,9 @@ arguments against the function. The checker now gives these as clang does.
     clang's error, with its note there; on a parameter and on a variable of
     local storage, clang's warnings, which ignore it.
   - `nocf_check` is clang's "ignored; use -fcf-protection" warning wherever it
-    is, whatever its arguments: the driver refuses `-fcf-protection`.
+    is, whatever its arguments, without `-fcf-protection=branch` or `=full`;
+    with them, where clang makes it part of its function's type, it is refused
+    by name ("CET's protection", #3570).
 
   clang's thread-safety analysis's attributes (`guarded_by`,
   `requires_capability`, `acquire_capability`, `capability` and the others,
@@ -10750,10 +11155,8 @@ arguments against the function. The checker now gives these as clang does.
     (`check_input_generic_undeclared`). Refused by name is an index of 0, on
     which clang 23 crashes. A definition's identifier list compares its parameters by
     their declarations' types, the promoted prototype's standing aside, as
-    clang's ParmVarDecl types do. It changes nothing else here: the
-    `-Wfortify-source` warnings clang gives the function's calls, as it gives
-    them a builtin's, the checker makes for no call (it has no
-    `-Wfortify-source`).
+    clang's ParmVarDecl types do. The attribute does not forward the named builtin’s `-Wfortify-source` checks
+    to calls of the annotated function.
 
   clang's NEON vectors (#1447), `neon_vector_type(N)` and
   `neon_polyvector_type(N)`, are vectors on x86-64 too: GNU vectors of a kind
@@ -10854,19 +11257,35 @@ arguments against the function. The checker now gives these as clang does.
   `%gs:(%rax)`, the byte clang's `%gs:sym(%rip)` reaches). The atomic builtins
   that a direct plan takes take it too (their LOAD or SET, `lock xadd`, `xchg`,
   `lock cmpxchg`, a fetch's loop), from the object type's space or the pointer
-  argument's pointee's. Tier 1 falls back to
-  Tier 0 for such a function. The rest is refused by name ("a load or store in a
-  segment's address space", check_lower_segment_access, where a unit has such a
-  type at all: CheckLowerWriter.segments): an aggregate's copy past 8 of the
-  target's widest vector registers (as clang stops on), atomic
-  builtins of another plan (generic ones by pointer, `__atomic_clear`,
-  `__sync_lock_release`); and so are the accesses whose lvalue doesn't carry the
-  space: a vector's element, read or written (its type loses the vector's
-  space), and an asm statement's register output (stored through its address;
-  "an asm output in a segment's address space ... but a memory one"). Those and
-  the atomic builtins compiled without the override before #1447's segment work. A memory asm operand's address is
-  the template's, without the segment, as clang's is. Taking an address there is
-  compiled. Any other space's code is the default space's, as clang's.
+  argument's pointee's. Native 1-, 2-, 4- and 8-byte representation plans retain
+  each accessed pointer's space: the generic atomic builtins' desired, expected
+  and result buffers, and C11 compare-exchange's expected pointer, independently
+  of the atomic object's. A helper keeps its object's and expected pointer's
+  overrides in its instruction records; their pair is part of its signature,
+  including for dynamic orders, `__atomic_clear` and `__sync_lock_release`.
+  Its own frame and operand buffers stay in the default space. Tier 1 carries
+  the accesses its IR accepts and otherwise falls back to Tier 0
+  (ir_typed_segment_valid).
+
+  A vector element's access retains its vector's space even though its own
+  type loses it. An asm statement's register output stores through its original
+  lvalue's space, and a read/write output loads through the same space, in an
+  instruction row, an inline body or a helper; a flag output to an atomic object
+  keeps its atomic store. A memory asm operand passes its
+  offset to the template without adding a segment, as clang's does.
+  `tests/checker/programs/program-segments/` compares these native accesses
+  against clang, including independent expected/result spaces, aliases, helpers
+  of the same signature in different spaces, and asm register outputs.
+
+  The remaining boundaries are refused by name: a non-native atomic builtin's
+  access (including a 16-byte object or a library plan's pointer in a segment's
+  space, check_lower_segment_access); an asm output to a bit of a boolean vector
+  in a segment's space, which needs a vector read/insert/write; a non-flag asm
+  register output to an atomic object in a segment's space, which needs an
+  atomic store plan; an element of a
+  volatile vector; and an aggregate copy past 8 of the target's widest vector
+  registers (as clang stops on). Taking an address there is compiled. Any other
+  space's code is the default space's, as clang's.
 
   C23's spellings (`[[clang::address_space(1)]]` and the others) apply where
   a C23 type attribute does: after the specifiers or a pointer, to that type;
@@ -11153,9 +11572,36 @@ arguments against the function. The checker now gives these as clang does.
   (`check_program_emit_patchable`, both tiers' code) is the [object writer
   guide](object-writer-and-linker.md)'s "Patchable function entries".
 
-  The rest stay refused by name, where they apply: `format_matches` in either
-  syntax. Recognizing their
-  names does not supply their handlers.
+  `format_matches(archetype, index, "reference")` is retained in GNU and
+  scoped C23 syntax (#1447). Its first two arguments share `format`'s
+  archetype, parameter-index and string-parameter checks; its reference must
+  be a string literal, with parentheses and adjacent literal parts allowed.
+  Visible redeclarations inherit the contract; a changed explicit reference
+  is compared against the earlier declaration without changing diagnostics
+  for calls before it. New annotations retain inherited contracts for other
+  parameter indices or archetypes. A call checks each reference contract
+  before ordinary `format` argument checking, including when both attributes
+  annotate the same parameter. `c_check_format_matches.c` decomposes printf-family
+  references and call arguments into argument positions, exact conversion
+  widths, width/precision roles and privacy annotations. Literal scanning
+  uses masked byte batches and position ordering uses a stable radix pass.
+  Only attributed units allocate the contract table, and inherited copies
+  share its records. Changed references use the existing exceptional
+  redeclaration links so closed block scopes do not leak an annotation.
+
+  Comparisons preserve the specifier and reference-note locations through
+  concatenated and escaped strings. They diagnose incompatible conversions,
+  argument roles, sensitivity and arity, honor `-Wformat-signedness`, and
+  retain partial malformed-format comparisons where Clang does. Contradictory
+  repeated positions and mixed positional conventions drop the unusable
+  contract. An annotated function's format parameter supplies its reference
+  to ordinary printf-family argument checking in the body, including notes
+  back to the reference. Unknown forwarded parameters can receive a
+  `-Wmissing-format-attribute` suggestion under `-Wformat-nonliteral`; other
+  nonliteral arguments follow that warning's policy, and null arguments are
+  exempt. `tests/driver/format_matches/` compares complete diagnostics,
+  suppression, promotion, declaration visibility and deferred-body routes
+  against the pinned Clang oracle.
 - **Type arguments.** The attributes clang's `attributeIsTypeArgAttr` names
   (`preferred_type`, `vec_type_hint`, `iboutletcollection`, `preferred_name`,
   and C++'s `Owner`, `Pointer`, `contained_type` and
@@ -11550,8 +11996,8 @@ arguments against the function. The checker now gives these as clang does.
     declarator alone, and a TCB function's call clang declares implicitly
     with an error (C99 and later) has no `-Wtcb-enforcement` warning after
     it.
-    `diagnose_as_builtin`'s calls have no `-Wfortify-source` warnings, as no
-    call has.
+    Calls through `diagnose_as_builtin` still lack the annotated builtin’s
+    `-Wfortify-source` checks.
   - A bare tag declaration's C23 lists after its name (#1447,
     `check_input_tag_attributes`): a struct's or a union's, right after the
     name, are clang's parser's "an attribute list cannot appear here" at the

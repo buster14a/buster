@@ -26,6 +26,11 @@ frame slots. There is no IR and no liveness analysis. `src/buster/compiler/tier0
 - **Stack-clash protection** (#177's `-fstack-clash-protection`, `Tier0Function.probe_stack`): a reservation of a page
   or more, a realigned frame's and each `ALLOCA` touch every page below rsp before rsp passes it, with Tier 1's records
   ([the frame guide](tier1-frame.md)'s "Stack-clash protection on request").
+- **Indirect branch tracking** (#3570's `-fcf-protection=branch`, `Tier0Function.branch_tracking`): after its passes,
+  `tier0_mark_branches` inserts an `endbr64` right after each direct call of a function that returns twice
+  (`twice_symbols`) and at each label whose address the code takes, and makes each jump table's jump `notrack jmp`;
+  every index into the records moves with them. The entry's `endbr64` is the emission's ([the checker
+  guide](c-checker.md)'s "CET's protection").
 - **Tail calls** (#147's musttail): a `TAIL_CALL` calls its row as the function's return, its arguments where the
   function's own arrived, the frame released before a jump ("Tail calls", below).
 - **Symbols reached otherwise than directly** (#136's item 4): through their GOT slots (a shared library's data, and a
@@ -450,7 +455,7 @@ stack) and returns in st0; a struct of one returns in st0, and a struct of a `_C
   (`Tier0Frame.memory_area`: a slot per integer depth after the fixed slots, in a function with long double values). An entry
   loads its operands from their slots onto the x87 stack, computes, and stores its result into its slot, leaving the x87
   stack empty. Every F80 entry is deferred: emitted by `tier0_emit_x87` and counted by `tier0_count_x87`, an entry at a
-  time, as calls are. After emission, the bounded transfer pass below may keep a canonical single-use result across
+  time, as calls are. After emission, the bounded transfer pass below may keep single-use operands across
   consecutive entries; calls, joins and unsupported sequences retain the empty-stack convention.
 - **Its locals and parameters are objects** of 16 bytes aligned to 16, and its globals are reached through their
   addresses: there is no `GLOBAL`, `STORE_GLOBAL` or `SET_GLOBAL` of F80, and a front end reads a global with `LOAD` and
@@ -459,8 +464,10 @@ stack) and returns in st0; a struct of one returns in st0, and a struct of a `_C
   the value's slot: a front end's locals of the class, and its temporaries of it, objects of their own. A parameter's
   home is its incoming stack slot, whose place is a multiple of 16.
 - **Its constants** are an optional column of the function's (`x87_constants`, `x87_constant_count` values of two words:
-  the significand, then the sign and exponent), which `CONST F80` indexes. A constant is three immediate stores into its
-  slot.
+  the significand, then the sign and exponent), which `CONST F80` indexes. The object pipeline uses the same exact literal classifier as Tier 1.
+  A straight-line consumer loads its constant directly. A value that crosses a join or needs a writable home gets
+  a nonwaiting 16-byte copy into its private slot. Record-only callers can opt into the pool by setting
+  `pool_x87_constants` and resolving the corresponding `Tier0Code.literals` references.
 - **A function says whether it has long double values** (`Tier0Function.x87`: an entry of class F80, or a long double
   result), which its producer knows as it writes them. Only such a function has the slots, and only its compile looks
   for long double's entries: selection, measuring and the deferred entries' emitter are each written once with the flag
@@ -487,22 +494,16 @@ Each truncation restores the control word it changed, which the convention has c
 **Private transfers (#1387).** `tier0_x87_transfers` assigns a distinct token to each private F80 spill generation and
 counts its actual reloads through the typed stack's lifetimes. A destructive consumer admits a token only after one
 read; `DUP`, kept stores and values carried across labels or calls keep their homes when another use can follow.
-Arithmetic and widening conversions produce canonical results, and a copy or negation may carry that fact forward.
-Raw F80 loads, local-object reads and constant materialization retain their first transfer: their signaling-NaN and
-unsupported-encoding behavior is outside this optimization's proof. Deep-slot functions keep baseline emission.
+Deep-slot functions keep their memory homes.
 
-The shared `x87_transfer.c` planner examines regions of at most 64 records. It can replace a canonical private
-`fstpt` with `fld st(0)` and its sole subsequent `fldt` with `fstp st(0)` when that reload begins with the baseline x87
-stack empty. The two register copies preserve both original waiting points; one pair may be live, and the planner
-checks that intervening instructions never push physical depth past eight. Every arithmetic operation, source load,
-destination write and operand order stays in place. An independent symbolic replay validates the proposal before
-publication. Calls, control/environment operations, memory effects other than admitted x87 transfers, mandatory
-fences and unknown records end a region. Record counts and indices stay fixed, so entry rows, branches, relocations,
-separate scalar/vector measuring and frame metadata keep their existing contracts. A rejected plan or scratch
-allocation leaves the original records intact.
+The shared planner keeps a private store as a full-width `fst st(0)` and takes the value at its original reload
+with `fxch st(i)`. It checks the eight-register depth at every instruction and replays operand identities, memory
+accesses and the exit stack before accepting a region of up to 64 records. An unrepresentable order falls back to
+memory. Calls, control and environment operations, volatile accesses and unknown instructions bound the region.
+The record indices still name the original source and frame events.
 
 `test-tier0` checks direct destination stores, ordered subtraction/division chains, duplicate uses, both kinds of kept
-stores, raw-copy and fence fallbacks, and scalar/vector record equality. Native arithmetic fixtures compare all four
+stores, raw copies and fence boundaries, and scalar/vector record equality. Native arithmetic fixtures compare all four
 rounding modes and all three supported precision settings with explicit full-width C intermediates, including result
 bytes, exception flags, empty-stack state and preserved control words. A driver fixture also checks that a pending
 unmasked x87 exception does not trap at a literal before an intervening volatile store.
@@ -608,6 +609,9 @@ builtins on vectors, as on structs, call libatomic's generic functions.
   past the value's are then unspecified, as a narrow integer's register's are; a constant of zeros by `vpxord` and a
   store, any other by its words as immediates (`mov qword` of a sign-extended imm32, or two `mov dword`; a constant of
   4 bytes its word whole, of which its bytes are the low half); `DISCARD` and `JUMP_VALUE` nothing.
+- A vector `LOAD`, unary `X86` row and `SET` in sequence share the row's `VECTOR(0)` register when each width fits
+  the target. The load and store each access their own exact width. The entries use their ordinary slots when the
+  row or store is a branch target, or when any of the three entries needs a deep stack window.
 - **Calls pass and return them as aggregates,** as `__int128`'s: an argument is an object passed by its address
   (`argument_sizes` its bytes), a call's result comes back into its result object, and a function returns one by its
   object's address (`result_size`), each in one vector register whole as the convention places it (an XMM, YMM or ZMM
@@ -1494,6 +1498,12 @@ rbp for the rare deeper expressions. The floating one is xmm0 to xmm15.
 This is what beats clang -O0, which loads and stores every local at every use. The counting loop for `s += i` compiles
 to `xor edx, edx; xor ecx, ecx; mov eax, ecx; cmp eax, edi; jge; add edx, ecx; inc ecx; jmp`.
 
+With the experimental `--tier0-inline-shapes`, the inliner checks these same home-assignment passes on its speculative
+result and its expanded loop callees before accepting a splice (#2841). A surviving callee local referenced in a
+backward-edge range must retain a register home if it had one outlined. Otherwise it retries with loop callees kept
+out of line, still inlining straight-line wrappers. This leaves the allocator's ranking and the default splice
+unchanged; [the inlining design](tier0-inlining.md) records the check and the remaining runtime acceptance.
+
 **The frame pointer.** A function with any of the stack's kinds has one, which selection derives from its entries:
 
 - the prologue pushes rbp first and sets it to rsp, and rbp leaves the depth table (14 integer depths) and the homes;
@@ -1932,7 +1942,7 @@ Before the programs, checks of their own:
   rsp restored. Each must compile into valid records with deep entries, a frame pointer exactly in the
   cases that have one, the realigned frames published as such, write no callee-saved register that its prologue
   doesn't push (by
-  `x86_instructions_effects_scalar`), be encoded, and give this file's model of it natively on
+  `x86_instructions_effects`), be encoded, and give this file's model of it natively on
   six inputs.
 - **copies:**
   - `tier0_validate` must refuse a copy of no bytes or past 256, of a class, or from or to a constant, and take 256.

@@ -246,7 +246,14 @@ _Static_assert(BUSTER_TYPE_KIND_QUALIFIED == BUSTER_TYPE_KIND_ALIGNED + 1 && BUS
 // almost every function, has neither the bit nor the words, and is hashed, stored and compared as it was when the
 // convention was three flag bits, all of whose values were taken (#1447).
 #define BUSTER_TYPE_FLAG_FUNCTION_INFO 0x20
-#define BUSTER_TYPE_FLAG_FUNCTION_KEY (BUSTER_TYPE_FLAG_KEY | BUSTER_TYPE_FLAG_FUNCTION_INFO)
+// GNU noreturn is part of a function type. The same bit on a record denotes a flexible member.
+#define BUSTER_TYPE_FLAG_NORETURN 0x40
+// A function's written regparm count, including zero, is part of its canonical identity and ABI arrangement key.
+// Reuse the record-only transparent bit. One final parameter-range word holds count + 1; ordinary functions keep
+// their existing representation, and the convention, salt and Swift parameter words retain their offsets.
+#define BUSTER_TYPE_FLAG_FUNCTION_REGPARM 0x80
+#define BUSTER_TYPE_FUNCTION_FLAGS (BUSTER_TYPE_FLAG_KEY | BUSTER_TYPE_FLAG_NORETURN)
+#define BUSTER_TYPE_FLAG_FUNCTION_KEY (BUSTER_TYPE_FUNCTION_FLAGS | BUSTER_TYPE_FLAG_FUNCTION_INFO | BUSTER_TYPE_FLAG_FUNCTION_REGPARM)
 #define BUSTER_TYPE_FUNCTION_ABI_MASK 0xffu
 #define BUSTER_TYPE_FUNCTION_PARAMETER_ABIS 0x100u
 // A prototype's cfi_salt (#1447, clang's FunctionProtoType CFI salt, part of its type's identity): an id of the salt's
@@ -827,6 +834,10 @@ static __attribute__((unused)) TypeParameterABI type_parameter_abi(const TypeTab
 static __attribute__((unused)) bool type_function_has_parameter_abis(const TypeTable* table, TypeId function);
 static __attribute__((unused)) uint32_t type_function_salt(const TypeTable* table, TypeId function);
 static __attribute__((unused)) uint32_t type_function_extended_abi(const TypeTable* table, TypeId function);
+// Zero for no regparm attribute, otherwise its written count + 1 (1 through 7 on x86-64).
+static __attribute__((unused)) uint32_t type_function_regparm(const TypeTable* table, TypeId function);
+// Set that identity on a bare function type; the source declarator owns and reconstructs any wrappers.
+static __attribute__((unused)) TypeId type_function_set_regparm(TypeTable* table, TypeId function, uint32_t regparm);
 // The type without ALIGNED and QUALIFIED at its top: its base, with the type's qualifiers. The extended qualifiers it
 // drops are type_extended_qualifiers'.
 static __attribute__((unused)) TypeId type_strip_aligned(const TypeTable* table, TypeId type);
@@ -1674,8 +1685,8 @@ static uint64_t type_parameters_hash(const TypeId* parameters, uint32_t count)
     return type_hash_finish(hash);
 }
 
-// How many words a function's parameter range has (BUSTER_TYPE_FLAG_FUNCTION_INFO): its `count` parameters, and with the
-// flag its info word and its parameter ABIs' words.
+// How many words a function's parameter range has: its `count` parameters; with FUNCTION_INFO its info word and
+// parameter ABI words; and with FUNCTION_REGPARM its final written-count word.
 static uint64_t type_function_words(const TypeId* words, uint8_t flags, uint64_t count)
 {
     uint64_t result = count;
@@ -1684,6 +1695,7 @@ static uint64_t type_function_words(const TypeId* words, uint8_t flags, uint64_t
         const bool abis = (words[count] & BUSTER_TYPE_FUNCTION_PARAMETER_ABIS) != 0;
         result += 1 + (abis ? (count + BUSTER_TYPE_PARAMETER_ABIS_PER_WORD - 1) / BUSTER_TYPE_PARAMETER_ABIS_PER_WORD : 0);
     }
+    result += (flags & BUSTER_TYPE_FLAG_FUNCTION_REGPARM) != 0 ? 1u : 0u;
     return result;
 }
 
@@ -1961,7 +1973,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         const TypeId result_type = type_strip_aligned(table, base);
         const uint8_t result_kind = type_kind(table, result_type);
         const bool prototype = (flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
-        const bool info = (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && extent <= UINT32_MAX;
+        const bool range = extent <= UINT32_MAX && (parameters != NULL || (extent == 0 && (flags & (BUSTER_TYPE_FLAG_FUNCTION_INFO | BUSTER_TYPE_FLAG_FUNCTION_REGPARM)) == 0));
+        const bool info = range && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0;
         const uint32_t word = info ? parameters[extent] : TYPE_FUNCTION_ABI_SYSV;
         const uint32_t abi = word & BUSTER_TYPE_FUNCTION_ABI_MASK & ~TYPE_FUNCTION_ABI_KEEPS_REGISTERS;
         const bool abi_valid = type_function_abi_valid(word & BUSTER_TYPE_FUNCTION_ABI_MASK);
@@ -1970,8 +1983,11 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         // one key; and a parameter ABI's value is one of TypeParameterABI's, none past the parameters.
         // (A prototype's cfi_salt in the bits above them, #1447.)
         const uint32_t salt = word >> BUSTER_TYPE_FUNCTION_SALT_SHIFT;
-        bool words_valid = !info || (word != TYPE_FUNCTION_ABI_SYSV && (salt == 0 || prototype));
-        const uint64_t abi_words = info ? type_function_words(parameters, flags, extent) - extent - 1 : 0;
+        bool words_valid = range && (!info || (word != TYPE_FUNCTION_ABI_SYSV && (salt == 0 || prototype)));
+        const uint64_t abi_words = info ? type_function_words(parameters, flags & (uint8_t)~BUSTER_TYPE_FLAG_FUNCTION_REGPARM, extent) - extent - 1 : 0;
+        const bool regparm = (flags & BUSTER_TYPE_FLAG_FUNCTION_REGPARM) != 0;
+        const uint64_t regparm_word = extent + (info ? 1u + abi_words : 0);
+        words_valid = words_valid && (!regparm || (parameters[regparm_word] != 0 && parameters[regparm_word] <= 7));
         bool any = false;
         for (uint64_t i = 0; words_valid && i < abi_words; i += 1)
         {
@@ -2896,6 +2912,62 @@ static uint32_t type_function_extended_abi(const TypeTable* table, TypeId functi
     return abi == TYPE_FUNCTION_ABI_INVALID ? (uint32_t)abi : (uint32_t)abi | type_function_salt(table, function) << BUSTER_TYPE_FUNCTION_SALT_SHIFT;
 }
 
+static uint32_t type_function_regparm(const TypeTable* table, TypeId function)
+{
+    uint32_t result = 0;
+    if (type_is_valid(table, function))
+    {
+        const TypeId stripped = type_strip_aligned(table, function);
+        const uint32_t index = type_index(stripped);
+        const uint8_t flags = table->types.flags[index];
+        if (type_kind(table, stripped) == BUSTER_TYPE_KIND_FUNCTION && (flags & BUSTER_TYPE_FLAG_FUNCTION_REGPARM) != 0)
+        {
+            const TypeId* words = table->parameters.type + table->types.index[index];
+            result = words[type_function_words(words, flags, table->types.extent[index]) - 1];
+        }
+    }
+    return result;
+}
+
+static TypeId type_function_set_regparm(TypeTable* table, TypeId function, uint32_t regparm)
+{
+    TypeId result = 0;
+    const bool valid = type_is_valid(table, function) && type_kind(table, function) == BUSTER_TYPE_KIND_FUNCTION && type_qualifiers(function) == 0 && regparm <= 7;
+    if (!valid)
+    {
+        type_set_error(table, TYPE_ERROR_OPERAND);
+    }
+    else if (type_function_regparm(table, function) == regparm)
+    {
+        result = function;
+        type_set_error(table, TYPE_ERROR_NONE);
+    }
+    else
+    {
+        Scratch scratch = scratch_begin(0);
+        const uint32_t index = type_index(type_strip_aligned(table, function));
+        const uint8_t flags = table->types.flags[index] & (BUSTER_TYPE_FLAG_FUNCTION_KEY & (uint8_t)~BUSTER_TYPE_FLAG_FUNCTION_REGPARM);
+        const uint32_t count = (uint32_t)table->types.extent[index];
+        const TypeId returned = table->types.base[index];
+        const TypeId* old = table->parameters.type + table->types.index[index];
+        const uint64_t words = type_function_words(old, flags, count);
+        TypeId* parameters = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, TypeId, words + 1);
+        if (parameters != NULL)
+        {
+            memcpy(parameters, old, words * sizeof(TypeId));
+            parameters[words] = regparm;
+            const uint8_t changed = flags | (regparm != 0 ? BUSTER_TYPE_FLAG_FUNCTION_REGPARM : 0);
+            result = type_find_or_add(table, BUSTER_TYPE_KIND_FUNCTION, changed, returned, count, parameters) << BUSTER_TYPE_INDEX_SHIFT;
+        }
+        else
+        {
+            type_set_error(table, TYPE_ERROR_FULL);
+        }
+        scratch_end(scratch);
+    }
+    return result;
+}
+
 static bool type_function_has_parameter_abis(const TypeTable* table, TypeId function)
 {
     bool result = false;
@@ -2940,7 +3012,7 @@ static TypeId type_function_full(TypeTable* table, TypeId result_type, const Typ
     }
     // (The convention in the low byte, a prototype's cfi_salt above BUSTER_TYPE_FUNCTION_SALT_SHIFT, #1447.)
     const uint32_t salt = (uint32_t)abi >> BUSTER_TYPE_FUNCTION_SALT_SHIFT;
-    const bool valid = (flags & ~BUSTER_TYPE_FLAG_KEY) == 0 && type_function_abi_valid((uint32_t)abi & BUSTER_TYPE_FUNCTION_ABI_MASK) &&
+    const bool valid = (flags & ~BUSTER_TYPE_FUNCTION_FLAGS) == 0 && type_function_abi_valid((uint32_t)abi & BUSTER_TYPE_FUNCTION_ABI_MASK) &&
                        ((uint32_t)abi & BUSTER_TYPE_FUNCTION_PARAMETER_ABIS) == 0 && (salt == 0 || (flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0) &&
                        (count == 0 || parameters != 0) && abis_valid;
     const bool info = abi != TYPE_FUNCTION_ABI_SYSV || any;
@@ -3038,6 +3110,33 @@ static TypeId type_function_like(TypeTable* table, TypeId result_type, const Typ
     else
     {
         result = type_function_full(table, result_type, parameters, count, flags, abi, 0);
+    }
+    const uint32_t regparm = type_function_regparm(table, model);
+    result = result != 0 && regparm != 0 ? type_function_set_regparm(table, result, regparm) : result;
+    return result;
+}
+
+// The call designator may still be a function lvalue or may have decayed to a pointer.
+static __attribute__((unused)) bool type_callee_noreturn(const TypeTable* table, TypeId type)
+{
+    TypeId function = type_strip_aligned(table, type);
+    if (type_kind(table, function) == BUSTER_TYPE_KIND_POINTER)
+    {
+        function = type_strip_aligned(table, type_element(table, function));
+    }
+    return type_kind(table, function) == BUSTER_TYPE_KIND_FUNCTION && (table->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_NORETURN) != 0;
+}
+
+static __attribute__((unused)) TypeId type_function_set_noreturn(TypeTable* table, TypeId function, bool noreturn)
+{
+    const uint8_t flags = table->types.flags[type_index(function)] & BUSTER_TYPE_FUNCTION_FLAGS;
+    TypeId result = function;
+    if (((flags & BUSTER_TYPE_FLAG_NORETURN) != 0) != noreturn)
+    {
+        uint32_t count = 0;
+        const TypeId* parameters = type_parameters(table, function, &count);
+        const uint8_t changed = flags ^ BUSTER_TYPE_FLAG_NORETURN;
+        result = type_function_like(table, type_return(table, function), parameters, count, changed, type_function_abi_kind(table, function), function);
     }
     return result;
 }
@@ -3781,12 +3880,38 @@ static uint32_t type_lookup_member_scalar(const TypeTable* table, TypeId record,
     return type_lookup_member_with(table, record, name, offset, qualifiers, true);
 }
 
-// The walk: depth first, in declaration order, with an explicit stack of the anonymous members still to search, as clang's
-// lookup through anonymous structs and unions finds the first member with the name: for a record whose index didn't fit,
-// and as the tests' oracle. It enters each record once, however many anonymous members hold it: a record entered before
-// and searched to its end has no member with the name. The records entered are a sparse set over type indices, which
-// nothing clears: `entered` lists them, and `places` gives each its place in the list, where an index that isn't entered
-// has whatever value, never pointing at it.
+// Skip ordinary members that cannot match. Anonymous fields remain in declaration order with direct hits.
+static inline uint32_t type_lookup_next_candidate(const TypeTable* table, uint32_t begin, uint32_t end, uint32_t name)
+{
+    const __m512i wanted = _mm512_set1_epi32((int)name);
+    while (begin < end)
+    {
+        const uint32_t count = end - begin;
+        const __mmask16 live = count >= 16 ? UINT16_MAX : (__mmask16)((1u << count) - 1);
+        const __m512i names = _mm512_maskz_loadu_epi32(live, table->members.name + begin);
+        const __mmask16 direct = _mm512_cmpeq_epi32_mask(names, wanted);
+        const __mmask16 unnamed = _mm512_mask_cmpeq_epi32_mask(live, names, _mm512_setzero_si512());
+        __mmask16 possible = direct;
+        if (unnamed != 0)
+        {
+            const __m128i flags = _mm_maskz_loadu_epi8(unnamed, table->members.flags + begin);
+            possible |= unnamed & ~_mm_test_epi8_mask(flags, _mm_set1_epi8(BUSTER_TYPE_MEMBER_BIT_FIELD));
+        }
+        if (possible != 0)
+        {
+            return begin + (uint32_t)__builtin_ctz(possible);
+        }
+        if (count <= 16)
+        {
+            break;
+        }
+        begin += 16;
+    }
+    return end;
+}
+
+// Search in declaration order when the record's index did not fit. Keep pending siblings on a stack and visit
+// each nonleaf type once. A small, unindexed child has no anonymous records and fits in the existing name scan.
 static uint32_t type_lookup_walk(const TypeTable* table, TypeId record, uint32_t name, uint64_t* offset, uint32_t* qualifiers)
 {
     typedef struct TypeMemberFrame TypeMemberFrame;
@@ -3797,73 +3922,122 @@ static uint32_t type_lookup_walk(const TypeTable* table, TypeId record, uint32_t
         uint32_t qualifiers;
         uint64_t offset;
     };
-    Scratch scratch = scratch_begin(0);
     const TypeId root = type_strip_aligned(table, record);
     const uint8_t kind = type_kind(table, root);
     const bool searching = name != 0 && (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION);
-    // A frame for each record entered, at most one a tag.
-    const uint32_t room = table->tags.count;
-    TypeMemberFrame* stack = searching ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, TypeMemberFrame, room) : 0;
-    uint32_t* entered = stack != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, room) : 0;
-    uint32_t* places = entered != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, table->types.count) : 0;
-    uint32_t result = searching && places == 0 ? BUSTER_TYPE_MEMBER_UNKNOWN : 0;
-    uint32_t depth = 0;
-    uint32_t count = 0;
-    uint64_t found_offset = 0;
-    uint32_t found_qualifiers = 0;
-    if (searching && result == 0)
+    if (!searching)
     {
-        const uint32_t index = type_index(root);
-        const uint32_t tag = table->types.index[index];
-        places[index] = count;
-        entered[count++] = index;
-        stack[depth++] = (TypeMemberFrame){
-            .next = table->tags.member_begin[tag],
-            .end = table->tags.member_begin[tag] + table->tags.member_count[tag],
-            .qualifiers = type_qualifiers(root),
-            .offset = 0,
-        };
+        *offset = 0;
+        *qualifiers = 0;
+        return 0;
     }
-    while (result == 0 && depth != 0)
+    const uint32_t root_tag = table->types.index[type_index(root)];
+    const uint32_t root_end = table->tags.member_begin[root_tag] + table->tags.member_count[root_tag];
+    const uint32_t first = type_lookup_next_candidate(table, table->tags.member_begin[root_tag], root_end, name);
+    if (first == root_end || table->members.name[first] == name)
     {
-        TypeMemberFrame* top = &stack[depth - 1];
-        if (top->next == top->end)
+        const bool found = first != root_end;
+        *offset = found ? table->members.offset[first] : 0;
+        *qualifiers = found ? type_qualifiers(root) : 0;
+        return found ? first : 0;
+    }
+    // Eight type indices fit in one register. Larger walks use the sparse set indexed by type.
+    enum { LOCAL_TAGS = 8 };
+    TypeMemberFrame local_stack[LOCAL_TAGS];
+    uint32_t local_seen[LOCAL_TAGS] = {type_index(root)};
+    TypeMemberFrame* stack = local_stack;
+    uint32_t* seen = local_seen;
+    uint32_t* places = NULL;
+    Scratch scratch = {0};
+    uint32_t depth = 0;
+    uint32_t seen_count = 1;
+    TypeMemberFrame current = {.next = first, .end = root_end, .qualifiers = type_qualifiers(root)};
+    uint32_t member = first;
+    uint32_t result = 0;
+    for (;;)
+    {
+        if (member == current.end)
         {
-            depth -= 1;
+            if (depth == 0)
+            {
+                break;
+            }
+            current = stack[--depth];
+        }
+        else if (table->members.name[member] == name)
+        {
+            result = member;
+            current.offset += table->members.offset[member];
+            break;
         }
         else
         {
-            const uint32_t member = top->next++;
-            const uint64_t member_offset = top->offset + table->members.offset[member];
-            if (table->members.name[member] == name)
+            current.next = member + 1;
+            const TypeId inner = type_strip_aligned(table, table->members.type[member]);
+            const uint8_t kind = type_kind(table, inner);
+            if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION)
             {
-                result = member;
-                found_offset = member_offset;
-                found_qualifiers = top->qualifiers;
-            }
-            else if (type_lookup_anonymous(table, member) != 0)
-            {
-                const TypeId inner = type_strip_aligned(table, table->members.type[member]);
                 const uint32_t index = type_index(inner);
-                const bool seen = places[index] < count && entered[places[index]] == index;
-                if (!seen)
+                const uint32_t tag = table->types.index[index];
+                const uint32_t begin = table->tags.member_begin[tag];
+                const uint32_t size = table->tags.member_count[tag];
+                if (table->tags.lookup[tag] == 0)
                 {
-                    const uint32_t tag = table->types.index[index];
-                    places[index] = count;
-                    entered[count++] = index;
-                    stack[depth++] = (TypeMemberFrame){
-                        .next = table->tags.member_begin[tag],
-                        .end = table->tags.member_begin[tag] + table->tags.member_count[tag],
-                        .qualifiers = top->qualifiers | type_qualifiers(inner),
-                        .offset = member_offset,
-                    };
+                    result = type_lookup_scan(table->members.name, begin, size, name);
+                    if (result != 0)
+                    {
+                        current.offset += table->members.offset[member] + table->members.offset[result];
+                        current.qualifiers |= type_qualifiers(inner);
+                        break;
+                    }
+                }
+                else
+                {
+                    const bool visited = places != NULL ? places[index] < seen_count && seen[places[index]] == index :
+                                         _mm256_cmpeq_epi32_mask(_mm256_loadu_si256((const __m256i*)local_seen), _mm256_set1_epi32((int)index)) != 0;
+                    if (!visited)
+                    {
+                        if (seen_count == LOCAL_TAGS && places == NULL)
+                        {
+                            scratch = scratch_begin(0);
+                            stack = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, TypeMemberFrame, table->tags.count);
+                            seen = stack != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, table->tags.count) : NULL;
+                            places = seen != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, table->types.count) : NULL;
+                            if (places == NULL)
+                            {
+                                result = BUSTER_TYPE_MEMBER_UNKNOWN;
+                                break;
+                            }
+                            memcpy(stack, local_stack, depth * sizeof(*stack));
+                            memcpy(seen, local_seen, sizeof(local_seen));
+                            _mm256_i32scatter_epi32(places, _mm256_loadu_si256((const __m256i*)local_seen), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), 4);
+                        }
+                        if (places != NULL)
+                        {
+                            places[index] = seen_count;
+                        }
+                        seen[seen_count++] = index;
+                        if (current.next < current.end)
+                        {
+                            stack[depth++] = current;
+                        }
+                        current.next = begin;
+                        current.end = begin + size;
+                        current.offset += table->members.offset[member];
+                        current.qualifiers |= type_qualifiers(inner);
+                    }
                 }
             }
         }
+        member = type_lookup_next_candidate(table, current.next, current.end, name);
     }
-    scratch_end(scratch);
-    *offset = found_offset;
-    *qualifiers = found_qualifiers;
+    if (scratch.arena != NULL)
+    {
+        scratch_end(scratch);
+    }
+    const bool found = result != 0 && result != BUSTER_TYPE_MEMBER_UNKNOWN;
+    *offset = found ? current.offset : 0;
+    *qualifiers = found ? current.qualifiers : 0;
     return result;
 }
 
@@ -5508,7 +5682,7 @@ static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right
         // The conventions are the same; and two prototypes' parameter ABIs too, which an old-style declaration's type hasn't
         // (clang's mergeFunctionTypes takes it with any).
         // Two prototypes' cfi_salts are the same too (#1447).
-        result = result && type_function_abi_kind(table, l) == type_function_abi_kind(table, r) &&
+        result = result && type_function_abi_kind(table, l) == type_function_abi_kind(table, r) && type_function_regparm(table, l) == type_function_regparm(table, r) &&
                  (!(left_prototype && right_prototype) || (type_parameter_abis_equal(table, l, r) && type_function_salt(table, l) == type_function_salt(table, r)));
         *leaf = false;
     }
@@ -5675,7 +5849,8 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
     const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
     return inside && type_qualifiers(l) == type_qualifiers(r) && kind == types->kind[ri] && type_key_flags(kind, types->flags[li]) == type_key_flags(kind, types->flags[ri]) &&
            types->extent[li] == types->extent[ri] && (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION || kind == BUSTER_TYPE_KIND_ATOMIC) &&
-           (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) && type_parameter_abis_equal(table, l, r)));
+           (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) && type_parameter_abis_equal(table, l, r) &&
+                                                 type_function_regparm(table, l) == type_function_regparm(table, r)));
 }
 
 // Whether two types have one canonical type (clang's, without typedefs): the same TypeId, or the same structure once
@@ -5914,8 +6089,10 @@ static TypeId type_merge_finish(TypeTable* table, TypeId left, TypeId right, con
         const uint8_t right_flags = table->types.flags[type_index(r)];
         const bool left_prototype = (left_flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
         const bool right_prototype = (right_flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
-        bool all_left = type_answer_yes(type_canonical_compare(table, merged, table->types.base[type_index(l)], canonical, arena), &full);
-        bool all_right = !full && type_answer_yes(type_canonical_compare(table, merged, table->types.base[type_index(r)], canonical, arena), &full);
+        // A redeclaration inherits a noreturn function type in either order.
+        const uint8_t noreturn = (left_flags | right_flags) & BUSTER_TYPE_FLAG_NORETURN;
+        bool all_left = (left_flags & BUSTER_TYPE_FLAG_NORETURN) == noreturn && type_answer_yes(type_canonical_compare(table, merged, table->types.base[type_index(l)], canonical, arena), &full);
+        bool all_right = (right_flags & BUSTER_TYPE_FLAG_NORETURN) == noreturn && !full && type_answer_yes(type_canonical_compare(table, merged, table->types.base[type_index(r)], canonical, arena), &full);
         uint32_t count = 0;
         const TypeId* left_parameters = type_parameters(table, l, &count);
         const TypeId* right_parameters = type_parameters(table, r, &count);
@@ -5946,17 +6123,17 @@ static TypeId type_merge_finish(TypeTable* table, TypeId left, TypeId right, con
         }
         else if (left_prototype && right_prototype)
         {
-            result = type_function_like(table, merged, results + 1, count, left_flags & BUSTER_TYPE_FLAG_KEY, type_function_abi_kind(table, l), l);
+            result = type_function_like(table, merged, results + 1, count, (left_flags & BUSTER_TYPE_FLAG_KEY) | noreturn, type_function_abi_kind(table, l), l);
         }
         else if (left_prototype || right_prototype)
         {
             const TypeId prototype = left_prototype ? l : r;
             const TypeId* parameters = type_parameters(table, prototype, &count);
-            result = type_function_like(table, merged, parameters, count, table->types.flags[type_index(prototype)] & BUSTER_TYPE_FLAG_KEY, type_function_abi_kind(table, prototype), prototype);
+            result = type_function_like(table, merged, parameters, count, (table->types.flags[type_index(prototype)] & BUSTER_TYPE_FLAG_KEY) | noreturn, type_function_abi_kind(table, prototype), prototype);
         }
         else
         {
-            result = type_function_abi(table, merged, 0, 0, 0, type_function_abi_kind(table, l));
+            result = type_function_like(table, merged, 0, 0, noreturn, type_function_abi_kind(table, l), l);
         }
     }
     if (full)
@@ -6706,7 +6883,7 @@ static void type_print_after_kind(TypePrinter* printer, TypeId type)
         type_print_push(printer, BUSTER_TYPE_PRINT_RESTORE, type, printer->empty, false, 0);
         printer->empty = false;
         type_print_push(printer, BUSTER_TYPE_PRINT_AFTER, base, false, false, printer->step + 1);
-        if (type_function_abi_kind(table, type) != TYPE_FUNCTION_ABI_SYSV)
+        if (type_function_abi_kind(table, type) != TYPE_FUNCTION_ABI_SYSV || type_function_regparm(table, type) > 1)
         {
             type_print_push(printer, BUSTER_TYPE_PRINT_FUNCTION_ABI, type, false, false, 0);
         }
@@ -6950,6 +7127,13 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
         if (abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && type_function_keeps_registers(table, frame.type))
         {
             type_print_text(printer, " __attribute__((no_caller_saved_registers))");
+        }
+        const uint32_t regparm = type_function_regparm(table, frame.type);
+        if (regparm > 1)
+        {
+            type_print_text(printer, " __attribute__((regparm (");
+            type_print_number(printer, regparm - 1);
+            type_print_text(printer, ")))");
         }
     }
     else if (frame.operation == BUSTER_TYPE_PRINT_ATOMIC_END)

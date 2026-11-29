@@ -369,6 +369,7 @@ struct CheckConversion
 
 typedef struct CheckAction CheckAction;
 typedef struct CheckVectorMember CheckVectorMember;
+typedef struct CheckVectorCall CheckVectorCall;
 struct CheckConstValues;
 
 // What an action read of its source position (#1050): each tag whose completion it asked about, with the answer (bit i of
@@ -395,12 +396,19 @@ struct CheckAction
     // IdentId for MEMBER/ARROW; opaque node identity for a newly produced evaluation fault.
     uint32_t member;
     uint32_t node;
+    // Zero selects the direct, nullable vector_member. Otherwise vector_members borrows this many sorted records,
+    // kept live and unchanged through the action/batch; only an extended-vector arrow searches them (#2278).
+    uint32_t vector_member_count;
     const CheckValue* arguments;
     uint32_t argument_count;
     // Optional argument-conversion output with argument_count writable records. Required for CALL with arguments.
     CheckConversion* argument_conversions;
     CheckContext context;
-    const CheckVectorMember* vector_member;
+    union
+    {
+        const CheckVectorMember* vector_member;
+        const CheckVectorCall* vector_members;
+    };
     // Optional: where the action records the answers it read of the source position, which only the checker's memoized
     // transitions ask for (c_check_transitions.c). Null records nothing.
     CheckActionGuards* guards;
@@ -2155,6 +2163,19 @@ static TypeId check_action_pointer_common(TypeTable* table, const CheckValue* le
             {
                 check_action_diagnose(result, CHECK_DIAG_RESOURCE, 0);
             }
+        }
+    }
+    // A conditional call only has the type contract if both alternatives have it. A null
+    // pointer constant takes the other operand's type unchanged.
+    if (common != 0 && action->op == CHECK_OP_CONDITIONAL && lp && rp && type_callee_noreturn(table, common) &&
+        !check_action_null(table, left, action->context.extensions) && !check_action_null(table, right, action->context.extensions) &&
+        !(type_callee_noreturn(table, left->type) && type_callee_noreturn(table, right->type)))
+    {
+        const TypeId function = type_function_set_noreturn(table, type_element(table, common), false);
+        common = function != 0 ? type_pointer(table, function) : 0;
+        if (common == 0)
+        {
+            check_action_diagnose(result, CHECK_DIAG_RESOURCE, 0);
         }
     }
     return common;
