@@ -364,9 +364,15 @@ resolve. `tape_cc_pairs_of` now classes a whole window at each refill, 64 tokens
 the byte it loads.
 
 **What an instruction and a misprediction are worth.** Between the first and last rows 5.41 M instructions and
-17.7 K mispredictions went and 1.4 M cycles with them: 0.26 cycles an instruction where a misprediction is put at 18,
-which is what the profile-guided build said too. The generator's 66.6 M instructions are then about 17 M of its
-cycles and its 516 K mispredictions (two thirds of the compile's, by the branch records below) 9 M.
+17.7 K mispredictions went and 1.4 M cycles with them. Builds that move both together cannot price them apart: this
+page first read them as 0.26 cycles an instruction and 18 a misprediction, a pair that accounts for 25 M of the
+generator's 32 M cycles. [The same statements compiled in another order](tape-columns.md#order-without-stamps) move
+the mispredictions alone, and price one at 46 to 52 cycles and an instruction at about 0.17, which do add up: the
+generator's 66.6 M instructions are about 11 M of its cycles and its mispredictions (420 K when it runs alone on the
+stream; two thirds of the compile's by the branch records below) some 20 M. Neither is one price, though. An
+instruction added to a straight line can cost nothing, and so can a misprediction taken out of a test: the
+paragraph on selects below has 21.5 K of them gone for 2 M instructions more and the same cycles. The mispredictions
+that cost are the dispatch jumps'.
 
 **The instructions have no center.** By source line over the whole stream, the largest is `tape_cc_peek`'s load,
 2.8 M (4%), then a type's class, 2.2 M on two lines, a closing parenthesis where the loop inlines it, 1.3 M, the
@@ -421,6 +427,30 @@ statements cost 1 M cycles in all, less than the lookup's 1.5 M; with every fami
 conditions, calls, declarations, some 24 K statements) and code that emits each directly, the saving is at best
 2 M cycles against a lookup of 0.75 to 1.5 M.
 
+**Selects for the tests that follow no pattern: built, and worth nothing.** After the columns' price of a
+misprediction, the conditional branches the records name looked like 4 M cycles: `tape_cc_load_into`'s test for a
+local (3.0% of the compile's mispredictions; the kind of an argument is news each time), the member table's "found
+yet?" (1.9%) and the rehash at its growth (1.7%), a scope's undo loop (1.1%), and in the lexer a name longer than 16
+bytes (3.3%) and the token copy's last turn (1.4%). Each was made a select or an unrolled masked step (the record's
+`selects.patch`; not in the tree), with the objects unchanged, and timed at eight placements of the code, 16
+readings a build:
+
+| | user cycles, mean (least to most) | instructions | mispredicted |
+| --- | ---: | ---: | ---: |
+| `4d6d00b3e`, in each of the three sweeps | 64.38 to 64.44 M (64.04 to 65.10) | 160.97 M | 771.6 K |
+| the load's memory operand and its constant both made and one kept; the member in either of two slots; four masked undo steps | 64.49 M (64.30 to 65.10) | 166.00 M | 750.9 K |
+| the lean forms: one line for a local and a register's operand, two masked undo steps, the rehash by a compress, the copy 64 tokens a step | 64.42 M (64.09 to 65.02) | 163.01 M | 750.1 K |
+| the lean forms but the copy's, and the long name's compare for every name | 66.12 M (65.86 to 66.41) | 168.30 M | 746.0 K |
+
+21.5 K mispredictions fewer, 2.0 M instructions more, and the cycles where they were. These tests resolve at once
+from values already in registers, with a few instructions of wrong path behind them; a miss of theirs costs a
+fraction of what a dispatch jump's does, and the selects' instructions, which run beside the rest, cost a fraction
+of the average too. The lexer's long names are the other lesson: its name loop runs for about a million names a
+`sqlite3.c`, and five or six instructions more for each (some 5.5 M) cost 1.7 M cycles, for a jump the records
+give 26 K misses. And one placement says nothing at this size: a build's cycles span 1% over eight offsets of the same code,
+and two builds of these changes read 0.13 M better and 0.36 M worse than the base at the default one, both within
+0.1 M of it over the eight.
+
 
 ## What is left to take out
 
@@ -429,8 +459,8 @@ round's head (64.6 to 65.2 M the user's, 4.8 M the kernel's).
 
 | | M cycles | how |
 | --- | ---: | --- |
-| the generator's instructions (66.6 M, about 17 M cycles) | 1 to 2 | more of what its round did, at 0.26 cycles an instruction: the expression's entry and exit and the statement loop (some 130 instructions of every expression statement), a call's arguments, a condition's compare and jump (`if (x == 5)` is 550), a member's load. Each is 1 to 2 M instructions; there is no larger piece |
-| the generator's mispredictions (516 K: about 9 M cycles at 18 each, some 20 M at the 46 to 52 that [changing only the statements' order](tape-columns.md#order-without-stamps) measures) | none found | they are one decision a token on tokens that are news, and they are not in the common statements: one jump a statement on its whole shape, built for 25 shapes and 7,337 statements, left the count where it was and cost 1.5 M cycles for its lookup ("The generator's round"). What is mispredicted is in the uncommon half of the tokens. Sorted by shape, the expression statements and conditions lose half of theirs and 30 to 36% of their cycles, the ones that occur once included; sorting them, a column of bindings and gathering the code cost as much |
+| the generator's instructions (66.6 M, about 11 M cycles) | about 1 | more of what its round did, at 0.17 cycles an instruction: the expression's entry and exit and the statement loop (some 130 instructions of every expression statement), a call's arguments, a condition's compare and jump (`if (x == 5)` is 550), a member's load. Each is 1 to 2 M instructions; there is no larger piece |
+| the generator's mispredictions (516 K: about 9 M cycles at 18 each, some 20 M at the 46 to 52 that [changing only the statements' order](tape-columns.md#order-without-stamps) measures) | none found | they are one decision a token on tokens that are news, and they are not in the common statements: one jump a statement on its whole shape, built for 25 shapes and 7,337 statements, left the count where it was and cost 1.5 M cycles for its lookup ("The generator's round"). What is mispredicted is in the uncommon half of the tokens. Sorted by shape, the expression statements and conditions lose half of theirs and 30 to 36% of their cycles, the ones that occur once included; sorting them, a column of bindings and gathering the code cost as much. The tests that follow no pattern (an operand's kind, the member table's probes, a scope's undo) are 21.5 K of them and worth nothing: selects took them out and the cycles stayed |
 | the front's lexer (13 M: about 300 instructions a block of text, 21 cycles a name) | 4 to 6 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare |
 | a directive's line (the line lexer is 2.4 M for 7,666 calls, about 320 cycles each whatever the line's length; 4,382 are left now that a paste's name doesn't call it) | 1 | a lighter reader for a short line |
 | skipped groups (2.9 M for 3.48 MB) | 0.3 | of the 24,183 skipped blocks that still take every mask, 13.7 K hold a comment's edge or follow one, 5.7 K a `#`, and 2.8 K only quotes: the last are all a cheaper path could take |
@@ -443,10 +473,10 @@ no parameter (lexing their 51,035 tokens costs about what cutting the lexer's bl
 block lexer's mask moves (46 moves between mask and general registers in `front_lex_text` for 45 compares; the few
 that mask logic could save are 3% of a block's instructions).
 
-That is 8 to 11 M of today's 69.5 M, which would put the compile near 10.7 to 11.2 ms, 0.85 to 0.9 GB/s. The
+That is 7.5 to 9.5 M of today's 69.5 M, which would put the compile near 11.0 to 11.3 ms, about 0.85 GB/s. The
 budget at the top (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its
 mispredictions, and the generator's round says how far tuning is from that: a table took 2 to 5% of the
-generator's instructions each time, an instruction is a quarter of a cycle, and the mispredictions are neither the
+generator's instructions each time, an instruction is a sixth of a cycle, and the mispredictions are neither the
 predictor's to fix nor the common statements' to give up. A quarter of C's tokens are not predictable from what
 came before them, and the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that
 decides at each token. The honest reading is that **one core's reach with this shape is about 0.9 to 1 GB/s** for
