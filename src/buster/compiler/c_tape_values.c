@@ -27,6 +27,11 @@
 #define BUSTER_TAPE_VALUE_WIDE_SIGNED 0x02u
 
 // Condition codes past the instruction set's: a condition known at compile time, in a FLAGS value.
+// The general classes whose store is one instruction without a prefix: every one but _Bool (a conversion) and the
+// 16-bit ones (an operand-size prefix).
+#define BUSTER_TAPE_CLASSES_PLAIN_STORE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U32) | \
+                                         BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
+
 #define BUSTER_TAPE_CC_TRUE 16u
 #define BUSTER_TAPE_CC_FALSE 17u
 
@@ -257,68 +262,83 @@ static __attribute__((noinline)) void tape_cc_flags_to_reg(TapeCC* cc, TapeValue
 }
 
 // A scalar value of a general class in a general register (its class unchanged). The value has decayed.
+// (Six of ten are a local, sqlite3.c's 56,547: its load is its class's row with rbp for a base, which needs no look
+// at the operand's form; the others take the switch.)
 static void tape_cc_to_reg(TapeCC* cc, TapeValue* v, uint32_t cls)
 {
-    switch (v->kind)
+    const uint32_t load = tape_x_load_ops[cls];
+    if (v->kind == TAPE_VALUE_LOCAL && (load & 0x0600u) == 0)
     {
-        case TAPE_VALUE_REG:
-            if (__builtin_expect(v->flags != 0, 0) && tape_class_in(cls, BUSTER_TAPE_CLASSES_NARROW))
+        const uint32_t reg = tape_cc_gp_alloc(cc);
+        tape_x_rb_plain(cc, load, reg, TAPE_RBP, v->disp);
+        v->kind = TAPE_VALUE_REG;
+        v->reg = (uint8_t)reg;
+        v->index = 0;
+        v->flags = 0;
+    }
+    else
+    {
+        switch (v->kind)
+        {
+            case TAPE_VALUE_REG:
+                if (__builtin_expect(v->flags != 0, 0) && tape_class_in(cls, BUSTER_TAPE_CLASSES_NARROW))
+                {
+                    tape_cc_clean(cc, v, cls);
+                }
+                break;
+            case TAPE_VALUE_IMM:
             {
-                tape_cc_clean(cc, v, cls);
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                const int64_t value = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE) ? v->imm : (int64_t)(uint32_t)v->imm;
+                tape_x_mov_ri(cc, reg, value, false);
+                v->kind = TAPE_VALUE_REG;
+                v->reg = (uint8_t)reg;
+                v->index = 0;
+                v->flags = 0;
+                break;
             }
-            break;
-        case TAPE_VALUE_IMM:
-        {
-            const uint32_t reg = tape_cc_gp_alloc(cc);
-            const int64_t value = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE) ? v->imm : (int64_t)(uint32_t)v->imm;
-            tape_x_mov_ri(cc, reg, value, false);
-            v->kind = TAPE_VALUE_REG;
-            v->reg = (uint8_t)reg;
-            v->index = 0;
-            v->flags = 0;
-            break;
+            case TAPE_VALUE_IND_SLOT:
+                tape_cc_reload(cc, v);
+                __attribute__((fallthrough));
+            case TAPE_VALUE_LOCAL:
+            case TAPE_VALUE_GLOBAL:
+            case TAPE_VALUE_IND:
+            {
+                const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
+                tape_x_rm(cc, tape_x_load_ops[cls], reg, v, 0);
+                tape_cc_free_index(cc, v, reg);
+                v->kind = TAPE_VALUE_REG;
+                v->reg = (uint8_t)reg;
+                v->index = 0;
+                v->flags = 0;
+                break;
+            }
+            case TAPE_VALUE_FLAGS: tape_cc_flags_to_reg(cc, v); break;
+            case TAPE_VALUE_ADDR_LOCAL:
+            {
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
+                v->kind = TAPE_VALUE_REG;
+                v->reg = (uint8_t)reg;
+                v->flags = 0;
+                break;
+            }
+            case TAPE_VALUE_ADDR_GLOBAL:
+            {
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_cc_global_address(cc, reg, v->sym, v->disp);
+                v->kind = TAPE_VALUE_REG;
+                v->reg = (uint8_t)reg;
+                v->flags = 0;
+                break;
+            }
+            case TAPE_VALUE_REG_DISP:
+                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
+                v->kind = TAPE_VALUE_REG;
+                v->flags = 0;
+                break;
+            default: tape_cc_bail(cc, "a value the path can't put in a register"); break;
         }
-        case TAPE_VALUE_IND_SLOT:
-            tape_cc_reload(cc, v);
-            __attribute__((fallthrough));
-        case TAPE_VALUE_LOCAL:
-        case TAPE_VALUE_GLOBAL:
-        case TAPE_VALUE_IND:
-        {
-            const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
-            tape_x_rm(cc, tape_x_load_ops[cls], reg, v, 0);
-            tape_cc_free_index(cc, v, reg);
-            v->kind = TAPE_VALUE_REG;
-            v->reg = (uint8_t)reg;
-            v->index = 0;
-            v->flags = 0;
-            break;
-        }
-        case TAPE_VALUE_FLAGS: tape_cc_flags_to_reg(cc, v); break;
-        case TAPE_VALUE_ADDR_LOCAL:
-        {
-            const uint32_t reg = tape_cc_gp_alloc(cc);
-            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
-            v->kind = TAPE_VALUE_REG;
-            v->reg = (uint8_t)reg;
-            v->flags = 0;
-            break;
-        }
-        case TAPE_VALUE_ADDR_GLOBAL:
-        {
-            const uint32_t reg = tape_cc_gp_alloc(cc);
-            tape_cc_global_address(cc, reg, v->sym, v->disp);
-            v->kind = TAPE_VALUE_REG;
-            v->reg = (uint8_t)reg;
-            v->flags = 0;
-            break;
-        }
-        case TAPE_VALUE_REG_DISP:
-            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, v->reg, v->reg, v->disp);
-            v->kind = TAPE_VALUE_REG;
-            v->flags = 0;
-            break;
-        default: tape_cc_bail(cc, "a value the path can't put in a register"); break;
     }
 }
 
@@ -378,23 +398,42 @@ static void tape_cc_to_xmm(TapeCC* cc, TapeValue* v, uint32_t cls)
     }
 }
 
-// The load of memory of class `from` into a general register as class `to` (a general class at least as wide).
+// The load of memory of class `from` into a general register as class `to` (a general class at least as wide): the
+// class's own load, or for a 64-bit register a signed class's load that extends through the upper half.
+static const uint16_t tape_x_extend_ops[2][TAPE_CLASS_COUNT] = {
+    {
+        [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_BOOL] = 0xb6 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_I32] = 0x8b,
+        [TAPE_CLASS_U32] = 0x8b,
+        [TAPE_CLASS_I64] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U64] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_PTR] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_F32] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3,
+        [TAPE_CLASS_F64] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2,
+    },
+    {
+        [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_BOOL] = 0xb6 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+        [TAPE_CLASS_I32] = 0x63 | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U32] = 0x8b,
+        [TAPE_CLASS_I64] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_U64] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_PTR] = 0x8b | BUSTER_TAPE_X_W,
+        [TAPE_CLASS_F32] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3,
+        [TAPE_CLASS_F64] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2,
+    },
+};
+
 static inline uint32_t tape_x_extend_op(uint32_t from, uint32_t to)
 {
-    const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
-    uint32_t op = tape_x_load_ops[from];
-    if (wide)
-    {
-        if (from == TAPE_CLASS_I8 || from == TAPE_CLASS_I16)
-        {
-            op |= BUSTER_TAPE_X_W;
-        }
-        else if (from == TAPE_CLASS_I32)
-        {
-            op = 0x63 | BUSTER_TAPE_X_W;
-        }
-    }
-    return op;
+    return tape_x_extend_ops[tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE)][from];
 }
 
 // A general value loaded into `reg` as class `to`, whatever register it was in; its own registers are released.
@@ -402,67 +441,75 @@ static inline uint32_t tape_x_extend_op(uint32_t from, uint32_t to)
 static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t reg)
 {
     const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
-    switch (v->kind)
+    if (v->kind == TAPE_VALUE_LOCAL && tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
     {
-        case TAPE_VALUE_IMM:
-            tape_x_mov_ri(cc, reg, wide ? v->imm : (int64_t)(uint32_t)v->imm, true);
-            break;
-        case TAPE_VALUE_IND_SLOT:
-            // The pointer through `reg` itself.
-            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, (int32_t)v->sym);
-            tape_x_rb(cc, tape_x_extend_op(from, to), reg, reg, v->disp);
-            break;
-        case TAPE_VALUE_LOCAL:
-        case TAPE_VALUE_GLOBAL:
-        case TAPE_VALUE_IND:
-            tape_x_rm(cc, tape_x_extend_op(from, to), reg, v, 0);
-            tape_cc_release(cc, v);
-            break;
-        case TAPE_VALUE_REG:
+        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base; it holds no register.
+        tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, TAPE_RBP, v->disp);
+    }
+    else
+    {
+        switch (v->kind)
         {
-            const uint32_t source = v->reg;
-            if (tape_class_in(from, BUSTER_TAPE_CLASSES_NARROW) && v->flags != 0)
+            case TAPE_VALUE_IMM:
+                tape_x_mov_ri(cc, reg, wide ? v->imm : (int64_t)(uint32_t)v->imm, true);
+                break;
+            case TAPE_VALUE_IND_SLOT:
+                // The pointer through `reg` itself.
+                tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, (int32_t)v->sym);
+                tape_x_rb(cc, tape_x_extend_op(from, to), reg, reg, v->disp);
+                break;
+            case TAPE_VALUE_LOCAL:
+            case TAPE_VALUE_GLOBAL:
+            case TAPE_VALUE_IND:
+                tape_x_rm(cc, tape_x_extend_op(from, to), reg, v, 0);
+                tape_cc_release(cc, v);
+                break;
+            case TAPE_VALUE_REG:
             {
-                tape_cc_clean(cc, v, from);
+                const uint32_t source = v->reg;
+                if (tape_class_in(from, BUSTER_TAPE_CLASSES_NARROW) && v->flags != 0)
+                {
+                    tape_cc_clean(cc, v, from);
+                }
+                if (wide && tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
+                {
+                    tape_x_rr(cc, 0x63 | BUSTER_TAPE_X_W, reg, source);
+                }
+                else if (wide && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
+                {
+                    // An unsigned 32-bit value: the move clears the upper half whether or not it was dirty.
+                    tape_x_rr(cc, 0x8b, reg, source);
+                }
+                else if (source != reg)
+                {
+                    tape_x_rr(cc, 0x8b | (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE) ? BUSTER_TAPE_X_W : 0u), reg, source);
+                }
+                cc->gp_free |= 1u << source;
+                break;
             }
-            if (wide && tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
+            case TAPE_VALUE_FLAGS:
             {
-                tape_x_rr(cc, 0x63 | BUSTER_TAPE_X_W, reg, source);
+                // Materialized in a register of its own, then moved: rare (the callers materialize conditions early).
+                tape_cc_flags_to_reg(cc, v);
+                if (v->reg != reg)
+                {
+                    tape_x_rr(cc, 0x8b, reg, v->reg);
+                }
+                cc->gp_free |= 1u << v->reg;
+                break;
             }
-            else if (wide && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
-            {
-                // An unsigned 32-bit value: the move clears the upper half whether or not it was dirty.
-                tape_x_rr(cc, 0x8b, reg, source);
-            }
-            else if (source != reg)
-            {
-                tape_x_rr(cc, 0x8b | (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE) ? BUSTER_TAPE_X_W : 0u), reg, source);
-            }
-            cc->gp_free |= 1u << source;
-            break;
+            case TAPE_VALUE_ADDR_LOCAL:
+                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
+                break;
+            case TAPE_VALUE_ADDR_GLOBAL:
+                tape_cc_global_address(cc, reg, v->sym, v->disp);
+                break;
+            case TAPE_VALUE_REG_DISP:
+                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, v->reg, v->disp);
+                cc->gp_free |= 1u << v->reg;
+                break;
+            default: tape_cc_bail(cc, "a value the path can't put in a register"); break;
         }
-        case TAPE_VALUE_FLAGS:
-        {
-            // Materialized in a register of its own, then moved: rare (the callers materialize conditions early).
-            tape_cc_flags_to_reg(cc, v);
-            if (v->reg != reg)
-            {
-                tape_x_rr(cc, 0x8b, reg, v->reg);
-            }
-            cc->gp_free |= 1u << v->reg;
-            break;
-        }
-        case TAPE_VALUE_ADDR_LOCAL:
-            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
-            break;
-        case TAPE_VALUE_ADDR_GLOBAL:
-            tape_cc_global_address(cc, reg, v->sym, v->disp);
-            break;
-        case TAPE_VALUE_REG_DISP:
-            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, v->reg, v->disp);
-            cc->gp_free |= 1u << v->reg;
-            break;
-        default: tape_cc_bail(cc, "a value the path can't put in a register"); break;
     }
     cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
 }
@@ -1008,108 +1055,150 @@ static void tape_cc_store(TapeCC* cc, TapeValue* target, TapeValue* value)
 {
     const uint32_t to_type = target->type;
     const uint32_t to = tape_cc_class(cc, to_type);
-    // A condition with jumps waiting is made a value before any other code: code made now would be on one path only.
-    if (value->kind == TAPE_VALUE_FLAGS)
+    const uint32_t from_class = tape_cc_class(cc, value->type);
+    const uint32_t target_kind = target->kind;
+    const uint32_t value_kind = value->kind;
+    // The plain store, two of three of sqlite3.c's 21,146: an object in the frame, or through a register alone, of a
+    // general class whose store has no prefix (not 16 bits wide, not a _Bool) takes a constant, a register or another
+    // such object, of a general class at least as wide. Its instructions are the classes' rows with the object's base
+    // and offset: no conversion is owed, since a store keeps the low bytes of what it is given.
+    const bool target_plain = target_kind == TAPE_VALUE_LOCAL || (target_kind == TAPE_VALUE_IND && target->index == 0 && target->reg != TAPE_RSP);
+    const bool value_memory = value_kind == TAPE_VALUE_LOCAL || (value_kind == TAPE_VALUE_IND && value->index == 0 && value->reg != TAPE_RSP);
+    const bool classes_plain = tape_class_in(to, BUSTER_TAPE_CLASSES_PLAIN_STORE) && tape_class_in(from_class, BUSTER_TAPE_CLASSES_GP);
+    const uint32_t size = tape_class_sizes[to];
+    if (target_plain && classes_plain && value_kind == TAPE_VALUE_IMM && (size < 8u || tape_imm_normalize(to, value->imm) == (int64_t)(int32_t)tape_imm_normalize(to, value->imm)))
     {
-        tape_cc_flags_to_reg(cc, value);
+        // (A constant of another class is the object's class's first, as the conversion makes it.)
+        if (from_class != to)
+        {
+            value->imm = tape_imm_normalize(to, value->imm);
+            value->type = to_type;
+        }
+        const int32_t imm = (int32_t)value->imm;
+        tape_x_rb_plain(cc, size == 1u ? 0xc6u : (size == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, target->reg, target->disp);
+        memcpy(cc->cp, &imm, 4);
+        cc->cp += size == 1u ? 1 : 4;
     }
-    uint32_t from = tape_cc_decay(cc, value);
-    tape_cc_ready(cc, target);
-    if (((BUSTER_TAPE_KINDS_MEMORY >> target->kind) & 1u) == 0)
+    else if (target_plain && classes_plain && (value_kind == TAPE_VALUE_REG || value_memory) && (from_class == to || size <= tape_class_sizes[from_class]))
     {
-        tape_cc_bail(cc, "an assignment to something that isn't an object");
-    }
-    else if (tape_class_in(to, BUSTER_TAPE_CLASSES_GP))
-    {
-        if (from != to)
+        if (value_memory)
         {
-            // Only what the store can't do itself: a store takes the low bytes of anything as wide.
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || to == TAPE_CLASS_BOOL || tape_class_sizes[to] > tape_class_sizes[from] || value->kind == TAPE_VALUE_IMM)
-            {
-                tape_cc_convert(cc, value, from, to_type);
-                from = to;
-            }
+            // The value's load: into its own base where it has one to give, as tape_cc_to_reg chooses.
+            const uint32_t reg = value_kind == TAPE_VALUE_IND && value->reg != TAPE_RBP ? value->reg : tape_cc_gp_alloc(cc);
+            tape_x_rb_plain(cc, tape_x_load_ops[from_class], reg, value->reg, value->disp);
+            value->kind = TAPE_VALUE_REG;
+            value->reg = (uint8_t)reg;
+            value->index = 0;
+            value->flags = 0;
         }
-        const uint32_t size = tape_class_sizes[to];
-        if (value->kind == TAPE_VALUE_IMM && (size < 8u || value->imm == (int64_t)(int32_t)value->imm))
-        {
-            tape_x_mov_mi(cc, target, (int32_t)value->imm, size);
-        }
-        else
-        {
-            if (value->kind != TAPE_VALUE_REG)
-            {
-                tape_cc_to_reg(cc, value, from);
-            }
-            tape_x_rm(cc, tape_x_store_ops[to], value->reg, target, 0);
-            cc->gp_free |= 1u << value->reg;
-        }
-    }
-    else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
-    {
-        if (from != to)
-        {
-            tape_cc_convert(cc, value, from, to_type);
-        }
-        if (value->kind == TAPE_VALUE_IMM)
-        {
-            if (to == TAPE_CLASS_F32)
-            {
-                const float narrow = (float)tape_imm_double(value->imm);
-                int32_t bits;
-                memcpy(&bits, &narrow, 4);
-                tape_x_mov_mi(cc, target, bits, 4);
-            }
-            else if (value->imm == (int64_t)(int32_t)value->imm)
-            {
-                tape_x_mov_mi(cc, target, (int32_t)value->imm, 8);
-            }
-            else
-            {
-                tape_x_mov_ri(cc, TAPE_R11, value->imm, true);
-                tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
-            }
-        }
-        else
-        {
-            tape_cc_to_xmm(cc, value, to);
-            tape_x_rm(cc, tape_x_store_ops[to], value->reg, target, 0);
-            cc->xmm_free |= 1u << value->reg;
-        }
-    }
-    else if (to == TAPE_CLASS_RECORD)
-    {
-        if (from != TAPE_CLASS_RECORD || tape_cc_size(cc, value->type) != tape_cc_size(cc, to_type))
-        {
-            tape_cc_bail(cc, "an assignment between different record types");
-        }
-        else
-        {
-            tape_cc_copy_record(cc, target, value, tape_cc_size(cc, to_type));
-            tape_cc_release(cc, value);
-            cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
-        }
-    }
-    else if (to == TAPE_CLASS_BITFIELD)
-    {
-        if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
-        {
-            tape_cc_convert(cc, value, from, BUSTER_TAPE_T_INT);
-            from = TAPE_CLASS_I32;
-        }
-        tape_cc_bitfield_store(cc, target, value, from);
-    }
-    else if (tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
-    {
-        if (!tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128))
-        {
-            tape_cc_convert_wide(cc, value, from, to, to_type);
-        }
-        tape_cc_wide_write(cc, target, value);
+        tape_x_rb_plain(cc, tape_x_store_ops[to], value->reg, target->reg, target->disp);
+        cc->gp_free |= 1u << value->reg;
     }
     else
     {
-        tape_cc_bail(cc, "an assignment to an object of a type the path doesn't store");
+        // A condition with jumps waiting is made a value before any other code: code made now would be on one path only.
+        if (value->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, value);
+        }
+        uint32_t from = tape_cc_decay(cc, value);
+        tape_cc_ready(cc, target);
+        if (((BUSTER_TAPE_KINDS_MEMORY >> target->kind) & 1u) == 0)
+        {
+            tape_cc_bail(cc, "an assignment to something that isn't an object");
+        }
+        else if (tape_class_in(to, BUSTER_TAPE_CLASSES_GP))
+        {
+            if (from != to)
+            {
+                // Only what the store can't do itself: a store takes the low bytes of anything as wide.
+                if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || to == TAPE_CLASS_BOOL || tape_class_sizes[to] > tape_class_sizes[from] || value->kind == TAPE_VALUE_IMM)
+                {
+                    tape_cc_convert(cc, value, from, to_type);
+                    from = to;
+                }
+            }
+            const uint32_t size = tape_class_sizes[to];
+            if (value->kind == TAPE_VALUE_IMM && (size < 8u || value->imm == (int64_t)(int32_t)value->imm))
+            {
+                tape_x_mov_mi(cc, target, (int32_t)value->imm, size);
+            }
+            else
+            {
+                if (value->kind != TAPE_VALUE_REG)
+                {
+                    tape_cc_to_reg(cc, value, from);
+                }
+                tape_x_rm(cc, tape_x_store_ops[to], value->reg, target, 0);
+                cc->gp_free |= 1u << value->reg;
+            }
+        }
+        else if (tape_class_in(to, BUSTER_TAPE_CLASSES_FLOAT))
+        {
+            if (from != to)
+            {
+                tape_cc_convert(cc, value, from, to_type);
+            }
+            if (value->kind == TAPE_VALUE_IMM)
+            {
+                if (to == TAPE_CLASS_F32)
+                {
+                    const float narrow = (float)tape_imm_double(value->imm);
+                    int32_t bits;
+                    memcpy(&bits, &narrow, 4);
+                    tape_x_mov_mi(cc, target, bits, 4);
+                }
+                else if (value->imm == (int64_t)(int32_t)value->imm)
+                {
+                    tape_x_mov_mi(cc, target, (int32_t)value->imm, 8);
+                }
+                else
+                {
+                    tape_x_mov_ri(cc, TAPE_R11, value->imm, true);
+                    tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+                }
+            }
+            else
+            {
+                tape_cc_to_xmm(cc, value, to);
+                tape_x_rm(cc, tape_x_store_ops[to], value->reg, target, 0);
+                cc->xmm_free |= 1u << value->reg;
+            }
+        }
+        else if (to == TAPE_CLASS_RECORD)
+        {
+            if (from != TAPE_CLASS_RECORD || tape_cc_size(cc, value->type) != tape_cc_size(cc, to_type))
+            {
+                tape_cc_bail(cc, "an assignment between different record types");
+            }
+            else
+            {
+                tape_cc_copy_record(cc, target, value, tape_cc_size(cc, to_type));
+                tape_cc_release(cc, value);
+                cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+            }
+        }
+        else if (to == TAPE_CLASS_BITFIELD)
+        {
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
+            {
+                tape_cc_convert(cc, value, from, BUSTER_TAPE_T_INT);
+                from = TAPE_CLASS_I32;
+            }
+            tape_cc_bitfield_store(cc, target, value, from);
+        }
+        else if (tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128))
+            {
+                tape_cc_convert_wide(cc, value, from, to, to_type);
+            }
+            tape_cc_wide_write(cc, target, value);
+        }
+        else
+        {
+            tape_cc_bail(cc, "an assignment to an object of a type the path doesn't store");
+        }
     }
 }
 
@@ -2229,6 +2318,19 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
         const uint32_t pointee = v->type - 1u;
         switch (v->kind)
         {
+            case TAPE_VALUE_LOCAL:
+            {
+                // A local pointer, seven of ten of sqlite3.c's members' bases: one load whose bytes are all known
+                // here but the register and the frame's offset.
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_x_rb_plain(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
+                v->kind = TAPE_VALUE_IND;
+                v->reg = (uint8_t)reg;
+                v->index = 0;
+                v->disp = 0;
+                v->sym = 0;
+                break;
+            }
             case TAPE_VALUE_ADDR_LOCAL: v->kind = TAPE_VALUE_LOCAL; break;
             case TAPE_VALUE_ADDR_GLOBAL: v->kind = TAPE_VALUE_GLOBAL; break;
             case TAPE_VALUE_REG:

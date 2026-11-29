@@ -81,12 +81,14 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->replay_kinds = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD);
     cc->replay_data = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u);
     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
-    bool ok = cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
+    cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+    cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
     if (ok)
     {
-        cc->kinds = tape->kinds;
-        cc->data = tape->data;
+        cc->tape = tape;
+        tape_cc_window(cc);
         cc->pos = 0;
         cc->hold = UINT32_MAX;
         cc->text = compiled->sections[TAPE_SECTION_TEXT].bytes;
@@ -1407,10 +1409,12 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
 {
     const uint8_t* const kinds = cc->kinds;
     const uint32_t* const data = cc->data;
+    const uint8_t* const pairs = cc->pairs;
     const uint32_t pos = cc->pos;
     const uint32_t hold = cc->hold;
     cc->kinds = cc->replay_kinds + first;
     cc->data = cc->replay_data + first;
+    cc->pairs = cc->replay_pairs + first;
     cc->pos = 0;
     cc->hold = UINT32_MAX;
     tape_cc_expression_statement(cc);
@@ -1420,6 +1424,7 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
     }
     cc->kinds = kinds;
     cc->data = data;
+    cc->pairs = pairs;
     cc->pos = pos;
     cc->hold = hold;
 }
@@ -1740,8 +1745,9 @@ static void tape_cc_for_head(TapeCC* cc)
     cc->pos += 1;
     cc->replay_kinds[cc->replay_used] = TAPE_RPAREN;
     cc->replay_kinds[cc->replay_used + 1u] = TAPE_EOF;
-    memset(cc->replay_kinds + cc->replay_used + 2u, TAPE_END, BUSTER_TAPE_WINDOW_PAD - 2u);
+    memset(cc->replay_kinds + cc->replay_used + 2u, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
     cc->replay_used += 2;
+    tape_cc_pairs_of(cc->replay_kinds + control->a, cc->replay_pairs + control->a, cc->replay_used - control->a);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

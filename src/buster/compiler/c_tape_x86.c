@@ -380,8 +380,11 @@ struct TapeCC
     // The window (tape_cc_refill reloads these).
     const uint8_t* kinds;
     const uint32_t* data;
+    const uint8_t* pairs;      // beside kinds: each token's case as an operand with the token after it (tape_cc_pairs_of)
     uint32_t pos;
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
+    uint8_t* window_pairs;     // the tape's window's pairs, made at each refill
+    uint8_t* replay_pairs;     // the set-aside tokens' pairs
 
     // Code.
     uint8_t* cp;               // the next byte of code
@@ -612,19 +615,21 @@ static __attribute__((noinline)) void tape_x_rb_slow(TapeCC* cc, uint32_t op, ui
 // tape_x_rb's instruction where it has no mandatory prefix and its base isn't rsp or r12: built as one word.
 static inline __attribute__((always_inline)) void tape_x_rb_plain(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
 {
-    uint8_t* const p = cc->cp;
-    const uint32_t rex_bits = ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
-    const uint32_t need = (uint32_t)(rex_bits != 0) | ((op >> 12) & (reg >> 2) & 1u);
-    const uint32_t escape = (op >> 8) & 1u;
+    uint8_t* p = cc->cp;
+    const uint32_t rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
+    const uint32_t need = (uint32_t)(rex != 0x40u) | ((op >> 12) & (reg >> 2) & 1u);
+    // The REX byte and the escape are each written where they would go and kept by stepping past them.
+    p[0] = (uint8_t)rex;
+    p += need;
+    p[0] = 0x0f;
+    p += (op >> 8) & 1u;
     const uint32_t none = (uint32_t)(disp == 0) & (uint32_t)((base & 7u) != 5u);
     const uint32_t small = disp == (int32_t)(int8_t)disp;
     const uint32_t mod = none ? 0u : 2u - small;
     const uint32_t disp_bytes = none ? 0u : 4u - 3u * small;
-    uint64_t word = (((((uint64_t)(uint32_t)disp << 8) | (mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu));
-    word = (word << (escape * 8u)) | (0x0fu & (0u - escape));
-    word = (word << (need * 8u)) | ((0x40u | rex_bits) & (0u - need));
+    const uint64_t word = ((uint64_t)(uint32_t)disp << 16) | (((mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu);
     memcpy(p, &word, 8);
-    cc->cp = p + need + escape + 2u + disp_bytes;
+    cc->cp = p + 2u + disp_bytes;
 }
 
 static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
@@ -1075,24 +1080,21 @@ static void tape_cc_spill_all(TapeCC* cc, TapeValue* from, const TapeValue* to)
     }
 }
 
-// A free general register, in an order that leaves the first arguments' registers for last.
+// A free general register, in an order that leaves the first arguments' registers for last: rax, then r10, r9, r8,
+// then rcx, rdx, rsi, rdi. No loop over the order: rax is the mask's lowest bit, r10 to r8 the highest of bits 8 to
+// 10, and the rest ascend from bit 1 (with none of the eight free the answer is rax, as the loop's was).
 static inline uint32_t tape_cc_gp_alloc(TapeCC* cc)
 {
-    static const uint8_t order[8] = { TAPE_RAX, TAPE_R10, TAPE_R9, TAPE_R8, TAPE_RCX, TAPE_RDX, TAPE_RSI, TAPE_RDI };
     if (__builtin_expect(cc->gp_free == 0, 0))
     {
         tape_cc_spill_one(cc);
     }
     const uint32_t free_mask = cc->gp_free;
-    uint32_t reg = TAPE_RAX;
-    for (uint32_t i = 0; i < 8; i += 1)
-    {
-        if ((free_mask >> order[i]) & 1u)
-        {
-            reg = order[i];
-            break;
-        }
-    }
+    const uint32_t temps = free_mask & BUSTER_TAPE_GP_TEMPS;
+    const uint32_t high = temps & ((1u << TAPE_R8) | (1u << TAPE_R9) | (1u << TAPE_R10));
+    const uint32_t lowest = (uint32_t)__builtin_ctz(temps | 0x80000000u);
+    uint32_t reg = (temps & 1u) == 0 && high != 0 ? 31u - (uint32_t)__builtin_clz(high | 1u) : lowest;
+    reg = temps == 0 ? (uint32_t)TAPE_RAX : reg;
     cc->gp_free = free_mask & ~(1u << reg);
     return reg;
 }
