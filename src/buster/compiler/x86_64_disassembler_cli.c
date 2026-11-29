@@ -44,28 +44,36 @@ static int run_x86_disassembler(int argc, char** argv)
     uint32_t used = 0;
     while (valid && consumed < size)
     {
-        X86Decoded decoded[256];
-        const X86DecodeResult result = x86_disassemble(bytes + consumed, size - consumed, decoded, BUSTER_ARRAY_LENGTH(decoded));
-        for (uint64_t i = 0; i < result.count && valid; i += 1)
+        // Keep the command's 1,024-instruction output and diagnostic boundary.
+        // Small decode packets fit the working set. If writing fails, consume the
+        // rest of this group so its byte offset and decoder status stay observable.
+        uint32_t remaining = 1024;
+        do
         {
-            const int64_t length = assembly ? x86_disassembly_format(&decoded[i], text + used, sizeof(text) - used - 1) : x86_disassembly_listing(&decoded[i], bytes + consumed, (uint32_t)consumed, text + used, sizeof(text) - used - 1);
-            valid = length >= 0;
-            if (valid)
+            X86Decoded decoded[256];
+            const X86DecodeResult result = x86_disassemble(bytes + consumed, size - consumed, decoded, remaining < BUSTER_ARRAY_LENGTH(decoded) ? remaining : BUSTER_ARRAY_LENGTH(decoded));
+            for (uint64_t i = 0; i < result.count && valid; i += 1)
             {
-                used += (uint32_t)length;
-                text[used] = '\n';
-                used += 1;
-                if (sizeof(text) - used < 1024)
+                const int64_t length = assembly ? x86_disassembly_format(&decoded[i], text + used, sizeof(text) - used - 1) : x86_disassembly_listing(&decoded[i], bytes + consumed, (uint32_t)consumed, text + used, sizeof(text) - used - 1);
+                valid = length >= 0;
+                if (valid)
                 {
-                    valid = fwrite(text, 1, used, stdout) == used;
-                    used = 0;
+                    used += (uint32_t)length;
+                    text[used] = '\n';
+                    used += 1;
+                    if (sizeof(text) - used < 1024)
+                    {
+                        valid = fwrite(text, 1, used, stdout) == used;
+                        used = 0;
+                    }
                 }
             }
-        }
-        consumed += result.consumed;
-        status = result.status;
+            consumed += result.consumed;
+            status = result.status;
+            remaining -= (uint32_t)result.count;
+        } while (remaining != 0 && consumed < size && status == X86_DECODE_OUTPUT_FULL);
         // Complete lines survive a partial instruction at the end of the file.
-        if (valid && used != 0 && (status != X86_DECODE_OUTPUT_FULL || consumed == size))
+        if (valid && used != 0)
         {
             valid = fwrite(text, 1, used, stdout) == used;
             used = 0;

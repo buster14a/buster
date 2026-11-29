@@ -9,16 +9,21 @@
 #include <sys/wait.h>
 #include <ctype.h>
 
-static bool x86_decode_test_process(char* const* arguments, const char* output)
+static bool x86_decode_test_process(char* const* arguments, const char* output, const char* diagnostics)
 {
     const pid_t child = fork();
     bool success = child >= 0;
     if (child == 0)
     {
         const int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd >= 0 && dup2(fd, STDOUT_FILENO) >= 0 && dup2(fd, STDERR_FILENO) >= 0)
+        const int errors = diagnostics != NULL ? open(diagnostics, O_WRONLY | O_CREAT | O_TRUNC, 0600) : fd;
+        if (fd >= 0 && errors >= 0 && dup2(fd, STDOUT_FILENO) >= 0 && dup2(errors, STDERR_FILENO) >= 0)
         {
             close(fd);
+            if (errors != fd)
+            {
+                close(errors);
+            }
             execvp(arguments[0], arguments);
         }
         _exit(127);
@@ -304,12 +309,12 @@ static bool x86_decode_test_objdump(uint64_t* state, uint32_t count, const char*
     if (valid && raw == 0)
     {
         char* const arguments[] = {"as", assembly, "-o", object, 0};
-        valid = x86_decode_test_process(arguments, log);
+        valid = x86_decode_test_process(arguments, log, NULL);
     }
     if (valid && raw == 0)
     {
         char* const arguments[] = {"objcopy", "-O", "binary", "-j", ".text", object, assembled, 0};
-        valid = x86_decode_test_process(arguments, log);
+        valid = x86_decode_test_process(arguments, log, NULL);
     }
     FILE* rebuilt = valid && raw == 0 ? fopen(assembled, "rb") : 0;
     valid = valid && (raw != 0 || rebuilt != 0);
@@ -335,7 +340,7 @@ static bool x86_decode_test_objdump(uint64_t* state, uint32_t count, const char*
     if (valid)
     {
         char* const arguments[] = {"objdump", "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", "--insn-width=16", binary, 0};
-        valid = x86_decode_test_process(arguments, listing);
+        valid = x86_decode_test_process(arguments, listing, NULL);
     }
     FILE* input = valid ? fopen(listing, "r") : 0;
     valid = valid && input != 0;
@@ -921,17 +926,44 @@ static uint64_t x86_decode_test_cli(void)
                     arguments[count++] = "--assembly";
                 }
                 arguments[count] = binary;
-                const bool success = x86_decode_test_process(arguments, actual);
+                const bool success = x86_decode_test_process(arguments, actual, NULL);
                 const bool same = success == !truncated && x86_decode_test_same_file(expected, actual);
                 failures += !same;
                 checked += 1;
                 // Empty listing writes nothing. Every other case must catch even a delayed stdio flush error.
                 if (!truncated && (size != 0 || assembly))
                 {
-                    failures += x86_decode_test_process(arguments, "/dev/full");
+                    failures += x86_decode_test_process(arguments, "/dev/full", NULL);
                     checked += 1;
                 }
             }
+        }
+        failures += !valid;
+    }
+    // The first 1,024 instructions have already been decoded when their output fails.
+    // A truncated instruction in a later group must not change that failure's kind or offset.
+    if (valid)
+    {
+        memset(bytes, 0x90, 1279);
+        bytes[1279] = 0xc5;
+        FILE* input = fopen(binary, "wb");
+        valid = input != NULL && fwrite(bytes, 1, 1280, input) == 1280;
+        if (input != NULL)
+        {
+            valid = fclose(input) == 0 && valid;
+        }
+        FILE* reference = fopen(expected, "wb");
+        valid = valid && reference != NULL && fputs("disassemble: input or formatting failure at byte 0x400; usage: disassemble [--assembly] raw-binary\n", reference) >= 0;
+        if (reference != NULL)
+        {
+            valid = fclose(reference) == 0 && valid;
+        }
+        for (uint32_t assembly = 0; valid && assembly < 2; assembly += 1)
+        {
+            char* arguments[] = {"/proc/self/exe", "disassemble", assembly ? "--assembly" : binary, assembly ? binary : NULL, NULL};
+            const bool success = x86_decode_test_process(arguments, "/dev/full", actual);
+            failures += success || !x86_decode_test_same_file(expected, actual);
+            checked += 1;
         }
         failures += !valid;
     }
