@@ -56,7 +56,9 @@
 // The report counts, per test, the expressions and evaluated nodes it refuses (any), those it alone refuses (only) and
 // those it refuses first in the list's order (first); the step's gate (the set's share of the nodes, and the share the
 // silence tests refuse of all the nodes); the expressions and nodes taken by root kind; the bodies taken whole; and the
-// events' warnings found in expressions. --list N prints the first N expressions each test refuses, by file and line.
+// events' warnings found in expressions. The separate event inventory counts every retained event record, including
+// those outside all counted spans. --list N prints the first N expressions each test refuses and the first N outside
+// events per warning, by file and line.
 //
 // --shadow is step 1 (below, node_shadow_expression): the node machine (c_check_node_machine.c) run on every expression
 // the census takes, compared with the pipeline's records and entries, and timed.
@@ -256,6 +258,10 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_FORMAT_EXTRA_ARGS] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_FORMAT_INSUFFICIENT_ARGS] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_FORMAT_INVALID_SPECIFIER] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORMAT_SIGNEDNESS] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORMAT_NONLITERAL] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_FORMAT_ZERO_LENGTH] = NODE_CENSUS_WARNING_TESTED,
+    [CHECK_WARNING_ID_MISSING_FORMAT_ATTRIBUTE] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_EMPTY_CASE_RANGE] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_GCC_COMPAT] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_GNU_ALIGNOF_EXPRESSION] = NODE_CENSUS_WARNING_TESTED,
@@ -392,6 +398,7 @@ static const uint8_t node_census_warning_classes[CHECK_WARNING_ID_COUNT] = {
     [CHECK_WARNING_ID_SWITCH_BOOL] = NODE_CENSUS_WARNING_OUTSIDE,
     [CHECK_WARNING_ID_CHAR_SUBSCRIPTS] = NODE_CENSUS_WARNING_TESTED,
     [CHECK_WARNING_ID_SIZEOF_ARRAY_ARGUMENT] = NODE_CENSUS_WARNING_EVENTS,
+    [CHECK_WARNING_ID_MISSING_VARIABLE_DECLARATIONS] = NODE_CENSUS_WARNING_OUTSIDE,
 };
 
 // Which of the warnings the silence tests stand for the unit enables anywhere (check_common_enabled): the actions' warning
@@ -466,6 +473,15 @@ struct NodeCensusRecord
     uint32_t event;
 };
 
+typedef struct NodeCensusEvents NodeCensusEvents;
+struct NodeCensusEvents
+{
+    uint64_t kept;
+    uint64_t outside;
+    uint64_t unlocated;
+    uint64_t listed;
+};
+
 // The totals over the files.
 typedef struct NodeCensus NodeCensus;
 struct NodeCensus
@@ -497,6 +513,9 @@ struct NodeCensus
     uint64_t listed[NODE_CENSUS_TESTS];
     // The warning events found in expressions, by ID (NODE_CENSUS_EVENT's), all the IDs past the array's in its last.
     uint64_t event_ids[CHECK_WARNING_ID_COUNT + 1];
+    // Every kept record in the four event views, whether any counted expression's span contains its token. This is
+    // independent of event_ids, which names only the first event that refuses each expression.
+    NodeCensusEvents events[CHECK_WARNING_ID_COUNT];
     uint64_t largest;
     // The expressions with a system header's macro's tokens in a user's expression, and their nodes, and of those the ones
     // taken otherwise: what the design's system-macro test would refuse, counted apart (see node_census_report).
@@ -571,6 +590,9 @@ struct NodeCensusScratch
     uint32_t* event_prefix;
     // Per token, the first event's ID there (UINT32_MAX for none), for the report's histogram.
     uint32_t* event_ids;
+    // Union of the counted expressions' inclusive token spans, one bit per token. No warning ID is collapsed here:
+    // the inventory visits every event record after every body has contributed its spans.
+    uint64_t* covered_tokens;
     // Per token, whether it is a `&` of a packed record's member that the reader found (CheckInput.packed_members) and
     // didn't suppress: the member lookup's answer, which the machine reads with the member's offset.
     uint8_t* packed;
@@ -755,10 +777,13 @@ static bool node_census_events(NodeCensusScratch* s, const CheckCorpusPath* path
     const uint32_t count = program->parser->tokens.count;
     s->event_prefix = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
     s->event_ids = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)count + 1);
+    const uint64_t words = ((uint64_t)count + 63) / 64;
+    s->covered_tokens = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     s->packed = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1);
-    const bool room = s->event_prefix != NULL && s->event_ids != NULL && s->packed != NULL;
+    const bool room = s->event_prefix != NULL && s->event_ids != NULL && s->covered_tokens != NULL && s->packed != NULL;
     if (room)
     {
+        memset(s->covered_tokens, 0, (words + 1) * sizeof(uint64_t));
         memset(s->packed, 0, (uint64_t)count + 1);
         const CheckInput* input = program->input;
         for (uint32_t i = 0; i < input->packed_member_count; i += 1)
@@ -1130,7 +1155,7 @@ static const CheckInputAttributeKind node_census_flagged_kinds[] = {
 };
 
 static const CheckInputAttributeKind node_census_callee_kinds[] = {
-    CHECK_ATTRIBUTE_FORMAT, CHECK_ATTRIBUTE_FORMAT_ARG, CHECK_ATTRIBUTE_SENTINEL, CHECK_ATTRIBUTE_RETURNS_TWICE, CHECK_ATTRIBUTE_DIAGNOSE_IF,
+    CHECK_ATTRIBUTE_FORMAT, CHECK_ATTRIBUTE_FORMAT_ARG, CHECK_ATTRIBUTE_FORMAT_MATCHES, CHECK_ATTRIBUTE_SENTINEL, CHECK_ATTRIBUTE_RETURNS_TWICE, CHECK_ATTRIBUTE_DIAGNOSE_IF,
     CHECK_ATTRIBUTE_ENABLE_IF, CHECK_ATTRIBUTE_ERROR, CHECK_ATTRIBUTE_WARNING, CHECK_ATTRIBUTE_DEPRECATED, CHECK_ATTRIBUTE_UNAVAILABLE,
     CHECK_ATTRIBUTE_OVERLOADABLE, CHECK_ATTRIBUTE_PASS_OBJECT_SIZE, CHECK_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE, CHECK_ATTRIBUTE_THREAD_SAFETY,
     CHECK_ATTRIBUTE_NODEREF, CHECK_ATTRIBUTE_INTERRUPT, CHECK_ATTRIBUTE_NONNULL, CHECK_ATTRIBUTE_RETURNS_NONNULL,
@@ -2619,8 +2644,8 @@ static TypeId node_census_initialized_type(const NodeCensusScratch* s, uint32_t 
 // is a parenthesis (a cast's, a group's) or a keyword (check_warning_null_event), and an initializer's root is the
 // bare expression, with no node before it as an assignment's, a call's or a return's has. What stands between the name
 // and the source (the declarator's rest, its `=`) is the declaration's, whose events refuse its initializer too.
-// Reader time's span stays its nodes': the events the reader has when it pops a root are at tokens it has read as
-// nodes, and a warning the pipeline puts before them has a test of its own there (the null pointer constant's).
+// Reader time widens its event span by the same helper (node_census_reader_expression); warnings raised only after
+// that time also need their own silence test there, such as the null pointer constant's.
 static inline uint32_t node_census_initializer_low(uint32_t lowest, uint32_t declaration)
 {
     return declaration != BUSTER_CHECK_NONE ? declaration + 1 : lowest;
@@ -3816,9 +3841,80 @@ static uint32_t node_census_line(Preprocessor* pp, const Parser* parser, uint32_
     return line;
 }
 
+// Add one inclusive span to the union. Full interior words are filled together; only the two edge words need masks.
+// Bounds refer to logical tokens, including for the last partial word. An absent or invalid span contributes nothing.
+static void node_census_cover(uint64_t* covered, uint32_t count, uint32_t low, uint32_t high)
+{
+    if (low <= high && high < count)
+    {
+        const uint32_t first = low >> 6;
+        const uint32_t last = high >> 6;
+        const uint64_t from = UINT64_MAX << (low & 63);
+        const uint64_t to = UINT64_MAX >> (63 - (high & 63));
+        if (first == last)
+        {
+            covered[first] |= from & to;
+        }
+        else
+        {
+            covered[first] |= from;
+            if (last > first + 1)
+            {
+                memset(covered + first + 1, 0xff, (uint64_t)(last - first - 1) * sizeof(uint64_t));
+            }
+            covered[last] |= to;
+        }
+    }
+}
+
+// Audit records, not tokens or refusing expressions: two warnings at one token, and two events of one warning, each
+// count. The initializer publisher is seeded with reader-owned source facts, as in the driver, so those facts do not
+// replay into its view. The stream and final use analysis retain their own views. A missing location is outside every span even when the
+// event retains a token for its warning policy. Declaration and unlowered-code warnings can be outside legitimately;
+// this inventory does not turn that fact alone into a failed silence test.
+static void node_census_event_inventory(NodeCensus* census, NodeCensusScratch* s, const CheckWarningEvents* views, uint32_t view_count)
+{
+    const Parser* parser = s->program->parser;
+    const uint32_t tokens = parser->tokens.count;
+    for (uint32_t view = 0; view < view_count; view += 1)
+    {
+        const uint32_t count = views[view].count;
+        const CheckWarningEvent* const events = views[view].events;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const CheckWarningEvent* event = events + i;
+            if (node_census_event_kept(s->pp, s->program->input, event))
+            {
+                const bool located = event->token < tokens && (event->flags & BUSTER_CHECK_WARNING_UNLOCATED) == 0;
+                const bool covered = located && (s->covered_tokens[event->token >> 6] >> (event->token & 63) & 1) != 0;
+                NodeCensusEvents* counts = census->events + event->id;
+                counts->kept += 1;
+                counts->outside += !covered;
+                counts->unlocated += !located;
+                if (!covered && counts->listed < node_census_list)
+                {
+                    counts->listed += 1;
+                    const char* option = event->id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[event->id].option : NULL;
+                    const char* name = s->file;
+                    uint32_t length = (uint32_t)strlen(name);
+                    uint32_t line = 0;
+                    const uint32_t source = !located ? UINT32_MAX : event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, event->token);
+                    if (source < s->pp->output.count && s->pp->output.locations != NULL)
+                    {
+                        line = pp_presumed(s->pp, s->pp->output.locations[source], &name, &length);
+                    }
+                    printf("node-census: outside-event id=%u option=%s unit=%s file=%.*s line=%u token=%u located=%u\n", event->id,
+                           option != NULL ? option : "-", s->file, (int)length, name, line, event->token, located);
+                }
+            }
+        }
+    }
+}
+
 // One expression's counts, its tests `tests` and its `nodes` evaluated nodes, into `census`.
 static void node_census_count(NodeCensus* census, NodeCensusScratch* s, uint64_t tests, uint64_t nodes, NodeCensusRoot context, uint32_t root)
 {
+    node_census_cover(s->covered_tokens, s->program->parser->tokens.count, s->span_low, s->span_high);
     census->expressions += 1;
     census->nodes += nodes;
     census->root_expressions[context] += 1;
@@ -9753,6 +9849,13 @@ static bool node_census_file(NodeCensus* census, const char* file, char** option
                 }
                 first = end;
             }
+            const CheckWarningEvents event_views[] = {
+                path->input.warning_events,
+                selected.program.stream->warning_events,
+                check_warning_view(&path->warning_events),
+                path->undefined_checked ? check_warning_view(&path->undefined_warnings) : (CheckWarningEvents){ 0 },
+            };
+            node_census_event_inventory(census, &s, event_views, BUSTER_ARRAY_LENGTH(event_views));
             if (shadow != NULL)
             {
                 for (uint32_t op = 0; op < CHECK_OP_COUNT; op += 1)
@@ -10140,6 +10243,23 @@ static void node_census_report(const NodeCensus* census)
             printf("node-census: event id=%u option=%s expressions=%" PRIu64 "\n", id, option != NULL ? option : "-", census->event_ids[id]);
         }
     }
+    uint64_t kept = 0;
+    uint64_t outside = 0;
+    uint64_t unlocated = 0;
+    for (uint32_t id = 0; id < CHECK_WARNING_ID_COUNT; id += 1)
+    {
+        const NodeCensusEvents* events = census->events + id;
+        kept += events->kept;
+        outside += events->outside;
+        unlocated += events->unlocated;
+        if (events->kept != 0)
+        {
+            const char* option = id < BUSTER_ARRAY_LENGTH(check_warning_descriptions) ? check_warning_descriptions[id].option : NULL;
+            printf("node-census: event-inventory id=%u option=%s kept=%" PRIu64 " covered=%" PRIu64 " outside=%" PRIu64 " unlocated=%" PRIu64 "\n", id,
+                   option != NULL ? option : "-", events->kept, events->kept - events->outside, events->outside, events->unlocated);
+        }
+    }
+    printf("node-census: event-inventory total kept=%" PRIu64 " covered=%" PRIu64 " outside=%" PRIu64 " unlocated=%" PRIu64 "\n", kept, kept - outside, outside, unlocated);
 }
 
 // Whether anything the shadow compared differs from the pipeline's, or from its own second making: the command's

@@ -8,14 +8,13 @@ requirements. [Command index](README.md).
 
 - Tier 1 selection publishes effective uses for `tier1_liveness.c`; the native
   consumer connects required locations, allocation, frames and spill/remat
-  records. The integer core is covered by bottom-up rewriting over state tables
-  `tier1_select_initialize` compiles from a grammar of the candidates' patterns
-  (`tier1_select_burs.c`, baked), the AVX-512 labeling taking 16 nodes of a depth
-  level. Maximal munch remains the grammar's fallback and a separate test
-  reference. `test-tier1-select` checks every fixture's plan against a frozen
-  digest (#2924) and its records; `test-tier1-pipeline` checks the kernels'
-  definitions and complete plans on every function, and
-  `benchmark-tier1-select-source` checks the kernels before timing.
+  records. The baked BURS grammar covers every supported Tier 1 operation.
+  AVX-512 labeling handles 16 nodes at a depth level. Each winning production
+  names a candidate from the operand walks. `test-tier1-select` checks the
+  ordered candidates and winning indices against a frozen digest and checks
+  the resulting machine plans. `test-tier1-pipeline` checks definitions and
+  complete plans, and `benchmark-tier1-select-source` validates each selected
+  function before timing the corpus.
   `test-checker-driver` requires byte-identical Tier 1 scalar/vector objects for
   the #1395 regressions at the same target, with either rematerialization mode,
   including a parameter-free leaf with volatile loads. Both production
@@ -61,6 +60,11 @@ requirements. [Command index](README.md).
   A register-class aggregate's fields stay in registers (#3311: SROA's
   widening, and the function's own scalar parameters and result; the [IR optimization
   guide](ir-optimization.md#register-class-aggregates-in-registers-3311)).
+  Fully defined private integer vector constructors also stay in registers
+  at AVX512F/BW/DQ/VL output targets (#3641), including distinct runtime
+  lanes, mixed constants and zero tails, in ordinary and inlined C bodies.
+  The [construction proof and regressions](ir-optimization.md#vectors-assembled-in-memory-1344-3641)
+  describe the supported shapes and conservative memory fallback.
   The convention's rarer aggregate shapes are taken; those of vectors still
   refuse explicitly ([the Tier 1 guide](../../docs/tier1.md)'s list). AVX-512's
   masks (#179) are selected (`kmov`, `kand`, `kor`, `kxor`, `knot`, and loads,
@@ -206,6 +210,26 @@ requirements. [Command index](README.md).
   pull request's base built in a worktree; `correctness.tests` checks its
   dispatch on every run.
 
+
+## Copies of locals (#2818)
+
+`test-tier1-pipeline --cross-check` also compiles `tests/tier1/copy-halves.c`
+through the production driver with `--tier1-strict --verify` (#2818). Six
+builds cover x86-64, x86-64-v3 and x86-64-v4, with rematerialization on and
+off. Each checks 16 struct sizes from 33 to 256 bytes, including odd tails,
+five input seeds, locals built by eight-byte stores, cold and identical-range
+copies, volatile sources, and sequential overlapping scalar assignments.
+Destinations are one byte past a 16-byte boundary and have byte guards on both
+sides. Every byte must match the fixture's independent formula, and the
+complete output must match Clang. Assembly checks require the 64-byte local
+copy to use four high-half loads at each target, so disabling pairing fails
+the test even when the resulting scalar copies remain semantically correct.
+An inline candidate's emitted body must pair too, while its later caller
+expands the unchanged scalar summary and eliminates unread fields through
+SROA. A single assembly-emission lane puts the candidate before the caller
+to expose accidental mutation of the shared summary.
+An unobserved aggregate destination also exercises paired-copy emission with
+the source's bytes kept in a frame object by an opaque call.
 
 ## Vector-only value numbering and LICM (#2781)
 
@@ -441,9 +465,9 @@ each removed where it is made:
 - **Stored constants** (`tier1_select.c`, `tier1_select_burs.c`). A store of a
   constant is `mov $imm, mem` at its width, an 8-byte store's where the constant
   fits a sign-extended imm32, rather than the constant's register. The candidates
-  carry it as `compare_immediate` with no stored value. Maximal munch ranks it
-  above the register's form, and the grammar has a store of `IMM` with its own
-  action. A seq_cst store's exchange still takes a register.
+  carry it as `compare_immediate` with no stored value. The grammar selects
+  the store-of-`IMM` production when the constant fits. A seq_cst store's
+  exchange still takes a register.
 - **Identities** (`BUSTER_IR_OPTIMIZE_IDENTITY`, Tier 1's alone). After SCCP, an
   integer operation that returns one of its operands is removed:
   - `x + 0`, `0 + x`, `x - 0`, `x | 0`, `x ^ 0` and a shift by zero (Lua's
@@ -482,7 +506,13 @@ designator moves to another member after the vector's keep their eight. In
 and a running last match), a `cmov` of the parity flag and no `setcc` must be
 left, and in a conditional scale by `==` (`c = p[i] == t ? c * 3 : c + 1`),
 whose accumulator recurs through the select's values by an operation, the truth
-value's `setcc`s and no parity `cmov`. In #2784's `patterns_gsub`, Lua's `str_gsub` loop, no register may be
+value's `setcc`s and no parity `cmov`. In #2932's two-arm accumulations,
+`if (p[i] == t) c += 5; else c += 1`, integer and floating equality choose the
+increment independently of the accumulator. The shape check follows the
+returned register through the loop and requires exactly one arithmetic
+operation and no conditional move on that dependency. The execution oracle
+covers empty loops, both outcomes, unsigned wraparound, NaNs and signed zeros.
+In #2784's `patterns_gsub`, Lua's `str_gsub` loop, no register may be
 stored back into the memory the instruction before loaded it from:
 #2784's `patterns_gsub`, Lua's `str_gsub` loop, no register may be stored back
 into the memory the instruction before loaded it from. In #2843's conditional
@@ -491,7 +521,12 @@ sums, `s += p[i] > 0 ? p[i] : 1` over an `int`, an `unsigned` and an
 extension, each must have a cmov and no register moved into another. #2870's
 `patterns_sector`, SQLite's `pagerWriteLargeSector` cut down, leaves out a
 store into a slot two blocks after its reload, which the code's certificate
-must prove from the run's entries:
+must prove from the run's entries. #1344's compare-to-blend chains at all four
+mask widths, and its byte-compress chain, keep their masks in opmask registers
+without a round trip through a general register. A mask shared by two consumers
+and an integer return retains the one move needed for the return. Independent
+byte-level expectations cover every mask bit, unaligned buffers, integer XOR
+and narrowing followed by zero extension:
 
 
 ```sh
@@ -502,6 +537,13 @@ The program measurements (speedtest1 and Lua's five scripts against
 #138's record) are in buster-performance, as #2554 asks.
 
 ## Address-arithmetic selection regressions
+
+For a single-use scaled index plus a signed 32-bit displacement, Tier 1 can
+put the displacement, the scale and the optional base in one LEA. An index-only
+`2*x + disp8` has a one-cycle dependency on Zen 5. Duplicating the index as a
+base saves three bytes but takes two cycles. The 32-bit form keeps the low
+32 bits of the sum. Two native
+operand rows cover the index-only encodings (#2700).
 
 `test-tier1-select` includes `tier1_address_arithmetic_test.c` (#1217) on
 both the scalar and bottom-up paths. It checks every power-of-two multiply

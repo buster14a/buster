@@ -4267,29 +4267,44 @@ instruction selection, encoding, branch-sizing, and link-object passes, `c_direc
 with private unity fragments `c_direct_lex.c`, `c_direct_x86.c`, `c_direct_types.c`, `c_direct_cc.c`) compiles clean
 single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an ELF64 `.o` file in one pass:
 
-- **Lexer and preprocessor (`c_direct_lex.c`):** the text becomes raw tokens (kind, first byte from the window's,
-  length) a window of 2,048 at a time, in blocks of exactly 64 bytes (`fast_pp_lex_window`): a class table's lookup on
-  the block's bytes and another on the bytes one further on (runs' ends, a `.` that goes on as a number, a
-  punctuator's second character, without a shift across the block's end), the two-character punctuators from the two
-  characters' classes, and kinds, first bytes and last bytes packed by three compresses (a token's last byte is the
-  n-th one when its first is). Only where candidates touch (`<<=`, `a+++b`), one is at the block's last byte or a `.`
-  goes on, a rare branch takes them at even places of each run and marks them. A block carries what crosses its end in
-  registers; it stops only at a byte that needs a decision (a comment, a directive, a literal, a splice), and a
-  comment that closes in the same block is passed from the block's own bytes. A token the masks cannot decide (`<<=`,
-  a `.` before a digit, a number that goes on past its digits) stays in the window marked for `fast_lex_one`. The
-  emitter (`fast_pp_emit_window`) stores 64 kinds at a time and visits the identifiers, numbers and literals: a
-  16 K-slot L2 identifier cache backed by a 64-way AVX-512 SwissTable, inline 1-to-8-digit decimal integers, and
-  in-place expansion for empty, 1-token, 0-param-use (`assert`/`testcase`), 1-param identity-wrapper
-  (`ALWAYS`/`NEVER`) and short constant macros. A directive's line and a macro call's arguments are converted from
-  the same window in bulk, and read a token at a time (`fast_pp_read_tok`) only where the window can't give them
-  whole (["Macro calls and directives in bulk"](#macro-calls-and-directives-in-bulk-2026-11-25-3584)). An inactive
-  group is skipped by masks too (`fast_pp_skip_inactive`): each line's first
-  character, a comment's start and what a literal may hide, 64 bytes a step. Macro expansion is strictly iterative
-  (`call_stack` + `arg_buf`, zero recursion). `test-direct` lexes its cases at every offset of a block.
+- **Lexer and preprocessor (`c_direct_lex.c`), two passes on one lane ([#3703](https://github.com/buster14a/buster/issues/3703)'s
+  step 3, [the redesign](direct-path-redesign.md#step-3-as-built)):**
+  - *Pass A, the scan* (`FastScan`, `fast_scan_blocks`): a file's text 64 bytes a block, 256 blocks a step, into two
+    words a block (the comments' bytes; the literals' bytes after their opening quotes) and the list of the `#` that
+    start directive lines. Block comments by an add that carries a set to its reset; in the blocks with a quote, an
+    apostrophe, a backslash, a `#` or a `//` outside block comments, line comments by the same add, escaped bytes by
+    two adds, literals by the parity of their quotes (a deposit and a subtraction: the host's feature set has no
+    carry-less multiply) and a line's first character by one more carry; a block whose checks fail is a byte
+    machine's. The words of two steps are kept, a pair of buffers for each depth of the include stack.
+  - *Pass B, the windows* (`fast_window_lex`): the text between two directive lines as raw tokens (kind, first byte,
+    length), up to 2,048 a window, on the text's own grid of 64 bytes from the scan's words. No block stops: a
+    comment's bytes are blanks, a literal is one token from its quote to its tail's last byte, and a block of
+    nothing but a comment's bytes is passed by its words alone. A class table's lookup on the block's bytes and
+    another on the bytes one further on give the runs' ends, a `.` that goes on as a number and a punctuator's second
+    character; kinds, first bytes and last bytes are three compresses. What the masks cannot decide (`<<=`, a `.`
+    before a digit, a backslash, a name right before a quote) stays in the window marked for `fast_lex_one`.
+  - *The names* (`fast_pp_window_resolve`): two slots a cache line, a name of up to 16 bytes inline, and in the slot
+    the token an occurrence emits (the name's own, a keyword's, a one-token macro's, none for an empty macro) with a
+    flag where the stream's own tokens stop there (a macro's call). A chunk's keys and buckets first, each bucket's
+    line asked for, then the compares; a name its bucket doesn't hold is set aside for the full lookup.
+  - *The stream* (`fast_pp_emit_window`): the window's flags are scanned 64 a compare and the tokens up to the first
+    flagged one copied in bulk, plain decimal and hexadecimal numbers converted in the window and literals where the
+    stream reaches them. The events are a directive's line and a flagged name: in-place expansion for empty,
+    1-token, 0-param-use (`assert`/`testcase`), 1-param identity-wrapper (`ALWAYS`/`NEVER`) and short constant
+    macros, the expansion engine for the rest. A directive's line and a macro call's arguments are converted from
+    the same window in bulk, and read a token at a time (`fast_pp_read_tok`) only where the window can't give them
+    whole (["Macro calls and directives in bulk"](#macro-calls-and-directives-in-bulk-2026-11-25-3584)).
+  - *A skipped group* is a walk along pass A's list (`fast_pp_skip_group`): no byte of it is read but by the scan.
+  Macro expansion is strictly iterative (`call_stack` + `arg_buf`, zero recursion). `test-direct` freezes pass A's
+  readings and lexes its cases at every offset of a block, each by scan steps of one, two and three blocks too.
 - **Direct one-pass parser, type checker, and SysV AMD64 emitter (`c_direct_types.c`, `c_direct_cc.c`, `c_direct_x86.c`):**
   uses compact 32-bit `FastType` handles, AVX-512 `vpcmpeqd` 16-wide struct-member search (`<= 64` fields, hash table
-  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes, lazy `EFLAGS`
-  comparisons, and a single-`writev` ELF64 writer (with `.eh_frame` unwind tables and `R_X86_64_REX_GOTPCRELX` for
+  above), iterative operator-precedence expression compilation directly into x86-64 machine bytes (each instruction
+  built in a register and stored as words with one cursor test, the frame's loads and stores from templates, #3703;
+  `test-direct` holds every form to main's earlier byte-at-a-time encoding by a hash), lazy `EFLAGS`
+  comparisons (materialized by `fval_flush_flags` before any instruction that sets the flags, a conversion's or a
+  bit-field's extraction included: a call's last argument can still be one while the earlier ones are converted,
+  #3659), and a single-`writev` ELF64 writer (with `.eh_frame` unwind tables and `R_X86_64_REX_GOTPCRELX` for
   PIC/external symbols). Hot functions are placed in `.text.buster_checker` (2 MB huge-page code segment).
 - **Busy-host memory policy (`#672`/`#1561`):** allocates two `mmap` arenas (32 MiB + 6 MiB) with zero-initialized
   tables (no full-table `memset`s) and advises `MAP_STACK` + `MADV_NOHUGEPAGE` when `arena_pages_busy` is set,
@@ -4372,6 +4387,10 @@ single-TU `-c` C17/C23 object builds directly from `mmap`'d source bytes to an E
   these: 36.7 ms to 6.5 ms on the 9700X.
 - **Fail-closed fallback (`--no-direct` / `BUSTER_NO_DIRECT`):** any diagnostic, warning-sensitive construct, or
   unsupported flag/extension bails out silently without writing output so `c_checker_driver.c` runs the full pipeline.
+
+What one core can still gain there, and how one unit takes every core it is given, is
+[the direct path's redesign](direct-path-redesign.md): its budget, its three changes and their gates, with the front's
+text work prototyped on lanes.
 
 ### 9700X measurements
 
@@ -4461,7 +4480,10 @@ What changed:
 - **Its identifier tables start small and grow with the names:** the hash table at 64 groups (it always grew), the
   cache at 2,048 slots. The cache grows four times as large once the names are four times its slots, into a new
   block of the arena, each slot moved to its hash's place (`fast_ident_cache_grow`). A large unit starts with the
-  full tables.
+  full tables. (Since #3703's step 3 the two are one table of name slots: 2,048 buckets of two slots for a small
+  unit, 128 KB whose pages are asked for in one call, since a slot is read before it is written and a page that is
+  read first faults twice; doubled into a new block where the names reach five eighths of the slots
+  (`fast_ident_grow`); and 32,768 buckets, 2 MB, for a large one.)
 
 | 9700X, a process a unit, CPU 2, 21 rotated runs | main `56490ed9` | this | |
 | --- | ---: | ---: | ---: |
@@ -4659,10 +4681,55 @@ alone don't compile.
 The full pipeline keeps a path's system header level from that path's first lookup, where clang takes each lookup's
 (#3613). There the direct path's `-MMD` rule is clang's, and lists a header the full pipeline's leaves out.
 
+### The predefines (2026-11-27, #3592)
+
+A one-function unit spent 0.050 ms of its 0.229 ms on the predefines, measured as the corpus's 473 lines against an
+empty `--predefines` file
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-predefines-3592-2026-11-27)).
+The 258 decimal `#define`s already went through `fast_pp_decimal_defines`. The other 229 took the directive reader, a
+line-mode window each, and glibc's `strtod` read the 20 floating literals at their definitions.
+
+(Since [#3703](https://github.com/buster14a/buster/issues/3703)'s step 3b the predefines' definitions wait for their
+names' first use, and the batch below is gone: [the redesign's page](direct-path-redesign.md#step-3b-as-built).)
+
+- **One-token bodies in a batch** (`fast_pp_simple_defines`, which replaces the decimal batch): consecutive
+  `#define NAME BODY` lines whose body is one token. That is a decimal, another number (hex, octal, suffixed, past 2^32,
+  floating), an identifier or keyword, or a string without a prefix or an escape. The token is made by the lexer
+  functions `fast_pp_window_convert` uses, and its fast mode by `fast_pp_one_token_mode`, which the reader shares. A
+  line whose token doesn't end at the newline, a name defined before, a builtin's name and a predefined `__STDC` macro
+  go to the reader before anything is interned. Of the corpus's 473 lines, 409 take the batch and 65 the reader.
+- **A predefined macro's floating literal is read where it is first emitted** (`fast_float_read` from
+  `fast_pp_emit_soa`). Its token keeps its text and a data of `BUSTER_FFLOAT_UNREAD` until then, so a range check the
+  full pipeline makes at a use is made at the use. Every other floating literal is still read as it is lexed.
+- **Measured and not kept:** the predefines' directive lines lexed by `fast_lex_one` instead of a window a line, 2.7%
+  of the one-function unit's instructions. And the arena's tables each sized to what the unit writes, which touched 41
+  pages instead of 46 and moved neither faults nor time: a small unit's pages are the predefines' data (#3586).
+
+| 9700X, CPU 2, a process a unit, rotated rounds | main `7e28b4ed` | this | |
+| --- | ---: | ---: | ---: |
+| one function, wall (11 rounds of 100) | 0.2192 ms | **0.2033 ms** | -7.3% |
+| its user instructions | 741 K | **532 K** | -28% |
+| musl's `wcwidth.c` | 0.3333 ms | **0.3146 ms** | -5.6% |
+| `stdio.h` and a `printf` | 0.5254 ms | **0.5035 ms** | -4.2% |
+| seven standard headers and a `main` | 1.4182 ms | **1.3810 ms** | -2.6% |
+| musl's 1,336 units by `-std=c99`, 1,001 of them direct (5 rounds) | 1,183.4 ms | **1,163.0 ms** | -1.7% |
+| Lua's 34 units, 18 of them direct (7 rounds) | 116.3 ms | **115.2 ms** | -0.9% |
+| `sqlite3.c`, user instructions | 212.049 M | 212.055 M | +0.003% |
+
+- **Checked:** every object is the same. That covers the units above and the corpus's 7,767 runs (2,548 of them
+  the direct path's) by status, diagnostics, object and path. `test-direct` defines each one-token form, defines
+  each again the same and differently, and leaves to the reader two blanks, a comment, a blank after the token, an
+  escaped string and a character constant. It reads predefined floats where they are used, and leaves an unused
+  `F16` literal quiet and a used one to the full pipeline.
+- What a small unit still pays for its predefines is interning their names, their macros' records and the pages
+  those take: about 20 faults.
+
 ## Related
 
 - [#2850](https://github.com/buster14a/buster/issues/2850): the design, its
   steps' claims and results.
+- [The direct path's redesign](direct-path-redesign.md): where `c_direct`'s
+  cycles go, what one core can reach, and a unit on every core.
 - [The node machine](node-machine.md) (#2524): the shadow this runs in, T's
   rules and columns, and the machine's own front.
 - [The all-core path](all-core-path.md) (#2536): the windows.

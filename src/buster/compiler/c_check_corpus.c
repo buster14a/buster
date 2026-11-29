@@ -117,6 +117,7 @@ static void check_corpus_expression_diagnostic(CheckCorpusPath* path, const Pars
         message = check_semantic_expression(parser, pp, &path->input, &path->stream, &path->types, report, &spell, &path->token, &path->character, notes, &path->scratch);
         // Its highlighted ranges (#2376) go with no diagnostic here.
         pp_diagnostic_ranges_clear(pp);
+        pp_diagnostic_fixits_clear(pp);
     }
     snprintf(path->message, sizeof(path->message), "%s", message);
     path->resource |= pp->diagnostic_collection_failed;
@@ -1032,8 +1033,14 @@ static bool check_corpus_check_policy(CheckCorpusPath* path, Parser* parser, Pre
     if (assemblies)
     {
         path->phase = "initializer";
-        path->initialized = check_initializers_run_events(&path->initializers, &path->input, &path->stream, view, &path->types,
-                                                          &path->output_arena, &path->scratch, &path->warning_events, &path->warning_keys);
+        const bool warning_storage = check_initializers_warning_seed(&path->warning_keys, &path->input.warning_events);
+        if (!warning_storage)
+        {
+            path->initializers.status = CHECK_INIT_RESOURCE;
+            path->initializers.token = 0;
+        }
+        path->initialized = warning_storage && check_initializers_run_events(&path->initializers, &path->input, &path->stream, view, &path->types,
+                                                                             &path->output_arena, &path->scratch, &path->warning_events, &path->warning_keys);
         path->resource |= path->initializers.status == CHECK_INIT_RESOURCE;
         // An unavailable member's use is an error the walk stages with its warnings (check_init_member_use, #147).
         for (uint32_t i = 0; path->initialized && i < path->warning_events.count; i += 1)

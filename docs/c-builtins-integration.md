@@ -2495,8 +2495,15 @@ record dump, as `BuiltinDumpStruct` checks it.
   the variadic part as itself; an `_Atomic` aggregate's parameter takes the
   argument's value, a plain or an `_Atomic` one, in an object of the atomic
   type's padded bytes; a transparent union's parameter takes a member's value
-  (or the union's), passed as its first member is
-  (`check_lower_transparent_value`). Each line's call evaluates the rest again,
+  (or the union's), passed as its first member is, with the union's own stack
+  slot where its alignment or size requires one (`check_lower_transparent_value`).
+  A later transparent attribute keeps the first ABI arrangement of each
+  complete printer signature (#1844). The immutable signature directory
+  includes each generated line's promoted tail, string pointers, `size_t`
+  widths and qualified field addresses, so an earlier source call can arrange
+  a later printer line and an earlier printer line can arrange a later source
+  call. Deferred or unevaluated dumps do not freeze an earlier convention.
+  Each line's call evaluates the rest again,
   so an `_Atomic` object's read among them takes an atomic plan a line, which
   the lowering's room counts (`CheckLowerInitializers.extra_atomics`, and
   os_log's items alike); before, a dump of an `_Atomic` argument wrote past the
