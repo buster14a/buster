@@ -5634,6 +5634,64 @@ static int c_direct_differential(int argc, char** argv)
 // A case's tail that puts its tokens before a file's last 80 bytes, which fast_lex_one lexes, not a window.
 #define BUSTER_DIRECT_TEST_TAIL "/* A window lexes the tokens before this comment: more than eighty bytes of the file follow them. */\n"
 
+// A #line's or a line marker's text, and the __LINE__ values its constants take, or none where the unit leaves.
+typedef struct CDirectLineCase CDirectLineCase;
+struct CDirectLineCase
+{
+    const char* text;
+    int32_t lines[2];
+    uint32_t count;
+};
+
+// #line's and a line marker's number (#3608): the line after the number's own is the number, as clang and the full
+// pipeline number it, and each line the directive goes on past that one counts: a comment over lines, a splice after
+// the number, carriage returns before newlines. A splice right before the number leaves, since clang's token starts at
+// its backslash, a line earlier; one with a blank after it doesn't. Each text after 0 to 139 blanks on a line of
+// their own, which meet the window's blocks at each place, and with and without a tail: a window's reader and
+// fast_lex_one's. The lines before don't move the values.
+static bool c_direct_test_line_directives(const char* obj_path)
+{
+    static const CDirectLineCase cases[] = {
+        { "#line 20\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 20, 21 }, 2 },
+        { "# 10\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 10, 11 }, 2 },
+        { "#line 20 // c\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line 20 /* c\n d */\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "# 20 /* c\n d */\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 20 /* a\nb\nc */ /* d\n */\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 23, 24 }, 2 },
+        { "#line 20 /* c\r\n d */\r\nconst int a = __LINE__;\r\n", { 21 }, 1 },
+        { "#line 9 \\\n\nconst int a = __LINE__;\n", { 10 }, 1 },
+        { "#line 20 \\\r\n\r\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 20 \\\n\\\n\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 22, 23 }, 2 },
+        { "#line 20 \\\n/* c\n */\nconst int a = __LINE__;\n", { 22 }, 1 },
+        { "#line 20 \\\n // c\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 5 /*\n*/ /*\n*/\n#line 40 /*\n*/\nconst int a = __LINE__;\n", { 41 }, 1 },
+        { "#line /* c\n */ 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "# /* c\n */ 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line \\\n 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line \\\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+        { "# \\\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+        { "#line \\\r\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i += 1)
+    {
+        for (uint32_t k = 0; ok && k < 280u; k += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), "%*s\n%s%s", (int)(k >> 1), "", cases[i].text, (k & 1u) != 0 ? BUSTER_DIRECT_TEST_TAIL : "");
+            const int expected_status = cases[i].count != 0 ? 0 : 1;
+            const size_t bytes = (size_t)cases[i].count * sizeof(cases[i].lines[0]);
+            ok = c_direct_test_compile_source_with(source, obj_path, expected_status, NULL, 0, false, NULL, NULL, NULL, NULL,
+                                                   cases[i].count != 0 ? cases[i].lines : NULL, bytes, (CDirectTestMode){ 0 });
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: line directive case %u after %u blanks, %s a tail\n", i, k >> 1, (k & 1u) != 0 ? "with" : "without");
+            }
+        }
+    }
+    return ok;
+}
+
 // A for's or a while's lone `;` body that the full pipeline's -Wempty-body leaves quiet compiles on the direct path with
 // the warnings' checks on (#3667; the forms it warns are bail_cases'): a `;` on another line than the `)`; a loop that
 // is a label's, a case's, an else's, an if's or another loop's statement, or its block's last; a next statement at or
@@ -7081,6 +7139,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL a loop's empty body\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_line_directives(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL #line's and a line marker's next line (#3608)\n");
         failed += 1u;
     }
 
