@@ -76,8 +76,9 @@ rows.
 Then only the rows the join's phis need, through their represented operands,
 move to the head's end, before its branch. Each needed row must be total:
 constants, copies, wrapping integer arithmetic, bitwise operations, integer
-comparisons, selects, integer and pointer conversions, addresses, shifts by
-an in-range constant, and floating negations (#2842, below). A plain load is speculated where the head made a plain
+comparisons, selects, integer and pointer conversions, exact integer-to-floating
+conversions, addresses, shifts by an in-range constant, and floating negations
+(#2842, below). A plain load is speculated where the head made a plain
 load or store of the same address, of at least its size, after its last
 release. A call, a stack restore or a lifetime marker counts as a release,
 since it could unmap or reuse the memory. Nothing else proves an address.
@@ -120,6 +121,18 @@ Two cost rules keep a branch or move a select:
   or appends a missing width once to a private copy. In both orientations the
   accumulator waits only for the operation. A binding of the repurposed arm
   row becomes unavailable.
+  A diamond whose two arms compute `s op x` and `s op y` can instead select
+  `x` or `y` and apply the common operation once (#2932). This two-arm fold
+  accepts i8, i16, i32 and i64 addition, OR and XOR with the common operand
+  on either side; subtraction requires `s` on the left in both arms. Both
+  results must be private to that join's phi. After row ordering, the later
+  arm row becomes the select, the phi becomes the common operation, and
+  ordinary dead-code removal drops the earlier arm operation. Reusing the
+  later row keeps both differing operands available without allocating a
+  new row or requiring an identity constant. Its old debug binding and
+  region become unavailable. When the condition, `x` and `y` are independent
+  of `s`, the accumulator's recurrence then contains only the common
+  operation, including when a floating comparison controls the select.
 
 A converted head whose single-predecessor chain climbs to a conditional branch
 may now be an outer region's arm (a nested `?:`, `||` inside `&&`). In that
@@ -151,8 +164,14 @@ floating exception, so that a moved row sets no status flag C's code wouldn't
 have (the optimizer keeps the floating operations as roots for the same
 reason): of the total operations a copy, a select, a bitcast and a negation
 (C's `-x` and IEC 60559's negate are quiet) make one, besides a constant and a
-proven load. Floating arithmetic, comparisons and conversions have no cost:
-they stay in their arm, which then refuses the region, so `x < 0 ? -x : x` and
+proven load. An integer-to-floating conversion also moves when the full source
+range fits the destination's precision: through `i16` for `f32`, and through
+`i32` for `f64`. A zero extension proves the narrower unsigned range for either
+conversion, and a sign extension proves the narrower signed range only for
+`sitofp`; a zero extension between the sign extension and conversion removes
+that signed proof. These conversions cannot round or raise an exception.
+Unproven wider conversions, floating arithmetic and comparisons stay in their
+arm, which then refuses the region, so `x < 0 ? -x : x` and
 `s += p[i] > 0 ? 3.0 : 1.0` convert, and `c ? a / b : 1.0` or the outer test of
 `x < 0 ? 0 : x > 1 ? 1 : x` (its arm's comparison) stay branches. Each arm moves at most four non-constant rows, and
 its blocks hold at most 32 rows in all, needed or not. Each join takes at most
@@ -250,7 +269,16 @@ byte per deduplicated CFG edge. Its worklist queues
 changed SSA users and instructions affected by newly executable edges, phis in a
 queue of their own (below).
 
-The passes are these worklists alone since #2924. The vector passes beside them
+Dead-code removal classifies sixteen instructions of each reachable block at
+a time. An opcode lookup identifies unconditional effects, possible faults and
+floating-point SIMD effects. The constant state and lane type decide which
+instructions must survive. Forwarded instructions enter the worklist only if
+another live instruction needs them. The initial pass marks each root and
+appends its instruction number. The operand walk marks each newly live
+instruction before appending it, so a function needs at most one worklist
+entry per instruction. Phi operands enter only along executable edges.
+
+The earlier vector passes
 (SCCP sweeping executable blocks in reverse postorder with 16-instruction fold
 batches, dead-code sweeps, pointer jumping for the threads, sixteen-lane ranks,
 roots and identity candidates) took 1.02 to 1.44 times their ticks when forced,
@@ -270,8 +298,8 @@ owner's decision
 ([7112387760](https://github.com/buster14a/buster/issues/2924#issuecomment-7112387760))
 was asked without it, corrected in
 [7122231079](https://github.com/buster14a/buster/issues/2924#issuecomment-7122231079).
-#3445 is a vectorized form that would have to win at every size, that shape
-included. Integer
+#3445 compares the current worklist on that shape and on the verified pipeline
+over the real compiler inputs. Integer
 operations support all IR integer widths, including scalar i128 handling.
 Copies, phis, selects, integer/pointer conversions, bitcasts and floating sign
 negation preserve exact constant bits. Floating arithmetic, comparisons and
@@ -330,6 +358,22 @@ where every lane does. Folding never removes the operation: its row stays, with
 its operands live, ahead of the constant its users receive, for its flags and
 traps.
 
+Vector `fma`, `sitofp`, `uitofp`, `fptosi` and `fptoui` (#2806) use the
+stricter exact-and-quiet rule of the scalar conversion folder. A conversion
+must be exact and in range, with no subnormal input; a fractional float-to-int
+conversion stays at run time even when its truncated value is in range. FMA
+forms the unrounded significand product and sum in bounded 128-bit integer
+arithmetic, then checks the final result's representability once. A rounded
+multiply followed by a rounded add is never used as its fold. NaNs,
+subnormals, invalid operations, inexact results and cancellation to a
+rounding-dependent signed zero remain unfolded. The whole vector folds only
+when every lane qualifies, and the original operation and its operands remain
+live for the runtime floating effects, as with the other vector floating rows.
+The new folds never touch the compiler's MXCSR. Their tests compare against
+packed hardware operations under all four rounding modes and all four DAZ/FTZ
+combinations, including fused cancellation, unsigned limits, and exact normal
+results whose intermediate product alone would overflow or underflow.
+
 The folds never read or write the compiler's own MXCSR: a lane
 (`ir_optimize_simd_float_lane`) is integer arithmetic on significands and
 exponents: a sum aligned in 128 bits, a product of significands, a quotient's
@@ -349,8 +393,8 @@ one-off run of 409,600 pairs also passed. Tier 1's existing native MXCSR fixture
 
 Scalar `fadd`, `fsub`, `fmul`, `fdiv` and `fcmp` of `f32` and `f64` fold as a
 one-lane vector of the transfer above, so a result folds only where every
-floating environment gives the same bits. A folded scalar row is a kind-2 root
-(`ir_optimize_roots`): its constant discharges it and the row goes, so nothing
+floating environment gives the same bits. A folded scalar row is a potentially trapping root
+(`IROPT_MAY_TRAP`): its constant discharges it and the row goes, so nothing
 is left to raise a flag. A scalar operation therefore folds only where it raises
 no exception flag at all: beyond the lanes' rule (an exact, normal result of
 normal operands), no operand may be a NaN (a signaling one raises invalid, and
@@ -496,8 +540,8 @@ The output reports nanoseconds, TSC ticks (not core cycles), useful input
 instructions per second, output size and retained analysis workspace. That
 workspace count excludes temporary verifier and dominance allocations; it is
 not a peak-memory measurement. For real source-derived IR, `benchmark-ir-source`
-prepares the files as `test-ir-source` does and now runs both GVN paths once on
-every function before timing `gvn` and `gvn-scalar` with the same medians. Its
+prepares the files as `test-ir-source` does and runs GVN once on every function
+before measuring it. Its
 #866 results are in [the value-numbering guide](ir-value-numbering.md)'s
 performance acceptance. No benchmark result or speed claim is recorded
 yet. Local ASan/UBSan diagnostic checks passed 189,731 checks with zero

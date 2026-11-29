@@ -465,7 +465,7 @@ static void branch_sizing_benchmark_ranks_reuse(uint64_t count, const uint32_t* 
 // The window variant's round: branch_sizing_round_vector with a short branch's P[rank] looked up in the block's window
 // with four vpermi2d and a vpermd in place of a gather. A long branch stays long; its displacement, whose rank may be
 // past the window, is left for branch_sizing_benchmark_long_branches.
-static bool branch_sizing_benchmark_round_window(uint64_t branch_count, BranchSizingColumns* columns, uint32_t current)
+static bool branch_sizing_benchmark_round_window(uint64_t branch_count, BranchSizingColumns* columns, uint32_t current, uint64_t* long_count)
 {
     const uint32_t* before = columns->prefix[current];
     uint32_t* after = columns->prefix[current ^ 1];
@@ -476,6 +476,7 @@ static bool branch_sizing_benchmark_round_window(uint64_t branch_count, BranchSi
     const __m512i four = _mm512_set1_epi32(4);
     __m512i carry = _mm512_setzero_si512();
     __mmask16 changed = 0;
+    uint64_t long_branches = 0;
     after[0] = 0;
     for (uint64_t k = 0; k < branch_count; k += BUSTER_BRANCH_SIZING_LANES)
     {
@@ -497,7 +498,9 @@ static bool branch_sizing_benchmark_round_window(uint64_t branch_count, BranchSi
         const __m512i old = _mm512_load_si512(columns->growth + k);
         const __m512i at_end = _mm512_loadu_si512(before + k + 1);
         const __m512i displacement = _mm512_add_epi32(_mm512_load_si512(columns->displacement0 + k), _mm512_sub_epi32(at_target, at_end));
-        const __mmask16 grows = _mm512_test_epi32_mask(old, old) | branch_sizing_out_of_range_vector(displacement);
+        const __mmask16 long_lanes = _mm512_test_epi32_mask(old, old);
+        long_branches += (uint32_t)__builtin_popcount(long_lanes);
+        const __mmask16 grows = long_lanes | branch_sizing_out_of_range_vector(displacement);
         const __m512i growth = _mm512_maskz_mov_epi32(grows, _mm512_load_si512(columns->grow + k));
         const __m512i sums = _mm512_add_epi32(branch_sizing_scan(growth), carry);
         changed |= _mm512_cmpneq_epi32_mask(growth, old);
@@ -506,6 +509,7 @@ static bool branch_sizing_benchmark_round_window(uint64_t branch_count, BranchSi
         _mm512_storeu_si512(after + k + 1, sums);
         carry = branch_sizing_last(sums);
     }
+    *long_count = long_branches;
     return changed != 0;
 }
 
@@ -545,6 +549,7 @@ static __attribute__((noinline)) BranchSizing branch_sizing_benchmark_through(X8
         length = branch_sizing_lengths(records, count, offsets);
         result.error = branch_sizing_too_large(length, branch_count) ? BRANCH_SIZING_ERROR_TOO_LARGE : BRANCH_SIZING_OK;
     }
+    const bool spans = path == BRANCH_SIZING_BENCHMARK_VECTOR && branch_sizing_direct_spans(count, branch_count);
     bool changed = false;
     uint32_t current = 0;
     if (result.error == BRANCH_SIZING_OK && stop >= BRANCH_SIZING_BENCHMARK_SETUP)
@@ -559,7 +564,7 @@ static __attribute__((noinline)) BranchSizing branch_sizing_benchmark_through(X8
         }
         result.rounds = 1;
     }
-    if (result.error == BRANCH_SIZING_OK && stop >= BRANCH_SIZING_BENCHMARK_RANKS && changed)
+    if (result.error == BRANCH_SIZING_OK && stop >= BRANCH_SIZING_BENCHMARK_RANKS && changed && !spans)
     {
         if (path == BRANCH_SIZING_BENCHMARK_COMPRESS)
         {
@@ -582,6 +587,10 @@ static __attribute__((noinline)) BranchSizing branch_sizing_benchmark_through(X8
                 {
                     memset(columns.prefix[1], 0, (branch_count + 1) * sizeof(uint32_t));
                 }
+                if (spans)
+                {
+                    branch_sizing_ranks_direct(branches, targets, branch_count, &columns);
+                }
                 result.evaluations = branch_sizing_worklist(branch_count, &columns, current);
                 branch_sizing_prefix_vector(branch_count, &columns, current ^ 1);
                 current ^= 1;
@@ -589,11 +598,11 @@ static __attribute__((noinline)) BranchSizing branch_sizing_benchmark_through(X8
             }
             if (path == BRANCH_SIZING_BENCHMARK_WINDOW)
             {
-                changed = branch_sizing_benchmark_round_window(branch_count, &columns, current);
+                changed = branch_sizing_benchmark_round_window(branch_count, &columns, current, &result.long_branches);
             }
             else
             {
-                changed = branch_sizing_round_vector(branch_count, &columns, current);
+                changed = branch_sizing_round_vector(branches, targets, branch_count, &columns, current, spans, &result.long_branches);
             }
             current ^= 1;
             result.rounds += 1;
@@ -612,12 +621,15 @@ static __attribute__((noinline)) BranchSizing branch_sizing_benchmark_through(X8
         if (result.rounds > 1)
         {
             result.length = length + columns.prefix[current][branch_count];
-            result.long_branches = branch_sizing_write(records, branches, branch_count, &columns, columns.displacement);
+            branch_sizing_write(records, branches, branch_count, &columns, columns.displacement);
         }
         else
         {
             result.length = length;
-            result.long_branches = branch_sizing_write(records, branches, branch_count, &columns, columns.displacement0);
+            if (branch_count > BUSTER_BRANCH_SIZING_LANES || path == BRANCH_SIZING_BENCHMARK_COMPRESS)
+            {
+                branch_sizing_write(records, branches, branch_count, &columns, columns.displacement0);
+            }
         }
     }
     scratch_end(scratch);

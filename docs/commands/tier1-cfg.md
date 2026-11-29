@@ -141,6 +141,17 @@ lists are checked against the same walk, and the ladders up to 1,100 rungs run
 as whole cases through the checker and the certificate. These are capacity and
 semantic checks, not timing or RSS measurements.
 
+Nested loops have a separate capacity fixture (#2995): every header defines a
+counter phi that stays live through all inner headers and its own latch. At
+depths 1, 31 and 2,000, preparation must retain every counter's ranges, including
+more than one million intervals at depth 2,000. The two small cases also run
+the independent live-list walk, allocator, verifier and certificate. Derived
+intervals use their event representation bound independently of the one-million
+input-row bound; arena exhaustion still returns the existing capacity error.
+`test-tier1-allocation` separately allocates and certifies more than one million
+intervals with required uses and exit hints, and checks transactional failures
+for insufficient storage and an unrepresentable count.
+
 `tier1_cfg_edge_ordinals` maps each successor edge to the source's ordinal in
 the target's original predecessor row in `O(blocks + edges)`. Allocation keeps
 this column with the preparation whenever phis exist. Tests compare it against

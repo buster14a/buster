@@ -307,7 +307,7 @@ static uint32_t tier1_cfg_block_at(const Tier1CfgInput* input, const Tier1CfgAll
 static bool tier1_cfg_input_valid_into(const Tier1CfgInput* input, Arena* scratch, uint32_t* position_blocks)
 {
     const uint64_t saved = scratch->length;
-    bool valid = input->block_count != 0 && input->block_count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && input->value_count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && input->position_count <= BUSTER_TIER1_ALLOCATE_MAX_POSITIONS && input->use_count <= BUSTER_TIER1_ALLOCATE_MAX_USES && input->edge_count <= BUSTER_TIER1_ALLOCATE_MAX_USES;
+    bool valid = input->block_count != 0 && input->block_count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS && input->value_count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS && input->position_count <= BUSTER_TIER1_ALLOCATE_MAX_POSITIONS && input->use_count <= BUSTER_TIER1_ALLOCATE_MAX_USES && input->edge_count <= BUSTER_TIER1_ALLOCATE_MAX_USES;
     valid = valid && input->phi_count <= input->value_count && input->block_starts != 0 && input->successor_offsets != 0 && input->predecessor_offsets != 0 && input->phi_offsets != 0 && input->phi_operand_offsets != 0;
     valid = valid && (input->edge_count == 0 || (input->successors != 0 && input->predecessors != 0));
     valid = valid && (input->value_count == 0 || (input->classes != 0 && input->allowed_registers != 0 && input->definitions != 0 && input->use_offsets != 0));
@@ -319,7 +319,7 @@ static bool tier1_cfg_input_valid_into(const Tier1CfgInput* input, Arena* scratc
     valid = valid && (input->registers[BUSTER_TIER1_ALLOCATE_GPR] & 0xffff0000u) == 0 && input->scratch_registers[BUSTER_TIER1_ALLOCATE_GPR] < 16;
     valid = valid && (input->registers[BUSTER_TIER1_ALLOCATE_MASK] & ~BUSTER_TIER1_ALLOCATE_MASK_REGISTERS) == 0 && input->scratch_registers[BUSTER_TIER1_ALLOCATE_MASK] < 8;
     valid = valid && input->block_starts[0] == 0 && input->block_starts[input->block_count] == input->position_count;
-    valid = valid && input->fixed.count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && (input->fixed.count == 0 || (input->fixed.starts != 0 && input->fixed.ends != 0 && input->fixed.classes != 0 && input->fixed.registers != 0));
+    valid = valid && input->fixed.count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS && (input->fixed.count == 0 || (input->fixed.starts != 0 && input->fixed.ends != 0 && input->fixed.classes != 0 && input->fixed.registers != 0));
     for (uint32_t r = 0; valid && r < input->fixed.count; r += 1)
     {
         valid = input->fixed.starts[r] < input->fixed.ends[r] && input->fixed.ends[r] <= input->position_count && input->fixed.classes[r] < BUSTER_TIER1_ALLOCATE_CLASSES;

@@ -24,7 +24,7 @@ struct CheckLowerInitPool
 // - SIZE, the size_t `value` (a bit-field's width);
 // - VALUE, the value of the field of `type` at bit `value` of the record, converted to `promoted`. The type carries the
 //   effective volatile qualifier, including enclosing records. For a bit-field, `bit_member` identifies its width and unit;
-// - ADDRESS, the address of the field at bit `value`.
+// - ADDRESS, the address of the field at bit `value`, whose qualified `type` is the generated pointer's pointee.
 typedef enum CheckLowerDumpKind
 {
     CHECK_LOWER_DUMP_STRING,

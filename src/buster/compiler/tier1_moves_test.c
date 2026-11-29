@@ -229,7 +229,7 @@ static void tier1_move_test_failures(Tier1AllocationTestTally* tally)
             };
             sources[8] = kind == 0 ? input.scratch : 8;
             destinations[8] = kind == 1 ? input.scratch : kind == 2 ? destinations[0] : 9;
-            input.count = kind == 3 ? BUSTER_TIER1_ALLOCATE_MAX_INTERVALS + 1 : counts[form];
+            input.count = kind == 3 ? BUSTER_TIER1_ALLOCATE_MAX_INPUTS + 1 : counts[form];
             input.sources = kind == 4 ? 0 : sources;
             input.destinations = kind == 5 ? 0 : destinations;
             Tier1ResolvedMoves output = {
@@ -449,7 +449,7 @@ static void tier1_allocation_test_move_scaling(Tier1AllocationTestTally* tally)
                 tier1_move_test_shape(tally, &arena, counts[i], shape);
             }
         }
-        tier1_move_test_shape(tally, &arena, BUSTER_TIER1_ALLOCATE_MAX_INTERVALS, 0);
+        tier1_move_test_shape(tally, &arena, BUSTER_TIER1_ALLOCATE_MAX_INPUTS, 0);
         tier1_move_test_failures(tally);
         tier1_move_test_duplicates(tally, &arena);
         tier1_move_test_random(tally, &arena);

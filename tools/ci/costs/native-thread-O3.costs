@@ -32,7 +32,10 @@
 #: cpu 1 0.87 Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz
 #: unmeasured Test the early driver feedback corpus
 #: unmeasured Test deterministic work and growth contracts [1 CPU]
+#: unmeasured Test runtime fixture roots and catalog contracts [1 CPU]
 #: unmeasured Test the fused direct-to-object compiler [1 CPU]
+#: unmeasured Test the tape path [1 CPU]
+#: unmeasured Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
 #: unmeasured Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
 #: unmeasured Test -S of c-testsuite's programs against -c and GNU as
 #: unmeasured Test the caret display against clang
@@ -218,6 +221,7 @@
 #: peak 94 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
 34.3 Test the early driver feedback corpus
 34.3 Test deterministic work and growth contracts [1 CPU]
+34.3 Test runtime fixture roots and catalog contracts [1 CPU]
 8.0 Check unity fixture ownership without rebuilding
 247.8 Test the foreign inputs [8 CPUs]
 276.2 Check the no-recursion rule on the call graph [8 CPUs]
@@ -235,6 +239,8 @@
 404.4 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
 64.4 Test the direct path's executables [8 CPUs]
 34.3 Test the fused direct-to-object compiler [1 CPU]
+34.3 Test the tape path [1 CPU]
+137.2 Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
 23.8 Test the lanes [8 CPUs]
 76.8 Test the per-file jobs on the repository's sources, flat [8 CPUs]
 4.0 Test the link representation [8 CPUs]

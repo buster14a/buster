@@ -632,6 +632,7 @@ static void tier1_emit_test_calls_before(Tier1EmitTest* test)
 #include "tier1_extension_test.c"
 #include "tier1_sequences_test.c"
 #include "tier1_code_certificate_test.c"
+#include "tier1_asm_result_test.c"
 #include "tier1_stack_test.c"
 #include "tier1_float_test.c"
 #include "tier1_induction_test.c"
@@ -642,6 +643,8 @@ static void tier1_emit_test_calls_before(Tier1EmitTest* test)
 #include "tier1_hot_recipes_test.c"
 #include "tier1_symbol_fold_test.c"
 #include "tier1_vex_test.c"
+#include "tier1_upper_vectors_test.c"
+#include "tier1_upper_certificate_test.c"
 
 // Frame objects' addresses in their users' memory operands (#982): the selected plan's folded loads, stores and
 // addresses take the frame's base register at the object's offset plus the walked displacement, filled at emission as
@@ -1637,6 +1640,7 @@ static int run_tier1_emit_tests(int argc, char** argv)
             tier1_extension_tests(&test);
             tier1_sequences_tests(&test);
             tier1_code_certificate_tests(&test);
+            tier1_asm_result_tests(&test);
             tier1_stack_tests(&test);
             tier1_float_tests(&test);
             tier1_induction_tests(&test);
@@ -1654,6 +1658,8 @@ static int run_tier1_emit_tests(int argc, char** argv)
             tier1_hot_recipes_tests(&test);
             tier1_symbol_fold_tests(&test);
             tier1_vex_tests(&test);
+            tier1_upper_vectors_tests(&test);
+            tier1_upper_certificate_tests(&test);
             tier1_emit_test_overlong(&test);
             printf("tier1 fragment emission: %" PRIu64 " checks, %" PRIu64 " failures; stores=%" PRIu64 " reloads=%" PRIu64 " rematerializations=%" PRIu64 "\n", test.checks, test.failures, test.stores, test.loads, test.copies);
             arena_release(&test.input);
