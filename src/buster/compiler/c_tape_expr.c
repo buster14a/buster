@@ -2590,6 +2590,101 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
     const uint32_t* data = cc->data;
     uint32_t pos = cc->pos;
     TapeExprState state = TAPE_EXPR_OPERAND;
+    // The handler after this one, by the token it will start at: a handler that knows as it starts where it will
+    // stop loads the next one's address then, and jumps there from a register when it is done. A state's own jump
+    // loads a case and then its address once the handler before it has finished, and the processor can't tell that
+    // it guessed the jump wrong until both loads are back: on the 9700X that is some ten cycles of a wrong path more
+    // at each of the misses the two states' jumps have, a quarter of a million a sqlite3.c. A case without a number
+    // here goes to its state's jump (number 0), as every handler did.
+    static const uint8_t operand_nexts[256] = {
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_RPAREN] = 1,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_COMMA] = 2,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_SEMI] = 3,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_ARROW] = 4,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_DOT] = 4,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_LPAREN] = 5,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_LBRACKET] = 6,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_RBRACKET] = 7,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_ASSIGN] = 8,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_BINARY] = 9,
+        [BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_OTHER] = 10,
+        [BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_RPAREN] = 11,
+        [BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_COMMA] = 12,
+        [BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_SEMI] = 13,
+        [BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_RBRACKET] = 14,
+        [BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_BINARY] = 15,
+        [BUSTER_TAPE_LEAD_SINGLE + 2] = 16,
+    };
+    static const void* const operand_labels[] = {
+        &&operand_dispatch,
+        &&operand_ident_rparen,
+        &&operand_ident_comma,
+        &&operand_ident_semi,
+        &&operand_ident_member,
+        &&operand_ident_lparen,
+        &&operand_ident_lbracket,
+        &&operand_ident_rbracket,
+        &&operand_ident_assign,
+        &&operand_ident_binary,
+        &&operand_ident_other,
+        &&operand_int_rparen,
+        &&operand_int_comma,
+        &&operand_int_semi,
+        &&operand_int_rbracket,
+        &&operand_int_binary,
+        &&operand_unary,
+    };
+    static const uint8_t operator_nexts[256] = {
+        [TAPE_RPAREN] = 1,
+        [TAPE_COMMA] = 2,
+        [TAPE_ARROW] = 3,
+        [TAPE_DOT] = 3,
+        [TAPE_LPAREN] = 4,
+        [TAPE_LBRACKET] = 5,
+        [TAPE_RBRACKET] = 6,
+        [TAPE_ASSIGN] = 7,
+        [TAPE_STAR_ASSIGN] = 7,
+        [TAPE_SLASH_ASSIGN] = 7,
+        [TAPE_PERCENT_ASSIGN] = 7,
+        [TAPE_PLUS_ASSIGN] = 7,
+        [TAPE_MINUS_ASSIGN] = 7,
+        [TAPE_SHL_ASSIGN] = 7,
+        [TAPE_SHR_ASSIGN] = 7,
+        [TAPE_AMP_ASSIGN] = 7,
+        [TAPE_CARET_ASSIGN] = 7,
+        [TAPE_PIPE_ASSIGN] = 7,
+        [TAPE_STAR] = 8,
+        [TAPE_SLASH] = 8,
+        [TAPE_PERCENT] = 8,
+        [TAPE_PLUS] = 8,
+        [TAPE_MINUS] = 8,
+        [TAPE_SHL] = 8,
+        [TAPE_SHR] = 8,
+        [TAPE_AMP] = 8,
+        [TAPE_CARET] = 8,
+        [TAPE_PIPE] = 8,
+        [TAPE_LT] = 8,
+        [TAPE_GT] = 8,
+        [TAPE_LE] = 8,
+        [TAPE_GE] = 8,
+        [TAPE_EQ] = 8,
+        [TAPE_NE] = 8,
+        [TAPE_AMPAMP] = 8,
+        [TAPE_PIPEPIPE] = 8,
+        [TAPE_SEMI] = 9,
+    };
+    static const void* const operator_labels[] = {
+        &&operator_dispatch,
+        &&operator_rparen,
+        &&operator_comma,
+        &&operator_member,
+        &&operator_lparen,
+        &&operator_lbracket,
+        &&operator_rbracket,
+        &&operator_assign,
+        &&operator_binary,
+        &&expression_end,
+    };
     while (state != TAPE_EXPR_END)
     {
         if (__builtin_expect(state >= TAPE_EXPR_SPECIAL_COMMA, 0))
@@ -2605,25 +2700,48 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         // leaves the state as it is goes straight back to the jump (`continue`).
         while (state == TAPE_EXPR_OPERAND)
         {
+        operand_dispatch:
             switch (pairs[pos])
             {
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_RPAREN:
+                operand_ident_rparen:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     state = tape_expr_close_paren(cc);
                     pos += 1u + (state != TAPE_EXPR_END);
+                    if (state == TAPE_EXPR_OPERATOR)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_COMMA:
+                operand_ident_comma:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     state = tape_expr_comma(cc, mode);
                     pos += 1u + (state != TAPE_EXPR_END);
+                    if (state == TAPE_EXPR_OPERAND)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_SEMI:
+                operand_ident_semi:
                     tape_expr_push_ident(cc, data[pos]);
                     pos += 1;
                     state = TAPE_EXPR_END;
                     break;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_ARROW:
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_DOT:
+                operand_ident_member:
+                {
+                    // One member is the usual: the handler after it, unless more follow.
+                    const void* next = operator_labels[operator_nexts[kinds[pos + 3u]]];
+                    const uint32_t one = pos + 3u;
                     tape_expr_push_ident(cc, data[pos]);
                     pos += 1;
                     // The members that follow, each taken by a compare.
@@ -2633,32 +2751,61 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                         pos += 2;
                     }
                     state = TAPE_EXPR_OPERATOR;
-                    break;
+                    if (__builtin_expect(pos != one, 0))
+                    {
+                        next = operator_labels[operator_nexts[kinds[pos]]];
+                    }
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_LPAREN:
+                operand_ident_lparen:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values) });
                     pos += 2;
-                    continue;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_LBRACKET:
+                operand_ident_lbracket:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_INDEX, .prec = 0 });
                     pos += 2;
-                    continue;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_RBRACKET:
+                operand_ident_rbracket:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     state = tape_expr_close_index(cc);
                     pos += 1u + (state != TAPE_EXPR_END);
+                    if (state == TAPE_EXPR_OPERATOR)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_ASSIGN:
+                operand_ident_assign:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     tape_expr_assign(cc, kinds[pos + 1u]);
                     pos += 2;
-                    continue;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_BINARY:
+                operand_ident_binary:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     tape_expr_binary(cc, kinds[pos + 1u]);
                     pos += 2;
-                    continue;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_QUESTION:
                     tape_expr_push_ident(cc, data[pos]);
                     tape_expr_question(cc);
@@ -2670,35 +2817,68 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     pos += 1u + (state != TAPE_EXPR_END);
                     break;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_OTHER:
+                operand_ident_other:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 1u]]];
                     tape_expr_push_ident(cc, data[pos]);
                     pos += 1;
                     state = TAPE_EXPR_OPERATOR;
-                    break;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_RPAREN:
+                operand_int_rparen:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
                     state = tape_expr_close_paren(cc);
                     pos += 1u + (state != TAPE_EXPR_END);
+                    if (state == TAPE_EXPR_OPERATOR)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_COMMA:
+                operand_int_comma:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
                     state = tape_expr_comma(cc, mode);
                     pos += 1u + (state != TAPE_EXPR_END);
+                    if (state == TAPE_EXPR_OPERAND)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_SEMI:
+                operand_int_semi:
                     tape_expr_push_int(cc, data[pos]);
                     pos += 1;
                     state = TAPE_EXPR_END;
                     break;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_RBRACKET:
+                operand_int_rbracket:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
                     state = tape_expr_close_index(cc);
                     pos += 1u + (state != TAPE_EXPR_END);
+                    if (state == TAPE_EXPR_OPERATOR)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_BINARY:
+                operand_int_binary:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
                     tape_expr_binary(cc, kinds[pos + 1u]);
                     pos += 2;
-                    continue;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_QUESTION:
                     tape_expr_push_int(cc, data[pos]);
                     tape_expr_question(cc);
@@ -2751,9 +2931,13 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     pos = cc->pos;
                     break;
                 case BUSTER_TAPE_LEAD_SINGLE + 2:
+                operand_unary:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_UNARY, .prec = BUSTER_TAPE_PREC_UNARY, .token = kinds[pos] });
                     pos += 1;
-                    continue;
+                    goto *next;
+                }
                 case BUSTER_TAPE_LEAD_SINGLE + 3:
                     // `)` where an operand should be: a call without arguments.
                     if (cc->otop->kind == TAPE_OP_CALL && cc->otop->a == (uint32_t)(cc->vtop - cc->values))
@@ -2781,19 +2965,36 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         // The operator state: after a value that ended with `)`, `]`, a member or a postfix operator.
         while (state == TAPE_EXPR_OPERATOR)
         {
-            const uint32_t k0 = kinds[pos];
-            switch (k0)
+        operator_dispatch:
+            switch (kinds[pos])
             {
                 case TAPE_RPAREN:
+                operator_rparen:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 1u]]];
                     state = tape_expr_close_paren(cc);
                     pos += state != TAPE_EXPR_END;
+                    if (state == TAPE_EXPR_OPERATOR)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case TAPE_COMMA:
+                operator_comma:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
                     state = tape_expr_comma(cc, mode);
                     pos += state != TAPE_EXPR_END;
+                    if (state == TAPE_EXPR_OPERAND)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case TAPE_ARROW:
                 case TAPE_DOT:
+                operator_member:
                     cc->pos = pos;
                     if (tape_cc_peek(cc, 1) != TAPE_IDENT)
                     {
@@ -2811,19 +3012,35 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     }
                     break;
                 case TAPE_LPAREN:
+                operator_lparen:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values) });
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
-                    break;
+                    goto *next;
+                }
                 case TAPE_LBRACKET:
+                operator_lbracket:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_INDEX, .prec = 0 });
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
-                    break;
+                    goto *next;
+                }
                 case TAPE_RBRACKET:
+                operator_rbracket:
+                {
+                    const void* const next = operator_labels[operator_nexts[kinds[pos + 1u]]];
                     state = tape_expr_close_index(cc);
                     pos += state != TAPE_EXPR_END;
+                    if (state == TAPE_EXPR_OPERATOR)
+                    {
+                        goto *next;
+                    }
                     break;
+                }
                 case TAPE_ASSIGN:
                 case TAPE_STAR_ASSIGN:
                 case TAPE_SLASH_ASSIGN:
@@ -2835,10 +3052,14 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 case TAPE_AMP_ASSIGN:
                 case TAPE_CARET_ASSIGN:
                 case TAPE_PIPE_ASSIGN:
-                    tape_expr_assign(cc, k0);
+                operator_assign:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
+                    tape_expr_assign(cc, kinds[pos]);
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
-                    break;
+                    goto *next;
+                }
                 case TAPE_STAR:
                 case TAPE_SLASH:
                 case TAPE_PERCENT:
@@ -2857,10 +3078,14 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 case TAPE_NE:
                 case TAPE_AMPAMP:
                 case TAPE_PIPEPIPE:
-                    tape_expr_binary(cc, k0);
+                operator_binary:
+                {
+                    const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
+                    tape_expr_binary(cc, kinds[pos]);
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
-                    break;
+                    goto *next;
+                }
                 case TAPE_QUESTION:
                     tape_expr_question(cc);
                     pos += 1;
@@ -2885,7 +3110,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     }
                     const uint32_t next = kinds[pos + 1u];
                     const bool unused = (mode & BUSTER_TAPE_EXPR_DISCARD) != 0 && cc->otop == base && (next == TAPE_SEMI || next == TAPE_RPAREN || (next == TAPE_COMMA && (mode & BUSTER_TAPE_EXPR_NO_COMMA) == 0));
-                    tape_cc_incdec(cc, k0, true, !unused);
+                    tape_cc_incdec(cc, kinds[pos], true, !unused);
                     pos += 1;
                     break;
                 }
@@ -2904,6 +3129,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         }
     }
     // The expression's end: what waits is applied down to the bottom.
+expression_end:
     cc->pos = pos;
     while (cc->otop != base && cc->otop > cc->ops)
     {
