@@ -605,20 +605,21 @@ static __attribute__((noinline)) void check_common_ignored_report(CheckCommonEmi
     const String8 spelling = { (char*)named, named != NULL ? strlen(named) : 0 };
     // Only the standard attribute's message is clang's (handleWarnUnusedResult reads none of a GNU or a scoped one).
     const bool message = attribute != NULL && attribute->standard && !scoped && attribute->text.length != 0;
+    const String8 displayed = message ? check_warning_message_nuls(attribute->text, emission->scratch) : (String8){ "", 0 };
     const char* text = NULL;
     uint32_t id = CHECK_WARNING_ID_UNUSED_VALUE;
     if (found->result != NULL)
     {
         id = CHECK_WARNING_ID_UNUSED_RESULT;
         text = check_warning_text(emission->scratch, "ignoring return value of function declared with '%.*s' attribute%s%.*s", (int)spelling.length, spelling.pointer,
-                                  message ? ": " : "", message ? (int)attribute->text.length : 0, message ? attribute->text.pointer : "");
+                                  message ? ": " : "", (int)displayed.length, displayed.pointer);
     }
     else if (found->type_result != NULL && found->type_name < parser->tokens.count)
     {
         const uint32_t name = parser->tokens.names[found->type_name];
         text = check_warning_text(emission->scratch, "ignoring return value of type '%.*s' declared with '%.*s' attribute%s%.*s", (int)intern_length(pp->table, name),
                                   (const char*)intern_bytes(pp->table, name), (int)spelling.length, spelling.pointer, message ? ": " : "",
-                                  message ? (int)attribute->text.length : 0, message ? attribute->text.pointer : "");
+                                  (int)displayed.length, displayed.pointer);
     }
     else if (found->kinds != 0 && !check_common_ignored_macro(parser, pp, found->macro))
     {

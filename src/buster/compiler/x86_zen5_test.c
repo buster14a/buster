@@ -126,7 +126,7 @@ static bool x86_zen5_test_cases(void)
     lea.displacement = -8;
     valid &= x86_zen5_test_kind(lea, X86_FORM_LEA_R64_M, X86_COST_LEA_THREE, "lea [base + index * 4 + disp]");
     lea.mode = BUSTER_X86_MEMORY_INDEX(2);
-    valid &= x86_zen5_test_expect(x86_zen5_id(&lea) == 0, "lea [index * 4 + disp] has no row");
+    valid &= x86_zen5_test_kind(lea, X86_FORM_LEA_R64_M, X86_COST_LEA_INDEX_DISP, "lea [index * 4 + disp]");
     // Memory kinds; what doesn't change a case.
     X86Instruction load = { .form = X86_FORM_MOV_R64_RM64, .reg = 0, .rm = X86_REGISTER_RSP, .mode = BUSTER_X86_MEMORY_BASE, .displacement = 24 };
     valid &= x86_zen5_test_kind(load, X86_FORM_MOV_R64_RM64, X86_COST_MEMORY, "a load from [rsp + disp]");

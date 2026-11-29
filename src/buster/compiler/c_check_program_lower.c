@@ -2248,7 +2248,7 @@ static __attribute__((noinline)) const char* check_lower_transparent_passed(Chec
     else if (member != 0 && writer->transparent != NULL && writer->transparent->unmodeled_attributes &&
              ((table->pass[own] ^ table->pass[first]) & places) != 0 && !check_lower_transparent_active(writer, type, writer->transparent->first))
     {
-        feature = "late transparent unions with regparm, noescape, object-size or retained-result function attributes";
+        feature = "late transparent unions with noescape, object-size or retained-result function attributes";
     }
     return feature;
 }
@@ -4651,16 +4651,35 @@ static bool check_lower_integer_constant(uint8_t class, uint8_t facts, CheckCons
 // and facts `target_facts`, converts each arm to the target instead, where an arm is an integer constant
 // (check_lower_integer_constant, #2678): a conversion of the joined value follows the label where the arms meet, so it
 // can't fold into either arm's CONST, as it can in the arm. It goes there where it would fold into a constant of the
-// joined class (check_lower_constant_conversion's classes and facts) and the target is an integer's or _Bool's. A
-// floating target keeps the join's conversion: Tier 1 has no select of floating values, so its arms' constants would
-// take a branch where the join's integer select is a cmov (on the 9700X, `s += p[i] > 0 ? 3 : 1` into a double, a
-// coin's condition: 223.4 ms for 40.5 with the conversion after the join, in constant-arms-2678-2026-11-15), and Tier 0
-// writes each arm's floating CONST as a movabs and a movq, no fewer than its constant and the join's cvtsi2sd.
+// joined class (check_lower_constant_conversion's classes and facts). Floating targets additionally need the callers'
+// exactness proof below: Tier 1 selects floating values (#2842), but cannot speculate a conversion that may round.
 static bool check_lower_conditional_sinks(uint8_t joined, uint8_t joined_facts, uint8_t target, uint8_t target_facts)
 {
     uint8_t class = 0;
     uint64_t bits = 0;
-    return target >= BUSTER_TYPED_CLASS_I8 && target <= BUSTER_TYPED_CLASS_U64 && check_lower_constant_conversion(joined, joined_facts, target, target_facts, &class, &bits);
+    return check_lower_constant_conversion(joined, joined_facts, target, target_facts, &class, &bits);
+}
+
+// Whether every value of the joined integer class converts exactly, or the target is not floating. A floating sink
+// whose variable arm can round would leave an unsafe conversion in that arm and prevent if-conversion, replacing
+// an integer select and one conversion with a branch. Keep those joins unless both arms are exact constants. Logical
+// operators supply their own proof: both arms are 0 or 1, regardless of their promoted integer class.
+static bool check_lower_conditional_exact(uint8_t joined, uint8_t target)
+{
+    const bool floating = target == BUSTER_TYPED_CLASS_F32 || target == BUSTER_TYPED_CLASS_F64;
+    const uint8_t limit = target == BUSTER_TYPED_CLASS_F64 ? BUSTER_TYPED_CLASS_U32 : BUSTER_TYPED_CLASS_U16;
+    return !floating || (joined >= BUSTER_TYPED_CLASS_I8 && joined <= limit);
+}
+
+// Normalize the checked payload as the source's CONST does, then prove both conversions fold before a wider integer
+// join moves to a floating class. A narrow signed constant's payload need not be sign-extended yet. Preserve the
+// conditional's common type: `c ? -1 : 2u` converts -1 to unsigned before double, yielding 4294967295.0, not -1.0.
+static bool check_lower_conditional_constant(uint8_t source, uint8_t source_facts, uint8_t joined, uint8_t joined_facts, uint8_t target, uint8_t target_facts, uint64_t bits)
+{
+    uint8_t class = 0;
+    return check_lower_constant_conversion(source, source_facts, source, source_facts, &class, &bits) &&
+           check_lower_constant_conversion(class, source_facts, joined, joined_facts, &class, &bits) &&
+           check_lower_constant_conversion(class, joined_facts, target, target_facts, &class, &bits);
 }
 
 // The entries of a signed division or remainder (`kind` DIV or MOD) by 2^k (`shift` k, 1 to the class's bits less 2) of
@@ -10906,6 +10925,7 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     // copied into it, as a call's (`sources`: the parameter's operand type, an _Atomic argument's value's after its lvalue
     // conversion too).
     TypeId targets[32] = { 0 };
+    TypeId unions[32] = { 0 };
     TypeId members[32] = { 0 };
     TypeId sources[32] = { 0 };
     bool addresses[32] = { false };
@@ -10913,24 +10933,22 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     bool valid = dump != NULL && callable && rest + 1 <= 31;
     for (uint32_t r = 0; valid && refused == NULL && r < rest; r += 1)
     {
-        const TypeId type = type_unqualified(type_strip_aligned(types, check_stream_type(stream, graph->argument_nodes[first + 2 + r])));
+        const CheckValue argument = check_stream_value(stream, graph->argument_nodes[first + 2 + r]);
+        const TypeId raw = type_unqualified(type_strip_aligned(types, argument.type));
+        const TypeId type = argument.category == CHECK_LVALUE && type_kind(types, raw) == BUSTER_TYPE_KIND_ATOMIC ? type_unqualified(type_element(types, raw)) : raw;
         const uint8_t kind = type_kind(types, type);
         addresses[r] = type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION;
         targets[r] = addresses[r] ? BUSTER_TYPE_ULONG : r < parameters ? parameter_types[r] :
+                     (argument.flags & BUSTER_CHECK_BIT_FIELD) != 0 ? type_promote_bit_field(types, type, argument.bit_width) :
                      type == BUSTER_TYPE_FLOAT || type == BUSTER_TYPE_HALF ? BUSTER_TYPE_DOUBLE :
                      kind == BUSTER_TYPE_KIND_INTEGER || kind == BUSTER_TYPE_KIND_ENUM ? type_promote(types, type) : type;
         const TypeId parameter = r < parameters ? parameter_types[r] : 0;
-        members[r] = parameter != 0 && type_kind(types, type_strip_aligned(types, parameter)) == BUSTER_TYPE_KIND_UNION ? check_lower_transparent(writer, parameter) : 0;
+        unions[r] = parameter != 0 ? parameter : targets[r];
+        members[r] = check_lower_transparent(writer, unions[r]);
         const bool atomic = parameter != 0 && check_action_kind(types, parameter) == BUSTER_TYPE_KIND_ATOMIC && check_lower_aggregate(writer, parameter);
         sources[r] = members[r] != 0 ? type : atomic ? type_conversion_operand(types, parameter) : 0;
-        // The printer's synthetic variadic signatures retain their explicit boundaries: they don't make an own-slot
-        // union object, and the source-call arrangement directory doesn't model their generated argument tails.
-        const bool late = members[r] != 0 && writer->transparent != NULL && writer->transparent->ordinary != NULL &&
-                          !check_lower_transparent_active(writer, parameter, writer->transparent->first);
-        refused = late ? "__builtin_dump_struct for a printer's late transparent union" :
-                  members[r] != 0 && check_lower_passed_as(writer, parameter) == parameter ? "__builtin_dump_struct for a printer's transparent union of a stack slot of its own" :
-                  members[r] != 0 && addresses[r] ? "__builtin_dump_struct of an array or a function for a printer's transparent union" :
-                  addresses[r] ? NULL : check_lower_dump_passed(writer, members[r] != 0 ? members[r] : targets[r]);
+        refused = members[r] != 0 && addresses[r] ? "__builtin_dump_struct of an array or a function for a printer's transparent union" :
+                  addresses[r] || members[r] != 0 ? NULL : check_lower_dump_passed(writer, targets[r]);
     }
     const TypeId format = rest < parameters ? parameter_types[rest] : BUSTER_TYPE_ULONG;
     if (valid && refused == NULL && type_kind(types, type_strip_aligned(types, format)) != BUSTER_TYPE_KIND_POINTER && format != BUSTER_TYPE_ULONG)
@@ -10945,10 +10963,6 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     const char* returned = !returns ? NULL : aggregate_result ? check_lower_by_value(writer, result, true) :
                                              check_lower_class(writer, result) == UINT8_MAX ? check_lower_type_feature(types, result) : NULL;
     refused = refused == NULL ? returned : refused;
-    for (uint32_t p = 0; valid && refused == NULL && p < parameters; p += 1)
-    {
-        refused = check_lower_dump_passed(writer, parameter_types[p]);
-    }
     // A record in a segment's space (#1447), whose fields' loads would take no override (its first argument's pointee).
     refused = refused == NULL && __builtin_expect(writer->segments, 0) && check_lower_segment(types, check_lower_atomic_pointee(writer, node))
                   ? "__builtin_dump_struct of a record in a segment's address space (256, 257 or 258: %gs, %fs or %ss)"
@@ -10956,6 +10970,16 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
     for (uint32_t o = 0; valid && refused == NULL && dump != NULL && o < dump->line_count; o += 1)
     {
         const CheckLowerDumpLine* line = dump->lines + o;
+        const CheckLowerTransparentUse use = { .function = function, .node = node, .dump = dump, .line = o };
+        const uint32_t point = check_lower_transparent_use_point(writer, use);
+        for (uint32_t p = 0; refused == NULL && p < parameters; p += 1)
+        {
+            refused = check_lower_passed_at(writer, parameter_types[p], point);
+        }
+        for (uint32_t r = 0; refused == NULL && r < rest; r += 1)
+        {
+            refused = members[r] != 0 ? check_lower_passed_at(writer, unions[r], point) : NULL;
+        }
         for (uint32_t k = 0; refused == NULL && k < line->count; k += 1)
         {
             const CheckLowerDumpOperand* operand = dump->operands + line->first + k;
@@ -10987,6 +11011,8 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
         for (uint32_t l = dump->line_count; l-- > 0 && writer->output->status == CHECK_PROGRAM_OK;)
         {
             const CheckLowerDumpLine* line = dump->lines + l;
+            const CheckLowerTransparentUse use = { .function = function, .node = node, .dump = dump, .line = l };
+            const uint32_t signature_point = check_lower_transparent_use_point(writer, use);
             const uint32_t arguments = rest + 1 + line->count;
             if (abi->count >= abi->capacity || arguments > abi->argument_capacity - abi->argument_count)
             {
@@ -11009,8 +11035,23 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
                 const CheckLowerDumpOperand* operand = a > rest ? dump->operands + line->first + (a - rest - 1) : NULL;
                 const TypeId type = a < rest ? (members[a] != 0 ? members[a] : targets[a]) : a == rest ? format :
                                     operand->kind == CHECK_LOWER_DUMP_VALUE ? operand->promoted : BUSTER_TYPE_ULONG;
-                abi->arguments[abi->argument_count++] = type;
-                check_lower_dump_argument(writer, type);
+                if (a < rest && members[a] != 0)
+                {
+                    const TypeId transparent = unions[a];
+                    const bool ordinary = !check_lower_transparent_active(writer, transparent, signature_point);
+                    const TypeId passed = ordinary || check_lower_passed_as(writer, transparent) == transparent ? transparent : members[a];
+                    const uint8_t member_class = check_lower_transparent_class(writer, members[a]);
+                    const bool aggregate = ordinary || member_class == UINT8_MAX;
+                    abi->arguments[abi->argument_count++] = check_lower_transparent_abi(writer, passed, ordinary);
+                    writer->argument_sizes[writer->argument_count] = aggregate ? (uint32_t)type_size(types, passed) : 0;
+                    writer->argument_classes[writer->argument_count++] = aggregate ? BUSTER_TYPED_CLASS_U64 : member_class;
+                    writer->aggregates |= aggregate || passed == transparent;
+                }
+                else
+                {
+                    abi->arguments[abi->argument_count++] = type;
+                    check_lower_dump_argument(writer, type);
+                }
             }
             if (result_class != BUSTER_TYPED_CLASS_VOID)
             {
@@ -11077,7 +11118,10 @@ static void check_lower_dump_struct(CheckLowerWriter* writer, uint32_t node)
             {
                 if (members[r] != 0)
                 {
-                    check_lower_transparent_value(writer, node, 3 + 2 + r, sources[r], members[r], 0);
+                    const TypeId transparent = unions[r];
+                    const bool ordinary = !check_lower_transparent_active(writer, transparent, signature_point);
+                    const TypeId own = ordinary || check_lower_passed_as(writer, transparent) == transparent ? transparent : 0;
+                    check_lower_transparent_value(writer, node, 3 + 2 + r, sources[r], ordinary ? transparent : members[r], own);
                 }
                 else if (sources[r] != 0)
                 {
@@ -12751,18 +12795,34 @@ static __attribute__((noinline)) TypeId check_lower_conditional_target(CheckLowe
         {
             const CheckStream* stream = writer->program->stream;
             const CheckGraph* graph = &writer->program->input->graph;
+            const uint8_t joined = check_lower_value_class(writer, type);
+            const uint8_t joined_facts = check_lower_facts(writer, type);
+            const uint8_t converted = check_lower_value_class(writer, below.type);
+            const uint8_t converted_facts = check_lower_facts(writer, below.type);
+            const bool bounded = constant || check_lower_conditional_exact(joined, converted);
+            bool exact = true;
             for (uint32_t k = 0; k < 2; k += 1)
             {
                 const uint32_t arm = k == 0 ? b : c;
-                if (arm < stream->count && check_stream_constant_kind(stream, arm) == CHECK_CONSTANT_INTEGER)
+                if (arm < stream->count)
                 {
-                    const CheckValue value = check_stream_value(stream, arm);
-                    constant |= check_lower_integer_constant(check_lower_value_class(writer, value.type), check_lower_facts(writer, value.type), value.constant_kind,
-                                                             value.fault, value.flags, value.category, graph->ops[arm]);
+                    bool folds = false;
+                    if (check_stream_constant_kind(stream, arm) == CHECK_CONSTANT_INTEGER)
+                    {
+                        const CheckValue value = check_stream_value(stream, arm);
+                        const uint8_t source = check_lower_value_class(writer, value.type);
+                        const uint8_t source_facts = check_lower_facts(writer, value.type);
+                        folds = check_lower_integer_constant(source, source_facts, value.constant_kind, value.fault, value.flags, value.category, graph->ops[arm]);
+                        constant |= folds;
+                        if (!bounded && folds)
+                        {
+                            folds = check_lower_conditional_constant(source, source_facts, joined, joined_facts, converted, converted_facts, (uint64_t)value.integer);
+                        }
+                    }
+                    exact &= folds;
                 }
             }
-            if (constant && check_lower_conditional_sinks(check_lower_value_class(writer, type), check_lower_facts(writer, type), check_lower_value_class(writer, below.type),
-                                                          check_lower_facts(writer, below.type)))
+            if (constant && (bounded || exact) && check_lower_conditional_sinks(joined, joined_facts, converted, converted_facts))
             {
                 target = below.type;
                 writer->depth -= 1;
@@ -21062,7 +21122,7 @@ static bool check_lower_prepare(CheckLowerShared* shared, CheckProgramLowered* l
     if (valid && program->body_count != 0)
     {
         abi_classify_all(&shared->table, types);
-        valid = check_lower_transparent_prepare(&shared->transparent, program, &shared->table, scratch, transparent_rows) &&
+        valid = check_lower_transparent_prepare(&shared->transparent, program, &lowered->initializers, &shared->table, scratch, transparent_rows) &&
                 check_lower_bit_units(types, &shared->table, scratch, &shared->bit_units);
         lowered->status = valid ? lowered->status : CHECK_PROGRAM_RESOURCE;
         lowered->reason = valid ? lowered->reason : "lowering bit-field units";

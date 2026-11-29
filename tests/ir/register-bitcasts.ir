@@ -1,0 +1,18 @@
+function (i1, i32, i64, ptr) -> i64 {
+b0:
+  %0 = param.i1 0
+  %1 = param.i32 1
+  %2 = param.i64 2
+  %3 = param.ptr 3
+  %4 = bitcast.i1 %0
+  %5 = bitcast.i32 %1
+  %6 = bitcast.i64 %2
+  %7 = bitcast.ptr %3
+  %8 = bitcast.i64 %7
+  %9 = bitcast.ptr %6
+  %10 = zext.i64 %5
+  %11 = ptrtoint.i64 %9
+  %12 = add.i64 %8, %10
+  %13 = select.i64 %4, %12, %11
+  %14 = ret.void %13
+}

@@ -951,10 +951,10 @@ static void check_lower_dump_record(CheckLowerDumpBuilder* builder, TypeId recor
         uint64_t offset;
         uint32_t depth;
         // The indent its closing line prints (BUSTER_CHECK_NONE for the dumped record's), and whether it is an
-        // anonymous member's, which has no lines of its own.
+        // anonymous member's, which has no lines of its own. Qualifiers reach generated field-address signatures.
         uint32_t indent;
+        uint32_t qualifiers;
         bool anonymous;
-        bool is_volatile;
         // Its body's `}` and the place its next member's declarator is looked for from (check_lower_dump_member).
         uint32_t close;
         uint32_t cursor;
@@ -970,7 +970,7 @@ static void check_lower_dump_record(CheckLowerDumpBuilder* builder, TypeId recor
     stack[depth++] = (Frame){
         .tag = first_tag,
         .indent = BUSTER_CHECK_NONE,
-        .is_volatile = (type_qualifiers(record) & BUSTER_TYPE_VOLATILE) != 0,
+        .qualifiers = type_qualifiers(record),
         .close = builder->closes[first_tag],
         .cursor = builder->opens[first_tag] + 1,
     };
@@ -999,7 +999,8 @@ static void check_lower_dump_record(CheckLowerDumpBuilder* builder, TypeId recor
             const uint32_t name = types->members.name[member];
             const bool bits = (types->members.flags[member] & BUSTER_TYPE_MEMBER_BIT_FIELD) != 0;
             const TypeId type = types->members.type[member];
-            const bool is_volatile = top->is_volatile || (type_qualifiers(type) & BUSTER_TYPE_VOLATILE) != 0;
+            const uint32_t qualifiers = top->qualifiers | type_qualifiers(type);
+            const bool is_volatile = (qualifiers & BUSTER_TYPE_VOLATILE) != 0;
             const TypeId bare = type_unqualified(type_strip_aligned(types, type));
             const uint8_t kind = type_kind(types, bare);
             const bool record_kind = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
@@ -1016,7 +1017,7 @@ static void check_lower_dump_record(CheckLowerDumpBuilder* builder, TypeId recor
                     .depth = top->depth,
                     .indent = top->indent,
                     .anonymous = true,
-                    .is_volatile = is_volatile,
+                    .qualifiers = qualifiers,
                     .close = builder->closes[inner],
                     .cursor = builder->opens[inner] + 1,
                 };
@@ -1051,7 +1052,7 @@ static void check_lower_dump_record(CheckLowerDumpBuilder* builder, TypeId recor
                         .offset = offset,
                         .depth = field_depth,
                         .indent = indent,
-                        .is_volatile = is_volatile,
+                        .qualifiers = qualifiers,
                         .close = builder->closes[inner],
                         .cursor = builder->opens[inner] + 1,
                     };
@@ -1079,7 +1080,7 @@ static void check_lower_dump_record(CheckLowerDumpBuilder* builder, TypeId recor
                     else
                     {
                         strcat(format, " *%p");
-                        operands[count++] = (CheckLowerDumpOperand){ .kind = CHECK_LOWER_DUMP_ADDRESS, .value = offset };
+                        operands[count++] = (CheckLowerDumpOperand){ .kind = CHECK_LOWER_DUMP_ADDRESS, .value = offset, .type = type_qualify(types, type, qualifiers) };
                     }
                     strcat(format, "\n");
                     check_lower_dump_line(builder, format, operands, count);

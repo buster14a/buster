@@ -328,12 +328,32 @@ static __attribute__((unused)) bool unicode_name_generated(const uint8_t* name, 
 static __attribute__((unused)) uint32_t unicode_name_loose_key(const uint8_t* name, uint32_t length, uint8_t* key)
 {
     uint32_t count = 0;
-    uint8_t previous = 0;
-    for (uint32_t at = unicode_name_skip(name, 0, length, &previous, false); at < length; at = unicode_name_skip(name, at, length, &previous, false))
+    bool previous_alphanumeric = false;
+    for (uint32_t first = 0; first < length;)
     {
-        key[count] = unicode_upper(name[at]);
-        count += 1;
-        at += 1;
+        const uint32_t left = length - first;
+        const uint32_t width = left < 64 ? left : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i bytes = _mm512_maskz_loadu_epi8(live, name + first);
+        const __m512i case_bit = _mm512_set1_epi8(32);
+        const __m512i folded = _mm512_or_si512(bytes, case_bit);
+        const __mmask64 letters = _mm512_cmple_epu8_mask(_mm512_sub_epi8(folded, _mm512_set1_epi8('a')), _mm512_set1_epi8(25));
+        const __mmask64 digits = _mm512_cmple_epu8_mask(_mm512_sub_epi8(bytes, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+        const __mmask64 alphanumeric = (letters | digits) & live;
+        const __mmask64 hyphens = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('-'));
+        // A medial hyphen has a physical ASCII letter or digit on both sides,
+        // including adjacent bytes in the preceding and following packets.
+        const __mmask64 before = (alphanumeric << 1) | previous_alphanumeric;
+        const __mmask64 after = (alphanumeric >> 1) | ((uint64_t)(left > 64 && unicode_is_alphanumeric(name[first + 64])) << 63);
+        const __mmask64 separators = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8(' ')) |
+                                     _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('_')) | (hyphens & before & after);
+        const __mmask64 keep = live & ~separators;
+        const __m512i result = _mm512_mask_mov_epi8(bytes, letters, _mm512_andnot_si512(case_bit, bytes));
+        const uint32_t written = (uint32_t)__builtin_popcountll(keep);
+        _mm512_mask_compressstoreu_epi8(key + count, keep, result);
+        previous_alphanumeric = (alphanumeric >> 63) != 0;
+        count += written;
+        first += width;
     }
     return count;
 }

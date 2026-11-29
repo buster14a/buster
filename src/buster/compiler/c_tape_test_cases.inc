@@ -1,0 +1,1082 @@
+    {
+        .name = "precedence",
+        .argument = 17,
+        .expected = INT64_C(195),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    return x * 3 + 7 / 2 - (x % 5) * -2 + (x << 2 | 1) - (x >> 1 & 3) + (x ^ 0x55);\n"
+          "}\n",
+    },
+    {
+        .name = "unsigned wrap and shifts",
+        .argument = 123456789,
+        .expected = INT64_C(-3586553499381584261),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned int u = (unsigned int)x * 2654435761u;\n"
+          "    unsigned long w = (unsigned long)x * 0x9e3779b97f4a7c15ul;\n"
+          "    return (long)(u >> 7) ^ (long)(u << 3) ^ (long)(w >> 33) ^ (long)(w << 5);\n"
+          "}\n",
+    },
+    {
+        .name = "narrow conversions",
+        .argument = 1000003,
+        .expected = INT64_C(-6211876924),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    signed char c = (signed char)(x * 37);\n"
+          "    unsigned char uc = (unsigned char)(x * 41);\n"
+          "    short s = (short)(x * 12345);\n"
+          "    unsigned short us = (unsigned short)(x * 54321);\n"
+          "    int i = (int)(x * 1000003);\n"
+          "    unsigned int ui = (unsigned int)(x * 3000000019u);\n"
+          "    return c + uc * 3 + s * 5 + us * 7 + (long)i * 11 + (long)ui * 13;\n"
+          "}\n",
+    },
+    {
+        .name = "comparisons and logic",
+        .argument = 42,
+        .expected = INT64_C(731904),
+        .source =
+          "static int calls;\n"
+          "static int bump(int v)\n"
+          "{\n"
+          "    calls += 1;\n"
+          "    return v;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    r += (x > 41) + (x >= 42) * 2 + (x < 43) * 4 + (x <= 41) * 8 + (x == 42) * 16 + (x != 42) * 32;\n"
+          "    r += (bump(0) && bump(1)) * 64;\n"
+          "    r += (bump(1) || bump(1)) * 128;\n"
+          "    r += (bump(1) && bump(0)) * 256;\n"
+          "    r += (!x) * 512 + (!!x) * 1024;\n"
+          "    unsigned int u = (unsigned int)-1;\n"
+          "    r += (u > 0) * 2048 + ((int)u < 0) * 4096 + (-1 < 0u) * 8192;\n"
+          "    return r * 100 + calls;\n"
+          "}\n",
+    },
+    {
+        .name = "conditional operator",
+        .argument = 9,
+        .expected = INT64_C(21828),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x > 5 ? x < 8 ? 1 : x == 9 ? 2 : 3 : 4;\n"
+          "    long b = x & 1 ? x * 2 : x / 2;\n"
+          "    long c = (x > 100 ? a : b) + (x ? 10 : 20);\n"
+          "    return a * 10000 + b * 100 + c;\n"
+          "}\n",
+    },
+    {
+        .name = "while loop",
+        .argument = 27,
+        .expected = INT64_C(111),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long steps = 0;\n"
+          "    while (x != 1)\n"
+          "    {\n"
+          "        x = x & 1 ? 3 * x + 1 : x / 2;\n"
+          "        steps += 1;\n"
+          "    }\n"
+          "    return steps;\n"
+          "}\n",
+    },
+    {
+        .name = "for loops with break and continue",
+        .argument = 50,
+        .expected = INT64_C(65452),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long sum = 0;\n"
+          "    for (long i = 0; i < x; i += 1)\n"
+          "    {\n"
+          "        if (i % 3 == 0)\n"
+          "        {\n"
+          "            continue;\n"
+          "        }\n"
+          "        for (long j = i; j > 0; j -= 1)\n"
+          "        {\n"
+          "            if (j * j > 5 * i)\n"
+          "            {\n"
+          "                continue;\n"
+          "            }\n"
+          "            if (j == 2)\n"
+          "            {\n"
+          "                break;\n"
+          "            }\n"
+          "            sum += i * j;\n"
+          "        }\n"
+          "        if (sum > 100000)\n"
+          "        {\n"
+          "            break;\n"
+          "        }\n"
+          "    }\n"
+          "    return sum;\n"
+          "}\n",
+    },
+    {
+        .name = "do while",
+        .argument = 12345,
+        .expected = INT64_C(543215),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long digits = 0;\n"
+          "    long reversed = 0;\n"
+          "    do\n"
+          "    {\n"
+          "        reversed = reversed * 10 + x % 10;\n"
+          "        x /= 10;\n"
+          "        digits += 1;\n"
+          "    } while (x != 0);\n"
+          "    return reversed * 10 + digits;\n"
+          "}\n",
+    },
+    {
+        .name = "sparse switch",
+        .argument = 7,
+        .expected = INT64_C(2187610),
+        .source =
+          "static long pick(long v)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    switch (v)\n"
+          "    {\n"
+          "        case -5: r += 1;\n"
+          "        case 0: r += 10; break;\n"
+          "        case 1000: r += 100; break;\n"
+          "        case 70000: r += 1000;\n"
+          "        case 7: r += 10000;\n"
+          "        default: r += 100000; break;\n"
+          "        case 123456789: r = 7; break;\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return pick(x) + pick(-5) * 3 + pick(1000) * 5 + pick(70000) * 7 + pick(123456789) * 11 + pick(4) * 13;\n"
+          "}\n",
+    },
+    {
+        .name = "dense switch",
+        .argument = 6,
+        .expected = INT64_C(852116448016),
+        .source =
+          "static long pick(long v)\n"
+          "{\n"
+          "    long r;\n"
+          "    switch (v)\n"
+          "    {\n"
+          "        case 0: r = 3; break;\n"
+          "        case 1: r = 1; break;\n"
+          "        case 2: r = 4; break;\n"
+          "        case 3: r = 1; break;\n"
+          "        case 4: r = 5; break;\n"
+          "        case 5: r = 9; break;\n"
+          "        case 6: r = 2; break;\n"
+          "        case 7: r = 6; break;\n"
+          "        case 8: r = 5; break;\n"
+          "        case 9: r = 3; break;\n"
+          "        default: r = -1; break;\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    for (long i = -2; i < 13; i += 1)\n"
+          "    {\n"
+          "        r = r * 7 + pick(i) + pick(x);\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "goto",
+        .argument = 10,
+        .expected = INT64_C(294),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    long i = 0;\n"
+          "again:\n"
+          "    if (i >= x)\n"
+          "    {\n"
+          "        goto done;\n"
+          "    }\n"
+          "    r += i * i;\n"
+          "    i += 1;\n"
+          "    if (i == 7)\n"
+          "    {\n"
+          "        goto skip;\n"
+          "    }\n"
+          "    r += 1;\n"
+          "skip:\n"
+          "    goto again;\n"
+          "done:\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "arrays and pointers",
+        .argument = 5,
+        .expected = INT64_C(642643),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    int a[16];\n"
+          "    int* p = a;\n"
+          "    for (int i = 0; i < 16; i += 1)\n"
+          "    {\n"
+          "        *p++ = i * (int)x + 1;\n"
+          "    }\n"
+          "    int* q = &a[3];\n"
+          "    long r = q[2] + *(q - 1) * 3 + (p - q) * 100 + (q < p) * 1000;\n"
+          "    q += 4;\n"
+          "    r += *q * 7 + q[-2];\n"
+          "    char* bytes = (char*)a;\n"
+          "    r += bytes[4] + (long)sizeof(a) * 10000;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "two dimensions",
+        .argument = 3,
+        .expected = INT64_C(40620),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long m[4][5];\n"
+          "    for (long i = 0; i < 4; i += 1)\n"
+          "    {\n"
+          "        for (long j = 0; j < 5; j += 1)\n"
+          "        {\n"
+          "            m[i][j] = i * 10 + j + x;\n"
+          "        }\n"
+          "    }\n"
+          "    long (*row)[5] = m + 1;\n"
+          "    long r = 0;\n"
+          "    for (long j = 0; j < 5; j += 1)\n"
+          "    {\n"
+          "        r += row[1][j] * (j + 1) + (*row)[j];\n"
+          "    }\n"
+          "    return r + (long)sizeof(m) + (long)sizeof(*row) * 1000;\n"
+          "}\n",
+    },
+    {
+        .name = "structs",
+        .argument = 11,
+        .expected = INT64_C(331698821),
+        .source =
+          "typedef struct Point\n"
+          "{\n"
+          "    int x;\n"
+          "    int y;\n"
+          "} Point;\n"
+          "typedef struct Box\n"
+          "{\n"
+          "    Point low;\n"
+          "    Point high;\n"
+          "    char tag;\n"
+          "    long weight;\n"
+          "} Box;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Box a = { { 1, 2 }, { (int)x, (int)x * 2 }, 'k', 99 };\n"
+          "    Box b = a;\n"
+          "    b.low.x += 5;\n"
+          "    b.high = a.low;\n"
+          "    Box* p = &b;\n"
+          "    p->weight -= x;\n"
+          "    p->tag += 1;\n"
+          "    Point* q = &p->high;\n"
+          "    q->y *= 9;\n"
+          "    return a.low.x + a.high.y * 10 + b.low.x * 100 + b.high.y * 1000 + b.weight * 10000 + b.tag * 100000 + (long)sizeof(Box) * 10000000;\n"
+          "}\n",
+    },
+    {
+        .name = "linked list",
+        .argument = 6,
+        .expected = INT64_C(131224),
+        .source =
+          "struct Node\n"
+          "{\n"
+          "    long value;\n"
+          "    struct Node* next;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Node nodes[8];\n"
+          "    struct Node* head = 0;\n"
+          "    for (long i = 0; i < 8; i += 1)\n"
+          "    {\n"
+          "        nodes[i].value = i * x + 1;\n"
+          "        nodes[i].next = head;\n"
+          "        head = &nodes[i];\n"
+          "    }\n"
+          "    long r = 0;\n"
+          "    for (struct Node* n = head; n; n = n->next)\n"
+          "    {\n"
+          "        r = r * 3 + n->value;\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "union",
+        .argument = 305419896,
+        .expected = INT64_C(60672),
+        .source =
+          "union Word\n"
+          "{\n"
+          "    unsigned int whole;\n"
+          "    unsigned short halves[2];\n"
+          "    unsigned char bytes[4];\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    union Word w;\n"
+          "    w.whole = (unsigned int)x;\n"
+          "    long r = w.bytes[0] + w.bytes[3] * 256 + w.halves[1] * 65536l;\n"
+          "    w.bytes[1] = 0xff;\n"
+          "    return r ^ w.whole;\n"
+          "}\n",
+    },
+    {
+        .name = "bit fields",
+        .argument = 77,
+        .expected = INT64_C(6163609904),
+        .source =
+          "struct Flags\n"
+          "{\n"
+          "    unsigned int a : 3;\n"
+          "    int b : 5;\n"
+          "    unsigned int c : 12;\n"
+          "    unsigned int d : 20;\n"
+          "    int e : 1;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Flags f = { 0 };\n"
+          "    f.a = (unsigned int)x;\n"
+          "    f.b = (int)x;\n"
+          "    f.c = (unsigned int)(x * 100);\n"
+          "    f.d = (unsigned int)x << 9;\n"
+          "    f.e = 1;\n"
+          "    f.c += 5;\n"
+          "    f.b -= 3;\n"
+          "    return f.a + f.b * 10 + f.c * 1000 + (long)(f.d >> 6) * 10000000 + f.e + (long)sizeof(struct Flags) * 100;\n"
+          "}\n",
+    },
+    {
+        .name = "enums and sizeof",
+        .argument = 2,
+        .expected = INT64_C(89538647),
+        .source =
+          "enum Color\n"
+          "{\n"
+          "    RED,\n"
+          "    GREEN = 5,\n"
+          "    BLUE,\n"
+          "    WIDE = 1 << 20\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    enum Color c = (enum Color)(x + 4);\n"
+          "    long r = RED + GREEN * 10 + BLUE * 100 + (c == BLUE) * 1000 + WIDE;\n"
+          "    r += (long)sizeof(char) + (long)sizeof(short) * 10 + (long)sizeof(int) * 100 + (long)sizeof(long) * 1000 + (long)sizeof(void*) * 10000;\n"
+          "    r += (long)sizeof(enum Color) * 100000 + (long)_Alignof(long) * 1000000 + (long)sizeof r * 10000000;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "many arguments",
+        .argument = 3,
+        .expected = INT64_C(763965),
+        .source =
+          "static long mix(long a, int b, short c, char d, unsigned e, long f, long g, int h, long i, unsigned char j)\n"
+          "{\n"
+          "    return a + b * 2 + c * 3 + d * 5 + (long)e * 7 + f * 11 + g * 13 + h * 17 + i * 19 + j * 23;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return mix(x, (int)x + 1, (short)(x + 2), (char)(x + 3), (unsigned)(x + 4), x + 5, x + 6, (int)x + 7, x + 8, (unsigned char)(x + 9)) + mix(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) * 1000;\n"
+          "}\n",
+    },
+    {
+        .name = "recursion",
+        .argument = 20,
+        .expected = INT64_C(676521),
+        .source =
+          "static long fib(long n)\n"
+          "{\n"
+          "    return n < 2 ? n : fib(n - 1) + fib(n - 2);\n"
+          "}\n"
+          "static long gcd(long a, long b)\n"
+          "{\n"
+          "    return b == 0 ? a : gcd(b, a % b);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return fib(x) * 100 + gcd(x * 21, 1071);\n"
+          "}\n",
+    },
+    {
+        .name = "function pointers",
+        .argument = 4,
+        .expected = INT64_C(9256144),
+        .source =
+          "static long twice(long v)\n"
+          "{\n"
+          "    return v * 2;\n"
+          "}\n"
+          "static long square(long v)\n"
+          "{\n"
+          "    return v * v;\n"
+          "}\n"
+          "static long apply(long (*f)(long), long v, int times)\n"
+          "{\n"
+          "    while (times-- > 0)\n"
+          "    {\n"
+          "        v = f(v);\n"
+          "    }\n"
+          "    return v;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long (*table[2])(long) = { twice, square };\n"
+          "    long (*f)(long) = x > 3 ? square : twice;\n"
+          "    return apply(table[0], x, 5) + apply(table[1], x, 2) * 1000 + f(x) + (*table[1])(3) * 1000000;\n"
+          "}\n",
+    },
+    {
+        .name = "records by value",
+        .argument = 8,
+        .expected = INT64_C(1222801502),
+        .source =
+          "typedef struct Pair\n"
+          "{\n"
+          "    long a;\n"
+          "    long b;\n"
+          "} Pair;\n"
+          "typedef struct Big\n"
+          "{\n"
+          "    long v[5];\n"
+          "    int tail;\n"
+          "} Big;\n"
+          "typedef struct Small\n"
+          "{\n"
+          "    char c;\n"
+          "    short s;\n"
+          "} Small;\n"
+          "static Pair swap(Pair p)\n"
+          "{\n"
+          "    Pair r = { p.b, p.a };\n"
+          "    return r;\n"
+          "}\n"
+          "static Big fill(long seed, Small s)\n"
+          "{\n"
+          "    Big b;\n"
+          "    for (int i = 0; i < 5; i += 1)\n"
+          "    {\n"
+          "        b.v[i] = seed * (i + 1) + s.c;\n"
+          "    }\n"
+          "    b.tail = s.s;\n"
+          "    return b;\n"
+          "}\n"
+          "static long total(Big b, Pair p, Small s)\n"
+          "{\n"
+          "    long r = b.tail + p.a * 3 + p.b * 5 + s.c + s.s;\n"
+          "    for (int i = 0; i < 5; i += 1)\n"
+          "    {\n"
+          "        r += b.v[i];\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Pair p = { x, x + 100 };\n"
+          "    Small s = { 3, 400 };\n"
+          "    Pair q = swap(p);\n"
+          "    Big b = fill(x, s);\n"
+          "    return total(b, swap(q), s) + q.a * 100000 + total(fill(2, s), q, s) * 1000000;\n"
+          "}\n",
+    },
+    {
+        .name = "globals",
+        .argument = 13,
+        .expected = INT64_C(6361057),
+        .source =
+          "static int counter = 5;\n"
+          "long shared = 1000;\n"
+          "static long table[6] = { 1, 1, 2, 3, 5, 8 };\n"
+          "static long* cursor = &table[2];\n"
+          "static const char letters[] = \"tape\";\n"
+          "struct Named\n"
+          "{\n"
+          "    const char* name;\n"
+          "    long* where;\n"
+          "    int values[3];\n"
+          "};\n"
+          "static struct Named named = { \"path\", &shared, { 7, 8 } };\n"
+          "static long zeroes[100];\n"
+          "long run(long x)\n"
+          "{\n"
+          "    counter += (int)x;\n"
+          "    shared -= counter;\n"
+          "    cursor += 2;\n"
+          "    zeroes[x] = table[5] + *cursor;\n"
+          "    long r = counter + shared * 10 + *cursor * 10000 + zeroes[x] * 100000 + zeroes[0] + letters[1] + (long)sizeof(letters) * 1000000;\n"
+          "    r += named.name[2] + *named.where + named.values[1] * 3 + named.values[2];\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "strings",
+        .argument = 3,
+        .expected = INT64_C(3161626),
+        .source =
+          "static long length(const char* s)\n"
+          "{\n"
+          "    long n = 0;\n"
+          "    while (s[n])\n"
+          "    {\n"
+          "        n += 1;\n"
+          "    }\n"
+          "    return n;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const char* a = \"one core\" \" and its lanes\";\n"
+          "    char b[] = \"window\\n\\t\\x41\\101\\0tail\";\n"
+          "    const char* list[] = { \"a\", \"bc\", \"def\" };\n"
+          "    long r = length(a) + length(b) * 100 + (long)sizeof(b) * 10000 + length(list[x - 1]) * 1000000;\n"
+          "    r += a[4] + b[6] + b[8] + b[9] + \"xyz\"[1] + 'q' + '\\'' + '\\\\';\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "static locals",
+        .argument = 5,
+        .expected = INT64_C(209368732),
+        .source =
+          "static long next(void)\n"
+          "{\n"
+          "    static long state = 7;\n"
+          "    state = state * 31 + 3;\n"
+          "    return state;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    for (long i = 0; i < x; i += 1)\n"
+          "    {\n"
+          "        r ^= next();\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "compound assignment",
+        .argument = 1000,
+        .expected = INT64_C(4294948515),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = x;\n"
+          "    a += 7; a -= 3; a *= 5; a /= 3; a %= 1000; a <<= 4; a >>= 1; a |= 0x101; a &= 0xffff; a ^= 0x0f0f;\n"
+          "    unsigned char c = 200;\n"
+          "    c += 100;\n"
+          "    c <<= 1;\n"
+          "    short s = 30000;\n"
+          "    s += 10000;\n"
+          "    int i = 7;\n"
+          "    i *= -3;\n"
+          "    i /= 2;\n"
+          "    unsigned u = 5;\n"
+          "    u -= 10;\n"
+          "    u >>= 28;\n"
+          "    long* p = &a;\n"
+          "    *p += c + s + i + u;\n"
+          "    return a;\n"
+          "}\n",
+    },
+    {
+        .name = "increments",
+        .argument = 4,
+        .expected = INT64_C(1024869876),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };\n"
+          "    long* p = a;\n"
+          "    long i = x;\n"
+          "    long r = i++ + ++i;\n"
+          "    r = r * 10 + i-- - --i;\n"
+          "    r = r * 10 + *p++ + *++p;\n"
+          "    r = r * 10 + (*p)++ + ++*p;\n"
+          "    r = r * 10 + p[1]-- + --p[1];\n"
+          "    r = r * 10 + a[i++] + a[--i];\n"
+          "    char c = 127;\n"
+          "    c++;\n"
+          "    r = r * 1000 + c;\n"
+          "    return r + i;\n"
+          "}\n",
+    },
+    {
+        .name = "comma and casts",
+        .argument = 9,
+        .expected = INT64_C(111790),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a = (x += 1, x * 2);\n"
+          "    long b = 0;\n"
+          "    for (long i = 0, j = 10; i < j; i += 1, j -= 1)\n"
+          "    {\n"
+          "        b += i * j;\n"
+          "    }\n"
+          "    void* p = &a;\n"
+          "    long* q = (long*)p;\n"
+          "    unsigned long bits = (unsigned long)q;\n"
+          "    long same = (long*)bits == &a;\n"
+          "    return a + b * 100 + same * 100000 + (long)(char)300 + (long)(unsigned char)-1 + (long)(short)70000 + (long)(_Bool)x * 7;\n"
+          "}\n",
+    },
+    {
+        .name = "wide arithmetic",
+        .argument = 987654321,
+        .expected = INT64_C(214314898039968744),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long long a = (long long)x * x;\n"
+          "    unsigned long long b = (unsigned long long)x * 0xfedcba9876543211ull;\n"
+          "    long r = (long)(a / 12345) + (long)(a % 12345) + (long)(b / 1000003) + (long)(b % 1000003);\n"
+          "    r += (-a) / 77 + (-a) % 77 + (long)((unsigned long long)-a / 77);\n"
+          "    r += (long)(b >> 60) + (long)(a >> 20) + (long)((-a) >> 20);\n"
+          "    int small = (int)x;\n"
+          "    unsigned usmall = (unsigned)x;\n"
+          "    r += small / 7 + small % 7 + (-small) / 7 + (-small) % 7 + (long)(usmall / 7u) + (long)(usmall % 7u);\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "floating point",
+        .argument = 7,
+        .expected = INT64_C(10018506811),
+        .source =
+          "static double half(double v)\n"
+          "{\n"
+          "    return v / 2;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    double d = x * 1.5 + 0.25;\n"
+          "    float f = (float)x / 3;\n"
+          "    d += half(d) + f;\n"
+          "    float g = f * f - 1.0f;\n"
+          "    long r = (long)d + (long)(g * 1000) + (long)(d * 1e6);\n"
+          "    r += (d > 10.0) + (f < 2.5f) * 2 + (d == d) * 4 + (g != f) * 8;\n"
+          "    unsigned u = (unsigned)(d * 3);\n"
+          "    int i = (int)-d;\n"
+          "    double back = u + i + (double)x;\n"
+          "    return r + (long)back * 1000 + (long)(float)1e10 + (long)(0.1 + 0.2 > 0.3);\n"
+          "}\n",
+    },
+    {
+        .name = "initializers",
+        .argument = 2,
+        .expected = INT64_C(1280907),
+        .source =
+          "struct Item\n"
+          "{\n"
+          "    int id;\n"
+          "    char name[6];\n"
+          "    long values[3];\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    int plain[5] = { 1, 2, 3 };\n"
+          "    int designated[6] = { [1] = 10, [4] = 40, 50 };\n"
+          "    struct Item items[3] = { { 1, \"one\", { 1, 2, 3 } }, { .name = \"two\", .id = 2 }, { 3, { 't', 'h' }, { [2] = 9 } } };\n"
+          "    char text[8] = \"abc\";\n"
+          "    long r = plain[2] + plain[4] + designated[1] + designated[4] + designated[5] + designated[0];\n"
+          "    r = r * 10 + items[1].id + items[1].name[2] + items[2].values[2] + items[0].values[x] + items[2].name[1] + items[2].name[3];\n"
+          "    r = r * 10 + text[2] + text[5] + (long)sizeof(items);\n"
+          "    int size_from[] = { 1, 2, 3, 4, 5, 6, 7 };\n"
+          "    return r * 100 + (long)(sizeof(size_from) / sizeof(size_from[0]));\n"
+          "}\n",
+    },
+    {
+        .name = "macros",
+        .argument = 6,
+        .expected = INT64_C(60260408),
+        .source =
+          "#define SIX 6\n"
+          "#define TWICE(v) ((v) + (v))\n"
+          "#define APPLY(f, v) f(v)\n"
+          "#define JOIN(a, b) a##b\n"
+          "#define TEXT(v) #v\n"
+          "#define TEXT_OF(v) TEXT(v)\n"
+          "#define SUM(first, ...) sum(first, __VA_ARGS__, 0)\n"
+          "#define EMPTY\n"
+          "#define NESTED TWICE(SIX) + JOIN(SI, X)\n"
+          "static long self = 3;\n"
+          "#define self (self + 1)\n"
+          "static long sum(long first, long a, long b, long c)\n"
+          "{\n"
+          "    return first + a * 10 + b * 100 + c * 1000;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long JOIN(va, lue) = TWICE(x) EMPTY;\n"
+          "    long r = APPLY(TWICE, value) + NESTED + SUM(1, 2, 3) + self;\n"
+          "    r += (long)sizeof(TEXT(a  b   c)) * 10000 + (long)sizeof(TEXT_OF(SIX)) * 100000 + TEXT_OF(TWICE(1))[3];\n"
+          "#undef SIX\n"
+          "#define SIX 60\n"
+          "    return r + SIX * 1000000;\n"
+          "}\n",
+    },
+    {
+        .name = "conditional compilation",
+        .argument = 1,
+        .expected = INT64_C(5238),
+        .source =
+          "#define LEVEL 3\n"
+          "#if LEVEL > 5\n"
+          "#error not this\n"
+          "#elif LEVEL == 3 && defined(LEVEL) && !defined(MISSING)\n"
+          "#define PICK 30\n"
+          "#else\n"
+          "#define PICK 1\n"
+          "#endif\n"
+          "#ifdef MISSING\n"
+          "#define SECOND 1\n"
+          "#else\n"
+          "#ifndef SECOND\n"
+          "#define SECOND 200\n"
+          "#endif\n"
+          "#endif\n"
+          "#if 0\n"
+          "this text is skipped: it isn't C, \"a literal with /* inside\", '\"', # not a directive\n"
+          "#elif (1 << 4) == 16 && 'a' == 97 && (-1 < 0) && (2 > 1 ? 1 : 0)\n"
+          "#define THIRD 5000\n"
+          "#endif\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + PICK + SECOND + THIRD /* a comment */ + 7 // a line comment\n"
+          "        ;\n"
+          "}\n",
+    },
+    {
+        .name = "types and qualifiers",
+        .argument = 12,
+        .expected = INT64_C(3318344),
+        .source =
+          "typedef unsigned long Size;\n"
+          "typedef const char* Text;\n"
+          "typedef struct Wrapped\n"
+          "{\n"
+          "    Size count;\n"
+          "    volatile int live;\n"
+          "} Wrapped;\n"
+          "typedef long Row[4];\n"
+          "typedef long (*Step)(long);\n"
+          "static long plus(long v)\n"
+          "{\n"
+          "    return v + 1;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    const Size limit = 40;\n"
+          "    Wrapped w = { (Size)x, 1 };\n"
+          "    Row row = { 1, 2, 3, 4 };\n"
+          "    Step step = plus;\n"
+          "    Text text = \"qualifiers\";\n"
+          "    register int counted = 0;\n"
+          "    for (Size i = 0; i < limit && w.live; i += w.count)\n"
+          "    {\n"
+          "        counted += 1;\n"
+          "    }\n"
+          "    signed long int a = -3;\n"
+          "    unsigned long int b = 3;\n"
+          "    long unsigned c = (Size)a + b;\n"
+          "    return counted + row[3] * 10 + step(x) * 100 + text[1] * 1000 + (long)c + (long)sizeof(Row) * 100000;\n"
+          "}\n",
+    },
+    {
+        .name = "booleans",
+        .argument = 256,
+        .expected = INT64_C(111101),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    _Bool a = x;\n"
+          "    _Bool b = x & 0xff;\n"
+          "    _Bool c = 0.5;\n"
+          "    _Bool d = &x;\n"
+          "    a += 5;\n"
+          "    return a + b * 10 + c * 100 + d * 1000 + (long)sizeof(_Bool) * 10000 + (_Bool)(x >> 8) * 100000;\n"
+          "}\n",
+    },
+    {
+        .name = "variable arguments",
+        .argument = 4,
+        .expected = INT64_C(701215),
+        .source =
+          "typedef __builtin_va_list va_list;\n"
+          "static long gather(int count, ...)\n"
+          "{\n"
+          "    va_list ap;\n"
+          "    __builtin_va_start(ap, count);\n"
+          "    long r = 0;\n"
+          "    for (int i = 0; i < count; i += 1)\n"
+          "    {\n"
+          "        if (i % 3 == 2)\n"
+          "        {\n"
+          "            r += (long)(__builtin_va_arg(ap, double) * 10);\n"
+          "        }\n"
+          "        else if (i % 3 == 1)\n"
+          "        {\n"
+          "            r += __builtin_va_arg(ap, int) * 3;\n"
+          "        }\n"
+          "        else\n"
+          "        {\n"
+          "            r += __builtin_va_arg(ap, long);\n"
+          "        }\n"
+          "    }\n"
+          "    __builtin_va_end(ap);\n"
+          "    return r;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return gather(9, x, 2, 1.5, 100l, 4, 2.5, 1000l, 6, 3.5) + gather(0) + gather(1, 7l) * 100000;\n"
+          "}\n",
+    },
+    {
+        .name = "pointer comparisons",
+        .argument = 5,
+        .expected = INT64_C(34901016),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long a[10];\n"
+          "    long* low = &a[1];\n"
+          "    long* high = &a[x + 2];\n"
+          "    long r = (high - low) + (low < high) * 10 + (high <= low) * 100 + (low != high) * 1000 + (&a[10] - a) * 10000;\n"
+          "    char* bytes = (char*)high;\n"
+          "    r += (bytes - (char*)low) * 100000;\n"
+          "    long* null = 0;\n"
+          "    r += (null == 0) * 10000000 + (low && !null) * 20000000;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "negative operands",
+        .argument = -37,
+        .expected = INT64_C(76389),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long r = x / 5 + x % 5 * 10 + (x >> 2) * 100 + (-x) / 5 * 1000 + (x / -5) * 10000;\n"
+          "    int i = (int)x;\n"
+          "    r += (i >> 1) + (i / 4) * 3 + (i % 8) * 5 + ((unsigned)i >> 28) * 7 + (i < 0 ? -i : i) * 11;\n"
+          "    r += ~x + -(-x) + +x + (x & -x) * 13;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "a large frame",
+        .argument = 100,
+        .expected = INT64_C(979702),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    int big[5000];\n"
+          "    long wide[600];\n"
+          "    for (int i = 0; i < 5000; i += 1)\n"
+          "    {\n"
+          "        big[i] = i * (int)x;\n"
+          "    }\n"
+          "    for (int i = 0; i < 600; i += 1)\n"
+          "    {\n"
+          "        wide[i] = big[i * 8] + i;\n"
+          "    }\n"
+          "    char small = 3;\n"
+          "    return wide[599] + big[4999] + small + wide[0];\n"
+          "}\n",
+    },
+    {
+        .name = "scopes",
+        .argument = 3,
+        .expected = INT64_C(75),
+        .source =
+          "static long x_global = 50;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long v = x;\n"
+          "    {\n"
+          "        long v = x * 2;\n"
+          "        {\n"
+          "            long v = x * 3;\n"
+          "            x_global += v;\n"
+          "        }\n"
+          "        x_global += v;\n"
+          "    }\n"
+          "    for (int v = 0; v < 2; v += 1)\n"
+          "    {\n"
+          "        long x_global = 1000;\n"
+          "        x_global += v;\n"
+          "        v += (int)x_global / 1000;\n"
+          "    }\n"
+          "    do { long v = 7; x_global += v; } while (0);\n"
+          "    return x_global + v;\n"
+          "}\n",
+    },
+    {
+        .name = "nested calls",
+        .argument = 2,
+        .expected = INT64_C(356944),
+        .source =
+          "static long add3(long a, long b, long c)\n"
+          "{\n"
+          "    return a + b * 10 + c * 100;\n"
+          "}\n"
+          "static long id(long v)\n"
+          "{\n"
+          "    return v;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return add3(id(x), add3(id(1), id(2), add3(x, x, x)), id(add3(id(id(3)), x ? id(4) : id(5), id(6) + id(7)))) + add3(x++, x++, x++);\n"
+          "}\n",
+    },
+    {
+        .name = "character and integer constants",
+        .argument = 0,
+        .expected = INT64_C(2195933033),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 2l + 3ul + 4ll + 5ull;\n"
+          "    r += (long)sizeof(1) + (long)sizeof(1l) * 10 + (long)sizeof(4294967296) * 100 + (long)sizeof(2147483648) * 1000 + (long)sizeof(0x80000000) * 10000;\n"
+          "    r += (long)sizeof('a') * 100000 + (long)sizeof(1.0) * 1000000 + (long)sizeof(1.0f) * 10000000;\n"
+          "    r += (-2147483647 - 1 < 0) + (0x80000000 > 0) * 2 + (18446744073709551615ull == -1ul) * 4;\n"
+          "    return r + x;\n"
+          "}\n",
+    },
+    {
+        .name = "a kept expansion and a later definition",
+        .argument = 3,
+        .expected = INT64_C(1007324),
+        .source =
+          "#define PASTE(a) a ## x\n"
+          "#define THROUGH(a) PASTE(a)\n"
+          "#define KEPT THROUGH(N)\n"
+          "#define LEVEL 1\n"
+          "#define SAVE _Pragma(\"push_macro(\\\"LEVEL\\\")\")\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long Nx = 5;\n"
+          "    long qx = 7;\n"
+          "    long r = KEPT + KEPT;\n"
+          "#define N q\n"
+          "    r = r * 100 + KEPT;\n"
+          "    SAVE\n"
+          "#undef LEVEL\n"
+          "#define LEVEL 2\n"
+          "    SAVE\n"
+          "#undef LEVEL\n"
+          "#define LEVEL 3\n"
+          "    r = r * 10 + LEVEL;\n"
+          "#pragma pop_macro(\"LEVEL\")\n"
+          "    r = r * 10 + LEVEL;\n"
+          "#pragma pop_macro(\"LEVEL\")\n"
+          "    r = r * 10 + LEVEL;\n"
+          "    return r + x;\n"
+          "}\n",
+    },
+    {
+        .name = "plans for nested macros",
+        .argument = 5,
+        .expected = INT64_C(3284822),
+        .source =
+          "static long INNER(long v)\n"
+          "{\n"
+          "    return v + 1000;\n"
+          "}\n"
+          "#define CAT(a, b) a ## b\n"
+          "#define XCAT(a, b) CAT(a, b)\n"
+          "#define TWO(p, q, r) XCAT(XCAT(p, q), r)\n"
+          "#define PREC(name, r) CAT(name, r)\n"
+          "#define DECL_1(type, function, suffix, args) static type PREC(function, suffix) args\n"
+          "#define DECL(type, function, suffix, args) DECL_1(type, function, suffix, args); DECL_1(type, CAT(__, function), suffix, args)\n"
+          "#define CALL(function, suffix, args) DECL(REAL, function, suffix, args)\n"
+          "#define REAL long\n"
+          "CALL(up,, (REAL v));\n"
+          "CALL(up, f, (REAL v));\n"
+          "#undef REAL\n"
+          "#define REAL int\n"
+          "CALL(down, l, (REAL v, REAL w));\n"
+          "static long up(long v) { return v + 1; }\n"
+          "static long __up(long v) { return v + 2; }\n"
+          "static long upf(long v) { return v + 3; }\n"
+          "static long __upf(long v) { return v + 4; }\n"
+          "static int downl(int v, int w) { return v - w; }\n"
+          "static int __downl(int v, int w) { return v - 2 * w; }\n"
+          "#define G(p) INNER(p)\n"
+          "#define INNER(p) CAT(OB, p)\n"
+          "#define OB1 INNER(1) * 3\n"
+          "#define OB2 7\n"
+          "#define ab 7 + v\n"
+          "#define PAIR 4, 5\n"
+          "#define mn 2, 3\n"
+          "#define VAR(x, ...) ((x) * 10 + (__VA_ARGS__ + 0))\n"
+          "#define ONE(p) VAR(p)\n"
+          "#define ID2(q) VAR(q)\n"
+          "#define CATV2(p) ID2(m ## p)\n"
+          "#define EMPTY\n"
+          "#define H2(a) a ## x\n"
+          "#define G2(a) H2(a)\n"
+          "#define FN(p) (G2(EMPTY N) + G2(M) + G2(p))\n"
+          "#define PICK(a, b, c, ...) c\n"
+          "#define V(...) PICK(__VA_ARGS__, two, one, zero)\n"
+          "#define ID(x) ((x) + 5)\n"
+          "#define APPLY(f, args) f args\n"
+          "#define LATER(args) ID args\n"
+          "#define DIRECT(p, q) #p q\n"
+          "#define WRAP1(p) (p)\n"
+          "#define WRAP2(p, q) (WRAP1(p) * 100 + WRAP1(q))\n"
+          "enum { zero, one, two };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long vc = 100;\n"
+          "    long Nx = 1, qx = 2, Mx = 10, rx = 20, kx = 100, sx = 200;\n"
+          "    unsigned long r = (unsigned long)(up(x) + __up(x) * 10 + upf(x) * 100 + __upf(x) * 1000 + downl(9, 2) * 10000 + __downl(9, 2) * 100000);\n"
+          "    r = r * 31 + TWO(a, b, c) + TWO(v, , c) + TWO(v, c + v, c) + G(1) + G(2) + G(1);\n"
+          "    r = r * 31 + ONE(PAIR) + ONE(PAIR) + CATV2(n) + CATV2(n);\n"
+          "    r = r * 31 + FN(k);\n"
+          "#define N q\n"
+          "    r = r * 31 + FN(k);\n"
+          "#define M r\n"
+          "    r = r * 31 + FN(k);\n"
+          "#define k s\n"
+          "    r = r * 31 + FN(k);\n"
+          "    r = r * 31 + V(a) * 10 + V(a, b);\n"
+          "    r = r * 31 + APPLY(ID, (1)) + APPLY(ID, (1)) + LATER((2)) + LATER((2));\n"
+          "    r = r * 31 + (long)sizeof(DIRECT(x  y, )) + (long)sizeof(DIRECT(x  y, ));\n"
+          "    r = r * 31 + WRAP2(__COUNTER__, __COUNTER__) + WRAP2(__COUNTER__, __COUNTER__) + WRAP1(__COUNTER__);\n"
+          "    return (long)(r % 1000000007ul);\n"
+          "}\n",
+    },

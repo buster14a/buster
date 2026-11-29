@@ -1581,6 +1581,44 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
     return same;
 }
 
+// A relocation's type is checked before its symbol index, including index zero.
+static bool foreign_debug_test_missing_symbols(void)
+{
+    static const uint32_t types[] = { R_X86_64_NONE, R_X86_64_64, R_X86_64_32, R_X86_64_DTPOFF32, R_X86_64_DTPOFF64, R_X86_64_PC32, UINT32_MAX };
+    enum { maximum = 17 };
+    ForeignTestEdge edge;
+    bool valid = foreign_test_edge(&edge, 2 * sizeof(Elf64_Shdr) + maximum * sizeof(Elf64_Rela));
+    for (uint32_t n = 0; valid && n <= maximum; n += 1)
+    {
+        const uint64_t length = 2 * sizeof(Elf64_Shdr) + n * sizeof(Elf64_Rela);
+        uint8_t* file = edge.end - length;
+        const Elf64_Shdr header = { .sh_type = SHT_RELA, .sh_offset = 2 * sizeof(header), .sh_size = n * sizeof(Elf64_Rela) };
+        memset(file, 0, sizeof(header));
+        memcpy(file + sizeof(header), &header, sizeof(header));
+        const ForeignObject input = { .elf = { .bytes = { (char*)file, length }, .section_count = 2 } };
+        ImportObject object = { 0 };
+        ForeignLink output = { .objects = &object };
+        const ForeignDebugSection section = { .input = &input, .output = &output, .relocation_section = 1 };
+        for (uint32_t t = 0; valid && t < BUSTER_ARRAY_LENGTH(types); t += 1)
+        {
+            const bool supported = t < 5;
+            if (n != 0)
+            {
+                const Elf64_Rela first = { .r_offset = UINT64_MAX, .r_info = ELF64_R_INFO(t & 1, types[t]) };
+                memcpy(file + header.sh_offset, &first, sizeof(first));
+            }
+            uint64_t count = 3;
+            uint64_t end = 7;
+            const ForeignLinkResult result = foreign_debug_relocate_vector(&section, &count, &end);
+            valid = count == 3 && end == 7 && result.error == (n == 0 ? FOREIGN_LINK_ERROR_NONE : supported ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_UNSUPPORTED) &&
+                    result.import.error == (n == 0 ? IMPORT_ERROR_NONE : supported ? IMPORT_ERROR_BOUNDS : IMPORT_ERROR_UNSUPPORTED) && result.import.relocation == 0 &&
+                    result.import.section == (n != 0) && result.import.offset == (n == 0 ? 0 : header.sh_offset) && result.import.type == (n == 0 ? 0 : types[t]);
+        }
+    }
+    foreign_test_edge_release(&edge);
+    return valid;
+}
+
 // The relocation kernels' vector path against its exact twin (foreign_debug_relocate_vector, foreign_debug_relocate),
 // on each debug relocation section of an object gcc compiles with -g (a thread-local among its variables), moved to
 // the end of a copy of the object that ends at a PROT_NONE page, where a load past its entries faults: as compiled, cut
@@ -1595,6 +1633,7 @@ static bool foreign_debug_test_twins(const uint8_t* file, uint64_t length, uint3
 // and last field's end (UINT64_MAX for fields out of order).
 static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
+    foreign_test_expect(tally, foreign_debug_test_missing_symbols(), "empty symbol table reports the first relocation in input order", directory);
     ForeignTestPath source;
     ForeignTestPath object;
     snprintf(source, sizeof(source), "%s/%s", directory, foreign_debug_test_sources[1].name);

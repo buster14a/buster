@@ -244,7 +244,7 @@ static int driver_mixed_tests(const char* compiler, const char* clang)
         const char* main_source = "extern int answer(void); int from_c(void) { return 2; } int main(void) { return answer() != 42; }\n";
         const char* helper_source = "int answer(void) { return 42; }\n";
         const char* assembly = ".text\n.globl answer\n.type answer,@function\nanswer:\nsub $8,%rsp\ncall from_c\nadd $8,%rsp\nadd $40,%eax\nret\n.size answer,.-answer\n.section .note.GNU-stack,\"\",@progbits\n";
-        const char* preprocessing = "#ifndef __ASSEMBLER__\n#error assembly mode required\n#endif\n#include \"number.h\"\n.text\n.globl answer\n.type answer,@function\nanswer:\nmov $VALUE,%eax\nret\n.size answer,.-answer\n.section .note.GNU-stack,\"\",@progbits\n";
+        const char* preprocessing = "#ifndef __ASSEMBLER__\n#error assembly mode required\n#endif\n#include \"number.h\"\n.text\n.globl answer\n.type answer,@function\nanswer:\nmov $VALUE,%eax # ignored a\\u2603b\nret\n.size answer,.-answer\n.section .note.GNU-stack,\"\",@progbits\n";
         bool files = cc_compat_write(&test, "main.c", main_source) && cc_compat_write(&test, "helper.c", helper_source) &&
                      cc_compat_write(&test, "answer.s", assembly) && cc_compat_write(&test, "answer.S", preprocessing) &&
                      cc_compat_write(&test, "number.h", "#define VALUE (BASE + 2)\n") &&

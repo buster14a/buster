@@ -92,16 +92,15 @@ static void check_test_program_transparent(CheckTest* test, const char* clang)
     check_test_program_boundary_reason(test,
         "typedef union __attribute__((transparent_union,aligned(32))){_Atomic long w;_Atomic long v;}A;int take(A);int tested(int n){return take(n);}",
         "transparent-union-aligned-atomic", true, true, 1, 0, NULL);
-    // A dump's synthetic printer signatures still have a named boundary; accepting source calls must not silently
-    // pass their late context in the first member's registers after clang has frozen the ordinary union convention.
+    // Each generated printer line keeps the first arrangement of its complete signature, including source calls
+    // made before the attribute; the external runtime fixtures also cover the opposite emission order and own slots.
     check_test_program_boundary_reason(test,
         "union U{struct{float x,y;}p;struct{int a,b;}q;};int printer(union U,const char*,...);"
         "int seed(union U u){return printer(u,\"\");}typedef union U T __attribute__((transparent_union));"
         "int tested(int n){struct E{}e;union U u={.q={n,n+1}};__builtin_dump_struct(&e,printer,u);return n;}",
-        "transparent-union-late-dump-printer", true, false, 3, 1,
-        "__builtin_dump_struct for a printer's late transparent union");
-    // These function-type attributes have additional clang ABI-cache metadata. Their late, ABI-changing unions keep
-    // a named boundary; an attribute in place before any emission, an ignored attribute, or an unchanged ABI does not.
+        "transparent-union-late-dump-printer", true, true, 3, 1, NULL);
+    // Regparm is retained in the complete signature. The other function-type attributes still keep a named boundary
+    // when their unrepresented ABI-cache metadata can change a late union's convention.
     static const struct
     {
         const char* name;
@@ -127,8 +126,9 @@ static void check_test_program_transparent(CheckTest* test, const char* clang)
                      "int tested(int n){union U u={.q={n,2}};return take(u,0);}",
                      early ? transparent : "", metadata[a].function, metadata[a].parameter, early ? "" : transparent);
             snprintf(name, sizeof(name), "transparent-union-%s-%s", early ? "early" : "late", metadata[a].name);
-            check_test_program_boundary_reason(test, source, name, true, early != 0, 1, 1,
-                early ? NULL : "late transparent unions with regparm, noescape, object-size or retained-result function attributes");
+            const bool supported = early != 0 || a == 0;
+            check_test_program_boundary_reason(test, source, name, true, supported, 1, 1,
+                supported ? NULL : "late transparent unions with noescape, object-size or retained-result function attributes");
         }
     }
     check_test_program_boundary_reason(test,
