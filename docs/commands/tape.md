@@ -23,8 +23,6 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_values.c`, `c_tape_types.c`,
   `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-  `c_tape_scalar_front.c` is a second, scalar front for the generator's own
-  harness: it reads text that is already preprocessed.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
 
 ## Compiling with it
