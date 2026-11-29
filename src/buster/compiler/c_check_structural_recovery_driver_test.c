@@ -270,6 +270,26 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    x = (x < u, s.b);\n"
         "    return c + n + o + (x << 40);\n"
         "}\n",
+        // An array of unknown size whose initializer has an error (#1447) stays declared, of its incomplete type, as clang's
+        // does: the view keeps it `extern` without its initializer (a static one's storage replaced), so the bodies that use
+        // it keep their warnings, and a list's, whose size the first reading took from it, is no tentative definition.
+        "int y[] = undeclared;\n"
+        "int a[] = { undeclared2, 2 };\n"
+        "static int b[] = { undeclared3 };\n"
+        "const char *names[] = { \"x\", undeclared5 };\n"
+        "int f(int x)\n"
+        "{\n"
+        "    int unused;\n"
+        "    if (x = 1) return a[0] + b[0];\n"
+        "    return y[0] + (x << 40) + (names[0] != 0);\n"
+        "}\n"
+        "int g(int x)\n"
+        "{\n"
+        "    int d[] = { undeclared6 };\n"
+        "    static int e[] = undeclared7;\n"
+        "    int w;\n"
+        "    return d[0] + e[0] + (x << 41);\n"
+        "}\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };

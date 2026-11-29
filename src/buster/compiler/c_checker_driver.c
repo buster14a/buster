@@ -3235,7 +3235,7 @@ static bool check_driver_parameter_declarator_error(const CheckInputReport* repo
 // constant may read. A rejected unit's rounds read past it (check_driver_rejected_common). So they do a recovered
 // parameter's (#1447): a `void` one's, an `int` in its place, an incomplete one's in a definition, and its own declarator's
 // error or its name's redefinition, which leave the function bound and invalid, its body read as clang reads it
-// (check_driver_error_scoped's `declarator`).
+// (check_driver_error_scoped's `declarator`); and an array's initializer that is no list.
 static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3248,7 +3248,10 @@ static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInp
                                 message == CHECK_INPUT_VOID_PARAMETER_QUALIFIED;
     const bool incomplete = message == CHECK_INPUT_INCOMPLETE_OBJECT;
     const bool parameter = void_parameter || ((check_driver_parameter_declarator_error(report) || incomplete) && check_driver_in_parameters(parser, report->token));
-    return report->recovered && (specifier || list || name || literal || parameter || check_input_attribute_recoverable(report));
+    // An array of unknown size whose initializer is no list (#1447, CHECK_INPUT_DIRECT_INITIALIZER_ARRAY): it keeps its
+    // incomplete type and no initializer, as clang's does, its uses read.
+    const bool listless = message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
+    return report->recovered && (specifier || list || name || literal || parameter || listless || check_input_attribute_recoverable(report));
 }
 
 // Whether a reader's report counts in the scopes around it (check_driver_rejected_warnings). Clang opens a definition's
@@ -7590,6 +7593,12 @@ enum
     // takes its place, so that the token after the body before it is still at the declaration's place, where clang
     // publishes the body's deferred warnings (check_driver_publication_position), before the declaration's errors.
     CHECK_DRIVER_EDIT_EMPTY = 4,
+    // An array of unknown size whose initializer the view leaves out (#1447, check_driver_edit_extern): its declaration's
+    // `static`, which `extern` takes the place of, or the first token of one with no storage class, which `extern`
+    // precedes. Clang keeps such an array declared, of its incomplete type; `extern` declares that much, no tentative
+    // definition and no object of a block's.
+    CHECK_DRIVER_EDIT_EXTERN = 5,
+    CHECK_DRIVER_EDIT_EXTERN_BEFORE = 6,
 };
 
 // A kept token's casts in a rejected unit's private view (#1969, check_driver_rejected_view's `casts`): a conversion clang
@@ -7643,8 +7652,8 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
     for (uint32_t token = 0; token < count; token += 1)
     {
         const uint8_t cast = casts != NULL && edits[token] == CHECK_DRIVER_EDIT_KEEP ? casts[token] & 7u : 0u;
-        total64 += edits[token] == CHECK_DRIVER_EDIT_KEEP || edits[token] == CHECK_DRIVER_EDIT_EMPTY ? 1u : edits[token] == CHECK_DRIVER_EDIT_DROP ? 0u :
-                   edits[token] == CHECK_DRIVER_EDIT_BLOCK ? 2u : 3u;
+        total64 += edits[token] == CHECK_DRIVER_EDIT_KEEP || edits[token] == CHECK_DRIVER_EDIT_EMPTY || edits[token] == CHECK_DRIVER_EDIT_EXTERN ? 1u :
+                   edits[token] == CHECK_DRIVER_EDIT_DROP ? 0u : edits[token] == CHECK_DRIVER_EDIT_BLOCK || edits[token] == CHECK_DRIVER_EDIT_EXTERN_BEFORE ? 2u : 3u;
         total64 += cast_tokens[cast];
         // A left-out statement's operand's token, and its `(void)(` and `);` (CHECK_DRIVER_CAST_OPERAND).
         const uint8_t operand = casts != NULL && (edits[token] == CHECK_DRIVER_EDIT_DROP || edits[token] == CHECK_DRIVER_EDIT_BLOCK) ? casts[token] : 0u;
@@ -7767,7 +7776,17 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 result->to_original[written] = BUSTER_CHECK_NONE;
                 written += 1;
             }
-            else if (edits[token] == CHECK_DRIVER_EDIT_KEEP)
+            if (edits[token] == CHECK_DRIVER_EDIT_EXTERN || edits[token] == CHECK_DRIVER_EDIT_EXTERN_BEFORE)
+            {
+                // `extern`, at the token's source, in its place or before it.
+                view->tokens.kinds[written] = PARSE_KIND_STORAGE;
+                view->tokens.names[written] = C_NAME_EXTERN;
+                view->tokens.sources[written] = parse_source_index(&original->tokens, token);
+                view->tokens.flags[written] = 0;
+                result->to_original[written] = BUSTER_CHECK_NONE;
+                written += 1;
+            }
+            if (edits[token] == CHECK_DRIVER_EDIT_KEEP || edits[token] == CHECK_DRIVER_EDIT_EXTERN_BEFORE)
             {
                 // A conversion's source's casts (CHECK_DRIVER_CAST_*), at its first token's source, and its `)` at its last's.
                 static const uint8_t prefix[8] = {
@@ -8302,6 +8321,44 @@ static bool check_driver_edit_statement(CheckDriverEditor* editor, uint32_t term
     return valid;
 }
 
+// Leave out the initializer of an array of unknown size, `declaration`'s, from its `=` at `assignment` to `end`, its
+// declaration's `;`, and make the declaration `extern` (#1447, CHECK_DRIVER_EDIT_EXTERN): clang keeps such an array
+// declared, of its incomplete type, its uses read (`int a[] = { undeclared };`), where without its initializer it would
+// be a tentative definition at file scope and an error in a block. Only a declaration of that one declarator, of no
+// storage class, `static` (which `extern` replaces) or `extern`. False, leaving the edits as they were, where it can't.
+static bool check_driver_edit_extern(CheckDriverEditor* editor, uint32_t declaration, uint32_t assignment, uint32_t end)
+{
+    const Parser* parser = editor->parser;
+    const uint32_t count = parser->tokens.count;
+    bool valid = end < count && parser->tokens.kinds[end] == PARSE_KIND_SEMI && parser->tree.roles[end] == PARSE_ROLE_TERMINATOR &&
+                 editor->input->declarations != NULL;
+    const uint32_t low = valid ? check_driver_subtree_start(parser, 0, end) : end;
+    uint32_t storage = BUSTER_CHECK_NONE;
+    uint8_t fate = CHECK_DRIVER_EDIT_EXTERN_BEFORE;
+    for (uint32_t at = low; valid && at < assignment; at += 1)
+    {
+        const uint32_t name = parser->tokens.names[at];
+        const bool specifier = parser->tokens.kinds[at] == PARSE_KIND_STORAGE || parser->tokens.kinds[at] == PARSE_KIND_TYPEDEF;
+        valid = (!specifier || name == C_NAME_STATIC || name == C_NAME_EXTERN || name == C_NAME_PRIVATE_EXTERN) &&
+                (at == declaration || parser->tokens.kinds[at] != PARSE_KIND_IDENTIFIER || editor->input->declarations[at] != at);
+        storage = specifier ? at : storage;
+        fate = specifier && name == C_NAME_STATIC ? CHECK_DRIVER_EDIT_EXTERN : specifier ? CHECK_DRIVER_EDIT_KEEP : fate;
+    }
+    const uint32_t site = fate == CHECK_DRIVER_EDIT_EXTERN ? storage : fate == CHECK_DRIVER_EDIT_EXTERN_BEFORE ? low : BUSTER_CHECK_NONE;
+    valid = valid && (site == BUSTER_CHECK_NONE || editor->edits[site] == CHECK_DRIVER_EDIT_KEEP) && check_driver_edit_apply(editor, assignment, end - 1, CHECK_DRIVER_EDIT_DROP);
+    if (valid && site != BUSTER_CHECK_NONE)
+    {
+        valid = editor->log_count + 2 <= editor->log_capacity;
+        if (valid)
+        {
+            editor->log[editor->log_count++] = site;
+            editor->log[editor->log_count++] = editor->edits[site];
+            editor->edits[site] = fate;
+        }
+    }
+    return valid;
+}
+
 // Leave out the nearest part around `token` that the view can leave out alone: its initializer, from its `=`, where its
 // declaration is complete without it (not an array of unknown size, not const-qualified but at file scope); its statement, or the
 // part of it check_driver_edit_statement finds; its condition, which `-true` replaces; or its for statement's
@@ -8321,7 +8378,12 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
         const uint32_t declaration = at < count && parser->tokens.kinds[at] == PARSE_KIND_EQUAL ? editor->owners[at] : BUSTER_CHECK_NONE;
         if (declaration != BUSTER_CHECK_NONE && token > at)
         {
-            const uint32_t end = check_sparse_get(input->initializer_ends, declaration);
+            // (An initializer the reader dropped, an array's that is no list, has no end recorded: its subtree's, the `=`'s.)
+            uint32_t end = check_sparse_get(input->initializer_ends, declaration);
+            for (uint32_t after = at + 1; end == BUSTER_CHECK_NONE && after <= count; after += 1)
+            {
+                end = after == count || !check_driver_descends(parser, after, at) ? after : BUSTER_CHECK_NONE;
+            }
             const TypeId type = input->declared_types != NULL ? input->declared_types[declaration] : 0;
             const TypeId bare = type != 0 ? type_strip_aligned(types, type) : 0;
             const bool unsized = bare != 0 && type_kind(types, bare) == BUSTER_TYPE_KIND_ARRAY && !type_is_complete(types, bare);
@@ -8335,7 +8397,8 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
             // At file scope, a const object's initializer is left out alone (#1447): clang keeps such a declaration valid,
             // its uses warning as before, its value unknown (`const int c;`). (An array of unknown size's isn't: the first
             // reading leaves out the events of the bodies that use it, which a later reading doesn't give again.)
-            const bool alone = !function && constant && !unsized;
+            const bool alone = !function && constant && !unsized && !(declaration + 2 < count && parser->tokens.kinds[declaration + 1] == PARSE_KIND_L_SQUARE &&
+                                                                     parser->tokens.kinds[declaration + 2] == PARSE_KIND_R_SQUARE);
             // A static initializer that is only no constant (#1447, `const int d = 1 / 0;`) is kept: clang builds it and
             // gives its warnings, then its error, which the reading's initializer run doesn't give again (`skipped`).
             const bool kept = editor->nonconstant != NULL && editor->nonconstant[token] != 0 && token < end && end <= count;
@@ -8343,8 +8406,15 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
             {
                 editor->skipped[declaration] = 1;
             }
-            done = kept || (token < end && end <= count && type != 0 && ((!unsized && (!constant || replaced)) || alone) && at + 1 < end);
-            valid = kept || !done || check_driver_edit_apply(editor, replaced ? at + 1 : at, end - 1, replaced ? CHECK_DRIVER_EDIT_VALUE : CHECK_DRIVER_EDIT_DROP);
+            // An array of unknown size as written (`a[] = { … }`, whatever size its initializer gave it), its declaration
+            // made `extern` without its initializer (check_driver_edit_extern), where it can be.
+            const bool written_unsized = declaration + 2 < count && parser->tokens.kinds[declaration + 1] == PARSE_KIND_L_SQUARE &&
+                                         parser->tokens.kinds[declaration + 2] == PARSE_KIND_R_SQUARE;
+            const bool external = !kept && (unsized || written_unsized) && token < end && end <= count && at + 1 < end &&
+                                  check_driver_edit_extern(editor, declaration, at, end);
+            done = kept || external || (token < end && end <= count && type != 0 && ((!unsized && !written_unsized && (!constant || replaced)) || alone) && at + 1 < end);
+            valid = kept || external || !done ||
+                    check_driver_edit_apply(editor, replaced ? at + 1 : at, end - 1, replaced ? CHECK_DRIVER_EDIT_VALUE : CHECK_DRIVER_EDIT_DROP);
         }
         else if (role == PARSE_ROLE_TERMINATOR)
         {
@@ -9656,6 +9726,18 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             if (begin != BUSTER_CHECK_NONE && begin != 0 && begin <= count && parser->tokens.kinds[begin - 1] == PARSE_KIND_EQUAL)
             {
                 owners[begin - 1] = token;
+            }
+        }
+        // An array of unknown size whose initializer is no list, which the reader dropped (#1447, its report gone where its
+        // value had an error, check_init_listless_drop): its `=` right after its name's `[` `]`.
+        for (uint32_t token = 3; token < count; token += 1)
+        {
+            const uint32_t name = token - 3;
+            if (parser->tokens.kinds[token] == PARSE_KIND_EQUAL && owners[token] == BUSTER_CHECK_NONE && parser->tokens.kinds[name] == PARSE_KIND_IDENTIFIER &&
+                parser->tokens.kinds[name + 1] == PARSE_KIND_L_SQUARE && parser->tokens.kinds[name + 2] == PARSE_KIND_R_SQUARE &&
+                first_input->declarations != NULL && first_input->declarations[name] == name)
+            {
+                owners[token] = name;
             }
         }
     }
