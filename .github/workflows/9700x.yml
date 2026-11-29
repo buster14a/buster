@@ -318,6 +318,10 @@ jobs:
           bash tests/ci/feedback.sh
           bash tests/ci/compare-sqlite-objects.sh
           bash tests/ci/compile-count.sh
+          # The hosted inputs' acquisition and installation failure fixtures, which prepare-hosted-tools runs before the
+          # rows on other events (#2658).
+          bash tests/ci/hosted-tools.sh
+          bash tests/ci/hosted-offline.sh
 
   analyze:
     name: Clang Static Analyzer
@@ -393,6 +397,10 @@ jobs:
     needs: [changes, evidence, policy]
     if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}
     uses: ./.github/workflows/prepare-hosted-tools.yml
+    with:
+      # A pull request's or a candidate's every hosted job waited for these fixtures' 22 s (#2658): the glue job, beside
+      # the rows, runs them instead, and the required aggregate requires it to have passed.
+      fixtures: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
   test:
     name: Tests on Ubuntu 26.04 (${{ matrix.host_arch }}, ${{ matrix.sanitizer }}, O${{ matrix.optimization }})
