@@ -305,7 +305,7 @@ static void tier1_liveness_test_fold(Tier1LivenessTest* test)
             arena_release(&tiny);
             tier1_liveness_test_expect(test, tier1_liveness_build(&plan, &test->right, &test->right, &rejected) == TIER1_LIVENESS_INVALID, "same output and scratch arena is rejected");
             IrFunction oversized = function;
-            oversized.instruction_count = BUSTER_TIER1_ALLOCATE_MAX_INTERVALS + 1;
+            oversized.instruction_count = BUSTER_TIER1_ALLOCATE_MAX_INPUTS + 1;
             Tier1SelectPlan oversized_plan = plan;
             oversized_plan.function = &oversized;
             tier1_liveness_test_expect(test, tier1_liveness_build(&oversized_plan, &test->right, &test->scratch, &rejected) == TIER1_LIVENESS_LIMIT, "oversized instruction count fails before reading borrowed columns");

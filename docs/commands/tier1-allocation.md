@@ -52,3 +52,24 @@ requirements. [Command index](README.md).
   which values the CFG consumer finds read on every iteration of their loops
   (`tier1_hot_recipes_test.c`). Use the shared 9700X lock per build/test/measurement and
   CPU 2 for timing.
+
+## Derived interval capacity
+
+The input-row limit remains `1 << 20` for values, fixed ranges, clobbers and
+parallel moves. A CFG value may have many disjoint live intervals, so the
+derived interval count has its own bound (#2995). The allocator's event tag
+leaves 30 bits for an interval id. The independent interval certificate imposes
+a tighter limit: two events for each interval, fragment and fixed range, with
+at most two fragments per interval and two more per required use. The bound is
+therefore `(UINT32_MAX - 4 * MAX_USES - 2 * MAX_INPUTS) / 6`; compile-time checks
+also keep the allocator events and fragment counts representable. Available
+arena storage remains a separate limit and retains transactional capacity
+failure behavior.
+
+`tier1_allocate_capacity_test.c` allocates `2^20 + 17` disjoint intervals of one
+value, with required uses at both ends and hints naming earlier interval exits.
+It checks every fragment, verifies the independent certificate through the
+test coordinator, and checks rollback on insufficient storage and rejection of
+counts outside the representation. The CFG suite's nested-loop fixture reaches
+more than one million intervals at depth 2,000 without requiring one million
+input values.

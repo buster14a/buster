@@ -1734,6 +1734,12 @@ static bool check_input_attribute_string(CheckInputReader* reader, uint32_t firs
         {
             decoded = check_input_strings_extended(reader, first, parts, end - first);
         }
+        else if (!evaluated && !decoded.valid && !decoded.resource)
+        {
+            decoded = check_literal_strings_unevaluated(parts, end - first, reader->pp->options.language.standard >= 2023,
+                                                        reader->scratch, reader->arena, NULL);
+            reader->output->resource |= decoded.resource;
+        }
         valid = decoded.valid && decoded.byte_count != 0;
         if (valid)
         {
@@ -1765,6 +1771,8 @@ static uint32_t check_input_unevaluated_refused(CheckInputReader* reader, uint32
         strings = parser->tokens.kinds[token] == PARSE_KIND_STRING;
     }
     uint32_t refused = BUSTER_CHECK_NONE;
+    uint32_t diagnosed = BUSTER_CHECK_NONE;
+    bool failed = false;
     // (Whether a token has a prefix or an escape, which alone may have the warnings below: most have neither.)
     bool notable = false;
     for (uint32_t token = first; strings && refused == BUSTER_CHECK_NONE && token < last; token += 1)
@@ -1774,13 +1782,42 @@ static uint32_t check_input_unevaluated_refused(CheckInputReader* reader, uint32
         uint32_t length = 0;
         const bool spelled = check_input_spelling(reader, token, &bytes, &length);
         notable |= spelled && length != 0 && (bytes[0] != '"' || memchr(bytes, '\\', length) != NULL);
-        bool had_error = false;
-        refused = spelled && check_literal_unevaluated_escapes(bytes, length, reader->pp != NULL && reader->pp->options.language.standard >= 2023, false, NULL, &had_error) != 0 ? token : BUSTER_CHECK_NONE;
+        const uint32_t diagnostics = spelled ? check_literal_unevaluated_escapes(bytes, length, reader->pp != NULL && reader->pp->options.language.standard >= 2023,
+                                                                               false, NULL, &failed) : 0;
+        diagnosed = diagnosed == BUSTER_CHECK_NONE && diagnostics != 0 ? token : diagnosed;
+        refused = failed ? diagnosed : BUSTER_CHECK_NONE;
         arena_pop_to(reader->scratch, mark);
+    }
+    // A plain \x without digits diagnoses but does not set Clang's literal error state. Keep its attribute or assertion,
+    // and publish the diagnostic through the existing recovered reports so later semantic checks still run. A later
+    // refused escape in the same concatenation instead keeps all its diagnostics together in the dropped report.
+    if (diagnosed != BUSTER_CHECK_NONE && refused == BUSTER_CHECK_NONE)
+    {
+        CheckInput* input = reader->output;
+        bool reported = false;
+        for (uint32_t r = 0; !reported && r < input->recovered_count; r += 1)
+        {
+            reported = input->recovered_reports[r].message == CHECK_INPUT_UNEVALUATED_KEPT && input->recovered_reports[r].token == diagnosed;
+        }
+        for (uint32_t r = 0; !reported && r < input->report_count; r += 1)
+        {
+            reported = input->reports[r].message == CHECK_INPUT_UNEVALUATED_KEPT && input->reports[r].token == diagnosed;
+        }
+        if (!reported)
+        {
+            const uint32_t before = input->report_count;
+            check_input_report(reader, diagnosed, CHECK_INPUT_UNEVALUATED_KEPT);
+            if (input->report_count > before)
+            {
+                input->reports[before].detail = last;
+                input->reports[before].completion = completion != BUSTER_CHECK_NONE ? completion : diagnosed;
+                (void)check_input_recover_reports(reader, before);
+            }
+        }
     }
     // Each encoding prefix's -Winvalid-unevaluated-string warning (#1447), once though a list may be read again; a literal
     // clang refuses has them from the driver, before its escapes' (check_driver_escapes).
-    for (uint32_t token = first; notable && refused == BUSTER_CHECK_NONE && token < last; token += 1)
+    for (uint32_t token = first; notable && diagnosed == BUSTER_CHECK_NONE && token < last; token += 1)
     {
         const uint64_t mark = reader->scratch->length;
         const uint8_t* bytes = NULL;
@@ -1806,7 +1843,7 @@ static uint32_t check_input_unevaluated_refused(CheckInputReader* reader, uint32
     // -pedantic's warnings of the delimited and named escapes of a literal clang takes (#1447), once each token though a
     // list may be read again: the driver's of one it refuses (check_driver_escape).
     bool had_error = false;
-    for (uint32_t token = first; notable && refused == BUSTER_CHECK_NONE && token < last; token += 1)
+    for (uint32_t token = first; notable && diagnosed == BUSTER_CHECK_NONE && token < last; token += 1)
     {
         const uint64_t mark = reader->scratch->length;
         const uint8_t* bytes = NULL;
@@ -4317,6 +4354,11 @@ static uint32_t check_input_attribute_standard_previous(CheckInputReader* reader
             const CheckInputReport* report = reader->output->reports + r;
             dropped |= report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && report->token > name + 1 && report->token < close;
         }
+        for (uint32_t r = 0; argued && !dropped && r < reader->output->recovered_count; r += 1)
+        {
+            const CheckInputReport* report = reader->output->recovered_reports + r;
+            dropped = report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && report->token > name + 1 && report->token < close;
+        }
         if (!separator && !dropped)
         {
             const String8 scope = scoped ? check_input_attribute_name(reader, parser->tokens.names[t]) : (String8){ 0 };
@@ -4359,7 +4401,7 @@ static bool check_input_attribute_recoverable(const CheckInputReport* report)
                            message == CHECK_INPUT_ATTRIBUTE_INDEX_BOUNDS || message == CHECK_INPUT_ATTRIBUTE_EXCLUSION ||
                            message == CHECK_INPUT_ATTRIBUTE_ANNOTATE_STRING || message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT ||
                            message == CHECK_INPUT_ATTRIBUTE_INT_OR_BOOL || message == CHECK_INPUT_ATTRIBUTE_TYPES ||
-                           message == CHECK_INPUT_INTERRUPT_HANDLER ||
+                           message == CHECK_INPUT_INTERRUPT_HANDLER || message == CHECK_INPUT_UNEVALUATED_ESCAPE ||
                            // (Not beside a multiversioning attribute, whose check after it still names the alias: its report
                            // is ordered after the function's name then, check_input_attribute_definition.)
                            ((message == CHECK_INPUT_ALIAS_DEFINITION || message == CHECK_INPUT_IFUNC_DEFINITION) && report->sort == 0);
@@ -4394,7 +4436,9 @@ static bool check_input_attribute_errors_recover(CheckInputReader* reader, Check
             report->suborder = (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
             report->completion = report->completion < completion ? completion : report->completion;
         }
-        report->repeated = true;
+        // A string's parser error is read once, unlike a handler repeated for each shared declarator. Re-reading the
+        // same dropped item must still recover its report, but publication coalesces that spelling's duplicates.
+        report->repeated = report->message != CHECK_INPUT_UNEVALUATED_ESCAPE;
         // Without a boundary, it waits for its declarator's (CheckInputReport.pending).
         report->pending = completion == 0;
     }
@@ -5261,7 +5305,9 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         check_input_attribute_error(reader, attributes, attribute.first, i > attribute.first ? i : attribute.first + 1, CHECK_ATTRIBUTE_ERROR_SYNTAX);
     }
     *cursor = i;
-    return valid || escaped;
+    // A refused escape drops only this item. Return its failed reading so the caller moves the parser report into
+    // recovery before proceeding to later attributes and declarations, just as for its other dropped items.
+    return valid;
 }
 
 static bool check_input_attribute_starts(const Parser* parser, uint32_t token, uint32_t end)
