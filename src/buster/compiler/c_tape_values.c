@@ -815,9 +815,12 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
 static void tape_cc_convert_wide(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
 static void tape_cc_wide_write(TapeCC* cc, TapeValue* target, TapeValue* v);
 
-// The value converted to `to_type`, as C's cast and its implicit conversions do. The value has decayed; `from` is its class.
-static void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type)
+// The value converted to `to_type`, as C's cast and its implicit conversions do. The value has decayed; `from` is its
+// class. Returns false, with nothing done, for a conversion to or from a 128-bit integer, which tape_cc_convert makes
+// (tape_cc_convert_wide, which converts its 64-bit halves here).
+static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type)
 {
+    bool done = true;
     const uint32_t to = tape_cc_class(cc, to_type);
     if (from == to)
     {
@@ -902,11 +905,20 @@ static void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to
     }
     else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
     {
-        tape_cc_convert_wide(cc, v, from, to, to_type);
+        done = false;
     }
     else
     {
         tape_cc_bail(cc, "a conversion the path doesn't make");
+    }
+    return done;
+}
+
+static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type)
+{
+    if (__builtin_expect(!tape_cc_convert_narrow(cc, v, from, to_type), 0))
+    {
+        tape_cc_convert_wide(cc, v, from, tape_cc_class(cc, to_type), to_type);
     }
 }
 
@@ -1756,7 +1768,7 @@ static __attribute__((noinline)) void tape_cc_convert_wide(TapeCC* cc, TapeValue
             {
                 if (tape_class_sizes[from] < 8u || v->kind == TAPE_VALUE_FLAGS)
                 {
-                    tape_cc_convert(cc, v, from, is_signed ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
+                    (void)tape_cc_convert_narrow(cc, v, from, is_signed ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
                 }
                 tape_cc_to_reg(cc, v, TAPE_CLASS_I64);
             }
@@ -1777,7 +1789,7 @@ static __attribute__((noinline)) void tape_cc_convert_wide(TapeCC* cc, TapeValue
         {
             v->flags = 0;
             v->type = BUSTER_TAPE_T_ULONG;
-            tape_cc_convert(cc, v, TAPE_CLASS_U64, to_type);
+            (void)tape_cc_convert_narrow(cc, v, TAPE_CLASS_U64, to_type);
         }
         else
         {

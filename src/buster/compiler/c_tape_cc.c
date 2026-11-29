@@ -977,9 +977,8 @@ static uint32_t tape_cc_count_initializers(TapeCC* cc)
     return count;
 }
 
-static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name);
-
-// A declaration at the current token, at file scope or in a block. Returns false where the token starts none.
+// A declaration at the current token, at file scope or in a block. Returns false where the token starts none. A
+// function's definition is read up to its body's brace and left in cc->pending_function.
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -1077,7 +1076,11 @@ static bool tape_cc_declaration(TapeCC* cc)
                     }
                     else
                     {
-                        tape_cc_function(cc, sym, type, name);
+                        // The body is the caller's to compile (tape_cc_compile): a block's declarations come here.
+                        cc->pending_function = true;
+                        cc->pending_sym = sym;
+                        cc->pending_type = type;
+                        cc->pending_name = name;
                     }
                     was_function = true;
                     more = false;
@@ -2289,6 +2292,11 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
             else if (!tape_cc_declaration(cc))
             {
                 tape_cc_bail(cc, "expected a declaration at file scope");
+            }
+            else if (cc->pending_function)
+            {
+                cc->pending_function = false;
+                tape_cc_function(cc, cc->pending_sym, cc->pending_type, cc->pending_name);
             }
         }
         compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);

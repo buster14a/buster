@@ -465,6 +465,10 @@ struct TapeCC
     const char* bail;
     bool pic;
     bool unsigned_char;
+    bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
+    uint32_t pending_sym;
+    uint32_t pending_type;
+    uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
 
     // Identifiers the generator knows by name.

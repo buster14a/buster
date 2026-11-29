@@ -766,6 +766,8 @@ struct TapeSpec
     uint32_t bits;             // BUSTER_TAPE_SPEC_* type keywords seen
     uint8_t storage;           // TapeStorage
     uint8_t flags;             // BUSTER_TAPE_SPEC_CONST and the like
+    uint8_t any;               // a specifier was read (tape_cc_specifiers_run)
+    uint8_t tag_keyword;       // struct, union or enum read, its tag not yet (tape_cc_specifiers_run)
     TapeAttributes attributes;
 };
 
@@ -827,10 +829,12 @@ typedef enum TapeSpecStep
     TAPE_SPEC_TAKEN,           // the token was a specifier
     TAPE_SPEC_END,             // the token isn't one
     TAPE_SPEC_RECORD,          // struct or union (its keyword is the current token)
-    TAPE_SPEC_ENUM             // enum
+    TAPE_SPEC_ENUM,            // enum
+    TAPE_SPEC_ATTRIBUTE        // an attribute list (the current token), which the caller reads
 } TapeSpecStep;
 
-// One specifier token (or an attribute list), taken into `spec`.
+// One specifier token, taken into `spec`. An attribute list is left to the caller: a type name inside a constant
+// has none, which keeps the constants an attribute reads from coming back here.
 static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
 {
     TapeSpecStep step = TAPE_SPEC_TAKEN;
@@ -871,7 +875,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_STATIC: spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
         case TAPE_KW_AUTO: spec->storage = TAPE_STORAGE_AUTO; cc->pos += 1; break;
         case TAPE_KW_REGISTER: spec->storage = TAPE_STORAGE_REGISTER; cc->pos += 1; break;
-        case TAPE_KW_ATTRIBUTE: tape_cc_attributes(cc, &spec->attributes); break;
+        case TAPE_KW_ATTRIBUTE: step = TAPE_SPEC_ATTRIBUTE; break;
         case TAPE_KW_STRUCT:
         case TAPE_KW_UNION:
             step = TAPE_SPEC_RECORD;
@@ -941,30 +945,23 @@ static uint32_t tape_cc_record_tag(TapeCC* cc, uint32_t tag, bool is_union, bool
     return type;
 }
 
-// Specifiers that define nothing: keywords, typedef names, and records and enums by their tags.
-static bool tape_cc_specifiers_basic(TapeCC* cc, TapeSpec* spec)
+// Specifiers that define nothing: keywords, typedef names, and records and enums by their tags. The run stops at
+// their end (false) or at an attribute list (true), which its caller reads before it runs again; `spec->tag_keyword`
+// carries a record's or an enum's keyword across that stop.
+static bool tape_cc_specifiers_run(TapeCC* cc, TapeSpec* spec)
 {
-    memset(spec, 0, sizeof(*spec));
-    bool any = false;
+    bool attribute = false;
     bool more = true;
     while (more)
     {
-        const TapeSpecStep step = tape_cc_spec_token(cc, spec);
-        if (step == TAPE_SPEC_TAKEN)
+        if (spec->tag_keyword != 0)
         {
-            any = true;
-        }
-        else if (step == TAPE_SPEC_END)
-        {
-            more = false;
-        }
-        else
-        {
-            const bool is_union = tape_cc_peek(cc, 0) == TAPE_KW_UNION;
-            cc->pos += 1;
-            TapeAttributes ignored = { 0 };
-            tape_cc_attributes(cc, &ignored);
-            if (tape_cc_peek(cc, 0) != TAPE_IDENT || tape_cc_peek(cc, 1) == TAPE_LBRACE)
+            if (tape_cc_peek(cc, 0) == TAPE_KW_ATTRIBUTE)
+            {
+                attribute = true;
+                more = false;
+            }
+            else if (tape_cc_peek(cc, 0) != TAPE_IDENT || tape_cc_peek(cc, 1) == TAPE_LBRACE)
             {
                 tape_cc_bail(cc, "a record or enum defined inside a type name or a parameter");
                 more = false;
@@ -973,25 +970,83 @@ static bool tape_cc_specifiers_basic(TapeCC* cc, TapeSpec* spec)
             {
                 const uint32_t tag = cc->data[cc->pos];
                 cc->pos += 1;
-                if (step == TAPE_SPEC_RECORD)
+                if (spec->tag_keyword != TAPE_KW_ENUM)
                 {
-                    spec->type = tape_cc_record_tag(cc, tag, is_union, false);
+                    spec->type = tape_cc_record_tag(cc, tag, spec->tag_keyword == TAPE_KW_UNION, false);
                 }
                 else
                 {
                     spec->type = cc->tags[tag] != 0 ? cc->tags[tag] : BUSTER_TAPE_T_INT;
                 }
                 spec->bits |= BUSTER_TAPE_SPEC_OTHER;
-                any = true;
+                spec->any = 1;
+                spec->tag_keyword = 0;
+            }
+        }
+        else
+        {
+            const TapeSpecStep step = tape_cc_spec_token(cc, spec);
+            if (step == TAPE_SPEC_TAKEN)
+            {
+                spec->any = 1;
+            }
+            else if (step == TAPE_SPEC_END)
+            {
+                more = false;
+            }
+            else if (step == TAPE_SPEC_ATTRIBUTE)
+            {
+                attribute = true;
+                more = false;
+            }
+            else
+            {
+                spec->tag_keyword = (uint8_t)tape_cc_peek(cc, 0);
+                cc->pos += 1;
             }
         }
     }
+    return attribute;
+}
+
+static inline bool tape_cc_specifiers_end(TapeCC* cc, TapeSpec* spec)
+{
     spec->type = tape_cc_spec_type(cc, spec);
     if ((spec->flags & BUSTER_TAPE_SPEC_CONST) != 0 && (spec->type & BUSTER_TAPE_TYPE_DEPTH) == 0)
     {
         spec->type |= BUSTER_TAPE_TYPE_CONST;
     }
-    return any;
+    return spec->any != 0;
+}
+
+static bool tape_cc_specifiers_basic(TapeCC* cc, TapeSpec* spec)
+{
+    memset(spec, 0, sizeof(*spec));
+    while (tape_cc_specifiers_run(cc, spec))
+    {
+        if (spec->tag_keyword != 0)
+        {
+            TapeAttributes ignored = { 0 };
+            tape_cc_attributes(cc, &ignored);
+        }
+        else
+        {
+            tape_cc_attributes(cc, &spec->attributes);
+            spec->any = 1;
+        }
+    }
+    return tape_cc_specifiers_end(cc, spec);
+}
+
+// The same inside a type's constant, where an attribute bails: an attribute's own constant would come back here.
+static bool tape_cc_specifiers_constant(TapeCC* cc, TapeSpec* spec)
+{
+    memset(spec, 0, sizeof(*spec));
+    if (tape_cc_specifiers_run(cc, spec))
+    {
+        tape_cc_bail(cc, "an attribute in a type name inside a type's constant");
+    }
+    return tape_cc_specifiers_end(cc, spec);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1098,7 +1153,7 @@ static TapeConst tape_const_binary(uint32_t token, TapeConst a, TapeConst b)
 static uint32_t tape_cc_simple_type_name(TapeCC* cc)
 {
     TapeSpec spec;
-    (void)tape_cc_specifiers_basic(cc, &spec);
+    (void)tape_cc_specifiers_constant(cc, &spec);
     uint32_t type = spec.type;
     bool more = true;
     while (more)
@@ -1259,8 +1314,18 @@ static int64_t tape_cc_offsetof(TapeCC* cc, uint32_t type)
         }
         else if (kind == TAPE_LBRACKET && !first)
         {
+            // An integer literal: a constant expression here would be this function's caller again.
             cc->pos += 1;
-            const int64_t index = tape_cc_const_int_value(cc);
+            int64_t index = 0;
+            if (tape_cc_peek(cc, 0) == TAPE_INT)
+            {
+                index = (int64_t)cc->data[cc->pos];
+                cc->pos += 1;
+            }
+            else
+            {
+                tape_cc_bail(cc, "an index in offsetof that isn't an integer literal");
+            }
             tape_cc_expect(cc, TAPE_RBRACKET, "expected ] in offsetof");
             type = tape_cc_pointee(cc, type);
             offset += index * (int64_t)tape_cc_size(cc, type);
@@ -2137,6 +2202,11 @@ static bool tape_cc_specifiers(TapeCC* cc, TapeSpec* out)
         const TapeSpecStep step = tape_cc_spec_token(cc, &spec);
         if (step == TAPE_SPEC_TAKEN)
         {
+            any = true;
+        }
+        else if (step == TAPE_SPEC_ATTRIBUTE)
+        {
+            tape_cc_attributes(cc, &spec.attributes);
             any = true;
         }
         else if (step == TAPE_SPEC_ENUM)
