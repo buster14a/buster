@@ -5501,8 +5501,11 @@ static bool check_constant_input_initialize(CheckConstantInput* input, CheckInpu
         for (uint32_t token = first; token < end; token += 1)
         {
             const uint8_t kind = reader->parser->tokens.kinds[token];
+            // A prototype's `...`, which the parser reads as its list's last operand, ends a type name's parameter list
+            // the parser structured (`sizeof(int (*)(int, ...))`, #3744): no raw token.
+            const bool variadic = kind == PARSE_KIND_ELLIPSIS && token + 1 < end && reader->parser->tree.roles[token + 1] == PARSE_ROLE_CLOSE_FUNCTION;
             input->raw |= reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND && kind != PARSE_KIND_NUMBER && kind != PARSE_KIND_CHARACTER &&
-                         kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT;
+                         kind != PARSE_KIND_STRING && kind != PARSE_KIND_IDENTIFIER && kind != PARSE_KIND_DEFAULT && !variadic;
         }
     }
     return valid;

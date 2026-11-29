@@ -991,6 +991,9 @@ static const RefineFixture refine_fixtures[] = {
     { "\xC3\xA9t\xC3\xA9 \\u00e9t\\u00E9 \\U000000e9t\\u{e9}", 0, -1, false, 1, 2 },
     { "caf\\u00\\\ne9 caf\xC3\xA9", 0, -1, false, 0, 1 },
     { "x?" "?/u00e9 x\xC3\xA9", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
+    // A splice can precede the UCN's translated backslash and split its hexadecimal digits.
+    { "a\\\r\n\\u0\\\n0E9z a\xC3\xA9z", 0, -1, false, 0, 1 },
+    { "a?" "?/\n\r?" "?/U0001?" "?/\r\n0400z a\xF0\x90\x90\x80z", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
     // A named UCN is its character (#1447), its line splices removed: the identifier that another spelling of its character
     // makes (\u, \U or UTF-8), by a name, an alias or a name made by rule; where it starts the identifier, its name spelled
     // loosely too (two spaces), as clang recovers from it after its error.
@@ -1009,6 +1012,11 @@ static const RefineFixture refine_fixtures[] = {
     // the next, read loosely (x, then α, then x).
     { "x\\N{greek small letter alpha} x", 0, -1, false, 0, 2 },
     { "x\\N{greek small letter alpha} \\u03b1", 0, -1, false, 1, 2 },
+    // Splices of both physical forms followed by a UCN in the same key. A second key crosses
+    // the 64-byte boundary in the trigraph and the name is still one interned identifier.
+    { "a\\\nb?" "?/\r\nc\\\n\rd\\u00e9 abcd\xC3\xA9", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
+    { "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a?" "?/\r\nb\\\nc "
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abc", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
     // Around the vectorized path's 63-byte limit: 62, 63, 64 and 65 bytes, and a spliced long one.
     { "a12345678901234567890123456789012345678901234567890123456789012 a12345678901234567890123456789012345678901234567890123456789012", 0, -1, false, 0, 1 },
     { "a123456789012345678901234567890123456789012345678901234567890123 a123456789012345678901234567890123456789012345678901234567890123", 0, -1, false, 0, 1 },
@@ -1229,6 +1237,79 @@ static void refine_test_report_fault(int signal_number)
     (void)written;
     (void)signal_number;
     _exit(1);
+}
+
+// Place the first and last tokens at the edges of readable memory. Wide groups cross both the signed-index boundary
+// and inaccessible pages between token clusters. The expected bits are chosen while writing the source bytes.
+static bool refine_check_newline_positions(void)
+{
+    const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    const uint64_t extent = UINT64_C(1) << 32;
+    uint8_t* mapping = mmap(0, extent + 2 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool passed = mapping != MAP_FAILED;
+    uint32_t checked = 0;
+    if (passed)
+    {
+        uint8_t* source = mapping + page;
+        passed = mprotect(source, page, PROT_READ | PROT_WRITE) == 0 &&
+                 mprotect(source + extent / 2 - page, 2 * page, PROT_READ | PROT_WRITE) == 0 &&
+                 mprotect(source + extent - page, page, PROT_READ | PROT_WRITE) == 0;
+        const uint32_t spans[] = { 63, 64, 65, 127, 128, 129, UINT32_MAX };
+        for (uint32_t test = 0; passed && test < BUSTER_ARRAY_LENGTH(spans); test += 1)
+        {
+            const uint32_t last = spans[test];
+            const bool wide = last == UINT32_MAX;
+            uint8_t* bytes = wide ? source : source + page - last;
+            for (uint32_t lanes = 1; passed && lanes <= 16; lanes += 1)
+            {
+                const uint32_t valid = (1u << lanes) - 1;
+                for (uint32_t first = 0; passed && first <= 4; first += 1)
+                {
+                    uint32_t starts[16] = { first };
+                    uint32_t expected = 0;
+                    for (uint32_t lane = 0; lane < lanes; lane += 1)
+                    {
+                        if (lane != 0)
+                        {
+                            starts[lane] = wide ? (UINT32_C(1) << 31) - 8 + lane : first + (last - first) * lane / (lanes - 1);
+                            if (lane + 1 == lanes)
+                            {
+                                starts[lane] = last;
+                            }
+                        }
+                        if (starts[lane] != 0)
+                        {
+                            const uint8_t value = (lane + first) % 3;
+                            bytes[starts[lane] - 1] = value == 0 ? '\n' : value == 1 ? '\r' : 'x';
+                            expected |= (uint32_t)(value < 2) << lane;
+                        }
+                    }
+                    checked += 1;
+                    passed = refine_newlines_before(bytes, last, _mm512_loadu_si512(starts), starts, valid) == expected;
+                }
+            }
+        }
+        // Zero offsets have no preceding byte, including when several occupy the low lanes.
+        for (uint32_t span = 127; passed && span <= 129; span += 1)
+        {
+            uint8_t* bytes = source + page - span;
+            bytes[span - 1] = '\n';
+            for (uint32_t zeros = 1; passed && zeros <= 16; zeros += 1)
+            {
+                uint32_t starts[16] = { 0 };
+                for (uint32_t lane = zeros; lane < 16; lane += 1)
+                {
+                    starts[lane] = span;
+                }
+                const uint32_t expected = (UINT32_C(0xffff) << zeros) & UINT16_MAX;
+                checked += 1;
+                passed = refine_newlines_before(bytes, span, _mm512_loadu_si512(starts), starts, UINT16_MAX) == expected;
+            }
+        }
+        munmap(mapping, extent + 2 * page);
+    }
+    printf("newline positions: %u guarded masks, %s\n", checked, passed ? "pass" : "fail");
+    return passed;
 }
 
 static bool refine_check_page_edges(RefineTestState* state, uint64_t* random)
@@ -1568,6 +1649,7 @@ static int run_refinement_tests(int argument_count, char** arguments)
         passed &= refine_check_fixtures(&state);
         passed &= refine_check_spellings(&state, random % 64);
         passed &= refine_check_random(&state, &random, count);
+        passed &= refine_check_newline_positions();
         passed &= refine_check_page_edges(&state, &random);
         uint64_t files = 0;
         uint64_t bytes = 0;

@@ -41,3 +41,4 @@ buster-fixtures v1 checker-sources
 0039	0039.c	rejected	enumerator still rejects runtime object value
 0040	0040.c	rejected	enumerator still rejects same scope duplicate
 0041	0041.c	rejected	enumerator still rejects incomplete enum size
+0042	0042.c	-	enumerator values take variadic function type names

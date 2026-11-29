@@ -503,6 +503,8 @@ struct PPOptions
     // Source checking collects complete groups before applying the publication budget in expansion order. Other
     // consumers keep immediate publication. Storage is taken only when a visible diagnostic is collected.
     bool collect_diagnostics;
+    // A semantic consumer recovers disallowed UCNs inside names and numbers. -E and raw clients retain raw tokens.
+    bool recover_identifier_ucns;
     // -dD and -dI (#1380): -E also prints each #define and #undef where it runs, and each #include-like directive before
     // what it includes, as clang's printer's callbacks do (PPOutputEvent). -dM overrides them, as it does in clang.
     bool dump_defines;
@@ -520,8 +522,7 @@ struct PPOptions
     PPRoot* root;
 };
 
-// Is '$' punctuation with these options (PPDollars)? The lexer takes it into identifiers and pp-numbers, and
-// pp_split_dollars splits it out of them where it isn't.
+// Is '$' punctuation with these options (PPDollars)?
 static bool pp_dollar_punctuation(const PPOptions* options)
 {
     return options->dollars == PP_DOLLARS_PUNCTUATION || (options->dollars == PP_DOLLARS_MODE && options->assembly);
@@ -654,6 +655,9 @@ typedef struct PPFileData PPFileData;
 // clang's error at its backslash (pp_diagnose_ucn), "character 'c' cannot be specified by a universal character name",
 // "universal character name refers to a control character" or "invalid universal character".
 #define BUSTER_PP_UCN_ERROR 0x86
+// A well-formed UCN retained inside a semantic file token, but not a permitted identifier continuation (#1447).
+// This is suppressed in skipped groups and never collected for raw or directive tokens.
+#define BUSTER_PP_IDENTIFIER_UCN_ERROR 0x87
 // The bytes of a bad name pp_diagnose_named_ucn's error prints, at most.
 #define BUSTER_PP_NAMED_UCN_NAME_BYTES 1024
 
@@ -753,7 +757,8 @@ struct PPFile
     uint32_t data;
     // Why it has no data: an errno value, or -1 for a file that is neither regular nor a directory (0 when it has data).
     int error;
-    // BUSTER_PP_USER_FILE, BUSTER_PP_SYSTEM_FILE or BUSTER_PP_EXTERN_C_FILE: how its inclusions start.
+    // BUSTER_PP_USER_FILE, BUSTER_PP_SYSTEM_FILE or BUSTER_PP_EXTERN_C_FILE: the latest directory lookup's level,
+    // or a later system_header pragma. Absolute lookups retain it; each entered range snapshots its own level.
     uint8_t system;
 };
 
@@ -2495,10 +2500,33 @@ static uint32_t pp_spelling(Preprocessor* pp, uint8_t kind, uint32_t value, uint
     return result;
 }
 
-// Recover a refined identifier's end, respecting the '$' boundary of pp_split_dollars where '$' is punctuation.
+// Recover a refined identifier's end, respecting the lexer’s identifier boundary where '$' is punctuation.
 static uint32_t pp_identifier_end(const Preprocessor* pp, const uint8_t* bytes, uint32_t length, uint32_t start)
 {
-    uint32_t result = refine_identifier_end(bytes, length, start, pp->refine_flags);
+    uint32_t result = refine_identifier_end(bytes, length, start, pp->refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS);
+    if ((pp->refine_flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0 && result < length && (bytes[result] == '\\' || bytes[result] == '?'))
+    {
+        // A raw identifier end stops before a recovered character. Only the sparse record of that exact character
+        // authorizes extending it: a directive or generated token retains its raw extent even in a semantic unit.
+        ScalarLexer lexer = { .source = bytes, .length = length, .trigraphs = (pp->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0 };
+        uint64_t size = 0;
+        uint64_t at = 0;
+        const bool candidate = get_char(&lexer, result, &size, &at) == '\\';
+        bool recovered = false;
+        for (uint32_t d = 0; candidate && !recovered && d < pp->data_count; d += 1)
+        {
+            const PPFileData* data = &pp->datas[d];
+            for (uint32_t e = 0; data->bytes == bytes && !recovered && e < data->raw_error_count; e += 1)
+            {
+                recovered = data->raw_errors[e].kind == BUSTER_PP_IDENTIFIER_UCN_ERROR && data->raw_errors[e].offset == at;
+            }
+        }
+        if (recovered)
+        {
+            lexer.recover_identifier_ucns = true;
+            result = (uint32_t)lex_identifier_continue(&lexer, result);
+        }
+    }
     if (pp_dollar_punctuation(&pp->options))
     {
         const uint8_t* dollar = memchr(bytes + start, '$', result - start);
@@ -3132,124 +3160,33 @@ static uint32_t pp_split_prefixes(const uint8_t* bytes, uint8_t* kinds, uint32_t
     return count + splits;
 }
 
-// Does token `i` hold a '$' that the vectorized lexer took into it (an identifier or a pp-number)?
-static bool pp_holds_dollar(const uint8_t* bytes, const uint8_t* kinds, const uint32_t* starts, const uint32_t* ends, uint32_t i)
-{
-    const uint8_t kind = kinds[i] & 0x7F;
-    return (kind == C_TOKEN_RAW_IDENTIFIER || kind == C_TOKEN_NUMERIC_CONSTANT) && memchr(bytes + starts[i], '$', ends[i] - starts[i]) != 0;
-}
-
-// The last token of the run token `i` starts: the tokens after it with nothing between them but line splices.
-static uint32_t pp_run_end(uint32_t refine_flags, const uint8_t* bytes, uint32_t length, const uint32_t* starts, const uint32_t* ends, uint32_t count, uint32_t i)
-{
-    uint32_t result = i;
-    while (result + 1 < count && (ends[result] == starts[result + 1] || refine_gap_is_splices(bytes, length, ends[result], starts[result + 1], refine_flags)))
-    {
-        result += 1;
-    }
-    return result;
-}
-
-// C's GNU identifier grammar includes '$'. Assembly instead needs $MACRO to expand MACRO, and so does C with
-// -fno-dollars-in-identifiers (pp_dollar_punctuation): there '$' is punctuation, as C_TOKENIZER_NO_DOLLARS lexes it.
-// The vectorized lexer takes '$' into identifiers and pp-numbers, so each run of tokens with nothing but line splices
-// between them that holds such a token is lexed again that way: what follows a '$' can then join the tokens after it,
-// as in clang ($L"x" is $ and a wide string literal, x$1.5 is x, $ and 1.5). Whitespace bounds the runs, and both
-// lexings start and end tokens there alike, but for a literal a run's end cuts: a quote that C23's digit separators
-// free ($1'2' is $, 1'2 and an unterminated character constant that takes the rest of the line). A run that ends in
-// an unknown token of more than a '$' sends the whole file to C_TOKENIZER_NO_DOLLARS instead. Literals stay opaque.
-// Scratch columns leave the original columns intact on allocation failure. A run can lex into more tokens, at most one
-// per byte: the runs' bytes bound the columns. `bytes` are the whole file's, of `length` bytes.
-static int64_t pp_split_dollars(uint32_t refine_flags, const uint8_t* bytes, uint32_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t count)
-{
-    // Most sources have no '$' at all, which one scan of their extent finds.
-    const bool dollars = count != 0 && memchr(bytes + starts[0], '$', ends[count - 1] - starts[0]) != 0;
-    uint64_t run_bytes = 0;
-    for (uint32_t i = 0; dollars && i < count; i += 1)
-    {
-        if (pp_holds_dollar(bytes, kinds, starts, ends, i))
-        {
-            const uint32_t last = pp_run_end(refine_flags, bytes, length, starts, ends, count, i);
-            run_bytes += ends[last] - starts[i];
-            i = last;
-        }
-    }
-    int64_t result = count;
-    if (run_bytes != 0)
-    {
-        Scratch scratch = scratch_begin(0);
-        const uint64_t capacity = (uint64_t)count + run_bytes + BUSTER_C_TOKENIZER_OUTPUT_SLACK;
-        uint8_t* split_kinds = arena_push(scratch.arena, capacity, 64);
-        uint32_t* split_starts = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
-        uint32_t* split_ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
-        result = split_kinds != 0 && split_starts != 0 && split_ends != 0 ? 0 : -1;
-        bool whole = false;
-        for (uint32_t i = 0; result >= 0 && !whole && i < count; i += 1)
-        {
-            if (pp_holds_dollar(bytes, kinds, starts, ends, i))
-            {
-                const uint32_t last = pp_run_end(refine_flags, bytes, length, starts, ends, count, i);
-                const uint32_t begin = starts[i];
-                const int64_t added = c_tokenize_scalar(bytes + begin, ends[last] - begin, split_kinds + result, split_starts + result, split_ends + result,
-                                                        refine_flags | C_TOKENIZER_NO_DOLLARS);
-                for (int64_t n = 0; n < added; n += 1)
-                {
-                    split_kinds[result + n] &= 0x7F;
-                    split_starts[result + n] += begin;
-                    split_ends[result + n] += begin;
-                }
-                if (added > 0)
-                {
-                    const int64_t final = result + added - 1;
-                    split_kinds[result] |= kinds[i] & BUSTER_C_TOKEN_START_OF_LINE;
-                    whole = split_kinds[final] == C_TOKEN_UNKNOWN && (split_ends[final] - split_starts[final] > 1 || bytes[split_starts[final]] != '$');
-                }
-                result = added >= 0 ? result + added : -1;
-                i = last;
-            }
-            else
-            {
-                split_kinds[result] = kinds[i];
-                split_starts[result] = starts[i];
-                split_ends[result] = ends[i];
-                result += 1;
-            }
-        }
-        if (result >= 0 && whole)
-        {
-            result = c_tokenize_scalar(bytes, length, kinds, starts, ends, refine_flags | C_TOKENIZER_NO_DOLLARS);
-        }
-        else if (result >= 0)
-        {
-            memcpy(kinds, split_kinds, result);
-            memcpy(starts, split_starts, (uint64_t)result * sizeof(uint32_t));
-            memcpy(ends, split_ends, (uint64_t)result * sizeof(uint32_t));
-        }
-        scratch_end(scratch);
-    }
-    return result;
-}
-
 // The lexer's flags for a mode: refinement's (trigraphs, digraphs and "//" comments), and C_TOKENIZER_NO_DOLLARS where '$'
 // is punctuation.
 static __attribute__((unused)) uint32_t pp_lex_flags(const PPPrepare* mode)
 {
+    // Scratch strings, pastes and header operands are raw lexer inputs, even when files feed a semantic consumer.
+    return (mode->refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) | (mode->dollar_punctuation ? C_TOKENIZER_NO_DOLLARS : 0);
+}
+
+// The lexer's flags for a mode's files: all of refinement's, identifier UCN recovery included, and
+// C_TOKENIZER_NO_DOLLARS where '$' is punctuation.
+static uint32_t pp_file_lex_flags(const PPPrepare* mode)
+{
     return mode->refine_flags | (mode->dollar_punctuation ? C_TOKENIZER_NO_DOLLARS : 0);
 }
 
-// Splits, among `count` freshly lexed tokens of `length` bytes, '$' out of the identifiers and pp-numbers that the
-// lexer gave it to, where it is punctuation (pp_split_dollars), then the prefixed literals that `mode`'s language
-// doesn't have (a scan of the kinds, and the rare split: pp_split_prefixes), the literals pp_split_dollars makes among
-// them. Returns the new count, or -1 on allocation failure.
-static int64_t pp_lex_for_mode(const PPPrepare* mode, const uint8_t* bytes, uint32_t length, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t count)
+// Split prefixed literals that the language mode does not recognize.
+static uint32_t pp_lex_for_mode(const PPPrepare* mode, const uint8_t* bytes, uint8_t* kinds, uint32_t* starts, uint32_t* ends, uint32_t count)
 {
-    int64_t result = mode->dollar_punctuation ? pp_split_dollars(mode->refine_flags, bytes, length, kinds, starts, ends, count) : count;
-    if (result > 0 && mode->split_kinds != 0)
+    if (mode->split_kinds != 0)
     {
-        const uint32_t splits = pp_count_splits_vector(bytes, kinds, starts, ends, (uint32_t)result, mode->split_kinds);
-        result = splits != 0 ? pp_split_prefixes(bytes, kinds, starts, ends, (uint32_t)result, splits, mode->split_kinds) : result;
+        const uint32_t splits = pp_count_splits_vector(bytes, kinds, starts, ends, count, mode->split_kinds);
+        if (splits != 0)
+        {
+            count = pp_split_prefixes(bytes, kinds, starts, ends, count, splits, mode->split_kinds);
+        }
     }
-    return result;
+    return count;
 }
 
 // Whether a lexed token is an unterminated block comment, which runs to the end of its text, so that only the last token
@@ -3582,15 +3519,17 @@ static void pp_scan_named_ucn_chunks(const uint8_t* bytes, uint64_t length, cons
 
 // Is candidate byte `i` of a file (pp_named_ucn_candidates) the backslash (or the end of ??/) of a named UCN that starts
 // an identifier or an unknown token and that clang diagnoses there? Then `token` is that token, `position` the UCN's
-// first byte and `kind` the diagnostic's. clang reads one within a token (an identifier's or a pp-number's later
-// character) without a diagnostic (tryConsumeIdentifierUCN): its name exactly Unicode's and its character one the token
-// may have, or else the token ends before it and it starts the next. Where it starts a token, its name not exactly
+// first byte and `kind` the diagnostic's. A semantic input can retain a decoded non-whitespace UCN inside an identifier
+// or pp-number and diagnose its character (BUSTER_PP_IDENTIFIER_UCN_ERROR); raw inputs and directive lines split there.
+// Otherwise clang reads one within a token without a diagnostic: its name exactly Unicode's and its character one the
+// token may have, or else the token ends before it and it starts the next. Where it starts a token, its name not exactly
 // Unicode's or a character below U+00A0 (whatever its name loosely stands for) is an error (BUSTER_PP_NAMED_UCN_ERROR,
 // pp_diagnose_named_ucn); an exact name's, -pedantic's warning that it is clang's extension
 // (BUSTER_PP_NAMED_UCN_EXTENSION, #1447); and a `\N` clang reads as no UCN (no `{`, an empty name or no `}`), a -Wunicode
 // warning (#1447, BUSTER_PP_NAMED_UCN_INCOMPLETE and after). A UCN in a literal or a comment is in neither: #if words one
 // in a character constant when it reads it (pp_parse_ucn), and the checker one in a literal.
-static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint64_t i, uint32_t* token, uint64_t* position, uint8_t* kind)
+static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint64_t i, uint32_t* token, uint64_t* position, uint8_t* kind,
+                            uint32_t* identifier_token, uint32_t* identifier_end)
 {
     // As pp_file_lexer reads the file.
     const ScalarLexer lexer = {
@@ -3634,7 +3573,9 @@ static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint6
                             empty ? BUSTER_PP_NAMED_UCN_EMPTY : BUSTER_PP_NAMED_UCN_UNTERMINATED;
     *kind = !result ? 0 : !named_letter ? (read ? (code_point == 0 ? BUSTER_PP_UCN_ERROR : 0) : numeric) : read && code_point == 0 ? BUSTER_PP_NAMED_UCN_ERROR : named ? BUSTER_PP_NAMED_UCN_EXTENSION :
             read ? 0 : !braced ? BUSTER_PP_NAMED_UCN_INCOMPLETE : empty ? BUSTER_PP_NAMED_UCN_EMPTY : BUSTER_PP_NAMED_UCN_UNTERMINATED;
-    result = *kind != 0;
+    const bool identifier_error = (refine_flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0 && read && code_point != 0 &&
+                                  !is_identifier_continue_code_point(code_point) && identifier_ucn_recovery_value(code_point);
+    result = *kind != 0 || identifier_error;
     // The token it may start: the last that starts at it or before it.
     uint32_t low = 0;
     uint32_t high = result ? data->token_count : 0;
@@ -3648,7 +3589,20 @@ static bool pp_named_ucn_at(uint32_t refine_flags, const PPFileData* data, uint6
     result = result && low != 0;
     const uint32_t t = low != 0 ? low - 1 : 0;
     const uint8_t token_kind = result ? data->kinds[t] & 0x7F : C_TOKEN_KIND_COUNT;
-    result = result && (token_kind == C_TOKEN_UNKNOWN || token_kind == C_TOKEN_RAW_IDENTIFIER) && data->starts[t] == start;
+    bool recovered = result && identifier_error && data->starts[t] < start &&
+                     (token_kind == C_TOKEN_RAW_IDENTIFIER || token_kind == C_TOKEN_NUMERIC_CONSTANT);
+    if (recovered && token_kind == C_TOKEN_RAW_IDENTIFIER && *identifier_token != t)
+    {
+        // Refinement replaced an identifier's end with its interned id. Bound the candidate by its complete spelling,
+        // once per identifier: a backslash in a later comment or whitespace belongs to no token, and a long rejected
+        // identifier may contain many UCNs. A directive's split identifier is bounded by the next token's start too.
+        *identifier_token = t;
+        *identifier_end = refine_identifier_end(data->bytes, data->length, data->starts[t], refine_flags);
+    }
+    const uint32_t token_end = recovered ? (token_kind == C_TOKEN_RAW_IDENTIFIER ? *identifier_end : data->values[t]) : 0;
+    recovered = recovered && start < token_end && (t + 1 == data->token_count || start < data->starts[t + 1]);
+    *kind = recovered ? BUSTER_PP_IDENTIFIER_UCN_ERROR : *kind;
+    result = recovered || (result && *kind != 0 && (token_kind == C_TOKEN_UNKNOWN || token_kind == C_TOKEN_RAW_IDENTIFIER) && data->starts[t] == start);
     *token = t;
     *position = start;
     return result;
@@ -3670,6 +3624,8 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
         result = errors != 0;
         const bool trigraphs = (prepare->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
         uint32_t named = 0;
+        uint32_t identifier_token = BUSTER_PP_NONE;
+        uint32_t identifier_end = 0;
         // The kept candidates' places, or past those, every block from the first candidate to the last again.
         const bool kept = scan->count <= BUSTER_PP_NAMED_UCN_KEPT;
         for (uint32_t k = 0; result && kept && k < scan->count; k += 1)
@@ -3677,7 +3633,7 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
             uint32_t token = 0;
             uint64_t position = 0;
             uint8_t kind = 0;
-            if (pp_named_ucn_at(prepare->refine_flags, data, scan->kept[k], &token, &position, &kind))
+            if (pp_named_ucn_at(prepare->refine_flags, data, scan->kept[k], &token, &position, &kind, &identifier_token, &identifier_end))
             {
                 errors[raw_count + named] = (PPRawError){ .token = token, .offset = (uint32_t)position, .kind = kind };
                 named += 1;
@@ -3690,7 +3646,8 @@ static bool pp_record_named_ucns(const PPPrepare* prepare, Arena* arena, PPFileD
                 uint32_t token = 0;
                 uint64_t position = 0;
                 uint8_t kind = 0;
-                if (named < scan->count && pp_named_ucn_at(prepare->refine_flags, data, b + (uint64_t)__builtin_ctzll(bits), &token, &position, &kind))
+                if (named < scan->count && pp_named_ucn_at(prepare->refine_flags, data, b + (uint64_t)__builtin_ctzll(bits), &token, &position, &kind,
+                                                         &identifier_token, &identifier_end))
                 {
                     errors[raw_count + named] = (PPRawError){ .token = token, .offset = (uint32_t)position, .kind = kind };
                     named += 1;
@@ -3805,10 +3762,10 @@ static PPPrepareStatus pp_prepare_whole(const PPPrepare* prepare, InternTable* t
     {
         // -C's comments are tokens (C_TOKENIZER_KEEP_COMMENTS), which only the scalar lexer makes: c_tokenize gives it the file.
         const uint32_t kept = prepare->comments != 0 ? C_TOKENIZER_KEEP_COMMENTS : 0;
-        count = c_tokenize(data->bytes, data->length, data->kinds, data->starts, data->values, prepare->refine_flags | kept);
+        count = c_tokenize(data->bytes, data->length, data->kinds, data->starts, data->values, pp_file_lex_flags(prepare) | kept);
     }
     const bool lexed = count >= 0;
-    count = count > 0 ? pp_lex_for_mode(prepare, data->bytes, data->length, data->kinds, data->starts, data->values, (uint32_t)count) : count;
+    count = count > 0 ? pp_lex_for_mode(prepare, data->bytes, data->kinds, data->starts, data->values, (uint32_t)count) : count;
     if (ticks != 0)
     {
         const uint64_t now = __rdtsc();
@@ -4069,7 +4026,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
         const uint64_t end = length - at <= size ? length : at + size;
         last = end == length;
         const uint64_t cut = last ? end : pp_window_cut(data->bytes, at, end, BUSTER_PP_WINDOW_TAIL_BYTES);
-        const int64_t lexed = cut > at ? c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, prepare->refine_flags)
+        const int64_t lexed = cut > at ? c_tokenize_lines(data->bytes, cut, at, data->kinds + count, data->starts + count, data->values + count, pp_file_lex_flags(prepare))
                                        : 0;
         int64_t kept = last ? lexed : 0;
         for (int64_t i = lexed - 1; !last && kept == 0 && i > 0; i -= 1)
@@ -4087,7 +4044,7 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
         }
         else
         {
-            kept = pp_lex_for_mode(prepare, data->bytes, data->length, data->kinds + count, data->starts + count, data->values + count, (uint32_t)kept);
+            kept = pp_lex_for_mode(prepare, data->bytes, data->kinds + count, data->starts + count, data->values + count, (uint32_t)kept);
             result = kept < 0 ? PP_PREPARE_NO_MEMORY : PP_PREPARE_DONE;
             // An unterminated block comment (pp_is_unterminated_comment), reported when this inclusion reads it.
             if (last && kept > 0 && pp_is_unterminated_comment(data->bytes, data->kinds[count + kept - 1], data->starts[count + kept - 1]))
@@ -4190,8 +4147,8 @@ static PPPrepareStatus pp_prepare_windows(const PPPrepare* prepare, InternTable*
 static PPPrepareStatus pp_prepare_into(const PPPrepare* prepare, InternTable* table, Arena* columns, Arena* arena, PPFileData* data, uint64_t* ticks)
 {
     const uint64_t window = prepare->window_bytes != 0 ? prepare->window_bytes : BUSTER_PP_WINDOW_BYTES;
-    const bool windows = !prepare->dollar_punctuation && prepare->comments == 0 && data->length >= 2 * window &&
-                         data->length <= UINT32_MAX - BUSTER_C_TOKENIZER_OUTPUT_SLACK && !c_tokenize_scalar_only(data->bytes, data->length, prepare->refine_flags);
+    const bool windows = prepare->comments == 0 && data->length >= 2 * window &&
+                         data->length <= UINT32_MAX - BUSTER_C_TOKENIZER_OUTPUT_SLACK && !c_tokenize_scalar_only(data->bytes, data->length, pp_file_lex_flags(prepare));
     return windows ? pp_prepare_windows(prepare, table, columns, arena, data, window, ticks) : pp_prepare_whole(prepare, table, columns, arena, data, ticks);
 }
 
@@ -5197,7 +5154,8 @@ static PPPrepare pp_prepare_options(const PPOptions* options)
 {
     return (PPPrepare){
         .refine_flags = (options->trigraphs ? C_TOKENIZER_TRIGRAPHS : 0) | pp_raw_strings(options) | c_language_lexer_flags(options->language) |
-                        (options->language.standard < 2023 ? C_TOKENIZER_NO_DIGIT_SEPARATORS : 0),
+                        (options->language.standard < 2023 ? C_TOKENIZER_NO_DIGIT_SEPARATORS : 0) |
+                        (options->recover_identifier_ucns && !options->assembly ? C_TOKENIZER_RECOVER_IDENTIFIER_UCNS : 0),
         .split_kinds = pp_split_kinds(options->language),
         .dollar_punctuation = pp_dollar_punctuation(options),
         .window_bytes = options->window_bytes,
@@ -7202,7 +7160,7 @@ static bool pp_print_macro_definition(Preprocessor* pp, IdentId name, const PPMa
     {
         const uint8_t kind = data->kinds[t] & 0x7F;
         const uint32_t location = macro->base + data->starts[t];
-        const uint32_t end = kind == C_TOKEN_RAW_IDENTIFIER ? location + refine_identifier_end(data->bytes, data->length, data->starts[t], pp->refine_flags) - data->starts[t]
+        const uint32_t end = kind == C_TOKEN_RAW_IDENTIFIER ? location + pp_identifier_end(pp, data->bytes, data->length, data->starts[t]) - data->starts[t]
                                                             : macro->base + data->values[t];
         const uint64_t mark = arena->length;
         uint8_t* buffer = arena_push(arena, (uint64_t)(end - location) + 24, 1);

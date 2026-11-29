@@ -35,6 +35,34 @@ static void fast_cc_check_main(FastCCState* cc, uint32_t name_id, FastType type,
     {
         fast_cc_bail(cc, "an inline main");
     }
+    if (name_id != 0 && name_id == cc->id_main && ftype_is_func(type))
+    {
+        const FastComplexType* function = cc->ctypes + (type & BUSTER_FTYPE_CIDX_MASK);
+        const uint32_t count = function->count;
+        bool valid = count <= 3u;
+        for (uint32_t i = 0; valid && i < count; i += 1)
+        {
+            const FastType parameter = ftype_unqual(cc->param_types[function->start + i]);
+            if (i == 0)
+            {
+                valid = parameter == FTYPE_I32;
+            }
+            else
+            {
+                // The compact pointer type cannot distinguish const from volatile at a deeper pointer level.
+                // Leave that rare spelling to the full reader; ordinary char ** and const char ** stay direct.
+                const FastType middle = ftype_is_ptr(parameter) ? ftype_deref(cc, parameter) : FTYPE_VOID;
+                const FastType inner = ftype_is_ptr(middle) ? ftype_deref(cc, middle) : FTYPE_VOID;
+                const uint32_t char_kind = (cc->unsigned_char ? FTYPE_U8 : FTYPE_I8) | BUSTER_FTYPE_SCALAR_CHAR;
+                valid = ftype_is_ptr(parameter) && ftype_is_ptr(middle) && ftype_unqual(inner) == char_kind &&
+                        ((parameter & BUSTER_FTYPE_QDEEP) | ((middle | inner) & BUSTER_FTYPE_VOL)) == 0;
+            }
+        }
+        if (!valid)
+        {
+            fast_cc_bail(cc, "main's parameter types");
+        }
+    }
 }
 
 // A declaration's declarators name what they declare, and the comma after one is followed by another: `int , x;`,
@@ -212,68 +240,62 @@ static inline void fast_cc_reset_tmps(FastCCState* cc)
     cc->cur_tmp_off = cc->cur_frame_size;
 }
 
+// A constant of 4, 8 or 16 bytes in the sink's .rodata: the anchor that code names it by (fast_obj_anchor).
 static uint32_t fast_cc_emit_rodata_u32(FastCCState* cc, uint32_t bits)
 {
     uint8_t* ptr = NULL;
-    const uint32_t off = fast_obj_alloc_section(cc->obj, FSEC_RODATA, 4u, 4u, &ptr);
+    (void)fast_obj_alloc_section(cc->obj, FSEC_RODATA, 4u, 4u, &ptr);
     if (ptr != NULL) { memcpy(ptr, &bits, 4); }
-    return off;
+    return fast_obj_anchor(cc->obj);
 }
 
 static uint32_t fast_cc_emit_rodata_u64(FastCCState* cc, uint64_t bits)
 {
     uint8_t* ptr = NULL;
-    const uint32_t off = fast_obj_alloc_section(cc->obj, FSEC_RODATA, 8u, 8u, &ptr);
+    (void)fast_obj_alloc_section(cc->obj, FSEC_RODATA, 8u, 8u, &ptr);
     if (ptr != NULL) { memcpy(ptr, &bits, 8); }
-    return off;
+    return fast_obj_anchor(cc->obj);
 }
 
 static uint32_t fast_cc_emit_rodata_u128(FastCCState* cc, uint64_t lo, uint64_t hi)
 {
     uint8_t* ptr = NULL;
-    const uint32_t off = fast_obj_alloc_section(cc->obj, FSEC_RODATA, 16u, 16u, &ptr);
+    (void)fast_obj_alloc_section(cc->obj, FSEC_RODATA, 16u, 16u, &ptr);
     if (ptr != NULL)
     {
         memcpy(ptr, &lo, 8);
         memcpy(ptr + 8, &hi, 8);
     }
-    return off;
+    return fast_obj_anchor(cc->obj);
 }
 
-static inline uint32_t fast_cc_get_sign_f32(FastCCState* cc)
+// One of the constants a unit has one copy of (FastCached): the sink's anchor of it, allocated at the sink's first
+// use and marked, so that the join keeps the unit's first and gives every other sink's its place (fast_join_allocs).
+static __attribute__((noinline)) uint32_t fast_cc_cached_make(FastCCState* cc, FastCached which)
 {
-    if (cc->ro_sign_f32_off == UINT32_MAX) { cc->ro_sign_f32_off = fast_cc_emit_rodata_u128(cc, UINT64_C(0x80000000), 0); }
-    return cc->ro_sign_f32_off;
+    uint32_t anchor = 0;
+    switch (which)
+    {
+        case FCACHED_SIGN_F32: anchor = fast_cc_emit_rodata_u128(cc, UINT64_C(0x80000000), 0); break;
+        case FCACHED_SIGN_F64: anchor = fast_cc_emit_rodata_u128(cc, UINT64_C(0x8000000000000000), 0); break;
+        case FCACHED_F64_2P63: anchor = fast_cc_emit_rodata_u64(cc, UINT64_C(0x43e0000000000000)); break;
+        case FCACHED_F32_2P63: anchor = fast_cc_emit_rodata_u32(cc, UINT32_C(0x5f000000)); break;
+        case FCACHED_ONE_F32: anchor = fast_cc_emit_rodata_u32(cc, UINT32_C(0x3f800000)); break;
+        case FCACHED_ONE_F64: anchor = fast_cc_emit_rodata_u64(cc, UINT64_C(0x3ff0000000000000)); break;
+        case FCACHED_COUNT: break;
+    }
+    if (anchor != 0)
+    {
+        cc->obj->allocs[cc->obj->alloc_count - 1u].cached = (uint8_t)(which + 1u);
+        cc->cached[which] = anchor;
+    }
+    return anchor;
 }
 
-static inline uint32_t fast_cc_get_sign_f64(FastCCState* cc)
+static inline uint32_t fast_cc_cached(FastCCState* cc, FastCached which)
 {
-    if (cc->ro_sign_f64_off == UINT32_MAX) { cc->ro_sign_f64_off = fast_cc_emit_rodata_u128(cc, UINT64_C(0x8000000000000000), 0); }
-    return cc->ro_sign_f64_off;
-}
-
-static inline uint32_t fast_cc_get_f64_2p63(FastCCState* cc)
-{
-    if (cc->ro_f64_to_u64_off == UINT32_MAX) { cc->ro_f64_to_u64_off = fast_cc_emit_rodata_u64(cc, UINT64_C(0x43e0000000000000)); }
-    return cc->ro_f64_to_u64_off;
-}
-
-static inline uint32_t fast_cc_get_f32_2p63(FastCCState* cc)
-{
-    if (cc->ro_f32_to_u64_off == UINT32_MAX) { cc->ro_f32_to_u64_off = fast_cc_emit_rodata_u32(cc, UINT32_C(0x5f000000)); }
-    return cc->ro_f32_to_u64_off;
-}
-
-static inline uint32_t fast_cc_get_one_f32(FastCCState* cc)
-{
-    if (cc->ro_one_f32_off == UINT32_MAX) { cc->ro_one_f32_off = fast_cc_emit_rodata_u32(cc, UINT32_C(0x3f800000)); }
-    return cc->ro_one_f32_off;
-}
-
-static inline uint32_t fast_cc_get_one_f64(FastCCState* cc)
-{
-    if (cc->ro_one_f64_off == UINT32_MAX) { cc->ro_one_f64_off = fast_cc_emit_rodata_u64(cc, UINT64_C(0x3ff0000000000000)); }
-    return cc->ro_one_f64_off;
+    const uint32_t anchor = cc->cached[which];
+    return anchor != 0 ? anchor : fast_cc_cached_make(cc, which);
 }
 
 // Parse one or more adjacent FTOK_STR_LIT tokens into a contiguous byte slice (zero-copy for single string!).
@@ -339,9 +361,22 @@ static inline void fast_cc_reference(FastCCState* cc, FastSym* sym)
         else
         {
             sym->referenced = 1u;
-            for (uint32_t link = sym->deferred_task; link != 0; link = cc->deferred[link - 1u].previous_task)
+            // Its deferred bodies are readied by the join (fast_cc_join), which the fragment tells of the symbol.
+            if (sym->deferred_task != 0)
             {
-                fast_cc_ready_task(cc, link - 1u);
+                FastObj* obj = cc->obj;
+                if (obj->reference_count == obj->reference_cap)
+                {
+                    fast_obj_grow_log(obj, (void**)&obj->references, obj->reference_count, &obj->reference_cap, sizeof(uint32_t));
+                }
+                if (obj->reference_count < obj->reference_cap)
+                {
+                    obj->references[obj->reference_count++] = (uint32_t)(sym - cc->syms);
+                }
+                else
+                {
+                    obj->overflow = true;
+                }
             }
         }
     }
@@ -358,7 +393,10 @@ static inline void fast_cc_reference_dead(FastSym* sym)
     }
 }
 
-// Ensure a FastSym (GLOBAL or FUNC) has an ELF symbol in cc->obj (lazy creation avoids polluting .symtab with unused decls!)
+// A FastSym's (GLOBAL or FUNC) symbol in the sink, made at its first mention there with the binding, type and
+// visibility its declarations give it by then: what relocations name and x86w_lea_sym reads. The image's symbol, with
+// its name, is the join's to make, at the symbol's first mention in the unit's order (lazy creation avoids polluting
+// .symtab with unused decls!).
 static uint32_t fast_cc_ensure_obj_sym(FastCCState* cc, uint32_t sym_idx)
 {
     FastSym* s = cc->syms + sym_idx;
@@ -366,31 +404,24 @@ static uint32_t fast_cc_ensure_obj_sym(FastCCState* cc, uint32_t sym_idx)
     {
         return s->obj_sym;
     }
-    const char* name = NULL;
-    uint32_t len = 0;
-    if (s->asm_name != NULL && s->asm_name_len > 0)
-    {
-        name = s->asm_name;
-        len = s->asm_name_len;
-    }
-    else
-    {
-        name = fast_cc_ident_str(cc, s->ident_id, &len);
-    }
     const uint8_t bind = (s->storage == 1u || s->storage == 4u) ? STB_LOCAL : (s->is_weak ? STB_WEAK : STB_GLOBAL);
     const uint8_t stype = s->kind == FSYM_FUNC ? STT_FUNC : STT_OBJECT;
-    const uint32_t obj_idx = fast_obj_add_sym(cc->obj, name, len, bind, stype);
+    // A symbol a body declared for itself (a builtin's library function, fval_emit_call) is gone at the body's end:
+    // the join has its name alone.
+    const bool file = s->scope_depth == 0;
+    const uint32_t obj_idx = fast_obj_add_sym(cc->obj, file ? BUSTER_FOBJ_FILE : BUSTER_FOBJ_NAMED, file ? sym_idx : s->ident_id, bind, stype);
     if (obj_idx != 0)
     {
         cc->obj->syms[obj_idx].visibility = s->visibility;
     }
     s->obj_sym = obj_idx;
-    // #3577: a checked inline body's object symbols go with it (fast_cc_check_body).
+    // #3577: a checked inline body's symbols go with it (fast_cc_check_body), and no more than
+    // BUSTER_FCHECKED_OBJ_SYMS of them.
     if (cc->checking != 0)
     {
         if (cc->checked_obj_sym_count < BUSTER_FCHECKED_OBJ_SYMS)
         {
-            cc->checked_obj_syms[cc->checked_obj_sym_count++] = sym_idx;
+            cc->checked_obj_sym_count += 1u;
         }
         else
         {
@@ -398,6 +429,83 @@ static uint32_t fast_cc_ensure_obj_sym(FastCCState* cc, uint32_t sym_idx)
         }
     }
     return obj_idx;
+}
+
+// The image's symbol of a sink's symbol that stands for a file-scope symbol, a static local or a body's own declaration
+// (fast_join's FastJoinSymbol; CONTEXT is the compiler's state). A file-scope symbol's is made at its first mention in
+// the unit's order, which this is, with its name and the binding, type and visibility the sink's symbol took from its
+// declarations then; a static local's is its name, a dot and its number among the unit's; a body's own declaration's
+// is a symbol of its name.
+static uint32_t fast_cc_join_symbol(void* context, FastImage* image, uint32_t kind, uint32_t payload, const FastObjSym* symbol)
+{
+    FastCCState* cc = (FastCCState*)context;
+    uint32_t made = 0;
+    if (kind == BUSTER_FOBJ_FILE)
+    {
+        FastSym* s = cc->syms + payload;
+        made = s->image_sym;
+        if (made == 0)
+        {
+            const char* name = NULL;
+            uint32_t len = 0;
+            if (s->asm_name != NULL && s->asm_name_len > 0)
+            {
+                name = s->asm_name;
+                len = s->asm_name_len;
+            }
+            else
+            {
+                name = fast_cc_ident_str(cc, s->ident_id, &len);
+            }
+            made = fast_image_add_sym(image, name, len, symbol->binding, symbol->type);
+            if (made != 0)
+            {
+                image->syms[made].visibility = symbol->visibility;
+            }
+            s->image_sym = made;
+        }
+    }
+    else if (kind == BUSTER_FOBJ_NAMED)
+    {
+        uint32_t len = 0;
+        const char* name = fast_cc_ident_str(cc, payload, &len);
+        made = fast_image_add_sym(image, name, len, symbol->binding, symbol->type);
+        if (made != 0)
+        {
+            image->syms[made].visibility = symbol->visibility;
+        }
+    }
+    else
+    {
+        char sname[96];
+        uint32_t nlen = 0;
+        const char* raw_n = payload != 0 ? fast_cc_ident_str(cc, payload, &nlen) : "s";
+        const uint32_t seq = image->static_locals++;
+        const int r = snprintf(sname, sizeof(sname), "%.*s.%u", (int)(nlen < 64u ? nlen : 64u), raw_n, seq);
+        const uint32_t slen = r > 0 ? (uint32_t)r : 1u;
+        made = fast_image_add_sym(image, sname, slen, STB_LOCAL, STT_OBJECT);
+    }
+    return made;
+}
+
+// The sink's open fragment, what it took since its last cut, joins the image after every fragment before it in the
+// unit's order (fast_join, c_direct_x86.c); the deferred bodies of the symbols it referenced first are readied; and
+// the sink is cut for the next fragment. One sink that takes a unit in order joins where the image or the ready
+// bodies are needed, which is the unit's end: its fragment is then the whole file.
+static void fast_cc_join(FastCCState* cc)
+{
+    FastObj* sink = cc->obj;
+    FastCut end;
+    fast_obj_cut(sink, &end);
+    fast_join(cc->image, sink, &sink->cut, &end, fast_cc_join_symbol, cc);
+    for (uint32_t i = sink->cut.references; i < end.references; i += 1)
+    {
+        for (uint32_t link = cc->syms[sink->references[i]].deferred_task; link != 0; link = cc->deferred[link - 1u].previous_task)
+        {
+            fast_cc_ready_task(cc, link - 1u);
+        }
+    }
+    sink->cut = end;
 }
 
 // Inline byte-copy `[dst_reg + dst_off] <- [src_reg + src_off]` of `size` bytes.
@@ -569,6 +677,7 @@ struct FastStaticConst
     FastType type;
     uint32_t enum_cidx;   // an enumerator's enum, for -Wimplicit-enum-enum-cast (#3577)
     uint8_t op;           // the binary operator or `!` that made it, outside parentheses (#3577: the precedence checks)
+    uint8_t bitfield_unary; // outer - or ~, preserved through parentheses for bit-field truncation
 };
 
 static double fsc_as_double(FastStaticConst v)
@@ -603,6 +712,12 @@ static FastStaticConst fsc_from_double(double d, bool is_f32)
 
 static void fsc_cast_to(FastCCState* cc, FastStaticConst* v, FastType target)
 {
+    v->bitfield_unary = 0;
+    if (ftype_is_ptr(v->type) && ftype_is_int(target) && !ftype_is_bool(target) && ftype_size(cc, target) < 8u)
+    {
+        fast_cc_bail(cc, "a pointer cast to a smaller integer in a static initializer");
+        return;
+    }
     if (v->sym_idx != 0)
     {
         // #3577: an address converts to an integer or a pointer, and to _Bool as true but a weak symbol's (which may be
@@ -666,6 +781,7 @@ static inline void fsc_made_by(FastStaticConst* vals, uint32_t vsp, uint32_t op)
 {
     FastStaticConst* v = vals + (vsp - (uint32_t)(vsp != 0));
     v->folded = 1u;
+    v->bitfield_unary = (uint8_t)((op == BUSTER_FPP_OP_UNARY_MINUS) | (op == BUSTER_FPP_OP_UNARY_TILDE));
     v->op = (uint8_t)((op & (UINT32_C(0) - (uint32_t)(op < 64u))) | ((uint32_t)FTOK_BANG * (uint32_t)(op == BUSTER_FPP_OP_UNARY_BANG)));
 }
 
@@ -976,7 +1092,7 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                             const FastMemberInfo* mi = fast_struct_find_member(cc, cur_t & BUSTER_FTYPE_CIDX_MASK, fast_cc_data(cc));
                             if (mi == NULL || mi->bit_width != 0) { fast_cc_bail(cc, "static field lookup"); break; }
                             byte_off += (int64_t)mi->byte_offset;
-                            cur_t = mi->type;
+                            cur_t = mi->type | (cur_t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
                             cc->pos += 1u;
                         }
                         else
@@ -986,7 +1102,7 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                             if (fast_cc_peek(cc) != FTOK_RBRACKET) { fast_cc_bail(cc, "static [idx]"); break; }
                             cc->pos += 1u;
                             if (!ftype_is_array(cur_t)) { fast_cc_bail(cc, "static subscript non-array"); break; }
-                            cur_t = cc->ctypes[cur_t & BUSTER_FTYPE_CIDX_MASK].inner;
+                            cur_t = cc->ctypes[cur_t & BUSTER_FTYPE_CIDX_MASK].inner | (cur_t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
                             byte_off += idx * (int64_t)ftype_size(cc, cur_t);
                         }
                     }
@@ -997,8 +1113,8 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                         break;
                     }
                     const uint32_t obj_sym = fast_cc_ensure_obj_sym(cc, si);
-                    const FastType ptr_t = ftype_is_array(cur_t) ?
-                                           ftype_make_ptr(cc, cc->ctypes[cur_t & BUSTER_FTYPE_CIDX_MASK].inner) :
+                    const FastType ptr_t = !took_addr && ftype_is_array(cur_t) ?
+                                           ftype_decay(cc, cur_t) :
                                            ftype_make_ptr(cc, cur_t);
                     if (vsp < 64u)
                     {
@@ -1324,7 +1440,7 @@ static uint32_t fast_cc_init_int_run(FastCCState* cc, FastType type, uint32_t si
         const uint32_t end = (uint32_t)offset + count * size;
         if (end > buf->len)
         {
-            buf->len = end;
+            fast_obj_extend(cc->obj, buf, end);
         }
     }
     return count;
@@ -1388,6 +1504,11 @@ static __attribute__((cold, noinline)) uint32_t fast_cc_incomplete_array_count(c
     return counted && depth == 0 && elems != 0 ? elems : UINT32_MAX;
 }
 
+// #3601: a flexible array member (an array of unknown size in a record): its initializer is the full pipeline's error in
+// a block, and lengthens a static object, which this path's layout doesn't (main's direct path dropped its elements).
+#define BUSTER_FAST_FLEXIBLE_MEMBER(cc, t) \
+    (ftype_is_array(t) && (cc)->ctypes[(t) & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
+
 // Iterative static/global initializer: allocates storage in `.rodata` / `.data.rel.ro` / `.data`,
 // sizes incomplete arrays (`int a[] = {...}` or `char s[] = "..."`), and emits bytes + relocations!
 static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, FastType* io_type, FastSecId sec, uint32_t align)
@@ -1413,9 +1534,6 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                        sec == FSEC_RODATA ? &cc->obj->rodata : &cc->obj->data_rel_ro;
     const uint32_t type_align = ftype_align(cc, root_t);
     if (align < type_align) { align = type_align; }
-    if (sec == FSEC_DATA && align > cc->obj->data_align) { cc->obj->data_align = align; }
-    if (sec == FSEC_RODATA && align > cc->obj->rodata_align) { cc->obj->rodata_align = align; }
-    if (sec == FSEC_DATA_REL_RO && align > cc->obj->data_rel_ro_align) { cc->obj->data_rel_ro_align = align; }
 
     // Fast path 1: `char s[] = "hello"` or `char s[N] = "hello"` (optionally braced `{"hello"}`)
     const bool is_arr = ftype_is_array(root_t);
@@ -1430,7 +1548,9 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         if (cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
         {
@@ -1459,7 +1579,9 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         const uint32_t off = fast_obj_alloc_section(cc->obj, sec, ftype_size(cc, root_t), align, NULL);
         if (!cc->bailout) { fast_cc_write_static_scalar(cc, sec, off, root_t, NULL, v); }
@@ -1473,22 +1595,10 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
         return 0;
     }
 
+    // An array of unknown size starts as an allocation of no bytes, which grows in place as its elements come
+    // (fast_obj_grow).
     const bool inc_arr = is_arr && cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX;
-    uint32_t root_off = 0;
-    if (inc_arr)
-    {
-        const uint32_t mask = align - 1u;
-        root_off = (buf->len + mask) & ~mask;
-        if (root_off > buf->len && root_off <= buf->cap)
-        {
-            memset(buf->data + buf->len, 0, root_off - buf->len);
-            buf->len = root_off;
-        }
-    }
-    else
-    {
-        root_off = fast_obj_alloc_section(cc->obj, sec, ftype_size(cc, root_t), align, NULL);
-    }
+    const uint32_t root_off = fast_obj_alloc_section(cc->obj, sec, inc_arr ? 0u : ftype_size(cc, root_t), align, NULL);
 
     SInitFrame st[32];
     uint32_t sp = 0;
@@ -1513,6 +1623,15 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
             sp -= 1u;
             if (sp > 0 && f->braced && fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
             continue;
+        }
+
+        // #3601: an element starts after the list's `{`, a `,` or a designator's `=`; one right after another (`{ 7 7 }`,
+        // `{ {1} {2} }`) is the full pipeline's error.
+        const uint32_t before = cc->tk[cc->pos - 1u];
+        if (((uint32_t)(before != FTOK_LBRACE) & (uint32_t)(before != FTOK_COMMA) & (uint32_t)(before != FTOK_ASSIGN)) != 0)
+        {
+            fast_cc_bail(cc, "expected , or } in an initializer");
+            break;
         }
 
         // Handle C99 designated initializers (`.field =` or `[idx] =` or chained `.a[2].b =`)!
@@ -1547,6 +1666,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                     cur_off += mi->byte_offset;
                     cur_t = mi->type;
                     cur_bf = mi->bit_width != 0 ? mi : NULL;
+                    if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, cur_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 }
                 else
                 {
@@ -1565,7 +1685,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                         {
                             const uint32_t need_end = f->base_off + ((uint32_t)didx + 1u) * esz;
                             if (need_end > buf->cap) { cc->obj->overflow = true; break; }
-                            if (need_end > buf->len) { memset(buf->data + buf->len, 0, need_end - buf->len); buf->len = need_end; }
+                            if (need_end > buf->len) { fast_obj_grow(cc->obj, sec, need_end); }
                             f->max_elem = (uint32_t)didx + 1u;
                         }
                     }
@@ -1592,7 +1712,12 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                 const bool b2 = fast_cc_peek(cc) == FTOK_LBRACE;
                 if (b2) { cc->pos += 1u; }
                 const FastStaticConst v = fast_cc_eval_static_const(cc);
-                if (b2 && fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+                if (b2)
+                {
+                    // #3601: the braces close, or it is the full pipeline's error.
+                    if (fast_cc_peek(cc) != FTOK_RBRACE) { fast_cc_bail(cc, "expected } after a braced initializer"); break; }
+                    cc->pos += 1u;
+                }
                 fast_cc_write_static_scalar(cc, sec, cur_off, cur_t, cur_bf, v);
                 if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
             }
@@ -1668,7 +1793,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                 {
                     const uint32_t need_end = f->base_off + (f->idx + 1u) * esz;
                     if (need_end > buf->cap) { cc->obj->overflow = true; break; }
-                    if (need_end > buf->len) { memset(buf->data + buf->len, 0, need_end - buf->len); buf->len = need_end; }
+                    if (need_end > buf->len) { fast_obj_grow(cc->obj, sec, need_end); }
                     f->max_elem = f->idx + 1u;
                 }
                 elem_t = ar->inner;
@@ -1689,6 +1814,7 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
             {
                 const FastMemberInfo* mi = cc->member_info + rec->start + f->idx;
                 elem_t = mi->type;
+                if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, elem_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 elem_off = f->base_off + mi->byte_offset;
                 elem_bf = mi->bit_width != 0 ? mi : NULL;
                 overridden |= f->touched & BUSTER_FAST_INIT_BIT(f->idx);
@@ -1856,6 +1982,8 @@ _Static_assert(offsetof(FastVal, kind) == 4u && offsetof(FastVal, reg) == 5u && 
 // A register's (or its spill's) sum of a known object's address and a constant (-Wfortify-source's destination): where it
 // points in addr_disp, which neither kind uses, a frame offset with sym_idx 0 or SYM_IDX's addend.
 #define BUSTER_FVAL_LASTING_ADDRESS 0x10u
+// A constant made by unary - or ~, whose significant bits determine bit-field truncation even in parentheses.
+#define BUSTER_FVAL_LASTING_SIGN_BITS 0x20u
 
 // A value's marks (#3577), lost where an operator makes a new value: a register variable, whose address is an error; a
 // function whose call's null constant arguments are -Wnonnull; the result of a call whose discarding is -Wunused-result;
@@ -1938,6 +2066,27 @@ static bool fast_cc_int_bits_quiet(uint32_t bits, uint32_t target, bool dst_sign
     const uint32_t positive = bits & 0xffu;
     const uint32_t negative = (bits >> 8) & 0xffu;
     return negative <= target && (positive < target || (positive == target && (!dst_signed || !src_signed)));
+}
+
+// A bit-field differs from an ordinary integer conversion: an unsigned source filling a narrower signed field changes its
+// value, and a negative value in an unsigned field is quiet only when - or ~ reduced its significant width.
+static bool fast_cc_bitfield_value_quiet(uint64_t value, uint32_t source_width, bool source_signed, uint32_t target_width, bool target_signed, bool unary)
+{
+    bool quiet = false;
+    if (source_width != 0 && source_width <= 64u && target_width != 0 && target_width <= 64u)
+    {
+        const uint64_t source_bits = value & (UINT64_MAX >> (64u - source_width));
+        const uint64_t source_sign = UINT64_C(1) << (source_width - 1u);
+        const int64_t signed_value = (int64_t)((source_bits ^ source_sign) - source_sign);
+        const uint64_t original = source_signed ? (uint64_t)signed_value : source_bits;
+        const uint32_t width = unary && (!source_signed || signed_value < 0) ? 64u - (uint32_t)__builtin_clrsbll(signed_value) : source_width;
+        const uint64_t target_bits = original & (UINT64_MAX >> (64u - target_width));
+        const uint64_t target_sign = UINT64_C(1) << (target_width - 1u);
+        const uint64_t converted = target_signed ? (target_bits ^ target_sign) - target_sign : target_bits;
+        const bool same_sign = source_signed || !target_signed || (int64_t)converted >= 0;
+        quiet = width <= target_width || (converted == original && same_sign);
+    }
+    return quiet;
 }
 
 // #3577: an arm of a conditional, as fast_cc_constant_conversion_quiet will check it: an integer constant (a literal or
@@ -2749,13 +2898,13 @@ static uint32_t fval_to_xmm(FastExprCtx* ex, FastVal* v, bool consume)
         }
         else if (is_f64)
         {
-            const uint32_t off = fast_cc_emit_rodata_u64(cc, (uint64_t)v->imm);
-            x86_sse_load_rip(obj, true, x, obj->sec_sym_rodata, (int64_t)off);
+            const uint32_t constant = fast_cc_emit_rodata_u64(cc, (uint64_t)v->imm);
+            x86_sse_load_rip(obj, true, x, constant, 0);
         }
         else
         {
-            const uint32_t off = fast_cc_emit_rodata_u32(cc, (uint32_t)v->imm);
-            x86_sse_load_rip(obj, false, x, obj->sec_sym_rodata, (int64_t)off);
+            const uint32_t constant = fast_cc_emit_rodata_u32(cc, (uint32_t)v->imm);
+            x86_sse_load_rip(obj, false, x, constant, 0);
         }
         return x;
     }
@@ -3079,8 +3228,8 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT void fval_convert_full(FastEx
                 const uint32_t lbl_end = fast_label_new(obj);
                 const uint32_t x2p63 = fval_alloc_xmm(ex);
                 const uint32_t tmp = fval_alloc_gp(ex);
-                const uint32_t ro = is_f64 ? fast_cc_get_f64_2p63(cc) : fast_cc_get_f32_2p63(cc);
-                x86_sse_load_rip(obj, is_f64, x2p63, obj->sec_sym_rodata, (int64_t)ro);
+                const uint32_t ro = fast_cc_cached(cc, is_f64 ? FCACHED_F64_2P63 : FCACHED_F32_2P63);
+                x86_sse_load_rip(obj, is_f64, x2p63, ro, 0);
                 fval_flush_flags(ex);
                 x86_ucomis(obj, is_f64, x, x2p63);
                 x86_jcc_label(obj, FCC_AE, lbl_big);
@@ -3256,16 +3405,22 @@ static __attribute__((cold, noinline)) bool fast_cc_constant_conversion_quiet(Fa
 }
 
 // Whether a constant (or a conditional's integer arms) stored into a bit-field keeps its value as the full pipeline
-// sees it (#3577): fast_cc_int_bits_quiet with the field's width and signedness.
+// sees it (#3577, #3601): the field's width and signedness, with unary - and ~'s significant bits kept through parentheses.
 static __attribute__((cold, noinline)) bool fast_cc_bitfield_constant_quiet(FastCCState* cc, const FastVal* lhs, const FastVal* rhs)
 {
     const FastType st = ftype_decay(cc, rhs->type);
-    const bool unsigned64 = rhs->kind == FVAL_IMM && ftype_size(cc, st) == 8u && !ftype_is_signed(cc, st);
     bool quiet = rhs->kind == FVAL_IMM || BUSTER_FARMS_KIND(rhs) == FARMS_BITS;
-    if (quiet)
+    if (rhs->kind == FVAL_IMM)
     {
-        const uint32_t bits = rhs->kind == FVAL_IMM ? fast_cc_value_bits(rhs->imm, unsigned64) : BUSTER_FARMS_VALUE(rhs);
-        quiet = fast_cc_int_bits_quiet(bits, lhs->bf_width, lhs->bf_signed != 0, ftype_is_signed(cc, st));
+        quiet = fast_cc_bitfield_value_quiet((uint64_t)rhs->imm, ftype_size(cc, st) * 8u, ftype_is_signed(cc, st), lhs->bf_width,
+                                             lhs->bf_signed != 0, (rhs->lasting & BUSTER_FVAL_LASTING_SIGN_BITS) != 0);
+    }
+    else if (quiet)
+    {
+        const uint32_t bits = BUSTER_FARMS_VALUE(rhs);
+        quiet = ftype_size(cc, st) * 8u <= lhs->bf_width ||
+                (fast_cc_int_bits_quiet(bits, lhs->bf_width, lhs->bf_signed != 0, true) &&
+                 (lhs->bf_signed != 0 || ((bits >> 8) & 0xffu) == 0));
     }
     return quiet;
 }
@@ -3327,6 +3482,32 @@ static inline __attribute__((always_inline)) void fval_convert(FastExprCtx* ex, 
     if (plain != 0) { v->type = dst_u; }
     else if (v->kind == FVAL_IMM) { fval_convert_constant(ex, v, dst_type); }
     else { fval_convert_full(ex, v, dst_type); }
+}
+
+// An array member of a qualified record carries that qualifier on the array; a written `const int [2][3]` carries it
+// on the element. Compare these pointer targets after moving each array's qualifiers to its element, keeping every
+// dimension and any deeper pointer qualifiers. No type is copied or changed for this uncommon conversion.
+static __attribute__((cold, noinline)) bool fast_cc_array_pointer_conversion_quiet(const FastCCState* cc, FastType target, FastType source)
+{
+    bool quiet = true;
+    uint32_t depth = 0;
+    while (quiet && depth < 64u && (ftype_is_array(target) || ftype_is_array(source)))
+    {
+        quiet = ftype_is_array(target) && ftype_is_array(source);
+        if (quiet)
+        {
+            const FastComplexType* dt = cc->ctypes + (target & BUSTER_FTYPE_CIDX_MASK);
+            const FastComplexType* st = cc->ctypes + (source & BUSTER_FTYPE_CIDX_MASK);
+            quiet = dt->count == st->count || dt->complete == 0 || st->complete == 0;
+            target = dt->inner | (target & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
+            source = st->inner | (source & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
+        }
+        depth += 1u;
+    }
+    const uint32_t dropped = source & ~target & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL);
+    quiet = quiet && !ftype_is_array(target) && !ftype_is_array(source) && dropped == 0 &&
+            fast_cc_types_redeclarable(cc, ftype_unqual(target), ftype_unqual(source));
+    return quiet;
 }
 
 // Soundness check for implicit conversions (assignment, initialization, prototype args, return).
@@ -3415,6 +3596,14 @@ static __attribute__((noinline)) void fast_cc_check_implicit_conv_full(FastCCSta
     {
         const FastType d0 = ftype_deref(cc, dt);
         const FastType s0 = ftype_deref(cc, st);
+        if (ftype_is_array(d0) && ftype_is_array(s0))
+        {
+            if (!fast_cc_array_pointer_conversion_quiet(cc, d0, s0))
+            {
+                fast_cc_bail(cc, "incompatible or qualifier-dropping array pointer conversion");
+            }
+            return;
+        }
         // #3577: a conversion that drops the pointee's const or volatile (-Wincompatible-pointer-types-discards-
         // qualifiers), or that changes a deeper level's (in nested pointer types: there they must match). With masks
         // rather than branches: every pointer assignment and argument comes here.
@@ -3533,8 +3722,8 @@ static void fast_cc_check_static_initializer(FastCCState* cc, FastType target, c
     fast_cc_check_implicit_conv(cc, target, &cv);
     if (!cc->bailout && ftype_size(cc, target) > 8u) { fast_cc_bail(cc, "128-bit static scalar"); }
     if (!cc->bailout && bf != NULL && bf->bit_width != 0 && v->sym_idx == 0 && !v->is_string && v->is_float == 0 &&
-        !fast_cc_int_bits_quiet(fast_cc_value_bits(v->val, v->is_unsigned != 0 && v->val < 0), bf->bit_width, ftype_is_signed(cc, target),
-                                v->is_unsigned == 0))
+        !fast_cc_bitfield_value_quiet((uint64_t)v->val, ftype_size(cc, v->type) * 8u, ftype_is_signed(cc, v->type), bf->bit_width,
+                                      bf->bit_signed != 0, v->bitfield_unary != 0))
     {
         fast_cc_bail(cc, "bit-field constant conversion");
     }
@@ -5461,8 +5650,8 @@ static void fval_emit_incdec(FastExprCtx* ex, FastVal* lv, bool is_inc, bool is_
             x86_sse_rr(obj, is_f64, 0x10u, xnew, xold);
         }
         const uint32_t x1 = fval_alloc_xmm(ex);
-        const uint32_t ro = is_f64 ? fast_cc_get_one_f64(cc) : fast_cc_get_one_f32(cc);
-        x86_sse_load_rip(obj, is_f64, x1, obj->sec_sym_rodata, (int64_t)ro);
+        const uint32_t ro = fast_cc_cached(cc, is_f64 ? FCACHED_ONE_F64 : FCACHED_ONE_F32);
+        x86_sse_load_rip(obj, is_f64, x1, ro, 0);
         x86_sse_rr(obj, is_f64, is_inc ? 0x58u : 0x5cu, xnew, x1);
         ex->xmm_used &= (uint8_t)~(1u << x1);
         FastVal new_v = { .type = t, .kind = FVAL_XMM, .reg = (uint8_t)xnew };
@@ -6834,6 +7023,9 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
     uint32_t gp_idx = has_sret ? 1u : 0u;
     uint32_t fp_idx = 0u;
     int32_t stk_cur = 0;
+    // #3703: the kinds of place the arguments take, bit 1 << kind each: a pass below runs where its kinds are there (most
+    // calls have no stack or XMM argument).
+    uint32_t kinds = 0;
 
     for (uint32_t i = 0; i < argc; i += 1)
     {
@@ -6850,6 +7042,7 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
                 const uint32_t nfp = (rct->abi_lo == FABI_SSE ? 1u : 0u) + (rct->abi_hi == FABI_SSE ? 1u : 0u);
                 if (gp_idx + ngp <= 6u && fp_idx + nfp <= 8u)
                 {
+                    kinds |= 1u << 3u;
                     locs[i].kind = 3u; // register struct (1 or 2 eightbytes)
                     locs[i].c0 = rct->abi_lo;
                     locs[i].c1 = rct->abi_hi;
@@ -6875,11 +7068,13 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
             if (gp_idx < 6u) { locs[i].kind = 1u; locs[i].r0 = abi_gp[gp_idx++]; }
             else { locs[i].kind = 5u; locs[i].stk_off = stk_cur; stk_cur += 8; }
         }
+        kinds |= 1u << locs[i].kind;
     }
     if (stk_cur > cc->cur_max_call_stack) { cc->cur_max_call_stack = stk_cur; }
 
     // Pass 1: Store all stack arguments into `[rsp + stk_off]` first (uses RAX/R10/R11/XMM0 freely!)
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t stack_kinds = (1u << 4u) | (1u << 5u);
+    for (uint32_t i = 0; i < argc && (kinds & stack_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 4u)
         {
@@ -6907,7 +7102,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
 
     // Pass 2: Load all XMM register arguments (including SSE eightbytes of small structs)
     uint8_t loaded_xmm = 0;
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t xmm_kinds = (1u << 2u) | (1u << 3u);
+    for (uint32_t i = 0; i < argc && (kinds & xmm_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 2u)
         {
@@ -6946,7 +7142,8 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
         x86_lea(obj, FREG_RDI, FREG_RBP, sret_slot);
         loaded_gp |= (1u << FREG_RDI);
     }
-    for (uint32_t i = 0; i < argc; i += 1)
+    const uint32_t gp_kinds = (1u << 1u) | (1u << 3u);
+    for (uint32_t i = 0; i < argc && (kinds & gp_kinds) != 0; i += 1)
     {
         if (locs[i].kind == 1u)
         {
@@ -7610,6 +7807,7 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
     }
     if (op == FEOP_ADDR)
     {
+        if (v->is_lvalue == 0 && !ftype_is_func(v->type)) { fast_cc_bail(cc, "address of a non-lvalue"); return; }
         if (v->kind == FVAL_BITFIELD) { fast_cc_bail(cc, "address of bitfield"); return; }
         // #3577: a misaligned member's address is the full pipeline's -Waddress-of-packed-member (which a cast to a
         // pointer it is aligned for, or a conversion to void *, quiets there: it leaves here all the same).
@@ -7630,7 +7828,8 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
         if (v->kind == FVAL_LOCAL) { v->kind = FVAL_LOCAL_ADDR; v->type = pt; v->is_lvalue = 0; return; }
         if (v->kind == FVAL_GLOBAL) { v->kind = FVAL_GLOBAL_ADDR; v->type = pt; v->is_lvalue = 0; return; }
         if (ex->eval_only > 0) { *v = (FastVal){ .type = pt, .kind = FVAL_REG }; return; }
-        const uint32_t r = fval_addr_to_gp(ex, v, true);
+        // A function designator made by *fp already carries the function's address in a register or its spill.
+        const uint32_t r = ftype_is_func(v->type) ? fval_to_gp(ex, v, true) : fval_addr_to_gp(ex, v, true);
         *v = (FastVal){ .type = pt, .kind = FVAL_REG, .reg = (uint8_t)r };
         return;
     }
@@ -7704,8 +7903,8 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
             }
             const bool is_f64 = ftype_is_f64(pt);
             const uint32_t x = fval_to_xmm(ex, v, true);
-            const uint32_t ro = is_f64 ? fast_cc_get_sign_f64(cc) : fast_cc_get_sign_f32(cc);
-            x86_sse_xor_rip(obj, is_f64, x, obj->sec_sym_rodata, (int64_t)ro);
+            const uint32_t ro = fast_cc_cached(cc, is_f64 ? FCACHED_SIGN_F64 : FCACHED_SIGN_F32);
+            x86_sse_xor_rip(obj, is_f64, x, ro, 0);
             *v = (FastVal){ .type = pt, .kind = FVAL_XMM, .reg = (uint8_t)x };
             return;
         }
@@ -7721,6 +7920,7 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
             }
             v->imm = w64 ? (int64_t)(UINT64_C(0) - (uint64_t)v->imm) :
                      (ftype_is_signed(cc, pt) ? (int64_t)(-(int32_t)v->imm) : (int64_t)(uint64_t)(-(uint32_t)v->imm));
+            v->lasting |= BUSTER_FVAL_LASTING_SIGN_BITS;
             return;
         }
         const uint32_t r = fval_to_gp(ex, v, true);
@@ -7738,6 +7938,7 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
         {
             const bool w64 = ftype_size(cc, pt) == 8u;
             v->imm = w64 ? ~v->imm : (ftype_is_signed(cc, pt) ? (int64_t)(~(int32_t)v->imm) : (int64_t)(uint64_t)(~(uint32_t)v->imm));
+            v->lasting |= BUSTER_FVAL_LASTING_SIGN_BITS;
             return;
         }
         const uint32_t r = fval_to_gp(ex, v, true);
@@ -8017,8 +8218,15 @@ static BUSTER_DIRECT_HOT void fast_expr_reduce_top(FastExprCtx* ex, FastExprOp* 
         fval_release(ex, lhs);
         // #3577: the left operand's entries are sequenced before the right's.
         BUSTER_FSEQ_REGION(ex, cur.seq_lo, cur.seq_mid, BUSTER_FSEQ_MARK(ex));
+        // A comma produces the right operand's value: arrays and functions decay even under sizeof or &.
+        if (ftype_is_array(rhs->type) || ftype_is_func(rhs->type))
+        {
+            fval_convert(ex, rhs, ftype_decay(cc, rhs->type));
+        }
         rhs->seq_start = 0;
         rhs->seq_ident = 0;
+        rhs->is_lvalue = 0;
+        rhs->lasting &= (uint8_t)~BUSTER_FVAL_LASTING_SIGN_BITS;
         ex->vstack[ex->vsp++] = *rhs;
         return;
     }
@@ -8933,6 +9141,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
             if (!ftype_is_record(rec_t)) { fast_cc_bail(cc, "member access on non-record"); break; }
             const FastMemberInfo* mi = fast_struct_find_member(cc, rec_t & BUSTER_FTYPE_CIDX_MASK, fid);
             if (mi == NULL) { fast_cc_bail(cc, "unknown struct member"); break; }
+            const FastType member_type = mi->type | (rec_t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
             if (is_arrow)
             {
                 // Without code (sizeof's operand, #3592's dead branch), `->` keeps its member's bit-field (whose address is
@@ -8941,7 +9150,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                 if (mi->bit_width != 0)
                 {
                     *v = (FastVal){
-                        .type = mi->type, .kind = FVAL_BITFIELD, .bf_base = FVAL_INDIRECT,
+                        .type = member_type, .kind = FVAL_BITFIELD, .bf_base = FVAL_INDIRECT,
                         .reg = (uint8_t)pr, .off = (int32_t)mi->byte_offset,
                         .bf_off = mi->bit_offset, .bf_width = mi->bit_width,
                         .bf_unit = mi->bit_unit_size, .bf_signed = mi->bit_signed, .is_lvalue = 1u,
@@ -8949,7 +9158,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                 }
                 else
                 {
-                    *v = (FastVal){ .type = mi->type, .kind = FVAL_INDIRECT, .reg = (uint8_t)pr, .off = (int32_t)mi->byte_offset, .is_lvalue = 1u };
+                    *v = (FastVal){ .type = member_type, .kind = FVAL_INDIRECT, .reg = (uint8_t)pr, .off = (int32_t)mi->byte_offset, .is_lvalue = 1u };
                 }
                 // #3577: a misaligned member (FastMemberInfo's BUSTER_FMEMBER_UNALIGNED), whose address leaves.
                 if (mi->bit_signed > 1u) { v->lasting |= BUSTER_FVAL_LASTING_UNALIGNED; }
@@ -8965,12 +9174,11 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                     v->bf_width = mi->bit_width;
                     v->bf_unit = mi->bit_unit_size;
                     v->bf_signed = mi->bit_signed;
-                    v->is_lvalue = 1u;
                 }
                 // #3577: a member isn't its object by name, the variable -Wunsequenced follows (BUSTER_FSEQ_MODIFY).
                 v->seq_start = 0;
                 v->seq_ident = 0;
-                v->type = mi->type;
+                v->type = member_type;
                 if (bkind == FVAL_GLOBAL) { v->imm += (int64_t)mi->byte_offset; }
                 else if (bkind == FVAL_SPILL_ADDR) { v->addr_disp += (int32_t)mi->byte_offset; }
                 else { v->off += (int32_t)mi->byte_offset; }
@@ -9738,7 +9946,9 @@ static __attribute__((cold, noinline)) int32_t fast_cc_checked_long_double_local
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
     }
     return off;
@@ -9777,7 +9987,9 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         if (cc->ctypes[root_t & BUSTER_FTYPE_CIDX_MASK].count == UINT32_MAX)
         {
@@ -9809,7 +10021,9 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
         if (br)
         {
             if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+            // #3601: the braces close, or it is the full pipeline's error.
             if (fast_cc_peek(cc) == FTOK_RBRACE) { cc->pos += 1u; }
+            else { fast_cc_bail(cc, "expected } after a braced initializer"); }
         }
         return off;
     }
@@ -9866,6 +10080,15 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
             continue;
         }
 
+        // #3601: an element starts after the list's `{`, a `,` or a designator's `=`; one right after another (`{ 7 7 }`,
+        // `{ {1} {2} }`) is the full pipeline's error.
+        const uint32_t before = cc->tk[cc->pos - 1u];
+        if (((uint32_t)(before != FTOK_LBRACE) & (uint32_t)(before != FTOK_COMMA) & (uint32_t)(before != FTOK_ASSIGN)) != 0)
+        {
+            fast_cc_bail(cc, "expected , or } in an initializer");
+            break;
+        }
+
         // Designated initializer `.field =` or `[idx] =`
         if (fast_cc_peek(cc) == FTOK_DOT || fast_cc_peek(cc) == FTOK_LBRACKET)
         {
@@ -9896,6 +10119,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
                     cur_t = mi->type;
                     cur_bf = mi->bit_width != 0 ? mi : NULL;
                     cc->pos += 1u;
+                    if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, cur_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 }
                 else
                 {
@@ -9992,6 +10216,7 @@ static __attribute__((noinline)) int32_t fast_cc_init_local(FastCCState* cc, Fas
             {
                 const FastMemberInfo* mi = cc->member_info + rec->start + f->idx;
                 elem_t = mi->type;
+                if (BUSTER_FAST_FLEXIBLE_MEMBER(cc, elem_t)) { fast_cc_bail(cc, "a flexible array member's initializer"); break; }
                 elem_off = f->base_off + (int32_t)mi->byte_offset;
                 elem_bf = mi->bit_width != 0 ? mi : NULL;
                 overridden |= f->touched & BUSTER_FAST_INIT_BIT(f->idx);
@@ -10571,7 +10796,7 @@ static __attribute__((cold)) const uint8_t* fast_cc_raw_token(const uint8_t* p, 
 
 // The end of the logical line from `p`: past its newline, which a splice or a block comment carries to a later line, or
 // NULL where the text ends first. A line comment ends at the newline. With `quotes`, a literal's bytes are its own (an
-// active directive's line); without, they aren't read, as fast_pp_skip_inactive reads an inactive group's.
+// active directive's line); without, they aren't read (an inactive group's text).
 static __attribute__((cold)) const uint8_t* fast_cc_raw_line_end(const uint8_t* p, const uint8_t* end, bool quotes, uint32_t* io_line, const uint8_t** io_line_start)
 {
     uint32_t line = *io_line;
@@ -11033,6 +11258,10 @@ static __attribute__((cold)) bool fast_cc_raw_macros_balanced(FastCCState* cc, c
     for (uint32_t next = 0; balanced && next < pending_count; next += 1)
     {
         const FastMacro* const m = pp->macros + pending[next];
+        if (m->unread != 0)
+        {
+            fast_pp_macro_read(pp, pending[next]);
+        }
         uint32_t level = 0;
         for (uint32_t i = 0; balanced && i < m->body_count; i += 1)
         {
@@ -11072,6 +11301,10 @@ static __attribute__((cold)) bool fast_cc_raw_macro_gives(FastCCState* cc, const
     if (index != 0)
     {
         const FastMacro* const m = pp->macros + index;
+        if (m->unread != 0)
+        {
+            fast_pp_macro_read(pp, index);
+        }
         for (uint32_t i = 0; i < m->body_count && !gives; i += 1)
         {
             const FastTok t = pp->macro_toks[m->body_start + i];
@@ -11327,7 +11560,7 @@ typedef struct FastSwitchCase FastSwitchCase;
 struct FastSwitchCase
 {
     int64_t val;
-    uint32_t label_id;
+    uint32_t text_off;
     uint16_t previous;  // one-based index of the previous case in this bucket
     uint16_t bucket;
 };
@@ -11380,33 +11613,31 @@ static __attribute__((cold, noinline)) bool fast_cc_switch_enum_quiet(const Fast
     return quiet;
 }
 
-typedef struct FastUserLabel FastUserLabel;
-struct FastUserLabel
+// Label names are already interned when preprocessing finishes. The opening brace's token position
+// identifies the function, including deferred bodies, so a new function needs no table clear.
+static uint32_t fast_cc_get_user_label(FastCCState* cc, uint32_t ident_id)
 {
-    uint32_t ident_id;
-    uint32_t label_id;
-    uint8_t defined;
-    uint8_t pad[3];
-};
-
-static uint32_t fast_cc_get_user_label(FastObj* obj, FastUserLabel* ulabels, uint32_t* ucount, uint32_t cap, uint32_t id, bool define, bool* out_ok)
-{
-    for (uint32_t i = 0; i < *ucount; i += 1)
+    if (cc->user_labels == NULL)
     {
-        if (ulabels[i].ident_id == id)
-        {
-            if (define)
-            {
-                if (ulabels[i].defined) { *out_ok = false; return 0; }
-                ulabels[i].defined = 1u;
-            }
-            return ulabels[i].label_id;
-        }
+        const uint32_t count = cc->pp->idents.count + 1u;
+        cc->user_labels = (FastUserLabel*)fast_arena_alloc(cc->arena, (uint64_t)count * sizeof(FastUserLabel), 8);
     }
-    if (*ucount >= cap) { *out_ok = false; return 0; }
-    const uint32_t lid = fast_label_new(obj);
-    ulabels[(*ucount)++] = (FastUserLabel){ .ident_id = id, .label_id = lid, .defined = define ? 1u : 0u };
-    return lid;
+    uint32_t label_id = UINT32_MAX;
+    if (cc->user_labels != NULL)
+    {
+        FastUserLabel* entry = cc->user_labels + ident_id;
+        if (entry->body_pos != cc->cur_func_body_pos)
+        {
+            entry->body_pos = cc->cur_func_body_pos;
+            entry->label_id = fast_label_new(cc->obj);
+        }
+        label_id = entry->label_id;
+    }
+    else
+    {
+        fast_cc_bail(cc, "label table full");
+    }
+    return label_id;
 }
 
 // Emit switch dispatch (dense .rodata R_X86_64_PC32 jump table for large/dense switches like sqlite3VdbeExec,
@@ -11441,13 +11672,7 @@ static __attribute__((noinline)) void fast_cc_emit_switch_dispatch(FastCCState* 
     if (n >= 4u && span_m1 < 1024u && (span_m1 + 1u) <= (uint64_t)n * 4u)
     {
         const uint32_t span = (uint32_t)(span_m1 + 1u);
-        // Reserve a local trampoline label for default if def_lbl is not yet bound (e.g. break_lbl!)
         uint32_t def_text_off = obj->labels[def_lbl];
-        uint32_t def_tramp = UINT32_MAX;
-        if (def_text_off == UINT32_MAX)
-        {
-            def_tramp = fast_label_new(obj);
-        }
 
         // sub rax, min_v; cmp rax, span-1; ja def_lbl
         if (min_v != 0)
@@ -11467,16 +11692,17 @@ static __attribute__((noinline)) void fast_cc_emit_switch_dispatch(FastCCState* 
         const uint32_t tbl_off = fast_obj_alloc_section(obj, FSEC_RODATA, span * 4u, 4u, &tbl_ptr);
         if (tbl_ptr == NULL) { cc->obj->overflow = true; return; }
 
-        // lea rcx, [rip + .rodata + tbl_off]; movsxd rdx, dword [rcx + rax*4]; add rcx, rdx; jmp rcx
-        x86_lea_sym(obj, FREG_RCX, obj->sec_sym_rodata, (int64_t)tbl_off);
+        // lea rcx, [rip + the table]; movsxd rdx, dword [rcx + rax*4]; add rcx, rdx; jmp rcx
+        // (The table by its anchor, and its entries' relocations against the text's section symbol: the join moves the
+        // table with its allocation and the targets with the function's text.)
+        x86_lea_sym(obj, FREG_RCX, fast_obj_anchor(obj), 0);
         x86_movsxd_sib4(obj, FREG_RDX, FREG_RCX, FREG_RAX);
         x86_alu_rr(obj, true, 0x01u, FREG_RCX, FREG_RDX);
         x86_jmp_reg(obj, FREG_RCX);
 
-        if (def_tramp != UINT32_MAX)
+        if (def_text_off == UINT32_MAX)
         {
-            fast_label_bind(obj, def_tramp);
-            def_text_off = obj->labels[def_tramp];
+            def_text_off = fast_text_offset(obj, obj->text_at);
             x86_jmp_label(obj, def_lbl);
         }
 
@@ -11486,9 +11712,7 @@ static __attribute__((noinline)) void fast_cc_emit_switch_dispatch(FastCCState* 
         for (uint32_t i = 0; i < n; i += 1)
         {
             const uint32_t idx = (uint32_t)((uint64_t)cases[i].val - (uint64_t)min_v);
-            const uint32_t toff = obj->labels[cases[i].label_id];
-            if (toff == UINT32_MAX) { cc->obj->overflow = true; return; }
-            targets[idx] = toff;
+            targets[idx] = cases[i].text_off;
         }
         for (uint32_t k = 0; k < span; k += 1)
         {
@@ -11511,7 +11735,7 @@ static __attribute__((noinline)) void fast_cc_emit_switch_dispatch(FastCCState* 
             x86_mov_ri(obj, true, FREG_RCX, (uint64_t)cases[i].val);
             x86_alu_rr(obj, true, 0x39u, FREG_RAX, FREG_RCX);
         }
-        x86_jcc_label(obj, FCC_E, cases[i].label_id);
+        x86_jcc_offset(obj, FCC_E, cases[i].text_off);
     }
     x86_jmp_label(obj, def_lbl);
 }
@@ -12659,13 +12883,21 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     }
 
     // 2. Align .text to 16 bytes and emit prologue (`push rbp; mov rbp, rsp; sub rsp, imm32`)
-    while ((obj->text.len & 15u) != 0) { x86_u8(obj, 0x90u); }
-    const uint32_t func_start = obj->text.len;
-    x86_push(obj, FREG_RBP);                 // 55
-    x86_mov_rr(obj, true, FREG_RBP, FREG_RSP); // 48 89 E5
-    x86_u8(obj, 0x48u); x86_u8(obj, 0x81u); x86_u8(obj, 0xecu); // sub rsp, imm32
-    const uint32_t sub_rsp_patch = obj->text.len;
-    x86_u32(obj, 0u);
+    // The nops to 16 bytes, two words of them, and `push rbp` (55), `mov rbp, rsp` (48 89 E5) and `sub rsp, imm32`
+    // (48 81 EC), the frame's size patched at the end: one cursor test.
+    uint8_t* prologue = fast_text_begin(obj);
+    const uint32_t padding = (0u - fast_text_offset(obj, prologue)) & 15u;
+    const uint64_t nops = UINT64_C(0x9090909090909090);
+    memcpy(prologue, &nops, 8);
+    memcpy(prologue + 8, &nops, 8);
+    prologue += padding;
+    const uint32_t func_start = fast_text_offset(obj, prologue);
+    const uint64_t frame_head = UINT64_C(0x00ec8148e5894855);
+    memcpy(prologue, &frame_head, 8);
+    const uint32_t zero = 0;
+    memcpy(prologue + 7, &zero, 4);
+    const uint32_t sub_rsp_patch = func_start + 7u;
+    fast_text_end(obj, prologue + 11);
 
     // 3. Reset per-function state
     cc->cur_func_sym = sym_idx;
@@ -12834,8 +13066,6 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     {
         memset(case_heads, 0, sizeof(case_heads));
     }
-    FastUserLabel* ulabels = (FastUserLabel*)fast_arena_alloc(cc->scratch, 512u * sizeof(FastUserLabel), 8);
-    uint32_t ulabel_count = 0;
     // #3577: whether the point compiled may be reached, as the full pipeline's -Wreturn-type sees it at the body's end
     // (cc->live): over-approximated (an if's condition may be false, a loop's but a constant true one's ends it, a label
     // is a goto's target), so that an end this path calls unreachable is one the full pipeline does. A break or a
@@ -12845,7 +13075,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     uint8_t break_frame[64];
     uint8_t cont_frame[64];
 
-    if (sw_cases == NULL || ulabels == NULL)
+    if (sw_cases == NULL)
     {
         fast_cc_bail(cc, "func scratch full");
         fast_cc_scope_leave(cc, func_scope_mark);
@@ -12956,6 +13186,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     cc->pos = top->step_pos;
                     fast_cc_expr(cc, false, true, false, false, 0, NULL);
                     fast_cc_reset_tmps(cc);
+                    // #3601: the step ends at the header's `)`; one that ran on (`i += 1 1`) is the full pipeline's error.
+                    if (fast_cc_peek(cc) != FTOK_RPAREN && !cc->bailout) { fast_cc_bail(cc, "expected ) after a for's step"); break; }
                     cc->pos = save_after;
                 }
                 x86_jmp_label(obj, top->lbl0); // cond_lbl
@@ -13019,8 +13251,6 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 const int64_t cv = fast_cc_const_int_expr(cc, false);
                 if (fast_cc_peek(cc) != FTOK_COLON) { fast_cc_bail(cc, "expected : after case"); break; }
                 cc->pos += 1u;
-                const uint32_t clbl = fast_label_new(obj);
-                fast_label_bind(obj, clbl);
                 FastSwitchCtx* cur_sw = sw_stack + (sw_sp - 1u);
                 const uint64_t hash = (uint64_t)cv * UINT64_C(0x9e3779b97f4a7c15);
                 const uint16_t bucket = (uint16_t)(hash >> (64u - BUSTER_FSWITCH_BUCKET_BITS));
@@ -13038,7 +13268,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                 {
                     sw_cases[sw_case_used++] = (FastSwitchCase){
                         .val = cv,
-                        .label_id = clbl,
+                        .text_off = fast_text_offset(obj, obj->text_at),
                         .previous = head,
                         .bucket = bucket,
                     };
@@ -13066,9 +13296,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             {
                 const uint32_t lid_name = fast_cc_data(cc);
                 cc->pos += 2u;
-                bool lok = true;
-                const uint32_t ll = fast_cc_get_user_label(obj, ulabels, &ulabel_count, 512u, lid_name, true, &lok);
-                if (!lok) { fast_cc_bail(cc, "duplicate or overflow label"); break; }
+                const uint32_t ll = fast_cc_get_user_label(cc, lid_name);
+                if (cc->bailout) { break; }
+                if (obj->labels[ll] != UINT32_MAX) { fast_cc_bail(cc, "duplicate label"); break; }
                 fast_label_bind(obj, ll);
                 cc->live = 1u;
                 continue;
@@ -13270,7 +13500,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                         cc->syms[lsi].type = dr.type;
                         cc->syms[lsi].stack_off = loff;
                     }
-                    if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+                    // #3601: a declarator ends at `,` or the clause's `;` (`for (T T j = 0; ...)` took `j` for another).
+                    if (fast_cc_peek(cc) != FTOK_COMMA) { break; }
+                    fast_cc_declarator_comma(cc);
                 }
                 // #3577: the statement ends with `;`, or the full pipeline's error.
                 if (fast_cc_peek(cc) != FTOK_SEMI) { fast_cc_bail(cc, "expected ; after a statement"); break; }
@@ -13409,9 +13641,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
             // #3577: the statement ends with `;`, or the full pipeline's error.
             if (fast_cc_peek(cc) != FTOK_SEMI) { fast_cc_bail(cc, "expected ; after a statement"); break; }
             cc->pos += 1u;
-            bool lok = true;
-            const uint32_t ll = fast_cc_get_user_label(obj, ulabels, &ulabel_count, 512u, lid, false, &lok);
-            if (!lok) { fast_cc_bail(cc, "label table full"); break; }
+            const uint32_t ll = fast_cc_get_user_label(cc, lid);
+            if (cc->bailout) { break; }
             x86_jmp_label(obj, ll);
             cc->live = 0u;
             continue;
@@ -13621,13 +13852,8 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     }
                     // #3577: an object of incomplete type is the full pipeline's error.
                     if (BUSTER_FAST_OBJECT_INCOMPLETE(cc, dr.type, fast_cc_peek(cc) == FTOK_ASSIGN) != 0) { fast_cc_bail(cc, "object of incomplete type"); break; }
-                    char sname[96];
-                    uint32_t nlen = 0;
-                    const char* raw_n = dr.name_id != 0 ? fast_cc_ident_str(cc, dr.name_id, &nlen) : "s";
-                    const uint32_t seq = cc->static_local_seq++;
-                    const int r = snprintf(sname, sizeof(sname), "%.*s.%u", (int)(nlen < 64u ? nlen : 64u), raw_n, seq);
-                    const uint32_t slen = r > 0 ? (uint32_t)r : 1u;
-                    const uint32_t osym = fast_obj_add_sym(obj, sname, slen, STB_LOCAL, STT_OBJECT);
+                    // (Its name, with its number among the unit's static locals, is the join's: fast_cc_join.)
+                    const uint32_t osym = fast_obj_add_sym(obj, BUSTER_FOBJ_STATIC, dr.name_id, STB_LOCAL, STT_OBJECT);
                     FastSecId sec = FSEC_BSS;
                     uint32_t sec_off = 0;
                     if (fast_cc_peek(cc) == FTOK_ASSIGN)
@@ -13645,10 +13871,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
                     }
                     if (osym != 0)
                     {
-                        obj->syms[osym].section = sec;
-                        obj->syms[osym].value = sec_off;
-                        obj->syms[osym].size = ftype_size(cc, dr.type);
-                        obj->syms[osym].defined = 1u;
+                        fast_obj_define(obj, osym, sec, sec_off, ftype_size(cc, dr.type));
                     }
                     if (dr.name_id != 0)
                     {
@@ -13743,11 +13966,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         cc->pos += 1u;
     }
 
-    // 6. Verify all goto labels were defined and non-void functions return a value
-    for (uint32_t i = 0; i < ulabel_count && !cc->bailout; i += 1)
-    {
-        if (!ulabels[i].defined) { fast_cc_bail(cc, "undefined goto label"); }
-    }
+    // Every goto has a jump fixup. fast_obj_patch_func_jumps rejects an unbound target.
     // #3577: a non-void function's end that may be reached is the full pipeline's -Wreturn-type (main's returns 0).
     if (!cc->bailout && !cc->quiet && !ftype_is_void(ret_t) && cc->cur_func_name_id != cc->id_main && cc->live != 0)
     {
@@ -13784,7 +14003,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         fast_obj_patch_func_jumps(obj);
         if (obj->overflow) { fast_cc_bail(cc, "object buffer overflow"); }
 
-        const uint32_t func_size = obj->text.len - func_start;
+        const uint32_t func_size = fast_text_offset(obj, obj->text_at) - func_start;
         if (obj->fde_count < obj->fde_cap)
         {
             obj->fdes[obj->fde_count++] = (FastFuncFDE){ .text_off = func_start, .text_size = func_size };
@@ -13794,10 +14013,7 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
         const uint32_t osym = fast_cc_ensure_obj_sym(cc, sym_idx);
         if (osym != 0)
         {
-            obj->syms[osym].section = FSEC_TEXT;
-            obj->syms[osym].value = func_start;
-            obj->syms[osym].size = func_size;
-            obj->syms[osym].defined = 1u;
+            fast_obj_define(obj, osym, FSEC_TEXT, func_start, func_size);
         }
         fn_sym->defined = 1u;
     }
@@ -13829,46 +14045,38 @@ static __attribute__((cold, noinline)) bool fast_cc_body_names_internal(const Fa
 
 // #3577: checks an inline function's body where it is defined, as the full pipeline does: in the scope there (a
 // declaration later in the unit isn't visible to it yet), and whether or not anything uses the function. The check
-// compiles the body, and then drops what the compile added: the object's code, data, relocations, unwind records and
-// symbols (the object's state, saved whole, and the symbols the compile gave their first object symbol), the function's
-// own symbol's definition, and the constants and static-local names it cached. Its symbol is left defined, not emitted
-// (2): where something references it, the ready queue compiles it again at the unit's end, as before. Uses in the body
-// count for the unit's end alone (fast_cc_reference).
+// compiles the body, and then drops what the compile added: the sink's code, data, relocations, unwind records and
+// symbols (the sink goes back to its places before the compile, and the symbols the compile gave their first symbol in
+// the sink lose it), the function's own symbol's definition, and the constants it cached. Nothing of it reaches the
+// join, so no static local of it is numbered. Its symbol is left defined, not emitted (2): where something references
+// it, the ready queue compiles it again at the unit's end, as before. Uses in the body count for the unit's end alone
+// (fast_cc_reference).
 static __attribute__((noinline)) void fast_cc_check_body(FastCCState* cc, uint32_t sym_idx, uint32_t param_names_start, uint16_t param_count)
 {
     FastObj* obj = cc->obj;
-    const FastObj saved = *obj;
+    FastMark saved;
+    fast_obj_mark(obj, &saved);
     const uint32_t own = cc->syms[sym_idx].obj_sym < obj->sym_count ? cc->syms[sym_idx].obj_sym : 0u;
     const FastObjSym own_symbol = obj->syms[own];
-    const uint32_t cached[] = {
-        cc->ro_sign_f32_off,
-        cc->ro_sign_f64_off,
-        cc->ro_u64_to_f64_off,
-        cc->ro_f64_to_u64_off,
-        cc->ro_f32_to_u64_off,
-        cc->ro_one_f32_off,
-        cc->ro_one_f64_off,
-        cc->static_local_seq,
-    };
+    uint32_t cached[FCACHED_COUNT];
+    memcpy(cached, cc->cached, sizeof(cached));
     cc->checking = 1u;
     cc->checked_obj_sym_count = 0;
     fast_cc_compile_func(cc, sym_idx, param_names_start, param_count);
     cc->checking = 0u;
-    *obj = saved;
-    obj->syms[own] = own_symbol;
-    for (uint32_t i = 0; i < cc->checked_obj_sym_count; i += 1u)
+    // The symbols the compile gave their first symbol in the sink lose it, and the sink goes back to where it was.
+    for (uint32_t i = saved.cut.syms; i < obj->sym_count; i += 1u)
     {
-        cc->syms[cc->checked_obj_syms[i]].obj_sym = 0;
+        const uint32_t target = obj->syms[i].name_off;
+        if ((target >> BUSTER_FOBJ_KIND_SHIFT) == BUSTER_FOBJ_FILE)
+        {
+            cc->syms[target & BUSTER_FOBJ_PAYLOAD].obj_sym = 0;
+        }
     }
+    fast_obj_rewind(obj, &saved);
+    obj->syms[own] = own_symbol;
     cc->syms[sym_idx].defined = 2u;
-    cc->ro_sign_f32_off = cached[0];
-    cc->ro_sign_f64_off = cached[1];
-    cc->ro_u64_to_f64_off = cached[2];
-    cc->ro_f64_to_u64_off = cached[3];
-    cc->ro_f32_to_u64_off = cached[4];
-    cc->ro_one_f32_off = cached[5];
-    cc->ro_one_f64_off = cached[6];
-    cc->static_local_seq = cached[7];
+    memcpy(cc->cached, cached, sizeof(cached));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -14013,20 +14221,32 @@ static void fast_cc_alias_targets(FastCCState* cc)
 }
 
 // After the tentative definitions: each alias is defined where its target is, the target's section, value and size,
-// with its own binding (weak with __weak__) and visibility. A target this unit doesn't define is clang's error.
+// with its own binding (weak with __weak__) and visibility. A target this unit doesn't define is clang's error. The
+// targets' and the aliases' symbols are made in the sink and joined as any fragment's, and the places are the
+// image's then, where every definition of the unit has its own.
 static void fast_cc_alias_define(FastCCState* cc)
 {
     for (uint32_t i = 0; i < cc->alias_count && !cc->bailout; i += 1)
     {
         const FastAlias* alias = cc->aliases + i;
-        FastSym* target = cc->syms + alias->target_idx;
-        FastSym* sym = cc->syms + alias->sym_idx;
+        const FastSym* target = cc->syms + alias->target_idx;
         const uint32_t target_obj = target->defined != 0 ? fast_cc_ensure_obj_sym(cc, alias->target_idx) : 0u;
         const uint32_t sym_obj = target_obj != 0 ? fast_cc_ensure_obj_sym(cc, alias->sym_idx) : 0u;
-        if (sym_obj != 0)
+        if (sym_obj == 0)
         {
-            const FastObjSym place = cc->obj->syms[target_obj];
-            FastObjSym* out = cc->obj->syms + sym_obj;
+            fast_cc_bail(cc, "alias of a target the unit doesn't define");
+        }
+    }
+    fast_cc_join(cc);
+    for (uint32_t i = 0; i < cc->alias_count && !cc->bailout; i += 1)
+    {
+        const FastAlias* alias = cc->aliases + i;
+        FastSym* target = cc->syms + alias->target_idx;
+        FastSym* sym = cc->syms + alias->sym_idx;
+        const FastObjSym place = cc->image->syms[target->image_sym];
+        FastObjSym* out = cc->image->syms + sym->image_sym;
+        if (target->image_sym != 0 && sym->image_sym != 0)
+        {
             out->section = place.section;
             out->value = place.value;
             out->size = place.size;
@@ -14039,7 +14259,7 @@ static void fast_cc_alias_define(FastCCState* cc)
         }
         else
         {
-            fast_cc_bail(cc, "alias of a target the unit doesn't define");
+            cc->image->overflow = true;
         }
     }
 }
@@ -14244,6 +14464,9 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     cc->cur_func_decl_pos = tu_loop_pos;
                     cc->cur_func_declared = declared;
                     fast_cc_compile_func(cc, si, dr.param_names_start, dr.param_count);
+                    // A sink of its own gives the image each body as a fragment, with the file scope's before it, as a
+                    // lane's does. The attached sink's fragment goes on to the unit's end (fast_cc_join).
+                    if (!obj->attached) { fast_cc_join(cc); }
                 }
                 ended_by_body = true;
                 break; // function definition ends without ';'
@@ -14362,6 +14585,11 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             else if (dr.name_id != 0)
             {
                 const bool has_init = fast_cc_peek(cc) == FTOK_ASSIGN;
+                if (alias != NULL && !ds.is_extern)
+                {
+                    fast_cc_bail(cc, "alias attribute on an object definition");
+                    break;
+                }
                 const uint32_t declared = dr.name_id < cc->env_cap ? cc->sym_cur[dr.name_id] : 0u;
                 if ((declared != 0 && cc->syms[declared].kind == FSYM_GLOBAL && cc->syms[declared].is_alias != 0) ||
                     (alias != NULL && declared != 0 && cc->syms[declared].kind == FSYM_GLOBAL &&
@@ -14434,10 +14662,7 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     const uint32_t osym = fast_cc_ensure_obj_sym(cc, si);
                     if (osym != 0)
                     {
-                        obj->syms[osym].section = sec;
-                        obj->syms[osym].value = sec_off;
-                        obj->syms[osym].size = ftype_size(cc, dr.type);
-                        obj->syms[osym].defined = 1u;
+                        fast_obj_define(obj, osym, sec, sec_off, ftype_size(cc, dr.type));
                     }
                 }
                 else if (alias != NULL)
@@ -14462,6 +14687,8 @@ static bool fast_cc_compile_unit(FastCCState* cc)
 
     fast_cc_alias_targets(cc);
     fast_cc_decide_inline_definitions(cc, deferred_count);
+    // The file scope's last fragment: what it referenced is ready before the reachable bodies are visited.
+    fast_cc_join(cc);
 
     // Visit newly reachable bodies in the same order as a forward scan: a reference to an earlier
     // definition waits until the scan wraps. This preserves .text, symbol and relocation order.
@@ -14491,6 +14718,8 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             cc->cur_func_decl_pos = task->decl_start;
             cc->cur_func_declared = task->declared;
             fast_cc_compile_func(cc, task->sym_idx, task->param_names_start, task->param_count);
+            // Joined before the next is taken: the bodies it referenced are ready.
+            fast_cc_join(cc);
         }
     }
 
@@ -14519,10 +14748,7 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             const uint32_t osym = fast_cc_ensure_obj_sym(cc, i);
             if (osym != 0)
             {
-                obj->syms[osym].section = FSEC_BSS;
-                obj->syms[osym].value = boff;
-                obj->syms[osym].size = sz;
-                obj->syms[osym].defined = 1u;
+                fast_obj_define(obj, osym, FSEC_BSS, boff, sz);
             }
         }
     }
@@ -14531,9 +14757,10 @@ static bool fast_cc_compile_unit(FastCCState* cc)
         fast_cc_bail(cc, "static function used but never defined");
     }
 
+    // The tentative definitions' fragment joins with the aliases' symbols (fast_cc_alias_define).
     fast_cc_alias_define(cc);
 
-    return !cc->bailout && !obj->overflow;
+    return !cc->bailout && !obj->overflow && !cc->image->overflow;
 }
 
 #endif

@@ -821,6 +821,12 @@ static uint32_t pp_lookup_path(Preprocessor* pp, const char* path, uint32_t leng
         else if (pp->files[entry - 1].path_length == length && memcmp(pp->files[entry - 1].path, path, length) == 0)
         {
             result = entry - 1;
+            // A searched inclusion takes this lookup's classification even when its path is cached. Absolute
+            // includes do no directory lookup and retain the known classification, as clang's HeaderSearch does.
+            if (search_length != BUSTER_PP_NONE)
+            {
+                pp->files[result].system = system;
+            }
             done = true;
         }
         else
@@ -1245,7 +1251,8 @@ static uint32_t pp_relex_end(uint32_t refine_flags, const PPFileData* data, uint
         uint8_t* kinds = arena_push(scratch.arena, capacity, 64);
         uint32_t* starts = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
         uint32_t* ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
-        const int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(data->bytes + from, length, kinds, starts, ends, refine_flags) : 0;
+        const int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(data->bytes + from, length, kinds, starts, ends,
+                                                                                       refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) : 0;
         inside = count > 0 && pp_is_unterminated_comment(data->bytes + from, kinds[count - 1], starts[count - 1]);
         from = inside ? pp_skip_comment(&lexer, from + starts[count - 1]) : from;
         result = inside ? pp_line_end(&lexer, from) : result;
@@ -3070,6 +3077,42 @@ static __attribute__((noinline, cold)) void pp_diagnose_ucn(Preprocessor* pp, co
     }
 }
 
+// A decoded UCN retained inside an identifier or pp-number by semantic recovery (#1447), with its entire spelling
+// removed by Clang's fix-it. File preparation keeps its byte range; skipped groups and raw directives never call it.
+static __attribute__((noinline, cold)) void pp_diagnose_identifier_ucn(Preprocessor* pp, const PPFileData* data, uint32_t offset, uint32_t location)
+{
+    const ScalarLexer lexer = pp_file_lexer(pp->refine_flags, data);
+    uint64_t end = offset;
+    uint32_t value = 0;
+    if (read_ucn(&lexer, offset, &end, &value))
+    {
+        const uint32_t saved_ranges = pp->diagnostic_range_count;
+        const uint32_t saved_fixits = pp->diagnostic_fixit_count;
+        const uint32_t length = (uint32_t)(end - offset);
+        // read_ucn returns physical byte offsets, including splices. Spelling-offset ranges skip those bytes again
+        // and would highlight the following identifier character on the last physical line.
+        const PPDiagnosticRange range = { .begin = location, .end = location + length - 1, .end_length = 1 };
+        if (saved_ranges < BUSTER_PP_DIAGNOSTIC_RANGES)
+        {
+            pp->diagnostic_ranges[pp->diagnostic_range_count++] = range;
+        }
+        if (saved_fixits < BUSTER_PP_DIAGNOSTIC_FIXITS)
+        {
+            // Clang's removal adjustment inserts one space when the remaining physical bytes would join ASCII
+            // identifier characters. A terminal UCN, a following UCN or a UTF-8 byte needs only the deletion.
+            const int32_t before = offset != 0 ? data->bytes[offset - 1] : 0;
+            const int32_t after = end < data->length ? data->bytes[end] : 0;
+            const bool dollars = !pp_dollar_punctuation(&pp->options);
+            const bool separate = (is_ascii_identifier_continue(before) || (dollars && before == '$')) &&
+                                  (is_ascii_identifier_continue(after) || (dollars && after == '$'));
+            pp->diagnostic_fixits[pp->diagnostic_fixit_count++] = (PPDiagnosticFixIt){ .range = range, .text = separate ? " " : "" };
+        }
+        pp_diagnose(pp, PP_SEVERITY_ERROR, location, "character <U+%04X> not allowed in an identifier", value);
+        pp->diagnostic_range_count = saved_ranges;
+        pp->diagnostic_fixit_count = saved_fixits;
+    }
+}
+
 // The diagnostics of a named UCN that starts a token (BUSTER_PP_NAMED_UCN_ERROR), whose backslash is byte `offset` of
 // `data`, at `base`: as clang's tryReadNamedUCN, a name that isn't exactly Unicode's is an error at the name, with a note
 // where it is one loosely, whose character clang reads it as; then as tryReadUCN, that character (or the exact name's)
@@ -3131,11 +3174,20 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* 
     }
 }
 
+typedef enum PPRawErrorUse
+{
+    PP_RAW_ACTIVE,
+    PP_RAW_SKIPPED,
+    PP_RAW_ARGUMENT,
+} PPRawErrorUse;
+
 // Read only the exceptional errors in this consumed file-token range. Macro definitions diagnose once when read,
 // never each time expanded. A skipped range takes only hard errors of a decoded UCN's character: its malformed-name
 // diagnostics and extension warnings stay suppressed. Header queries defer this until their opaque spans are known.
-static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, bool skipped)
+static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, PPRawErrorUse use)
 {
+    const bool skipped = use == PP_RAW_SKIPPED;
+    const bool argument_poison = use == PP_RAW_ARGUMENT && pp->poison_count != 0;
     const PPFileData* data = &pp->datas[context->data];
     uint32_t low = 0;
     uint32_t high = data->raw_error_count;
@@ -3146,9 +3198,17 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
         low = before ? middle + 1 : low;
         high = before ? high : middle;
     }
+    uint32_t unchecked = begin;
     for (uint32_t i = low; i < data->raw_error_count && data->raw_errors[i].token < end; i += 1)
     {
         const PPRawError error = data->raw_errors[i];
+        // A poisoned name before this token diagnoses first. All raw errors on the token
+        // precede checking whether the token itself is a poisoned name.
+        if (argument_poison && unchecked < error.token)
+        {
+            pp_check_poison_range(pp, data, pp->ranges[context->range].base, 0, unchecked, error.token, BUSTER_PP_NONE, false);
+            unchecked = error.token;
+        }
         const uint32_t start = data->starts[error.token];
         bool opaque = false;
         for (const PPOpaqueSpan* span = context->opaque_spans; !opaque && span != 0; span = span->next)
@@ -3164,7 +3224,7 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
             }
             // A UCN's -Wunicode warning is at its token's start, the first of any line splices before its backslash, where clang's
             // lexer starts the token (#1447).
-            const bool spliced = error.kind >= BUSTER_PP_NAMED_UCN_INCOMPLETE && error.kind <= BUSTER_PP_UCN_ERROR;
+            const bool spliced = error.kind >= BUSTER_PP_NAMED_UCN_INCOMPLETE && error.kind <= BUSTER_PP_IDENTIFIER_UCN_ERROR;
             const uint32_t offset = spliced ? pp_start_with_splices(data->bytes, error.offset, (pp->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0) : error.offset;
             const uint32_t location = pp->ranges[context->range].base + offset;
             switch (error.kind)
@@ -3224,11 +3284,18 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                 case BUSTER_PP_UCN_ERROR:
                     pp_diagnose_ucn(pp, data, error.offset, location);
                     break;
+                case BUSTER_PP_IDENTIFIER_UCN_ERROR:
+                    pp_diagnose_identifier_ucn(pp, data, offset, location);
+                    break;
                 case C_RAW_STRING_OK:
                     break;
             }
             pp->diagnostic_position = saved_position;
         }
+    }
+    if (argument_poison)
+    {
+        pp_check_poison_range(pp, data, pp->ranges[context->range].base, 0, unchecked, end, BUSTER_PP_NONE, false);
     }
 }
 
@@ -3236,7 +3303,7 @@ BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context
 {
     if (pp->datas[context->data].raw_error_count != 0)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, false);
+        pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_ACTIVE);
     }
 }
 
@@ -3246,7 +3313,7 @@ BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* conte
 {
     if (pp->datas[context->data].raw_error_count != 0 && begin < end)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, true);
+        pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_SKIPPED);
     }
 }
 
@@ -3774,7 +3841,7 @@ static uint32_t pp_lex_scratch(Preprocessor* pp, uint32_t location, uint32_t len
     uint32_t* ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
     const PPPrepare mode = pp_prepare_config(pp);
     int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(bytes, length, kinds, starts, ends, pp_lex_flags(&mode)) : -1;
-    count = count > 0 ? pp_lex_for_mode(&mode, bytes, length, kinds, starts, ends, (uint32_t)count) : count;
+    count = count > 0 ? pp_lex_for_mode(&mode, bytes, kinds, starts, ends, (uint32_t)count) : count;
     *comment = count > 0 && pp_is_unterminated_comment(bytes, kinds[count - 1], starts[count - 1]);
     count -= *comment;
     uint32_t result = count >= 0 && pp_room(pp, into, (uint32_t)count) ? (uint32_t)count : BUSTER_PP_NONE;
@@ -3882,7 +3949,7 @@ BUSTER_INLINE bool pp_paste_with(Preprocessor* pp, PPToken left, PPToken right, 
             uint32_t* starts = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
             uint32_t* ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
             // Where '$' is punctuation (pp_dollar_punctuation), `$ ## x` gives two tokens.
-            const uint32_t flags = pp->refine_flags | (pp_dollar_punctuation(&pp->options) ? C_TOKENIZER_NO_DOLLARS : 0);
+            const uint32_t flags = (pp->refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) | (pp_dollar_punctuation(&pp->options) ? C_TOKENIZER_NO_DOLLARS : 0);
             const int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(joined, length, kinds, starts, ends, flags) : -1;
             // A prefixed literal the mode doesn't have lexes as two tokens (pp_split_kinds).
             valid = count == 1 && starts[0] == 0 && ends[0] == length && !pp_splits_kind(pp->split_kinds, kinds[0]) &&
@@ -5061,7 +5128,12 @@ static void pp_scan_arguments(const uint8_t* kinds, uint32_t open, uint32_t limi
             if (variadic)
             {
                 const uint32_t room = parameter_count - 1 > separator_count ? parameter_count - 1 - separator_count : 0;
-                top = _pdep_u64(_bzhi_u64(~0ull, room), top);
+                // All separators in a packet fit when at least 64 named parameters remain.
+                // BZHI reads only the low byte of its index, so passing 256 would erase them.
+                if (room < 64)
+                {
+                    top = _pdep_u64(_bzhi_u64(~0ull, room), top);
+                }
             }
             // A loop per argument, not per token.
             overflow = separator_count + (uint32_t)__builtin_popcountll(top) > BUSTER_PP_FAST_SEPARATORS;
@@ -5080,11 +5152,57 @@ static void pp_scan_arguments(const uint8_t* kinds, uint32_t open, uint32_t limi
     scan->close = overflow ? BUSTER_PP_NONE : close;
 }
 
+// Under -C, append the raw spellings that the token reader retains. Each top-level separator starts a record
+// without occupying an argument token. Nested and variadic commas retain their spelling.
+// Adjust each separator by the number of preceding omissions so its new index ends the previous record.
+static uint32_t pp_append_argument_spelling(Preprocessor* pp, const PPFileData* data, uint32_t base, uint32_t begin, uint32_t end, PPScan* scan)
+{
+    uint32_t first = begin;
+    uint32_t dropped = 0;
+    uint32_t separator = 0;
+    for (uint32_t at = begin; at < end;)
+    {
+        const uint32_t count = end - at < 64 ? end - at : 64;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, count);
+        const __m512i kinds = _mm512_and_si512(_mm512_maskz_loadu_epi8(live, data->kinds + at), _mm512_set1_epi8(0x7f));
+        uint64_t candidates = _mm512_mask_cmpeq_epi8_mask(live, kinds, _mm512_set1_epi8(C_TOKEN_UNKNOWN));
+        const uint32_t stop = at + count;
+        while (candidates != 0 || (separator < scan->separator_count && scan->separators[separator] < stop))
+        {
+            const uint32_t possible_comment = candidates ? at + (uint32_t)__builtin_ctzll(candidates) : stop;
+            const uint32_t split = separator < scan->separator_count ? scan->separators[separator] : end;
+            uint32_t position = possible_comment;
+            if (split < possible_comment)
+            {
+                position = split;
+                scan->separators[separator++] -= dropped;
+            }
+            else
+            {
+                candidates &= candidates - 1;
+                if (!pp_comment_token(data->bytes, data->kinds[position], data->starts[position]))
+                {
+                    continue;
+                }
+            }
+            if (first < position)
+            {
+                pp_append_file_tokens(pp, &pp->arguments, data, base, first, position, false);
+            }
+            first = position + 1;
+            dropped += 1;
+        }
+        at += count;
+    }
+    pp_append_file_tokens(pp, &pp->arguments, data, base, first, end, false);
+    return dropped;
+}
+
 // Collects an invocation's arguments when its '(' and ')' are both in the top context's run (pp_scan_arguments): the
 // tokens between the parentheses go to pp->arguments in one copy (the commas between arguments with them, outside every
 // argument's range) and the arguments' records are set, the first of which pp_invoke made. Returns false, having changed
 // nothing, otherwise: pp_invoke then reads the tokens one at a time, through the contexts below and any directive on the
-// way.
+// way. Under -C, pp_collect_comment_arguments collects instead.
 static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, bool variadic, uint32_t parameter_count)
 {
     PPContext* context = &pp->contexts[pp->context_count - 1];
@@ -5107,10 +5225,13 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         if (file)
         {
             const uint32_t base = pp->ranges[context->range].base;
-            pp_read_raw_errors(pp, context, open + 1, close);
+            if (data->raw_error_count != 0)
+            {
+                pp_read_raw_errors_slow(pp, context, open + 1, close, PP_RAW_ARGUMENT);
+            }
             pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
             invocation->expansion_end = base + data->starts[close];
-            if (pp->poison_count != 0)
+            if (pp->poison_count != 0 && data->raw_error_count == 0)
             {
                 pp_check_poison_range(pp, data, base, 0, open + 1, close, BUSTER_PP_NONE, false);
             }
@@ -5137,6 +5258,56 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         }
         pp->argument_record_count = record + 1;
         context->position = close + 1;
+    }
+    return result;
+}
+
+// -C's collector: when the '(' and ')' are both in the top file context's run, the raw tokens go to pp->arguments
+// without the comments -C drops from arguments, and without the separators (pp_append_argument_spelling), and the
+// argument records are set. Returns false, having changed nothing, otherwise (a macro context, raw errors, poisoned
+// identifiers or too little room), and pp_invoke reads the tokens one at a time, as pp_collect_step diagnoses those.
+// Out of line so that the ordinary collector's caller keeps its shape.
+static __attribute__((noinline, cold)) bool pp_collect_comment_arguments(Preprocessor* pp, PPInvocation* invocation, bool variadic, uint32_t parameter_count)
+{
+    PPContext* context = &pp->contexts[pp->context_count - 1];
+    bool result = context->kind == BUSTER_PP_CONTEXT_FILE;
+    if (result)
+    {
+        const PPFileData* data = &pp->datas[context->data];
+        const uint32_t limit = pp_run_limit(data, context);
+        const uint32_t open = context->position;
+        PPScan scan;
+        pp_scan_arguments(data->kinds, open, limit, variadic, parameter_count, &scan);
+        const uint32_t separator_count = scan.separator_count;
+        const uint32_t close = scan.close;
+        result = data->raw_error_count == 0 && pp->poison_count == 0 && close != BUSTER_PP_NONE && close - open <= pp->arguments.capacity - pp->arguments.count &&
+                 pp->argument_record_count + separator_count < (BUSTER_PP_MAX_STACK_TOKENS >> pp->capacity_shift) && pp_room(pp, &pp->arguments, close - open);
+        if (result)
+        {
+            // The first raw token belongs at `at`; pp_append_argument_spelling moves each separator back by the comments
+            // before it, so that it ends the record before it.
+            const uint32_t at = pp->arguments.count;
+            const uint32_t base = pp->ranges[context->range].base;
+            const uint32_t dropped = pp_append_argument_spelling(pp, data, base, open + 1, close, &scan);
+            invocation->expansion_end = base + data->starts[close];
+            PPArgument* records = pp->argument_records;
+            uint32_t record = pp->argument_record_count - 1;
+            for (uint32_t i = 0; i < separator_count; i += 1)
+            {
+                records[record].raw_end = at + scan.separators[i] - (open + 1);
+                record += 1;
+                const uint32_t begin = at + scan.separators[i] - open - 1;
+                records[record] = (PPArgument){ .raw_begin = begin, .raw_end = begin };
+            }
+            records[record].raw_end = at + close - (open + 1) - dropped;
+            if (invocation->history != 0)
+            {
+                pp->history[invocation->history - 1].end = base + data->starts[close];
+                pp->history[invocation->history - 1].end_origin = 0;
+            }
+            pp->argument_record_count = record + 1;
+            context->position = close + 1;
+        }
     }
     return result;
 }
@@ -7466,11 +7637,20 @@ static void pp_invoke(Preprocessor* pp, PPMacroId id, PPToken name)
         pp_diagnose(pp, PP_SEVERITY_FATAL, name.location, "macro expansion nests too deeply");
     }
     valid = valid && pp_new_argument(pp);
-    // -C's arguments drop their comments a token at a time (pp_collect_step).
-    const bool collected = valid && !pp->drop_argument_comments &&
-                           (pp_collect_argument_slice(pp, &invocation, variadic, macro->parameter_count) ||
-                            pp_collect_arguments(pp, &invocation, variadic, macro->parameter_count));
-    const bool finished = collected && pp_finish_simple(pp, &invocation);
+    // -C drops comments from file arguments as it collects them (pp_collect_comment_arguments), and doesn't finish them
+    // early.
+    bool collected = false;
+    bool finished = false;
+    if (BUSTER_UNLIKELY(pp->drop_argument_comments))
+    {
+        collected = valid && pp_collect_comment_arguments(pp, &invocation, variadic, macro->parameter_count);
+    }
+    else
+    {
+        collected = valid && (pp_collect_argument_slice(pp, &invocation, variadic, macro->parameter_count) ||
+                              pp_collect_arguments(pp, &invocation, variadic, macro->parameter_count));
+        finished = collected && pp_finish_simple(pp, &invocation);
+    }
     if (finished)
     {
         pp_macro_used(pp, id);
@@ -9256,7 +9436,7 @@ static bool pp_copy_relexed(Preprocessor* pp, const PPContext* context, uint32_t
     uint32_t* ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
     const PPPrepare mode = pp_prepare_config(pp);
     int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(bytes, length, kinds, starts, ends, pp_lex_flags(&mode)) : -1;
-    count = count > 0 ? pp_lex_for_mode(&mode, bytes, length, kinds, starts, ends, (uint32_t)count) : count;
+    count = count > 0 ? pp_lex_for_mode(&mode, bytes, kinds, starts, ends, (uint32_t)count) : count;
     // An unterminated block comment at their end runs to the file's end (pp_relex_end), which clang's lexer reports where
     // it starts: the file's tokens, which read it as part of a line comment, didn't.
     const bool unterminated = count > 0 && pp_is_unterminated_comment(bytes, kinds[count - 1], starts[count - 1]);
@@ -11697,8 +11877,8 @@ static void pp_pragma_run(Preprocessor* pp, PPPragmaKind kind, const PPTokens* n
         } break;
         case PP_PRAGMA_SYSTEM_HEADER:
         {
-            // The rest of the file is a system header, as are its later inclusions (clang's MarkFileSystemHeader), and the
-            // files it includes; a line note marks where, after the directive, with the presumed line and name kept.
+            // The rest of this inclusion is a system header, as are files it includes. Keep that classification for
+            // absolute lookups; a later directory lookup sets its own level. A line note marks where the change starts.
             const PPContext* context = pp_current_file_context(pp);
             if (file != BUSTER_PP_NONE && file != pp->main_file && context != 0)
             {
@@ -17133,7 +17313,7 @@ static uint32_t pp_print_offsets(const uint32_t* lengths, uint32_t count, uint64
 // those bytes, and the prefetches cost 2-3%. Then, into all 64 lanes of `firsts` and `lasts` (64-byte aligned), a character
 // of the class of each token's first and last: by its kind (pp_print_kind_firsts, pp_print_kind_lasts), and the bytes
 // themselves of the kinds the table doesn't fix, of a bracket or a brace longer than one byte (a digraph) and, where
-// '$' is punctuation, of every identifier, which pp_split_dollars leaves without a '$' there, but the classes don't
+// '$' is punctuation, of every identifier, whose ends the lexer has already found. The classes don't
 // count on that (#649: reading every token's two bytes, and step 2's load of the 128 byte stores, were a third of -P's
 // printing on the 9700X). Returns false, for the general loop to give the chunk's spellings, when a token's location
 // is in no range, the other tokens (identifiers take no range) are in more ranges than that or a spelling is empty.

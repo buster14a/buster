@@ -263,7 +263,7 @@ static ForeignLinkResult foreign_debug_relocate(const ForeignDebugSection* secti
 // section, and fields one after another without overlapping, as assemblers emit them; any other batch, and the last
 // relocations short of a batch, go to the exact path, which reports a failure where the batch has one. Either way the
 // same bytes and records come out, and the same *end (foreign_debug_relocate's), whose check of a taken batch is its
-// first field against the batch before's end.
+// first field against the batch before's end. An empty symbol table makes the first relocation decisive.
 static ForeignLinkResult foreign_debug_relocate_vector(const ForeignDebugSection* section, uint64_t* count, uint64_t* end)
 {
     ForeignLinkResult result = { 0 };
@@ -271,6 +271,23 @@ static ForeignLinkResult foreign_debug_relocate_vector(const ForeignDebugSection
     const Elf64_Shdr header = import_section_header(&input->elf, section->relocation_section);
     const String8 entries = import_section_bytes(&input->elf, &header);
     const uint64_t total = entries.length / sizeof(Elf64_Rela);
+    if (total == 0)
+    {
+        return result;
+    }
+    if (input->symbols.count == 0)
+    {
+        // No index is in range, including zero. The first relocation decides the diagnostic.
+        // Reject an unknown type before testing the symbol index, as for any other object.
+        Elf64_Rela first;
+        memcpy(&first, entries.pointer, sizeof(first));
+        const uint32_t type = ELF64_R_TYPE(first.r_info);
+        uint8_t kind;
+        uint32_t width;
+        const bool known = type == R_X86_64_NONE || foreign_debug_type(type, &kind, &width);
+        return foreign_debug_failure(section, known ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_UNSUPPORTED,
+                                     known ? IMPORT_ERROR_BOUNDS : IMPORT_ERROR_UNSUPPORTED, 0, type);
+    }
     const uint32_t section_kind = EXECUTABLE_SECTION_DEBUG_INFO + section->kind;
     const __m512i tombstone = _mm512_set1_epi64((int64_t)executable_debug_tombstone(section_kind, EXECUTABLE_DEBUG_ABS64));
     const __m512i tombstone32 = _mm512_set1_epi64((int64_t)executable_debug_tombstone(section_kind, EXECUTABLE_DEBUG_ABS32));
@@ -287,8 +304,7 @@ static ForeignLinkResult foreign_debug_relocate_vector(const ForeignDebugSection
     const __m512i base = _mm512_set1_epi64((int64_t)section->base);
     const __m512i value_mask = _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_VALUE_MASK);
     uint64_t i = 0;
-    // A section without symbols has no batch the vector path takes.
-    for (; result.error == FOREIGN_LINK_ERROR_NONE && input->symbols.count != 0 && i + 8 <= total; i += 8)
+    for (; result.error == FOREIGN_LINK_ERROR_NONE && i + 8 <= total; i += 8)
     {
         const uint8_t* at = (const uint8_t*)entries.pointer + i * sizeof(Elf64_Rela);
         const __m512i first = _mm512_loadu_si512(at);
