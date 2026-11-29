@@ -933,8 +933,10 @@ static void branch_sizing_write(X86Instruction* records, const uint32_t* branche
     for (uint64_t k = 0; k < branch_count; k += 1)
     {
         X86Instruction* record = records + branches[k];
-        record->displacement = displacements[k];
-        record->form = (uint16_t)(record->form + (columns->growth[k] != 0));
+        X86Instruction out = *record;
+        out.displacement = displacements[k];
+        out.form += (columns->growth[k] != 0);
+        *record = out;
     }
 }
 
