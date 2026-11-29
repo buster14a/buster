@@ -478,6 +478,7 @@ struct FastIdentTable
     uint32_t va_opt_id;        // __VA_OPT__'s IdentId, a seed's (#3577: a macro body's check)
 
     const uint64_t* waiting;   // the definitions that wait for their names (FastPP.waiting_index), or NULL where none
+    const uint64_t* waiting_bits; // ... a bit for each of their hashes' BUSTER_FWAITING_BITS values (FastPP.waiting_bits)
     uint32_t waiting_mask;     // ... its slots' count less one
 
     FastArena* arena;
@@ -488,6 +489,10 @@ struct FastIdentTable
 // starts with BUSTER_FWAITING_SLOTS and doubles as the definitions reach five eighths of its slots.
 #define BUSTER_FWAITING_SLOTS     1024u
 #define BUSTER_FWAITING_MAX_SLOTS 32768u
+// A name is asked about in the index only where its hash's bit is set among these: 4 KB that stay in the first-level
+// cache, where the index is a line fetched for each name a unit meets for the first time (16,900 of them in a
+// sqlite3.c compile, of which 574 are a waiting definition's).
+#define BUSTER_FWAITING_BITS      32768u
 static bool fast_pp_definition_binds(FastIdentTable* t, uint32_t id, uint32_t index, const uint8_t* text, uint32_t len);
 
 static inline uint64_t fast_hash_ident(const uint8_t* p, uint32_t len)
@@ -713,9 +718,9 @@ static __attribute__((noinline)) FastNameSlot* fast_ident_find(FastIdentTable* t
                 };
                 found = empty;
                 // A name's first use: where a definition waits for it, it is that macro's from here on.
-                if (t->waiting != NULL)
+                const uint32_t tag = (uint32_t)(fast_ident_key_hash(k0, k1) >> 32);
+                if (t->waiting != NULL && ((t->waiting_bits[(tag % BUSTER_FWAITING_BITS) >> 6] >> (tag & 63u)) & 1u) != 0)
                 {
-                    const uint32_t tag = (uint32_t)(fast_ident_key_hash(k0, k1) >> 32);
                     uint32_t place = tag & t->waiting_mask;
                     uint64_t waits = t->waiting[place];
                     while (waits != 0 && !((uint32_t)(waits >> 32) == tag && fast_pp_definition_binds(t, id, (uint32_t)waits, text, len)))
@@ -1775,6 +1780,7 @@ struct FastPP
     // and the definitions in it, and the block a growth copies the entries through.
     uint64_t* waiting_index;
     uint64_t* waiting_spare;
+    uint64_t* waiting_bits;
     uint32_t waiting_slots;
     uint32_t waiting_count;
     // Pass A's buffers (FastScan), a pair for each depth of the include stack, made at a depth's first file; the blocks
@@ -6346,7 +6352,7 @@ static inline void fast_pp_skip_to_eol(FastPP* pp, FastIncludeFile* f)
 
 // An object-like macro's one-token body (no '#' or '##'), pre-encoded as the output's (kind, data), so that fast_pp_drain
 // replaces the macro's name in place: its fast_mode, 1, or 0 where the token needs the general path (a floating
-// literal, a prefixed string). fast_pp_handle_define's and fast_pp_simple_defines's.
+// literal, a prefixed string). The reader's definitions' and the plain ones' (fast_pp_plain_macro).
 static inline uint8_t fast_pp_one_token_mode(FastPP* pp, FastTok bt, uint8_t* out_kind, uint32_t* out_data)
 {
     uint8_t fmode = 0;
@@ -7832,7 +7838,9 @@ static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
                 uint32_t mask = pp->waiting_slots - 1u;
                 uint32_t slot = tag & mask;
                 bool twice = false;
-                while (index[slot] != 0 && !twice)
+                // (A name whose hash's bit is clear waits nowhere.)
+                const bool maybe = ((pp->waiting_bits[(tag % BUSTER_FWAITING_BITS) >> 6] >> (tag & 63u)) & 1u) != 0;
+                while (maybe && index[slot] != 0 && !twice)
                 {
                     const uint8_t* const other = pp->macro_texts[(uint32_t)index[slot]].text;
                     twice = (uint32_t)(index[slot] >> 32) == tag && memcmp(other - length, name, length) == 0 && (fast_char_class[other[-(ptrdiff_t)length - 1]] & 1u) == 0;
@@ -7851,9 +7859,11 @@ static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
                     const uint32_t macro = ++pp->macro_count;
                     pp->macro_texts[macro] = (FastMacroText){ .text = text + at, .length = (uint32_t)(line_end - at), .name = pp->in_predefines ? BUSTER_FWAITING_PREDEFINED : 0u };
                     index[slot] = ((uint64_t)tag << 32) | macro;
+                    pp->waiting_bits[(tag % BUSTER_FWAITING_BITS) >> 6] |= UINT64_C(1) << (tag & 63u);
                     pp->waiting_count += 1u;
                     // (The names' table asks the index from the first definition on: the next line's may be its name.)
                     pp->idents.waiting = index;
+                    pp->idents.waiting_bits = pp->waiting_bits;
                     pp->idents.waiting_mask = mask;
                     lines += newlines + 1u;
                     p = text + line_end + 1u;
@@ -7943,11 +7953,11 @@ static const FastIfOperator fast_if_operators[128] = {
 static inline bool fast_pp_definition_waits(const FastPP* pp, uint64_t hash, const uint8_t* text, uint32_t len)
 {
     bool waits = false;
-    if (pp->idents.waiting != NULL)
+    const uint32_t tag = (uint32_t)(hash >> 32);
+    if (pp->idents.waiting != NULL && ((pp->idents.waiting_bits[(tag % BUSTER_FWAITING_BITS) >> 6] >> (tag & 63u)) & 1u) != 0)
     {
         const uint64_t* const index = pp->idents.waiting;
         const uint32_t mask = pp->idents.waiting_mask;
-        const uint32_t tag = (uint32_t)(hash >> 32);
         uint32_t slot = tag & mask;
         while (index[slot] != 0 && !waits)
         {
@@ -8630,7 +8640,8 @@ static bool fast_pp_init(FastPP* pp, FastArena* arena, FastArena* scratch, bool 
         pp->unread_directives = (uint32_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FSCAN_DIRECTIVES * sizeof(uint32_t), 64);
         pp->waiting_index = (uint64_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FWAITING_MAX_SLOTS * sizeof(uint64_t), 64);
         pp->waiting_spare = (uint64_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FWAITING_MAX_SLOTS / 2u * sizeof(uint64_t), 64);
-        pp->waiting_slots = pp->waiting_index != NULL && pp->waiting_spare != NULL ? BUSTER_FWAITING_SLOTS : 0u;
+        pp->waiting_bits = (uint64_t*)fast_arena_alloc(scratch, BUSTER_FWAITING_BITS / 8u, 64);
+        pp->waiting_slots = pp->waiting_index != NULL && pp->waiting_spare != NULL && pp->waiting_bits != NULL ? BUSTER_FWAITING_SLOTS : 0u;
 
         ok = pp->out_kind != NULL && pp->out_data != NULL && pp->num_pool != NULL && pp->lit_bytes != NULL &&
              pp->lit_slices != NULL && pp->lit_coded != NULL && pp->macros != NULL && pp->macro_texts != NULL && pp->macro_toks != NULL && pp->macro_params != NULL &&

@@ -7378,10 +7378,11 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
-    // #3592: `#define NAME BODY` lines whose body is one token, which fast_pp_simple_defines defines without the
-    // directive reader: a decimal, an octal, a hexadecimal, a suffixed and a 33-bit number, an identifier, a keyword and a
-    // plain string, each defined again the same; and lines it leaves to the reader, which must mean the same: two blanks,
-    // a comment or a blank after the token, an escaped string, a character constant.
+    // #3592: `#define NAME BODY` lines whose body is one token, defined from the line's bytes without the directive
+    // reader (fast_pp_define_plain; where the line waits for its name, fast_pp_macro_plain at the first use): a decimal,
+    // an octal, a hexadecimal, a suffixed and a 33-bit number, an identifier, a keyword and a plain string, each defined
+    // again the same; and lines the reader takes, which must mean the same: an escaped string, a character constant.
+    // Two blanks, a comment or a blank after the token are the bytes' too.
     static const char one_token_source[] =
         "#define A 7\n#define B 010\n#define C 0x1F\n#define D 4294967296\n#define E 5u\n#define F A\n#define G int\n"
         "#define H 123456789\n#define S \"abc\"\n#define F A\n#define G int\n#define S \"abc\"\n#define C 0x1F\n"
