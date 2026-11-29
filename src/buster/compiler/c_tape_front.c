@@ -1723,17 +1723,16 @@ static const uint8_t front_iota[64] = {
     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 };
 
-// Bit i of the result: the XOR of the argument's bits 0 to i.
-static inline uint64_t front_prefix_xor(uint64_t bits)
+// The mask of the bytes inside block comments, from where comments open (`ups`), where they stop (`downs`) and
+// whether one is open at the block's start (`inside`, 0 or 1): a subtraction. Between an up and the down after it
+// the difference has ones, as a prefix XOR of the two would, and a borrow runs past the block's end from a comment
+// that stays open; an up and a down at one place cancel. Where the two don't alternate (a `/*` inside a comment, a
+// `*/` outside one) the mask is right below the first such place and that place is found from it as it is from a
+// prefix XOR's, which is all its users rely on (400,000 random blocks agree, tape-path-3743's record). A prefix
+// XOR by a carry-less multiply is not in host_isa.h's set, and by shifts it is twelve operations in a row.
+static inline uint64_t front_comment_mask(uint64_t ups, uint64_t downs, uint64_t inside)
 {
-    // (By shifts, not a carry-less multiply by all ones: PCLMULQDQ is not in host_isa.h's set.)
-    bits ^= bits << 1;
-    bits ^= bits << 2;
-    bits ^= bits << 4;
-    bits ^= bits << 8;
-    bits ^= bits << 16;
-    bits ^= bits << 32;
-    return bits;
+    return downs - ups - inside;
 }
 
 // The places of `mask`'s bits (`base` is the block's place) appended to a list of places: its new count. The list has
@@ -1936,7 +1935,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 {
                     closes = closes_all & ~(opens << 1);
                     const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
-                    comment = front_prefix_xor(toggles) ^ carry.in_comment;
+                    comment = front_comment_mask(opens, (closes << 2) | carry.comment_off, carry.in_comment & 1u);
                     const uint64_t before = comment ^ toggles;
                     const uint64_t irregular = (opens & before) | (closes & ~before) | (spliced_stars & comment);
                     irregular_at = irregular != 0 ? (uint32_t)_tzcnt_u64(irregular) : 64u;
@@ -4816,7 +4815,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
             {
                 const uint64_t closes = closes_all & ~(opens << 1);
                 const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
-                const uint64_t comment = front_prefix_xor(toggles) ^ carry.in_comment;
+                const uint64_t comment = front_comment_mask(opens, (closes << 2) | carry.comment_off, carry.in_comment & 1u);
                 const uint64_t before = comment ^ toggles;
                 // (A comment that opens right where another ends is plain: their toggles at that place cancel.)
                 const uint64_t irregular = (opens & before & ~((closes << 2) | carry.comment_off)) | (closes & ~before);
