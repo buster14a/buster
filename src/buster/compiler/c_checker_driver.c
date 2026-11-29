@@ -8398,13 +8398,34 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         uint32_t depth = 0;
         uint32_t node = token;
         bool valid = token < count && edits[token] != CHECK_DRIVER_EDIT_KEEP;
-        while (valid && parser->tree.roles[node] != PARSE_ROLE_TERMINATOR)
+        // The statement expressions whose last statement the path leaves, each its last statement's `;` (#1447): clang has
+        // built their earlier statements, whose warnings it gives before the error.
+        enum { CHECK_DRIVER_OPERAND_VALUES = 8 };
+        uint32_t values[CHECK_DRIVER_OPERAND_VALUES];
+        uint32_t value_count = 0;
+        bool climbing = valid;
+        while (climbing)
         {
-            valid = depth < CHECK_DRIVER_OPERAND_DEPTH && (node == token || check_driver_operand_path_role(parser->tree.roles[node], parser->tokens.kinds[node]));
-            path[depth < CHECK_DRIVER_OPERAND_DEPTH ? depth : 0] = node;
-            depth += valid;
-            node = parser->tree.parents[node];
-            valid = valid && node < count;
+            while (valid && parser->tree.roles[node] != PARSE_ROLE_TERMINATOR)
+            {
+                valid = depth < CHECK_DRIVER_OPERAND_DEPTH && (node == token || check_driver_operand_path_role(parser->tree.roles[node], parser->tokens.kinds[node]));
+                path[depth < CHECK_DRIVER_OPERAND_DEPTH ? depth : 0] = node;
+                depth += valid;
+                node = parser->tree.parents[node];
+                valid = valid && node < count;
+            }
+            // A statement expression's last statement, `(` `{` … `;` `}` `)`, whose value the expression around it reads:
+            // the path goes on from its `)`.
+            const uint32_t block = valid ? parser->tree.parents[node] : BUSTER_CHECK_NONE;
+            const uint32_t group = block < count && block == node + 1 && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK ? parser->tree.parents[block] :
+                                   BUSTER_CHECK_NONE;
+            const uint32_t brace = group < count && group == block + 1 ? check_driver_child_before(parser, block, PARSE_ROLE_OPEN_BLOCK, 0, node) : BUSTER_CHECK_NONE;
+            const bool value = brace != BUSTER_CHECK_NONE && brace > 0 && parser->tree.roles[group] == PARSE_ROLE_CLOSE_GROUP &&
+                               parser->tree.roles[brace - 1] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[brace - 1] == group;
+            climbing = value && value_count < CHECK_DRIVER_OPERAND_VALUES;
+            values[value_count < CHECK_DRIVER_OPERAND_VALUES ? value_count : 0] = node;
+            value_count += climbing;
+            node = climbing ? group : node;
         }
         // The statement: its `;`, the block's last token, whose first token is the block's, left out from there to here.
         const uint32_t terminator = node;
@@ -8451,6 +8472,48 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                 depth += valid;
             }
         }
+        // A statement expression's earlier statements on the path (`values`), each kept whole where it is an expression
+        // statement or a declaration, of no braces or jump, and every name it uses is declared before the statement
+        // expression or by an earlier statement kept: its tokens are OPERAND alone, which the view keeps as they are. (The
+        // left-out error counts in the view's `{` `}` that holds them, so their unused locals stay quiet, as clang's.) Not a
+        // declaration whose specifiers name a typedef, whose sugar the view's reading of it doesn't keep.
+        for (uint32_t v = 0; valid && v < value_count; v += 1)
+        {
+            const uint32_t block = parser->tree.parents[values[v]];
+            const uint32_t open = check_driver_subtree_start(parser, low, parser->tree.parents[block]);
+            const uint32_t brace = check_driver_child_before(parser, block, PARSE_ROLE_OPEN_BLOCK, 0, values[v]);
+            for (uint32_t statement = brace + 1; statement < values[v]; statement += 1)
+            {
+                const uint32_t first = statement;
+                uint32_t last = statement;
+                while (last < values[v] && parser->tree.parents[last] != block)
+                {
+                    last += 1;
+                }
+                bool clean = parser->tree.roles[last] == PARSE_ROLE_TERMINATOR && last > first;
+                for (uint32_t at = first; clean && at <= last; at += 1)
+                {
+                    const uint8_t kind = parser->tokens.kinds[at];
+                    const uint8_t role = parser->tree.roles[at];
+                    const uint32_t declaration = kind == PARSE_KIND_IDENTIFIER && input->declarations != NULL ? input->declarations[at] : BUSTER_CHECK_NONE;
+                    const bool declared = declaration < open || declaration == at ||
+                                          (declaration < count && declaration > open && (casts[declaration] & CHECK_DRIVER_CAST_OPERAND) != 0);
+                    clean = errors[at] == 0 && (casts[at] & CHECK_DRIVER_CAST_OPERAND) == 0 && kind != PARSE_KIND_L_BRACE && kind != PARSE_KIND_GOTO &&
+                            kind != PARSE_KIND_RETURN && kind != PARSE_KIND_BREAK && kind != PARSE_KIND_CONTINUE && kind != PARSE_KIND_CASE &&
+                            kind != PARSE_KIND_DEFAULT && role != PARSE_ROLE_LABEL && (kind != PARSE_KIND_IDENTIFIER || role == PARSE_ROLE_MEMBER || declared) &&
+                            (kind != PARSE_KIND_IDENTIFIER || !check_driver_specifier_role(role));
+                }
+                for (uint32_t at = first; clean && at <= last; at += 1)
+                {
+                    casts[at] |= CHECK_DRIVER_CAST_OPERAND;
+                }
+                kept |= clean;
+                statement = last;
+            }
+        }
+        // The outermost statement expression the path leaves: its first token (else the statement's end).
+        const uint32_t scoped = valid && value_count != 0 ?
+                                check_driver_subtree_start(parser, low, parser->tree.parents[parser->tree.parents[values[value_count - 1]]]) : terminator;
         // The children of the path's nodes that are off it, in source order: each a subtree [first, child].
         for (uint32_t child = low; valid && child < terminator; child += 1)
         {
@@ -8473,7 +8536,13 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                 bool clean = (casts[first] & CHECK_DRIVER_CAST_OPERAND) == 0;
                 for (uint32_t at = first; clean && at <= last; at += 1)
                 {
-                    clean = errors[at] == 0 && (casts[at] & CHECK_DRIVER_CAST_OPERAND) == 0;
+                    // (Inside a statement expression the path leaves, not one of its names: the view leaves its declarations
+                    // out, and the operand is kept outside it.)
+                    const uint32_t declaration = child > scoped && parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER && parser->tree.roles[at] != PARSE_ROLE_MEMBER &&
+                                                 input->declarations != NULL ? input->declarations[at] : BUSTER_CHECK_NONE;
+                    clean = errors[at] == 0 && (casts[at] & CHECK_DRIVER_CAST_OPERAND) == 0 &&
+                            (declaration == BUSTER_CHECK_NONE || declaration < scoped || (declaration >= first && declaration <= last) ||
+                             (declaration < count && (casts[declaration] & CHECK_DRIVER_CAST_OPERAND) != 0));
                 }
                 for (uint32_t at = first; clean && at <= last; at += 1)
                 {

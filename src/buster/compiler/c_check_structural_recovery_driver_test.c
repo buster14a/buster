@@ -236,6 +236,20 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "int x(struct T t) { return t.a; }\n"
         "struct S { int a; } g;\n"
         "int calls(void) { int unused; return g.b; }\n",
+        // A statement expression's earlier statements, where its value's error leaves its expression statement out (#1447):
+        // clang has built them and gives their warnings before the error, as the view keeps them whole; a declaration
+        // among them too, its unused local quiet, and a nested statement expression's.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "int f(int x, int y)\n"
+        "{\n"
+        "    x = ({ printf(\"%d\", 1.5); x = x; s.b; });\n"
+        "    y = ({ int t = 1; t = t; y = y; t + s.b; });\n"
+        "    x = ({ x; s.b; }) + (y = y);\n"
+        "    y = 1 + ({ int q = 2; ({ x = x; q + s.b; }); });\n"
+        "    y = ({ static int k; int unused2; k = k; s.b; });\n"
+        "    return x << 40;\n"
+        "}\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };
