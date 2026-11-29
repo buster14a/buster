@@ -340,6 +340,7 @@ struct TapeFront
     FrontSink paste;
     uint32_t* name_places;     // a lexer call's names: each one's start and end in the text, a pair
     uint32_t* number_places;   // and its numbers'
+    uint32_t* missed_names;    // the names of a call that weren't in their slots' pair, for the pass after the lookups
     uint32_t* word_tokens;     // the tokens of the names, in order,
     uint32_t* number_tokens;   // and of the numbers
     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
@@ -1778,7 +1779,8 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
         F->number_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
         F->word_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
-        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
+        F->missed_names = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && F->missed_names != NULL && capacity < (UINT64_C(1) << 30);
         F->word_capacity = ok ? (uint32_t)capacity : 0;
     }
     return ok;
@@ -2209,6 +2211,11 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         const TapeSlot* slots = idents->slots;
         const uint8_t* const name_bytes = idents->bytes;
         uint32_t slot_mask = idents->mask;
+        // The lookups, with no branch on what a name is: a name is in its hash's pair of slots (one cache line), with
+        // its tail of up to 16 more bytes in the table's bytes, or it goes to the list for the pass below. So the
+        // lookups of several names run at once, each waiting for its own slot's line alone.
+        uint32_t* const missed = F->missed_names;
+        uint32_t missed_count = 0;
         for (uint32_t k = 0; k < name_tokens; k += 1)
         {
             const uint8_t* const q = text + names[k * 2u];
@@ -2216,25 +2223,51 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint32_t index = word_tokens[k];
             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
             const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
-            // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
             const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
-            const TapeSlot* slot = pair + (differs_first != 0);
-            bool found = (differs_first == 0) | (differs_second == 0);
-            if (__builtin_expect(length > 16u, 0))
+            const TapeSlot* const slot = pair + (differs_first != 0);
+            // A name of 17 to 32 bytes: its tail against the slot's name's. (A shorter one compares nothing, and
+            // reads its own text for it, not the table's bytes.)
+            // (By masks, not by `?:`: the compiler makes a branch of that, and one name in ten is this long.)
+            const uint64_t longer = UINT64_C(0) - (uint64_t)(length > 16u);
+            const uint32_t over = (length - 16u) & (uint32_t)longer;
+            const uintptr_t tail_text = (uintptr_t)(q + 16);
+            const uintptr_t tail_table = (uintptr_t)(name_bytes + slot->text + 16u);
+            const uint8_t* const tail = (const uint8_t*)(tail_text ^ ((tail_text ^ tail_table) & longer));
+            const uint32_t tail_differs = (uint32_t)_mm_mask_cmpneq_epi8_mask((__mmask16)_bzhi_u32(0xffffu, over), _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)tail));
+            const bool found = (((differs_first == 0) | (differs_second == 0)) & (tail_differs == 0) & (length <= 32u)) != 0;
+            uint32_t slot_kind = slot->kind;
+            uint32_t slot_data = slot->data;
+            if (line_mode)
             {
-                // A name of 17 to 32 bytes: its tail against the slot's name's, 16 bytes at most.
-                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length - 16u);
-                found = found && length <= 32u && _mm_mask_cmpneq_epi8_mask(rest, _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)(name_bytes + slot->text + 16u))) == 0;
+                slot_data = slot->id;
+                if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
+                {
+                    slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
+                }
             }
-            if (__builtin_expect(!found, 0))
+            kinds[index] = (uint8_t)slot_kind;
+            data[index] = slot_data;
+            missed[missed_count] = k;
+            missed_count += found ? 0u : 1u;
+        }
+        // The names that weren't there, in the text's order (so a new name's number doesn't depend on this split): one
+        // that found its pair full went on to the next free slot, so the slots after the pair are looked at, up to a
+        // free one; a new name, or one longer than a slot's 16 bytes, is the table's to find or add.
+        for (uint32_t m = 0; m < missed_count; m += 1)
+        {
+            const uint32_t k = missed[m];
+            const uint8_t* const q = text + names[k * 2u];
+            const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
+            const uint32_t index = word_tokens[k];
+            const TapeSlot* slot = NULL;
+            if (length <= 16u)
             {
-                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
-                // free one. A new name, or one longer than a slot's 16 bytes, is the table's to find or add.
+                const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
+                const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
                 uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
-                slot = NULL;
-                while (length <= 16u && slot == NULL && slots[near].id != 0)
+                while (slot == NULL && slots[near].id != 0)
                 {
                     if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length)
                     {
@@ -2242,15 +2275,15 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     }
                     near = (near + 1u) & slot_mask;
                 }
+            }
+            if (slot == NULL)
+            {
+                slot = front_ident_slow(F, q, length);
+                slots = idents->slots;
+                slot_mask = idents->mask;
                 if (slot == NULL)
                 {
-                    slot = front_ident_slow(F, q, length);
-                    slots = idents->slots;
-                    slot_mask = idents->mask;
-                    if (slot == NULL)
-                    {
-                        slot = slots;
-                    }
+                    slot = slots;
                 }
             }
             uint32_t slot_kind = slot->kind;
