@@ -56,6 +56,53 @@ static void check_test_raw_string_packets(CheckTest* test, uint8_t* limit, Arena
     }
 }
 
+// An ordinary raw token adopts its group's wide encoding, even when the prefixed token follows it.
+static void check_test_raw_wide_packets(CheckTest* test, uint8_t* limit, Arena* arena)
+{
+    static const uint8_t source[] = { 0xc2, 0xa2, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80, 0xf4, 0x8f, 0xbf, 0xbf };
+    static const uint8_t utf16[] = { 0xa2, 0, 0xac, 0x20, 0x3d, 0xd8, 0, 0xde, 0xff, 0xdb, 0xff, 0xdf, 0, 0 };
+    static const uint8_t utf32[] = { 0xa2, 0, 0, 0, 0xac, 0x20, 0, 0, 0, 0xf6, 1, 0, 0xff, 0xff, 0x10, 0, 0, 0, 0, 0 };
+    static const uint8_t prefixes[][4] = { "u\"\"", "U\"\"", "L\"\"" };
+    const TypeId types[] = { BUSTER_TYPE_USHORT, BUSTER_TYPE_UINT, BUSTER_TYPE_INT };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(types); k += 1)
+    {
+        const uint32_t width = k == 0 ? 2 : 4;
+        const uint8_t* tail = k == 0 ? utf16 : utf32;
+        const uint32_t tail_bytes = k == 0 ? sizeof(utf16) : sizeof(utf32);
+        uint8_t expected[65 * 4 + sizeof(utf32)] = { 0 };
+        for (uint32_t offset = 0; offset <= 65; offset += 1)
+        {
+            const uint32_t length = 4 + offset + sizeof(source) + 3;
+            uint8_t* spelling = limit - length;
+            memcpy(spelling, "R\"z(", 4);
+            memset(spelling + 4, 'q', offset);
+            memcpy(spelling + 4 + offset, source, sizeof(source));
+            memcpy(limit - 3, ")z\"", 3);
+            memset(expected, 0, offset * width);
+            for (uint32_t i = 0; i < offset; i += 1)
+            {
+                expected[i * width] = 'q';
+            }
+            memcpy(expected + offset * width, tail, tail_bytes);
+            const uint32_t bytes = offset * width + tail_bytes;
+            const uint32_t raw = offset & 1;
+            CheckStringPart parts[2];
+            parts[raw] = (CheckStringPart){ .bytes = spelling, .length = length };
+            parts[1 - raw] = (CheckStringPart){ .bytes = prefixes[k], .length = 3 };
+            const uint64_t mark = arena->length;
+            const CheckStringLiteral literal = check_literal_strings(parts, 2, true, arena);
+            check_test_expect(test, literal.valid && !literal.utf8 && literal.element_type == types[k] && literal.byte_count == bytes && literal.unit_count == bytes / width &&
+                                    memcmp(literal.bytes, expected, bytes) == 0, "wide raw groups encode complete code points and preserve surrogate pairs at packet boundaries");
+            arena_pop_to(arena, mark);
+            // The second byte of U+10FFFF now takes it beyond the Unicode limit.
+            limit[-6] = 0x90;
+            const CheckStringLiteral broken = check_literal_strings(parts, 2, true, arena);
+            check_test_expect(test, !broken.valid && !broken.resource && broken.failed_part == raw && arena->length == mark, "invalid wide raw input names its part without allocating");
+            arena_pop_to(arena, mark);
+        }
+    }
+}
+
 static void check_test_string_literals(CheckTest* test, const char* clang)
 {
     const CheckExtraStringFixture fixtures[] = {
@@ -222,6 +269,7 @@ static void check_test_string_literals(CheckTest* test, const char* clang)
     if (guarded)
     {
         check_test_raw_string_packets(test, mapping + page, &arena);
+        check_test_raw_wide_packets(test, mapping + page, &arena);
     }
     for (uint32_t length = 0; guarded && length <= 33; length += 1)
     {
