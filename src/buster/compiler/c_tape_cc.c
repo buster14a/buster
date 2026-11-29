@@ -2260,6 +2260,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 
 // The whole unit compiled into `compiled`, its object's layout made. False where the unit leaves the path, the
 // reason at tape->bail.
+#ifdef BUSTER_TAPE_DEBUG_STATS
+static const TapeCC* tape_cc_debug_last;   // a harness's view of the tables' sizes after a compile
+#endif
+
 static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* request, TapeCompiled* compiled)
 {
     TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
@@ -2300,6 +2304,9 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
             }
         }
         compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
+#ifdef BUSTER_TAPE_DEBUG_STATS
+        tape_cc_debug_last = cc;
+#endif
         if (cc->bail == NULL && tape->bail != NULL)
         {
             cc->bail = tape->bail;

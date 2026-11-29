@@ -1115,6 +1115,13 @@ static TapeConst tape_const_binary(uint32_t token, TapeConst a, TapeConst b)
     r.is_wide = shift ? a.is_wide : (uint8_t)(a.is_wide | b.is_wide);
     r.is_unsigned = shift ? a.is_unsigned : (uint8_t)((a.is_unsigned && (a.is_wide || !b.is_wide)) || (b.is_unsigned && (b.is_wide || !a.is_wide)));
     const bool u = r.is_unsigned != 0;
+    if (!shift && u && !r.is_wide)
+    {
+        // Both operands as unsigned int: a negative int's sign bits past 32 would otherwise decide a comparison, a
+        // division or a remainder (-2147483647 < -32767u, -1 / 2u).
+        a.value = (int64_t)(uint32_t)a.value;
+        b.value = (int64_t)(uint32_t)b.value;
+    }
     const uint64_t x = (uint64_t)a.value;
     const uint64_t y = (uint64_t)b.value;
     uint64_t v = 0;

@@ -844,24 +844,26 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                             tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
                             tape_cc_release(cc, v);
                         }
-                        const uint32_t size = tape_cc_size(cc, v->type);
+                        // Whole eightbytes: the object is 8 or 16 bytes, or the copy made for it above is 16. (A load
+                        // sized by what is left of the record, 4 bytes under 8, lost the bytes past them: a 13-byte
+                        // record's last.)
                         if (first_xmm)
                         {
-                            tape_x_rb(cc, (size >= 8u ? 0x10u | BUSTER_TAPE_X_F2 : 0x10u | BUSTER_TAPE_X_F3) | BUSTER_TAPE_X_0F, place->reg, TAPE_R11, 0);
+                            tape_x_rb(cc, 0x10u | BUSTER_TAPE_X_F2 | BUSTER_TAPE_X_0F, place->reg, TAPE_R11, 0);
                         }
                         else
                         {
-                            tape_x_rb(cc, size >= 8u ? 0x8bu | BUSTER_TAPE_X_W : 0x8bu, place->reg, TAPE_R11, 0);
+                            tape_x_rb(cc, 0x8bu | BUSTER_TAPE_X_W, place->reg, TAPE_R11, 0);
                         }
                         if (place->reg2 != 0xff)
                         {
                             if (second_xmm)
                             {
-                                tape_x_rb(cc, (size >= 16u ? 0x10u | BUSTER_TAPE_X_F2 : 0x10u | BUSTER_TAPE_X_F3) | BUSTER_TAPE_X_0F, place->reg2, TAPE_R11, 8);
+                                tape_x_rb(cc, 0x10u | BUSTER_TAPE_X_F2 | BUSTER_TAPE_X_0F, place->reg2, TAPE_R11, 8);
                             }
                             else
                             {
-                                tape_x_rb(cc, size >= 16u ? 0x8bu | BUSTER_TAPE_X_W : 0x8bu, place->reg2, TAPE_R11, 8);
+                                tape_x_rb(cc, 0x8bu | BUSTER_TAPE_X_W, place->reg2, TAPE_R11, 8);
                             }
                         }
                         placed = true;
@@ -876,7 +878,20 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
                     progressed = true;
                 }
             }
-            if (!progressed)
+            if (!progressed && cc->dead != 0)
+            {
+                // In code that isn't kept a spill moves nothing (the registers are only lent, tape_cc_spill_value),
+                // so the cycle would stay for ever. The waiting arguments are this call's own, made in the same
+                // unkept code (a call's parentheses close inside it or outside it): they are dropped.
+                for (uint64_t rest = pending; rest != 0; rest &= rest - 1u)
+                {
+                    const uint32_t i = (uint32_t)__builtin_ctzll(rest);
+                    tape_cc_release(cc, args + i);
+                    args[i].kind = TAPE_VALUE_VOID;
+                }
+                pending = 0;
+            }
+            else if (!progressed)
             {
                 // A cycle: the first waiting value that holds a register gives it up.
                 bool broken = false;
@@ -1331,6 +1346,66 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
 // ---------------------------------------------------------------------------------------------------------------------
 // Operators.
 
+// A conditional whose condition is a constant: the arm that is its value, `v`, converted to the type the two arms
+// make together (`(0 ? 1u : i)` is an unsigned int, `(1 ? f : 3)` a float). The other arm's code isn't kept; its
+// decayed type, class and whether it was a null pointer constant are.
+static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, TapeValue* v, uint32_t other_type, uint32_t other_class, bool other_null)
+{
+    const uint32_t arithmetic = BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT;
+    const uint32_t cls = tape_cc_decay(cc, v);
+    if (cls == TAPE_CLASS_VOID || other_class == TAPE_CLASS_VOID)
+    {
+        if (cls != TAPE_CLASS_VOID)
+        {
+            tape_cc_discard(cc, v);
+            *v = (TapeValue){ .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+        }
+    }
+    else if (tape_class_in(cls, arithmetic) && tape_class_in(other_class, arithmetic))
+    {
+        uint32_t result = TAPE_CLASS_F64;
+        if (cls != TAPE_CLASS_F64 && other_class != TAPE_CLASS_F64)
+        {
+            const uint32_t pa = tape_class_promote(cls);
+            const uint32_t pb = tape_class_promote(other_class);
+            result = cls == TAPE_CLASS_F32 || other_class == TAPE_CLASS_F32 ? (uint32_t)TAPE_CLASS_F32 : (pa > pb ? pa : pb);
+        }
+        if (result != cls)
+        {
+            if (v->kind == TAPE_VALUE_FLAGS)
+            {
+                tape_cc_flags_to_reg(cc, v);
+            }
+            tape_cc_convert(cc, v, cls, tape_class_types[result]);
+        }
+    }
+    else if (cls == TAPE_CLASS_PTR && other_class == TAPE_CLASS_PTR)
+    {
+        // As where the condition isn't constant: a null pointer constant takes the other arm's type; a pointer to
+        // void makes the result one; both arms' qualifiers.
+        const bool null = v->kind == TAPE_VALUE_IMM && v->imm == 0;
+        const uint32_t void_pointer = BUSTER_TAPE_T_VOID + 1u;
+        if (null && !other_null)
+        {
+            v->type = other_type;
+        }
+        else if (!other_null)
+        {
+            const bool to_void = (v->type & ~BUSTER_TAPE_TYPE_CONST) == void_pointer || (other_type & ~BUSTER_TAPE_TYPE_CONST) == void_pointer;
+            v->type = (to_void ? void_pointer : v->type) | ((v->type | other_type) & BUSTER_TAPE_TYPE_CONST);
+        }
+    }
+    else if (other_class == TAPE_CLASS_PTR && tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        // An integer (a null pointer constant, in a valid program) beside a pointer.
+        if (v->kind == TAPE_VALUE_FLAGS)
+        {
+            tape_cc_flags_to_reg(cc, v);
+        }
+        tape_cc_convert(cc, v, cls, other_type);
+    }
+}
+
 // The top operator applied to the values on top.
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
@@ -1432,13 +1507,22 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             }
             else if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0)
             {
+                // The arm the constant condition chooses is the value, converted to the type both arms make.
+                uint32_t other_type = op.b;
+                uint32_t other_class = op.c & 0xffu;
+                bool other_null = (op.c & 0x100u) != 0;
                 if ((op.flags & BUSTER_TAPE_OP_TRUE) != 0)
                 {
                     // The first arm is the value; the second's code isn't kept.
-                    tape_cc_discard(cc, cc->vtop);
+                    TapeValue* const y = cc->vtop;
+                    other_class = tape_cc_decay(cc, y);
+                    other_type = y->type;
+                    other_null = y->kind == TAPE_VALUE_IMM && y->imm == 0;
+                    tape_cc_discard(cc, y);
                     cc->vtop -= 1;
                     tape_cc_dead_leave(cc);
                 }
+                tape_cc_conditional_constant(cc, cc->vtop, other_type, other_class, other_null);
             }
             else
             {
@@ -1523,7 +1607,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 {
                     // A floating result. The second arm converted and moved to the result's register; the first
                     // converted on its own path where it differs.
-                    const uint32_t cls = cx == TAPE_CLASS_F64 || cy == TAPE_CLASS_F64 || !tape_class_in(cx, BUSTER_TAPE_CLASSES_FLOAT) || !tape_class_in(cy, BUSTER_TAPE_CLASSES_FLOAT) ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
+                    const uint32_t cls = cx == TAPE_CLASS_F64 || cy == TAPE_CLASS_F64 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
                     const uint32_t type = tape_class_types[cls];
                     const bool x_float = tape_class_in(cx, BUSTER_TAPE_CLASSES_FLOAT);
                     if (y->kind == TAPE_VALUE_FLAGS)
@@ -1560,7 +1644,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                             {
                                 tape_cc_bail(cc, "a conditional between an unsigned 64-bit value and a floating one");
                             }
-                            tape_x_rr(cc, 0x2a | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2 | (cx == TAPE_CLASS_I64 || cx == TAPE_CLASS_U32 ? BUSTER_TAPE_X_W : 0u), result, xr);
+                            tape_x_rr(cc, 0x2a | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3) | (cx == TAPE_CLASS_I64 || cx == TAPE_CLASS_U32 ? BUSTER_TAPE_X_W : 0u), result, xr);
                             cc->gp_free |= (1u << xr) & BUSTER_TAPE_GP_TEMPS;
                         }
                         tape_cc_patch_chain(cc, over, tape_cc_here(cc));
@@ -1795,6 +1879,10 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
             }
             else
             {
+                // The first arm's code isn't kept; its type is, for the result's.
+                const uint32_t cls = tape_cc_decay(cc, x);
+                op->b = x->type;
+                op->c = cls | (x->kind == TAPE_VALUE_IMM && x->imm == 0 ? 0x100u : 0u);
                 tape_cc_discard(cc, x);
                 cc->vtop -= 1;
                 tape_cc_dead_leave(cc);
