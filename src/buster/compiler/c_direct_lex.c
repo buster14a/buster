@@ -3095,6 +3095,10 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
 
     while (b < last && !stopped)
     {
+        // Block b's bytes and common masks, where the common loop ended at it: the rare part's too (`read`).
+        __m512i v = _mm512_setzero_si512();
+        FastScanCommon c = { 0 };
+        bool read = false;
         // The common blocks.
         if (rare_state == 0 && skip == 0 && b < common_last)
         {
@@ -3103,11 +3107,12 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             uint64_t left = common_last - b;
             while (left != 0)
             {
-                const FastScanCommon c = fast_scan_common(_mm512_loadu_si512((const void*)p), _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo,
-                                                          v_rare_hi, in_block_carry, close_pending);
+                v = _mm512_loadu_si512((const void*)p);
+                c = fast_scan_common(v, _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
                 const uint64_t open_top = c.real_opens >> 63;
                 if (__builtin_expect(c.unusual != 0, 0))
                 {
+                    read = true;
                     break;
                 }
                 m[0] = c.in_block;
@@ -3131,39 +3136,41 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
         if (b < last)
         {
             const uint8_t* const p = text + b * 64u;
-            // The block's bytes that are the scan's (`valid`), and those that have a byte after them in the file.
-            const uint64_t rest = size - b * 64u;
-            const bool part = b >= whole || skip != 0;
-            const uint64_t valid = (rest < 64u ? _bzhi_u64(~UINT64_C(0), (uint32_t)rest) : ~UINT64_C(0)) & (~UINT64_C(0) << skip);
-            const uint64_t followed = rest < 65u ? _bzhi_u64(~UINT64_C(0), (uint32_t)rest - 1u) : ~UINT64_C(0);
-            const __m512i v = part ? _mm512_maskz_loadu_epi8(valid, (const void*)p) : _mm512_loadu_si512((const void*)p);
-            const __m512i v_next = part ? _mm512_maskz_loadu_epi8(followed, (const void*)(p + 1)) : _mm512_loadu_si512((const void*)(p + 1));
-            // The byte before the scan's first, which a quote there may make a raw string literal's (#3600).
-            const uint64_t own_r = (uint64_t)(skip != 0 && p[skip - 1u] == 'R') << skip;
-            const uint64_t own_start = (uint64_t)(skip != 0 && scan->bol_lower) << skip;
-            skip = 0;
-            const FastScanCommon c = fast_scan_common(v, v_next, v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
+            // The block's bytes that are the scan's (`valid`): all of them, but in a file's last block or two and in
+            // the block a scan starts inside, which the common loop never takes.
+            uint64_t valid = ~UINT64_C(0);
+            uint64_t own_r = 0;
+            uint64_t own_start = 0;
+            if (!read)
+            {
+                // ... and those that have a byte after them in the file.
+                const uint64_t rest = size - b * 64u;
+                const bool part = b >= whole || skip != 0;
+                valid = (rest < 64u ? _bzhi_u64(~UINT64_C(0), (uint32_t)rest) : ~UINT64_C(0)) & (~UINT64_C(0) << skip);
+                const uint64_t followed = rest < 65u ? _bzhi_u64(~UINT64_C(0), (uint32_t)rest - 1u) : ~UINT64_C(0);
+                v = part ? _mm512_maskz_loadu_epi8(valid, (const void*)p) : _mm512_loadu_si512((const void*)p);
+                const __m512i v_next = part ? _mm512_maskz_loadu_epi8(followed, (const void*)(p + 1)) : _mm512_loadu_si512((const void*)(p + 1));
+                // The byte before the scan's first, which a quote there may make a raw string literal's (#3600).
+                own_r = (uint64_t)(skip != 0 && p[skip - 1u] == 'R') << skip;
+                own_start = (uint64_t)(skip != 0 && scan->bol_lower) << skip;
+                skip = 0;
+                c = fast_scan_common(v, v_next, v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
+            }
             const uint64_t quote = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
             const uint64_t apostrophe = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
             const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
             const uint64_t hash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#'));
             const uint64_t newline = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
-            const uint64_t carriage = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-            const uint64_t st_in_line = rare_state & BUSTER_FSCAN_LINE;
-            const uint64_t st_in_string = (rare_state / BUSTER_FSCAN_STRING) & 1u;
-            const uint64_t st_in_char = (rare_state / BUSTER_FSCAN_CHAR) & 1u;
-            const uint64_t st_escaped = (rare_state / BUSTER_FSCAN_ESCAPED) & 1u;
             const uint64_t backslash_top = (uint64_t)(b != 0 && p[-1] == '\\');
-            // The bytes after a backslash, and after a backslash and a '\r': a line comment's newline there goes on.
-            const uint64_t after_backslash = (backslash << 1) | backslash_top;
-            const uint64_t after_spliced_return = ((carriage & after_backslash) << 1) | (uint64_t)(b != 0 && p[-1] == '\r' && (b * 64u > 1u) && p[-2] == '\\');
-            // ... or a "*/" that shares its '*' with the "/*" whose '/' is the last byte of the block before.
+            // A "*/" that shares its '*' with the "/*" whose '/' is the last byte of the block before is a conflict too.
             uint64_t conflict = c.conflict | (((rare_state / BUSTER_FSCAN_OPEN_TOP) & 1u) & c.close_stars);
             // A block with no apostrophe or backslash outside its block comments, no "//" and nothing open from the
             // block before: its rare bytes are '#' (most of the rare blocks are a directive line's) and quotes (half
             // of the others in sqlite3.c). Nothing is escaped and no line comment or character constant stands in
             // it: the strings are the quotes' parity, and the checks are theirs (a comment's start or a newline
             // inside one). A block that fails one goes on below, where the same check sends it to the byte machine.
+            // It computes only what it reads: the rest of the rare part's masks are made after it (a rare block was
+            // 285 instructions of the kernel in a musl unit, #3703's record).
             if (((apostrophe | backslash) & ~c.in_block) == 0 && (c.line_opens | conflict | (rare_state & ~(uint64_t)BUSTER_FSCAN_OPEN_TOP)) == 0)
             {
                 const uint64_t quotes = quote & ~c.in_block;
@@ -3183,7 +3190,13 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                     }
                     if (hashes != 0)
                     {
-                        fast_scan_directives(scan, text, b, v, hashes, c.in_block, newline, newline & ~c.in_block & (after_backslash | after_spliced_return), 0, own_start);
+                        // The block's backslashes are its comments', and no newline outside a comment follows one of
+                        // those, or one and a '\r' (a comment ends with a '/'): only the block before's last bytes
+                        // splice a newline here, its first byte or the one after its first '\r'.
+                        const uint64_t carriage_first = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')) & 1u;
+                        const uint64_t spliced_tops = backslash_top | ((carriage_first & backslash_top) << 1) |
+                                                      (uint64_t)(b != 0 && p[-1] == '\r' && (b * 64u > 1u) && p[-2] == '\\');
+                        fast_scan_directives(scan, text, b, v, hashes, c.in_block, newline, newline & ~c.in_block & spliced_tops, 0, own_start);
                     }
                     in_block_carry = c.block_out;
                     close_pending = c.close_stars >> 63;
@@ -3193,6 +3206,15 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                     continue;
                 }
             }
+
+            const uint64_t carriage = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
+            const uint64_t st_in_line = rare_state & BUSTER_FSCAN_LINE;
+            const uint64_t st_in_string = (rare_state / BUSTER_FSCAN_STRING) & 1u;
+            const uint64_t st_in_char = (rare_state / BUSTER_FSCAN_CHAR) & 1u;
+            const uint64_t st_escaped = (rare_state / BUSTER_FSCAN_ESCAPED) & 1u;
+            // The bytes after a backslash, and after a backslash and a '\r': a line comment's newline there goes on.
+            const uint64_t after_backslash = (backslash << 1) | backslash_top;
+            const uint64_t after_spliced_return = ((carriage & after_backslash) << 1) | (uint64_t)(b != 0 && p[-1] == '\r' && (b * 64u > 1u) && p[-2] == '\\');
 
             // Line comments: set at a "//" outside a block comment, reset at a newline.
             const uint64_t line_propagate = ~newline;
