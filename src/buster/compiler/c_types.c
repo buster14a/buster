@@ -248,8 +248,12 @@ _Static_assert(BUSTER_TYPE_KIND_QUALIFIED == BUSTER_TYPE_KIND_ALIGNED + 1 && BUS
 #define BUSTER_TYPE_FLAG_FUNCTION_INFO 0x20
 // GNU noreturn is part of a function type. The same bit on a record denotes a flexible member.
 #define BUSTER_TYPE_FLAG_NORETURN 0x40
+// A function's written regparm count, including zero, is part of its canonical identity and ABI arrangement key.
+// Reuse the record-only transparent bit. One final parameter-range word holds count + 1; ordinary functions keep
+// their existing representation, and the convention, salt and Swift parameter words retain their offsets.
+#define BUSTER_TYPE_FLAG_FUNCTION_REGPARM 0x80
 #define BUSTER_TYPE_FUNCTION_FLAGS (BUSTER_TYPE_FLAG_KEY | BUSTER_TYPE_FLAG_NORETURN)
-#define BUSTER_TYPE_FLAG_FUNCTION_KEY (BUSTER_TYPE_FUNCTION_FLAGS | BUSTER_TYPE_FLAG_FUNCTION_INFO)
+#define BUSTER_TYPE_FLAG_FUNCTION_KEY (BUSTER_TYPE_FUNCTION_FLAGS | BUSTER_TYPE_FLAG_FUNCTION_INFO | BUSTER_TYPE_FLAG_FUNCTION_REGPARM)
 #define BUSTER_TYPE_FUNCTION_ABI_MASK 0xffu
 #define BUSTER_TYPE_FUNCTION_PARAMETER_ABIS 0x100u
 // A prototype's cfi_salt (#1447, clang's FunctionProtoType CFI salt, part of its type's identity): an id of the salt's
@@ -830,6 +834,10 @@ static __attribute__((unused)) TypeParameterABI type_parameter_abi(const TypeTab
 static __attribute__((unused)) bool type_function_has_parameter_abis(const TypeTable* table, TypeId function);
 static __attribute__((unused)) uint32_t type_function_salt(const TypeTable* table, TypeId function);
 static __attribute__((unused)) uint32_t type_function_extended_abi(const TypeTable* table, TypeId function);
+// Zero for no regparm attribute, otherwise its written count + 1 (1 through 7 on x86-64).
+static __attribute__((unused)) uint32_t type_function_regparm(const TypeTable* table, TypeId function);
+// Set that identity on a bare function type; the source declarator owns and reconstructs any wrappers.
+static __attribute__((unused)) TypeId type_function_set_regparm(TypeTable* table, TypeId function, uint32_t regparm);
 // The type without ALIGNED and QUALIFIED at its top: its base, with the type's qualifiers. The extended qualifiers it
 // drops are type_extended_qualifiers'.
 static __attribute__((unused)) TypeId type_strip_aligned(const TypeTable* table, TypeId type);
@@ -1677,8 +1685,8 @@ static uint64_t type_parameters_hash(const TypeId* parameters, uint32_t count)
     return type_hash_finish(hash);
 }
 
-// How many words a function's parameter range has (BUSTER_TYPE_FLAG_FUNCTION_INFO): its `count` parameters, and with the
-// flag its info word and its parameter ABIs' words.
+// How many words a function's parameter range has: its `count` parameters; with FUNCTION_INFO its info word and
+// parameter ABI words; and with FUNCTION_REGPARM its final written-count word.
 static uint64_t type_function_words(const TypeId* words, uint8_t flags, uint64_t count)
 {
     uint64_t result = count;
@@ -1687,6 +1695,7 @@ static uint64_t type_function_words(const TypeId* words, uint8_t flags, uint64_t
         const bool abis = (words[count] & BUSTER_TYPE_FUNCTION_PARAMETER_ABIS) != 0;
         result += 1 + (abis ? (count + BUSTER_TYPE_PARAMETER_ABIS_PER_WORD - 1) / BUSTER_TYPE_PARAMETER_ABIS_PER_WORD : 0);
     }
+    result += (flags & BUSTER_TYPE_FLAG_FUNCTION_REGPARM) != 0 ? 1u : 0u;
     return result;
 }
 
@@ -1964,7 +1973,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         const TypeId result_type = type_strip_aligned(table, base);
         const uint8_t result_kind = type_kind(table, result_type);
         const bool prototype = (flags & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
-        const bool info = (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0 && extent <= UINT32_MAX;
+        const bool range = extent <= UINT32_MAX && (parameters != NULL || (extent == 0 && (flags & (BUSTER_TYPE_FLAG_FUNCTION_INFO | BUSTER_TYPE_FLAG_FUNCTION_REGPARM)) == 0));
+        const bool info = range && (flags & BUSTER_TYPE_FLAG_FUNCTION_INFO) != 0;
         const uint32_t word = info ? parameters[extent] : TYPE_FUNCTION_ABI_SYSV;
         const uint32_t abi = word & BUSTER_TYPE_FUNCTION_ABI_MASK & ~TYPE_FUNCTION_ABI_KEEPS_REGISTERS;
         const bool abi_valid = type_function_abi_valid(word & BUSTER_TYPE_FUNCTION_ABI_MASK);
@@ -1973,8 +1983,11 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         // one key; and a parameter ABI's value is one of TypeParameterABI's, none past the parameters.
         // (A prototype's cfi_salt in the bits above them, #1447.)
         const uint32_t salt = word >> BUSTER_TYPE_FUNCTION_SALT_SHIFT;
-        bool words_valid = !info || (word != TYPE_FUNCTION_ABI_SYSV && (salt == 0 || prototype));
-        const uint64_t abi_words = info ? type_function_words(parameters, flags, extent) - extent - 1 : 0;
+        bool words_valid = range && (!info || (word != TYPE_FUNCTION_ABI_SYSV && (salt == 0 || prototype)));
+        const uint64_t abi_words = info ? type_function_words(parameters, flags & (uint8_t)~BUSTER_TYPE_FLAG_FUNCTION_REGPARM, extent) - extent - 1 : 0;
+        const bool regparm = (flags & BUSTER_TYPE_FLAG_FUNCTION_REGPARM) != 0;
+        const uint64_t regparm_word = extent + (info ? 1u + abi_words : 0);
+        words_valid = words_valid && (!regparm || (parameters[regparm_word] != 0 && parameters[regparm_word] <= 7));
         bool any = false;
         for (uint64_t i = 0; words_valid && i < abi_words; i += 1)
         {
@@ -2899,6 +2912,62 @@ static uint32_t type_function_extended_abi(const TypeTable* table, TypeId functi
     return abi == TYPE_FUNCTION_ABI_INVALID ? (uint32_t)abi : (uint32_t)abi | type_function_salt(table, function) << BUSTER_TYPE_FUNCTION_SALT_SHIFT;
 }
 
+static uint32_t type_function_regparm(const TypeTable* table, TypeId function)
+{
+    uint32_t result = 0;
+    if (type_is_valid(table, function))
+    {
+        const TypeId stripped = type_strip_aligned(table, function);
+        const uint32_t index = type_index(stripped);
+        const uint8_t flags = table->types.flags[index];
+        if (type_kind(table, stripped) == BUSTER_TYPE_KIND_FUNCTION && (flags & BUSTER_TYPE_FLAG_FUNCTION_REGPARM) != 0)
+        {
+            const TypeId* words = table->parameters.type + table->types.index[index];
+            result = words[type_function_words(words, flags, table->types.extent[index]) - 1];
+        }
+    }
+    return result;
+}
+
+static TypeId type_function_set_regparm(TypeTable* table, TypeId function, uint32_t regparm)
+{
+    TypeId result = 0;
+    const bool valid = type_is_valid(table, function) && type_kind(table, function) == BUSTER_TYPE_KIND_FUNCTION && type_qualifiers(function) == 0 && regparm <= 7;
+    if (!valid)
+    {
+        type_set_error(table, TYPE_ERROR_OPERAND);
+    }
+    else if (type_function_regparm(table, function) == regparm)
+    {
+        result = function;
+        type_set_error(table, TYPE_ERROR_NONE);
+    }
+    else
+    {
+        Scratch scratch = scratch_begin(0);
+        const uint32_t index = type_index(type_strip_aligned(table, function));
+        const uint8_t flags = table->types.flags[index] & (BUSTER_TYPE_FLAG_FUNCTION_KEY & (uint8_t)~BUSTER_TYPE_FLAG_FUNCTION_REGPARM);
+        const uint32_t count = (uint32_t)table->types.extent[index];
+        const TypeId returned = table->types.base[index];
+        const TypeId* old = table->parameters.type + table->types.index[index];
+        const uint64_t words = type_function_words(old, flags, count);
+        TypeId* parameters = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, TypeId, words + 1);
+        if (parameters != NULL)
+        {
+            memcpy(parameters, old, words * sizeof(TypeId));
+            parameters[words] = regparm;
+            const uint8_t changed = flags | (regparm != 0 ? BUSTER_TYPE_FLAG_FUNCTION_REGPARM : 0);
+            result = type_find_or_add(table, BUSTER_TYPE_KIND_FUNCTION, changed, returned, count, parameters) << BUSTER_TYPE_INDEX_SHIFT;
+        }
+        else
+        {
+            type_set_error(table, TYPE_ERROR_FULL);
+        }
+        scratch_end(scratch);
+    }
+    return result;
+}
+
 static bool type_function_has_parameter_abis(const TypeTable* table, TypeId function)
 {
     bool result = false;
@@ -3042,6 +3111,8 @@ static TypeId type_function_like(TypeTable* table, TypeId result_type, const Typ
     {
         result = type_function_full(table, result_type, parameters, count, flags, abi, 0);
     }
+    const uint32_t regparm = type_function_regparm(table, model);
+    result = result != 0 && regparm != 0 ? type_function_set_regparm(table, result, regparm) : result;
     return result;
 }
 
@@ -5536,7 +5607,7 @@ static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right
         // The conventions are the same; and two prototypes' parameter ABIs too, which an old-style declaration's type hasn't
         // (clang's mergeFunctionTypes takes it with any).
         // Two prototypes' cfi_salts are the same too (#1447).
-        result = result && type_function_abi_kind(table, l) == type_function_abi_kind(table, r) &&
+        result = result && type_function_abi_kind(table, l) == type_function_abi_kind(table, r) && type_function_regparm(table, l) == type_function_regparm(table, r) &&
                  (!(left_prototype && right_prototype) || (type_parameter_abis_equal(table, l, r) && type_function_salt(table, l) == type_function_salt(table, r)));
         *leaf = false;
     }
@@ -5703,7 +5774,8 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
     const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
     return inside && type_qualifiers(l) == type_qualifiers(r) && kind == types->kind[ri] && type_key_flags(kind, types->flags[li]) == type_key_flags(kind, types->flags[ri]) &&
            types->extent[li] == types->extent[ri] && (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION || kind == BUSTER_TYPE_KIND_ATOMIC) &&
-           (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) && type_parameter_abis_equal(table, l, r)));
+           (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) && type_parameter_abis_equal(table, l, r) &&
+                                                 type_function_regparm(table, l) == type_function_regparm(table, r)));
 }
 
 // Whether two types have one canonical type (clang's, without typedefs): the same TypeId, or the same structure once
@@ -5986,7 +6058,7 @@ static TypeId type_merge_finish(TypeTable* table, TypeId left, TypeId right, con
         }
         else
         {
-            result = type_function_abi(table, merged, 0, 0, noreturn, type_function_abi_kind(table, l));
+            result = type_function_like(table, merged, 0, 0, noreturn, type_function_abi_kind(table, l), l);
         }
     }
     if (full)
@@ -6736,7 +6808,7 @@ static void type_print_after_kind(TypePrinter* printer, TypeId type)
         type_print_push(printer, BUSTER_TYPE_PRINT_RESTORE, type, printer->empty, false, 0);
         printer->empty = false;
         type_print_push(printer, BUSTER_TYPE_PRINT_AFTER, base, false, false, printer->step + 1);
-        if (type_function_abi_kind(table, type) != TYPE_FUNCTION_ABI_SYSV)
+        if (type_function_abi_kind(table, type) != TYPE_FUNCTION_ABI_SYSV || type_function_regparm(table, type) > 1)
         {
             type_print_push(printer, BUSTER_TYPE_PRINT_FUNCTION_ABI, type, false, false, 0);
         }
@@ -6980,6 +7052,13 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
         if (abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && type_function_keeps_registers(table, frame.type))
         {
             type_print_text(printer, " __attribute__((no_caller_saved_registers))");
+        }
+        const uint32_t regparm = type_function_regparm(table, frame.type);
+        if (regparm > 1)
+        {
+            type_print_text(printer, " __attribute__((regparm (");
+            type_print_number(printer, regparm - 1);
+            type_print_text(printer, ")))");
         }
     }
     else if (frame.operation == BUSTER_TYPE_PRINT_ATOMIC_END)

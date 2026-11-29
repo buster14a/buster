@@ -7651,6 +7651,83 @@ static void check_test_driver_named_ucns(CheckTest* test, const char* clang, con
     }
 }
 
+// #1447 C8 item 8: the default direct-to-object route must leave on UCNs and recover in the semantic pipeline.
+// Every rejected run preserves a prior output and matches Clang's complete diagnostics, including the later
+// redefinition/undeclared-name errors. A long directive crosses the rare handoff and the explicitly small windows.
+static void check_test_driver_identifier_ucns(CheckTest* test, const char* clang, const char* executable, const char* directory,
+                                               const CheckDriverProgramInput* inputs)
+{
+    const char* input = check_test_driver_input_text(test, &inputs[0]);
+    char* continued[1];
+    const bool expectation = check_test_driver_input_fields(test, &inputs[1], continued, 1);
+    static const char sentinel[] = "existing object stays intact";
+    char source[256];
+    char object[256];
+    snprintf(source, sizeof(source), "%s/identifier-ucn.c", directory);
+    snprintf(object, sizeof(object), "%s/identifier-ucn.o", directory);
+    const uint32_t routes = executable != NULL ? 4 : 2;
+    if (expectation)
+    {
+        char program[2048];
+        // The invalid continuation in this unused directive must be raw, as must the skipped group's. The comment
+        // after an ordinary identifier is also a sparse-scan candidate, but belongs to no identifier.
+        const int length = snprintf(program, sizeof(program),
+                                    "#define LONG /*%0600d\n*/ body\\u2603tail\n#if 0\nint skipped\\u2603name;\n#endif\n"
+                                    "int ordinary; /* comment\\u2603tail */\n%s", 0, input);
+        const bool written = length > 0 && (uint32_t)length < sizeof(program) && parse_test_write(source, program, (uint32_t)length);
+        char* const oracle_arguments[] = { (char*)clang, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL };
+        char* expected = NULL;
+        const int oracle_status = written ? check_test_driver_spawn(oracle_arguments, &expected) : -1;
+        const bool oracle_ready = oracle_status == 1 && expected != NULL && strstr(expected, "not allowed in an identifier") != NULL &&
+                                  strstr(expected, continued[0]) != NULL && strstr(expected, "expected ';'") == NULL;
+        check_test_expect(test, oracle_ready, "Clang diagnoses the UCN and continues with the recovered identifier or number");
+        for (uint32_t route = 0; oracle_ready && route < routes; route += 1)
+        {
+            const bool external = route >= 2;
+            const uint32_t mode = route % 2;
+            char* arguments[16];
+            uint32_t count = 0;
+            arguments[count++] = (char*)(external ? executable : "checker");
+            arguments[count++] = "-std=gnu23";
+            arguments[count++] = "-fno-caret-diagnostics";
+            arguments[count++] = "-c";
+            arguments[count++] = "-o";
+            arguments[count++] = object;
+            if (mode == 1)
+            {
+                arguments[count++] = "--window-bytes";
+                arguments[count++] = "64";
+            }
+            arguments[count++] = source;
+            arguments[count] = NULL;
+            const bool prior = parse_test_write(object, sentinel, sizeof(sentinel));
+            char* actual = NULL;
+            const int status = prior ? check_test_driver_buster_command(arguments, &actual, false, external) : -1;
+            FILE* file = fopen(object, "rb");
+            char after[sizeof(sentinel) + 1] = { 0 };
+            const size_t got = file != NULL ? fread(after, 1, sizeof(after), file) : 0;
+            if (file != NULL)
+            {
+                fclose(file);
+            }
+            char label[192];
+            snprintf(label, sizeof(label), "identifier UCN %s, %s route %u: Clang recovery diagnostics and preserved object", inputs[0].file,
+                     external ? "executable" : "in-process", mode);
+            const bool same = status == oracle_status && actual != NULL && strcmp(actual, expected) == 0 &&
+                              got == sizeof(sentinel) && memcmp(after, sentinel, sizeof(sentinel)) == 0;
+            if (!same)
+            {
+                printf("%s\nours:\n%sclang:\n%s", label, actual != NULL ? actual : "<none>\n", expected);
+            }
+            check_test_expect(test, same, label);
+            free(actual);
+        }
+        free(expected);
+    }
+    unlink(object);
+    unlink(source);
+}
+
 // #775: code generation's check of target features, which clang makes at -c and not at -fsyntax-only. Each fixture's
 // first error at -c, or none, must be clang -c's at its -march, by both paths, in this process and through the
 // executable: its place, and its message where clang names the feature by the attribute's order (`message`; clang's
@@ -11115,6 +11192,11 @@ static int run_checker_driver_tests(int argc, char** argv)
         if (check_test_driver_takes())
         {
             check_test_driver_named_ucns(&test, clang, executable, directory, lazy);
+            if (!lazy)
+            {
+                check_test_driver_programs(&test, clang, executable, directory, "identifier-ucns", "source.c\tcontinuation.expected",
+                                           check_test_driver_identifier_ucns);
+            }
         }
         if (check_test_driver_takes())
         {

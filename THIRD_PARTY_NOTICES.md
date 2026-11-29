@@ -17,6 +17,18 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The invalid-identifier UCN recovery continuation of #1447 and the
+transparent-union printer and `regparm` continuations of #1844 use original
+project code and fixtures, with changes to the lexer retaining its component
+terms below. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` is the external diagnostic,
+type-identity and generated-program oracle. At that revision,
+`clang/lib/Lex/Lexer.cpp`, `clang/lib/Lex/UnicodeCharSets.h`,
+`clang/lib/Sema/SemaChecking.cpp`, `clang/include/clang/CodeGen/CGFunctionInfo.h`
+and `clang/lib/CodeGen/CGCall.cpp` were consulted for recovery contexts,
+synthetic printer arguments and ABI arrangement identity. No upstream
+implementation, fixture or generated data is imported.
+
 The diagnostic fix-it ownership and insertion-line renderer, generated-spelling
 excerpts, macro edit-boundary mapping, declaration-time initializer macro
 visibility, header/directive repairs, Unicode-name correction metadata,

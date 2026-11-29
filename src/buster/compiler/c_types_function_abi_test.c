@@ -116,6 +116,79 @@ static void check_test_function_abi_relations(CheckTest* test, TypeTable* table)
     table->types.capacity = capacity;
 }
 
+// A written regparm count, including zero, distinguishes otherwise equal functions and survives reconstruction;
+// its extra word must not shift the existing salt or parameter ABI words, nor leak record semantics.
+static void check_test_function_regparm(CheckTest* test, TypeTable* table)
+{
+    const TypeId integer = BUSTER_TYPE_INT;
+    const TypeId plain = type_function(table, integer, &integer, 1, BUSTER_TYPE_FLAG_PROTOTYPE);
+    const TypeId oldstyle = type_function(table, integer, NULL, 0, 0);
+    TypeId functions[8] = { plain };
+    for (uint32_t value = 1; value < BUSTER_ARRAY_LENGTH(functions); value += 1)
+    {
+        const TypeId function = type_function_set_regparm(table, plain, value);
+        functions[value] = function;
+        const TypeId old = type_function_set_regparm(table, oldstyle, value);
+        check_test_expect(test, function != 0 && old != 0 && type_function_regparm(table, function) == value &&
+                               type_function_set_regparm(table, plain, value) == function && type_function_set_regparm(table, function, 0) == plain &&
+                               !type_is_transparent_union(table, function),
+                          "written regparm zero through six have stable identities and do not acquire record semantics");
+        check_test_expect(test, type_composite(table, old, function) == function && type_composite(table, function, old) == function &&
+                               type_function_regparm(table, type_function_set_noreturn(table, function, true)) == value,
+                          "prototype completion and noreturn reconstruction retain regparm");
+    }
+    for (uint32_t a = 0; a < BUSTER_ARRAY_LENGTH(functions); a += 1)
+    {
+        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(functions); b += 1)
+        {
+            const TypeAnswer expected = a == b ? TYPE_ANSWER_YES : TYPE_ANSWER_NO;
+            check_test_expect(test, type_same_canonical(table, functions[a], functions[b]) == expected &&
+                                   type_compatible(table, functions[a], functions[b]) == expected,
+                              "regparm absence and every written count distinguish canonical and compatible signatures");
+        }
+    }
+    const TypeId pointer = type_pointer(table, BUSTER_TYPE_VOID);
+    const uint8_t parameter_abi = TYPE_PARAMETER_ABI_SWIFT_CONTEXT;
+    const TypeFunctionABI salted = (TypeFunctionABI)(TYPE_FUNCTION_ABI_SWIFT | 17u << BUSTER_TYPE_FUNCTION_SALT_SHIFT);
+    const TypeId extended = type_function_full(table, integer, &pointer, 1, BUSTER_TYPE_FLAG_PROTOTYPE, salted, &parameter_abi);
+    const TypeId annotated = type_function_set_regparm(table, extended, 4);
+    const TypeId copied = type_function_like(table, BUSTER_TYPE_LONG, &pointer, 1, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SWIFT, annotated);
+    check_test_expect(test, annotated != 0 && copied != 0 && type_function_regparm(table, copied) == 4 && type_function_salt(table, copied) == 17 &&
+                           type_parameter_abi(table, copied, 0) == TYPE_PARAMETER_ABI_SWIFT_CONTEXT && type_return(table, copied) == BUSTER_TYPE_LONG &&
+                           type_function_set_regparm(table, annotated, 0) == extended,
+                      "the trailing regparm word preserves convention, salt and packed parameter ABI offsets through copies");
+    const TypeId aligned = type_pointer(table, type_aligned(table, integer, 4));
+    const TypeId canonical = type_pointer(table, integer);
+    const TypeId aligned_function = type_function_set_regparm(table, type_function(table, integer, &aligned, 1, BUSTER_TYPE_FLAG_PROTOTYPE), 3);
+    const TypeId canonical_function = type_function_set_regparm(table, type_function(table, integer, &canonical, 1, BUSTER_TYPE_FLAG_PROTOTYPE), 3);
+    check_test_expect(test, type_same_canonical(table, aligned_function, canonical_function) == TYPE_ANSWER_YES &&
+                           type_same_canonical(table, aligned_function, type_function_set_regparm(table, canonical_function, 2)) == TYPE_ANSWER_NO,
+                      "nested alignment canonicalization compares the trailing regparm value");
+    const TypeId fresh = type_function(table, BUSTER_TYPE_ULONG, &pointer, 1, BUSTER_TYPE_FLAG_PROTOTYPE);
+    const uint32_t count = table->types.count;
+    const uint32_t parameters = table->parameters.count;
+    const uint32_t capacity = table->types.capacity;
+    table->types.capacity = count;
+    check_test_expect(test, type_function_set_regparm(table, plain, 4) == functions[4] &&
+                           type_function_set_regparm(table, fresh, 6) == 0 && table->last_error == TYPE_ERROR_FULL &&
+                           table->types.count == count && table->parameters.count == parameters,
+                      "regparm interning finds existing keys when full and publishes no partial new key");
+    table->types.capacity = capacity;
+    check_test_expect(test, type_function_set_regparm(table, plain, 8) == 0 && table->last_error == TYPE_ERROR_OPERAND &&
+                           type_function_set_regparm(table, pointer, 1) == 0 && table->last_error == TYPE_ERROR_OPERAND,
+                      "regparm constructors reject out-of-range metadata and nonfunction types");
+    TypeProperties properties;
+    const uint8_t flags = BUSTER_TYPE_FLAG_PROTOTYPE | BUSTER_TYPE_FLAG_FUNCTION_REGPARM;
+    check_test_expect(test, type_check_derivation(table, BUSTER_TYPE_KIND_FUNCTION, flags, integer, (uint64_t)UINT32_MAX + 1, NULL, &properties) == TYPE_ERROR_OPERAND &&
+                           type_check_derivation(table, BUSTER_TYPE_KIND_FUNCTION, flags, integer, 0, NULL, &properties) == TYPE_ERROR_OPERAND &&
+                           type_check_derivation(table, BUSTER_TYPE_KIND_FUNCTION, flags | BUSTER_TYPE_FLAG_FUNCTION_INFO, integer, 0, NULL, &properties) == TYPE_ERROR_OPERAND,
+                      "malformed function ranges fail before reading optional metadata words");
+    const TypeId wrapped = type_aligned(table, functions[4], 4);
+    check_test_expect(test, wrapped != 0 && type_function_regparm(table, wrapped) == 4 &&
+                           type_function_set_regparm(table, wrapped, 3) == 0 && table->last_error == TYPE_ERROR_OPERAND,
+                      "regparm queries see alignment sugar but its bare constructor never drops a wrapper");
+}
+
 // The Swift parameter attributes' ABIs (#1447, TypeParameterABI), part of a function's type: in its key (an equal request
 // is the same type, other ABIs another), compatible only with the same ones, kept by a composite with an old-style
 // declaration's type and by type_function_like, printed before their parameters' types, and over more parameters than an
@@ -343,6 +416,7 @@ static __attribute__((noinline)) void check_test_function_abis(CheckTest* test, 
     if (ready)
     {
         check_test_function_abi_relations(test, &storage.table);
+        check_test_function_regparm(test, &storage.table);
         check_test_function_parameter_abis(test, &storage.table);
         check_test_function_abi_oracle(test, &storage.table, clang);
         type_test_table_close(&storage);

@@ -3044,14 +3044,21 @@ What the lowering covers past scalars (#145's programs):
   objects, dead constant branches and unevaluated operands do not freeze an
   earlier ABI. An unrelated signature does not freeze the union either.
   Variadic calls include their promoted actual tail and required argument
-  count in the key; static-chain calls have a separate key. Every lowering lane shares this immutable directory;
+  count in the key; static-chain calls have a separate key. A function's
+  written `regparm` presence and count also belong to that key, including
+  the distinction between no attribute and `regparm(0)`.
+  Every lowering lane shares this immutable directory;
   arguments of a signature arranged before the attribute use ordinary-union
   rows appended only to the ABI table, leaving language types unchanged.
-  `__builtin_dump_struct`'s generated printer calls retain a named refusal
-  for an own-slot or late transparent context: their synthetic variadic
-  signatures are outside this source-call directory.
+  `__builtin_dump_struct`'s generated printer lines join the same directory
+  at the builtin's eager emission point. Their signatures retain promoted
+  values, `size_t` bit widths, string pointers and qualified field addresses;
+  source calls and generated calls can arrange each other's signatures.
+  A generated pointer absent from the frozen type table is compared through
+  its canonical pointee. The printer's transparent context uses the same
+  ordinary-union rows and own-slot copies as a source call.
   Late unions whose ABI changes also retain a named refusal when the unit
-  carries `regparm`, `noescape`, object-size or retained-result function
+  carries `noescape`, object-size or retained-result function
   attributes whose extra ABI-cache metadata is not represented in the type
   table. Ignored attributes and unions whose ABI is unchanged remain accepted.
   `test-checker`'s programs
@@ -10170,6 +10177,14 @@ clang does (`check_input_attribute_subjects`, `c_check_attribute.c`).
   is written without its scope, and the type is as clang spells it, its
   typedef first ('T' (aka 'int')). This covers the specifiers' attributes too,
   for each declarator.
+  A valid `regparm` is retained in the function type even on x86-64, where
+  it does not change register assignment. Its written count (zero through
+  six), including the distinction between zero and no attribute, participates
+  in canonical identity, compatibility and the late transparent-union
+  arrangement key. A later bare declaration or definition inherits the
+  previous declaration's count; an explicit new count gets Clang's attribute
+  mismatch and previous-declaration note. Typedefs, pointers, aligned types,
+  composites, GNU `noreturn`, salt changes and deferred bodies retain it.
 - **Their order and their type.** clang warns of a declarator's function
   types' attributes as `GetFullTypeForDeclarator` builds its type, before
   `ProcessDeclAttributes` warns of the declaration's attributes. So

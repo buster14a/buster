@@ -6341,7 +6341,24 @@ static bool check_input_attribute_noreturn_type(const CheckInputAttributes* attr
     return noreturn;
 }
 
-// Calling conventions and GNU noreturn attach to the first function inside a completed declarator, through its pointer, array and
+// regparm is a function type's identity even on x86-64, where it does not change register assignment. A written zero
+// still differs from no attribute. The last valid attribute replaces the typedef's or an earlier list's count.
+static uint32_t check_input_attribute_regparm(const CheckInputAttributes* attributes)
+{
+    uint32_t result = 0;
+    for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+    {
+        const CheckInputAttribute* attribute = attributes->records + i;
+        if (attribute->kind == CHECK_ATTRIBUTE_REGPARM && !attribute->ignored && !attribute->subject_ignored &&
+            !attribute->specifier_ignored && attribute->value >= 0 && attribute->value <= 6)
+        {
+            result = (uint32_t)attribute->value + 1;
+        }
+    }
+    return result;
+}
+
+// Calling conventions, regparm and GNU noreturn attach to the first function inside a completed declarator, through its pointer, array and
 // aligned-typedef wrappers. Preserve all those wrappers and their qualifiers; attributes on a scalar subject are
 // warning-only ignored metadata. A prefix caller waits for the full declarator before invoking this helper.
 // Always inlined (#880), as profile-guided builds do; hot callers: check_input_declarator_step and
@@ -6357,7 +6374,8 @@ static inline __attribute__((always_inline)) TypeId check_input_attribute_abi_wi
     const TypeFunctionABI abi = check_input_attribute_requested_abi(attributes);
     const bool requested = abi != TYPE_FUNCTION_ABI_INVALID;
     const bool noreturn = check_input_attribute_noreturn_type(attributes);
-    if (type != 0 && (requested || noreturn) && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
+    const uint32_t regparm = check_input_attribute_regparm(attributes);
+    if (type != 0 && (requested || noreturn || regparm != 0) && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
     {
         const uint64_t mark = reader->scratch->length;
         TypeId function = type;
@@ -6406,6 +6424,7 @@ static inline __attribute__((always_inline)) TypeId check_input_attribute_abi_wi
                                         (reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FUNCTION_FLAGS) | (noreturn ? BUSTER_TYPE_FLAG_NORETURN : 0), kept, function) : 0;
             if (compatible || replace_wrapped_abi)
             {
+                result = result != 0 && regparm != 0 ? type_function_set_regparm(reader->types, result, regparm) : result;
                 result = check_input_type_result(reader, result);
             }
             for (uint32_t i = depth; result != 0 && i != 0; i -= 1)

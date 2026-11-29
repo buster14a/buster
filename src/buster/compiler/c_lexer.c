@@ -432,6 +432,10 @@ typedef enum CTokenizerFlags
     // line bit, so a `#` after it on the line starts no directive. The scalar lexer's alone, as C_TOKENIZER_NO_DOLLARS is:
     // c_tokenize gives such a source to it.
     C_TOKENIZER_KEEP_COMMENTS = 256,
+    // A semantic file reader keeps a disallowed, non-whitespace UCN inside an identifier or pp-number for recovery.
+    // Raw lexing, preprocessing output and directive lines keep their ordinary token boundaries. Diagnostics are
+    // collected separately by the preprocessor, after it knows whether the token's group is active.
+    C_TOKENIZER_RECOVER_IDENTIFIER_UCNS = 512,
 } CTokenizerFlags;
 
 typedef enum CTokenizerError
@@ -929,6 +933,7 @@ struct ScalarLexer
     bool no_line_comments; // C_TOKENIZER_NO_LINE_COMMENTS
     bool no_digit_separators; // C_TOKENIZER_NO_DIGIT_SEPARATORS
     bool keep_comments; // C_TOKENIZER_KEEP_COMMENTS
+    bool recover_identifier_ucns;
 };
 
 typedef struct TokenOutput TokenOutput;
@@ -1286,12 +1291,22 @@ static bool read_ucn(const ScalarLexer* lexer, uint64_t position, uint64_t* end,
     return read_ucn_by(lexer, position, end, code_point, false);
 }
 
+// The decoded non-ASCII, non-whitespace values a semantic lexer can retain inside a rejected identifier. Clang's
+// Unicode whitespace includes U+180E; whitespace, basic characters and surrogates keep their boundaries.
+static bool identifier_ucn_recovery_value(uint32_t value)
+{
+    const bool whitespace = value == 0xA0 || value == 0x1680 || value == 0x180E || (value >= 0x2000 && value <= 0x200A) ||
+                            value == 0x2028 || value == 0x2029 || value == 0x202F || value == 0x205F || value == 0x3000;
+    return value >= 0xA0 && !(value >= 0xD800 && value <= 0xDFFF) && !whitespace;
+}
+
 // clang's tryConsumeIdentifierUCN: `get_char` returns a backslash at `position`.
 static bool try_consume_identifier_ucn(const ScalarLexer* lexer, uint64_t position, uint64_t* end)
 {
     uint64_t ucn_end;
     uint32_t code_point;
-    bool result = read_ucn(lexer, position, &ucn_end, &code_point) && code_point != 0 && is_identifier_continue_code_point(code_point);
+    bool result = read_ucn(lexer, position, &ucn_end, &code_point) && code_point != 0 &&
+                  (is_identifier_continue_code_point(code_point) || (lexer->recover_identifier_ucns && identifier_ucn_recovery_value(code_point)));
     if (result)
     {
         *end = ucn_end;
@@ -1704,6 +1719,7 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
         .no_line_comments = (flags & C_TOKENIZER_NO_LINE_COMMENTS) != 0,
         .no_digit_separators = (flags & C_TOKENIZER_NO_DIGIT_SEPARATORS) != 0,
         .keep_comments = (flags & C_TOKENIZER_KEEP_COMMENTS) != 0,
+        .recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0,
     };
     const ScalarLexer* lexer = &lexer_value;
     TokenOutput output = { .kinds = kinds, .starts = starts, .ends = ends, .count = count, .start_of_line = start_of_line };
@@ -1730,6 +1746,7 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                 continue;
             case '\n': case '\r':
                 output.start_of_line = true;
+                lexer_value.recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0;
                 if (start >= stop_at)
                 {
                     *resume = p;
@@ -2021,6 +2038,10 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                     }
                 }
                 break;
+        }
+        if (output.start_of_line && kind == C_TOKEN_HASH)
+        {
+            lexer_value.recover_identifier_ucns = false;
         }
         emit(&output, kind, start, p);
     }
