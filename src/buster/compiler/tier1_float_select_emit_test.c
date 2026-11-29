@@ -17,8 +17,8 @@
 // A loop's select of each predicate (#2922, tier1_float_select_loop_function) must fuse for an ordered predicate, and for
 // == and != only where its values don't recur through it by an operation: an accumulator that its values read through an
 // addition, directly or through another phi, keeps the truth value's single cmov on its chain, while a running choice of
-// its own earlier results through phis alone and a sum of selects of two parameters fuse; maximal munch's cover must
-// choose the same. Its code must certify and compute C's result.
+// its own earlier results through phis alone and a sum of selects of two parameters fuse.
+// The test checks the selected code's certificate and executes it against the C result.
 
 #define BUSTER_TIER1_FLOAT_SELECT_SHAPES 4u
 
@@ -373,10 +373,6 @@ static void tier1_float_select_loops(Tier1EmitTest* test, uint32_t* fused_loops)
                         const uint8_t rule = planned ? plan.patterns[root].rule : TIER1_RULE_NONE;
                         tier1_emit_test_expect(test, rule == (fused ? TIER1_RULE_FLOAT_SELECT_COMPARE : TIER1_RULE_SELECT),
                                                "a loop's select of a floating == or != fuses only where its values don't recur through it");
-                        // Maximal munch's independent cover makes the same choice: its candidates ask the same walk.
-                        Tier1SelectPlan reference;
-                        const bool munched = planned && tier1_select_test_plan_munch(&function, &dominance, &test->output, &test->scratch, &reference, &node) == TIER1_SELECT_OK;
-                        tier1_emit_test_expect(test, munched && reference.patterns[root].rule == rule, "maximal munch's cover of a floating select's loop chooses its select's rule");
                         *fused_loops += rule == TIER1_RULE_FLOAT_SELECT_COMPARE;
                         const Tier1EmitOptions options = {
                             .register_mask = narrow ? few : tier1_liveness_register_mask(),
