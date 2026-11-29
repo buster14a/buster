@@ -349,7 +349,7 @@ BUSTER_INLINE uint32_t refine_newlines_before(const uint8_t* source, uint64_t le
         bytes = _mm512_srli_epi32(bytes, 24);
         result = (uint32_t)(_mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32('\n')) | _mm512_cmpeq_epi32_mask(bytes, _mm512_set1_epi32('\r')));
     }
-    return result & valid & ~(uint32_t)(first == 0);
+    return result & valid & (uint32_t)_mm512_test_epi32_mask(starts, starts);
 }
 
 // The source's 64-byte chunks that hold a backslash (or, with trigraphs, a '?': "??/" is one), a word of 64 chunks (4 KB

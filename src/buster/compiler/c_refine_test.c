@@ -1281,6 +1281,23 @@ static bool refine_check_newline_positions(void)
                 }
             }
         }
+        // Zero offsets have no preceding byte, including when several occupy the low lanes.
+        for (uint32_t span = 127; passed && span <= 129; span += 1)
+        {
+            uint8_t* bytes = source + page - span;
+            bytes[span - 1] = '\n';
+            for (uint32_t zeros = 1; passed && zeros <= 16; zeros += 1)
+            {
+                uint32_t starts[16] = { 0 };
+                for (uint32_t lane = zeros; lane < 16; lane += 1)
+                {
+                    starts[lane] = span;
+                }
+                const uint32_t expected = (UINT32_C(0xffff) << zeros) & UINT16_MAX;
+                checked += 1;
+                passed = refine_newlines_before(bytes, span, _mm512_loadu_si512(starts), starts, UINT16_MAX) == expected;
+            }
+        }
         munmap(mapping, extent + 2 * page);
     }
     printf("newline positions: %u guarded masks, %s\n", checked, passed ? "pass" : "fail");
