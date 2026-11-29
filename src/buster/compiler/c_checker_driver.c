@@ -3192,9 +3192,9 @@ static bool check_driver_in_body(const Parser* parser, uint32_t token)
 
 // Whether a recovered report is one whose declaration stays valid (#1835): a dropped attribute's
 // (check_input_attribute_recoverable, and an undeclared name's in its argument, CheckInputReport.attribute_name), a
-// dropped specifier's (check_input_specifiers_recover) or a misplaced attribute list's that the tag's declaration reads
-// past (#2468: `struct U [[gnu::aligned(8)]] { … }`), whose declaration a later constant may read. A rejected unit's
-// rounds read past it (check_driver_rejected_common).
+// dropped specifier's (check_input_specifiers_recover), a kept unevaluated literal's escape, or a misplaced attribute
+// list's that the tag's declaration reads past (#2468: `struct U [[gnu::aligned(8)]] { … }`), whose declaration a later
+// constant may read. A rejected unit's rounds read past it (check_driver_rejected_common).
 static bool check_driver_report_keeps_valid(const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3202,7 +3202,8 @@ static bool check_driver_report_keeps_valid(const CheckInputReport* report)
                            message == CHECK_INPUT_SPECIFIER_COMPLEX;
     const bool list = message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE;
     const bool name = message == CHECK_INPUT_UNDECLARED && report->attribute_name;
-    return report->recovered && (specifier || list || name || check_input_attribute_recoverable(report));
+    const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT;
+    return report->recovered && (specifier || list || name || literal || check_input_attribute_recoverable(report));
 }
 
 // Whether `token` is inside a declarator's parameter list: an enclosing `(`, matched backward over the tokens, is one the
@@ -3228,7 +3229,8 @@ static bool check_driver_in_parameters(const Parser* parser, uint32_t token)
 // body's scope before it handles the definition's declarator (ActOnStartOfFunctionDef: its own attributes, its
 // redeclaration), whose errors then keep the body's unused variables quiet; but what it gives as it parses, before that
 // (#1835), doesn't count: a specifier's (DeclSpec::Finish), a parameter's attributes' (ActOnParamDeclarator), and an
-// attribute's argument that must be a string literal (the parser's err_expected_string_literal). Nor does a jump's
+// attribute's argument that must be a string literal (the parser's err_expected_string_literal), or an unevaluated
+// literal's escape diagnostic. Such a parser error inside the body still counts in that body's scope. Nor does a jump's
 // (#1942): clang's JumpScopeChecker runs in ActOnFinishFunctionBody, once the body's scopes have closed.
 static bool check_driver_error_scoped(const Parser* parser, const CheckInput* input, const CheckInputReport* report)
 {
@@ -3236,9 +3238,10 @@ static bool check_driver_error_scoped(const Parser* parser, const CheckInput* in
     const bool specifier = message == CHECK_INPUT_SPECIFIER_COMBINE || message == CHECK_INPUT_SPECIFIER_SIGN || message == CHECK_INPUT_SPECIFIER_WIDTH ||
                            message == CHECK_INPUT_SPECIFIER_COMPLEX;
     const bool attribute = check_input_attribute_recoverable(report);
+    const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT || message == CHECK_INPUT_UNEVALUATED_ESCAPE;
     const bool parsed = message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT ||
                         (message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_STRING_LITERAL);
-    const bool early = report->recovered && (specifier || (attribute && (parsed || check_driver_in_parameters(parser, report->token))));
+    const bool early = report->recovered && (specifier || literal || (attribute && (parsed || check_driver_in_parameters(parser, report->token))));
     const bool jump = message == CHECK_INPUT_JUMP_GOTO || message == CHECK_INPUT_JUMP_SWITCH || message == CHECK_INPUT_JUMP_INDIRECT ||
                       message == CHECK_INPUT_JUMP_ASM;
     return !jump && (!early || check_driver_in_body(parser, report->token));

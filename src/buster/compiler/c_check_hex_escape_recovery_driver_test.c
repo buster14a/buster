@@ -5,8 +5,41 @@
 // keep attributes, assertion failures, later semantic errors and NUL-containing messages observable against Clang.
 // Freeze diagnostic counts as well as complete ordered text; ordinary and deferred readers must agree, and rejected
 // object commands must preserve an existing output. The raw, escaped-backslash and evaluated literals are controls.
+static void check_test_driver_hex_escape_kept(CheckTest* test)
+{
+    const Parser parser =
+    {
+        .tokens = { .count = 16 },
+    };
+    CheckInputReport reports[] =
+    {
+        { .token = 5, .message = CHECK_INPUT_UNEVALUATED_KEPT, .recovered = true },
+        { .token = 5, .message = CHECK_INPUT_DIAGNOSE_IF_ERROR },
+    };
+    CheckInput input =
+    {
+        .reports = reports,
+        .report_count = 1,
+    };
+    // The rejected warning view must keep this declaration. Dropping it also drops bodies that use its name,
+    // hiding an independent operand's runtime warning even though the first graph retained that operand.
+    check_test_expect(test, check_driver_rejected_recovered(&parser, &input, NULL, 0, 5, false),
+                      "hex escape recovery: a retained literal leaves its declaration available to warning rereads");
+    input.report_count = 2;
+    check_test_expect(test, !check_driver_rejected_recovered(&parser, &input, NULL, 0, 5, false),
+                      "hex escape recovery: an ordinary error at the same token still rejects the declaration");
+    reports[1].token = 9;
+    check_test_expect(test, check_driver_rejected_recovered(&parser, &input, NULL, 0, 5, false) &&
+                           !check_driver_rejected_recovered(&parser, &input, NULL, 0, 9, false),
+                      "hex escape recovery: another error retains its own rejection without dropping the kept declaration");
+    reports[0].recovered = false;
+    check_test_expect(test, !check_driver_rejected_recovered(&parser, &input, NULL, 0, 5, false),
+                      "hex escape recovery: an unrecovered literal report does not authorize a warning reread");
+}
+
 static void check_test_driver_hex_escape_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
+    check_test_driver_hex_escape_kept(test);
     static const struct
     {
         const char* file;
@@ -32,6 +65,9 @@ static void check_test_driver_hex_escape_recovery(CheckTest* test, const char* c
         { "refused.c", NULL, { 5, 5 }, { 0, 0 }, { 0, 0 } },
         { "mixed.c", NULL, { 5, 5 }, { 2, 2 }, { 1, 1 } },
         { "local.c", NULL, { 2, 2 }, { 1, 1 }, { 1, 1 } },
+        { "scopes.c", NULL, { 6, 6 }, { 10, 10 }, { 0, 0 } },
+        { "scopes.c", "-w", { 6, 6 }, { 0, 0 }, { 0, 0 } },
+        { "scopes.c", "-Werror", { 6, 6 }, { 10, 10 }, { 0, 0 } },
         { "conditions.c", NULL, { 8, 8 }, { 1, 1 }, { 3, 3 } },
         { "conditions.c", "-w", { 8, 8 }, { 0, 0 }, { 2, 2 } },
         { "conditions.c", "-Werror", { 9, 9 }, { 0, 0 }, { 3, 3 } },
