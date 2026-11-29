@@ -4777,6 +4777,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     const __m512i byte_five = _mm512_set1_epi8(5);
     const __m512i byte_double = _mm512_set1_epi8('"');
     const __m512i byte_single = _mm512_set1_epi8('\'');
+    const __m512i byte_percent = _mm512_set1_epi8('%');
     const bool raw_strings = F->request->raw_strings != 0;
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
     const uint8_t* q = cursor->cur;
@@ -4805,10 +4806,28 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
             // (A `*` before a backslash may close a comment through a line splice: scalar code's.)
             const uint64_t spliced_stars = star & _mm512_cmpeq_epi8_mask(v1, byte_backslash);
             BUSTER_FRONT_COUNT(19, 1);
+            // What a block must have for the scan to care: a `#`, a quote, a backslash, a comment's edge, a `//`, a
+            // digraph's `%`.
+            const uint64_t marks = _mm512_cmpeq_epi8_mask(v, byte_hash) | _mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) |
+                                   _mm512_cmpeq_epi8_mask(v, byte_backslash) | _mm512_cmpeq_epi8_mask(v, byte_percent) | opens | closes_all | (slash & next_slash);
             if (carry.in_comment != 0 && (closes_all | carry.comment_off | spliced_stars) == 0)
             {
                 // Inside a comment that doesn't end in this block.
                 carry.comment_edge = 0;
+                q += 64;
+            }
+            else if ((marks | carry.in_comment | carry.comment_off | carry.comment_edge | carry.spliced) == 0)
+            {
+                // Outside every comment, and none of those: no directive, no comment and no splice is here, so
+                // the block only moves the two carries that follow a line. A line is fresh at the block's end when
+                // nothing but white space follows its last newline (with no newline: when it was fresh and the block
+                // is white space); a quote's danger lasts to the first newline. (Sqlite3.c's skipped groups have
+                // 19,926 such blocks of 55,315, and 11,186 inside comments.)
+                const uint64_t newline = _mm512_cmpeq_epi8_mask(v, byte_newline);
+                const uint64_t solid = ~(_mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five));
+                const uint64_t after = newline != 0 ? solid >> (63u - (uint32_t)_lzcnt_u64(newline)) : solid;
+                carry.fresh = (uint64_t)(after == 0) & (newline != 0 ? UINT64_C(1) : carry.fresh);
+                carry.danger = newline != 0 ? 0 : carry.danger;
                 q += 64;
             }
             else
@@ -4841,7 +4860,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                 // What scalar code must look at: the first of these ends the block's masks.
                 const uint64_t next_blank = (_mm512_cmpeq_epi8_mask(v1, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v1, byte_tab), byte_five)) & ~_mm512_cmpeq_epi8_mask(v1, byte_newline);
                 const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & ((slash | star) << 1)) | (spliced_stars & comment) |
-                                     (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
+                                     (_mm512_cmpeq_epi8_mask(v, byte_percent) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
                                      (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, byte_double) & ~comment : 0);
                 const uint32_t limit = odd != 0 ? (uint32_t)_tzcnt_u64(odd) : 64u;
                 const uint64_t below = _bzhi_u64(~UINT64_C(0), limit);
