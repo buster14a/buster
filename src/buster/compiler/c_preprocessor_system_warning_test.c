@@ -108,6 +108,26 @@ static bool pp_test_include_classification_row(PPTestFixtures* table, const char
     return valid;
 }
 
+// Clang wraps a Make rule past 75 columns, each break " \\\n  ", where buster writes the rule on one line
+// (docs/driver-dependency-rules.md); the fixtures' scratch paths are long enough to wrap on CI's runners. Each break
+// in Clang's rule becomes the single space buster writes, in place; the rule's length shrinks to match.
+static uint64_t pp_test_unwrap_rule(char* text, uint64_t length)
+{
+    uint64_t kept = 0;
+    for (uint64_t i = 0; text != NULL && i < length; i += 1)
+    {
+        const bool wrap = i + 4 < length && text[i] == ' ' && text[i + 1] == '\\' && text[i + 2] == '\n' && text[i + 3] == ' ' && text[i + 4] == ' ';
+        text[kept] = text[i];
+        kept += 1;
+        i += wrap ? 4u : 0u;
+    }
+    if (text != NULL && kept < length)
+    {
+        text[kept] = 0;
+    }
+    return text != NULL ? kept : length;
+}
+
 static bool pp_test_system_warnings(const char* directory, bool with_clang)
 {
     static const char messages[] = "#warning kept\n#pragma message(\"message\")\n#pragma GCC warning \"gcc warning\"\n#define VALUE 1\n#define VALUE 2\n#pragma clang diagnostic pop\n";
@@ -151,6 +171,7 @@ static bool pp_test_system_warnings(const char* directory, bool with_clang)
                                  ? pp_test_clang_process("clang", dependency_arguments, BUSTER_ARRAY_LENGTH(dependency_arguments), path, false)
                                  : (PPClangOutput){ 0 };
         failures += with_clang && test->dependency != 0 && rule.status != PP_CLANG_ACCEPTED;
+        rule.length = pp_test_unwrap_rule(rule.text, rule.length);
         for (uint32_t show = 0; written && show < 2; show += 1)
         {
             char* oracle = with_clang ? pp_test_system_warning_clang(path, directory, absolute_macro, test->system, show != 0, test->errors) : NULL;
