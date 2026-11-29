@@ -148,7 +148,9 @@ static void tape_cc_skip_parens(TapeCC* cc)
 
 static inline uint32_t tape_cc_class(const TapeCC* cc, uint32_t type)
 {
-    return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? (uint32_t)TAPE_CLASS_PTR : cc->type_classes[type >> BUSTER_TAPE_TYPE_SHIFT];
+    // The base's class loaded whether or not the handle is a pointer's, so that the choice is a select, not a jump.
+    const uint32_t base = cc->type_classes[type >> BUSTER_TAPE_TYPE_SHIFT];
+    return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 ? (uint32_t)TAPE_CLASS_PTR : base;
 }
 
 static inline uint32_t tape_cc_size(const TapeCC* cc, uint32_t type)
