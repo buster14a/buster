@@ -217,6 +217,9 @@ The path is opt-in because of these, each a place to extend it:
 - **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` arithmetic, vectors,
   inline assembly, VLAs, digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the
   bail log (`BUSTER_TEST_TAPE_BAILS`) name.
+- **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
+  that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
+  needs clang's order.
 - **Output.** No debug information, no `-MD` (the direct path takes those units), `-O0`-style code only.
 - **Tests in CI.** `test-tape` runs in the correctness inventory. The c-testsuite and SQLite's tests were run through
   the path's harness during development; they are not CI rows for it yet.
