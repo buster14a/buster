@@ -1673,6 +1673,8 @@ struct FastPP
 
     // Current source state
     uint32_t counter_val;
+    // How many __LINE__ the compile has expanded (#3734): a condition over several lines leaves where it expanded one.
+    uint32_t line_uses;
     const char* base_file;
     bool bailout;
     const char* bailout_reason;
@@ -4613,6 +4615,7 @@ static bool fast_pp_try_expand_nonfunc(FastPP* pp, FastTok tok, bool nested, Fas
         const FastIncludeFile* cur = pp->file_depth > 0 ? pp->files + (pp->file_depth - 1u) : NULL;
         if (ie->pp_kw == FPP_KW_LINE_MACRO)
         {
+            pp->line_uses += 1u;
             *out_replacement = (FastTok){ .kind = FTOK_INT_LIT, .flags = tok.flags, .data = cur != NULL ? cur->line : 1u };
             return true;
         }
@@ -6740,15 +6743,24 @@ static bool fast_pp_eval_if_line(FastPP* pp, FastIncludeFile* f)
 {
     FastTok raw[512 + 16];
     FastTok expanded[1024];
+    const uint32_t first_line = f->line;
     uint32_t rc = fast_pp_read_line(pp, f, raw, 512u);
     if (rc > 512u)
     {
         fast_pp_bail(pp, "long #if line");
         rc = 512u;
     }
-    fast_pp_skip_to_eol(pp, f);
+    // #3734: __LINE__ in the condition is the directive's line, so the condition is expanded before the newline that
+    // ends it is counted (the expansion reads no text). A condition over several physical lines (a splice, a comment
+    // with a newline) would need the line of each token, which the reader doesn't keep: it leaves where it expanded one.
+    const uint32_t line_uses = pp->line_uses;
     uint32_t ec = 0;
     fast_pp_expand_buffer(pp, raw, rc, expanded, 1024u, &ec, true);
+    if (pp->line_uses != line_uses && f->line != first_line)
+    {
+        fast_pp_bail(pp, "__LINE__ in a condition over several lines");
+    }
+    fast_pp_skip_to_eol(pp, f);
     return !pp->bailout && fast_pp_eval_if_expr(pp, expanded, ec);
 }
 
