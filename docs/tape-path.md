@@ -429,6 +429,13 @@ experiment are a floor for a compiler that decides at each token. The honest rea
 with this shape is about 1 GB/s** for this file (the earlier "1 to 1.5" counted on a generator that fits the
 instruction cache, which was not what bound it), and that several GB/s on one core needs a compiler that does not
 decide token by token: one that classes a window's statements by shape with vectors, compiles each shape's
-statements together, where a loop's branches repeat, and puts the code back in order. Nothing here has measured
-that design; the census above is its first number (a quarter of the pieces and half of the tokens are in shapes
-outside the 256 commonest).
+statements together, where a loop's branches repeat, and puts the code back in order.
+
+[That design has been measured](tape-columns.md) and is not built. Statements with an exact like hold a sixth of
+the generator's cycles, and looking every statement up costs what stamping those saves. Sorting statements by shape
+does make this generator, unchanged, 30 to 36% cheaper on its expression statements and conditions (half their
+mispredictions gone, on the same instructions), and the passes that sort and put back cost about that. Two of its
+readings correct this page: where only the order of the statements changes, a misprediction of the generator is
+worth 46 to 52 cycles, not 18, which makes its mispredictions some 20 M of its 32 M cycles; and the 0.27 to 0.30
+mispredictions a token above are source order's floor (the same dispatch over the same statements sorted has
+0.107).

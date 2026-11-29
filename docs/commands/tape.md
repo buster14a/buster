@@ -10,6 +10,8 @@ The tape path ([#3743](https://github.com/buster14a/buster/issues/3743)) is a
 second one-pass compiler for a plain `-c` of one C file, built for one core's
 throughput. [Its design, its measurements and what it does not do
 yet](../tape-path.md) are in its own document; this guide has the commands.
+[Compiling by columns](../tape-columns.md) is the design measured after it
+(statements batched by shape) and not built.
 
 - `src/buster/compiler/c_tape.c` is the unit and its entry,
   `c_tape_try_compile` (`c_tape.h`), which takes the direct path's request
