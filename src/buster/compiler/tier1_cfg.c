@@ -3273,6 +3273,73 @@ static void tier1_cfg_problem_registers(const Tier1CfgInput* input, Tier1Allocat
     intervals->clobber_count = input->clobber_count;
 }
 
+// Keep an incoming value in its existing spill home when its first register fragment
+// in this block is evicted before any use or outgoing edge. Each predecessor must
+// already deliver this very value in its spill slot, so no new edge store is needed.
+static void tier1_cfg_keep_unread_spills(const Tier1CfgInput* input, Tier1CfgAllocation* result)
+{
+    Tier1Allocation* allocation = &result->allocation;
+    bool changed = false;
+    for (uint32_t i = 0; i < allocation->interval_count; i += 1)
+    {
+        const uint32_t first = allocation->fragment_offsets[i];
+        if (first + 1 < allocation->fragment_offsets[i + 1] &&
+            allocation->kinds[first] == BUSTER_TIER1_ALLOCATE_REGISTER &&
+            allocation->kinds[first + 1] == BUSTER_TIER1_ALLOCATE_SPILL)
+        {
+            const uint32_t entry = allocation->starts[first];
+            const uint32_t value = result->intervals.values[i];
+            const uint32_t block = tier1_cfg_block_of(input, entry);
+            bool keep = block != 0 && input->block_starts[block] == entry &&
+                        (input->definitions[value] < entry || input->definitions[value] >= allocation->ends[first]) &&
+                        input->predecessor_offsets[block] < input->predecessor_offsets[block + 1] &&
+                        tier1_cfg_entry_unread(result, i, first, entry);
+            for (uint32_t k = input->predecessor_offsets[block]; keep && k < input->predecessor_offsets[block + 1]; k += 1)
+            {
+                const uint32_t pred = input->predecessors[k];
+                uint32_t location = 0;
+                uint8_t kind = 0;
+                keep = tier1_cfg_location(result, value, input->block_starts[pred + 1] - 1, &location, &kind) &&
+                       kind == BUSTER_TIER1_ALLOCATE_SPILL;
+            }
+            if (keep)
+            {
+                allocation->kinds[first] = BUSTER_TIER1_ALLOCATE_SPILL;
+                allocation->registers[first] = UINT8_MAX;
+                changed = true;
+            }
+        }
+    }
+    if (changed)
+    {
+        uint32_t next = 0;
+        for (uint32_t i = 0; i < allocation->interval_count; i += 1)
+        {
+            const uint32_t first = allocation->fragment_offsets[i];
+            const uint32_t end = allocation->fragment_offsets[i + 1];
+            allocation->fragment_offsets[i] = next;
+            for (uint32_t f = first; f < end; f += 1)
+            {
+                if (f > first && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL && allocation->kinds[next - 1] == BUSTER_TIER1_ALLOCATE_SPILL)
+                {
+                    allocation->ends[next - 1] = allocation->ends[f];
+                }
+                else
+                {
+                    allocation->starts[next] = allocation->starts[f];
+                    allocation->ends[next] = allocation->ends[f];
+                    allocation->kinds[next] = allocation->kinds[f];
+                    allocation->registers[next] = allocation->registers[f];
+                    next += 1;
+                }
+            }
+        }
+        allocation->fragment_offsets[allocation->interval_count] = next;
+        allocation->splits -= allocation->fragment_count - next;
+        allocation->fragment_count = next;
+    }
+}
+
 // One assignment (3. above) over the prepared intervals, for `input`'s registers and `column`, the registers each
 // interval may take: null for the prepared column, the input the preparation was given; else tier1_cfg_column's for
 // another problem over the same values. Failure leaves the result unchanged; tier1_allocate restores the output arena.
@@ -3285,6 +3352,10 @@ static Tier1CfgError tier1_cfg_assign(const Tier1CfgInput* input, const Tier1Cfg
     const Tier1CfgError error = allocated == TIER1_ALLOCATION_OK ? TIER1_CFG_OK : allocated == TIER1_ALLOCATION_CONSTRAINT ? TIER1_CFG_CONSTRAINT : allocated == TIER1_ALLOCATION_INVALID ? TIER1_CFG_INVALID : TIER1_CFG_CAPACITY;
     if (error == TIER1_CFG_OK)
     {
+        if (candidate.allocation.splits != 0)
+        {
+            tier1_cfg_keep_unread_spills(input, &candidate);
+        }
         *result = candidate;
     }
     return error;
@@ -3949,6 +4020,10 @@ static Tier1CfgError tier1_cfg_assign_verdict(const Tier1CfgInput* input, const 
     const Tier1CfgError error = allocated == TIER1_ALLOCATION_OK ? TIER1_CFG_OK : allocated == TIER1_ALLOCATION_CONSTRAINT ? TIER1_CFG_CONSTRAINT : allocated == TIER1_ALLOCATION_INVALID ? TIER1_CFG_INVALID : TIER1_CFG_CAPACITY;
     if (error == TIER1_CFG_OK)
     {
+        if (candidate.allocation.splits != 0)
+        {
+            tier1_cfg_keep_unread_spills(input, &candidate);
+        }
         *result = candidate;
     }
     *taken = verdict.taken;
