@@ -5159,10 +5159,10 @@ static uint32_t pp_append_argument_spelling(Preprocessor* pp, const PPFileData* 
 }
 
 // Collects an invocation's arguments when its '(' and ')' are both in the top context's run (pp_scan_arguments): the
-// raw tokens go to pp->arguments and set the argument records, starting with the one pp_invoke made. The ordinary
-// copy includes separators outside the records. Under -C the file collector omits them. Returns false, having changed
+// tokens between the parentheses go to pp->arguments in one copy (the commas between arguments with them, outside every
+// argument's range) and the arguments' records are set, the first of which pp_invoke made. Returns false, having changed
 // nothing, otherwise: pp_invoke then reads the tokens one at a time, through the contexts below and any directive on the
-// way.
+// way. Under -C, pp_collect_comment_arguments collects instead.
 static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, bool variadic, uint32_t parameter_count)
 {
     PPContext* context = &pp->contexts[pp->context_count - 1];
@@ -5176,17 +5176,12 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
     const uint32_t* separators = scan.separators;
     const uint32_t separator_count = scan.separator_count;
     const uint32_t close = scan.close;
-    // The gradual reader diagnoses capacity failures at the token that exhausted it.
-    const bool comments = pp->drop_argument_comments;
-    const bool can_copy = !comments || (file && data->raw_error_count == 0 && pp->poison_count == 0 &&
-                           close != BUSTER_PP_NONE && close - open <= pp->arguments.capacity - pp->arguments.count);
-    const bool result = can_copy && close != BUSTER_PP_NONE && pp->argument_record_count + separator_count < (BUSTER_PP_MAX_STACK_TOKENS >> pp->capacity_shift) &&
+    const bool result = close != BUSTER_PP_NONE && pp->argument_record_count + separator_count < (BUSTER_PP_MAX_STACK_TOKENS >> pp->capacity_shift) &&
                         pp_room(pp, &pp->arguments, close - open);
     if (result)
     {
-        // The first raw token belongs at `at`. Under -C the file copy adjusts the separator positions.
+        // Token t of the context goes to pp->arguments at `at` + t - (open + 1).
         const uint32_t at = pp->arguments.count;
-        uint32_t dropped = 0;
         if (file)
         {
             const uint32_t base = pp->ranges[context->range].base;
@@ -5194,14 +5189,7 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
             {
                 pp_read_raw_errors_slow(pp, context, open + 1, close, PP_RAW_ARGUMENT);
             }
-            if (comments)
-            {
-                dropped = pp_append_argument_spelling(pp, data, base, open + 1, close, &scan);
-            }
-            else
-            {
-                pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
-            }
+            pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
             invocation->expansion_end = base + data->starts[close];
             if (pp->poison_count != 0 && data->raw_error_count == 0)
             {
@@ -5220,10 +5208,9 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         {
             records[record].raw_end = at + separators[i] - (open + 1);
             record += 1;
-            const uint32_t begin = at + separators[i] - open - comments;
-            records[record] = (PPArgument){ .raw_begin = begin, .raw_end = begin };
+            records[record] = (PPArgument){ .raw_begin = at + separators[i] - open, .raw_end = at + separators[i] - open };
         }
-        records[record].raw_end = at + close - (open + 1) - dropped;
+        records[record].raw_end = at + close - (open + 1);
         if (invocation->history != 0)
         {
             pp->history[invocation->history - 1].end = file ? pp->ranges[context->range].base + data->starts[close] : context->tokens->locations[close];
@@ -5231,6 +5218,56 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         }
         pp->argument_record_count = record + 1;
         context->position = close + 1;
+    }
+    return result;
+}
+
+// -C's collector: when the '(' and ')' are both in the top file context's run, the raw tokens go to pp->arguments
+// without the comments -C drops from arguments, and without the separators (pp_append_argument_spelling), and the
+// argument records are set. Returns false, having changed nothing, otherwise (a macro context, raw errors, poisoned
+// identifiers or too little room), and pp_invoke reads the tokens one at a time, as pp_collect_step diagnoses those.
+// Out of line so that the ordinary collector's caller keeps its shape.
+static __attribute__((noinline, cold)) bool pp_collect_comment_arguments(Preprocessor* pp, PPInvocation* invocation, bool variadic, uint32_t parameter_count)
+{
+    PPContext* context = &pp->contexts[pp->context_count - 1];
+    bool result = context->kind == BUSTER_PP_CONTEXT_FILE;
+    if (result)
+    {
+        const PPFileData* data = &pp->datas[context->data];
+        const uint32_t limit = pp_run_limit(data, context);
+        const uint32_t open = context->position;
+        PPScan scan;
+        pp_scan_arguments(data->kinds, open, limit, variadic, parameter_count, &scan);
+        const uint32_t separator_count = scan.separator_count;
+        const uint32_t close = scan.close;
+        result = data->raw_error_count == 0 && pp->poison_count == 0 && close != BUSTER_PP_NONE && close - open <= pp->arguments.capacity - pp->arguments.count &&
+                 pp->argument_record_count + separator_count < (BUSTER_PP_MAX_STACK_TOKENS >> pp->capacity_shift) && pp_room(pp, &pp->arguments, close - open);
+        if (result)
+        {
+            // The first raw token belongs at `at`; pp_append_argument_spelling moves each separator back by the comments
+            // before it, so that it ends the record before it.
+            const uint32_t at = pp->arguments.count;
+            const uint32_t base = pp->ranges[context->range].base;
+            const uint32_t dropped = pp_append_argument_spelling(pp, data, base, open + 1, close, &scan);
+            invocation->expansion_end = base + data->starts[close];
+            PPArgument* records = pp->argument_records;
+            uint32_t record = pp->argument_record_count - 1;
+            for (uint32_t i = 0; i < separator_count; i += 1)
+            {
+                records[record].raw_end = at + scan.separators[i] - (open + 1);
+                record += 1;
+                const uint32_t begin = at + scan.separators[i] - open - 1;
+                records[record] = (PPArgument){ .raw_begin = begin, .raw_end = begin };
+            }
+            records[record].raw_end = at + close - (open + 1) - dropped;
+            if (invocation->history != 0)
+            {
+                pp->history[invocation->history - 1].end = base + data->starts[close];
+                pp->history[invocation->history - 1].end_origin = 0;
+            }
+            pp->argument_record_count = record + 1;
+            context->position = close + 1;
+        }
     }
     return result;
 }
@@ -7560,11 +7597,20 @@ static void pp_invoke(Preprocessor* pp, PPMacroId id, PPToken name)
         pp_diagnose(pp, PP_SEVERITY_FATAL, name.location, "macro expansion nests too deeply");
     }
     valid = valid && pp_new_argument(pp);
-    const bool file = valid && pp->contexts[pp->context_count - 1].kind == BUSTER_PP_CONTEXT_FILE;
-    const bool collected = valid && (!pp->drop_argument_comments || file) &&
-                           (pp_collect_argument_slice(pp, &invocation, variadic, macro->parameter_count) ||
-                            pp_collect_arguments(pp, &invocation, variadic, macro->parameter_count));
-    const bool finished = collected && !pp->drop_argument_comments && pp_finish_simple(pp, &invocation);
+    // -C drops comments from file arguments as it collects them (pp_collect_comment_arguments), and doesn't finish them
+    // early.
+    bool collected = false;
+    bool finished = false;
+    if (BUSTER_UNLIKELY(pp->drop_argument_comments))
+    {
+        collected = valid && pp_collect_comment_arguments(pp, &invocation, variadic, macro->parameter_count);
+    }
+    else
+    {
+        collected = valid && (pp_collect_argument_slice(pp, &invocation, variadic, macro->parameter_count) ||
+                              pp_collect_arguments(pp, &invocation, variadic, macro->parameter_count));
+        finished = collected && pp_finish_simple(pp, &invocation);
+    }
     if (finished)
     {
         pp_macro_used(pp, id);
