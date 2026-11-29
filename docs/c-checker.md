@@ -2168,7 +2168,7 @@ a quote, line break or NUL, and the unit holding the first byte UTF-8
 validation (Keiser and Lemire's, run only on a block with a byte past 127)
 rejects. A block takes at most 60 bytes unless it is the part's last, so every
 unit it decodes (four bytes at most) ends in it. Wide, UTF-16 and UTF-32
-literals use the character reader.
+quoted literals use the character reader for escapes and ordinary characters.
 
 For an ordinary or UTF-8 raw literal, the checker compares the opening
 and closing delimiters within the token. It validates UTF-8 and searches
@@ -2176,7 +2176,17 @@ for internal closing sequences in 64-byte blocks. The byte writer copies
 complete characters and resumes at a leading byte that crosses a block
 boundary. Protected-page fixtures check a near-matching 16-byte delimiter,
 an internal terminator and a malformed four-byte character at each offset
-through 65. `test-checker` decodes 30,000
+through 65.
+
+Raw groups with UTF-16, UTF-32 or wide element types use the same byte
+validation. The writer widens ASCII directly and gathers complete UTF-8
+characters by their leading bytes. Each UTF-16 supplementary character
+produces an adjacent surrogate pair. The output length includes both
+units, including when an ordinary raw token adopts the encoding of a
+later part. Protected-page fixtures check the target bytes and failure
+index for both orders of concatenation.
+
+`test-checker` decodes 30,000
 random groups of one to three parts both ways, each part ending at a
 `PROT_NONE` page, half of them 60 to 68 or 124 to 132 bytes long
 (`check_test_string_literal_blocks`), and both must agree on every field and

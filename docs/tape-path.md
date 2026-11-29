@@ -2,8 +2,9 @@
 
 Status: built and opt-in ([#3743](https://github.com/buster14a/buster/issues/3743),
 [#3745](https://github.com/buster14a/buster/pull/3745)); its tuning is in progress
-([#3747](https://github.com/buster14a/buster/pull/3747) was the second round, [the generator's](#the-generators-round)
-the third). The owner asked on 2026-11-29 for
+([#3747](https://github.com/buster14a/buster/pull/3747) was the second round and
+[#3749](https://github.com/buster14a/buster/pull/3749), [the generator's](#the-generators-round-3749), the third). The
+owner asked on 2026-11-29 for
 a redesign of a plain `-c` of one C file with one goal: several GB/s of source on **one core** for `sqlite3.c`, or
 the nearest to it that can be reached, on a base that can grow to clang's feature set. This page is that design, the
 measurements it rests on, where it stands and what stands between it and the goal. Every figure is the 9700X's,
@@ -340,10 +341,10 @@ the instruction cache, and that a generator of half the size would be the remedy
 after it say otherwise: 9% fewer instructions (151.6 M), 0.95 M **more** fills (2.55 M), 55 K more mispredictions,
 and the same cycles (66.1 to 66.2 M for 65.6 to 65.7 M). The instructions it saved paid for the fills, at about two
 cycles a fill: the fills are 3 M cycles of the generator's 33 M, not the bulk of them. What the generator is bound
-by is the count of its instructions and of its mispredictions, and [its own round](#the-generators-round) measured
+by is the count of its instructions and of its mispredictions, and [its own round](#the-generators-round-3749) measured
 what each is worth.
 
-### The generator's round
+### The generator's round (#3749)
 
 The owner asked for the generator rebuilt around tables. The first generator is the oracle: the objects of 1,260
 units (the repository's `tests`, c-testsuite, the path's own programs and `sqlite3.c`), each compiled for PIC and
@@ -398,6 +399,28 @@ So the predictor is not failing at something it could learn; the next token is n
 short ones (`}` alone is 15,661 pieces; `((void)(0));`, which the statement loop already takes by one compare,
 5,422).
 
+**One jump a statement was built, and did not pay.** With the predictor ruled out, fewer decisions were the way
+left: one jump a statement on its whole shape, to code that knows every token of it. The owner's go-ahead was taken
+as far as a measurement (the record's `shapes.patch`; not in the tree). Every piece of a window was looked up at
+its refill (the ends by a compare and a `vpcompressd`, a piece's kinds as a 16-byte key, a CRC, a two-way bucket, no
+jump in it), the shape written beside the piece's first token, and the statement loop jumped on that byte. A shape's
+code pushed the operands and called what the expression loop would have called, without its jumps. 25 shapes
+(assignments of simple operands such as `i = n ;`, `i -> i = i ;`, `i = i -> i . i ;`, and `i ++ ;`) took 7,337
+of the 79,621 pieces, and the 2,518 objects stayed the same bytes.
+
+| | user cycles | instructions | mispredicted |
+| --- | ---: | ---: | ---: |
+| `4d6d00b3e` | 64.57 to 64.77 M | 160.97 M | 770.2 to 770.5 K |
+| with the shapes | 66.15 M | 166.20 M | 770.4 to 771.1 K |
+
+The mispredictions did not move: the operand switch went from 16.4% of them to 14.9% and the statement's jump from
+10.5% to 10.9%. **The jumps inside the commonest statements were already predicted; what is mispredicted is in the
+statements a table of shapes does not hold.** And the lookup costs more than the shapes save: 42 instructions a
+piece over the stream's 90,796 pieces, where a shape's code saves about 100 for each statement it takes. Those 7,337
+statements cost 1 M cycles in all, less than the lookup's 1.5 M; with every family the census suggests (returns,
+conditions, calls, declarations, some 24 K statements) and code that emits each directly, the saving is at best
+2 M cycles against a lookup of 0.75 to 1.5 M.
+
 
 ## What is left to take out
 
@@ -407,7 +430,7 @@ round's head (64.6 to 65.2 M the user's, 4.8 M the kernel's).
 | | M cycles | how |
 | --- | ---: | --- |
 | the generator's instructions (66.6 M, about 17 M cycles) | 1 to 2 | more of what its round did, at 0.26 cycles an instruction: the expression's entry and exit and the statement loop (some 130 instructions of every expression statement), a call's arguments, a condition's compare and jump (`if (x == 5)` is 550), a member's load. Each is 1 to 2 M instructions; there is no larger piece |
-| the generator's mispredictions (516 K, about 9 M cycles) | 2 to 3.5, by a second implementation | they are one decision a token on tokens that are news. Fewer decisions is the one way left: one jump a statement on its whole shape, to code written for that shape, with the general path for the rest. 64 shapes are 64% of the pieces (but 36% of the tokens, and `}` and the assert's are among them already): some 30 K statements at 2 to 3 mispredictions and 300 to 500 instructions less each. Those are second implementations of the statements they take, which #2924's rule is against: the owner's decision |
+| the generator's mispredictions (516 K: about 9 M cycles at 18 each, some 20 M at the 46 to 52 that [changing only the statements' order](tape-columns.md#order-without-stamps) measures) | none found | they are one decision a token on tokens that are news, and they are not in the common statements: one jump a statement on its whole shape, built for 25 shapes and 7,337 statements, left the count where it was and cost 1.5 M cycles for its lookup ("The generator's round"). What is mispredicted is in the uncommon half of the tokens. Sorted by shape, the expression statements and conditions lose half of theirs and 30 to 36% of their cycles, the ones that occur once included; sorting them, a column of bindings and gathering the code cost as much |
 | the front's lexer (13 M: about 300 instructions a block of text, 21 cycles a name) | 4 to 6 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare |
 | a directive's line (the line lexer is 2.4 M for 7,666 calls, about 320 cycles each whatever the line's length; 4,382 are left now that a paste's name doesn't call it) | 1 | a lighter reader for a short line |
 | skipped groups (2.9 M for 3.48 MB) | 0.3 | of the 24,183 skipped blocks that still take every mask, 13.7 K hold a comment's edge or follow one, 5.7 K a `#`, and 2.8 K only quotes: the last are all a cheaper path could take |
@@ -420,15 +443,25 @@ no parameter (lexing their 51,035 tokens costs about what cutting the lexer's bl
 block lexer's mask moves (46 moves between mask and general registers in `front_lex_text` for 45 compares; the few
 that mask logic could save are 3% of a block's instructions).
 
-That is 10 to 14 M of today's 69.5 M, which would put the compile near 10 to 11 ms, 0.85 to 0.95 GB/s. The budget
-at the top (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its mispredictions, and
-the generator's round says how far tuning is from that: a table took 2 to 5% of the generator's instructions each
-time, an instruction is a quarter of a cycle, and the mispredictions are not the predictor's to fix. A quarter of
-C's tokens are not predictable from what came before them, and the 0.30 mispredictions a token of the dispatch
-experiment are a floor for a compiler that decides at each token. The honest reading is that **one core's reach
-with this shape is about 1 GB/s** for this file (the earlier "1 to 1.5" counted on a generator that fits the
-instruction cache, which was not what bound it), and that several GB/s on one core needs a compiler that does not
-decide token by token: one that classes a window's statements by shape with vectors, compiles each shape's
-statements together, where a loop's branches repeat, and puts the code back in order. Nothing here has measured
-that design; the census above is its first number (a quarter of the pieces and half of the tokens are in shapes
-outside the 256 commonest).
+That is 8 to 11 M of today's 69.5 M, which would put the compile near 10.7 to 11.2 ms, 0.85 to 0.9 GB/s. The
+budget at the top (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its
+mispredictions, and the generator's round says how far tuning is from that: a table took 2 to 5% of the
+generator's instructions each time, an instruction is a quarter of a cycle, and the mispredictions are neither the
+predictor's to fix nor the common statements' to give up. A quarter of C's tokens are not predictable from what
+came before them, and the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that
+decides at each token. The honest reading is that **one core's reach with this shape is about 0.9 to 1 GB/s** for
+this file (the earlier "1 to 1.5" counted on a generator that fits the instruction cache, which was not what bound
+it), and that several GB/s on one core needs a compiler that does not decide token by token: one that classes a
+window's tokens with vectors, compiles like with like, where a loop's branches repeat, and puts the code back in
+order. The shapes' result is against that design's simplest form in source order: one jump a statement on its
+whole shape gains nothing where shapes are common, and a quarter of the pieces and half of the tokens are in shapes
+outside the 256 commonest, where a batch has one member.
+
+[That design has been measured](tape-columns.md) and is not built. Statements with an exact like hold a sixth of
+the generator's cycles, and looking every statement up costs what stamping those saves. Sorting statements by shape
+does make this generator, unchanged, 30 to 36% cheaper on its expression statements and conditions (half their
+mispredictions gone, on the same instructions, the statements that occur once among them), and the passes that sort
+and put back cost about that. Two of its readings correct this page: where only the order of the statements changes,
+a misprediction of the generator is worth 46 to 52 cycles, not 18, which makes its mispredictions some 20 M of its
+32 M cycles; and the 0.27 to 0.30 mispredictions a token above are source order's floor (the same dispatch over the
+same statements sorted has 0.107).

@@ -198,6 +198,51 @@ static bool pp_test_argument_links(void)
     return result;
 }
 
+// Top-level separators have no spelling in an argument. Keeping the seven commas in ALL's
+// argument stack takes the space required for the nested EX expansion under -C.
+static bool pp_test_argument_separator_capacity(void)
+{
+    static const uint8_t source[] =
+        "#define EX(a,b,c) b a c\n"
+        "#define ALL(a,b,c,d,e,f,g,h) a b c d e f g h\n"
+        "ALL(EX(1,2,3),X,Y,Z,W,T,Q,H)\n";
+    static const char expected[] = "213XYZWTQH";
+    static const uint32_t limits[] = { 17, 18, 23, 32 };
+    bool result = true;
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(limits); i += 1)
+    {
+        static InternTable table;
+        static Preprocessor pp;
+        const PPOptions options = { .language = { .standard = 2017 }, .keep_comments = true, .quiet = true };
+        const bool initialized = intern_initialize(&table) && pp_initialize(&pp, &options, &table);
+        const uint32_t saved = initialized ? pp.arguments.capacity : 0;
+        pp.arguments.capacity = limits[i];
+        const bool ran = initialized && pp_run_source(&pp, "separator-capacity.c", source, sizeof(source) - 1);
+        bool passed = limits[i] == 17 ? initialized && !ran && pp.fatal && pp.errors == 1 && pp.output.count == 0
+                                     : ran && pp.errors == 0 && pp.warnings == 0 && pp.output.count == sizeof(expected) - 1;
+        for (uint32_t j = 0; passed && ran && j < pp.output.count; j += 1)
+        {
+            uint8_t buffer[32];
+            const uint8_t* spelling;
+            const uint32_t length = pp_spelling(&pp, pp.output.kinds[j], pp.output.values[j], pp.output.locations[j], buffer, &spelling);
+            passed = length == 1 && spelling[0] == (uint8_t)expected[j];
+        }
+        if (!passed)
+        {
+            printf("argument separators: capacity %u, ran %u, errors %u, output %u\n", limits[i], ran, pp.errors, pp.output.count);
+        }
+        result = result && passed;
+        pp.arguments.capacity = saved;
+        if (initialized)
+        {
+            pp_release(&pp);
+        }
+        intern_release(&table);
+    }
+    printf("argument separator capacity: %s\n", result ? "pass" : "FAIL");
+    return result;
+}
+
 // The retained raw-token budget is linear in the input, including at the formerly refused depth of 8,000. Repeating
 // the invocation reuses the same stack slots with different tokens, exercising the delimiter index's invalidation.
 static bool pp_test_nested_arguments(void)
