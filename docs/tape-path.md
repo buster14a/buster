@@ -346,14 +346,17 @@ In the order of what the measurements above say each is worth; cycles of a compi
 | the generator's mispredictions (13 M) | 3 to 5 | the tests that follow no pattern gathered into one indexed jump or a select, as the emitter's five were (20 K fewer mispredictions, 1.4 M cycles): `switch (v->kind)` in the value code, the reducer's `switch (op.kind)`, the reduce-until loops, the statement end's loop, the member table's probe |
 | the front's lexer (13 M: about 300 instructions a block of text, 21 cycles a name) | 4 to 6 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare |
 | a directive's line (the line lexer is 2.4 M for 7,666 calls, about 320 cycles each whatever the line's length; 4,382 are left now that a paste's name doesn't call it) | 1 | a lighter reader for a short line |
-| skipped groups (2.9 M for 3.48 MB) | 1 | the 24 K skipped blocks with a quote or a comment's edge still take every mask; a quote matters only on a line that also opens a comment |
+| skipped groups (2.9 M for 3.48 MB) | 0.3 | of the 24,183 skipped blocks that still take every mask, 13.7 K hold a comment's edge or follow one, 5.7 K a `#`, and 2.8 K only quotes: the last are all a cheaper path could take |
 | repeated prototypes (31 K tokens) | 1 | a file-scope prototype whose tokens, but for the name, are an earlier one's takes that one's type |
-| the kernel (4.8 M) | 1 | the generator's small tables on fewer pages |
+| the kernel (4.8 M) | 0.3 | the generator's tables are some 600 base pages in thirty spans, each under the 63 pages a huge page pays for; they share one only if they can move as they grow, as the front's heap does |
 
 Taken out since #3745: the front's expansion, 4.7 M of the 3 M it was put at (the engine's work is a third of what
-it was), and 1.6 M of the lexer's and the skips'.
+it was), and 1.6 M of the lexer's and the skips'. Looked at and left: the arguments of the 8,041 macro calls that use
+no parameter (lexing their 51,035 tokens costs about what cutting the lexer's block at each call would), and the
+block lexer's mask moves (46 moves between mask and general registers in `front_lex_text` for 45 compares; the few
+that mask logic could save are 3% of a block's instructions).
 
-That is 16 to 23 M of today's 71 M, which would put the compile near 8.7 to 10 ms, 0.95 to 1.1 GB/s. The budget at
+That is 14 to 22 M of today's 71 M, which would put the compile near 9 to 10.5 ms, 0.9 to 1.05 GB/s. The budget at
 the top (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its mispredictions, and
 nothing measured here says how to get the second half of that: a quarter of C's tokens are not predictable from what
 came before them, the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that decides
