@@ -5106,9 +5106,55 @@ static void pp_scan_arguments(const uint8_t* kinds, uint32_t open, uint32_t limi
     scan->close = overflow ? BUSTER_PP_NONE : close;
 }
 
+// Under -C, append the raw spellings that the token reader retains. Each top-level separator starts a record
+// without occupying an argument token. Nested and variadic commas retain their spelling.
+// Adjust each separator by the number of preceding omissions so its new index ends the previous record.
+static uint32_t pp_append_argument_spelling(Preprocessor* pp, const PPFileData* data, uint32_t base, uint32_t begin, uint32_t end, PPScan* scan)
+{
+    uint32_t first = begin;
+    uint32_t dropped = 0;
+    uint32_t separator = 0;
+    for (uint32_t at = begin; at < end;)
+    {
+        const uint32_t count = end - at < 64 ? end - at : 64;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, count);
+        const __m512i kinds = _mm512_and_si512(_mm512_maskz_loadu_epi8(live, data->kinds + at), _mm512_set1_epi8(0x7f));
+        uint64_t candidates = _mm512_mask_cmpeq_epi8_mask(live, kinds, _mm512_set1_epi8(C_TOKEN_UNKNOWN));
+        const uint32_t stop = at + count;
+        while (candidates != 0 || (separator < scan->separator_count && scan->separators[separator] < stop))
+        {
+            const uint32_t possible_comment = candidates ? at + (uint32_t)__builtin_ctzll(candidates) : stop;
+            const uint32_t split = separator < scan->separator_count ? scan->separators[separator] : end;
+            uint32_t position = possible_comment;
+            if (split < possible_comment)
+            {
+                position = split;
+                scan->separators[separator++] -= dropped;
+            }
+            else
+            {
+                candidates &= candidates - 1;
+                if (!pp_comment_token(data->bytes, data->kinds[position], data->starts[position]))
+                {
+                    continue;
+                }
+            }
+            if (first < position)
+            {
+                pp_append_file_tokens(pp, &pp->arguments, data, base, first, position, false);
+            }
+            first = position + 1;
+            dropped += 1;
+        }
+        at += count;
+    }
+    pp_append_file_tokens(pp, &pp->arguments, data, base, first, end, false);
+    return dropped;
+}
+
 // Collects an invocation's arguments when its '(' and ')' are both in the top context's run (pp_scan_arguments): the
-// tokens between the parentheses go to pp->arguments in one copy (the commas between arguments with them, outside every
-// argument's range) and the arguments' records are set, the first of which pp_invoke made. Returns false, having changed
+// raw tokens go to pp->arguments and set the argument records, starting with the one pp_invoke made. The ordinary
+// copy includes separators outside the records. Under -C the file collector omits them. Returns false, having changed
 // nothing, otherwise: pp_invoke then reads the tokens one at a time, through the contexts below and any directive on the
 // way.
 static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, bool variadic, uint32_t parameter_count)
@@ -5124,12 +5170,17 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
     const uint32_t* separators = scan.separators;
     const uint32_t separator_count = scan.separator_count;
     const uint32_t close = scan.close;
-    const bool result = close != BUSTER_PP_NONE && pp->argument_record_count + separator_count < (BUSTER_PP_MAX_STACK_TOKENS >> pp->capacity_shift) &&
+    // The gradual reader diagnoses capacity failures at the token that exhausted it.
+    const bool comments = pp->drop_argument_comments;
+    const bool can_copy = !comments || (file && data->raw_error_count == 0 && pp->poison_count == 0 &&
+                           close != BUSTER_PP_NONE && close - open <= pp->arguments.capacity - pp->arguments.count);
+    const bool result = can_copy && close != BUSTER_PP_NONE && pp->argument_record_count + separator_count < (BUSTER_PP_MAX_STACK_TOKENS >> pp->capacity_shift) &&
                         pp_room(pp, &pp->arguments, close - open);
     if (result)
     {
-        // Token t of the context goes to pp->arguments at `at` + t - (open + 1).
+        // The first raw token belongs at `at`. Under -C the file copy adjusts the separator positions.
         const uint32_t at = pp->arguments.count;
+        uint32_t dropped = 0;
         if (file)
         {
             const uint32_t base = pp->ranges[context->range].base;
@@ -5137,7 +5188,14 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
             {
                 pp_read_raw_errors_slow(pp, context, open + 1, close, PP_RAW_ARGUMENT);
             }
-            pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
+            if (comments)
+            {
+                dropped = pp_append_argument_spelling(pp, data, base, open + 1, close, &scan);
+            }
+            else
+            {
+                pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
+            }
             invocation->expansion_end = base + data->starts[close];
             if (pp->poison_count != 0 && data->raw_error_count == 0)
             {
@@ -5156,9 +5214,10 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         {
             records[record].raw_end = at + separators[i] - (open + 1);
             record += 1;
-            records[record] = (PPArgument){ .raw_begin = at + separators[i] - open, .raw_end = at + separators[i] - open };
+            const uint32_t begin = at + separators[i] - open - comments;
+            records[record] = (PPArgument){ .raw_begin = begin, .raw_end = begin };
         }
-        records[record].raw_end = at + close - (open + 1);
+        records[record].raw_end = at + close - (open + 1) - dropped;
         if (invocation->history != 0)
         {
             pp->history[invocation->history - 1].end = file ? pp->ranges[context->range].base + data->starts[close] : context->tokens->locations[close];
@@ -7495,11 +7554,11 @@ static void pp_invoke(Preprocessor* pp, PPMacroId id, PPToken name)
         pp_diagnose(pp, PP_SEVERITY_FATAL, name.location, "macro expansion nests too deeply");
     }
     valid = valid && pp_new_argument(pp);
-    // -C's arguments drop their comments a token at a time (pp_collect_step).
-    const bool collected = valid && !pp->drop_argument_comments &&
+    const bool file = valid && pp->contexts[pp->context_count - 1].kind == BUSTER_PP_CONTEXT_FILE;
+    const bool collected = valid && (!pp->drop_argument_comments || file) &&
                            (pp_collect_argument_slice(pp, &invocation, variadic, macro->parameter_count) ||
                             pp_collect_arguments(pp, &invocation, variadic, macro->parameter_count));
-    const bool finished = collected && pp_finish_simple(pp, &invocation);
+    const bool finished = collected && !pp->drop_argument_comments && pp_finish_simple(pp, &invocation);
     if (finished)
     {
         pp_macro_used(pp, id);

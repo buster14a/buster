@@ -8797,6 +8797,7 @@ static bool pp_test_sections(PPTestDeal* deal, const char* directory, bool with_
     passed &= PP_TEST_SECTION(deal, 1, pp_test_raw_forced_include_contexts(directory));
     passed &= PP_TEST_SECTION(deal, 1, pp_test_direct_argument_failures());
     passed &= PP_TEST_SECTION(deal, 2, pp_test_nested_arguments());
+    passed &= PP_TEST_SECTION(deal, 2, pp_test_argument_separator_capacity());
     passed &= PP_TEST_SECTION(deal, 1, pp_test_argument_links());
     passed &= PP_TEST_SECTION(deal, 4, pp_test_argument_slice_semantics(directory, with_clang));
     passed &= PP_TEST_SECTION(deal, 26, pp_test_option_refusals(directory, with_clang));
