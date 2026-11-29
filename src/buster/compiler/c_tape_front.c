@@ -2209,28 +2209,13 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         const TapeSlot* slots = idents->slots;
         const uint8_t* const name_bytes = idents->bytes;
         uint32_t slot_mask = idents->mask;
-        // 64 names a step: first their hashes, each slot's line asked for, then the lookups, whose lines have come
-        // by then (a lookup's branch on a name the table hasn't got then waits for nothing but a compare).
-        uint32_t hashes[64];
         for (uint32_t k = 0; k < name_tokens; k += 1)
         {
-            if ((k & 63u) == 0)
-            {
-                const uint32_t chunk_end = k + 64u < name_tokens ? k + 64u : name_tokens;
-                for (uint32_t ahead = k; ahead < chunk_end; ahead += 1)
-                {
-                    const uint32_t ahead_length = names[ahead * 2u + 1u] - names[ahead * 2u];
-                    const __m128i ahead_key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, ahead_length), text + names[ahead * 2u]);
-                    const uint32_t ahead_hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(ahead_key), (uint64_t)_mm_extract_epi64(ahead_key, 1), ahead_length);
-                    hashes[ahead & 63u] = ahead_hash;
-                    _mm_prefetch((const char*)(slots + (ahead_hash & slot_mask & ~1u)), _MM_HINT_T0);
-                }
-            }
             const uint8_t* const q = text + names[k * 2u];
             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
             const uint32_t index = word_tokens[k];
             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
-            const uint32_t hash = hashes[k & 63u];
+            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
