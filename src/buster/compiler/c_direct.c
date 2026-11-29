@@ -4926,6 +4926,126 @@ static bool c_direct_test_skipped_splices(const char* obj_path)
     return ok;
 }
 
+// A source the direct path compiles, and what its .rodata holds: a string with its NUL, or else an int's value (none
+// where it is negative).
+typedef struct CDirectTestData CDirectTestData;
+struct CDirectTestData
+{
+    const char* source;
+    const char* string;
+    int32_t value;
+};
+
+static bool c_direct_test_compiled_data(const char* source, const char* obj_path, CDirectTestData data)
+{
+    const int32_t word[] = { data.value };
+    const void* const expected = data.string != NULL ? (const void*)data.string : data.value >= 0 ? (const void*)word : NULL;
+    const size_t bytes = data.string != NULL ? strlen(data.string) + 1u : data.value >= 0 ? sizeof(word) : 0u;
+    return c_direct_test_compile_source_with(source, obj_path, 0, NULL, 0, false, NULL, NULL, NULL, NULL, expected, bytes, (CDirectTestMode){ 0 });
+}
+
+// A directive among a function-like macro call's arguments (#3717). C leaves it undefined; the full pipeline acts on it
+// before the call ends (`#undef V` and `#define V 2` make the call's V 2, `#if 0` drops "zz") or refuses it
+// (`#include`), so a line's first '#' there makes the unit leave: in an argument nothing uses (the parentheses' skipper
+// of a body that names no parameter, empty or assert's cast), a stringified one, a used one and the identity wrapper's
+// (ALWAYS(x), whose `(x)` the window gives). Blanks put the '#' at every offset of the skipper's first two blocks, first
+// on its line and after blanks or a comment there. A '#' that starts no line stays an argument's token and compiles,
+// with the full pipeline's values: after a token on its line, after a comment that spans lines, and "##" first on a
+// line. Then a filler's length before the call puts the window's end (its capacity's) at each of the call's tokens: on
+// either side of the directive, and of the wrapper's ')' (the window holds it or not).
+static bool c_direct_test_directive_arguments(const char* obj_path)
+{
+    static const char tail[] = "/* ........................................................................................ */\n";
+    static const char* const leaving[] = {
+        "#define testcase(x)\n#define V 1\nint f(void) { testcase(a%*s\n#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define testcase(x)\n#define V 1\nint f(void) { testcase(a\n%*s#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define testcase(x)\nint f(void) { testcase(a\n%*s/* c */ #undef V\n); return 0; }\n%s",
+        "#define testcase(x)\nint f(void) { testcase(a%*s\n#include \"none.h\"\n); return 0; }\n%s",
+        "#define assert(x) ((void)0)\n#define V 1\nint f(void) { assert(a%*s\n#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define S(x) #x\nconst char s[] = S(a%*s\n#if 0\nzz\n#endif\n);\n%s",
+        "#define S(x) #x\nconst char s[] = S(a%*s\n#\n);\n%s",
+        "#define U(x) x\n#define V 1\nconst int v = U(V +%*s\n#undef V\n#define V 2\nV);\n%s",
+        "#define ALWAYS(X) (X)\n#define V 1\nconst int v = ALWAYS(V +%*s\n#undef V\n#define V 2\nV);\n%s",
+        "#define ALWAYS(X) (X)\n#define V 1\nconst int v = ALWAYS(V +\n%*s#undef V\n#define V 2\nV);\n%s",
+    };
+    static const CDirectTestData compiling[] = {
+        { "#define S(x) #x\nconst char s[] = S(a %*s# b);\n%s", "a # b", 0 },
+        { "#define S(x) #x\nconst char s[] = S(a\n%*sx # b);\n%s", "a x # b", 0 },
+        { "#define S(x) #x\nconst char s[] = S(a /*%*s\n*/ # b);\n%s", "a # b", 0 },
+        { "#define S(x) #x\nconst char s[] = S(a%*s\n## b);\n%s", "a ## b", 0 },
+        { "#define testcase(x)\n#define V 1\nconst int v = testcase(a%*s# b) V;\n%s", NULL, 1 },
+        { "#define assert(x) ((void)0)\n#define V 1\nint f(void) { assert(a%*s# b); return V; }\n%s", NULL, -1 },
+    };
+    bool ok = true;
+    for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+    {
+        char source[512];
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(leaving) / sizeof(leaving[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), leaving[i], (int)pad, "", tail);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: compiled a directive among a call's arguments, after %u blanks: %s", pad, source);
+            }
+        }
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(compiling) / sizeof(compiling[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), compiling[i].source, (int)pad, "", tail);
+            ok = c_direct_test_compiled_data(source, obj_path, compiling[i]);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a '#' that starts no line among a call's arguments, after %u blanks: %s", pad, source);
+            }
+        }
+    }
+    // A filler before the call, `int w = 0+1+1...;` (`+0` for an even count of tokens), so that the window's end falls on
+    // each of the call's tokens in turn, then past it.
+    static const char* const window_leaving[] = {
+        "#define testcase(x)\n#define V 1\nint w = %s;\nint f(void) { testcase(a b c\n#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define S(x) #x\nint w = %s;\nconst char s[] = S(a b c\n#if 0\nzz\n#endif\n);\n%s",
+        "#define U(x) x\n#define V 1\nint w = %s;\nconst int v = U(V + 1 + 1\n#undef V\n#define V 2\n+V);\n%s",
+        "#define ALWAYS(X) (X)\n#define V 1\nint w = %s;\nconst int v = ALWAYS(V + 1 + 1\n#undef V\n#define V 2\n+V);\n%s",
+    };
+    static const CDirectTestData window_compiling[] = {
+        { "#define ALWAYS(X) (X)\nint w = %s;\nconst int v = ALWAYS(1 + 2 + (3 + 4) + 5 + 6);\n%s", NULL, 21 },
+        { "#define testcase(x)\nint w = %s;\nconst int v = testcase(a b c # d e) 1;\n%s", NULL, 1 },
+        { "#define S(x) #x\nint w = %s;\nconst char s[] = S(a b c # d e);\n%s", "a b c # d e", 0 },
+    };
+    for (uint32_t filler = 1940u; ok && filler < 2080u; filler += 1)
+    {
+        char tokens[2200];
+        uint32_t length = (uint32_t)snprintf(tokens, sizeof(tokens), "%s", (filler & 1u) != 0 ? "0" : "+0");
+        for (uint32_t k = 0; k < (filler - 1u) / 2u; k += 1)
+        {
+            tokens[length] = '+';
+            tokens[length + 1u] = '1';
+            length += 2u;
+        }
+        tokens[length] = 0;
+        char source[2560];
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(window_leaving) / sizeof(window_leaving[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), window_leaving[i], tokens, tail);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: compiled a directive among a call's arguments after %u tokens, form %u\n", filler, i);
+            }
+        }
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(window_compiling) / sizeof(window_compiling[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), window_compiling[i].source, tokens, tail);
+            ok = c_direct_test_compiled_data(source, obj_path, window_compiling[i]);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a call at the window's end after %u tokens, form %u\n", filler, i);
+            }
+        }
+    }
+    return ok;
+}
+
 // The texts that two fronts run on random texts found main's front of then misreading (#3716), which the two-pass front
 // (#3715) reads as the full pipeline does or leaves, each where the scan's and the windows' blocks and the file's last
 // bytes fall at every offset of it; and the two that front still misread.
@@ -5842,6 +5962,64 @@ static int c_direct_differential(int argc, char** argv)
 
 // A case's tail that puts its tokens before a file's last 80 bytes, which fast_lex_one lexes, not a window.
 #define BUSTER_DIRECT_TEST_TAIL "/* A window lexes the tokens before this comment: more than eighty bytes of the file follow them. */\n"
+
+// A #line's or a line marker's text, and the __LINE__ values its constants take, or none where the unit leaves.
+typedef struct CDirectLineCase CDirectLineCase;
+struct CDirectLineCase
+{
+    const char* text;
+    int32_t lines[2];
+    uint32_t count;
+};
+
+// #line's and a line marker's number (#3608): the line after the number's own is the number, as clang and the full
+// pipeline number it, and each line the directive goes on past that one counts: a comment over lines, a splice after
+// the number, carriage returns before newlines. A splice right before the number leaves, since clang's token starts at
+// its backslash, a line earlier; one with a blank after it doesn't. Each text after 0 to 139 blanks on a line of
+// their own, which meet the window's blocks at each place, and with and without a tail: a window's reader and
+// fast_lex_one's. The lines before don't move the values.
+static bool c_direct_test_line_directives(const char* obj_path)
+{
+    static const CDirectLineCase cases[] = {
+        { "#line 20\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 20, 21 }, 2 },
+        { "# 10\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 10, 11 }, 2 },
+        { "#line 20 // c\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line 20 /* c\n d */\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "# 20 /* c\n d */\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 20 /* a\nb\nc */ /* d\n */\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 23, 24 }, 2 },
+        { "#line 20 /* c\r\n d */\r\nconst int a = __LINE__;\r\n", { 21 }, 1 },
+        { "#line 9 \\\n\nconst int a = __LINE__;\n", { 10 }, 1 },
+        { "#line 20 \\\r\n\r\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 20 \\\n\\\n\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 22, 23 }, 2 },
+        { "#line 20 \\\n/* c\n */\nconst int a = __LINE__;\n", { 22 }, 1 },
+        { "#line 20 \\\n // c\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 5 /*\n*/ /*\n*/\n#line 40 /*\n*/\nconst int a = __LINE__;\n", { 41 }, 1 },
+        { "#line /* c\n */ 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "# /* c\n */ 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line \\\n 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line \\\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+        { "# \\\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+        { "#line \\\r\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i += 1)
+    {
+        for (uint32_t k = 0; ok && k < 280u; k += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), "%*s\n%s%s", (int)(k >> 1), "", cases[i].text, (k & 1u) != 0 ? BUSTER_DIRECT_TEST_TAIL : "");
+            const int expected_status = cases[i].count != 0 ? 0 : 1;
+            const size_t bytes = (size_t)cases[i].count * sizeof(cases[i].lines[0]);
+            ok = c_direct_test_compile_source_with(source, obj_path, expected_status, NULL, 0, false, NULL, NULL, NULL, NULL,
+                                                   cases[i].count != 0 ? cases[i].lines : NULL, bytes, (CDirectTestMode){ 0 });
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: line directive case %u after %u blanks, %s a tail\n", i, k >> 1, (k & 1u) != 0 ? "with" : "without");
+            }
+        }
+    }
+    return ok;
+}
 
 // A for's or a while's lone `;` body that the full pipeline's -Wempty-body leaves quiet compiles on the direct path with
 // the warnings' checks on (#3667; the forms it warns are bail_cases'): a `;` on another line than the `)`; a loop that
@@ -7293,6 +7471,16 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
+    if (c_direct_test_line_directives(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL #line's and a line marker's next line (#3608)\n");
+        failed += 1u;
+    }
+
     if (c_direct_test_noreturn(obj_path))
     {
         passed += 1u;
@@ -7370,6 +7558,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL skipped groups' line splices\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_directive_arguments(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL directives among a macro call's arguments\n");
         failed += 1u;
     }
 
