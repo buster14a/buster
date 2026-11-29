@@ -125,6 +125,8 @@ struct FrontMacro
     uint32_t parameters;   // its first parameter's name in TapeFront.parameter_ids
     uint32_t plain;        // bit i: parameter i is used outside # and ## (its argument is expanded first); all set past 31
     uint32_t used;         // bit i: parameter i is used at all; all set past 31
+    uint64_t cache_met;    // the macros a kept expansion met (bit m & 63 for macro m): it holds only where none of
+                           // them is being expanded, since such a macro's name would be painted instead
     uint32_t cache_epoch;  // the epoch (TapeFront.epoch) the cache below was made in
     uint32_t cache_start;  // in the cache arrays: the macro's expansion, or its body with its macros expanded and its
     uint32_t cache_count;  // parameters left (front_macro_isolated, front_macro_planned); UINT32_MAX: it has none
@@ -374,6 +376,7 @@ struct TapeFront
     uint32_t cache_capacity;
     uint32_t epoch;            // counts definitions and undefinitions, from 1
     uint32_t trial_barrier;    // a trial expansion's barrier: its context's index + 1
+    uint64_t trial_met;        // the macros a trial has met
     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
     bool trial_failed;
     uint32_t* pushed;          // #pragma push_macro's stack: a name's id and the macro it had (0: none), a pair each
@@ -3491,6 +3494,7 @@ static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
 {
     const FrontMacro* const macro = F->macros + m;
     F->expansions += 1;
+    F->trial_met |= UINT64_C(1) << (m & 63u);
 #ifdef BUSTER_FRONT_CENSUS
     front_census[m < 65536u ? m : 0] += 1;
 #endif
@@ -5434,6 +5438,7 @@ static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_
         const FrontTok name = { .data = F->macros[m].ident, .spell = 0, .kind = F->macros[m].saved_kind, .flags = 0 };
         F->trial = true;
         F->trial_failed = false;
+        F->trial_met = 0;
         if (front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_frame_push(F, 0, NULL, BUSTER_FRONT_FRAME_LINE))
         {
             F->trial_barrier = F->context_count;
@@ -5459,6 +5464,7 @@ static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_
                 }
                 F->macros[m].cache_start = F->cache_count;
                 F->macros[m].cache_count = count;
+                F->macros[m].cache_met = F->trial_met;
                 F->cache_count += count;
             }
         }
@@ -5508,7 +5514,10 @@ static __attribute__((noinline)) bool front_macro_planned(TapeFront* F, uint32_t
             const uint32_t inner = front_kind_is_name(F->body_kinds[body + k]) ? front_macro_of(F, F->body_data[body + k]) : 0;
             if (inner != 0 && (F->macros[inner].flags & BUSTER_FRONT_MACRO_SIMPLE) == 0)
             {
-                ok = (F->macros[inner].flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && front_macro_isolated(F, inner);
+                // Its expansion on its own is its expansion here only if it never meets this macro, which is being
+                // expanded here (its name painted) and wasn't there.
+                ok = (F->macros[inner].flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && front_macro_isolated(F, inner) &&
+                     (F->macros[inner].cache_met & (UINT64_C(1) << (m & 63u))) == 0;
             }
         }
         const uint32_t start = F->cache_count;
