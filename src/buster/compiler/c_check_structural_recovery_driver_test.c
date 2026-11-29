@@ -250,6 +250,26 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    y = ({ static int k; int unused2; k = k; s.b; });\n"
         "    return x << 40;\n"
         "}\n",
+        // A left-out initializer's complete operands (#1447): an automatic arithmetic or enumeration object's, kept as
+        // `= ((void)(A), ..., -*__func__)`, a const one's and a for clause's too, and a statement expression's earlier
+        // expression statements. The warnings clang gives as a full expression completes (-Wsign-compare here) aren't a
+        // kept operand's, whose full expression held the error and never completes, nor a statement's kept operand's.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "enum E { A, B };\n"
+        "int f(int x, int y, unsigned u)\n"
+        "{\n"
+        "    int m = (y = y, s.b), n = (x = x, 2), o = 3;\n"
+        "    const int c = (printf(\"%d\", 1.5), s.b);\n"
+        "    for (int i = (x = x, s.b); i < 3; i++) { if (x = 1) x = 0; }\n"
+        "    double d = (printf(\"%s\", 1), s.b);\n"
+        "    enum E e = (x = x, s.b);\n"
+        "    long l = ({ y = y; s.b; });\n"
+        "    char ch = x = x + s.b;\n"
+        "    int q = (x < u, s.b);\n"
+        "    x = (x < u, s.b);\n"
+        "    return c + n + o + (x << 40);\n"
+        "}\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };

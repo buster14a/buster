@@ -7612,6 +7612,10 @@ enum
     CHECK_DRIVER_CAST_OPERAND_LAST = 32,
     // On the terminator of a statement Clang discards, even when the view keeps its other operands for diagnostics.
     CHECK_DRIVER_DROPPED_STATEMENT = 64,
+    // On a left-out initializer's first token after its `=` whose complete operands are kept (#1447,
+    // check_driver_rejected_operands): `= (` (or `(` in place of a const object's `-*__func__`), its operands each as
+    // `(void)(A),`, and `-*__func__)` after its last token, an unknown value of an automatic arithmetic object's.
+    CHECK_DRIVER_CAST_TAIL = 128,
 };
 
 // A rejected unit's private view (#1447, check_driver_rejected_common): its tokens with what holds an error left out,
@@ -7646,6 +7650,9 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
         const uint8_t operand = casts != NULL && (edits[token] == CHECK_DRIVER_EDIT_DROP || edits[token] == CHECK_DRIVER_EDIT_BLOCK) ? casts[token] : 0u;
         total64 += (operand & CHECK_DRIVER_CAST_OPERAND) != 0 ? 1u + ((operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0 ? 4u : 0u) +
                                                               ((operand & CHECK_DRIVER_CAST_OPERAND_LAST) != 0 ? 2u : 0u) : 0u;
+        // A left-out initializer's kept operands (CHECK_DRIVER_CAST_TAIL): `= (` or `(` for the `-*__func__` it takes, and
+        // `-*__func__)` after them.
+        total64 += (operand & CHECK_DRIVER_CAST_TAIL) != 0 ? 6u : casts != NULL && edits[token] == CHECK_DRIVER_EDIT_VALUE && (casts[token] & CHECK_DRIVER_CAST_TAIL) != 0 ? 2u : 0u;
     }
     bool valid = total64 != 0 && total64 <= BUSTER_PARSE_MAX_TOKENS;
     const uint32_t total = valid ? (uint32_t)total64 : 0;
@@ -7693,11 +7700,36 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
         // The left-out statement whose `}` is still to come, after its kept operands (CHECK_DRIVER_CAST_OPERAND): its last
         // token, whose source the braces take.
         uint32_t block_last = BUSTER_CHECK_NONE;
+        // The left-out initializer whose `-*__func__)` is still to come, after its kept operands (CHECK_DRIVER_CAST_TAIL): its
+        // last token, whose source those take, and whose operands end in `,`.
+        uint32_t tail_last = BUSTER_CHECK_NONE;
         for (uint32_t token = 0; valid && token < count; token += 1)
         {
             result->to_view[token] = written;
             const uint8_t operand = casts != NULL && (edits[token] == CHECK_DRIVER_EDIT_DROP || edits[token] == CHECK_DRIVER_EDIT_BLOCK) ? casts[token] : 0u;
-            if (edits[token] == CHECK_DRIVER_EDIT_BLOCK || edits[token] == CHECK_DRIVER_EDIT_VALUE)
+            const bool tail = casts != NULL && (edits[token] == CHECK_DRIVER_EDIT_DROP || edits[token] == CHECK_DRIVER_EDIT_VALUE) &&
+                              (casts[token] & CHECK_DRIVER_CAST_TAIL) != 0;
+            if (tail)
+            {
+                // `= (` where the `=` was left out with it, `(` where it was kept and a const object's `-*__func__` came.
+                const bool dropped = edits[token] == CHECK_DRIVER_EDIT_DROP;
+                const uint8_t kinds[2] = { PARSE_KIND_EQUAL, PARSE_KIND_L_PAREN };
+                for (uint32_t b = dropped ? 0u : 1u; b < 2; b += 1)
+                {
+                    view->tokens.kinds[written] = kinds[b];
+                    view->tokens.names[written] = 0;
+                    view->tokens.sources[written] = parse_source_index(&original->tokens, token);
+                    view->tokens.flags[written] = 0;
+                    result->to_original[written] = BUSTER_CHECK_NONE;
+                    written += 1;
+                }
+                tail_last = token;
+                while (tail_last + 1 < count && edits[tail_last + 1] == CHECK_DRIVER_EDIT_DROP)
+                {
+                    tail_last += 1;
+                }
+            }
+            if (!tail && (edits[token] == CHECK_DRIVER_EDIT_BLOCK || edits[token] == CHECK_DRIVER_EDIT_VALUE))
             {
                 const bool block = edits[token] == CHECK_DRIVER_EDIT_BLOCK;
                 // A statement's `;` is its last token, whose source the braces take.
@@ -7776,7 +7808,8 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 // its last, at its.
                 static const uint8_t open_kinds[4] = { PARSE_KIND_L_PAREN, PARSE_KIND_TYPE, PARSE_KIND_R_PAREN, PARSE_KIND_L_PAREN };
                 static const uint32_t open_names[4] = { 0, C_NAME_VOID, 0, 0 };
-                static const uint8_t close_kinds[2] = { PARSE_KIND_R_PAREN, PARSE_KIND_SEMI };
+                // (`,` in a left-out initializer's, CHECK_DRIVER_CAST_TAIL.)
+                const uint8_t close_kinds[2] = { PARSE_KIND_R_PAREN, tail_last != BUSTER_CHECK_NONE ? PARSE_KIND_COMMA : PARSE_KIND_SEMI };
                 for (uint32_t b = 0; (operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0 && b < 4; b += 1)
                 {
                     view->tokens.kinds[written] = open_kinds[b];
@@ -7812,6 +7845,21 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 result->to_original[written] = BUSTER_CHECK_NONE;
                 written += 1;
                 block_last = BUSTER_CHECK_NONE;
+            }
+            if (token == tail_last)
+            {
+                const uint8_t kinds[4] = { PARSE_KIND_MINUS, PARSE_KIND_STAR, PARSE_KIND_NUMBER, PARSE_KIND_R_PAREN };
+                const uint32_t names[4] = { 0, 0, C_NAME_FUNC, 0 };
+                for (uint32_t b = 0; b < 4; b += 1)
+                {
+                    view->tokens.kinds[written] = kinds[b];
+                    view->tokens.names[written] = names[b];
+                    view->tokens.sources[written] = parse_source_index(&original->tokens, token);
+                    view->tokens.flags[written] = 0;
+                    result->to_original[written] = BUSTER_CHECK_NONE;
+                    written += 1;
+                }
+                tail_last = BUSTER_CHECK_NONE;
             }
         }
         if (valid)
@@ -8383,9 +8431,12 @@ static bool check_driver_operand_root_role(uint8_t role, uint8_t kind)
 // path from the error's token to the statement's root, through evaluated operators alone (a call's argument list's
 // separators are the call's); every subtree off it whose parent is on it, an expression holding no known error (`errors`)
 // and no part left out otherwise, is kept as its own `(void)(A);`. A `(void)` cast gives no warning of its own, and the
-// body holds an error, so that its reading runs no flow analysis, as clang's doesn't. Whether any is kept.
-static bool check_driver_rejected_operands(const Parser* parser, const CheckInput* input, const uint8_t* edits, const uint8_t* errors,
-                                           const uint32_t* known, uint32_t known_count, uint8_t* casts)
+// body holds an error, so that its reading runs no flow analysis, as clang's doesn't. Such an operand's tokens are
+// `incomplete` (#1447): its full expression held the error and never completes, so the warnings clang gives as one completes
+// (CheckCompletedExpr's: -Wsign-compare, an implicit conversion's, -Wunsequenced) aren't its (CheckCommonView.incomplete).
+// Whether any is kept.
+static bool check_driver_rejected_operands(const Parser* parser, const CheckInput* input, const TypeTable* types, const uint32_t* owners, const uint8_t* edits,
+                                           const uint8_t* errors, const uint32_t* known, uint32_t known_count, uint8_t* casts, uint8_t* incomplete)
 {
     const uint32_t count = parser->tokens.count;
     bool kept = false;
@@ -8406,7 +8457,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         bool climbing = valid;
         while (climbing)
         {
-            while (valid && parser->tree.roles[node] != PARSE_ROLE_TERMINATOR)
+            while (valid && parser->tree.roles[node] != PARSE_ROLE_TERMINATOR && !(parser->tokens.kinds[node] == PARSE_KIND_EQUAL && owners[node] < count))
             {
                 valid = depth < CHECK_DRIVER_OPERAND_DEPTH && (node == token || check_driver_operand_path_role(parser->tree.roles[node], parser->tokens.kinds[node]));
                 path[depth < CHECK_DRIVER_OPERAND_DEPTH ? depth : 0] = node;
@@ -8416,7 +8467,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
             }
             // A statement expression's last statement, `(` `{` … `;` `}` `)`, whose value the expression around it reads:
             // the path goes on from its `)`.
-            const uint32_t block = valid ? parser->tree.parents[node] : BUSTER_CHECK_NONE;
+            const uint32_t block = valid && parser->tree.roles[node] == PARSE_ROLE_TERMINATOR ? parser->tree.parents[node] : BUSTER_CHECK_NONE;
             const uint32_t group = block < count && block == node + 1 && parser->tree.roles[block] == PARSE_ROLE_CLOSE_BLOCK ? parser->tree.parents[block] :
                                    BUSTER_CHECK_NONE;
             const uint32_t brace = group < count && group == block + 1 ? check_driver_child_before(parser, block, PARSE_ROLE_OPEN_BLOCK, 0, node) : BUSTER_CHECK_NONE;
@@ -8427,17 +8478,36 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
             value_count += climbing;
             node = climbing ? group : node;
         }
-        // The statement: its `;`, the block's last token, whose first token is the block's, left out from there to here.
-        const uint32_t terminator = node;
-        const uint32_t low = valid ? check_driver_subtree_start(parser, 0, terminator) : terminator;
-        valid = valid && depth != 0 && edits[low] == CHECK_DRIVER_EDIT_BLOCK && (terminator + 1 >= count || edits[terminator + 1] != CHECK_DRIVER_EDIT_DROP);
-        for (uint32_t at = low + 1; valid && at <= terminator; at += 1)
+        // Or a left-out initializer's (#1447), from its `=`, or after it where a const object's `-*__func__` takes its
+        // place: an automatic arithmetic or enumeration object's, of a body, whose view gives it an unknown value after the
+        // operands as a comma's right operand (CHECK_DRIVER_CAST_TAIL).
+        const bool initializer = valid && parser->tokens.kinds[node] == PARSE_KIND_EQUAL;
+        const uint32_t declaration = initializer ? owners[node] : BUSTER_CHECK_NONE;
+        const TypeId declared = declaration < count && input->declared_types != NULL ? type_strip_aligned(types, input->declared_types[declaration]) : 0;
+        const bool automatic = declared != 0 && check_sparse_get(input->declaration_bodies, declaration) < count && input->declaration_bits != NULL &&
+                               !check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_STATIC | BUSTER_CHECK_BITS_THREAD_LOCAL) &&
+                               check_input_linkage(input->declaration_bits, declaration) == 0 &&
+                               (type_is_arithmetic(types, declared) || type_kind(types, declared) == BUSTER_TYPE_KIND_ENUM);
+        const bool replaced = initializer && node + 1 < count && edits[node] == CHECK_DRIVER_EDIT_KEEP && edits[node + 1] == CHECK_DRIVER_EDIT_VALUE;
+        valid = valid && (!initializer || (automatic && node + 1 < count && (replaced || (edits[node] == CHECK_DRIVER_EDIT_DROP &&
+                                                                                       edits[node + 1] == CHECK_DRIVER_EDIT_DROP))));
+        uint32_t run_last = node + 1;
+        while (initializer && run_last + 1 < count && edits[run_last + 1] == CHECK_DRIVER_EDIT_DROP)
+        {
+            run_last += 1;
+        }
+        // The statement: its `;`, the block's last token, whose first token is the block's, left out from there to here; an
+        // initializer's tokens after its `=`, `terminator` the token after them.
+        const uint32_t terminator = initializer ? run_last + 1 : node;
+        const uint32_t low = !valid ? terminator : initializer ? node + 1 : check_driver_subtree_start(parser, 0, terminator);
+        valid = valid && depth != 0 && (initializer || (edits[low] == CHECK_DRIVER_EDIT_BLOCK && (terminator + 1 >= count || edits[terminator + 1] != CHECK_DRIVER_EDIT_DROP)));
+        for (uint32_t at = low + 1; valid && !initializer && at <= terminator; at += 1)
         {
             valid = edits[at] == CHECK_DRIVER_EDIT_DROP;
         }
         // With an unresolved leading operand there is no expression statement in Clang's compound. A
         // recovery expression with a valid left operand, or a declaration with a bad initializer, still counts.
-        if (valid && parser->tree.roles[token] == PARSE_ROLE_OPERAND && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER &&
+        if (valid && !initializer && parser->tree.roles[token] == PARSE_ROLE_OPERAND && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER &&
             input->declarations != NULL && input->declarations[token] == BUSTER_CHECK_NONE)
         {
             uint32_t first = low;
@@ -8503,9 +8573,19 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                             kind != PARSE_KIND_DEFAULT && role != PARSE_ROLE_LABEL && (kind != PARSE_KIND_IDENTIFIER || role == PARSE_ROLE_MEMBER || declared) &&
                             (kind != PARSE_KIND_IDENTIFIER || !check_driver_specifier_role(role));
                 }
-                for (uint32_t at = first; clean && at <= last; at += 1)
+                // In an initializer's (a comma's operands), an expression statement's expression alone, as `(void)(A),`.
+                for (uint32_t at = first; clean && initializer && at < last; at += 1)
+                {
+                    clean = !check_driver_specifier_role(parser->tree.roles[at]) && (input->declarations == NULL || input->declarations[at] != at);
+                }
+                for (uint32_t at = first; clean && at <= last - (initializer ? 1u : 0u); at += 1)
                 {
                     casts[at] |= CHECK_DRIVER_CAST_OPERAND;
+                }
+                if (clean && initializer)
+                {
+                    casts[first] |= CHECK_DRIVER_CAST_OPERAND_FIRST;
+                    casts[last - 1] |= CHECK_DRIVER_CAST_OPERAND_LAST;
                 }
                 kept |= clean;
                 statement = last;
@@ -8544,9 +8624,11 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                             (declaration == BUSTER_CHECK_NONE || declaration < scoped || (declaration >= first && declaration <= last) ||
                              (declaration < count && (casts[declaration] & CHECK_DRIVER_CAST_OPERAND) != 0));
                 }
+                // (Its full expression held the error, so it never completes: `incomplete`.)
                 for (uint32_t at = first; clean && at <= last; at += 1)
                 {
                     casts[at] |= CHECK_DRIVER_CAST_OPERAND;
+                    incomplete[at] = 1;
                 }
                 if (clean)
                 {
@@ -8556,6 +8638,13 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                 }
             }
         }
+        // A left-out initializer whose operands are kept: its view's `= ( … , -*__func__)`.
+        bool tail = false;
+        for (uint32_t at = low; valid && initializer && !tail && at < terminator; at += 1)
+        {
+            tail = (casts[at] & CHECK_DRIVER_CAST_OPERAND) != 0;
+        }
+        casts[low < count ? low : count] |= tail ? CHECK_DRIVER_CAST_TAIL : 0u;
     }
     return kept;
 }
@@ -9065,7 +9154,8 @@ static void check_driver_rejected_conditionals(const Parser* unit, const Parser*
 static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Parser* original, Preprocessor* pp, const CheckInput* first_input,
                                                    const uint32_t* errors, uint32_t error_count,
                                                    const CBodyRange* ranges, uint32_t body_count, const uint8_t* bodies, uint8_t* mask, const uint8_t* edits,
-                                                   const uint8_t* casts, const uint8_t* skipped, bool whole, bool scalar, bool return_warning, CheckWarningSeverity return_baseline,
+                                                   const uint8_t* casts, const uint8_t* incomplete, const uint8_t* skipped, bool whole, bool scalar, bool return_warning,
+                                                   CheckWarningSeverity return_baseline,
                                                    uint64_t parse_error, CheckCommonShiftWarnings* shifts,
                                                    const CheckWarningEvents* first, const CheckWarningEvents* first_graph, uint32_t stop,
                                                    uint32_t publication_end, uint32_t* found, uint32_t found_capacity, uint32_t* found_count,
@@ -9085,6 +9175,14 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     // A repaired view's reading (CheckCommonView): its tokens are the view's through the edits.
     const CheckCommonView unit_view = check_common_view;
     check_common_view.to_unit = viewed && unit_view.complete != NULL ? view.to_original : NULL;
+    // Its kept operands whose full expressions never complete, in its tokens (check_driver_rejected_operands).
+    uint8_t* view_incomplete = viewed && incomplete != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)view.parser.tokens.count + 1) : NULL;
+    for (uint32_t token = 0; view_incomplete != NULL && token <= view.parser.tokens.count; token += 1)
+    {
+        const uint32_t from = token < view.parser.tokens.count ? view.to_original[token] : BUSTER_CHECK_NONE;
+        view_incomplete[token] = from < count ? incomplete[from] : 0;
+    }
+    check_common_view.incomplete = view_incomplete;
     uint8_t* view_mask = viewed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)view.parser.tokens.count + 1) : NULL;
     bool valid = !edited || view_mask != NULL;
     // What the reading leaves out, in the unit's tokens: the bodies it masks and the parts its view drops.
@@ -9661,7 +9759,9 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
     // each round's known errors' tokens, which no kept operand holds.
     uint8_t* casts = fallback_mask != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
     uint8_t* error_marks = casts != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
-    valid = error_marks != NULL;
+    // The kept operands whose full expressions never complete (check_driver_rejected_operands).
+    uint8_t* incomplete = error_marks != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)count + 1) : NULL;
+    valid = incomplete != NULL;
     // The unit's known errors: the first reading's, its invalid declarations, then each round's new ones, at most one per
     // token.
     const uint64_t known_capacity = (uint64_t)error_count + invalid_count + count + 1;
@@ -9803,8 +9903,11 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         {
             error_marks[known[e] < count ? known[e] : count] = 1;
         }
-        const bool operands = ready && edited && check_driver_rejected_operands(parser, first_input, edits, error_marks, known, known_count, casts);
-        round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, skipped, false,
+        memset(incomplete, 0, (uint64_t)count + 1);
+        const bool operands = ready && edited &&
+                              check_driver_rejected_operands(parser, first_input, first_types, owners, edits, error_marks, known, known_count, casts, incomplete);
+        round = ready && edited ? check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete,
+                                                             skipped, false,
                                                              scalar,
                                                              return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh,
                                                              fresh_capacity, &added, quiet, arena, scratch) :
@@ -9813,10 +9916,12 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         {
             for (uint32_t token = 0; token <= count; token += 1)
             {
-                casts[token] &= (uint8_t)~(CHECK_DRIVER_CAST_OPERAND | CHECK_DRIVER_CAST_OPERAND_FIRST | CHECK_DRIVER_CAST_OPERAND_LAST);
+                casts[token] &= (uint8_t)~(CHECK_DRIVER_CAST_OPERAND | CHECK_DRIVER_CAST_OPERAND_FIRST | CHECK_DRIVER_CAST_OPERAND_LAST | CHECK_DRIVER_CAST_TAIL);
+                incomplete[token] = 0;
             }
             added = 0;
-            round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, skipped, false, scalar,
+            round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete, skipped,
+                                               false, scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity, &added,
                                                quiet, arena, scratch);
         }
@@ -9847,7 +9952,8 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         }
         if (ready && round == CHECK_DRIVER_ROUND_FAILED && fallback != NULL && check_lazy_mask_valid(unit, fallback))
         {
-            round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, fallback, fallback_view, NULL, NULL, whole,
+            round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, fallback, fallback_view, NULL, NULL, NULL,
+                                               whole,
                                                scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity,
                                                &added, quiet, arena, scratch);
