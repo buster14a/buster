@@ -393,8 +393,9 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, 
     return object;
 }
 
-// The object loaded and `run` called with the argument.
-static bool tape_test_call(const uint8_t* object, uint64_t size, const char* name, int64_t argument, int64_t expected)
+// The object loaded and `run` called with the argument. (The path's code has no signature before its entry for the
+// function sanitizer to read.)
+static __attribute__((no_sanitize("function"))) bool tape_test_call(const uint8_t* object, uint64_t size, const char* name, int64_t argument, int64_t expected)
 {
     TapeTestProgram program;
     const char* why = NULL;

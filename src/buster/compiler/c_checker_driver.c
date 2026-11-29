@@ -16776,6 +16776,18 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 if (tape_path)
                 {
                     direct_status = c_tape_try_compile(&direct_req);
+                    // Why the tape path left the unit, where a test asks: a line of the reason and the input in the
+                    // file BUSTER_TEST_TAPE_BAILS names. Read on this fallback alone.
+                    const char* tape_bails = direct_status == 1 ? getenv("BUSTER_TEST_TAPE_BAILS") : NULL;
+                    if (tape_bails != NULL && tape_bails[0] != 0)
+                    {
+                        FILE* file = fopen(tape_bails, "a");
+                        if (file != NULL)
+                        {
+                            fprintf(file, "%s\t%s\n", direct_bail, path);
+                            fclose(file);
+                        }
+                    }
                 }
                 if (direct_status == 1)
                 {
