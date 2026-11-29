@@ -3052,6 +3052,21 @@ static inline bool front_tape_reserve(TapeFront* F, uint32_t extra)
     return ok;
 }
 
+// Tokens copied 64 bytes a step, so past their end by less than a step: the tape's arrays, the sinks' and the cache's
+// all have that room after what they hold. (A run between two macros is some 20 tokens: a call of memcpy for each of
+// its two arrays cost more than the copy.)
+static inline void front_tokens_copy(uint8_t* kinds, uint32_t* data, const uint8_t* from_kinds, const uint32_t* from_data, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; i += 64)
+    {
+        _mm512_storeu_si512(kinds + i, _mm512_loadu_si512(from_kinds + i));
+    }
+    for (uint32_t i = 0; i < count; i += 16)
+    {
+        _mm512_storeu_si512(data + i, _mm512_loadu_si512(from_data + i));
+    }
+}
+
 static bool front_context_push(TapeFront* F, uint8_t kind, uint32_t cur, uint32_t end, uint32_t macro, uint8_t space)
 {
     const bool ok = front_reserve(F, &F->contexts, &F->context_capacity, F->context_count, (uint64_t)F->context_count + 1u, sizeof(FrontContext), 0);
@@ -6120,8 +6135,7 @@ static bool front_expand_fast(TapeFront* F)
         {
             Tape* const tape = F->tape;
             const uint32_t count = F->macros[m].cache_count;
-            memcpy(tape->kinds + tape->count, F->cache_kinds + F->macros[m].cache_start, count);
-            memcpy(tape->data + tape->count, F->cache_data + F->macros[m].cache_start, (uint64_t)count * 4u);
+            front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, count);
             tape->count += count;
             F->raw_pos = at + 1u;
             done = true;
@@ -6203,8 +6217,7 @@ static bool front_expand_fast(TapeFront* F)
             {
                 Tape* const tape = F->tape;
                 const uint32_t cached = F->macros[m].cache_count;
-                memcpy(tape->kinds + tape->count, F->cache_kinds + F->macros[m].cache_start, cached);
-                memcpy(tape->data + tape->count, F->cache_data + F->macros[m].cache_start, (uint64_t)cached * 4u);
+                front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + F->macros[m].cache_start, F->cache_data + F->macros[m].cache_start, cached);
                 tape->count += cached;
                 F->raw_pos = j + 1u;
                 done = true;
@@ -6237,8 +6250,7 @@ static bool front_expand_fast(TapeFront* F)
                     {
                         const uint32_t parameter = F->cache_data[plan + k];
                         const uint32_t length = ends[parameter] - starts[parameter];
-                        memcpy(tape->kinds + out, F->raw.kinds + starts[parameter], length);
-                        memcpy(tape->data + out, F->raw.data + starts[parameter], (uint64_t)length * 4u);
+                        front_tokens_copy(tape->kinds + out, tape->data + out, F->raw.kinds + starts[parameter], F->raw.data + starts[parameter], length);
                         out += length;
                     }
                     else
@@ -6316,8 +6328,7 @@ static void front_resolve(TapeFront* F)
         if (run != 0 && front_tape_reserve(F, run))
         {
             Tape* const tape = F->tape;
-            memcpy(tape->kinds + tape->count, F->raw.kinds + F->raw_pos, run);
-            memcpy(tape->data + tape->count, F->raw.data + F->raw_pos, (uint64_t)run * 4u);
+            front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->raw.kinds + F->raw_pos, F->raw.data + F->raw_pos, run);
             tape->count += run;
         }
         F->raw_pos = next;
