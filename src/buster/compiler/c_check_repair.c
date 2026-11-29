@@ -489,7 +489,7 @@ static bool check_repair_input_report(const CheckRepair* repair, const CheckInpu
                                                (report->message == CHECK_INPUT_CONTINUE && kind == PARSE_KIND_CONTINUE))) ||
                  ((report->message == CHECK_INPUT_DECLARATION || report->message == CHECK_INPUT_REGISTER_NAME) && asm_name) ||
                  // An unevaluated string literal's escape sequence (#147) is its own spelling's error, whatever follows.
-                 (report->message == CHECK_INPUT_UNEVALUATED_ESCAPE && kind == PARSE_KIND_STRING) ||
+                 ((report->message == CHECK_INPUT_UNEVALUATED_ESCAPE || report->message == CHECK_INPUT_UNEVALUATED_KEPT) && kind == PARSE_KIND_STRING) ||
                  (report->message == CHECK_INPUT_RETURN && kind == PARSE_KIND_RETURN);
         // A retained ordinary malformed callee's unavailable use and declaration are both original (#2406).
         // Closing a later body cannot change that lookup; keep other availability errors outside this whitelist.

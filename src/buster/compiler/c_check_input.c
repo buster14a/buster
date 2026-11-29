@@ -290,6 +290,9 @@ typedef enum CheckInputMessage
     // parser's error of the attribute before it too: `value` its `(` plus one (bit 32 where that one takes no arguments),
     // `attribute` its name (check_input_attribute_standard_previous).
     CHECK_INPUT_UNEVALUATED_ESCAPE,
+    // The same literal diagnostics where a plain \x without digits leaves the literal, attribute or assertion valid.
+    // Kept separately from a dropped literal even after both reports have moved into the recovered list.
+    CHECK_INPUT_UNEVALUATED_KEPT,
     // x86's interrupt (#147): a declaration its handler refuses (check_input_interrupt_handler, `detail` which of its four
     // rules, BUSTER_CHECK_INTERRUPT_UNLOCATED where clang gives the error no place), and a direct call of an interrupt
     // service routine, at its callee (check_input_interrupt_calls).
@@ -593,6 +596,7 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_FP_EVAL_USE] = "'__FLT_EVAL_METHOD__' cannot be expanded inside a scope containing '#pragma clang fp eval_method'",
     [CHECK_INPUT_FP_EVAL_TYPE] = "type is set according to the default eval method for the translation unit",
     [CHECK_INPUT_UNEVALUATED_ESCAPE] = "invalid escape sequence in an unevaluated string literal",
+    [CHECK_INPUT_UNEVALUATED_KEPT] = "invalid escape sequence in an unevaluated string literal",
     [CHECK_INPUT_INTERRUPT_HANDLER] = "x86-64 'interrupt' attribute only applies to functions that have a 'void' return type",
     [CHECK_INPUT_INTERRUPT_CALLED] = "interrupt service routine cannot be called directly",
     [CHECK_INPUT_ASM_CONSTRAINT] = "invalid constraint in asm",
@@ -3894,8 +3898,9 @@ static uint32_t check_input_expression_limit(const CheckInputReader* reader, uin
 // compares a position in or at the end of the token's construct with the limit then finds whether the construct up to
 // that position holds a report. Its subtree's first token is a bounded forest pass up the postorder (the subtree is
 // contiguous in token order: check_input_range_root), and each token's next report a backward scan over the tokens that
-// restarts at each declaration's first token. Only a rejected unit pays for these, so they have no vector twin. Other
-// reader failures retain the conservative whole-unit prefix and never enter this recovery.
+// restarts at each declaration's first token. Only a rejected unit pays for these, so they have no vector twin.
+// A diagnose_if error on a function's name likewise invalidates the containing expression while leaving independent
+// later calls readable. Other reader failures retain the conservative whole-unit prefix and never enter this recovery.
 static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolved)
 {
     CheckInput* input = reader->output;
@@ -3906,7 +3911,7 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
     {
         const CheckInputReport* item = input->reports + report;
         recoverable = (item->message == CHECK_INPUT_UNDECLARED || item->message == CHECK_INPUT_INVALID_USE || item->message == CHECK_INPUT_AMBIGUOUS ||
-                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED) &&
+                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED || item->message == CHECK_INPUT_DIAGNOSE_IF_ERROR) &&
                       item->pragma == 0 && item->token < count &&
                       ((parser->tree.roles[item->token] == PARSE_ROLE_OPERAND && parser->tokens.kinds[item->token] == PARSE_KIND_IDENTIFIER) ||
                        (item->message == CHECK_INPUT_INVALID_USE && check_input_missing_operand(parser, item->token)));
@@ -19147,6 +19152,12 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             if (input->condition_declaration_count != 0 && complete_translation_unit && !input->resource)
             {
                 check_input_condition_uses(&reader);
+                // diagnose_if's constant conditions are checked after binding recovery. Their rejected callees cut
+                // their own expressions too; a later enable_if call must still reach the graph's independent check.
+                if (input->report_count != input->diagnostic_report_count)
+                {
+                    check_input_diagnostic_recover(&reader, resolved);
+                }
             }
             // A view of a rejected unit too (#2202): its uses are the view's, whose warnings publish as its other warnings do;
             // an unavailable use's error, and a member's use, which the graph reads, a complete unit's alone.

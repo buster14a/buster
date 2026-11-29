@@ -225,7 +225,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_PRAGMA_SEMANTICS: result = "unsupported semantic pragma"; break;
         case CHECK_INPUT_FP_EVAL_USE: result = "'__FLT_EVAL_METHOD__' cannot be expanded inside a scope containing '#pragma clang fp eval_method'"; break;
         case CHECK_INPUT_FP_EVAL_TYPE: result = "type is set according to the default eval method for the translation unit"; break;
-        case CHECK_INPUT_UNEVALUATED_ESCAPE: result = "invalid escape sequence in an unevaluated string literal"; break;
+        case CHECK_INPUT_UNEVALUATED_ESCAPE:
+        case CHECK_INPUT_UNEVALUATED_KEPT: result = "invalid escape sequence in an unevaluated string literal"; break;
         case CHECK_INPUT_MUSTTAIL_ARGUMENTS: result = "'musttail' attribute takes no arguments"; break;
         case CHECK_INPUT_MUSTTAIL_DECLARATION: result = "'musttail' attribute cannot be applied to a declaration"; break;
         case CHECK_INPUT_MUSTTAIL_STATEMENT: result = "'musttail' attribute only applies to return statements"; break;
@@ -7004,7 +7005,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                         label == CHECK_INPUT_LABEL_REDEFINITION ? "redefinition of label '%.*s'" : "reference to '%.*s' is ambiguous",
                                                         (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
                         }
-                        else if (phase == 0 && input->reports[index].message == CHECK_INPUT_UNEVALUATED_ESCAPE && token < count)
+                        else if (phase == 0 && (input->reports[index].message == CHECK_INPUT_UNEVALUATED_ESCAPE ||
+                                               input->reports[index].message == CHECK_INPUT_UNEVALUATED_KEPT) && token < count)
                         {
                             // An unevaluated string literal's escape sequences (#147): each one's diagnostics, at its backslash.
                             check_driver_unevaluated_escapes(parser, pp, input, input->reports + index, publication, scratch);

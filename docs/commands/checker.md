@@ -192,6 +192,10 @@ unused-warning fixtures also check exact scope-completion tokens.
   macros, encoding prefixes and warning policy. One and three requested lanes,
   deferred bodies and rejected object output preservation are checked; valid
   escaped-backslash and hexadecimal literals remain controls.
+  A later escape that invalidates the string drops its attribute while the
+  declaration and following uses remain checked. C23 lists and shared declarators
+  retain each parser diagnostic once. A `diagnose_if` error cuts its containing
+  expression while independent operands and later `enable_if` calls remain checked.
   `--float-precision-only` runs `c_check_float_precision_driver_test.c` (#1875):
   `-Wimplicit-float-conversion`'s and `-Wliteral-range`'s floating comparisons
   against clang's complete output, with their controls and policies
