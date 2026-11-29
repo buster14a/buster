@@ -162,14 +162,6 @@ struct FrontRecord
     uint32_t first;
 };
 
-// An identifier the lexer couldn't finish: a macro's name, to be expanded when the segment is resolved.
-typedef struct FrontHit FrontHit;
-struct FrontHit
-{
-    uint32_t index;
-    uint32_t text;
-};
-
 // Where a lexer writes: the raw segment, a directive's line, a paste's text.
 typedef struct FrontSink FrontSink;
 struct FrontSink
@@ -177,7 +169,8 @@ struct FrontSink
     uint8_t* kinds;
     uint32_t* data;
     FrontRecord* records;
-    FrontHit* hits;
+    uint32_t* hits;            // the tokens of the front's own kinds (a macro's name, a token only # takes), in order:
+                               // what a segment's resolution must look at
     uint32_t count;
     uint32_t record_count;
     uint32_t hit_count;
@@ -341,6 +334,12 @@ struct TapeFront
     FrontSink raw;
     FrontSink line;
     FrontSink paste;
+    uint32_t* name_places;     // a lexer call's names: each one's start and end in the text, a pair
+    uint32_t* number_places;   // and its numbers'
+    uint32_t* word_tokens;     // the tokens of the names, in order,
+    uint32_t* number_tokens;   // and of the numbers
+    uint32_t word_capacity;    // the tokens a call may add that the lists have room for
+    bool literal_retracted;    // the last literal took its prefix's identifier back
     uint32_t raw_pos;          // the next raw token to resolve
     uint32_t raw_hit;          // the next hit to look at
     uint32_t record_hint;      // the record the last position was found in
@@ -480,6 +479,13 @@ static inline uint32_t front_clock(uint32_t activity)
 }
 #endif
 
+#ifdef BUSTER_FRONT_CENSUS
+static uint64_t front_counts[32];
+#define BUSTER_FRONT_COUNT(i, n) (front_counts[i] += (n))
+#else
+#define BUSTER_FRONT_COUNT(i, n) ((void)0)
+#endif
+
 static inline TapeFront* tape_front_of(Tape* tape)
 {
     return (TapeFront*)tape->front;
@@ -582,7 +588,7 @@ static bool front_sink_init(TapeFront* F, FrontSink* sink, uint32_t capacity, bo
     sink->kinds = (uint8_t*)front_heap(F, (uint64_t)capacity + BUSTER_FRONT_SLACK, 64);
     sink->data = (uint32_t*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * 4u, 64);
     sink->records = (FrontRecord*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * sizeof(FrontRecord), 64);
-    sink->hits = hits ? (FrontHit*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * sizeof(FrontHit), 64) : NULL;
+    sink->hits = hits ? (uint32_t*)front_heap(F, ((uint64_t)capacity + BUSTER_FRONT_SLACK) * 4u, 64) : NULL;
     sink->capacity = capacity;
     sink->record_capacity = capacity;
     sink->hit_capacity = hits ? capacity : 0;
@@ -604,7 +610,7 @@ static bool front_sink_reserve(TapeFront* F, FrontSink* sink, uint32_t wanted)
         uint8_t* const kinds = ok ? (uint8_t*)front_heap(F, next + BUSTER_FRONT_SLACK, 64) : NULL;
         uint32_t* const data = ok ? (uint32_t*)front_heap(F, (next + BUSTER_FRONT_SLACK) * 4u, 64) : NULL;
         FrontRecord* const records = ok ? (FrontRecord*)front_heap(F, (next + BUSTER_FRONT_SLACK) * sizeof(FrontRecord), 64) : NULL;
-        FrontHit* const hits = ok && sink->hits != NULL ? (FrontHit*)front_heap(F, (next + BUSTER_FRONT_SLACK) * sizeof(FrontHit), 64) : NULL;
+        uint32_t* const hits = ok && sink->hits != NULL ? (uint32_t*)front_heap(F, (next + BUSTER_FRONT_SLACK) * 4u, 64) : NULL;
         ok = kinds != NULL && data != NULL && records != NULL && (sink->hits == NULL || hits != NULL);
         if (ok)
         {
@@ -613,7 +619,7 @@ static bool front_sink_reserve(TapeFront* F, FrontSink* sink, uint32_t wanted)
             memcpy(records, sink->records, (uint64_t)sink->record_count * sizeof(FrontRecord));
             if (hits != NULL)
             {
-                memcpy(hits, sink->hits, (uint64_t)sink->hit_count * sizeof(FrontHit));
+                memcpy(hits, sink->hits, (uint64_t)sink->hit_count * 4u);
                 sink->hits = hits;
             }
             sink->kinds = kinds;
@@ -1048,18 +1054,15 @@ static int64_t front_wide_character(const uint8_t** cursor, const uint8_t* end, 
 }
 
 // The last token the sink took, taken back (a literal's prefix that was lexed as an identifier).
-static void front_sink_retract(FrontSink* sink)
+static void front_sink_retract(TapeFront* F, FrontSink* sink)
 {
+    F->literal_retracted = true;
     sink->count -= 1;
     FrontRecord* const record = sink->records + (sink->record_count - 1u);
     record->starts &= ~(UINT64_C(1) << (63u - (uint32_t)_lzcnt_u64(record->starts)));
     if (record->starts == 0)
     {
         sink->record_count -= 1;
-    }
-    if (sink->hit_count != 0 && sink->hits[sink->hit_count - 1u].index == sink->count)
-    {
-        sink->hit_count -= 1;
     }
 }
 
@@ -1098,7 +1101,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
         else if (wide || (utf8 && (quote == '"' || F->request->c23)))
         {
             // The prefix is the literal's: the identifier the block lexed is taken back.
-            front_sink_retract(sink);
+            front_sink_retract(F, sink);
             token_start = w;
             prefix = wide ? w[0] : 0;
             if ((quote == '\'' && (utf8 || prefix == 'u')))
@@ -1557,6 +1560,8 @@ static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const
 // when the tables are full or the name is too long.
 static __attribute__((noinline)) const TapeSlot* front_ident_slow(TapeFront* F, const uint8_t* q, uint32_t length)
 {
+    BUSTER_FRONT_COUNT(17, 1);
+    BUSTER_FRONT_COUNT(18, length > 16u);
     const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, q, length);
     if (slot == NULL)
     {
@@ -1692,15 +1697,129 @@ static inline bool front_decimal(uint64_t word, uint32_t length, uint32_t* value
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The block lexer. From the cursor it takes 64 bytes at a time: one table lookup classifies them, the first byte that
-// needs more than a block's arithmetic (a quote, a comment, a `#`, a backslash, the text's end) is the block's limit,
-// and the tokens before it come out of masks: where words start and end, which punctuators pair up, each start's
-// kind compressed into the sink. Then the block's numbers (a short decimal constant without a branch; any other by
-// front_number) and its identifiers (a lookup each, none waiting for another). The next block starts where this one's
-// last whole token ended, so no token is split and no state passes between blocks but the cursor.
+// The block lexer. It takes the text 64 bytes at a time, each block where the last one ended, so one block's
+// classification doesn't wait for another's. One table lookup classifies a block's bytes. Block comments are a mask:
+// the bits where one opens and where one closes, a prefix XOR of them (one carry-less multiply) and the state the last
+// block left give the bytes inside comments, which count as white space; where the bits don't alternate as plain
+// comments' do, the block is taken the slow way, a comment an event. Every other byte that needs more than mask
+// arithmetic (a quote, a line comment, a `#`, a backslash, the text's end, a number with a point or an exponent's
+// sign) is an event: the block's tokens before it are taken, then the event by scalar code, and the next block starts
+// after it. A token that crosses into the next block is carried there as a bit: a word's rest, the second byte of a
+// punctuator, a comment's inside.
+//
+// A block's tokens come out of masks: where words start and end, which punctuators pair up; each token start's kind
+// is compressed into the sink, and the words' starts and ends into two lists of places, names' and numbers'. When the
+// call stops, the names are interned in one loop over their list, lookups that don't wait for each other and a loop
+// that the branch predictor sees end once a segment, not once a block; the numbers are converted in another.
 //
 // `line_mode` lexes a directive's line: it stops at the line's newline, `#` and `##` are tokens, and an identifier's
 // token is its own name whatever macro it names (TAPE_IDENT or its keyword, and its id).
+
+static const uint8_t front_iota[64] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+};
+
+// Bit i of the result: the XOR of the argument's bits 0 to i.
+static inline uint64_t front_prefix_xor(uint64_t bits)
+{
+    return (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_cvtsi64_si128((long long)bits), _mm_set1_epi8((char)0xff), 0));
+}
+
+// The places of `mask`'s bits (`base` is the block's place) appended to a list of places: its new count. The list has
+// room for 64 entries past its count.
+static inline __attribute__((always_inline)) uint32_t front_places_append(uint32_t* places, uint32_t count, uint64_t mask, uint32_t base)
+{
+    const __m512i packed = _mm512_maskz_compress_epi8((__mmask64)mask, _mm512_loadu_si512(front_iota));
+    const __m512i bases = _mm512_set1_epi32((int)base);
+    const uint32_t n = (uint32_t)_mm_popcnt_u64(mask);
+    _mm512_storeu_si512(places + count, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(packed)), bases));
+    if (__builtin_expect(n > 16u, 0))
+    {
+        _mm512_storeu_si512(places + count + 16u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 1)), bases));
+        _mm512_storeu_si512(places + count + 32u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 2)), bases));
+        _mm512_storeu_si512(places + count + 48u, _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(packed, 3)), bases));
+    }
+    return count + n;
+}
+
+// What one block leaves for the next (all zero where a block ends at a token's edge outside every comment).
+typedef struct FrontCarry FrontCarry;
+struct FrontCarry
+{
+    uint64_t in_comment;   // all ones: a block comment is open at the block's start
+    uint64_t comment_off;  // bits 0 and 1: where a comment whose `*/` reached the last block's end stops
+    uint64_t comment_edge; // bit 0: the block's first byte is the `*` of the `/*` that opened the comment
+    uint64_t word;         // bit 0: the last block ended inside a word,
+    uint64_t number;       // ...a number,
+    uint64_t letter;       // and its last byte was a letter
+    uint32_t cover;        // bytes of the block that the last block's last token covers
+};
+
+// The lists a lexer's words go to, with room for `tokens` new tokens' words.
+static bool front_words_reserve(TapeFront* F, uint32_t tokens)
+{
+    bool ok = true;
+    if ((uint64_t)tokens > F->word_capacity)
+    {
+        const uint64_t capacity = (uint64_t)tokens + tokens / 2u;
+        F->name_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
+        F->number_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
+        F->word_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+        F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
+        F->word_capacity = ok ? (uint32_t)capacity : 0;
+    }
+    return ok;
+}
+
+// A carry settled by scalar code, so that the lexer can stop (or start a block the slow way) at a token's edge: an
+// open comment's end found, a word's rest read and its end appended, a punctuator's covered bytes passed. The place
+// to go on from, or NULL (a comment without its end: the unit left).
+static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, const uint8_t* p, const uint8_t* end, FrontCarry* carry, uint32_t* name_count, uint32_t* number_count)
+{
+    const uint8_t* r = p;
+    if (carry->comment_off != 0)
+    {
+        r = p + (carry->comment_off >> 1);
+    }
+    else if (carry->in_comment != 0)
+    {
+        r = front_comment_close(p + carry->comment_edge, end);
+        if (r == NULL)
+        {
+            front_bail(F, "an unterminated comment");
+        }
+    }
+    if (r != NULL && carry->word != 0)
+    {
+        if (carry->number != 0)
+        {
+            // The whole preprocessing number from its start: a point or an exponent's sign may follow its word.
+            r = front_number_end(F, F->text + F->number_places[*number_count - 1u]);
+            F->number_places[*number_count] = (uint32_t)(r - F->text);
+            *number_count += 1;
+        }
+        else
+        {
+            while ((F->classes[*r] & BUSTER_FRONT_CODE_LETTER) != 0)
+            {
+                r += 1;
+            }
+            F->name_places[*name_count] = (uint32_t)(r - F->text);
+            *name_count += 1;
+        }
+    }
+    if (r != NULL)
+    {
+        r += carry->cover;
+    }
+    memset(carry, 0, sizeof(*carry));
+    return r;
+}
+
+#define BUSTER_FRONT_MARK_NAME BUSTER_FRONT_CODE_LETTER   // a name's token before its lookup
+#define BUSTER_FRONT_MARK_NUMBER BUSTER_FRONT_CODE_DIGIT  // a number's before its conversion
 
 static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront* F, FrontSink* sink, FrontCursor* cursor, const bool line_mode, const uint32_t budget)
 {
@@ -1710,22 +1829,21 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     uint8_t* const kinds = sink->kinds;
     uint32_t* const data = sink->data;
     FrontRecord* const records = sink->records;
-    FrontHit* const hits = sink->hits;
-    uint32_t count = sink->count;
+    uint32_t* const names = F->name_places;
+    uint32_t* const numbers = F->number_places;
+    const uint32_t first = sink->count;
+    uint32_t count = first;
     uint32_t record_count = sink->record_count;
-    uint32_t hit_count = sink->hit_count;
-    TapeIdents* const idents = &F->tape->idents;
-    const TapeSlot* slots = idents->slots;
-    const uint8_t* const name_bytes = idents->bytes;
-    uint32_t slot_mask = idents->mask;
+    uint32_t name_count = 0;     // places: a start and an end for each name, in the text's order
+    uint32_t number_count = 0;
     const __m512i table_low = line_mode ? F->line_low : F->normal_low;
     const __m512i table_high = line_mode ? F->line_high : F->normal_high;
     const __m512i table_assign = F->with_assign;
     const __m512i table_doubled = F->doubled;
-    const __m512i code_slash = _mm512_set1_epi8(TAPE_SLASH);
     const __m512i code_letter = _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER);
     const __m512i code_digit = _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT);
     const __m512i code_minus = _mm512_set1_epi8(TAPE_MINUS);
+    const __m512i code_plus = _mm512_set1_epi8(TAPE_PLUS);
     const __m512i code_dot = _mm512_set1_epi8(TAPE_DOT);
     const __m512i code_lt = _mm512_set1_epi8(TAPE_LT);
     const __m512i code_gt = _mm512_set1_epi8(TAPE_GT);
@@ -1734,179 +1852,330 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     const __m512i byte_equal = _mm512_set1_epi8('=');
     const __m512i byte_greater = _mm512_set1_epi8('>');
     const __m512i byte_dot = _mm512_set1_epi8('.');
+    const __m512i byte_zero = _mm512_set1_epi8('0');
+    const __m512i byte_nine = _mm512_set1_epi8(9);
+    FrontCarry carry = { 0 };
+    bool masked = true;   // comments are a mask; false for the one block after their bits weren't plain
     FrontStop stop = FRONT_STOP_BUDGET;
-    bool running = count < budget;
+    bool running = true;
     while (running)
     {
-        const __m512i v = _mm512_loadu_si512(p);
-        const __m512i v1 = _mm512_loadu_si512(p + 1);
-        const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
-        const uint64_t slash = _mm512_cmpeq_epi8_mask(code, code_slash);
-        const uint64_t comment = slash & (_mm512_cmpeq_epi8_mask(v1, byte_star) | _mm512_cmpeq_epi8_mask(v1, byte_slash));
-        const uint64_t events = (uint64_t)_mm512_movepi8_mask(code) | (uint64_t)_mm512_movepi8_mask(v) | comment;
-        const uint64_t ident_all = _mm512_test_epi8_mask(code, code_letter);
-        const uint64_t space = _mm512_testn_epi8_mask(code, code);
-        const uint64_t digit = _mm512_cmpeq_epi8_mask(code, code_digit);
-        const uint64_t word_starts_all = ident_all & ~(ident_all << 1);
-        const uint32_t limit = events != 0 ? (uint32_t)_tzcnt_u64(events) : 64u;
-        // A word that reaches the block's last byte may go on: the next block starts at it.
-        uint32_t n = limit;
-        if (limit == 64u && (ident_all >> 63) != 0)
+        if (count >= budget || F->bailed)
         {
-            n = 63u - (uint32_t)_lzcnt_u64(word_starts_all);
-        }
-        uint64_t below = _bzhi_u64(~UINT64_C(0), n);
-        const uint64_t punct = below & ~(ident_all | space);
-        // Punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
-        const __m512i v2 = _mm512_loadu_si512(p + 2);
-        const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
-        const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
-        const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
-        const uint64_t pair_doubled = punct & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
-        const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, byte_equal) & (_mm512_cmpeq_epi8_mask(code, code_lt) | _mm512_cmpeq_epi8_mask(code, code_gt));
-        const uint64_t pair_assign = punct & _mm512_cmpeq_epi8_mask(v1, byte_equal) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
-        const uint64_t arrow = punct & _mm512_cmpeq_epi8_mask(code, code_minus) & _mm512_cmpeq_epi8_mask(v1, byte_greater);
-        const uint64_t ellipsis = punct & _mm512_cmpeq_epi8_mask(code, code_dot) & same & _mm512_cmpeq_epi8_mask(v2, byte_dot);
-        const uint64_t hash_hash = line_mode ? punct & same & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_HASH)) : 0;
-        const uint64_t pairs = pair_assign | pair_doubled | arrow | hash_hash | ellipsis;
-        uint64_t covered = (pairs << 1) | ((shift_assign | ellipsis) << 2);
-        __m512i kind = code;
-        kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
-        kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
-        kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
-        kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
-        kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
-        kind = _mm512_mask_mov_epi8(kind, hash_hash, _mm512_set1_epi8(BUSTER_FRONT_CODE_PASTE));
-        // A digraph has a ':' or a '%': rare enough for a scalar look, and the unit leaves for one.
-        const uint64_t maybe_digraph = punct & (_mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON)) | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT)));
-        if (__builtin_expect(maybe_digraph != 0, 0) && front_digraph(p, maybe_digraph))
-        {
-            front_bail(F, "a digraph");
-            stop = FRONT_STOP_BAIL;
+            // The budget: the call ends at a token's edge.
+            if ((carry.in_comment | carry.word | carry.cover) != 0 && !F->bailed)
+            {
+                FrontCarry settled = carry;
+                const uint8_t* const at = front_lex_settle(F, p, end, &settled, &name_count, &number_count);
+                p = at != NULL ? at : p;
+            }
             running = false;
         }
-        // The bytes past the block's last that its last token covers: a pair's second, a triple's second and third.
-        uint32_t over = (uint32_t)((pairs >> 63) | (((shift_assign | ellipsis) >> 62) & 1u)) + (uint32_t)((shift_assign | ellipsis) >> 63);
-        if (__builtin_expect((pairs & covered) != 0, 0))
+        else
         {
-            // Pairs that overlap: the longest token from the left, by the scalar rule.
-            uint8_t block_kinds[64];
-            _mm512_storeu_si512(block_kinds, code);
-            covered = front_punctuators_slow(p, punct, block_kinds, line_mode, &over);
-            kind = _mm512_loadu_si512(block_kinds);
-        }
-        uint64_t starts = (word_starts_all & below) | (punct & ~covered);
-        // A '.' that is a token of its own: before a digit it starts a number.
-        const uint64_t lone_dot = punct & ~covered & _mm512_cmpeq_epi8_mask(kind, code_dot);
-        uint32_t advance = n;
-        if (n == 64u)
-        {
-            if ((lone_dot >> 63) != 0)
+            const __m512i v = _mm512_loadu_si512(p);
+            const __m512i v1 = _mm512_loadu_si512(p + 1);
+            const uint64_t slash = _mm512_cmpeq_epi8_mask(v, byte_slash);
+            const uint64_t next_star = _mm512_cmpeq_epi8_mask(v1, byte_star);
+            const uint64_t next_slash = _mm512_cmpeq_epi8_mask(v1, byte_slash);
+            const uint64_t opens = slash & next_star;
+            const uint64_t closes_all = _mm512_cmpeq_epi8_mask(v, byte_star) & next_slash & ~carry.comment_edge;
+            if (carry.in_comment != 0 && (closes_all | carry.comment_off) == 0)
             {
-                // In the block's last byte: the next block sees what follows it.
-                n = 63;
-                advance = 63;
-                below = _bzhi_u64(~UINT64_C(0), 63);
-                starts &= below;
-            }
-            else
-            {
-                advance = 64u + over;
-            }
-        }
-        _mm512_storeu_si512(kinds + count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
-
-        // Numbers: a word that starts with a digit. One the short decimal path doesn't take, or one that isn't the
-        // whole of its number (1.5, 1e+5, .5), is front_number's; the latter cuts the block at its first byte.
-        uint64_t numbers = word_starts_all & digit & below;
-        const uint64_t dot_numbers = (lone_dot << 1) & numbers;
-        bool cut = false;
-        const uint8_t* cut_end = NULL;
-        uint8_t cut_kind = 0;
-        uint32_t cut_data = 0;
-        while (numbers != 0)
-        {
-            const uint32_t at = (uint32_t)_tzcnt_u64(numbers);
-            const uint32_t length = (uint32_t)_tzcnt_u64(~ident_all >> at);
-            const uint32_t index = count + (uint32_t)_mm_popcnt_u64(starts & _bzhi_u64(~UINT64_C(0), at));
-            const uint8_t* const q = p + at;
-            uint64_t word;
-            memcpy(&word, q, 8);
-            uint32_t value = 0;
-            const bool dotted = ((dot_numbers >> at) & 1u) != 0;
-            const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u) && q[length] != '.' && !dotted;
-            numbers = _blsr_u64(numbers);
-            if (__builtin_expect(plain, 1))
-            {
-                kinds[index] = TAPE_INT;
-                data[index] = value;
-            }
-            else
-            {
-                const uint8_t* const from = dotted ? q - 1 : q;
-                uint8_t number_kind = 0;
-                uint32_t number_data = 0;
-                const uint8_t* const number_end = front_number(F, from, &number_kind, &number_data);
-                if (F->bailed)
+                // Inside a comment that doesn't end in this block.
+                carry.comment_edge = 0;
+                p += 64;
+                if (p >= end)
                 {
-                    stop = FRONT_STOP_BAIL;
-                    running = false;
-                    numbers = 0;
-                    n = (uint32_t)(from - p);
+                    front_bail(F, "an unterminated comment");
                 }
-                else if (number_end == q + length && !dotted && number_kind != TAPE_FRONT_UNTAKEN)
+            }
+            else
+            {
+                const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
+                // The comments' mask, and the first place where the opens and closes aren't a plain comment's.
+                uint64_t comment = 0;
+                uint64_t closes = 0;
+                uint32_t irregular_at = 64;
+                if (masked)
                 {
-                    kinds[index] = number_kind;
-                    data[index] = number_data;
+                    closes = closes_all & ~(opens << 1);
+                    const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
+                    comment = front_prefix_xor(toggles) ^ carry.in_comment;
+                    const uint64_t before = comment ^ toggles;
+                    const uint64_t irregular = (opens & before) | (closes & ~before);
+                    irregular_at = irregular != 0 ? (uint32_t)_tzcnt_u64(irregular) : 64u;
+                }
+                const uint64_t ident_all = _mm512_test_epi8_mask(code, code_letter) & ~comment;
+                const uint64_t space = _mm512_testn_epi8_mask(code, code) | comment;
+                const uint64_t digit = _mm512_cmpeq_epi8_mask(code, code_digit);
+                const uint64_t letter = _mm512_cmpeq_epi8_mask(code, code_letter) & ~comment;
+                // Words: where one starts and where one has just ended, numbers apart (a carry runs from a number's
+                // first digit to the bit after its last byte).
+                const uint64_t before_ident = (ident_all << 1) | carry.word;
+                const uint64_t word_starts = ident_all & ~before_ident;
+                const uint64_t word_ends = ~ident_all & before_ident;
+                const uint64_t number_starts = word_starts & digit;
+                unsigned long long number_sum = 0;
+                const uint64_t number_out = _addcarry_u64(0, ident_all, number_starts | (carry.number & ident_all), &number_sum);
+                const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (carry.number & ~ident_all);
+                // Punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
+                const uint64_t punct_all = ~(ident_all | space);
+                const __m512i v2 = _mm512_loadu_si512(p + 2);
+                const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
+                const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
+                const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
+                const uint64_t pair_doubled = punct_all & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
+                const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, byte_equal) & (_mm512_cmpeq_epi8_mask(code, code_lt) | _mm512_cmpeq_epi8_mask(code, code_gt));
+                const uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, byte_equal) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
+                const uint64_t minus = _mm512_cmpeq_epi8_mask(code, code_minus);
+                const uint64_t arrow = punct_all & minus & _mm512_cmpeq_epi8_mask(v1, byte_greater);
+                const uint64_t dot = punct_all & _mm512_cmpeq_epi8_mask(code, code_dot);
+                const uint64_t ellipsis = dot & same & _mm512_cmpeq_epi8_mask(v2, byte_dot);
+                const uint64_t hash_hash = line_mode ? punct_all & same & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_HASH)) : 0;
+                const uint64_t pairs = pair_assign | pair_doubled | arrow | hash_hash | ellipsis;
+                uint64_t covered = (pairs << 1) | ((shift_assign | ellipsis) << 2) | ((UINT64_C(1) << carry.cover) - 1u);
+                __m512i kind = code;
+                kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
+                kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
+                kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
+                kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
+                kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+                kind = _mm512_mask_mov_epi8(kind, hash_hash, _mm512_set1_epi8(BUSTER_FRONT_CODE_PASTE));
+                // The bytes past the block's last that its last token covers: a pair's second, a triple's second and third.
+                uint32_t over = (uint32_t)((pairs >> 63) | (((shift_assign | ellipsis) >> 62) & 1u)) + (uint32_t)((shift_assign | ellipsis) >> 63);
+                // A number that is more than its word: a point or an exponent's sign right after it, or a point before
+                // its first digit. An event, at the point or the sign.
+                const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, code_plus));
+                const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, byte_zero), byte_nine);
+                const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | carry.letter)))) | (dot & ~ellipsis & ~covered & next_digit);
+                // Events: the bytes whose codes say so, bytes past ASCII, a line comment; with the comments not a
+                // mask, a block comment too.
+                const uint64_t coded = ((uint64_t)_mm512_movepi8_mask(code) | (uint64_t)_mm512_movepi8_mask(v) | (slash & next_slash)) & ~comment;
+                const uint64_t events = coded | number_more | (masked ? 0 : opens);
+                const uint32_t limit = events != 0 ? (uint32_t)_tzcnt_u64(events) : 64u;
+                if (__builtin_expect(irregular_at < limit, 0))
+                {
+                    // Comments' bits that aren't plain (a `/*` inside a comment, a `*/` outside one): the block again
+                    // from a token's edge, each comment an event.
+                    FrontCarry settled = carry;
+                    const uint8_t* const at = front_lex_settle(F, p, end, &settled, &name_count, &number_count);
+                    carry = settled;
+                    p = at != NULL ? at : p;
+                    masked = false;
                 }
                 else
                 {
-                    cut = true;
-                    cut_end = number_end;
-                    cut_kind = number_kind;
-                    cut_data = number_data;
-                    numbers = 0;
-                    n = (uint32_t)(from - p);
+                    const uint64_t below = _bzhi_u64(~UINT64_C(0), limit);
+                    const uint64_t upto = _bzhi_u64(~UINT64_C(0), limit + 1u);
+                    const uint64_t punct = punct_all & below;
+                    // A digraph has a ':' or a '%': rare enough for a scalar look, and the unit leaves for one.
+                    const uint64_t maybe_digraph = punct & (_mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON)) | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT)));
+                    if (__builtin_expect(maybe_digraph != 0, 0) && front_digraph(p, maybe_digraph))
+                    {
+                        front_bail(F, "a digraph");
+                    }
+                    if (__builtin_expect((pairs & covered & below) != 0, 0))
+                    {
+                        // Pairs that overlap: the longest token from the left, by the scalar rule.
+                        uint8_t block_kinds[64];
+                        _mm512_storeu_si512(block_kinds, code);
+                        covered = front_punctuators_slow(p, punct & ~((UINT64_C(1) << carry.cover) - 1u), block_kinds, line_mode, &over) | ((UINT64_C(1) << carry.cover) - 1u);
+                        kind = _mm512_loadu_si512(block_kinds);
+                    }
+                    const uint64_t starts = ((word_starts & below) | (punct & ~covered));
+                    _mm512_storeu_si512(kinds + count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
+                    const uint32_t base = (uint32_t)(p - text);
+                    name_count = front_places_append(names, name_count, (word_starts & ~digit & below) | (word_ends & ~number_ends & upto), base);
+                    number_count = front_places_append(numbers, number_count, (number_starts & below) | (number_ends & upto), base);
+                    records[record_count] = (FrontRecord){ .starts = starts, .text = base, .first = count };
+                    record_count += starts != 0;
+                    count += (uint32_t)_mm_popcnt_u64(starts);
+                    masked = true;
+                    if (limit == 64u)
+                    {
+                        carry.in_comment = UINT64_C(0) - (comment >> 63);
+                        carry.comment_off = closes >> 62;
+                        carry.comment_edge = opens >> 63;
+                        carry.word = ident_all >> 63;
+                        carry.number = number_out;
+                        carry.letter = letter >> 63;
+                        carry.cover = over;
+                        p += 64;
+                    }
+                    else
+                    {
+                        // The event at the limit; the next block starts clean after it.
+                        const uint8_t* const q = p + limit;
+                        const uint8_t byte = *q;
+                        memset(&carry, 0, sizeof(carry));
+                        if (((number_more >> limit) & 1u) != 0)
+                        {
+                            if (((number_ends >> limit) & 1u) != 0)
+                            {
+                                // The number whose word ended here goes on: its end is its whole preprocessing number's.
+                                // (Where the word was all of it after all, as 1u+2's, the next block starts at the sign.)
+                                const uint8_t* const whole = front_number_end(F, text + numbers[number_count - 2u]);
+                                numbers[number_count - 1u] = (uint32_t)(whole - text);
+                                p = whole;
+                            }
+                            else
+                            {
+                                // A point before a digit: a number of its own.
+                                const uint8_t* const whole = front_number_end(F, q);
+                                kinds[count] = BUSTER_FRONT_MARK_NUMBER;
+                                records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
+                                record_count += 1;
+                                numbers[number_count] = (uint32_t)(q - text);
+                                numbers[number_count + 1u] = (uint32_t)(whole - text);
+                                number_count += 2;
+                                count += 1;
+                                p = whole;
+                            }
+                        }
+                        else if (byte == '/')
+                        {
+                            if (q[1] == '*')
+                            {
+                                const bool fresh = front_fresh_at(cursor, q);
+                                const uint8_t* const close = front_comment_close(q + 2, end);
+                                if (close == NULL)
+                                {
+                                    front_bail(F, "an unterminated comment");
+                                }
+                                else
+                                {
+                                    cursor->comment_end = close;
+                                    cursor->comment_fresh = fresh;
+                                    p = close;
+                                }
+                            }
+                            else
+                            {
+                                p = front_line_comment_end(q + 2, end);
+                            }
+                        }
+                        else if (byte == '"' || byte == '\'')
+                        {
+                            sink->count = count;
+                            sink->record_count = record_count;
+                            F->literal_retracted = false;
+                            const uint8_t* const after = front_lex_literal(F, sink, cursor, q, line_mode);
+                            count = sink->count;
+                            record_count = sink->record_count;
+                            // A prefix taken back was the last name.
+                            name_count -= F->literal_retracted ? 2u : 0u;
+                            p = after != NULL ? after : q;
+                        }
+                        else if (byte == '\n')
+                        {
+                            // Only a directive's line stops at a newline.
+                            p = q;
+                            stop = FRONT_STOP_LINE;
+                            running = false;
+                        }
+                        else if (byte == '#')
+                        {
+                            p = q;
+                            if (front_fresh_at(cursor, q))
+                            {
+                                stop = FRONT_STOP_DIRECTIVE;
+                                running = false;
+                            }
+                            else
+                            {
+                                // A # or ## in the text: a token only a macro's # can take (as an argument's).
+                                const uint32_t length = q[1] == '#' ? 2 : 1;
+                                kinds[count] = length == 2 ? TAPE_FRONT_PASTE : TAPE_FRONT_HASH;
+                                data[count] = (uint32_t)(q - text);
+                                records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
+                                record_count += 1;
+                                count += 1;
+                                p = q + length;
+                            }
+                        }
+                        else if (byte == '\\' && (q[1] == '\n' || (q[1] == '\r' && q[2] == '\n')))
+                        {
+                            const uint8_t* const after = q[1] == '\n' ? q + 2 : q + 3;
+                            if (q != cursor->start && after < end && front_splice_joins(F, q[-1], *after))
+                            {
+                                front_bail(F, "a line splice inside a token");
+                            }
+                            else
+                            {
+                                p = after;
+                            }
+                        }
+                        else if (byte == 0 && q >= end)
+                        {
+                            p = end;
+                            stop = line_mode ? FRONT_STOP_LINE : FRONT_STOP_END;
+                            running = false;
+                        }
+                        else if (byte > ' ' && byte < 0x7fu)
+                        {
+                            // A character that starts no token of C (@, `, a backslash): a token only # can take.
+                            kinds[count] = TAPE_FRONT_UNTAKEN;
+                            data[count] = (uint32_t)(q - text);
+                            records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
+                            record_count += 1;
+                            count += 1;
+                            p = q + 1;
+                        }
+                        else
+                        {
+                            front_bail(F, "a character the front doesn't take");
+                        }
+                    }
                 }
-                below = _bzhi_u64(~UINT64_C(0), n);
-                starts &= below;
             }
         }
-
-        // Identifiers: one lookup each. The slot holds what to emit: the name's kind and word, or the one token of
-        // the macro it names; a kind of the front's own is a macro's name, noted for the segment's resolution.
-        uint64_t names = word_starts_all & ~digit & below;
-        while (names != 0)
+    }
+    // The words the call lexed: each name's and each number's token is the next of its mark among the new kinds.
+    uint32_t* const word_tokens = F->word_tokens;
+    uint32_t name_tokens = 0;
+    uint32_t number_tokens = 0;
+    // (Both marks are found before any is replaced: a keyword's kind can have a mark's value.)
+    uint32_t* const number_word_tokens = F->number_tokens;
+    for (uint32_t i = first; i < count; i += 64)
+    {
+        const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
+        const __m512i chunk = _mm512_loadu_si512(kinds + i);
+        name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
+        number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
+    }
+    if (!F->bailed && name_tokens * 2u == name_count)
+    {
+        TapeIdents* const idents = &F->tape->idents;
+        const TapeSlot* slots = idents->slots;
+        const uint8_t* const name_bytes = idents->bytes;
+        uint32_t slot_mask = idents->mask;
+        for (uint32_t k = 0; k < name_tokens; k += 1)
         {
-            const uint32_t at = (uint32_t)_tzcnt_u64(names);
-            const uint32_t length = (uint32_t)_tzcnt_u64(~ident_all >> at);
-            const uint32_t index = count + (uint32_t)_mm_popcnt_u64(starts & _bzhi_u64(~UINT64_C(0), at));
-            const uint8_t* const q = p + at;
+            const uint8_t* const q = text + names[k * 2u];
+            const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
+            const uint32_t index = word_tokens[k];
             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
             const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
-            const bool first = _mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) == 0 && pair[0].length == length;
-            const bool second = _mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) == 0 && pair[1].length == length;
-            const TapeSlot* slot = first ? pair : pair + 1;
-            // A name of 17 to 32 bytes: its tail against the slot's name's, 16 bytes at most.
-            bool tail = true;
+            const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
+            const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+            const TapeSlot* slot = pair + (differs_first != 0);
+            bool found = (differs_first == 0) | (differs_second == 0);
             if (__builtin_expect(length > 16u, 0))
             {
+                // A name of 17 to 32 bytes: its tail against the slot's name's, 16 bytes at most.
                 const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length - 16u);
-                tail = length <= 32u && (first || second) && _mm_mask_cmpneq_epi8_mask(rest, _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)(name_bytes + slot->text + 16u))) == 0;
+                found = found && length <= 32u && _mm_mask_cmpneq_epi8_mask(rest, _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)(name_bytes + slot->text + 16u))) == 0;
             }
-            names = _blsr_u64(names);
-            if (__builtin_expect(!(first || second) || !tail, 0))
+            if (__builtin_expect(!found, 0))
             {
                 slot = front_ident_slow(F, q, length);
                 slots = idents->slots;
                 slot_mask = idents->mask;
                 if (slot == NULL)
                 {
-                    stop = FRONT_STOP_BAIL;
-                    running = false;
-                    names = 0;
                     slot = slots;
                 }
             }
@@ -1920,231 +2189,57 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
                 }
             }
-            else
-            {
-                hits[hit_count] = (FrontHit){ .index = index, .text = (uint32_t)(q - text) };
-                hit_count += slot_kind >> 7;
-            }
             kinds[index] = (uint8_t)slot_kind;
             data[index] = slot_data;
         }
-
-        records[record_count] = (FrontRecord){ .starts = starts, .text = (uint32_t)(p - text), .first = count };
-        record_count += starts != 0;
-        count += (uint32_t)_mm_popcnt_u64(starts);
-
-        if (!running)
+    }
+    else if (!F->bailed)
+    {
+        front_bail(F, "the lexer's names don't pair up");
+    }
+    if (!F->bailed && number_tokens * 2u != number_count)
+    {
+        front_bail(F, "the lexer's numbers don't pair up");
+    }
+    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
+    {
+        const uint8_t* const q = text + numbers[k * 2u];
+        const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
+        const uint32_t index = number_word_tokens[k];
+        uint64_t word;
+        memcpy(&word, q, 8);
+        uint32_t value = 0;
+        // A decimal constant of 8 digits or fewer without a branch on its digits; any other by front_number.
+        const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
+        if (__builtin_expect(plain, 1))
         {
-            // The unit left: nothing more is lexed.
-        }
-        else if (cut)
-        {
-            if (!line_mode)
-            {
-                // One that is no constant is the resolution's to refuse, if nothing takes it first.
-                hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(p + n - text) };
-                hit_count += cut_kind >> 7;
-            }
-            kinds[count] = cut_kind;
-            data[count] = cut_data;
-            records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(p + n - text), .first = count };
-            record_count += 1;
-            count += 1;
-            p = cut_end;
-        }
-        else if (limit == 64u)
-        {
-            if (__builtin_expect(n == 0, 0))
-            {
-                // One word of 64 bytes or more, at the block's start.
-                uint32_t length = 64;
-                while ((F->classes[p[length]] & BUSTER_FRONT_CODE_LETTER) != 0)
-                {
-                    length += 1;
-                }
-                uint8_t word_kind = 0;
-                uint32_t word_data = 0;
-                const uint8_t* word_end = p + length;
-                if (front_is_digit(p[0]))
-                {
-                    word_end = front_number(F, p, &word_kind, &word_data);
-                    if (F->bailed)
-                    {
-                        word_end = NULL;
-                    }
-                    else if (!line_mode)
-                    {
-                        hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(p - text) };
-                        hit_count += word_kind >> 7;
-                    }
-                }
-                else
-                {
-                    const TapeSlot* const slot = front_ident_slow(F, p, length);
-                    slots = idents->slots;
-                    slot_mask = idents->mask;
-                    if (slot == NULL)
-                    {
-                        word_end = NULL;
-                    }
-                    else if (line_mode)
-                    {
-                        word_data = slot->id;
-                        word_kind = (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? F->macros[F->macro_of[word_data]].saved_kind : slot->kind;
-                    }
-                    else
-                    {
-                        word_kind = slot->kind;
-                        word_data = slot->data;
-                        hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(p - text) };
-                        hit_count += word_kind >> 7;
-                    }
-                }
-                if (word_end == NULL)
-                {
-                    stop = FRONT_STOP_BAIL;
-                    running = false;
-                }
-                else
-                {
-                    kinds[count] = word_kind;
-                    data[count] = word_data;
-                    records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(p - text), .first = count };
-                    record_count += 1;
-                    count += 1;
-                    p = word_end;
-                }
-            }
-            else
-            {
-                p += advance;
-            }
+            kinds[index] = TAPE_INT;
+            data[index] = value;
         }
         else
         {
-            // The event at the limit.
-            const uint8_t* const q = p + limit;
-            const uint8_t byte = *q;
-            if (byte == '/')
-            {
-                if (q[1] == '*')
-                {
-                    const bool fresh = front_fresh_at(cursor, q);
-                    const uint8_t* const close = front_comment_close(q + 2, end);
-                    if (close == NULL)
-                    {
-                        front_bail(F, "an unterminated comment");
-                        stop = FRONT_STOP_BAIL;
-                        running = false;
-                    }
-                    else
-                    {
-                        cursor->comment_end = close;
-                        cursor->comment_fresh = fresh;
-                        p = close;
-                    }
-                }
-                else
-                {
-                    p = front_line_comment_end(q + 2, end);
-                }
-            }
-            else if (byte == '"' || byte == '\'')
-            {
-                sink->count = count;
-                sink->record_count = record_count;
-                sink->hit_count = hit_count;
-                const uint8_t* const after = front_lex_literal(F, sink, cursor, q, line_mode);
-                count = sink->count;
-                record_count = sink->record_count;
-                hit_count = sink->hit_count;
-                if (after == NULL)
-                {
-                    stop = FRONT_STOP_BAIL;
-                    running = false;
-                }
-                else
-                {
-                    p = after;
-                }
-            }
-            else if (byte == '\n')
-            {
-                // Only a directive's line stops at a newline.
-                p = q;
-                stop = FRONT_STOP_LINE;
-                running = false;
-            }
-            else if (byte == '#')
-            {
-                p = q;
-                if (front_fresh_at(cursor, q))
-                {
-                    stop = FRONT_STOP_DIRECTIVE;
-                    running = false;
-                }
-                else
-                {
-                    // A # or ## in the text: a token only a macro's # can take (as an argument's).
-                    const uint32_t length = q[1] == '#' ? 2 : 1;
-                    hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(q - text) };
-                    hit_count += 1;
-                    kinds[count] = length == 2 ? TAPE_FRONT_PASTE : TAPE_FRONT_HASH;
-                    data[count] = (uint32_t)(q - text);
-                    records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
-                    record_count += 1;
-                    count += 1;
-                    p = q + length;
-                }
-            }
-            else if (byte == '\\' && (q[1] == '\n' || (q[1] == '\r' && q[2] == '\n')))
-            {
-                const uint8_t* const after = q[1] == '\n' ? q + 2 : q + 3;
-                if (q != cursor->start && after < end && front_splice_joins(F, q[-1], *after))
-                {
-                    front_bail(F, "a line splice inside a token");
-                    stop = FRONT_STOP_BAIL;
-                    running = false;
-                }
-                else
-                {
-                    p = after;
-                }
-            }
-            else if (byte == 0 && q >= end)
-            {
-                p = end;
-                stop = line_mode ? FRONT_STOP_LINE : FRONT_STOP_END;
-                running = false;
-            }
-            else if (byte > ' ' && byte < 0x7fu)
-            {
-                // A character that starts no token of C (@, `, a backslash): a token only # can take.
-                if (!line_mode)
-                {
-                    hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(q - text) };
-                    hit_count += 1;
-                }
-                kinds[count] = TAPE_FRONT_UNTAKEN;
-                data[count] = (uint32_t)(q - text);
-                records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
-                record_count += 1;
-                count += 1;
-                p = q + 1;
-            }
-            else
-            {
-                front_bail(F, "a character the front doesn't take");
-                stop = FRONT_STOP_BAIL;
-                running = false;
-            }
+            uint8_t number_kind = 0;
+            uint32_t number_data = 0;
+            const uint8_t* const number_end = front_number(F, q, &number_kind, &number_data);
+            kinds[index] = number_end == q + length ? number_kind : TAPE_FRONT_UNTAKEN;
+            data[index] = number_end == q + length ? number_data : (uint32_t)(q - text);
         }
-        running = running && count < budget;
+    }
+    // The tokens the resolution must look at: the kinds of the front's own.
+    if (!line_mode)
+    {
+        uint32_t hit_count = sink->hit_count;
+        for (uint32_t i = first; i < count; i += 64)
+        {
+            const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
+            const uint64_t own = (uint64_t)_mm512_movepi8_mask(_mm512_loadu_si512(kinds + i)) & valid;
+            hit_count = front_places_append(sink->hits, hit_count, own, i);
+        }
+        sink->hit_count = hit_count;
     }
     cursor->cur = p;
     sink->count = count;
     sink->record_count = record_count;
-    sink->hit_count = hit_count;
     return F->bailed ? FRONT_STOP_BAIL : stop;
 }
 
@@ -2152,7 +2247,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
 static __attribute__((noinline)) FrontStop front_lex_text(TapeFront* F, FrontCursor* cursor, uint32_t budget)
 {
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_LEX);
-    const FrontStop stop = front_lex_core(F, &F->raw, cursor, false, budget);
+    const FrontStop stop = front_words_reserve(F, F->raw.capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, &F->raw, cursor, false, budget) : FRONT_STOP_BAIL;
     (void)front_clock(clock);
     return stop;
 }
@@ -2166,7 +2261,7 @@ static __attribute__((noinline)) FrontStop front_lex_line(TapeFront* F, FrontSin
     sink->hit_count = 0;
     while (stop == FRONT_STOP_BUDGET)
     {
-        stop = front_lex_core(F, sink, cursor, true, sink->capacity);
+        stop = front_words_reserve(F, sink->capacity + BUSTER_FRONT_SLACK) ? front_lex_core(F, sink, cursor, true, sink->capacity) : FRONT_STOP_BAIL;
         if (stop == FRONT_STOP_BUDGET && !front_sink_reserve(F, sink, sink->capacity + 1u))
         {
             stop = FRONT_STOP_BAIL;
@@ -4385,6 +4480,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     const bool raw_strings = F->request->raw_strings != 0;
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
     const uint8_t* q = cursor->cur;
+    const uint8_t* const skip_from = q;
     uint64_t else_bits = else_seen ? 1u : 0u;   // bit d: the conditional d levels in has had its #else
     uint32_t depth = 0;
     bool skipping = true;
@@ -4403,6 +4499,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
             const uint64_t candidates = _mm512_cmpeq_epi8_mask(v, byte_hash) | (_mm512_cmpeq_epi8_mask(v, byte_slash) & _mm512_cmpeq_epi8_mask(v1, byte_star)) |
                                         (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))) |
                                         (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('"')) : 0);
+            BUSTER_FRONT_COUNT(19, 1);
             if (candidates == 0)
             {
                 q += 64;
@@ -4410,6 +4507,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
             else
             {
                 const uint8_t* const at = q + _tzcnt_u64(candidates);
+                BUSTER_FRONT_COUNT(*at == '/' ? 20 : *at == '#' ? 21 : 22, 1);
                 q = at + 1;
                 if (at >= end)
                 {
@@ -4521,6 +4619,9 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
         }
     }
     cursor->cur = q;
+    BUSTER_FRONT_COUNT(23, (uint64_t)(q - skip_from));
+    BUSTER_FRONT_COUNT(24, 1);
+    (void)skip_from;
     (void)front_clock(clock);
 }
 
@@ -5733,12 +5834,12 @@ static bool front_expand_fast(TapeFront* F)
 }
 
 // The macro whose name is raw token F->raw_pos, expanded into the tape.
-static void front_expand_hit(TapeFront* F, uint32_t text)
+static void front_expand_hit(TapeFront* F)
 {
     FrontTok tok;
     front_raw_token(F, F->raw_pos, &tok);
     F->raw_pos += 1;
-    F->current_end = front_line_place(F, text);
+    F->current_end = front_line_place(F, tok.spell);
     F->pending_space = false;
     const uint32_t m = front_kind_is_name(tok.kind) ? front_macro_of(F, tok.data) : 0;
     if (m == 0)
@@ -5780,12 +5881,12 @@ static void front_resolve(TapeFront* F)
     (void)front_context_push(F, BUSTER_FRONT_CONTEXT_RAW, 0, 0, 0, 0);
     while (!F->bailed && F->raw_pos < F->raw.count)
     {
-        while (F->raw_hit < F->raw.hit_count && F->raw.hits[F->raw_hit].index < F->raw_pos)
+        while (F->raw_hit < F->raw.hit_count && F->raw.hits[F->raw_hit] < F->raw_pos)
         {
             F->raw_hit += 1;
         }
         const bool hit = F->raw_hit < F->raw.hit_count;
-        const uint32_t next = hit ? F->raw.hits[F->raw_hit].index : F->raw.count;
+        const uint32_t next = hit ? F->raw.hits[F->raw_hit] : F->raw.count;
         const uint32_t run = next - F->raw_pos;
         if (run != 0 && front_tape_reserve(F, run))
         {
@@ -5797,11 +5898,10 @@ static void front_resolve(TapeFront* F)
         F->raw_pos = next;
         if (hit && !F->bailed)
         {
-            const uint32_t text = F->raw.hits[F->raw_hit].text;
             F->raw_hit += 1;
             if (!front_expand_fast(F))
             {
-                front_expand_hit(F, text);
+                front_expand_hit(F);
             }
         }
     }
