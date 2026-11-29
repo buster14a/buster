@@ -957,6 +957,93 @@ static int32_t front_escape(const uint8_t** cursor, const uint8_t* end)
     return value;
 }
 
+// One character of a wide or UTF literal's body at `*cursor` (not a spliced line's end), which it moves past: a
+// character of the source (UTF-8), a universal character name, or an escape. The value, with `*unit` true for a
+// numeric escape (one code unit as given) and false for a character (a code point, to be encoded); -1 for what
+// clang refuses or the front doesn't model.
+static int64_t front_wide_character(const uint8_t** cursor, const uint8_t* end, bool* unit)
+{
+    const uint8_t* r = *cursor;
+    int64_t value = -1;
+    *unit = false;
+    if (r < end && *r == '\\' && r + 1 < end && (r[1] == 'u' || r[1] == 'U'))
+    {
+        const uint32_t digits = r[1] == 'u' ? 4u : 8u;
+        uint32_t point = 0;
+        uint32_t read = 0;
+        r += 2;
+        while (read < digits && r < end)
+        {
+            const uint8_t h = *r;
+            const uint32_t d = front_is_digit(h) ? (uint32_t)(h - '0') : (uint8_t)((h | 0x20u) - 'a') < 6u ? (uint32_t)((h | 0x20u) - 'a') + 10u : 16u;
+            if (d < 16u)
+            {
+                point = point * 16u + d;
+                read += 1;
+                r += 1;
+            }
+            else
+            {
+                read = digits + 1u;
+            }
+        }
+        // C17 6.4.3: not below 0xA0 but for $, @ and `, not a surrogate, not past Unicode's last.
+        const bool valid = read == digits && point <= 0x10ffffu && !(point >= 0xd800u && point <= 0xdfffu) && (point >= 0xa0u || point == 0x24u || point == 0x40u || point == 0x60u);
+        value = valid ? (int64_t)point : -1;
+    }
+    else if (r < end && *r == '\\')
+    {
+        r += 1;
+        if (r < end && *r == 'x')
+        {
+            uint64_t hex = 0;
+            uint32_t digits = 0;
+            bool more = true;
+            r += 1;
+            while (more && r < end)
+            {
+                const uint8_t h = *r;
+                const uint32_t d = front_is_digit(h) ? (uint32_t)(h - '0') : (uint8_t)((h | 0x20u) - 'a') < 6u ? (uint32_t)((h | 0x20u) - 'a') + 10u : 16u;
+                more = d < 16u;
+                if (more)
+                {
+                    hex = hex <= 0xffffffffu ? hex * 16u + d : UINT64_C(0x100000000);
+                    digits += 1;
+                    r += 1;
+                }
+            }
+            value = digits != 0 && hex <= 0xffffffffu ? (int64_t)hex : -1;
+        }
+        else
+        {
+            value = front_escape(&r, end);
+        }
+        *unit = true;
+    }
+    else if (r < end)
+    {
+        // One UTF-8 sequence: its shortest form only, no surrogate.
+        const uint8_t c = *r;
+        const uint32_t length = c < 0x80u ? 1u : (c & 0xe0u) == 0xc0u ? 2u : (c & 0xf0u) == 0xe0u ? 3u : (c & 0xf8u) == 0xf0u ? 4u : 0u;
+        if (length != 0 && r + length <= end)
+        {
+            uint32_t point = length == 1 ? c : c & (0x7fu >> length);
+            bool valid = true;
+            for (uint32_t i = 1; i < length; i += 1)
+            {
+                valid = valid && (r[i] & 0xc0u) == 0x80u;
+                point = (point << 6) | (r[i] & 0x3fu);
+            }
+            static const uint32_t least[5] = { 0, 0, 0x80u, 0x800u, 0x10000u };
+            valid = valid && point >= least[length] && point <= 0x10ffffu && !(point >= 0xd800u && point <= 0xdfffu);
+            value = valid ? (int64_t)point : -1;
+            r += length;
+        }
+    }
+    *cursor = r;
+    return value;
+}
+
 // The last token the sink took, taken back (a literal's prefix that was lexed as an identifier).
 static void front_sink_retract(FrontSink* sink)
 {
@@ -983,6 +1070,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     const uint8_t* token_start = q;
     const uint8_t* result = NULL;
     const char* untaken = NULL;
+    uint8_t prefix = 0;    // 'L', 'u' or 'U' for a wide or UTF literal
     bool ok = true;
     if (q > cursor->start && (F->classes[q[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
     {
@@ -1009,9 +1097,11 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
             // The prefix is the literal's: the identifier the block lexed is taken back.
             front_sink_retract(sink);
             token_start = w;
-            if (wide || quote == '\'')
+            prefix = wide ? w[0] : 0;
+            if ((quote == '\'' && (utf8 || prefix == 'u')))
             {
-                untaken = "a wide or UTF literal";
+                // A character constant of a type the tape's numbers don't have (char8_t, char16_t).
+                untaken = "a UTF character constant";
             }
         }
     }
@@ -1054,6 +1144,81 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
     if (!ok || untaken != NULL)
     {
         // Nothing to decode.
+    }
+    else if (prefix != 0 && quote == '\'')
+    {
+        // L'x' is a wchar_t, an int; U'x' a char32_t, an unsigned int.
+        const uint8_t* body = q + 1;
+        bool unit = false;
+        const int64_t value = body < close ? front_wide_character(&body, close, &unit) : -1;
+        if (value < 0 || body != close)
+        {
+            untaken = "a character constant the front doesn't take";
+        }
+        else if (prefix == 'L' && (uint32_t)value <= 0x7fffffffu)
+        {
+            data = (uint32_t)value;
+        }
+        else
+        {
+            kind = TAPE_NUMBER;
+            data = front_number_add(F, prefix == 'L' ? (uint64_t)(int64_t)(int32_t)(uint32_t)value : (uint64_t)value, prefix == 'L' ? TAPE_NUMBER_INT : TAPE_NUMBER_UINT, (uint32_t)(q - F->text));
+            ok = !F->bailed;
+        }
+    }
+    else if (prefix != 0)
+    {
+        // A wide string: its code units, 4 bytes each (2 for u"...", UTF-16), in the target's order.
+        const uint32_t width = prefix == 'u' ? 2u : 4u;
+        const uint32_t span = (uint32_t)(close - (q + 1));
+        kind = TAPE_STRING;
+        data = front_string_add(F, NULL, (span + 1u) * 4u);
+        ok = !F->bailed;
+        if (ok)
+        {
+            uint8_t* const out = F->tape->string_bytes + F->tape->strings[data].offset;
+            uint32_t length = 0;
+            const uint8_t* body = q + 1;
+            bool decoded = true;
+            while (decoded && body < close)
+            {
+                if (*body == '\\' && (body[1] == '\n' || (body[1] == '\r' && body[2] == '\n')))
+                {
+                    body += body[1] == '\n' ? 2 : 3;
+                }
+                else
+                {
+                    bool unit = false;
+                    const int64_t value = front_wide_character(&body, close, &unit);
+                    decoded = value >= 0 && (width == 4u || value <= 0xffff || (!unit && value <= 0x10ffff));
+                    if (decoded && width == 2u && value > 0xffff)
+                    {
+                        const uint16_t high = (uint16_t)(0xd800u + (((uint32_t)value - 0x10000u) >> 10));
+                        const uint16_t low = (uint16_t)(0xdc00u + (((uint32_t)value - 0x10000u) & 0x3ffu));
+                        memcpy(out + length, &high, 2);
+                        memcpy(out + length + 2u, &low, 2);
+                        length += 4;
+                    }
+                    else if (decoded)
+                    {
+                        const uint32_t unit_value = (uint32_t)value;
+                        memcpy(out + length, &unit_value, width);
+                        length += width;
+                    }
+                }
+            }
+            if (!decoded)
+            {
+                untaken = "a wide string the front doesn't take";
+            }
+            else
+            {
+                memset(out + length, 0, 4);
+                F->tape->strings[data].length = length;
+                F->tape->strings[data].prefix = prefix;
+                F->tape->string_bytes_used = F->tape->strings[data].offset + length + 4u;
+            }
+        }
     }
     else if (quote == '\'')
     {
@@ -1109,6 +1274,39 @@ static __attribute__((noinline)) const uint8_t* front_lex_literal(TapeFront* F, 
                 if (*body == '\\' && (body[1] == '\n' || (body[1] == '\r' && body[2] == '\n')))
                 {
                     body += body[1] == '\n' ? 2 : 3;
+                }
+                else if (*body == '\\' && (body[1] == 'u' || body[1] == 'U'))
+                {
+                    // A universal character name: its UTF-8, never longer than its spelling.
+                    bool unit = false;
+                    const int64_t point = front_wide_character(&body, close, &unit);
+                    decoded = point >= 0;
+                    if (decoded && point < 0x80)
+                    {
+                        out[length] = (uint8_t)point;
+                        length += 1;
+                    }
+                    else if (decoded && point < 0x800)
+                    {
+                        out[length] = (uint8_t)(0xc0 | (point >> 6));
+                        out[length + 1u] = (uint8_t)(0x80 | (point & 0x3f));
+                        length += 2;
+                    }
+                    else if (decoded && point < 0x10000)
+                    {
+                        out[length] = (uint8_t)(0xe0 | (point >> 12));
+                        out[length + 1u] = (uint8_t)(0x80 | ((point >> 6) & 0x3f));
+                        out[length + 2u] = (uint8_t)(0x80 | (point & 0x3f));
+                        length += 3;
+                    }
+                    else if (decoded)
+                    {
+                        out[length] = (uint8_t)(0xf0 | (point >> 18));
+                        out[length + 1u] = (uint8_t)(0x80 | ((point >> 12) & 0x3f));
+                        out[length + 2u] = (uint8_t)(0x80 | ((point >> 6) & 0x3f));
+                        out[length + 3u] = (uint8_t)(0x80 | (point & 0x3f));
+                        length += 4;
+                    }
                 }
                 else if (*body == '\\')
                 {
@@ -2058,10 +2256,14 @@ static uint32_t front_spelling_length(const TapeFront* F, uint32_t spell)
         {
             r += 1;
         }
-        if (r == q + 2 && q[0] == 'u' && q[1] == '8' && *r == '"')
+        // An encoding prefix and its literal are one token.
+        const uint32_t word = (uint32_t)(r - q);
+        const bool prefixed = (*r == '"' || *r == '\'') && ((word == 1 && (q[0] == 'L' || q[0] == 'u' || q[0] == 'U')) || (word == 2 && q[0] == 'u' && q[1] == '8' && (*r == '"' || F->request->c23)));
+        if (prefixed)
         {
+            const uint8_t quote = *r;
             r += 1;
-            while (*r != '"' && *r != 0)
+            while (*r != quote && *r != 0)
             {
                 r += *r == '\\' ? 2 : 1;
             }
@@ -2685,8 +2887,8 @@ static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_
             const FrontTok* const item = F->xbuf + start + i;
             const uint32_t length = front_spelling_length(F, item->spell);
             const uint8_t* const text = F->text + item->spell;
-            // A literal: its spelling starts at a quote, or at u8 before one.
-            const bool literal = text[0] == '"' || text[0] == '\'' || (length > 3 && text[0] == 'u' && text[1] == '8' && text[2] == '"');
+            // A literal, with a prefix or not: its spelling ends at its closing quote.
+            const bool literal = length >= 2 && (text[length - 1u] == '"' || text[length - 1u] == '\'');
             if (i != 0 && (item->flags & BUSTER_FRONT_TOK_SPACE) != 0)
             {
                 spelled[n] = ' ';
@@ -2796,23 +2998,26 @@ static uint32_t front_line_of(TapeFront* F, uint32_t offset)
         {
             front_bail(F, "__LINE__ before a #line");
         }
-        else if (target < file->line_anchor)
+        else
         {
-            file->line_anchor = file->cursor.start;
-            file->line_number = 1;
+            if (target < file->line_anchor)
+            {
+                file->line_anchor = file->cursor.start;
+                file->line_number = 1;
+            }
+            const __m512i newline = _mm512_set1_epi8('\n');
+            const uint8_t* r = file->line_anchor;
+            uint32_t lines = file->line_number;
+            while (r + 64 <= target)
+            {
+                lines += (uint32_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline));
+                r += 64;
+            }
+            lines += (uint32_t)_mm_popcnt_u64(_bzhi_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline), (uint32_t)(target - r)));
+            file->line_anchor = target;
+            file->line_number = lines;
+            line = lines;
         }
-        const __m512i newline = _mm512_set1_epi8('\n');
-        const uint8_t* r = file->line_anchor;
-        uint32_t lines = file->line_number;
-        while (r + 64 <= target)
-        {
-            lines += (uint32_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline));
-            r += 64;
-        }
-        lines += (uint32_t)_mm_popcnt_u64(_bzhi_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), newline), (uint32_t)(target - r)));
-        file->line_anchor = target;
-        file->line_number = lines;
-        line = lines;
     }
     else
     {
@@ -2839,13 +3044,10 @@ static const char* front_presumed_name(const TapeFront* F, const FrontFile* file
 static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const FrontTok* name)
 {
     FrontTok tok = { 0 };
-    if (F->trial)
-    {
-        // A builtin's value is its use's: no expansion with one is shared.
-        front_bail(F, "a builtin in a trial");
-    }
     const uint8_t flags = (uint8_t)(name->flags & BUSTER_FRONT_TOK_SPACE);
-    switch (macro->body)
+    // A builtin's value is its use's: no expansion with one is shared, and a trial stops at it.
+    const uint32_t builtin = F->trial ? FRONT_BUILTIN_UNSUPPORTED : macro->body;
+    switch (builtin)
     {
         case FRONT_BUILTIN_LINE:
         {
