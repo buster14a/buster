@@ -2366,8 +2366,30 @@ static bool fast_image_write_elf(FastImage* image, const char* path)
         ".strtab\0"                 // 165
         ".shstrtab\0";              // 173
     static const char comment_str[] = "buster direct";
-    static const uint8_t zero_pad[16] = { 0 };
-    static const uint8_t nop_pad[16] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+    static const uint8_t zero_pad_16[16] = { 0 };
+    static const uint8_t nop_pad_16[16] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+
+    // A section's padding is less than its alignment, and the nops before a text part less than the text's: past 16
+    // bytes (an _Alignas(64) object, an aligned(32) function) they come from buffers of the arena as long as the widest.
+    uint64_t pad_max = image->text_align;
+    pad_max = image->rodata_align > pad_max ? image->rodata_align : pad_max;
+    pad_max = image->data_align > pad_max ? image->data_align : pad_max;
+    pad_max = image->data_rel_ro_align > pad_max ? image->data_rel_ro_align : pad_max;
+    const uint8_t* zero_pad = zero_pad_16;
+    const uint8_t* nop_pad = nop_pad_16;
+    if (pad_max > sizeof(zero_pad_16))
+    {
+        uint8_t* zeros = (uint8_t*)fast_arena_alloc(image->arena, pad_max, 64);
+        uint8_t* nops = (uint8_t*)fast_arena_alloc(image->arena, pad_max, 64);
+        if (zeros == NULL || nops == NULL)
+        {
+            return false;
+        }
+        memset(zeros, 0, pad_max);
+        memset(nops, 0x90, pad_max);
+        zero_pad = zeros;
+        nop_pad = nops;
+    }
 
     // Layout all sections into file offsets and an iovec array for a single writev()!
     Elf64_Shdr shdrs[FSEC_COUNT];

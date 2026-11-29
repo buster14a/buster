@@ -6888,6 +6888,26 @@ static bool c_direct_test_join_sinks(const char* obj_path)
                                          i < 80u ? 0x90u : i < 87u ? 0xc5u : i < 96u ? 0x90u : 0xc4u;
                 ok = text[i] == expected;
             }
+            // Every byte between two sections' bytes is a zero: .rodata at 64, .data at 32 and .data.rel.ro at 128 pad
+            // past the writer's 16 bytes of zeros (the merge queue's AddressSanitizer read past them).
+            uint64_t covered = sizeof(Elf64_Ehdr);
+            for (uint32_t s = 1u; s < FSEC_COUNT && ok; s += 1)
+            {
+                if (sections[s].sh_type != SHT_NOBITS && sections[s].sh_size != 0u && s != FSEC_TEXT)
+                {
+                    ok = sections[s].sh_offset >= covered;
+                    for (uint64_t at = covered; at < sections[s].sh_offset && ok; at += 1)
+                    {
+                        ok = object[at] == 0u;
+                    }
+                    covered = sections[s].sh_offset + sections[s].sh_size;
+                }
+                else if (s == FSEC_TEXT)
+                {
+                    covered = sections[s].sh_offset + sections[s].sh_size;
+                }
+            }
+            ok = ok && sections[FSEC_RODATA].sh_offset % 64u == 0u && sections[FSEC_DATA_REL_RO].sh_offset % 128u == 0u;
         }
         free(object);
         unlink(obj_path);
