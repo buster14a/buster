@@ -490,8 +490,10 @@ outside the 256 commonest, where a batch has one member.
 [That design has been measured](tape-columns.md) and is not built. Statements with an exact like hold a sixth of
 the generator's cycles, and looking every statement up costs what stamping those saves. Sorting statements by shape
 does make this generator, unchanged, 30 to 36% cheaper on its expression statements and conditions (half their
-mispredictions gone, on the same instructions, the statements that occur once among them), and the passes that sort
-and put back cost about that. Two of its readings correct this page: where only the order of the statements changes,
-a misprediction of the generator is worth 46 to 52 cycles, not 18, which makes its mispredictions some 20 M of its
-32 M cycles; and the 0.27 to 0.30 mispredictions a token above are source order's floor (the same dispatch over the
-same statements sorted has 0.107).
+mispredictions gone, on the same instructions, the statements that occur once among them). An order that keeps most
+of that costs little to produce (a statement's first eight token kinds, sorted in batches), but the design around
+it, emulated whole in the generator, comes to 32.1 M cycles for the generator's 31.9 M: compiling a statement away
+from its place costs what the order saves. Two of its readings correct this page: where only the order of the
+statements changes, a misprediction of the generator is worth 46 to 52 cycles, not 18, which makes its
+mispredictions some 20 M of its 32 M cycles; and the 0.27 to 0.30 mispredictions a token above are source order's
+floor (the same dispatch over the same statements sorted has 0.107).
