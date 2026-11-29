@@ -1013,22 +1013,7 @@ static inline __attribute__((always_inline)) bool check_literal_string_step(cons
     uint32_t value = first;
     bool numeric = false;
     bool valid;
-    if (span->raw)
-    {
-        const uint32_t delimiter_length = part->length - span->end - 2;
-        const bool closes = first == ')' && span->end - begin >= delimiter_length + 2 &&
-                            memcmp(part->bytes + begin + 1, part->bytes + span->end + 1, delimiter_length) == 0 && part->bytes[begin + delimiter_length + 1] == '"';
-        valid = !closes && first != 0;
-        if (valid && first >= 0x80)
-        {
-            valid = check_literal_character_unit_by(part->bytes, span->end, position, &value, c23, extended);
-        }
-        else
-        {
-            *position += 1;
-        }
-    }
-    else if (first == '\'')
+    if (first == '\'')
     {
         valid = true;
         *position += 1;
@@ -1240,9 +1225,113 @@ static uint32_t check_literal_string_blocks(const uint8_t* bytes, uint32_t posit
     return position;
 }
 
-// In an ordinary or UTF-8 raw string, every valid source character has the
-// same bytes in the result. Validate complete characters before copying them.
-static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStringSpan* span, uint8_t* output, uint64_t* length)
+// All bytes in the prefix end at a complete UTF-8 character. Gather up to sixteen
+// characters into dwords and convert them to the group's target encoding.
+static void check_raw_store_wide(__m512i block, uint64_t heads, uint64_t astral, bool utf16, uint8_t* output)
+{
+    const __m512i offsets = _mm512_setr_epi64(0x0706050403020100ull, 0x0f0e0d0c0b0a0908ull, 0x1716151413121110ull, 0x1f1e1d1c1b1a1918ull, 0x2726252423222120ull, 0x2f2e2d2c2b2a2928ull, 0x3736353433323130ull, 0x3f3e3d3c3b3a3938ull);
+    while (heads != 0)
+    {
+        const uint64_t group = _pdep_u64(UINT16_MAX, heads);
+        const uint32_t count = (uint32_t)__builtin_popcountll(group);
+        const __mmask16 active = (__mmask16)_bzhi_u32(UINT32_MAX, count);
+        const __m512i starts = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(group, offsets)));
+        const __m512i indices = _mm512_add_epi32(_mm512_mullo_epi32(starts, _mm512_set1_epi32(0x01010101)), _mm512_set1_epi32(0x03020100));
+        const __m512i bytes = _mm512_permutexvar_epi8(indices, block);
+        const __m512i first = _mm512_and_epi32(bytes, _mm512_set1_epi32(255));
+        const __mmask16 multi = _mm512_cmpge_epu32_mask(first, _mm512_set1_epi32(0xc0));
+        const __mmask16 three = _mm512_cmpge_epu32_mask(first, _mm512_set1_epi32(0xe0));
+        const __mmask16 four = _mm512_cmpge_epu32_mask(first, _mm512_set1_epi32(0xf0));
+        __m512i value = _mm512_mask_and_epi32(first, multi, first, _mm512_set1_epi32(31));
+        value = _mm512_mask_and_epi32(value, three, value, _mm512_set1_epi32(15));
+        value = _mm512_mask_and_epi32(value, four, value, _mm512_set1_epi32(7));
+        const __m512i low6 = _mm512_set1_epi32(63);
+        value = _mm512_mask_or_epi32(value, multi, _mm512_slli_epi32(value, 6), _mm512_and_epi32(_mm512_srli_epi32(bytes, 8), low6));
+        value = _mm512_mask_or_epi32(value, three, _mm512_slli_epi32(value, 6), _mm512_and_epi32(_mm512_srli_epi32(bytes, 16), low6));
+        value = _mm512_mask_or_epi32(value, four, _mm512_slli_epi32(value, 6), _mm512_and_epi32(_mm512_srli_epi32(bytes, 24), low6));
+        if (!utf16)
+        {
+            _mm512_mask_storeu_epi32(output, active, value);
+            output += 4 * count;
+        }
+        else if ((astral & group) == 0)
+        {
+            _mm512_mask_cvtepi32_storeu_epi16(output, active, value);
+            output += 2 * count;
+        }
+        else
+        {
+            const __m512i tail = _mm512_sub_epi32(value, _mm512_set1_epi32(0x10000));
+            const __m512i high = _mm512_srli_epi32(tail, 10);
+            const __m512i low = _mm512_slli_epi32(_mm512_and_epi32(tail, _mm512_set1_epi32(1023)), 16);
+            const __m512i pair = _mm512_ternarylogic_epi32(high, low, _mm512_set1_epi32((int32_t)0xdc00d800u), 0xfe);
+            const uint32_t words = _pdep_u32(active, 0x55555555u) | _pdep_u32(active & four, 0xaaaaaaaau);
+            _mm512_mask_compressstoreu_epi16(output, words, _mm512_mask_mov_epi32(value, four, pair));
+            output += 2 * (uint32_t)__builtin_popcount(words);
+        }
+        heads &= ~group;
+    }
+}
+
+// Checked lengths count UTF-16 code units or 32-bit code points. A surrogate pair
+// and a target code unit both commit atomically, including on length overflow.
+static bool check_raw_wide_prefix(__m512i block, uint32_t take, uint64_t high, bool utf16, uint8_t* output, uint64_t* length)
+{
+    const uint64_t active = _bzhi_u64(UINT64_MAX, take);
+    const uint64_t non_ascii = high & active;
+    uint64_t heads = active;
+    uint64_t astral = 0;
+    uint32_t units = take;
+    if (non_ascii != 0)
+    {
+        heads &= ~(non_ascii & _mm512_cmplt_epu8_mask(block, _mm512_set1_epi8((char)0xc0)));
+        astral = utf16 ? heads & _mm512_cmpge_epu8_mask(block, _mm512_set1_epi8((char)0xf0)) : 0;
+        units = (uint32_t)__builtin_popcountll(heads | (astral << 1));
+    }
+    const uint32_t width = utf16 ? 2 : 4;
+    const uint64_t room = (UINT64_MAX - *length) / width;
+    const bool valid = units <= room;
+    if (!valid)
+    {
+        // Mark a surrogate pair's two output units at its first two input bytes.
+        // A leading surrogate is admissible only when its trailing unit also fits.
+        const uint64_t fits = _pdep_u64(_bzhi_u64(UINT64_MAX, (uint32_t)room), heads | (astral << 1));
+        heads &= fits & (~astral | (fits >> 1));
+        units = (uint32_t)__builtin_popcountll(heads | ((heads & astral) << 1));
+    }
+    if (output != NULL && units != 0)
+    {
+        uint8_t* dest = output + *length;
+        if (non_ascii == 0)
+        {
+            __m512i bytes = block;
+            for (uint32_t i = 0; i < units; i += 16)
+            {
+                const __mmask16 live = (__mmask16)_bzhi_u32(UINT32_MAX, units - i);
+                const __m128i chars = _mm512_castsi512_si128(bytes);
+                if (utf16)
+                {
+                    _mm256_mask_storeu_epi16(dest + 2 * i, live, _mm256_cvtepu8_epi16(chars));
+                }
+                else
+                {
+                    _mm512_mask_storeu_epi32(dest + 4 * i, live, _mm512_cvtepu8_epi32(chars));
+                }
+                bytes = _mm512_alignr_epi32(bytes, bytes, 4);
+            }
+        }
+        else
+        {
+            check_raw_store_wide(block, heads, astral, utf16, dest);
+        }
+    }
+    *length += (uint64_t)units * width;
+    return valid;
+}
+
+// Validate the UTF-8 prefix and interior delimiter once for every raw-string encoding.
+// The group encoding determines whether its output copies bytes or writes wide code units.
+static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStringSpan* span, CheckStringEncoding encoding, uint8_t* output, uint64_t* length)
 {
     const uint8_t* bytes = part->bytes;
     const uint32_t delimiter = part->length - span->end - 2;
@@ -1337,40 +1426,46 @@ static bool check_literal_raw_bytes(const CheckStringPart* part, const CheckStri
             take = (uint32_t)__builtin_ctzll(bad);
             valid = false;
         }
-        const uint64_t room = UINT64_MAX - *length;
-        if (take > room)
+        if (encoding == CHECK_STRING_ORDINARY || encoding == CHECK_STRING_UTF8)
         {
-            take = (uint32_t)room;
-            // A literal character and all its continuation bytes commit together.
-            while (take != 0 && (bytes[at + take] & 0xc0u) == 0x80u)
+            const uint64_t room = UINT64_MAX - *length;
+            if (take > room)
             {
-                take -= 1;
+                take = (uint32_t)room;
+                // A literal character and all its continuation bytes commit together.
+                while (take != 0 && (bytes[at + take] & 0xc0u) == 0x80u)
+                {
+                    take -= 1;
+                }
+                valid = false;
             }
+            if (output != NULL && take != 0)
+            {
+                _mm512_mask_storeu_epi8(output + *length, _bzhi_u64(UINT64_MAX, take), block);
+            }
+            *length += take;
+        }
+        else if (!check_raw_wide_prefix(block, take, high, encoding == CHECK_STRING_UTF16, output, length))
+        {
             valid = false;
         }
-        if (output != NULL && take != 0)
-        {
-            _mm512_mask_storeu_epi8(output + *length, _bzhi_u64(UINT64_MAX, take), block);
-        }
-        *length += take;
         at += take;
     }
     return valid;
 }
 
-// Decode one part from its validated spelling. For byte-width raw strings and ordinary
-// narrow strings, the block writers preserve the same public literal value on both passes.
+// Decode one part from its validated spelling and the encoding of the complete string group.
 static bool check_literal_string_part(const CheckStringPart* part, CheckStringSpan span, CheckStringEncoding encoding, bool c23, bool scalar, bool extended, uint8_t* output, uint64_t* length)
 {
     bool valid = span.valid;
     const bool narrow = encoding == CHECK_STRING_ORDINARY || encoding == CHECK_STRING_UTF8;
-    if (valid && span.raw && narrow && span.begin != span.end)
+    if (valid && span.raw && span.begin != span.end)
     {
-        valid = check_literal_raw_bytes(part, &span, output, length);
+        valid = check_literal_raw_bytes(part, &span, encoding, output, length);
     }
     else
     {
-        const bool blocks = !scalar && narrow && !span.raw;
+        const bool blocks = !scalar && narrow;
         uint32_t position = span.begin;
         while (valid && position < span.end)
         {
