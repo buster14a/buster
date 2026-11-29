@@ -821,6 +821,12 @@ static uint32_t pp_lookup_path(Preprocessor* pp, const char* path, uint32_t leng
         else if (pp->files[entry - 1].path_length == length && memcmp(pp->files[entry - 1].path, path, length) == 0)
         {
             result = entry - 1;
+            // A searched inclusion takes this lookup's classification even when its path is cached. Absolute
+            // includes do no directory lookup and retain the known classification, as clang's HeaderSearch does.
+            if (search_length != BUSTER_PP_NONE)
+            {
+                pp->files[result].system = system;
+            }
             done = true;
         }
         else
@@ -3131,11 +3137,20 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* 
     }
 }
 
+typedef enum PPRawErrorUse
+{
+    PP_RAW_ACTIVE,
+    PP_RAW_SKIPPED,
+    PP_RAW_ARGUMENT,
+} PPRawErrorUse;
+
 // Read only the exceptional errors in this consumed file-token range. Macro definitions diagnose once when read,
 // never each time expanded. A skipped range takes only hard errors of a decoded UCN's character: its malformed-name
 // diagnostics and extension warnings stay suppressed. Header queries defer this until their opaque spans are known.
-static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, bool skipped)
+static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, PPRawErrorUse use)
 {
+    const bool skipped = use == PP_RAW_SKIPPED;
+    const bool argument_poison = use == PP_RAW_ARGUMENT && pp->poison_count != 0;
     const PPFileData* data = &pp->datas[context->data];
     uint32_t low = 0;
     uint32_t high = data->raw_error_count;
@@ -3146,9 +3161,17 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
         low = before ? middle + 1 : low;
         high = before ? high : middle;
     }
+    uint32_t unchecked = begin;
     for (uint32_t i = low; i < data->raw_error_count && data->raw_errors[i].token < end; i += 1)
     {
         const PPRawError error = data->raw_errors[i];
+        // A poisoned name before this token diagnoses first. All raw errors on the token
+        // precede checking whether the token itself is a poisoned name.
+        if (argument_poison && unchecked < error.token)
+        {
+            pp_check_poison_range(pp, data, pp->ranges[context->range].base, 0, unchecked, error.token, BUSTER_PP_NONE, false);
+            unchecked = error.token;
+        }
         const uint32_t start = data->starts[error.token];
         bool opaque = false;
         for (const PPOpaqueSpan* span = context->opaque_spans; !opaque && span != 0; span = span->next)
@@ -3230,13 +3253,17 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
             pp->diagnostic_position = saved_position;
         }
     }
+    if (argument_poison)
+    {
+        pp_check_poison_range(pp, data, pp->ranges[context->range].base, 0, unchecked, end, BUSTER_PP_NONE, false);
+    }
 }
 
 BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end)
 {
     if (pp->datas[context->data].raw_error_count != 0)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, false);
+        pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_ACTIVE);
     }
 }
 
@@ -3246,7 +3273,7 @@ BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* conte
 {
     if (pp->datas[context->data].raw_error_count != 0 && begin < end)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, true);
+        pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_SKIPPED);
     }
 }
 
@@ -5112,10 +5139,13 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         if (file)
         {
             const uint32_t base = pp->ranges[context->range].base;
-            pp_read_raw_errors(pp, context, open + 1, close);
+            if (data->raw_error_count != 0)
+            {
+                pp_read_raw_errors_slow(pp, context, open + 1, close, PP_RAW_ARGUMENT);
+            }
             pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
             invocation->expansion_end = base + data->starts[close];
-            if (pp->poison_count != 0)
+            if (pp->poison_count != 0 && data->raw_error_count == 0)
             {
                 pp_check_poison_range(pp, data, base, 0, open + 1, close, BUSTER_PP_NONE, false);
             }
@@ -11702,8 +11732,8 @@ static void pp_pragma_run(Preprocessor* pp, PPPragmaKind kind, const PPTokens* n
         } break;
         case PP_PRAGMA_SYSTEM_HEADER:
         {
-            // The rest of the file is a system header, as are its later inclusions (clang's MarkFileSystemHeader), and the
-            // files it includes; a line note marks where, after the directive, with the presumed line and name kept.
+            // The rest of this inclusion is a system header, as are files it includes. Keep that classification for
+            // absolute lookups; a later directory lookup sets its own level. A line note marks where the change starts.
             const PPContext* context = pp_current_file_context(pp);
             if (file != BUSTER_PP_NONE && file != pp->main_file && context != 0)
             {
