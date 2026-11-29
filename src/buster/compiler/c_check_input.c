@@ -290,6 +290,9 @@ typedef enum CheckInputMessage
     // parser's error of the attribute before it too: `value` its `(` plus one (bit 32 where that one takes no arguments),
     // `attribute` its name (check_input_attribute_standard_previous).
     CHECK_INPUT_UNEVALUATED_ESCAPE,
+    // The same literal diagnostics where a plain \x without digits leaves the literal, attribute or assertion valid.
+    // Kept separately from a dropped literal even after both reports have moved into the recovered list.
+    CHECK_INPUT_UNEVALUATED_KEPT,
     // x86's interrupt (#147): a declaration its handler refuses (check_input_interrupt_handler, `detail` which of its four
     // rules, BUSTER_CHECK_INTERRUPT_UNLOCATED where clang gives the error no place), and a direct call of an interrupt
     // service routine, at its callee (check_input_interrupt_calls).
@@ -593,6 +596,7 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_FP_EVAL_USE] = "'__FLT_EVAL_METHOD__' cannot be expanded inside a scope containing '#pragma clang fp eval_method'",
     [CHECK_INPUT_FP_EVAL_TYPE] = "type is set according to the default eval method for the translation unit",
     [CHECK_INPUT_UNEVALUATED_ESCAPE] = "invalid escape sequence in an unevaluated string literal",
+    [CHECK_INPUT_UNEVALUATED_KEPT] = "invalid escape sequence in an unevaluated string literal",
     [CHECK_INPUT_INTERRUPT_HANDLER] = "x86-64 'interrupt' attribute only applies to functions that have a 'void' return type",
     [CHECK_INPUT_INTERRUPT_CALLED] = "interrupt service routine cannot be called directly",
     [CHECK_INPUT_ASM_CONSTRAINT] = "invalid constraint in asm",
@@ -3901,8 +3905,9 @@ static uint32_t check_input_expression_limit(const CheckInputReader* reader, uin
 // compares a position in or at the end of the token's construct with the limit then finds whether the construct up to
 // that position holds a report. Its subtree's first token is a bounded forest pass up the postorder (the subtree is
 // contiguous in token order: check_input_range_root), and each token's next report a backward scan over the tokens that
-// restarts at each declaration's first token. Only a rejected unit pays for these, so they have no vector twin. Other
-// reader failures retain the conservative whole-unit prefix and never enter this recovery.
+// restarts at each declaration's first token. Only a rejected unit pays for these, so they have no vector twin.
+// A diagnose_if error on a function's name likewise invalidates the containing expression while leaving independent
+// later calls readable. Other reader failures retain the conservative whole-unit prefix and never enter this recovery.
 static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolved)
 {
     CheckInput* input = reader->output;
@@ -3913,7 +3918,7 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
     {
         const CheckInputReport* item = input->reports + report;
         recoverable = (item->message == CHECK_INPUT_UNDECLARED || item->message == CHECK_INPUT_INVALID_USE || item->message == CHECK_INPUT_AMBIGUOUS ||
-                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED) &&
+                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED || item->message == CHECK_INPUT_DIAGNOSE_IF_ERROR) &&
                       item->pragma == 0 && item->token < count &&
                       ((parser->tree.roles[item->token] == PARSE_ROLE_OPERAND && parser->tokens.kinds[item->token] == PARSE_KIND_IDENTIFIER) ||
                        (item->message == CHECK_INPUT_INVALID_USE && check_input_missing_operand(parser, item->token)));
@@ -6911,7 +6916,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
 }
 
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_literal, once per literal.
-static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length)
+static inline __attribute__((always_inline)) bool check_input_spelling_buffer(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length, uint8_t* local, uint32_t room)
 {
     const uint32_t source = parse_source_index(&reader->parser->tokens, token);
     PPTokens* output = &reader->pp->output;
@@ -6923,13 +6928,18 @@ static inline __attribute__((always_inline)) bool check_input_spelling(CheckInpu
         return false;
     }
     const uint64_t capacity = kind == BUSTER_PP_KIND_INTEGER ? 24 : (uint64_t)output->values[source] - output->locations[source] + 1;
-    uint8_t* buffer = arena_push(reader->scratch, capacity, 1);
+    uint8_t* buffer = local != NULL && capacity <= room ? local : arena_push(reader->scratch, capacity, 1);
     if (buffer != 0)
     {
         *length = pp_spelling(reader->pp, kind, output->values[source], output->locations[source], buffer, bytes);
     }
     reader->output->resource |= buffer == 0;
     return buffer != 0;
+}
+
+static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length)
+{
+    return check_input_spelling_buffer(reader, token, bytes, length, NULL, 0);
 }
 
 #include "c_check_function_name_input.c"
@@ -7093,10 +7103,12 @@ static void check_input_gnu_escapes(CheckInputReader* reader, uint32_t token, co
 // it gives. A literal it refuses too is the driver's to word (check_driver_literal).
 static __attribute__((noinline, cold)) CheckStringLiteral check_input_strings_extended(CheckInputReader* reader, uint32_t token, const CheckStringPart* parts, uint32_t count)
 {
-    const CheckStringLiteral literal = check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena);
-    reader->output->resource |= literal.resource;
     uint32_t open = 0;
     const bool pedantic = !check_input_assertion_message(reader, token, token + count, &open);
+    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena) :
+                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023,
+                                                                                  reader->scratch, reader->arena, NULL);
+    reader->output->resource |= literal.resource;
     for (uint32_t i = 0; literal.valid && i < count; i += 1)
     {
         check_input_unknown_escapes(reader, token + i, parts[i].bytes, parts[i].length, false, pedantic);
@@ -19164,6 +19176,12 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             if (input->condition_declaration_count != 0 && complete_translation_unit && !input->resource)
             {
                 check_input_condition_uses(&reader);
+                // diagnose_if's constant conditions are checked after binding recovery. Their rejected callees cut
+                // their own expressions too; a later enable_if call must still reach the graph's independent check.
+                if (input->report_count != input->diagnostic_report_count)
+                {
+                    check_input_diagnostic_recover(&reader, resolved);
+                }
             }
             // A view of a rejected unit too (#2202): its uses are the view's, whose warnings publish as its other warnings do;
             // an unavailable use's error, and a member's use, which the graph reads, a complete unit's alone.

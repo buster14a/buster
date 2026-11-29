@@ -120,6 +120,10 @@ static bool c_direct_run_cmdline_macros(FastPP* pp, FastArena* scratch, const ch
     return ok;
 }
 
+// A test's (c_direct_test_own_sink_objects): the unit's sink has buffers of its own, as a lane's among several has,
+// so that the join copies and moves every fragment where an attached sink's are in place.
+static bool c_direct_test_own_sink;
+
 int c_direct_try_compile(const CDirectRequest* request)
 {
     int status = 1; // 1 = clean bailout (caller runs full pipeline)
@@ -161,9 +165,10 @@ int c_direct_try_compile(const CDirectRequest* request)
 
     FastPP* pp = (FastPP*)fast_arena_alloc(&scratch, sizeof(FastPP), 64);
     FastObj* obj = (FastObj*)fast_arena_alloc(&scratch, sizeof(FastObj), 64);
+    FastImage* image = (FastImage*)fast_arena_alloc(&scratch, sizeof(FastImage), 64);
     FastCCState* cc = (FastCCState*)fast_arena_alloc(&scratch, sizeof(FastCCState), 64);
 
-    bool ok = pp != NULL && obj != NULL && cc != NULL && fast_pp_init(pp, &arena, &scratch, small) &&
+    bool ok = pp != NULL && obj != NULL && image != NULL && cc != NULL && fast_pp_init(pp, &arena, &scratch, small) &&
               (request->dependencies == NULL || fast_pp_collect_dependencies(pp));
     if (ok)
     {
@@ -269,8 +274,10 @@ int c_direct_try_compile(const CDirectRequest* request)
     // 5. Fused parse + typecheck + direct x86-64 machine-code generation
     if (ok)
     {
-        ok = fast_obj_init(obj, &arena, request->pic, request->unwind_tables) &&
-             fast_cc_init_state(cc, &arena, &scratch, pp, obj, request->unsigned_char, request->quiet) &&
+        // One lane: its sink is attached to the image, whose sections it writes in place (c_direct_x86.c).
+        ok = fast_image_init(image, &arena, request->pic, request->unwind_tables) &&
+             fast_obj_init(obj, &arena, request->pic, c_direct_test_own_sink ? NULL : image) &&
+             fast_cc_init_state(cc, &arena, &scratch, pp, obj, image, request->unsigned_char, request->quiet) &&
              fast_cc_compile_unit(cc);
     }
 
@@ -293,7 +300,7 @@ int c_direct_try_compile(const CDirectRequest* request)
     // 6. Direct single-writev ELF64 .o emission
     if (ok)
     {
-        const bool wrote = fast_obj_write_elf(obj, out_path);
+        const bool wrote = fast_image_write_elf(image, out_path);
         if (request->mark_stage != NULL)
         {
             request->mark_stage(request->clock_context, request->stage_object_write);
@@ -2282,6 +2289,23 @@ static bool c_direct_test_rendered(const char* text, uint64_t length, char* out,
     return ok;
 }
 
+// The rule by which the preprocessor leaves `text`, or NULL where it takes the text whole.
+static const char* c_direct_test_bail_reason(const char* text, uint64_t length)
+{
+    FastArena arena = { 0 };
+    FastArena scratch = { 0 };
+    const char* reason = "setup";
+    if (fast_arena_init(&arena, UINT64_C(32) * 1024u * 1024u, true) && fast_arena_init(&scratch, UINT64_C(6) * 1024u * 1024u, true))
+    {
+        FastPP* pp = (FastPP*)fast_arena_alloc(&scratch, sizeof(FastPP), 64);
+        const bool ran = pp != NULL && fast_pp_init(pp, &arena, &scratch, false) && fast_pp_run_buffer(pp, "<test>", text, length);
+        reason = pp != NULL && pp->bailout ? pp->bailout_reason : ran ? NULL : "setup";
+    }
+    fast_arena_destroy(&scratch);
+    fast_arena_destroy(&arena);
+    return reason;
+}
+
 // `text` with each '@' replaced by `separator`, appended at buffer[*io_length].
 static void c_direct_test_put(char* buffer, uint32_t* io_length, const char* text, const char* separator)
 {
@@ -2300,6 +2324,93 @@ static void c_direct_test_put(char* buffer, uint32_t* io_length, const char* tex
         }
     }
     *io_length = n;
+}
+
+// A runtime macro fixture either expands to its recorded tokens or leaves for the named reason. Padding moves the
+// same call across the scan's blocks; a long tail makes it a window's call, and no tail exercises the file's end.
+static bool c_direct_test_macro_argument_text(const char* text, uint32_t length, bool take, const char* expected)
+{
+    FastArena arena = { 0 };
+    FastArena scratch = { 0 };
+    bool ok = fast_arena_init(&arena, UINT64_C(32) * 1024u * 1024u, true) && fast_arena_init(&scratch, UINT64_C(6) * 1024u * 1024u, true);
+    if (ok)
+    {
+        FastPP* const pp = (FastPP*)fast_arena_alloc(&scratch, sizeof(FastPP), 64);
+        ok = pp != NULL && fast_pp_init(pp, &arena, &scratch, false);
+        if (ok)
+        {
+            const bool expanded = fast_pp_run_buffer(pp, "<macro-argument-test>", text, length);
+            char rendered[4096];
+            ok = take ? expanded && c_direct_test_render(pp, rendered, sizeof(rendered)) && strcmp(rendered, expected) == 0 :
+                        !expanded && pp->bailout && pp->bailout_reason != NULL && strcmp(pp->bailout_reason, expected) == 0;
+        }
+    }
+    fast_arena_destroy(&scratch);
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
+static bool c_direct_test_macro_arguments(const char* obj_path)
+{
+    static const uint32_t shifts[] = { 0u, 63u, 64u, 127u };
+    FILE* const catalog = fopen("tests/direct/macro-arguments/catalog.tsv", "rb");
+    bool ok = catalog != NULL;
+    uint32_t cases = 0;
+    char row[4096];
+    while (ok && fgets(row, sizeof(row), catalog) != NULL)
+    {
+        char* const first = strchr(row, '\t');
+        char* const second = first != NULL ? strchr(first + 1, '\t') : NULL;
+        char* const newline = second != NULL ? strchr(second + 1, '\n') : NULL;
+        ok = first != NULL && second != NULL && newline != NULL && strchr(second + 1, '\t') == NULL;
+        if (ok)
+        {
+            *first = '\0';
+            *second = '\0';
+            *newline = '\0';
+            const bool take = strcmp(first + 1, "take") == 0;
+            ok = row[0] != '\0' && second[1] != '\0' && (take || strcmp(first + 1, "leave") == 0);
+            char path[512];
+            const int path_length = snprintf(path, sizeof(path), "tests/direct/macro-arguments/%s", row);
+            ok = ok && path_length > 0 && (uint32_t)path_length < sizeof(path);
+            FILE* const fixture = ok ? fopen(path, "rb") : NULL;
+            char source[8192];
+            const size_t length = fixture != NULL ? fread(source, 1, sizeof(source) - 1u, fixture) : 0u;
+            ok = fixture != NULL && length > 0 && feof(fixture) && !ferror(fixture) && ok;
+            if (fixture != NULL)
+            {
+                ok = fclose(fixture) == 0 && ok;
+            }
+            source[length] = '\0';
+            for (uint32_t s = 0; ok && s < sizeof(shifts) / sizeof(shifts[0]); s += 1)
+            {
+                for (uint32_t tail = 0; ok && tail <= 100u; tail += 100u)
+                {
+                    char padded[8448];
+                    memset(padded, ' ', shifts[s]);
+                    memcpy(padded + shifts[s], source, length);
+                    memset(padded + shifts[s] + length, ' ', tail);
+                    ok = c_direct_test_macro_argument_text(padded, shifts[s] + (uint32_t)length + tail, take, second + 1);
+                    if (!ok)
+                    {
+                        fprintf(stderr, "test-direct: macro argument fixture %s, shift %u, tail %u\n", row, shifts[s], tail);
+                    }
+                }
+            }
+            ok = ok && c_direct_test_compile_source(source, obj_path, take ? 0 : 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: macro argument fixture %s\n", row);
+            }
+            cases += 1u;
+        }
+    }
+    if (catalog != NULL)
+    {
+        ok = !ferror(catalog) && ok;
+        ok = fclose(catalog) == 0 && ok;
+    }
+    return ok && cases != 0;
 }
 
 static bool c_direct_test_macros(void)
@@ -2388,7 +2499,18 @@ static bool c_direct_test_macros(void)
         { "#define D1 1 /* a comment\nover two lines */ + 2\nD1 __LINE__\n", "1 + 2 3" },
         { "#define D2 a \\\n+ b\nD2 __LINE__\n", "a + b 3" },
         { "#if 1 /* c */ + \\\n2 == 3\nyes __LINE__\n#endif\n__LINE__\n", "yes 3 5" },
-        { "#define F(a, b) a b\nF(__LINE__,\n__LINE__) __LINE__\n", "3 3 3" },
+        { "#define F(a, b) a b\nF(__LINE__, __LINE__) __LINE__\n", "2 2 2" },
+        // #3734: __LINE__ in a condition is the directive's line, in #if, #elif and a skipped group's #elif, written
+        // there or through a macro.
+        { "#if __LINE__ == 1\nyes\n#else\nno\n#endif\n", "yes" },
+        { "x\n#if __LINE__ == 2 && 1\nyes __LINE__\n#elif __LINE__ == 4\nno\n#endif\n", "x yes 3" },
+        { "#if 1\n#elif __LINE__\n#endif\n#if 0\n#elif __LINE__ == 5\nyes\n#else\nno\n#endif\n", "yes" },
+        { "#if 0\n#if 1\n#endif\n#elif __LINE__ == 4\nyes __LINE__\n#endif\n", "yes 5" },
+        { "#define L __LINE__\n#define LN() __LINE__\n#if L == 3 && LN() == 3\nyes\n#endif\n", "yes" },
+        { "#line 10\n#if __LINE__ == 10\nyes __LINE__\n#endif\n", "yes 11" },
+        { "#if __LINE__ == 1 /* c */ // d\nyes\n#endif\n__LINE__\n", "yes 4" },
+        // A condition over two lines that expands no __LINE__ stays.
+        { "#if defined(__LINE__) && \\\n1\nyes __LINE__\n#endif\n", "yes 3" },
     };
     for (uint32_t i = 0; ok && i < sizeof(lines) / sizeof(lines[0]); i += 1)
     {
@@ -2401,6 +2523,35 @@ static bool c_direct_test_macros(void)
         if (!ok)
         {
             fprintf(stderr, "test-direct: macros: lines case %u: %s\n", i, rendered);
+        }
+    }
+    // #3734: the same conditions at each offset of a block of the windows and of the skipped group's scan.
+    for (uint32_t k = 0; ok && k < 140u; k += 1)
+    {
+        const int length = snprintf(buffer, buffer_size, "%*s\n#if __LINE__ == 2\nyes\n#endif\n#if 0\n%*s\n#elif __LINE__ == 7\nyes\n#else\nno\n#endif\n%100s\n",
+                                    (int)k, "", (int)k, "", "");
+        ok = length > 0 && c_direct_test_rendered(buffer, (uint64_t)length, rendered, rendered_size) && strcmp(rendered, "yes yes") == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: macros: __LINE__ in conditions at offset %u: %s\n", k, rendered);
+        }
+    }
+    // A condition over several physical lines that expands a __LINE__ leaves: its tokens' lines are not kept.
+    static const char* const spread[] = {
+        "#if 1 && \\\n__LINE__ == 2\nyes\n#endif\n",
+        "#if __LINE__ == 1 \\\n&& 1\nyes\n#endif\n",
+        "#if __LINE__ /* a comment\nover two lines */ == 1\nyes\n#endif\n",
+        "#if 0\n#elif 1 && \\\n__LINE__\nyes\n#endif\n",
+        "#define L __LINE__\n#if L \\\n== 2\nyes\n#endif\n",
+    };
+    for (uint32_t i = 0; ok && i < sizeof(spread) / sizeof(spread[0]); i += 1)
+    {
+        const int length = snprintf(buffer, buffer_size, "%s%100s\n", spread[i], "");
+        const char* const reason = length > 0 ? c_direct_test_bail_reason(buffer, (uint64_t)length) : NULL;
+        ok = reason != NULL && strcmp(reason, "__LINE__ in a condition over several lines") == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: macros: spread condition %u: %s\n", i, reason != NULL ? reason : "stays direct");
         }
     }
     free(rendered);
@@ -2980,7 +3131,7 @@ static bool c_direct_test_aliases(const char* obj_path)
         "int counter;\n"
         "extern __typeof(counter) count2 __attribute__((alias(\"counter\")));\n"
         "const long table[3] = { 1, 2, 3 };\n"
-        "__typeof(table) table2 __attribute__((alias(\"table\")));\n"
+        "extern __typeof(table) table2 __attribute__((alias(\"table\")));\n"
         "char*** where(void) { return &env_like; }\n"
         "typedef long Wide;\n"
         "__typeof(Wide) wide = 3;\n";
@@ -3205,6 +3356,13 @@ static bool c_direct_test_raw_strings(const char* obj_path)
     static const int32_t expected_directive_line[] = { 4 };
     ok = ok && c_direct_test_compile_source_with("#define X 1\n#ifdef X\n#endif\nconst int line = __LINE__;\n", obj_path, 0, NULL, 0, false, NULL, NULL,
                                                  NULL, NULL, expected_directive_line, sizeof(expected_directive_line), (CDirectTestMode){ 0 });
+    // #3734: a condition's __LINE__ is its directive's line, in #if and in a skipped group's #elif, in a whole compile.
+    static const int32_t expected_condition_line[] = { 9 };
+    ok = ok && c_direct_test_compile_source_with("#if __LINE__ != 1\n#error\n#endif\n#if 0\n#elif __LINE__ == 5\n#else\n#error\n#endif\n"
+                                                 "const int line = __LINE__;\n"
+                                                 "/* ........................................................................................ */\n",
+                                                 obj_path, 0, NULL, 0, false, NULL, NULL, NULL, NULL, expected_condition_line,
+                                                 sizeof(expected_condition_line), (CDirectTestMode){ 0 });
     const CDirectTestMode raw = { .raw_strings = 1u };
     static const char tail[] = "/* ........................................................................................ */\n";
     for (uint32_t k = 0; ok && k < 140u; k += 1)
@@ -4263,6 +4421,34 @@ static bool c_direct_test_round(const char* obj_path)
 
 typedef int (*CDirectTestChain)(int);
 
+// Exercise both directions across the former 512-name limit, with distinct branch targets.
+static bool c_direct_test_user_labels(const char* obj_path)
+{
+    char source[32768] = "int t_labels(int x) { switch (x) { case -1: goto L512; case 7: goto L1; default: goto L0; } L0: return x;\n";
+    size_t length = strlen(source);
+    for (uint32_t i = 1u; i <= 512u; i += 1u)
+    {
+        length += (size_t)sprintf(source + length, "L%u: x += 1; goto L%u;\n", i, i - 1u);
+    }
+    strcpy(source + length, "}\nint reuse(void) { int L512 = 3; goto L512; L512: return L512; }\n");
+    bool ok = c_direct_test_compile_source_keep(source, obj_path, NULL, 0, NULL, NULL, NULL);
+#if !__has_feature(memory_sanitizer)
+    void* mapping = NULL;
+    size_t mapped = 0;
+    if (ok)
+    {
+        const CDirectTestChain run = (CDirectTestChain)(uintptr_t)c_direct_test_code(obj_path, "t_labels", &mapping, &mapped);
+        ok = run != NULL && run(-1) == 511 && run(7) == 8 && run(37) == 37;
+    }
+    if (mapping != NULL)
+    {
+        munmap(mapping, mapped);
+    }
+#endif
+    unlink(obj_path);
+    return ok;
+}
+
 // A function's statements nest up to BUSTER_FSTMT_FRAMES frames (#3592): an `else if` chain takes one a branch, and
 // SQLite's shell.c's do_meta_command has 72. A chain of 200 compiles and runs; one of 300 leaves.
 static bool c_direct_test_statement_depth(const char* obj_path)
@@ -4859,6 +5045,271 @@ static bool c_direct_test_skipped_splices(const char* obj_path)
             fprintf(stderr, "test-direct: a skipped directive's spliced name, expected status %d: %s", names[i].status, names[i].source);
         }
     }
+    return ok;
+}
+
+// A source the direct path compiles, and what its .rodata holds: a string with its NUL, or else an int's value (none
+// where it is negative).
+typedef struct CDirectTestData CDirectTestData;
+struct CDirectTestData
+{
+    const char* source;
+    const char* string;
+    int32_t value;
+};
+
+static bool c_direct_test_compiled_data(const char* source, const char* obj_path, CDirectTestData data)
+{
+    const int32_t word[] = { data.value };
+    const void* const expected = data.string != NULL ? (const void*)data.string : data.value >= 0 ? (const void*)word : NULL;
+    const size_t bytes = data.string != NULL ? strlen(data.string) + 1u : data.value >= 0 ? sizeof(word) : 0u;
+    return c_direct_test_compile_source_with(source, obj_path, 0, NULL, 0, false, NULL, NULL, NULL, NULL, expected, bytes, (CDirectTestMode){ 0 });
+}
+
+// A directive among a function-like macro call's arguments (#3717). C leaves it undefined; the full pipeline acts on it
+// before the call ends (`#undef V` and `#define V 2` make the call's V 2, `#if 0` drops "zz") or refuses it
+// (`#include`), so a line's first '#' there makes the unit leave: in an argument nothing uses (the parentheses' skipper
+// of a body that names no parameter, empty or assert's cast), a stringified one, a used one and the identity wrapper's
+// (ALWAYS(x), whose `(x)` the window gives). Blanks put the '#' at every offset of the skipper's first two blocks, first
+// on its line and after blanks or a comment there. A '#' that starts no line stays an argument's token and compiles,
+// with the full pipeline's values: after a token on its line, after a comment that spans lines, and "##" first on a
+// line. Then a filler's length before the call puts the window's end (its capacity's) at each of the call's tokens: on
+// either side of the directive, and of the wrapper's ')' (the window holds it or not).
+static bool c_direct_test_directive_arguments(const char* obj_path)
+{
+    static const char tail[] = "/* ........................................................................................ */\n";
+    static const char* const leaving[] = {
+        "#define testcase(x)\n#define V 1\nint f(void) { testcase(a%*s\n#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define testcase(x)\n#define V 1\nint f(void) { testcase(a\n%*s#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define testcase(x)\nint f(void) { testcase(a\n%*s/* c */ #undef V\n); return 0; }\n%s",
+        "#define testcase(x)\nint f(void) { testcase(a%*s\n#include \"none.h\"\n); return 0; }\n%s",
+        "#define assert(x) ((void)0)\n#define V 1\nint f(void) { assert(a%*s\n#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define S(x) #x\nconst char s[] = S(a%*s\n#if 0\nzz\n#endif\n);\n%s",
+        "#define S(x) #x\nconst char s[] = S(a%*s\n#\n);\n%s",
+        "#define U(x) x\n#define V 1\nconst int v = U(V +%*s\n#undef V\n#define V 2\nV);\n%s",
+        "#define ALWAYS(X) (X)\n#define V 1\nconst int v = ALWAYS(V +%*s\n#undef V\n#define V 2\nV);\n%s",
+        "#define ALWAYS(X) (X)\n#define V 1\nconst int v = ALWAYS(V +\n%*s#undef V\n#define V 2\nV);\n%s",
+    };
+    static const CDirectTestData compiling[] = {
+        { "#define S(x) #x\nconst char s[] = S(a %*s# b);\n%s", "a # b", 0 },
+        { "#define S(x) #x\nconst char s[] = S(a\n%*sx # b);\n%s", "a x # b", 0 },
+        { "#define S(x) #x\nconst char s[] = S(a /*%*s\n*/ # b);\n%s", "a # b", 0 },
+        { "#define S(x) #x\nconst char s[] = S(a%*s\n## b);\n%s", "a ## b", 0 },
+        { "#define testcase(x)\n#define V 1\nconst int v = testcase(a%*s# b) V;\n%s", NULL, 1 },
+        { "#define assert(x) ((void)0)\n#define V 1\nint f(void) { assert(a%*s# b); return V; }\n%s", NULL, -1 },
+    };
+    bool ok = true;
+    for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+    {
+        char source[512];
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(leaving) / sizeof(leaving[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), leaving[i], (int)pad, "", tail);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: compiled a directive among a call's arguments, after %u blanks: %s", pad, source);
+            }
+        }
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(compiling) / sizeof(compiling[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), compiling[i].source, (int)pad, "", tail);
+            ok = c_direct_test_compiled_data(source, obj_path, compiling[i]);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a '#' that starts no line among a call's arguments, after %u blanks: %s", pad, source);
+            }
+        }
+    }
+    // A filler before the call, `int w = 0+1+1...;` (`+0` for an even count of tokens), so that the window's end falls on
+    // each of the call's tokens in turn, then past it.
+    static const char* const window_leaving[] = {
+        "#define testcase(x)\n#define V 1\nint w = %s;\nint f(void) { testcase(a b c\n#undef V\n#define V 2\n1); return V; }\n%s",
+        "#define S(x) #x\nint w = %s;\nconst char s[] = S(a b c\n#if 0\nzz\n#endif\n);\n%s",
+        "#define U(x) x\n#define V 1\nint w = %s;\nconst int v = U(V + 1 + 1\n#undef V\n#define V 2\n+V);\n%s",
+        "#define ALWAYS(X) (X)\n#define V 1\nint w = %s;\nconst int v = ALWAYS(V + 1 + 1\n#undef V\n#define V 2\n+V);\n%s",
+    };
+    static const CDirectTestData window_compiling[] = {
+        { "#define ALWAYS(X) (X)\nint w = %s;\nconst int v = ALWAYS(1 + 2 + (3 + 4) + 5 + 6);\n%s", NULL, 21 },
+        { "#define testcase(x)\nint w = %s;\nconst int v = testcase(a b c # d e) 1;\n%s", NULL, 1 },
+        { "#define S(x) #x\nint w = %s;\nconst char s[] = S(a b c # d e);\n%s", "a b c # d e", 0 },
+    };
+    for (uint32_t filler = 1940u; ok && filler < 2080u; filler += 1)
+    {
+        char tokens[2200];
+        uint32_t length = (uint32_t)snprintf(tokens, sizeof(tokens), "%s", (filler & 1u) != 0 ? "0" : "+0");
+        for (uint32_t k = 0; k < (filler - 1u) / 2u; k += 1)
+        {
+            tokens[length] = '+';
+            tokens[length + 1u] = '1';
+            length += 2u;
+        }
+        tokens[length] = 0;
+        char source[2560];
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(window_leaving) / sizeof(window_leaving[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), window_leaving[i], tokens, tail);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: compiled a directive among a call's arguments after %u tokens, form %u\n", filler, i);
+            }
+        }
+        for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(window_compiling) / sizeof(window_compiling[0])); i += 1)
+        {
+            snprintf(source, sizeof(source), window_compiling[i].source, tokens, tail);
+            ok = c_direct_test_compiled_data(source, obj_path, window_compiling[i]);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a call at the window's end after %u tokens, form %u\n", filler, i);
+            }
+        }
+    }
+    return ok;
+}
+
+// The texts that two fronts run on random texts found main's front of then misreading (#3716), which the two-pass front
+// (#3715) reads as the full pipeline does or leaves, each where the scan's and the windows' blocks and the file's last
+// bytes fall at every offset of it; and the two that front still misread.
+static bool c_direct_test_front_readings(const char* obj_path)
+{
+    bool ok = true;
+    // A string's line splices are lines, where fast_lex_one lexes the string (a file's last bytes, a macro's argument
+    // read a token at a time: a string longer than a window's length byte holds) as where a window does.
+    static const char* const lines[] = {
+        "int c = (int)sizeof(\"ab\\\ncd\") * 0 + __LINE__;\n/*%*s*/\n",
+        "int c = (int)sizeof(\"ab\\\r\ncd\" \"e\\\nf\") * 0 + __LINE__;\n/*%*s*/\n",
+        "#define M(x) x\nint c = M((int)sizeof(\"%0300d\\\n%0300d\")) * 0 + __LINE__;\n/*%*s*/\n",
+    };
+    static const uint32_t expected_lines[] = { 2u, 3u, 3u };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(lines) / sizeof(lines[0])); i += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[1024];
+            if (i == 2u)
+            {
+                snprintf(source, sizeof(source), lines[i], 0, 0, (int)pad, "");
+            }
+            else
+            {
+                snprintf(source, sizeof(source), lines[i], (int)pad, "");
+            }
+            ok = c_direct_test_compile_source_keep(source, obj_path, NULL, 0, NULL, NULL, NULL) && c_direct_test_data_word(obj_path) == expected_lines[i];
+            unlink(obj_path);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: the line after a spliced string, source %u, %u bytes after it\n", i, pad);
+            }
+        }
+    }
+    // A skipped group's literal that a splice carries on to the next line hides the comment's start there, after a token,
+    // with blanks or "\r\n" between the backslash and the newline, and after an escaped backslash that the splice's own
+    // follows: the group ends at its #else.
+    static const char* const forms[] = { "\\\r\n", "\\ \n", "\\\t \r\n", "\\\\\\\n", "\\\\\\ \n" };
+    static const char* const skipped[] = {
+        "#if 0\n%*s\"x%sy /*\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return q; }\n",
+        "#if 0\n%*sx '%sy /* '\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return q; }\n",
+    };
+    const CDirectTestMode modes[] = { { 0 }, { .raw_strings = 1 } };
+    for (uint32_t m = 0; ok && m < 2u; m += 1)
+    {
+        for (uint32_t form = 0; ok && form < (uint32_t)(sizeof(forms) / sizeof(forms[0])); form += 1)
+        {
+            for (uint32_t s = 0; ok && s < (uint32_t)(sizeof(skipped) / sizeof(skipped[0])); s += 1)
+            {
+                for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+                {
+                    char source[512];
+                    snprintf(source, sizeof(source), skipped[s], (int)pad, "", forms[form]);
+                    ok = c_direct_test_compile_mode(source, obj_path, 0, NULL, NULL, modes[m]);
+                    if (!ok)
+                    {
+                        fprintf(stderr, "test-direct: a skipped literal's splice, mode %u, form %u, source %u, after %u blanks\n", m, form, s, pad);
+                    }
+                }
+            }
+        }
+    }
+    // A splice right after an escaped backslash: the escape takes the byte after the splice, and the literal goes on,
+    // here to its closing quote before the comment that hides the #else. That reading leaves the direct path; the
+    // literal's end at the newline compiled `q`.
+    static const char* const escapes[] = { "\\\\\n", "\\\\ \n", "\\\\\r\n" };
+    for (uint32_t form = 0; ok && form < (uint32_t)(sizeof(escapes) / sizeof(escapes[0])); form += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), "#if 0\n%*s\"ab%scd\" /* c\n#else\nint q = 1;\n/* */\n#endif\nint f(void) { return 0; }\n", (int)pad, "", escapes[form]);
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: an escaped backslash before a skipped literal's splice, form %u, after %u blanks\n", form, pad);
+            }
+        }
+    }
+    // A literal's prefix whose last byte ends a block, its quote the next byte: one literal.
+    static const char* const prefixed[] = {
+        "int a0; int a1; int a2; int a3; int a4; int a5;\n%*s\nconst char* s = u8\"abcdefghijklmn\";\nint f(void) { return s[0]; }\n",
+        "int a0; int a1; int a2;\n%*s\nint f(void) { return u8\"ab\"[1] + (int)sizeof(u8\"abcdefghijklmnop\"); }\n",
+    };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(prefixed) / sizeof(prefixed[0])); i += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), prefixed[i], (int)pad, "");
+            ok = c_direct_test_compile_source(source, obj_path, 0, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a literal's prefix at the window's last block, source %u, after %u blanks\n", i, pad);
+            }
+        }
+    }
+    // A line comment that a backslash, blanks and a newline splice goes on to the next line, for the full pipeline and
+    // clang (which warns): in text, at a file's end, on a directive's line and in a skipped group, the unit leaves. Read
+    // as the comment's end, each compiled (Z is no name, and a second #endif none of its own) or left for Z.
+    static const char* const comments[] = {
+        "int a; // c \\ \nint b = Z;\nint q = 1;\nint f(void) { return q; }\n/*%*s*/\n",
+        "int a; // c \\\t \r\nint b = Z;\nint q = 1;\nint f(void) { return q; }\n/*%*s*/\n",
+        "#define X 1 // c \\ \nint b = Z;\nint f(void) { return X; }\n/*%*s*/\n",
+        "#if 0\n// c \\ \n#endif\n#endif\nint f(void) { return 0; }\n/*%*s*/\n",
+        "int q = 1;\nint f(void) { return q; }\n/*%*s*/ // c \\  \nint b = Z;\n",
+    };
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(comments) / sizeof(comments[0])); i += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), comments[i], (int)pad, "");
+            ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: a line comment's spliced newline, source %u, %u bytes after it\n", i, pad);
+            }
+        }
+    }
+    // An identifier of more than 65,535 bytes leaves. Main's front of then lexed one longer than a window's span again
+    // by one window after another, forever.
+    const uint32_t long_name = 70000u;
+    char* const source = (char*)malloc(long_name + 64u);
+    ok = ok && source != NULL;
+    if (ok)
+    {
+        memcpy(source, "int a;\nint ", 11);
+        memset(source + 11, 'n', long_name);
+        memcpy(source + 11 + long_name, ";\nint b;\n", 10);
+        ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: an identifier of %u bytes\n", long_name);
+        }
+    }
+    free(source);
+    // A u8 string is a char array before C23 and a char8_t (unsigned char) array in C23, which the direct path leaves.
+    static const char u8_source[] = "int f(void) { return u8\"\\xff\"[0]; }\n";
+    ok = ok && c_direct_test_compile_mode(u8_source, obj_path, 0, NULL, NULL, (CDirectTestMode){ 0 }) &&
+         c_direct_test_compile_mode(u8_source, obj_path, 1, NULL, NULL, (CDirectTestMode){ .c23 = true });
     return ok;
 }
 
@@ -5634,6 +6085,136 @@ static int c_direct_differential(int argc, char** argv)
 // A case's tail that puts its tokens before a file's last 80 bytes, which fast_lex_one lexes, not a window.
 #define BUSTER_DIRECT_TEST_TAIL "/* A window lexes the tokens before this comment: more than eighty bytes of the file follow them. */\n"
 
+// #3601's remaining refusals and their valid neighbors are runtime inputs: every refuse-*.c must leave without an
+// object, and every valid*.c must emit one with the warnings enabled. Enumerating both directories makes an added
+// case take effect without rebuilding; missing, empty or misnamed inputs fail instead of silently dropping coverage.
+static bool c_direct_test_strictness(const char* obj_path)
+{
+    static const char* const roots[] = {
+        "tests/direct/strict-types",
+        "tests/direct/strict-semantics",
+    };
+    char** files = NULL;
+    uint32_t count = 0;
+    uint32_t capacity = 0;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(roots) / sizeof(roots[0]); i += 1)
+    {
+        const uint32_t before = count;
+        ok = c_direct_differential_collect(roots[i], &files, &count, &capacity) && count > before;
+    }
+    if (ok)
+    {
+        qsort(files, count, sizeof(char*), c_direct_differential_order);
+    }
+    uint32_t accepted[2] = { 0, 0 };
+    uint32_t refused[2] = { 0, 0 };
+    bool qualified = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const char* name = strrchr(files[i], '/');
+        name = name != NULL ? name + 1 : files[i];
+        const bool refuse = strncmp(name, "refuse-", 7) == 0;
+        const bool valid = strcmp(name, "valid.c") == 0 || strncmp(name, "valid-", 6) == 0;
+        const bool execute = strcmp(name, "valid-qualified-members.c") == 0;
+        const uint32_t suite = (uint32_t)(strncmp(files[i], roots[0], strlen(roots[0])) != 0);
+        uint64_t length = 0;
+        char* source = c_direct_differential_read(files[i], &length);
+        bool matched = (refuse || valid) && source != NULL && length != 0 && strlen(source) == length;
+        unlink(obj_path);
+        if (matched)
+        {
+            matched = c_direct_test_compile_source_with(source, obj_path, refuse ? 1 : 0, NULL, 0, execute, NULL, NULL, NULL,
+                                                         NULL, NULL, 0, (CDirectTestMode){ .warnings = true });
+        }
+#if !__has_feature(memory_sanitizer)
+        if (matched && execute)
+        {
+            typedef int (*CDirectStrictnessRun)(void);
+            void* mapping = NULL;
+            size_t mapped = 0;
+            const CDirectStrictnessRun run = (CDirectStrictnessRun)(uintptr_t)c_direct_test_code(obj_path, "direct_strictness_run", &mapping, &mapped);
+            matched = run != NULL && run() == 63;
+            if (mapping != NULL)
+            {
+                munmap(mapping, mapped);
+            }
+        }
+#endif
+        accepted[suite] += (uint32_t)(matched && valid);
+        refused[suite] += (uint32_t)(matched && refuse);
+        qualified |= matched && execute;
+        if (!matched)
+        {
+            fprintf(stderr, "test-direct: strictness fixture %s\n", files[i]);
+        }
+        ok = matched && ok;
+        unlink(obj_path);
+        free(source);
+        free(files[i]);
+    }
+    free(files);
+    return ok && accepted[0] != 0 && accepted[1] != 0 && refused[0] != 0 && refused[1] != 0 && qualified;
+}
+
+// A #line's or a line marker's text, and the __LINE__ values its constants take, or none where the unit leaves.
+typedef struct CDirectLineCase CDirectLineCase;
+struct CDirectLineCase
+{
+    const char* text;
+    int32_t lines[2];
+    uint32_t count;
+};
+
+// #line's and a line marker's number (#3608): the line after the number's own is the number, as clang and the full
+// pipeline number it, and each line the directive goes on past that one counts: a comment over lines, a splice after
+// the number, carriage returns before newlines. A splice right before the number leaves, since clang's token starts at
+// its backslash, a line earlier; one with a blank after it doesn't. Each text after 0 to 139 blanks on a line of
+// their own, which meet the window's blocks at each place, and with and without a tail: a window's reader and
+// fast_lex_one's. The lines before don't move the values.
+static bool c_direct_test_line_directives(const char* obj_path)
+{
+    static const CDirectLineCase cases[] = {
+        { "#line 20\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 20, 21 }, 2 },
+        { "# 10\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 10, 11 }, 2 },
+        { "#line 20 // c\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line 20 /* c\n d */\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "# 20 /* c\n d */\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 20 /* a\nb\nc */ /* d\n */\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 23, 24 }, 2 },
+        { "#line 20 /* c\r\n d */\r\nconst int a = __LINE__;\r\n", { 21 }, 1 },
+        { "#line 9 \\\n\nconst int a = __LINE__;\n", { 10 }, 1 },
+        { "#line 20 \\\r\n\r\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 20 \\\n\\\n\nconst int a = __LINE__;\nconst int b = __LINE__;\n", { 22, 23 }, 2 },
+        { "#line 20 \\\n/* c\n */\nconst int a = __LINE__;\n", { 22 }, 1 },
+        { "#line 20 \\\n // c\nconst int a = __LINE__;\n", { 21 }, 1 },
+        { "#line 5 /*\n*/ /*\n*/\n#line 40 /*\n*/\nconst int a = __LINE__;\n", { 41 }, 1 },
+        { "#line /* c\n */ 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "# /* c\n */ 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line \\\n 20\nconst int a = __LINE__;\n", { 20 }, 1 },
+        { "#line \\\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+        { "# \\\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+        { "#line \\\r\n20\nconst int a = __LINE__;\n", { 0 }, 0 },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < (uint32_t)(sizeof(cases) / sizeof(cases[0])); i += 1)
+    {
+        for (uint32_t k = 0; ok && k < 280u; k += 1)
+        {
+            char source[512];
+            snprintf(source, sizeof(source), "%*s\n%s%s", (int)(k >> 1), "", cases[i].text, (k & 1u) != 0 ? BUSTER_DIRECT_TEST_TAIL : "");
+            const int expected_status = cases[i].count != 0 ? 0 : 1;
+            const size_t bytes = (size_t)cases[i].count * sizeof(cases[i].lines[0]);
+            ok = c_direct_test_compile_source_with(source, obj_path, expected_status, NULL, 0, false, NULL, NULL, NULL, NULL,
+                                                   cases[i].count != 0 ? cases[i].lines : NULL, bytes, (CDirectTestMode){ 0 });
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: line directive case %u after %u blanks, %s a tail\n", i, k >> 1, (k & 1u) != 0 ? "with" : "without");
+            }
+        }
+    }
+    return ok;
+}
+
 // A for's or a while's lone `;` body that the full pipeline's -Wempty-body leaves quiet compiles on the direct path with
 // the warnings' checks on (#3667; the forms it warns are bail_cases'): a `;` on another line than the `)`; a loop that
 // is a label's, a case's, an else's, an if's or another loop's statement, or its block's last; a next statement at or
@@ -6053,20 +6634,21 @@ static uint64_t c_direct_test_emit_hash(void)
     for (uint32_t pic = 0; pic < 2u && ok; pic += 1)
     {
         FastObj* obj = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
-        ok = obj != NULL && fast_obj_init(obj, &arena, pic != 0, true);
+        ok = obj != NULL && fast_obj_init(obj, &arena, pic != 0, NULL);
         if (ok)
         {
+            // (A sink's symbols have no names; what lea_sym reads is their binding, visibility, type and section.)
             uint32_t syms[6];
-            syms[0] = fast_obj_add_sym(obj, "undefined", 9, STB_GLOBAL, STT_FUNC);
-            syms[1] = fast_obj_add_sym(obj, "exported", 8, STB_GLOBAL, STT_OBJECT);
+            syms[0] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+            syms[1] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 2u, STB_GLOBAL, STT_OBJECT);
             obj->syms[syms[1]].section = FSEC_DATA;
-            syms[2] = fast_obj_add_sym(obj, "hidden", 6, STB_GLOBAL, STT_OBJECT);
+            syms[2] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 3u, STB_GLOBAL, STT_OBJECT);
             obj->syms[syms[2]].section = FSEC_DATA;
             obj->syms[syms[2]].visibility = STV_HIDDEN;
-            syms[3] = fast_obj_add_sym(obj, "local", 5, STB_LOCAL, STT_OBJECT);
+            syms[3] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 4u, STB_LOCAL, STT_OBJECT);
             obj->syms[syms[3]].section = FSEC_BSS;
             syms[4] = obj->sec_sym_rodata;
-            syms[5] = fast_obj_add_sym(obj, "weak", 4, STB_WEAK, STT_FUNC);
+            syms[5] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 5u, STB_WEAK, STT_FUNC);
             c_direct_test_emit_forms(obj, syms, 6u);
             ok = !obj->overflow;
             const uint8_t* text = obj->text.data;
@@ -6102,6 +6684,513 @@ static bool c_direct_test_emit(void)
     if (!ok)
     {
         fprintf(stderr, "test-direct: the emitter's forms hash to %016llx, not %016llx\n", (unsigned long long)hash, (unsigned long long)BUSTER_DIRECT_EMIT_FORMS_HASH);
+    }
+    return ok;
+}
+
+// #3703, step 5: SOURCE's object by a sink attached to the image and by a sink of its own (c_direct_test_own_sink),
+// with PIC or without; the bytes of the first, which the second must be. NULL where either leaves the direct path.
+static uint8_t* c_direct_test_sink_objects(const char* source, const char* obj_path, bool pic, size_t* size)
+{
+    char src_path[256];
+    snprintf(src_path, sizeof(src_path), "/tmp/buster_direct_sink_%d.c", (int)getpid());
+    static const char predefines[] =
+        "#define __x86_64__ 1\n"
+        "#define __LP64__ 1\n"
+        "#define __STDC__ 1\n"
+        "#define __STDC_VERSION__ 201710L\n";
+    uint8_t* objects[2] = { NULL, NULL };
+    size_t sizes[2] = { 0, 0 };
+    FILE* file = fopen(src_path, "wb");
+    const size_t length = strlen(source);
+    bool ok = file != NULL && fwrite(source, 1, length, file) == length;
+    if (file != NULL)
+    {
+        ok = fclose(file) == 0 && ok;
+    }
+    for (uint32_t own = 0; own < 2u && ok; own += 1)
+    {
+        const CDirectRequest request = {
+            .input_path = src_path,
+            .output_path = obj_path,
+            .predefines_text = predefines,
+            .predefines_length = (uint32_t)(sizeof(predefines) - 1u),
+            .pic = pic,
+            .unwind_tables = true,
+            .quiet = true,
+            .release = true,
+        };
+        unlink(obj_path);
+        c_direct_test_own_sink = own != 0;
+        ok = c_direct_try_compile(&request) == 0;
+        c_direct_test_own_sink = false;
+        objects[own] = ok ? c_direct_test_file(obj_path, &sizes[own]) : NULL;
+        ok = objects[own] != NULL;
+    }
+    ok = ok && sizes[0] == sizes[1] && memcmp(objects[0], objects[1], sizes[0]) == 0;
+    unlink(src_path);
+    unlink(obj_path);
+    free(objects[1]);
+    if (!ok)
+    {
+        free(objects[0]);
+        objects[0] = NULL;
+    }
+    *size = ok ? sizes[0] : 0u;
+    return objects[0];
+}
+
+// A function of LENGTH bytes in SINK's text, as the compiler lays one out: after the nops to a 16-byte boundary. Its
+// start; its bytes are FILL.
+static uint32_t c_direct_test_join_function(FastObj* sink, uint32_t length, uint8_t fill)
+{
+    while ((fast_text_offset(sink, sink->text_at) & 15u) != 0)
+    {
+        x86_u8(sink, 0x90u);
+    }
+    const uint32_t start = fast_text_offset(sink, sink->text_at);
+    for (uint32_t i = 0; i < length; i += 1)
+    {
+        x86_u8(sink, fill);
+    }
+    if (sink->fde_count < sink->fde_cap)
+    {
+        sink->fdes[sink->fde_count++] = (FastFuncFDE){ .text_off = start, .text_size = length };
+    }
+    return start;
+}
+
+// The join's caller in c_direct_test_join_sinks: the image's symbol of file-scope symbol PAYLOAD (named gPAYLOAD, made
+// at its first mention and kept in CONTEXT's table), and a static local's (s.N).
+static uint32_t c_direct_test_join_symbol(void* context, FastImage* image, uint32_t kind, uint32_t payload, const FastObjSym* symbol)
+{
+    uint32_t* made = (uint32_t*)context;
+    char name[32];
+    uint32_t result = 0;
+    if (kind == BUSTER_FOBJ_FILE && payload < 32u)
+    {
+        if (made[payload] == 0)
+        {
+            const int length = snprintf(name, sizeof(name), "g%u", payload);
+            made[payload] = fast_image_add_sym(image, name, (uint32_t)length, symbol->binding, symbol->type);
+        }
+        result = made[payload];
+    }
+    else if (kind == BUSTER_FOBJ_STATIC)
+    {
+        const int length = snprintf(name, sizeof(name), "s.%u", image->static_locals++);
+        result = fast_image_add_sym(image, name, (uint32_t)length, STB_LOCAL, STT_OBJECT);
+    }
+    return result;
+}
+
+static bool c_direct_test_join_rela(const FastRelaBuf* relocations, uint32_t index, uint64_t offset, uint32_t symbol, uint32_t type, int64_t addend)
+{
+    const Elf64_Rela r = index < relocations->count ? relocations->data[index] : (Elf64_Rela){ 0 };
+    return index < relocations->count && r.r_offset == offset && ELF64_R_SYM(r.r_info) == symbol && ELF64_R_TYPE(r.r_info) == type && r.r_addend == addend;
+}
+
+static bool c_direct_test_join_place(const FastImage* image, uint32_t symbol, uint32_t section, uint64_t value, uint32_t size)
+{
+    const FastObjSym* s = image->syms + symbol;
+    return symbol < image->sym_count && s->section == section && s->value == value && s->size == size && s->defined == 1u;
+}
+
+// #3703, step 5: the join, on three sinks of their own whose fragments alternate as lanes' would: the file scope's
+// (sink 0) between bodies compiled on two others, and two bodies of one sink joined in the other order, as bodies
+// deferred to the unit's end may be. Every place the join computes is one this test states: each allocation's (at its
+// own alignment from where its section stood, over bytes that weren't zero, so that no two fragments move alike), the
+// unit's one copy of a constant that two sinks allocated, the strings', the text's parts and their nops (a part
+// starts where a fragment doesn't follow the last part in its own sink, though it starts at the offset the other
+// sink's part ended at), the unwind records', each symbol's and each relocation's place, symbol and addend; and the
+// object written from the parts.
+static bool c_direct_test_join_sinks(const char* obj_path)
+{
+    FastArena arena;
+    if (!fast_arena_init(&arena, UINT64_C(48) * 1024u * 1024u, true))
+    {
+        return false;
+    }
+    FastImage* image = (FastImage*)fast_arena_alloc(&arena, sizeof(FastImage), 64);
+    FastObj* sinks[3] = { NULL, NULL, NULL };
+    bool ok = image != NULL && fast_image_init(image, &arena, true, true);
+    for (uint32_t i = 0; i < 3u && ok; i += 1)
+    {
+        sinks[i] = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+        ok = sinks[i] != NULL && fast_obj_init(sinks[i], &arena, true, NULL);
+    }
+    uint32_t made[32] = { 0 };
+    if (ok)
+    {
+        FastObj* file = sinks[0];
+        FastObj* one = sinks[1];
+        FastObj* two = sinks[2];
+        FastCut end;
+        uint8_t* bytes = NULL;
+        // The join zeroes the padding it leaves: the image's sections needn't start as zeros.
+        memset(image->rodata.data, 0xee, 64);
+        memset(image->data.data, 0xee, 64);
+
+        // The file scope before the first body: g10 in .rodata, a string, g11 in .data that points at it.
+        const uint32_t g10 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 10u, STB_GLOBAL, STT_OBJECT);
+        (void)fast_obj_alloc_section(file, FSEC_RODATA, 4u, 4u, &bytes);
+        memcpy(bytes, "\xa0\xa1\xa2\xa3", 4);
+        fast_obj_define(file, g10, FSEC_RODATA, 0u, 4u);
+        const uint32_t ab = fast_obj_add_string_lit(file, "ab", 2u);
+        const uint32_t g11 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 11u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g11_at = fast_obj_alloc_section(file, FSEC_DATA, 8u, 8u, NULL);
+        fast_obj_add_rela(file, &file->rela_data, g11_at, file->sec_sym_rodata_str, R_X86_64_64, (int64_t)ab);
+        fast_obj_define(file, g11, FSEC_DATA, g11_at, 8u);
+        fast_obj_cut(file, &end);
+        fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
+        file->cut = end;
+
+        // The first body, on sink 1: 21 bytes of code; the sign constant, the unit's first; a string; a jump table of
+        // two entries; a static local in .data; and the function, g20.
+        const uint32_t f1 = c_direct_test_join_function(one, 21u, 0xc1u);
+        (void)fast_obj_alloc_section(one, FSEC_RODATA, 16u, 16u, &bytes);
+        memset(bytes, 0x11, 16);
+        one->allocs[one->alloc_count - 1u].cached = FCACHED_SIGN_F64 + 1u;
+        const uint32_t sign_one = fast_obj_anchor(one);
+        fast_obj_add_rela(one, &one->rela_text, f1 + 5u, sign_one, R_X86_64_PC32, -4);
+        const uint32_t cde = fast_obj_add_string_lit(one, "cde", 3u);
+        fast_obj_add_rela(one, &one->rela_text, f1 + 12u, one->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)cde - 4);
+        const uint32_t table_at = fast_obj_alloc_section(one, FSEC_RODATA, 8u, 4u, NULL);
+        const uint32_t table = fast_obj_anchor(one);
+        fast_obj_add_rela(one, &one->rela_text, f1 + 17u, table, R_X86_64_PC32, -4);
+        fast_obj_add_rela(one, &one->rela_rodata, table_at, one->sec_sym_text, R_X86_64_PC32, (int64_t)f1 + 3);
+        fast_obj_add_rela(one, &one->rela_rodata, table_at + 4u, one->sec_sym_text, R_X86_64_PC32, (int64_t)f1 + 9 + 4);
+        const uint32_t s0 = fast_obj_add_sym(one, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_OBJECT);
+        const uint32_t s0_at = fast_obj_alloc_section(one, FSEC_DATA, 4u, 4u, &bytes);
+        memcpy(bytes, "\xd0\xd1\xd2\xd3", 4);
+        fast_obj_define(one, s0, FSEC_DATA, s0_at, 4u);
+        const uint32_t g20_one = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g20_one, FSEC_TEXT, f1, 21u);
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+
+        // The file scope again: g12, two bytes of .rodata at no alignment; a string; g13 in .data.rel.ro, the first
+        // body's address (the file scope's own symbol for g20).
+        const uint32_t g12 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 12u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g12_at = fast_obj_alloc_section(file, FSEC_RODATA, 2u, 1u, &bytes);
+        memcpy(bytes, "\xb0\xb1", 2);
+        fast_obj_define(file, g12, FSEC_RODATA, g12_at, 2u);
+        (void)fast_obj_add_string_lit(file, "f", 1u);
+        const uint32_t g20_file = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
+        const uint32_t g13 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 13u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g13_at = fast_obj_alloc_section(file, FSEC_DATA_REL_RO, 8u, 8u, NULL);
+        fast_obj_add_rela(file, &file->rela_data_rel_ro, g13_at, g20_file, R_X86_64_64, 0);
+        fast_obj_define(file, g13, FSEC_DATA_REL_RO, g13_at, 8u);
+        fast_obj_cut(file, &end);
+        fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
+        file->cut = end;
+
+        // The second body, on sink 2, 21 bytes as the first: the sign constant again, which the join drops for the
+        // first body's; a constant of its own; a call of the first body; a static local in .bss; and g21.
+        const uint32_t f2 = c_direct_test_join_function(two, 21u, 0xc2u);
+        (void)fast_obj_alloc_section(two, FSEC_RODATA, 16u, 16u, &bytes);
+        memset(bytes, 0x11, 16);
+        two->allocs[two->alloc_count - 1u].cached = FCACHED_SIGN_F64 + 1u;
+        const uint32_t sign_two = fast_obj_anchor(two);
+        fast_obj_add_rela(two, &two->rela_text, f2 + 7u, sign_two, R_X86_64_PC32, -4);
+        (void)fast_obj_alloc_section(two, FSEC_RODATA, 4u, 4u, &bytes);
+        memcpy(bytes, "\xe0\xe1\xe2\xe3", 4);
+        const uint32_t constant = fast_obj_anchor(two);
+        fast_obj_add_rela(two, &two->rela_text, f2 + 12u, constant, R_X86_64_PC32, -4);
+        const uint32_t g20_two = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
+        fast_obj_add_rela(two, &two->rela_text, f2 + 17u, g20_two, R_X86_64_PLT32, -4);
+        const uint32_t s1 = fast_obj_add_sym(two, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_OBJECT);
+        const uint32_t s1_at = fast_obj_alloc_section(two, FSEC_BSS, 32u, 16u, NULL);
+        fast_obj_define(two, s1, FSEC_BSS, s1_at, 32u);
+        const uint32_t g21 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 21u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(two, g21, FSEC_TEXT, f2, 21u);
+        fast_obj_cut(two, &end);
+        fast_join(image, two, &two->cut, &end, c_direct_test_join_symbol, made);
+        two->cut = end;
+
+        // The third body, on sink 1 after the first, where the second's part ends at the offset it starts at: 10
+        // bytes; the sign constant by sink 1's anchor of it; a string; a jump table of one entry; and g22.
+        const uint32_t f3 = c_direct_test_join_function(one, 10u, 0xc3u);
+        fast_obj_add_rela(one, &one->rela_text, f3 + 2u, sign_one, R_X86_64_PC32, -4);
+        const uint32_t gh = fast_obj_add_string_lit(one, "gh", 2u);
+        fast_obj_add_rela(one, &one->rela_text, f3 + 6u, one->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)gh - 4);
+        const uint32_t second_at = fast_obj_alloc_section(one, FSEC_RODATA, 4u, 4u, NULL);
+        const uint32_t second = fast_obj_anchor(one);
+        fast_obj_add_rela(one, &one->rela_text, f3 + 8u, second, R_X86_64_PC32, -4);
+        fast_obj_add_rela(one, &one->rela_rodata, second_at, one->sec_sym_text, R_X86_64_PC32, (int64_t)f3 + 1);
+        const uint32_t g22 = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 22u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g22, FSEC_TEXT, f3, 10u);
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+
+        // Two more bodies on sink 2, the fifth joined before the fourth: 5 bytes with a string, g23; then 7 bytes that
+        // call the first body, g24.
+        FastCut fourth;
+        FastCut fifth;
+        const uint32_t f4 = c_direct_test_join_function(two, 5u, 0xc4u);
+        const uint32_t ij = fast_obj_add_string_lit(two, "ij", 2u);
+        fast_obj_add_rela(two, &two->rela_text, f4 + 1u, two->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)ij - 4);
+        const uint32_t g23 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 23u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(two, g23, FSEC_TEXT, f4, 5u);
+        fast_obj_cut(two, &fourth);
+        const uint32_t f5 = c_direct_test_join_function(two, 7u, 0xc5u);
+        fast_obj_add_rela(two, &two->rela_text, f5 + 1u, g20_two, R_X86_64_PLT32, -4);
+        const uint32_t g24 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 24u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(two, g24, FSEC_TEXT, f5, 7u);
+        fast_obj_cut(two, &fifth);
+        fast_join(image, two, &fourth, &fifth, c_direct_test_join_symbol, made);
+        fast_join(image, two, &two->cut, &fourth, c_direct_test_join_symbol, made);
+        two->cut = fifth;
+
+        // The unit's end: g14, a tentative definition, in .bss; and a byte in each data section at an alignment past
+        // the sections' 16, which the image's sections take.
+        const uint32_t g14 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 14u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g14_at = fast_obj_alloc_section(file, FSEC_BSS, 8u, 8u, NULL);
+        fast_obj_define(file, g14, FSEC_BSS, g14_at, 8u);
+        (void)fast_obj_alloc_section(file, FSEC_RODATA, 1u, 64u, NULL);
+        (void)fast_obj_alloc_section(file, FSEC_DATA, 1u, 32u, NULL);
+        (void)fast_obj_alloc_section(file, FSEC_DATA_REL_RO, 1u, 128u, NULL);
+        fast_obj_cut(file, &end);
+        fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
+        file->cut = end;
+
+        ok = !image->overflow && f1 == 0u && f2 == 0u && f3 == 32u && f4 == 32u && f5 == 48u && cde == 0u && gh == 4u && ij == 0u &&
+             table_at == 16u && second_at == 24u && g12_at == 4u;
+
+        // .rodata: g10 at 0; the sign constant at 16; the first table at 32; g12 at 40; the second body's constant at
+        // 44; the second table at 48.
+        static const uint8_t rodata[52] = {
+            0xa0, 0xa1, 0xa2, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            0, 0, 0, 0, 0, 0, 0, 0, 0xb0, 0xb1, 0, 0, 0xe0, 0xe1, 0xe2, 0xe3,
+            0, 0, 0, 0,
+        };
+        ok = ok && image->rodata.len == 65u && memcmp(image->rodata.data, rodata, 52) == 0 && image->cached[FCACHED_SIGN_F64] == 16u;
+        ok = ok && image->rodata_str.len == 15u && memcmp(image->rodata_str.data, "ab\0cde\0f\0gh\0ij", 15) == 0;
+        ok = ok && image->data.len == 33u && memcmp(image->data.data, "\0\0\0\0\0\0\0\0\xd0\xd1\xd2\xd3", 12) == 0 && image->data_rel_ro.len == 129u;
+        ok = ok && image->bss_size == 40u && image->bss_align == 16u;
+        ok = ok && image->rodata_align == 64u && image->data_align == 32u && image->data_rel_ro_align == 128u;
+
+        // .text: the bodies at 0, 32 and 64, then the fifth at 80 and the fourth at 96, in five parts.
+        ok = ok && image->part_count == 5u && image->text_len == 101u &&
+             image->parts[0].bytes == one->text.data && image->parts[0].offset == 0u && image->parts[0].length == 21u &&
+             image->parts[1].bytes == two->text.data && image->parts[1].offset == 32u && image->parts[1].length == 21u &&
+             image->parts[2].bytes == one->text.data + 32 && image->parts[2].offset == 64u && image->parts[2].length == 10u &&
+             image->parts[3].bytes == two->text.data + 48 && image->parts[3].offset == 80u && image->parts[3].length == 7u &&
+             image->parts[4].bytes == two->text.data + 32 && image->parts[4].offset == 96u && image->parts[4].length == 5u;
+        static const FastFuncFDE records[5] = { { 0u, 21u }, { 32u, 21u }, { 64u, 10u }, { 80u, 7u }, { 96u, 5u } };
+        ok = ok && image->fde_count == 5u && memcmp(image->fdes, records, sizeof(records)) == 0;
+
+        // The symbols, in the unit's order of first mention: g10, g11, s.0, g20, g12, g13, s.1, g21, g22, g24, g23, g14.
+        ok = ok && image->sym_count == 19u && image->static_locals == 2u &&
+             made[10] == 7u && made[11] == 8u && made[20] == 10u && made[12] == 11u && made[13] == 12u && made[21] == 14u && made[22] == 15u &&
+             made[24] == 16u && made[23] == 17u && made[14] == 18u;
+        ok = ok && c_direct_test_join_place(image, 7u, FSEC_RODATA, 0u, 4u) && c_direct_test_join_place(image, 8u, FSEC_DATA, 0u, 8u) &&
+             c_direct_test_join_place(image, 9u, FSEC_DATA, 8u, 4u) && c_direct_test_join_place(image, 10u, FSEC_TEXT, 0u, 21u) &&
+             c_direct_test_join_place(image, 11u, FSEC_RODATA, 40u, 2u) && c_direct_test_join_place(image, 12u, FSEC_DATA_REL_RO, 0u, 8u) &&
+             c_direct_test_join_place(image, 13u, FSEC_BSS, 0u, 32u) && c_direct_test_join_place(image, 14u, FSEC_TEXT, 32u, 21u) &&
+             c_direct_test_join_place(image, 15u, FSEC_TEXT, 64u, 10u) && c_direct_test_join_place(image, 16u, FSEC_TEXT, 80u, 7u) &&
+             c_direct_test_join_place(image, 17u, FSEC_TEXT, 96u, 5u) && c_direct_test_join_place(image, 18u, FSEC_BSS, 32u, 8u);
+
+        // The relocations: an anchor's against its section's symbol with its allocation's place; a string's with its
+        // fragment's distance; a table's entries with the text's; a file-scope symbol's against the image's.
+        ok = ok && image->rela_text.count == 11u &&
+             c_direct_test_join_rela(&image->rela_text, 0, 5u, 2u, R_X86_64_PC32, 16 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 1, 12u, 3u, R_X86_64_PC32, 3 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 2, 17u, 2u, R_X86_64_PC32, 32 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 3, 32u + 7u, 2u, R_X86_64_PC32, 16 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 4, 32u + 12u, 2u, R_X86_64_PC32, 44 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 5, 32u + 17u, 10u, R_X86_64_PLT32, -4) &&
+             c_direct_test_join_rela(&image->rela_text, 6, 64u + 2u, 2u, R_X86_64_PC32, 16 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 7, 64u + 6u, 3u, R_X86_64_PC32, 9 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 8, 64u + 8u, 2u, R_X86_64_PC32, 48 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 9, 80u + 1u, 10u, R_X86_64_PLT32, -4) &&
+             c_direct_test_join_rela(&image->rela_text, 10, 96u + 1u, 3u, R_X86_64_PC32, 12 - 4);
+        ok = ok && image->rela_rodata.count == 3u &&
+             c_direct_test_join_rela(&image->rela_rodata, 0, 32u, 1u, R_X86_64_PC32, 3) &&
+             c_direct_test_join_rela(&image->rela_rodata, 1, 36u, 1u, R_X86_64_PC32, 9 + 4) &&
+             c_direct_test_join_rela(&image->rela_rodata, 2, 48u, 1u, R_X86_64_PC32, 64 + 1);
+        ok = ok && image->rela_data.count == 1u && c_direct_test_join_rela(&image->rela_data, 0, 0u, 3u, R_X86_64_64, 0) &&
+             image->rela_data_rel_ro.count == 1u && c_direct_test_join_rela(&image->rela_data_rel_ro, 0, 0u, 10u, R_X86_64_64, 0);
+
+        // The object: its text is the parts, with the nops between them.
+        unlink(obj_path);
+        ok = ok && fast_image_write_elf(image, obj_path);
+        size_t size = 0;
+        uint8_t* object = ok ? c_direct_test_file(obj_path, &size) : NULL;
+        ok = object != NULL;
+        if (ok)
+        {
+            const Elf64_Ehdr* header = (const Elf64_Ehdr*)object;
+            const Elf64_Shdr* sections = (const Elf64_Shdr*)(object + header->e_shoff);
+            const uint8_t* text = object + sections[FSEC_TEXT].sh_offset;
+            ok = sections[FSEC_TEXT].sh_size == 101u && sections[FSEC_RELA_TEXT].sh_offset >= sections[FSEC_TEXT].sh_offset + 101u;
+            for (uint32_t i = 0; i < 101u && ok; i += 1)
+            {
+                const uint8_t expected = i < 21u ? 0xc1u : i < 32u ? 0x90u : i < 53u ? 0xc2u : i < 64u ? 0x90u : i < 74u ? 0xc3u :
+                                         i < 80u ? 0x90u : i < 87u ? 0xc5u : i < 96u ? 0x90u : 0xc4u;
+                ok = text[i] == expected;
+            }
+            // Every byte between two sections' bytes is a zero: .rodata at 64, .data at 32 and .data.rel.ro at 128 pad
+            // past the writer's 16 bytes of zeros (the merge queue's AddressSanitizer read past them).
+            uint64_t covered = sizeof(Elf64_Ehdr);
+            for (uint32_t s = 1u; s < FSEC_COUNT && ok; s += 1)
+            {
+                if (sections[s].sh_type != SHT_NOBITS && sections[s].sh_size != 0u && s != FSEC_TEXT)
+                {
+                    ok = sections[s].sh_offset >= covered;
+                    for (uint64_t at = covered; at < sections[s].sh_offset && ok; at += 1)
+                    {
+                        ok = object[at] == 0u;
+                    }
+                    covered = sections[s].sh_offset + sections[s].sh_size;
+                }
+                else if (s == FSEC_TEXT)
+                {
+                    covered = sections[s].sh_offset + sections[s].sh_size;
+                }
+            }
+            ok = ok && sections[FSEC_RODATA].sh_offset % 64u == 0u && sections[FSEC_DATA_REL_RO].sh_offset % 128u == 0u;
+        }
+        free(object);
+        unlink(obj_path);
+    }
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
+// #3703, step 5: the join of a long fragment, a whole file's bodies from one sink (as one lane's run of them is, and a
+// unit's that one sink took in order): 300 functions after another sink's one, which moves them. Each unwind record,
+// each function's symbol's place and each relocation (a call of the first sink's function, whose image symbol the
+// second sink's symbol takes) is where its own function is. The loops that place them work on eight records at a
+// time and on counts past a byte's.
+static bool c_direct_test_join_long(void)
+{
+    FastArena arena;
+    if (!fast_arena_init(&arena, UINT64_C(48) * 1024u * 1024u, true))
+    {
+        return false;
+    }
+    enum { functions = 300 };
+    FastImage* image = (FastImage*)fast_arena_alloc(&arena, sizeof(FastImage), 64);
+    FastObj* one = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+    FastObj* two = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+    uint32_t* made = (uint32_t*)fast_arena_alloc(&arena, 32u * sizeof(uint32_t), 64);
+    bool ok = image != NULL && one != NULL && two != NULL && made != NULL && fast_image_init(image, &arena, true, true) &&
+              fast_obj_init(one, &arena, true, NULL) && fast_obj_init(two, &arena, true, NULL);
+    if (ok)
+    {
+        FastCut end;
+        const uint32_t f0 = c_direct_test_join_function(one, 21u, 0xc0u);
+        const uint32_t g1 = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g1, FSEC_TEXT, f0, 21u);
+        // Sink 2's symbols before its first function's: one of the first sink's function, and two it never joins as
+        // the image's first, so that its symbols' numbers aren't the image's.
+        const uint32_t unused = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 2u, STB_GLOBAL, STT_FUNC);
+        const uint32_t g1_two = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+        (void)unused;
+        uint32_t statics[functions];
+        for (uint32_t i = 0; i < functions; i += 1)
+        {
+            const uint32_t at = c_direct_test_join_function(two, 5u, (uint8_t)i);
+            fast_obj_add_rela(two, &two->rela_text, at + 1u, g1_two, R_X86_64_PLT32, -4);
+            statics[i] = fast_obj_add_sym(two, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_FUNC);
+            fast_obj_define(two, statics[i], FSEC_TEXT, at, 5u);
+            ok = ok && at == 16u * i;
+        }
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+        fast_obj_cut(two, &end);
+        fast_join(image, two, &two->cut, &end, c_direct_test_join_symbol, made);
+        two->cut = end;
+
+        // The image: the first function at 0, sink 2's at 32 and every 16 bytes after; symbols g1 (7), g2 (8), then
+        // the statics from 9.
+        ok = ok && !image->overflow && image->fde_count == functions + 1u && image->rela_text.count == functions &&
+             image->sym_count == 9u + functions && made[1] == 7u && made[2] == 8u && image->part_count == 2u && image->parts[1].offset == 32u;
+        ok = ok && image->fdes[0].text_off == 0u && image->fdes[0].text_size == 21u;
+        for (uint32_t i = 0; i < functions && ok; i += 1)
+        {
+            const uint32_t at = 32u + 16u * i;
+            ok = image->fdes[1u + i].text_off == at && image->fdes[1u + i].text_size == 5u &&
+                 c_direct_test_join_rela(&image->rela_text, i, at + 1u, 7u, R_X86_64_PLT32, -4) &&
+                 c_direct_test_join_place(image, 9u + i, FSEC_TEXT, at, 5u);
+        }
+    }
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
+// #3703, step 5: the join. A unit that has every kind of thing the join places (code before and after file-scope data
+// in each section, strings, a jump table, constants of the unit's one copy first used in a body that is dropped, static
+// locals with relocations, an inline body checked, deferred and emitted, another only checked, a tentative
+// definition, a function used before its body) gives the same object by a sink of its own as by the attached one,
+// with PIC and without; and its static locals are numbered in the unit's order, the dropped body's not counted.
+static bool c_direct_test_join(const char* obj_path)
+{
+    static const char source[] =
+        "typedef unsigned long u64;\n"
+        "struct Pair { const char* name; int (*fn)(int); };\n"
+        "static int helper(int x);\n"
+        "int early(int x) { return helper(x) + 1; }\n"
+        "const double scale = 2.5;\n"
+        "int counter = 7;\n"
+        "int tentative;\n"
+        "static const char* const words[] = { \"zero\", \"one\", \"two\" };\n"
+        "static inline int twice(int x) { static int twices; twices += 1; return x + x + twices; }\n"
+        "static inline int unused(double d) { static int dropped; dropped += 1; return (int)-d + dropped; }\n"
+        "static int helper(int x) { static int calls; calls += 1; return twice(x) + calls; }\n"
+        "double negate(double d) { return -d; }\n"
+        "float negate_float(float f) { return -f; }\n"
+        "u64 to_u64(double d) { return (u64)d; }\n"
+        "double step(double d) { d++; return d + 1.5; }\n"
+        "char marker = 'm';\n"
+        "int dense(int x) { switch (x) { case 0: return 10; case 1: return 20; case 2: return 30; case 3: return 40; case 4: return 50; default: return -1; } }\n"
+        "long big[4] = { 1, 2, 3, 4 };\n"
+        "int table(int i)\n"
+        "{\n"
+        "    static const int values[] = { 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597, 2584 };\n"
+        "    static const struct Pair pairs[] = { { \"early\", early }, { \"dense\", dense } };\n"
+        "    return values[i] + pairs[i & 1].fn(i) + words[i % 3][0] + pairs[0].name[1];\n"
+        "}\n"
+        "double negate_again(double d) { return -d * scale; }\n"
+        "int last(int x) { static char buffer[33]; buffer[0] = (char)x; return buffer[0] + counter + tentative + marker + (int)big[x & 3]; }\n";
+    bool ok = true;
+    for (uint32_t pic = 0; pic < 2u && ok; pic += 1)
+    {
+        size_t size = 0;
+        uint8_t* object = c_direct_test_sink_objects(source, obj_path, pic != 0, &size);
+        ok = object != NULL;
+        if (ok)
+        {
+            // The static locals' symbols, in the unit's order: twices is the deferred body's, compiled at the unit's
+            // end, and dropped has none.
+            static const char* const names[] = { "calls.0", "values.1", "pairs.2", "buffer.3", "twices.4" };
+            const Elf64_Ehdr* header = (const Elf64_Ehdr*)object;
+            const Elf64_Shdr* sections = (const Elf64_Shdr*)(object + header->e_shoff);
+            const Elf64_Sym* symbols = (const Elf64_Sym*)(object + sections[FSEC_SYMTAB].sh_offset);
+            const char* strings = (const char*)(object + sections[FSEC_STRTAB].sh_offset);
+            const uint32_t count = (uint32_t)(sections[FSEC_SYMTAB].sh_size / sizeof(Elf64_Sym));
+            uint32_t found = 0;
+            uint32_t dotted = 0;
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                const char* name = strings + symbols[i].st_name;
+                if (strchr(name, '.') != NULL)
+                {
+                    ok = ok && dotted < 5u && strcmp(name, names[dotted]) == 0;
+                    dotted += 1u;
+                    found += 1u;
+                }
+            }
+            ok = ok && found == 5u;
+            // One sign constant for both negations, 16 bytes at a 16-byte boundary of .rodata, after `scale`.
+            ok = ok && sections[FSEC_RODATA].sh_size >= 32u;
+        }
+        free(object);
     }
     return ok;
 }
@@ -6373,6 +7462,8 @@ static int c_direct_unit_tests(void)
         "#error forced error\n",
         "int f(void) { return undeclared_xyz + 1; }\n",
         "int f(int a, int b) { switch (a) { case 7: switch (b) { case 7: return 1; } case 7: return 2; } return 0; }",
+        "int f(void) { done: { done: return 1; } }\n",
+        "int f(void) { done: return 1; } int g(void) { goto done; }\n",
         "static inline int leaf(void) { return undeclared_xyz; }\n"
         "static inline int bridge(void) { return leaf(); }\n"
         "int root(void) { return bridge(); }\n",
@@ -6873,6 +7964,36 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
+    if (c_direct_test_join_sinks(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join's places for three sinks' fragments\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_join_long())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join of a long fragment\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_join(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join of a sink of its own, or the static locals' numbers\n");
+        failed += 1u;
+    }
+
     if (c_direct_test_lists(obj_path))
     {
         passed += 1u;
@@ -6921,6 +8042,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL macro calls and directives\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_macro_arguments(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL macro argument lines and arity\n");
         failed += 1u;
     }
 
@@ -6991,6 +8122,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL a declaration's specifiers\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_strictness(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL direct parser strictness fixtures\n");
         failed += 1u;
     }
 
@@ -7084,6 +8225,16 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
+    if (c_direct_test_line_directives(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL #line's and a line marker's next line (#3608)\n");
+        failed += 1u;
+    }
+
     if (c_direct_test_noreturn(obj_path))
     {
         passed += 1u;
@@ -7101,6 +8252,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL ceil and floor\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_user_labels(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL function-scope labels\n");
         failed += 1u;
     }
 
@@ -7161,6 +8322,26 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL skipped groups' line splices\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_directive_arguments(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL directives among a macro call's arguments\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_front_readings(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the front's readings of splices, prefixes and long names (#3716)\n");
         failed += 1u;
     }
 

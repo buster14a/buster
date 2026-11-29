@@ -758,7 +758,8 @@ struct PPFile
     uint32_t data;
     // Why it has no data: an errno value, or -1 for a file that is neither regular nor a directory (0 when it has data).
     int error;
-    // BUSTER_PP_USER_FILE, BUSTER_PP_SYSTEM_FILE or BUSTER_PP_EXTERN_C_FILE: how its inclusions start.
+    // BUSTER_PP_USER_FILE, BUSTER_PP_SYSTEM_FILE or BUSTER_PP_EXTERN_C_FILE: the latest directory lookup's level,
+    // or a later system_header pragma. Absolute lookups retain it; each entered range snapshots its own level.
     uint8_t system;
 };
 

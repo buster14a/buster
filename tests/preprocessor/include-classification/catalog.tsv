@@ -1,0 +1,12 @@
+buster-fixtures v1 preprocessor-include-classification
+# ID, warnings hidden/shown, dependency classification, name. Sources share an absolute directory searched with -isystem.
+0001	1	2	user	system include followed by the same user path
+0002	1	2	user	user include followed by the same system path
+0003	0	1	system	only a system inclusion
+0004	0	1	user	a guard-skipped user inclusion remains a dependency
+0005	0	1	user	a once-skipped user inclusion remains a dependency
+0006	0	1	user	a user has_include probe reclassifies a cached system path
+0007	2	4	user	a quoted reinclude resets a system_header pragma
+0008	0	2	system	an absolute reinclude retains a system directory's classification
+0009	1	4	user	an absolute reinclude retains a system_header pragma
+0010	0	1	system	an absolute has_include probe retains the cached classification

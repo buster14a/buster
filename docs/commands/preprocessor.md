@@ -119,6 +119,13 @@ or `test-preprocessor --tables path...`:
   The remaining tab-separated fields are:
   - `system-levels`: exactness and name, with `ID.c`, `ID.h` and the token levels
     in `ID.expected` (`u`, `s`, `e`).
+  - `include-classification`: warnings with system warnings hidden/shown, the
+    header's dependency classification (`user` or `system`) and name, with
+    `ID.c` and `ID.h`. The system-warning suite compares diagnostics and the
+    complete `-MM` rule with Clang, including cached paths, guard/once skips,
+    successful `__has_include` probes and repeated system-header pragmas.
+    `BUSTER_TEST_ABSOLUTE_HEADER` names the staged header's absolute path, whose
+    lookups retain the previous classification instead of refreshing it.
   - `history`: flags (`header`, `parser`, both, or `-`) and name, with `ID.c` and
     an optional `ID.h`.
   - `raw-errors`, `structure`, `messages` and `definitions` (kind `directives`):
