@@ -11,27 +11,30 @@ has the harnesses, the scripts and every reading. [The guide](commands/tape.md) 
 
 ## Where it stands
 
-| | today's direct path (main `e7f9c792`) | the tape path |
+One Release build for `znver5` at the PR's `b1df6991`, the product run both ways on the same binary (`-c` and
+`-c --tape`), whole processes on one CPU, 30 runs each, twice in turn:
+
+| | the direct path | the tape path |
 | --- | ---: | ---: |
-| a whole process | 17.51 ms, 0.543 GB/s | 15.09 ms, 0.630 GB/s |
-| user cycles | 87.12 M | 78.19 M |
-| the kernel's cycles | 10.03 M | 5.36 M |
-| instructions | 242.24 M | 205.12 M |
-| mispredicted branches | 894 K | 869 K |
-| page faults | | 923 |
-| a compile in a process that compiles 31 times | 16.52 ms | 14.70 ms |
-| the front | 36.9 M cycles | 39.6 M (51% of the profile) |
-| the generator | 47.0 M cycles | 35.2 M (46%) |
+| a whole process | 16.92 ms, 0.56 GB/s | 14.2 ms, 0.67 GB/s |
+| user cycles | 84.92 M | 72.9 M |
+| the kernel's cycles | 7.24 M | 5.06 M |
+| instructions | 242.24 M | 197.19 M |
+| mispredicted branches | 892 K | 797 K |
+| a compile in a process that compiles 31 times (the harnesses) | 16.52 ms | 13.68 ms |
+| the front | 36.9 M cycles | 37.1 M (51.8% of the profile) |
+| the generator | 47.0 M cycles | 32.8 M (45.7%) |
 | the object | 2,056,632 bytes, 1,253,275 of code | 1,449,648 bytes, 960,278 of code |
 
-The tape path's column is its harness (`tape_main.c` around `c_tape_try_compile`, the direct path's request) at
-`tape-int` `ee21566b` with the front's `3eede84a`; today's is the product. The object links into SQLite's shell, which
-gives clang's output on the repository's SQL scripts (`tests/sqlite`), and `test-tape` runs 42 programs compiled by
-the path against clang's results.
+(The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c` at the PR's head.) The object links into
+SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
+220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); and
+`test-tape` runs 42 programs compiled by it against clang's results.
 
-That is a compiler that works and is 14% faster than the one it stands beside, not yet the one that was asked for:
-both of its stages are about three times over the budget below. The sections that follow say what the budget is,
-why the design is this one, and what is left to take out.
+That is a compiler that works and has 19% more throughput than the one it stands beside. **It is not the one that
+was asked for**: both of its stages are about three times over the budget below, and the measurements under
+["Where the cycles go"](#where-the-cycles-go) say why and how far this shape can go. The sections that follow give
+the budget, the design, what the operating system and the branch predictor charge, and what is left to take out.
 
 ## What several GB/s means
 
@@ -158,8 +161,9 @@ it would write more than 63 base pages (252 KB) of it. So the arena's spans are 
 large unit writes densely takes its span with `tape_arena_span_huge`: the identifier table's slots (probed at hashed
 places: one fault and one TLB entry where base pages were 256 of each), the code, the front's heap. The advice must
 come before the span's first write: a 2 MB range that already has base pages under it stays so, which a census of
-the first build showed for the identifier table on the 9700X. With these the compile's page faults went from 2,101
-to 923 and the kernel's cycles are half of the direct path's.
+the first build showed for the identifier table on the 9700X. With these the table's 256 faults and the code's
+235 became two, a compile has about 920 page faults, and the kernel's share is 5.1 M cycles where the direct path's
+is 7.2 M.
 
 **The headers.** 158 files, 712,197 bytes: open, read and close 124.2 µs (0.79 µs a file); open, fstat, mmap, munmap
 and close 320.1 µs. A header is read, not mapped.
@@ -222,7 +226,9 @@ The path is opt-in because of these, each a place to extend it:
 The fused compile at the PR's `32a59149`, 31 compiles in a process: **76.6 M cycles, 203.5 M instructions, 852 K
 mispredicted branches**, 790 K first-level data-cache read misses, 21.1 M cycles with nothing coming from the front
 end. That is 107 cycles, 284 instructions and 1.19 mispredictions for each of the stream's tokens. The front has 51.6%
-of the profile and the generator 46.1%.
+of the profile and the generator 46.1%. (This section's readings are that build's unless a line says otherwise. The
+head, after the generator's last round and the identifier table's new size, is at 71.7 M cycles, 196.8 M
+instructions and 785 K mispredictions.)
 
 **It is bound by mispredicted branches and by instructions, in that order of surprise.**
 
@@ -262,7 +268,7 @@ of the profile and the generator 46.1%.
 
 **The kernel** has 4.84 M cycles of a product compile (0.88 ms of 15.2): clearing pages 20%, the source's mapping
 about 10%, the 158 headers' opens, reads and closes about 15% (611 `openat` calls, 440 of them the search's misses),
-the object's write, the process's start and end. It is half of the direct path's 7.4 to 8.5 M.
+the object's write, the process's start and end. The direct path's is 7.2 to 8.5 M.
 
 ## What is left to take out
 
@@ -272,12 +278,13 @@ In the order of what the measurements above say each is worth; cycles of a compi
 | --- | ---: | --- |
 | the generator's instructions (21 M of its 33 M) | 5 to 8 | a local's ModRM and displacement bytes precomputed at its binding (the emitter is about 45 instructions for each of 190 K emitted); the value stack's top, the operator stack's top and the code cursor in registers through the expression loop; file-scope prototypes read at their first use |
 | the generator's mispredictions (14 M) | 3 to 5 | the tests that follow no pattern gathered into one indexed jump or a select, as the emitter's five were (20 K fewer mispredictions, 1.4 M cycles): `switch (v->kind)` in the value code, the reducer's `switch (op.kind)`, the reduce-until loops, the statement end's loop, the member table's probe |
-| the front's lexer (15 M: about 300 instructions a block of text, 21 cycles a name) | 5 to 8 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; the names' rare cases removed at their source (a table at a quarter of today's load has a sixth of the misses; 24 bytes of a name in its slot) |
+| the front's lexer (14 M: about 300 instructions a block of text, 21 cycles a name) | 5 to 8 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare |
 | the front's expansion (6.5 M for 20,933 expansions) | 3 | plans for bodies that paste (`<math.h>`'s); arguments of calls that use no parameter passed to their closing parenthesis by masks |
 | the front's directives and skips (6 M for 11,901 lines and 3.48 MB) | 3 | most of a directive's cost is per line, not per byte |
 | the kernel (4.8 M) | 1 | the generator's small tables on fewer pages |
 
-That is 20 to 28 M of today's 82 M, which would put the compile near 10 to 11 ms, 0.9 GB/s. The budget at the top
+That is 20 to 28 M of today's 78 M (72.9 M the user's, 5.1 M the kernel's), which would put the compile near 9 to
+10.5 ms, 0.9 to 1.05 GB/s. The budget at the top
 (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its mispredictions, and nothing
 measured here says how to get the second half of that: a quarter of C's tokens are not predictable from what came
 before them, and the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that decides
