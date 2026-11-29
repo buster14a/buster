@@ -109,9 +109,25 @@ static uint32_t check_literal_table_rows(const uint8_t* kinds, uint32_t begin, u
     return valid ? (uint32_t)count : 0;
 }
 
+// Where a literal table's elements are read from: the source range of the last one read, kept from element to element
+// (a table's numbers written in one file are in one range, which pp_find_range then searches for once rather than for
+// each element); and the span of the location space from the table's first number to its last, where those are in one
+// range and its bytes hold no splice (check_literal_table_span), whose numbers' bytes are their spellings without a scan
+// of each. `clean_end` is 0 for no such span.
+typedef struct CheckLiteralTableSource CheckLiteralTableSource;
+struct CheckLiteralTableSource
+{
+    const uint8_t* bytes;
+    uint32_t base;
+    uint32_t length;
+    const uint8_t* clean;
+    uint32_t clean_begin;
+    uint32_t clean_end;
+};
+
 // Common bin2c spellings: one to three decimal digits (without an octal prefix), or exactly two hexadecimal digits.
-// Each word contains only bytes copied within its spelling, with zero padding. Other integer forms use the existing
-// literal reader; floating, malformed and imaginary forms make the whole table fall back without dropping diagnostics.
+// Each word contains only bytes copied within its spelling, with zero padding. Other integer forms use the full-width
+// register decoder. Floating, malformed and imaginary forms leave their diagnostics to the full checker.
 static __mmask16 check_literal_table_small(const uint32_t* words, const uint32_t* lengths, uint32_t* decoded, __mmask16 lanes)
 {
     const __m512i text = _mm512_loadu_si512(words);
@@ -151,70 +167,191 @@ static __mmask16 check_literal_table_small(const uint32_t* words, const uint32_t
     return lanes & (decimal | hex);
 }
 
-static bool check_literal_table_value(CheckInputReader* reader, const uint8_t* spelling, uint32_t length, bool negative, uint32_t width, bool is_signed, uint64_t* bits)
+// Read all digits of a table element in 64-byte packets. Discard leading zeroes
+// before collecting significant digits, including when an entire packet is zero.
+static bool check_literal_table_value(const uint8_t* spelling, uint32_t length, bool negative, uint32_t width, bool is_signed, uint64_t* bits)
 {
-    CheckLiteral literal = { 0 };
-    check_literal_integer(spelling, length, &literal);
-    // A bit-precise constant, whose type the table makes (check_input_literal), takes the ordinary path.
-    bool valid = literal.valid && literal.bit_width == 0;
-    CheckValue value = { .type = literal.type, .category = CHECK_RVALUE, .flags = BUSTER_CHECK_ICE,
-                         .constant_kind = CHECK_CONSTANT_INTEGER, .integer = literal.integer };
-    if (valid && negative)
+    uint32_t end = length;
+    bool unsign = end != 0 && (spelling[end - 1] | 32u) == 'u';
+    end -= unsign;
+    const bool longer = end != 0 && (spelling[end - 1] | 32u) == 'l';
+    if (longer)
     {
-        const CheckAction action = { .op = CHECK_OP_NEGATIVE, .operands = { value } };
-        CheckActionResult result;
-        check_action_scalar(reader->types, &action, &result);
-        valid = result.diagnostic == CHECK_DIAG_NONE && result.warnings == 0 && result.value.fault == CHECK_FAULT_NONE;
-        value = result.value;
+        end -= 1;
+        const uint8_t last = spelling[end];
+        end -= end != 0 && spelling[end - 1] == last;
     }
-    uint32_t source_width = 0;
-    bool source_signed = false;
-    valid = valid && check_action_integer_type(reader->types, value.type, &source_width, &source_signed) && source_width <= 64;
+    if (!unsign && end != 0 && (spelling[end - 1] | 32u) == 'u')
+    {
+        unsign = true;
+        end -= 1;
+    }
+    uint32_t radix = 10;
+    uint32_t position = 0;
+    if (end >= 2 && spelling[0] == '0')
+    {
+        const uint32_t next = spelling[1] | 32u;
+        radix = next == 'x' ? 16 : next == 'b' ? 2 : 8;
+        position = next == 'x' || next == 'b' || next == 'o' ? 2 : 0;
+    }
+    __m512i significant = _mm512_setzero_si512();
+    uint32_t count = 0;
+    const uint32_t limit = radix == 16 ? 16 : radix == 10 ? 20 : radix == 8 ? 22 : 64;
+    bool previous_digit = false;
+    bool valid = position < end;
+    while (valid && position < end)
+    {
+        const uint32_t take = end - position < 64 ? end - position : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, take);
+        const __m512i chars = _mm512_maskz_loadu_epi8(live, spelling + position);
+        const __m512i decimal = _mm512_sub_epi8(chars, _mm512_set1_epi8('0'));
+        const __m512i letter = _mm512_sub_epi8(_mm512_or_si512(chars, _mm512_set1_epi8(32)), _mm512_set1_epi8('a'));
+        const __mmask64 alpha = _mm512_cmple_epu8_mask(letter, _mm512_set1_epi8(5));
+        const __m512i values = _mm512_mask_add_epi8(decimal, alpha, letter, _mm512_set1_epi8(10));
+        const uint64_t digits = live & (alpha | _mm512_cmple_epu8_mask(decimal, _mm512_set1_epi8(9))) &
+                                _mm512_cmplt_epu8_mask(values, _mm512_set1_epi8((char)radix));
+        const uint64_t quotes = live & _mm512_cmpeq_epi8_mask(chars, _mm512_set1_epi8('\''));
+        const uint64_t nonzero = digits & _mm512_cmpneq_epi8_mask(values, _mm512_setzero_si512());
+        const uint64_t keep = count != 0 ? digits : digits & (0 - _blsi_u64(nonzero));
+        const uint32_t used = (uint32_t)__builtin_popcountll(keep);
+        valid = (digits | quotes) == live && (quotes & ~((digits << 1) | previous_digit)) == 0 && used <= limit - count;
+        if (valid)
+        {
+            const __m512i compact = _mm512_maskz_compress_epi8(keep, values);
+            if (count == 0)
+            {
+                significant = compact;
+            }
+            else
+            {
+                const uint64_t append = _bzhi_u64(UINT64_MAX, count + used) ^ _bzhi_u64(UINT64_MAX, count);
+                significant = _mm512_mask_expand_epi8(significant, append, compact);
+            }
+            count += used;
+        }
+        previous_digit = (digits >> (take - 1) & 1) != 0;
+        position += take;
+    }
+    valid = valid && previous_digit;
     if (valid)
     {
-        const unsigned __int128 number = value.integer & check_action_mask(source_width);
-        const __int128 signed_number = source_signed && (number >> (source_width - 1)) != 0 ? (__int128)number - ((__int128)1 << source_width) : (__int128)number;
-        const __int128 low = is_signed ? -((__int128)1 << (width - 1)) : 0;
-        const __int128 high = is_signed ? ((__int128)1 << (width - 1)) - 1 : (__int128)check_action_mask(width);
-        valid = signed_number >= low && signed_number <= high;
-        *bits = (uint64_t)number;
-        // Sign-extend the source before widening its bytes (e.g. int -1 to long).
-        *bits = signed_number < 0 ? (uint64_t)signed_number : *bits;
+        // Right-align the digits and form groups of four. Each group is below
+        // radix^4, including in base 16 where the largest group is 65,535.
+        const __m512i digits = _mm512_maskz_expand_epi8(~_bzhi_u64(UINT64_MAX, 64 - count), significant);
+        const __m512i pairs = _mm512_maddubs_epi16(digits, _mm512_set1_epi16((short)(256 + radix)));
+        const uint32_t square = radix * radix;
+        const __m512i groups = _mm512_madd_epi16(pairs, _mm512_set1_epi32((int)(65536 + square)));
+        const uint32_t fourth = square * square;
+        const uint64_t eighth = (uint64_t)fourth * fourth;
+        const __m512i eights = _mm512_add_epi64(_mm512_mul_epu32(groups, _mm512_set1_epi32((int)fourth)), _mm512_srli_epi64(groups, 32));
+        const __m128i tail = _mm512_extracti64x2_epi64(eights, 3);
+        uint64_t value = (uint64_t)_mm_cvtsi128_si64(tail) * eighth + (uint64_t)_mm_extract_epi64(tail, 1);
+        if (count > 16)
+        {
+            // Sixteen digits of any supported radix fit in a word. A larger
+            // prefix is possible only below radix 16, where radix^16 also fits.
+            uint64_t chunks[8];
+            _mm512_storeu_si512(chunks, eights);
+            uint64_t prefix = 0;
+            for (uint32_t i = (64 - count) / 8; i < 6; i += 1)
+            {
+                prefix = prefix * eighth + chunks[i];
+            }
+            valid = !__builtin_mul_overflow(prefix, eighth * eighth, &prefix) && !__builtin_add_overflow(prefix, value, &value);
+        }
+        // Unsigned negation wraps in the literal's own type before conversion
+        // to the table element. A signed negation may reach its destination minimum.
+        const bool unsigned_word = !longer && value <= UINT32_MAX && (unsign || (radix != 10 && value > INT32_MAX));
+        const bool source_unsigned = unsign || unsigned_word || value > INT64_MAX;
+        const bool below_zero = negative && value != 0 && !source_unsigned;
+        const uint64_t number = negative ? (0 - value) & (unsigned_word ? UINT32_MAX : UINT64_MAX) : value;
+        const uint64_t high = _bzhi_u64(UINT64_MAX, width - is_signed);
+        valid = valid && (below_zero ? is_signed && value <= high + 1 : number <= high);
+        if (valid)
+        {
+            *bits = number;
+        }
     }
     return valid;
 }
 
-static bool check_literal_table_batch(CheckInputReader* reader, const uint32_t* tokens, uint32_t count, uint32_t width, bool is_signed, uint8_t* destination)
+static bool check_literal_table_batch(CheckInputReader* reader, const CheckLiteralTableSource* source, const uint32_t* tokens, uint32_t count, uint32_t width, bool is_signed, uint8_t* destination)
 {
     uint32_t words[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t lengths[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     const uint8_t* spellings[BUSTER_CHECK_LITERAL_TABLE_BATCH];
+    // Most literal spellings fit in the packet's own storage. A spelling transformed by
+    // the preprocessor stays alive until every lane has been validated and stored.
+    uint8_t buffers[BUSTER_CHECK_LITERAL_TABLE_BATCH][8];
+    uint8_t preceding[BUSTER_CHECK_LITERAL_TABLE_BATCH] = { 0 };
     uint32_t decoded[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     uint64_t values[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     const uint64_t mark = reader->scratch->length;
     bool valid = true;
     for (uint32_t lane = 0; valid && lane < count; lane += 1)
     {
-        valid = check_input_spelling(reader, tokens[lane], &spellings[lane], &lengths[lane]);
-        if (valid && lengths[lane] <= sizeof(uint32_t))
+        preceding[lane] = reader->parser->tokens.kinds[tokens[lane] - 1];
+        const uint32_t index = parse_source_index(&reader->parser->tokens, tokens[lane]);
+        const PPTokens* output = &reader->pp->output;
+        const uint32_t begin = output->locations[index];
+        const uint32_t end = output->values[index];
+        if (output->kinds[index] == C_TOKEN_NUMERIC_CONSTANT && end > begin && begin >= source->clean_begin && end <= source->clean_end)
         {
-            memcpy(words + lane, spellings[lane], lengths[lane]);
-        }
-    }
-    const __mmask16 lanes = (__mmask16)((1u << count) - 1);
-    const __mmask16 small = valid ? check_literal_table_small(words, lengths, decoded, lanes) : 0;
-    for (uint32_t lane = 0; valid && lane < count; lane += 1)
-    {
-        const bool negative = reader->parser->tokens.kinds[tokens[lane] - 1] == PARSE_KIND_MINUS;
-        if ((small & (1u << lane)) != 0 && !negative)
-        {
-            const uint64_t maximum = is_signed ? (UINT64_C(1) << (width - 1)) - 1 : width == 64 ? UINT64_MAX : (UINT64_C(1) << width) - 1;
-            values[lane] = decoded[lane];
-            valid = values[lane] <= maximum;
+            spellings[lane] = source->clean + (begin - source->clean_begin);
+            lengths[lane] = end - begin;
         }
         else
         {
-            valid = check_literal_table_value(reader, spellings[lane], lengths[lane], negative, width, is_signed, values + lane);
+            valid = check_input_spelling_buffer(reader, tokens[lane], &spellings[lane], &lengths[lane], buffers[lane], sizeof(buffers[lane]));
+        }
+        if (valid && lengths[lane] <= sizeof(uint32_t))
+        {
+            words[lane] = (uint32_t)_mm_cvtsi128_si32(_mm_maskz_loadu_epi8((__mmask16)((1u << lengths[lane]) - 1), spellings[lane]));
+        }
+    }
+    if (valid)
+    {
+        const __mmask16 lanes = (__mmask16)((1u << count) - 1);
+        const __mmask16 small = check_literal_table_small(words, lengths, decoded, lanes);
+        const __mmask16 negative = _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)preceding), _mm_set1_epi8(PARSE_KIND_MINUS));
+        const __m512i magnitudes = _mm512_loadu_si512(decoded);
+        const __m512i numbers = _mm512_mask_sub_epi32(magnitudes, negative, _mm512_setzero_si512(), magnitudes);
+        // These unsuffixed magnitudes fit in int. Only a byte destination or a negative value
+        // going to an unsigned destination can be out of range.
+        // Shifting the signed range by half converts both endpoints to an unsigned
+        // comparison. Every small literal fits the 16-bit range or a wider one.
+        const uint32_t range = width == 8 ? UINT8_MAX : UINT16_MAX;
+        const __m512i shifted = _mm512_add_epi32(numbers, _mm512_set1_epi32(is_signed ? (int32_t)(range / 2 + 1) : 0));
+        if (_mm512_mask_cmpgt_epu32_mask(small, shifted, _mm512_set1_epi32((int32_t)range)))
+        {
+            arena_pop_to(reader->scratch, mark);
+            return false;
+        }
+#if !__has_feature(memory_sanitizer)
+        if (small == lanes && width <= 32)
+        {
+            if (width == 8)
+            {
+                _mm512_mask_cvtepi32_storeu_epi8(destination, lanes, numbers);
+            }
+            else if (width == 16)
+            {
+                _mm512_mask_cvtepi32_storeu_epi16(destination, lanes, numbers);
+            }
+            else
+            {
+                _mm512_mask_storeu_epi32(destination, lanes, numbers);
+            }
+            arena_pop_to(reader->scratch, mark);
+            return true;
+        }
+#endif
+        _mm512_storeu_si512(values, _mm512_cvtepi32_epi64(_mm512_castsi512_si256(numbers)));
+        _mm512_storeu_si512(values + 8, _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(numbers, 1)));
+        for (uint32_t pending = lanes & ~small; valid && pending != 0; pending &= pending - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctz(pending);
+            valid = check_literal_table_value(spellings[lane], lengths[lane], (negative & (1u << lane)) != 0, width, is_signed, values + lane);
         }
     }
 #if __has_feature(memory_sanitizer)
@@ -454,22 +591,6 @@ static uint32_t check_literal_table_classify(const uint8_t* bytes, uint32_t leng
     }
     return result;
 }
-
-// Where a floating table's elements are read from: the source range of the last one read, kept from element to element
-// (a table's numbers written in one file are in one range, which pp_find_range then searches for once rather than for
-// each element); and the span of the location space from the table's first number to its last, where those are in one
-// range and its bytes hold no splice (check_literal_table_span), whose numbers' bytes are their spellings without a scan
-// of each. `clean_end` is 0 for no such span.
-typedef struct CheckLiteralTableSource CheckLiteralTableSource;
-struct CheckLiteralTableSource
-{
-    const uint8_t* bytes;
-    uint32_t base;
-    uint32_t length;
-    const uint8_t* clean;
-    uint32_t clean_begin;
-    uint32_t clean_end;
-};
 
 // The source of the numbers of tokens [begin, end) (CheckLiteralTableSource), its clean span found by one scan of its
 // bytes for the splices pp_remove_splices reads ('\\', and with trigraphs '?'), or none where it has one. A final clean
@@ -887,7 +1008,6 @@ static bool check_literal_table_records_fill(CheckInputReader* reader, uint32_t 
     reader->output->resource |= numbers == NULL;
     bool valid = numbers != NULL;
     uint32_t found = 0;
-    bool any_floating = false;
     for (uint32_t token = begin; valid && token < end; token += 1)
     {
         if (parser->tokens.kinds[token] == PARSE_KIND_NUMBER)
@@ -898,13 +1018,8 @@ static bool check_literal_table_records_fill(CheckInputReader* reader, uint32_t 
         }
     }
     valid = valid && found == count && count % members == 0;
-    for (uint32_t m = 0; valid && m < members; m += 1)
-    {
-        any_floating = any_floating || check_literal_table_member_floating(reader->types->members.type[first + m]);
-    }
-    // The floating columns' source ranges, found once for the table (check_literal_table_span).
     CheckLiteralTableSource source = { 0 };
-    if (valid && any_floating)
+    if (valid)
     {
         source = check_literal_table_span(reader, begin, end);
     }
@@ -934,7 +1049,7 @@ static bool check_literal_table_records_fill(CheckInputReader* reader, uint32_t 
             {
                 tokens[k] = numbers[(uint64_t)(element + k) * members + m];
             }
-            valid = check_literal_table_batch(reader, tokens, batch, width, is_signed, values);
+            valid = check_literal_table_batch(reader, &source, tokens, batch, width, is_signed, values);
             for (uint32_t k = 0; valid && k < batch; k += 1)
             {
                 memcpy(payload + (uint64_t)(element + k) * size + offset, values + (uint64_t)k * (width / 8), width / 8);
@@ -1043,6 +1158,11 @@ static bool check_input_literal_table_prepare(CheckInputReader* reader, uint32_t
     uint32_t tokens[BUSTER_CHECK_LITERAL_TABLE_BATCH];
     uint32_t batch = 0;
     uint32_t written = 0;
+    CheckLiteralTableSource source = { 0 };
+    if (accepted && !floating && !records)
+    {
+        source = check_literal_table_span(reader, begin + 1, end - 1);
+    }
     for (uint32_t token = begin + 1; accepted && !floating && !records && token + 1 < end; token += 1)
     {
         if (parser->tokens.kinds[token] == PARSE_KIND_NUMBER)
@@ -1052,7 +1172,7 @@ static bool check_input_literal_table_prepare(CheckInputReader* reader, uint32_t
             if (batch == BUSTER_CHECK_LITERAL_TABLE_BATCH || written + batch == count)
             {
                 uint8_t* destination = dense + (uint64_t)written * (width / 8);
-                accepted = check_literal_table_batch(reader, tokens, batch, width, is_signed, destination);
+                accepted = check_literal_table_batch(reader, &source, tokens, batch, width, is_signed, destination);
                 written += batch;
                 batch = 0;
             }
