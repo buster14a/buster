@@ -19,7 +19,7 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--tape` (and `BUSTER_TAPE` set to anything but `0`) sending a plain `-c` first to [the tape path](tape.md) (`c_tape.c`, tested by `./build/compiler test-tape`, #3743), which hands a unit it leaves to the direct path, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
   lowering every definition, referenced or not (#129's test option; `-c` and
@@ -255,6 +255,26 @@ anything the full pipeline diagnoses. Each default warning and error has a
 check that refuses the unit (but one, below), so a compile's standard error and
 exit status are the full pipeline's alone, and the direct path only writes the
 object sooner.
+
+The macro argument collector keeps tokens without their individual source
+lines. If a call crosses lines and an argument's prescan reaches `__LINE__`,
+including through another macro, the direct path leaves the unit to the full
+pipeline (#3718). A macro body's `__LINE__` still uses the closing parenthesis's
+line. Unexpanded arguments, stringization and a same-line prescan remain direct.
+The unused-argument shortcut checks fixed and variadic arity, including an empty
+parameter list (#3601). `tests/direct/macro-arguments/` records both refusals and
+the cases that stay direct; `test-direct` runs them across block placements and
+with both window and file-tail collection.
+
+The remaining parser-strictness cases from #3601 are runtime fixtures under
+`tests/direct/strict-types/` and `tests/direct/strict-semantics/`. They cover
+constant type names and declarators, `main` parameter types, aliases, address
+expressions, pointer casts and bit-field conversions. Member access preserves
+the record's `const` and `volatile` qualifiers, including nested members and
+array decay. `test-direct` requires malformed or diagnosed cases to leave before
+publishing an object, retains positive controls, and executes a program that
+reads qualified members and writes through their stored pointers.
+
 `BUSTER_TEST_DIRECT_BAILS=FILE` appends a line of the refusing rule and the
 input to FILE each time it refuses one (read on that fallback alone). The
 checks are written for [the compile's count](ci.md#the-compiles-count-before-the-merge):
@@ -503,6 +523,12 @@ apostrophe after a name's or a number's character that may be a digit
 separator leaves only where the rest of its line holds what one of the two
 readings hides in a literal (a comment's start, a UCN, a raw string's quote).
 
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
+
 A list's separators and closers are the full pipeline's (#3601). A sweep that
 deleted or duplicated one token at a time in the 515 C files under `tests/`
 and c-testsuite's that the direct path compiles (up to 400 mutants a file,
@@ -524,6 +550,19 @@ static object it lengthens lost its elements on main's direct path (a 4-byte
 object where the full pipeline writes 12). Run again on this change, the
 sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
 #3601 lists them.
+
+A line's first `#` among a function-like macro call's arguments starts a
+directive there (#3717). C leaves it undefined; the full pipeline acts on it
+before the call ends, or refuses it (`#include`, `#pragma`, `#embed`), so the
+unit leaves. The parentheses' skipper of a body that names no parameter
+(`testcase`, `assert` under `NDEBUG`) gives up at any `#`, and the expansion
+engine's reader of the arguments refuses one that starts a line. A window ends
+at such a `#`, so the window's bulk arguments never hold one, and the identity
+wrapper (`ALWAYS(x)`, whose `(x)` the window gives) is taken only where the
+window holds its `)`. Before, an unused or stringified argument read the
+directive as tokens and a wrapper's acted on it mid-call, each a different
+object from the full pipeline's (#3703's spine census found it; no corpus unit
+has such a call).
 
 `./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
 DIRECTORY...` compiles every C file under the directories with this

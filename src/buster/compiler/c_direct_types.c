@@ -276,6 +276,13 @@ struct FastAlias
 
 #define BUSTER_FALIAS_LIMIT 1024u
 
+typedef struct FastUserLabel FastUserLabel;
+struct FastUserLabel
+{
+    uint32_t body_pos;
+    uint32_t label_id;
+};
+
 // Main compiler context shared across c_direct_types.c and c_direct_cc.c
 typedef struct FastCCState FastCCState;
 struct FastCCState
@@ -315,6 +322,7 @@ struct FastCCState
     // Flat IdentId-indexed symbol/tag environments
     uint32_t* sym_cur;     // ident_id -> current FastSym index (0 = none)
     uint32_t* tag_cur;     // ident_id -> current complex type index (0 = none)
+    FastUserLabel* user_labels;  // indexed by the preprocessed label name's IdentId
     uint32_t* member_stamp; // ident_id -> the last record check that saw it as a member's name (#3577)
     uint32_t member_serial;
     uint32_t env_cap;
@@ -787,7 +795,9 @@ static __attribute__((noinline)) FastType ftype_decay_slow(FastCCState* cc, Fast
 {
     if (ftype_is_array(t))
     {
-        return ftype_make_ptr(cc, cc->ctypes[t & BUSTER_FTYPE_CIDX_MASK].inner);
+        // A qualified record gives its array member the same qualifiers; decay carries them to each element (#3601).
+        const FastType element = cc->ctypes[t & BUSTER_FTYPE_CIDX_MASK].inner | (t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
+        return ftype_make_ptr(cc, element);
     }
     return ftype_make_ptr(cc, t);
 }
@@ -1598,24 +1608,27 @@ static void fast_cc_parse_asm_label(FastCCState* cc, FastAttrInfo* attr)
 //   Level 7: fast_cc_parse_record_iter (calls Levels 2-3, 5-6)
 //   Level 8: fast_cc_parse_decl_specs & fast_cc_parse_typename (calls Levels 1-7)
 
-// Level 1: Pure leaf typename parser for casts/sizeof/alignof/offsetof inside constant expressions.
-// Handles scalars, typedefs, existing struct/union/enum tags, const/volatile/restrict, pointers,
-// literal-sized arrays `[N]`, and simple function pointers `(*)(...)`. NEVER calls const_int_expr or record_iter!
-static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok)
+// Level 1: The specifiers shared by a constant expression's type name and its simple function-pointer parameters.
+// Count the words before choosing a type: a malformed list must leave even when only its size will be read (#3601).
+static FastType fast_cc_parse_simple_type_specs(FastCCState* cc)
 {
     uint32_t saw_void = 0, saw_char = 0, saw_short = 0, saw_int = 0, saw_long = 0;
     uint32_t saw_float = 0, saw_double = 0, saw_signed = 0, saw_unsigned = 0, saw_bool = 0;
-    bool is_const = false;
-    bool is_vol = false;
+    uint32_t saw_const = 0, saw_volatile = 0, saw_named = 0;
+    uint32_t int128_signs = UINT32_MAX;
     bool has_explicit = false;
     FastType base = FTYPE_I32;
 
     while (cc->pos < cc->tcount && !cc->bailout)
     {
         const uint8_t k = fast_cc_peek(cc);
-        if (k == FTOK_KW_CONST) { is_const = true; cc->pos += 1u; }
-        else if (k == FTOK_KW_VOLATILE) { is_vol = true; cc->pos += 1u; }
-        else if (k == FTOK_KW_RESTRICT || k == FTOK_KW_EXTENSION) { cc->pos += 1u; }
+        if (k == FTOK_KW_CONST) { saw_const += 1u; cc->pos += 1u; }
+        else if (k == FTOK_KW_VOLATILE) { saw_volatile += 1u; cc->pos += 1u; }
+        else if (k == FTOK_KW_RESTRICT || k == FTOK_KW_EXTENSION || k == FTOK_KW_COMPLEX)
+        {
+            fast_cc_bail(cc, "specifier in a constant expression's type");
+            break;
+        }
         else if (k == FTOK_KW_VOID) { saw_void += 1u; cc->pos += 1u; }
         else if (k == FTOK_KW_CHAR) { saw_char += 1u; cc->pos += 1u; }
         else if (k == FTOK_KW_SHORT) { saw_short += 1u; cc->pos += 1u; }
@@ -1626,36 +1639,41 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
         else if (k == FTOK_KW_SIGNED) { saw_signed += 1u; cc->pos += 1u; }
         else if (k == FTOK_KW_UNSIGNED) { saw_unsigned += 1u; cc->pos += 1u; }
         else if (k == FTOK_KW_BOOL) { saw_bool += 1u; cc->pos += 1u; }
-        else if (k == FTOK_KW_BUILTIN_VA_LIST) { has_explicit = true; base = cc->va_list_type; cc->pos += 1u; }
+        else if (k == FTOK_KW_BUILTIN_VA_LIST) { has_explicit = true; saw_named += 1u; base = cc->va_list_type; cc->pos += 1u; }
         else if (k == FTOK_KW_INT128)
         {
             uint32_t ilen = 0;
             const char* is = fast_cc_ident_str(cc, fast_cc_data(cc), &ilen);
             const bool is_u = (ilen > 2u && is[2] == 'u') || saw_unsigned != 0;
+            // __int128 permits a preceding sign; the builtin typedef names __int128_t and __uint128_t do not.
+            int128_signs = ilen == 8u ? saw_signed + saw_unsigned : UINT32_MAX;
             has_explicit = true;
+            saw_named += 1u;
             base = is_u ? FTYPE_U128 : FTYPE_I128;
             cc->pos += 1u;
         }
-        else if (k == FTOK_KW_FLOAT128 || k == FTOK_KW_COMPLEX) { has_explicit = true; base = FTYPE_UNSUP16; cc->pos += 1u; }
-        else if (k == FTOK_KW_FLOAT16) { has_explicit = true; base = FTYPE_UNSUP2; cc->pos += 1u; }
+        else if (k == FTOK_KW_FLOAT128) { has_explicit = true; saw_named += 1u; base = FTYPE_UNSUP16; cc->pos += 1u; }
+        else if (k == FTOK_KW_FLOAT16) { has_explicit = true; saw_named += 1u; base = FTYPE_UNSUP2; cc->pos += 1u; }
         else if (k == FTOK_KW_STRUCT || k == FTOK_KW_UNION || k == FTOK_KW_ENUM)
         {
             if (has_explicit) { break; }
             cc->pos += 1u;
             if (fast_cc_peek(cc) != FTOK_IDENT || fast_cc_peek_at(cc, 1u) == FTOK_LBRACE)
             {
-                if (out_ok != NULL) { *out_ok = false; }
-                return FTYPE_VOID;
+                fast_cc_bail(cc, "tag in a constant expression's type");
+                break;
             }
             const uint32_t tid = fast_cc_data(cc);
             cc->pos += 1u;
             const uint32_t cidx = tid < cc->env_cap ? cc->tag_cur[tid] : 0u;
-            if (cidx == 0)
+            const uint8_t rkind = k == FTOK_KW_STRUCT ? FCTYPE_STRUCT : k == FTOK_KW_UNION ? FCTYPE_UNION : FCTYPE_ENUM;
+            if (cidx == 0 || cc->ctypes[cidx].kind != rkind)
             {
-                if (out_ok != NULL) { *out_ok = false; }
-                return FTYPE_VOID;
+                fast_cc_bail(cc, "unknown or mismatched tag in a constant expression's type");
+                break;
             }
             has_explicit = true;
+            saw_named += 1u;
             base = ftype_from_index(cc, cidx);
         }
         else if (k == FTOK_IDENT && !has_explicit &&
@@ -1663,6 +1681,7 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
                  fast_cc_is_typedef_name(cc, fast_cc_data(cc)))
         {
             has_explicit = true;
+            saw_named += 1u;
             const FastSym* typedef_sym = cc->syms + cc->sym_cur[fast_cc_data(cc)];
             base = typedef_sym->type;
             // #3577: a typedef with an alignment of its own (BUSTER_FSYM_ALIGNED).
@@ -1675,6 +1694,24 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
         }
     }
 
+    const uint32_t signs = saw_signed + saw_unsigned;
+    const uint32_t words = saw_void + saw_char + saw_short + saw_int + saw_long + saw_float + saw_double + saw_bool + signs + saw_named;
+    if (words != 1u || (saw_const | saw_volatile) > 1u)
+    {
+        const uint32_t bases = (uint32_t)(saw_void != 0) + (uint32_t)(saw_char != 0) + (uint32_t)(saw_int != 0) + (uint32_t)(saw_float != 0) +
+                               (uint32_t)(saw_double != 0) + (uint32_t)(saw_bool != 0) + saw_named;
+        const uint32_t int128_first = (uint32_t)(int128_signs == signs);
+        const uint32_t bad =
+            (uint32_t)(bases > 1u) | (uint32_t)(bases + saw_short + saw_long + signs == 0) |
+            (uint32_t)(saw_void > 1u) | (uint32_t)(saw_char > 1u) | (uint32_t)(saw_int > 1u) | (uint32_t)(saw_float > 1u) |
+            (uint32_t)(saw_double > 1u) | (uint32_t)(saw_bool > 1u) | (uint32_t)(saw_short > 1u) | (uint32_t)(saw_long > 2u) |
+            (uint32_t)(signs > 1u) | (uint32_t)(saw_const > 1u) | (uint32_t)(saw_volatile > 1u) |
+            ((uint32_t)(saw_short != 0) & ((uint32_t)(saw_long != 0) | ((uint32_t)(bases != 0) & (uint32_t)(saw_int == 0)))) |
+            ((uint32_t)(saw_long != 0) & (uint32_t)(bases != 0) & (uint32_t)(saw_int == 0) & ((uint32_t)(saw_double == 0) | (uint32_t)(saw_long > 1u))) |
+            ((uint32_t)(signs != 0) & (uint32_t)(bases != 0) & (uint32_t)(saw_char == 0) & (uint32_t)(saw_int == 0) & (int128_first ^ 1u)) |
+            ((uint32_t)(saw_named != 0) & (uint32_t)((saw_short | saw_long) != 0));
+        if (bad != 0) { fast_cc_bail(cc, "specifiers in a constant expression's type"); }
+    }
     if (!has_explicit)
     {
         if (saw_void) { base = FTYPE_VOID; }
@@ -1694,38 +1731,48 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
         else if (saw_long == 1u) { base = (saw_unsigned ? FTYPE_U64 : FTYPE_I64) | BUSTER_FTYPE_SCALAR_LONG; }
         else if (saw_unsigned) { base = FTYPE_U32; }
         else if (saw_int || saw_signed) { base = FTYPE_I32; }
-        else { if (out_ok != NULL) { *out_ok = false; } return FTYPE_VOID; }
+        else { base = FTYPE_VOID; }
     }
-    if (is_const) { base = ftype_with_const(base); }
-    if (is_vol) { base |= BUSTER_FTYPE_VOL; }
+    if (saw_const != 0) { base = ftype_with_const(base); }
+    if (saw_volatile != 0) { base |= BUSTER_FTYPE_VOL; }
+    return base;
+}
 
-    // Abstract pointers `*`
-    while (fast_cc_peek(cc) == FTOK_STAR)
+static FastType fast_cc_parse_simple_type_pointers(FastCCState* cc, FastType base)
+{
+    while (fast_cc_peek(cc) == FTOK_STAR && !cc->bailout)
     {
         cc->pos += 1u;
-        bool pc = false;
-        bool pv = false;
+        uint32_t pc = 0;
+        uint32_t pv = 0;
+        uint32_t pr = 0;
         while (fast_cc_peek(cc) == FTOK_KW_CONST || fast_cc_peek(cc) == FTOK_KW_VOLATILE || fast_cc_peek(cc) == FTOK_KW_RESTRICT)
         {
-            if (fast_cc_peek(cc) == FTOK_KW_CONST) { pc = true; }
-            if (fast_cc_peek(cc) == FTOK_KW_VOLATILE) { pv = true; }
+            pc += (uint32_t)(fast_cc_peek(cc) == FTOK_KW_CONST);
+            pv += (uint32_t)(fast_cc_peek(cc) == FTOK_KW_VOLATILE);
+            pr += (uint32_t)(fast_cc_peek(cc) == FTOK_KW_RESTRICT);
             cc->pos += 1u;
         }
+        if ((pc | pv | pr) > 1u || (pr != 0 && ftype_is_func(base))) { fast_cc_bail(cc, "qualifiers in a constant expression's pointer type"); }
         base = ftype_make_ptr(cc, base);
         if (pc) { base = ftype_with_const(base); }
         if (pv) { base = ftype_with_volatile(base); }
     }
+    return base;
+}
+
+// Pure leaf typename parser for casts/sizeof/alignof/offsetof inside constant expressions. It handles literal-sized
+// arrays and simple function pointers without calling const_int_expr, record_iter or itself.
+static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok)
+{
+    FastType base = fast_cc_parse_simple_type_specs(cc);
+    base = fast_cc_parse_simple_type_pointers(cc, base);
     // Simple `(*)(...)` function pointer or `(*)[N]` pointer-to-array (size is always 8!)
     if (fast_cc_peek(cc) == FTOK_LPAREN && fast_cc_peek_at(cc, 1u) == FTOK_STAR)
     {
-        // #3577: `(*)`, its stars and qualifiers alone: anything else in it (an array of pointers, `[n]`) is a type the
-        // skip doesn't read.
+        // Its pointer qualifiers are checked even though a later function or array suffix needs only the size.
         cc->pos += 1u;
-        while (fast_cc_peek(cc) == FTOK_STAR || fast_cc_peek(cc) == FTOK_KW_CONST || fast_cc_peek(cc) == FTOK_KW_VOLATILE ||
-               fast_cc_peek(cc) == FTOK_KW_RESTRICT)
-        {
-            cc->pos += 1u;
-        }
+        const FastType grouped = fast_cc_parse_simple_type_pointers(cc, base);
         if (fast_cc_peek(cc) != FTOK_RPAREN)
         {
             fast_cc_bail(cc, "abstract declarator in a constant expression's type");
@@ -1734,20 +1781,29 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
         cc->pos += 1u;
         if (fast_cc_peek(cc) == FTOK_LPAREN)
         {
-            // #3577: a parameter list the skip doesn't check: a name (a repeated one, `void bad`) or a nested list is
-            // the full pipeline's; type keywords, typedef names, qualifiers, `*` and `,` alone are the skip's.
-            uint32_t d = 1u;
+            // Read each simple parameter's type, not a balanced skip: duplicate words and empty/missing separators
+            // are diagnostics even inside sizeof. Named and nested declarators stay with the full pipeline (#3601).
+            uint32_t parameters = 0;
             cc->pos += 1u;
-            while (d > 0 && cc->pos < cc->tcount && !cc->bailout)
+            if (fast_cc_peek(cc) == FTOK_KW_VOID && fast_cc_peek_at(cc, 1u) == FTOK_RPAREN) { cc->pos += 1u; }
+            while (cc->pos < cc->tcount && fast_cc_peek(cc) != FTOK_RPAREN && !cc->bailout)
             {
-                const uint8_t pk = fast_cc_peek(cc);
-                if (pk == FTOK_LPAREN || (pk == FTOK_IDENT && !fast_cc_is_typedef_name(cc, fast_cc_data(cc))))
+                if (fast_cc_peek(cc) == FTOK_ELLIPSIS)
                 {
-                    fast_cc_bail(cc, "parameter list in a constant expression's type");
+                    if (parameters == 0 && !cc->pp->c23) { fast_cc_bail(cc, "variadic function without a named parameter"); }
+                    cc->pos += 1u;
+                    break;
                 }
-                else if (pk == FTOK_RPAREN) { d -= 1u; }
+                FastType parameter = fast_cc_parse_simple_type_specs(cc);
+                parameter = fast_cc_parse_simple_type_pointers(cc, parameter);
+                if (ftype_is_void(parameter)) { fast_cc_bail(cc, "void parameter in a constant expression's type"); }
+                parameters += 1u;
+                if (fast_cc_peek(cc) != FTOK_COMMA) { break; }
                 cc->pos += 1u;
+                if (fast_cc_peek(cc) == FTOK_RPAREN) { fast_cc_bail(cc, "expected a parameter after ,"); }
             }
+            if (fast_cc_peek(cc) != FTOK_RPAREN) { fast_cc_bail(cc, "parameter list in a constant expression's type"); }
+            else { cc->pos += 1u; }
             base = ftype_make_ptr(cc, FTYPE_VOID);
         }
         else if (fast_cc_peek(cc) == FTOK_LBRACKET)
@@ -1767,6 +1823,7 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
             }
             base = ftype_make_ptr(cc, FTYPE_VOID);
         }
+        else { base = grouped; }
     }
     // Simple literal array dimensions `[N]`
     if (fast_cc_peek(cc) == FTOK_LBRACKET)
@@ -1796,7 +1853,8 @@ static FastType fast_cc_parse_simple_typename_leaf(FastCCState* cc, bool* out_ok
             const uint32_t eal = ftype_align(cc, base);
             const uint64_t total_sz = (uint64_t)dims[i] * (uint64_t)esz;
             // #3577: and an element whose size isn't a multiple of its alignment (an aligned typedef's), an error.
-            if (((uint32_t)(total_sz > (uint64_t)INT32_MAX) | (uint32_t)(esz % eal != 0)) != 0)
+            if ((BUSTER_FAST_TYPE_INCOMPLETE(cc, base) | (uint32_t)ftype_is_void(base) | (uint32_t)ftype_is_func(base) |
+                 (uint32_t)(total_sz > (uint64_t)INT32_MAX) | (uint32_t)(esz % eal != 0)) != 0)
             {
                 fast_cc_bail(cc, "array size overflow or misaligned element");
                 break;
@@ -1828,10 +1886,11 @@ static uint64_t fast_cc_parse_offsetof(FastCCState* cc)
     if (!tok_ok || fast_cc_peek(cc) != FTOK_COMMA) { fast_cc_bail(cc, "offsetof type"); return 0; }
     cc->pos += 1u;
     uint64_t total_off = 0;
+    bool member = true;
     while (cc->pos < cc->tcount && fast_cc_peek(cc) != FTOK_RPAREN && !cc->bailout)
     {
-        if (fast_cc_peek(cc) == FTOK_DOT) { cc->pos += 1u; continue; }
-        if (fast_cc_peek(cc) == FTOK_LBRACKET)
+        if (!member && fast_cc_peek(cc) == FTOK_DOT) { member = true; cc->pos += 1u; }
+        if (!member && fast_cc_peek(cc) == FTOK_LBRACKET)
         {
             cc->pos += 1u;
             if (fast_cc_peek(cc) != FTOK_INT_LIT && fast_cc_peek(cc) != FTOK_INT_U32) { fast_cc_bail(cc, "offsetof [idx]"); break; }
@@ -1844,15 +1903,16 @@ static uint64_t fast_cc_parse_offsetof(FastCCState* cc)
             total_off += idx_v * ftype_size(cc, cur_t);
             continue;
         }
-        if (!ftype_is_record(cur_t) || fast_cc_peek(cc) != FTOK_IDENT) { fast_cc_bail(cc, "offsetof field"); break; }
+        if (!member || !ftype_is_record(cur_t) || fast_cc_peek(cc) != FTOK_IDENT) { fast_cc_bail(cc, "offsetof field"); break; }
         const FastMemberInfo* mi = fast_struct_find_member(cc, cur_t & BUSTER_FTYPE_CIDX_MASK, fast_cc_data(cc));
         if (mi == NULL) { fast_cc_bail(cc, "offsetof unknown field"); break; }
         if (mi->bit_width != 0) { fast_cc_bail(cc, "offsetof a bit-field"); break; }
         total_off += mi->byte_offset;
         cur_t = mi->type;
         cc->pos += 1u;
+        member = false;
     }
-    if (fast_cc_peek(cc) != FTOK_RPAREN) { fast_cc_bail(cc, "offsetof )"); return 0; }
+    if (member || fast_cc_peek(cc) != FTOK_RPAREN) { fast_cc_bail(cc, "offsetof )"); return 0; }
     cc->pos += 1u;
     return total_off;
 }
@@ -2642,7 +2702,7 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT FastType fast_cc_parse_scalar
             uint32_t ilen = 0;
             const char* is = fast_cc_ident_str(cc, fast_cc_data(cc), &ilen);
             const bool is_u = (ilen > 2u && is[2] == 'u') || saw_unsigned != 0;
-            int128_signs = saw_signed + saw_unsigned;
+            int128_signs = ilen == 8u ? saw_signed + saw_unsigned : UINT32_MAX;
             has_explicit_type = true;
             explicit_type = is_u ? FTYPE_U128 : FTYPE_I128;
             cc->pos += 1u;
@@ -3114,7 +3174,13 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT bool fast_cc_parse_declarator
                                 {
                                     while (cc->pos < cc->tcount && fast_cc_peek(cc) != FTOK_RPAREN && !cc->bailout)
                                     {
-                                        if (fast_cc_peek(cc) == FTOK_ELLIPSIS) { fp_var = true; cc->pos += 1u; break; }
+                                        if (fast_cc_peek(cc) == FTOK_ELLIPSIS)
+                                        {
+                                            if (fp_pcnt == 0 && !cc->pp->c23) { fast_cc_bail(cc, "variadic function without a named parameter"); }
+                                            fp_var = true;
+                                            cc->pos += 1u;
+                                            break;
+                                        }
                                         FastDeclSpecs fps = { 0 };
                                         FastType fpt = fast_cc_parse_scalar_or_tag_specs(cc, &fps);
                                         if ((fps.written & ~BUSTER_FSPEC_REGISTER) != 0)
@@ -3162,16 +3228,25 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT bool fast_cc_parse_declarator
                                         else if (fast_cc_peek(cc) == FTOK_IDENT) { cc->pos += 1u; }
                                         while (fast_cc_peek(cc) == FTOK_LBRACKET)
                                         {
+                                            if (ftype_is_void(fpt) || ftype_is_func(fpt) || BUSTER_FAST_TYPE_INCOMPLETE(cc, fpt) != 0)
+                                            {
+                                                fast_cc_bail(cc, "array parameter's element");
+                                                break;
+                                            }
                                             fpt = ftype_make_ptr(cc, fpt);
                                             cc->pos += 1u;
                                             while (cc->pos < cc->tcount && fast_cc_peek(cc) != FTOK_RBRACKET) { cc->pos += 1u; }
                                             if (fast_cc_peek(cc) == FTOK_RBRACKET) { cc->pos += 1u; }
                                         }
+                                        if (ftype_is_void(fpt)) { fast_cc_bail(cc, "void in a function-pointer parameter list"); break; }
                                         if (cc->param_type_count < cc->param_type_cap) { cc->param_types[cc->param_type_count++] = fpt; }
                                         fp_pcnt += 1u;
-                                        if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+                                        if (fast_cc_peek(cc) != FTOK_COMMA) { break; }
+                                        cc->pos += 1u;
+                                        if (fast_cc_peek(cc) == FTOK_RPAREN) { fast_cc_bail(cc, "expected a parameter after ,"); }
                                     }
                                     if (fast_cc_peek(cc) == FTOK_RPAREN) { cc->pos += 1u; }
+                                    else { fast_cc_bail(cc, "unclosed function-pointer parameter list"); }
                                 }
                                 if (fp_cidx != 0)
                                 {
@@ -3202,6 +3277,12 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT bool fast_cc_parse_declarator
                         uint32_t declared_array = 0;
                         if (fast_cc_peek(cc) == FTOK_LBRACKET)
                         {
+                            // Check before adjustment to a pointer, which otherwise hides a void or incomplete element.
+                            if (ftype_is_void(pt) || ftype_is_func(pt) || BUSTER_FAST_TYPE_INCOMPLETE(cc, pt) != 0)
+                            {
+                                fast_cc_bail(cc, "array parameter's element");
+                                break;
+                            }
                             declared_array = 1u;
                             uint32_t dims[8];
                             uint32_t ndim = 0;
@@ -3235,7 +3316,12 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT bool fast_cc_parse_declarator
                                     }
                                     dc = (uint32_t)dv;
                                 }
-                                if (fast_cc_peek(cc) == FTOK_RBRACKET) { cc->pos += 1u; }
+                                if (fast_cc_peek(cc) != FTOK_RBRACKET || (dc == UINT32_MAX && ndim != 0))
+                                {
+                                    fast_cc_bail(cc, "array parameter's dimension");
+                                    break;
+                                }
+                                cc->pos += 1u;
                                 dims[ndim++] = dc;
                             }
                             for (int32_t di = (int32_t)ndim - 1; di >= 1 && !cc->bailout; di -= 1)
@@ -3592,6 +3678,7 @@ static FastType fast_cc_parse_record_iter(FastCCState* cc, bool is_union, bool a
     }
     if (fast_cc_peek(cc) != FTOK_LBRACE)
     {
+        if (tag_id == 0) { fast_cc_bail(cc, "anonymous record without a definition"); }
         cc->scratch->used = scratch_mark;
         return root_cidx != 0 ? ftype_from_index(cc, root_cidx) : FTYPE_VOID;
     }
@@ -3769,6 +3856,7 @@ static FastType fast_cc_parse_record_iter(FastCCState* cc, bool is_union, bool a
                     {
                         FastDeclaratorResult dr = { 0 };
                         if (!fast_cc_parse_declarator(cc, sub_t, false, &dr, false)) { break; }
+                        if (ftype_is_func(dr.type)) { fast_cc_bail(cc, "member declared as a function"); break; }
                         // #3577: a mode this path can't give its member (fast_cc_mode_type).
                         if (dr.attr.mode_size == BUSTER_FMODE_UNMODELED) { fast_cc_bail(cc, "a member's mode this path doesn't model"); break; }
                         if (!pf->is_union && pf->cur_bit > 0)
@@ -3913,6 +4001,7 @@ static FastType fast_cc_parse_record_iter(FastCCState* cc, bool is_union, bool a
         {
             FastDeclaratorResult dr = { 0 };
             if (!fast_cc_parse_declarator(cc, fbase, true, &dr, false)) { break; }
+            if (ftype_is_func(dr.type)) { fast_cc_bail(cc, "member declared as a function"); break; }
             // #3577: a mode this path can't give its member (fast_cc_mode_type).
             if (dr.attr.mode_size == BUSTER_FMODE_UNMODELED) { fast_cc_bail(cc, "a member's mode this path doesn't model"); break; }
             if (fast_cc_peek(cc) == FTOK_COLON)
@@ -4104,7 +4193,7 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT FastType fast_cc_parse_decl_s
             uint32_t ilen = 0;
             const char* is = fast_cc_ident_str(cc, fast_cc_data(cc), &ilen);
             const bool is_u = (ilen > 2u && is[2] == 'u') || saw_unsigned != 0;
-            int128_signs = saw_signed + saw_unsigned;
+            int128_signs = ilen == 8u ? saw_signed + saw_unsigned : UINT32_MAX;
             has_explicit_type = true;
             saw_named += 1u;
             explicit_type = is_u ? FTYPE_U128 : FTYPE_I128;

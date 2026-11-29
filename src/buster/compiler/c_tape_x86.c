@@ -1,0 +1,1188 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The tape generator's values and its x86-64 emitters (#3743). Included by c_tape_cc.c.
+//
+// Layout:
+//   TapeValue, TapeOp, TapeCC             an expression's operand and operator records, the generator's state
+//   tape_x_*                              one instruction each, written straight into the code buffer
+//   tape_cc_jump_*, tape_cc_patch_chain   forward jumps as chains threaded through their own rel32 fields
+//   tape_cc_gp_alloc, tape_cc_spill_*     the temporaries' registers
+//
+// An instruction is assembled with unconditional byte stores and conditional advances, so an emitter has no
+// data-dependent branch but the operand kind's. Offsets in .text are 32 bits; a chain's end is offset 0, where no
+// rel32 field can be.
+
+#ifndef BUSTER_C_TAPE_X86_C
+#define BUSTER_C_TAPE_X86_C
+
+#include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape_elf.c"
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Types. A handle's low three bits count pointers over its base, an index into TapeCC.types (from bit 4); the first
+// indices are the basic types. So `*p`, `&x` and "is it a pointer" are arithmetic on the handle.
+
+#define BUSTER_TAPE_TYPE_DEPTH 7u
+// Bit 3: the base type is const-qualified (the pointee, for a pointer). Only what compares types looks at it
+// (_Generic, a conditional's pointer type); a qualifier on a pointer itself isn't kept.
+#define BUSTER_TAPE_TYPE_CONST 8u
+#define BUSTER_TAPE_TYPE_SHIFT 4u
+#define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << BUSTER_TAPE_TYPE_SHIFT)
+
+typedef enum TapeBasic
+{
+    TAPE_BASIC_VOID,
+    TAPE_BASIC_BOOL,
+    TAPE_BASIC_CHAR,
+    TAPE_BASIC_SCHAR,
+    TAPE_BASIC_UCHAR,
+    TAPE_BASIC_SHORT,
+    TAPE_BASIC_USHORT,
+    TAPE_BASIC_INT,
+    TAPE_BASIC_UINT,
+    TAPE_BASIC_LONG,
+    TAPE_BASIC_ULONG,
+    TAPE_BASIC_LLONG,
+    TAPE_BASIC_ULLONG,
+    TAPE_BASIC_FLOAT,
+    TAPE_BASIC_DOUBLE,
+    TAPE_BASIC_LDOUBLE,
+    TAPE_BASIC_UNSUPPORTED,    // a type the path declares but can't compute with (_Complex, __float128)
+    TAPE_BASIC_INT128,
+    TAPE_BASIC_UINT128,
+    TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
+    TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
+    TAPE_BASIC_COUNT
+} TapeBasic;
+
+#define BUSTER_TAPE_T_VOID BUSTER_TAPE_TYPE(TAPE_BASIC_VOID)
+#define BUSTER_TAPE_T_BOOL BUSTER_TAPE_TYPE(TAPE_BASIC_BOOL)
+#define BUSTER_TAPE_T_CHAR BUSTER_TAPE_TYPE(TAPE_BASIC_CHAR)
+#define BUSTER_TAPE_T_INT BUSTER_TAPE_TYPE(TAPE_BASIC_INT)
+#define BUSTER_TAPE_T_UINT BUSTER_TAPE_TYPE(TAPE_BASIC_UINT)
+#define BUSTER_TAPE_T_LONG BUSTER_TAPE_TYPE(TAPE_BASIC_LONG)
+#define BUSTER_TAPE_T_ULONG BUSTER_TAPE_TYPE(TAPE_BASIC_ULONG)
+#define BUSTER_TAPE_T_LLONG BUSTER_TAPE_TYPE(TAPE_BASIC_LLONG)
+#define BUSTER_TAPE_T_ULLONG BUSTER_TAPE_TYPE(TAPE_BASIC_ULLONG)
+#define BUSTER_TAPE_T_FLOAT BUSTER_TAPE_TYPE(TAPE_BASIC_FLOAT)
+#define BUSTER_TAPE_T_DOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_DOUBLE)
+#define BUSTER_TAPE_T_LDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_LDOUBLE)
+#define BUSTER_TAPE_T_UNSUPPORTED BUSTER_TAPE_TYPE(TAPE_BASIC_UNSUPPORTED)
+#define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
+#define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
+#define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
+#define BUSTER_TAPE_T_VA_LIST BUSTER_TAPE_TYPE(TAPE_BASIC_VA_LIST)
+
+// What code a value of a type needs: its width, its signedness, where it lives.
+typedef enum TapeClass
+{
+    TAPE_CLASS_VOID,
+    TAPE_CLASS_I8,
+    TAPE_CLASS_U8,
+    TAPE_CLASS_I16,
+    TAPE_CLASS_U16,
+    TAPE_CLASS_I32,
+    TAPE_CLASS_U32,
+    TAPE_CLASS_I64,
+    TAPE_CLASS_U64,
+    TAPE_CLASS_PTR,
+    TAPE_CLASS_BOOL,
+    TAPE_CLASS_F32,
+    TAPE_CLASS_F64,
+    TAPE_CLASS_F80,
+    TAPE_CLASS_RECORD,
+    TAPE_CLASS_ARRAY,
+    TAPE_CLASS_FUNCTION,
+    TAPE_CLASS_BITFIELD,
+    TAPE_CLASS_UNSUPPORTED,
+    TAPE_CLASS_I128,           // 128-bit integers: an object of 16 bytes, or a 64-bit value extended (c_tape_values.c)
+    TAPE_CLASS_U128,
+    TAPE_CLASS_COUNT
+} TapeClass;
+
+#define BUSTER_TAPE_CLASS_BIT(c) (1u << (c))
+#define BUSTER_TAPE_CLASSES_INTEGER (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
+                                     BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | \
+                                     BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL))
+#define BUSTER_TAPE_CLASSES_GP (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
+#define BUSTER_TAPE_CLASSES_FLOAT (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F64))
+#define BUSTER_TAPE_CLASSES_SCALAR (BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_FLOAT)
+#define BUSTER_TAPE_CLASSES_WIDE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
+#define BUSTER_TAPE_CLASSES_SIGNED (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64))
+#define BUSTER_TAPE_CLASSES_NARROW (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
+                                    BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL))
+
+static inline bool tape_class_in(uint32_t cls, uint32_t set)
+{
+    return ((set >> cls) & 1u) != 0;
+}
+
+static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_VOID] = 1,
+    [TAPE_CLASS_I8] = 1,
+    [TAPE_CLASS_U8] = 1,
+    [TAPE_CLASS_I16] = 2,
+    [TAPE_CLASS_U16] = 2,
+    [TAPE_CLASS_I32] = 4,
+    [TAPE_CLASS_U32] = 4,
+    [TAPE_CLASS_I64] = 8,
+    [TAPE_CLASS_U64] = 8,
+    [TAPE_CLASS_PTR] = 8,
+    [TAPE_CLASS_BOOL] = 1,
+    [TAPE_CLASS_F32] = 4,
+    [TAPE_CLASS_F64] = 8,
+    [TAPE_CLASS_F80] = 16,
+    [TAPE_CLASS_I128] = 16,
+    [TAPE_CLASS_U128] = 16,
+};
+
+typedef enum TapeTypeKind
+{
+    TAPE_TYPE_BASIC,
+    TAPE_TYPE_STRUCT,
+    TAPE_TYPE_UNION,
+    TAPE_TYPE_ARRAY,
+    TAPE_TYPE_FUNCTION,
+    TAPE_TYPE_BITFIELD
+} TapeTypeKind;
+
+#define BUSTER_TAPE_TYPE_COMPLETE  0x01u
+#define BUSTER_TAPE_TYPE_VARIADIC  0x02u // a function's
+#define BUSTER_TAPE_TYPE_OLD_STYLE 0x04u // a function declared with ()
+#define BUSTER_TAPE_TYPE_PACKED    0x08u
+#define BUSTER_TAPE_TYPE_SIGNED    0x10u // a bit-field's
+#define BUSTER_TAPE_TYPE_FLEXIBLE  0x20u // an array without a size
+
+// The System V classes of a record of 16 bytes or fewer, two bits for each of its four 4-byte quarters.
+#define BUSTER_TAPE_ABI_NONE 0u
+#define BUSTER_TAPE_ABI_INTEGER 1u
+#define BUSTER_TAPE_ABI_SSE 2u
+#define BUSTER_TAPE_ABI_MEMORY 0xffu
+
+typedef struct TapeType TapeType;
+struct TapeType
+{
+    uint8_t kind;          // TapeTypeKind
+    uint8_t flags;         // BUSTER_TAPE_TYPE_*
+    uint8_t abi;           // a record's quarters' classes, or BUSTER_TAPE_ABI_MEMORY
+    uint8_t bit_offset;    // a bit-field's first bit in its storage unit
+    uint8_t bit_width;
+    uint8_t pad[3];
+    uint32_t size;
+    uint32_t align;
+    uint32_t inner;        // an array's element, a function's result, a bit-field's declared type
+    uint32_t count;        // an array's elements, a function's parameters, a record's members
+    uint32_t first;        // a function's first parameter type (TapeCC.params), a record's first member (TapeCC.members)
+    uint32_t tag;          // a record's tag's identifier
+};
+
+_Static_assert(sizeof(TapeType) == 32u, "a type record is half a cache line");
+
+typedef struct TapeMember TapeMember;
+struct TapeMember
+{
+    uint32_t name;         // its identifier, 0 for an anonymous record's
+    uint32_t type;
+    uint32_t offset;
+    uint32_t pad;
+};
+
+// A record's member by name: one probe of an open-addressed table keyed by the record and the name.
+typedef struct TapeMemberSlot TapeMemberSlot;
+struct TapeMemberSlot
+{
+    uint32_t record;       // the record's base index, 0 for an empty slot
+    uint32_t name;
+    uint32_t type;
+    uint32_t offset;       // from the record's start, an anonymous member's members included
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Values. An operand of an expression is 16 bytes, written and copied whole. It describes where the value is, and
+// code is made for it as late as its use allows: an object named in the source stays a memory operand until an
+// instruction can take it as one. An identifier's binding is a value too: naming a variable copies its binding.
+
+typedef enum TapeValueKind
+{
+    TAPE_VALUE_NONE,           // no binding
+    TAPE_VALUE_IMM,            // a constant: imm (a floating one's bits as a double's)
+    TAPE_VALUE_LOCAL,          // the object at [rbp + disp]
+    TAPE_VALUE_GLOBAL,         // the object at sym + disp
+    TAPE_VALUE_IND,            // the object at [reg + index * scale + disp]
+    TAPE_VALUE_IND_SLOT,       // the object at [[rbp + sym] + disp]: an IND whose register was spilled
+    TAPE_VALUE_REG,            // in a general register
+    TAPE_VALUE_XMM,            // in an xmm register
+    TAPE_VALUE_FLAGS,          // a condition: true where the code `reg` holds or control came by true_list
+    TAPE_VALUE_ADDR_LOCAL,     // the address rbp + disp
+    TAPE_VALUE_ADDR_GLOBAL,    // the address sym + disp
+    TAPE_VALUE_REG_DISP,       // the address reg + disp
+    TAPE_VALUE_VOID,           // nothing: a void call's result
+    TAPE_VALUE_TYPEDEF,        // a binding only: the name is a type's
+    TAPE_VALUE_GLOBAL_GOT,     // a binding only: an object another module may define, reached through the GOT
+    TAPE_VALUE_BUILTIN         // a builtin function: imm is its TapeBuiltin
+} TapeValueKind;
+
+#define BUSTER_TAPE_KINDS_BIT(k) (1u << (k))
+// The kinds that hold a general register, and the ones that are an object in memory.
+#define BUSTER_TAPE_KINDS_GP (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
+#define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
+
+#define BUSTER_TAPE_INDEX_PRESENT 0x80u
+
+typedef struct TapeValue TapeValue;
+struct TapeValue
+{
+    uint32_t type;
+    uint8_t kind;              // TapeValueKind
+    uint8_t reg;               // a register, or FLAGS' condition code
+    uint8_t index;             // IND: 0, or BUSTER_TAPE_INDEX_PRESENT | log2(scale) << 4 | the index register
+    uint8_t flags;
+    union
+    {
+        int64_t imm;
+        struct
+        {
+            int32_t disp;
+            uint32_t sym;      // GLOBAL, ADDR_GLOBAL: the object symbol; IND_SLOT: the slot's frame offset
+        };
+        struct
+        {
+            uint32_t true_list;  // FLAGS: jumps taken where the condition was already known true,
+            uint32_t false_list; // and false
+        };
+    };
+};
+
+_Static_assert(sizeof(TapeValue) == 16u, "an expression's operand is 16 bytes");
+
+typedef enum TapeOpKind
+{
+    TAPE_OP_BASE,              // an expression's bottom
+    TAPE_OP_PAREN,
+    TAPE_OP_CALL,              // a: the callee's place on the value stack
+    TAPE_OP_INDEX,
+    TAPE_OP_BINARY,            // token: the operator
+    TAPE_OP_UNARY,             // token: the operator
+    TAPE_OP_CAST,              // a: the type
+    TAPE_OP_ASSIGN,            // token: the operator
+    TAPE_OP_ANDAND,            // a: the false jumps so far
+    TAPE_OP_OROR,              // a: the true jumps so far
+    TAPE_OP_TERNARY,           // flags: the arm; a: the jumps to the else arm; b: the jump over it; c: the result's register
+    TAPE_OP_SIZEOF,            // sizeof or _Alignof of an expression: token says which
+    TAPE_OP_DEAD               // code made above it is not kept: a: what ends it (TapeDeadEnd)
+} TapeOpKind;
+
+typedef struct TapeOp TapeOp;
+struct TapeOp
+{
+    uint8_t kind;              // TapeOpKind
+    uint8_t prec;
+    uint8_t token;
+    uint8_t flags;
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+};
+
+_Static_assert(sizeof(TapeOp) == 16u, "an expression's operator record is 16 bytes");
+
+// Registers.
+enum
+{
+    TAPE_RAX = 0,
+    TAPE_RCX = 1,
+    TAPE_RDX = 2,
+    TAPE_RBX = 3,
+    TAPE_RSP = 4,
+    TAPE_RBP = 5,
+    TAPE_RSI = 6,
+    TAPE_RDI = 7,
+    TAPE_R8 = 8,
+    TAPE_R9 = 9,
+    TAPE_R10 = 10,
+    TAPE_R11 = 11
+};
+
+// The temporaries' registers: the caller-saved ones but r11, which is the emitters' own scratch.
+#define BUSTER_TAPE_GP_TEMPS ((1u << TAPE_RAX) | (1u << TAPE_RCX) | (1u << TAPE_RDX) | (1u << TAPE_RSI) | (1u << TAPE_RDI) | (1u << TAPE_R8) | (1u << TAPE_R9) | (1u << TAPE_R10))
+#define BUSTER_TAPE_XMM_TEMPS 0xffffu
+
+// Condition codes, as the instruction encodings number them; a code's opposite is itself with bit 0 flipped.
+enum
+{
+    TAPE_CC_B = 2,
+    TAPE_CC_AE = 3,
+    TAPE_CC_E = 4,
+    TAPE_CC_NE = 5,
+    TAPE_CC_BE = 6,
+    TAPE_CC_A = 7,
+    TAPE_CC_P = 10,
+    TAPE_CC_NP = 11,
+    TAPE_CC_L = 12,
+    TAPE_CC_GE = 13,
+    TAPE_CC_LE = 14,
+    TAPE_CC_G = 15
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The generator's state.
+
+#define BUSTER_TAPE_VALUE_STACK 512u
+#define BUSTER_TAPE_OP_STACK 512u
+#define BUSTER_TAPE_CONTROL_STACK 256u
+
+typedef struct TapeUndo TapeUndo;
+struct TapeUndo
+{
+    uint32_t ident;            // bit 31: a tag's binding
+    uint32_t tag;              // the tag's binding before
+    TapeValue value;           // the name's binding before
+};
+
+typedef struct TapeControl TapeControl;
+struct TapeControl
+{
+    uint8_t kind;              // TapeControlKind
+    uint8_t flags;
+    uint16_t pad;
+    uint32_t break_list;       // jumps to its end
+    uint32_t continue_list;    // jumps to its continue point, for a loop whose point comes later
+    uint32_t top;              // a loop's head, where its back edge goes
+    uint32_t a;                // per kind
+    uint32_t b;
+    uint32_t c;
+    uint32_t undo_mark;        // the scope's first undo record
+    uint32_t locals_mark;      // the frame's depth at the scope's start
+    uint32_t pad2;
+};
+
+typedef struct TapeLabel TapeLabel;
+struct TapeLabel
+{
+    uint32_t ident;
+    uint32_t offset;           // its place in .text, or 0 while it isn't defined
+    uint32_t fixups;           // the jumps to it made before its definition
+    uint32_t pad;
+};
+
+typedef struct TapeCase TapeCase;
+struct TapeCase
+{
+    int64_t value;
+    uint32_t offset;
+    uint32_t pad;
+};
+
+typedef struct TapeCC TapeCC;
+struct TapeCC
+{
+    // The window (tape_cc_refill reloads these).
+    const uint8_t* kinds;
+    const uint32_t* data;
+    uint32_t pos;
+    uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
+
+    // Code.
+    uint8_t* cp;               // the next byte of code
+    uint8_t* text;             // .text's first byte
+    uint8_t* text_limit;       // past it a function gives up
+    uint32_t dead;             // nesting of code that isn't kept; cp is in the scratch span while it isn't 0
+    uint8_t* live_cp;          // cp where the kept code stopped,
+    uint32_t live_gp;          // and the registers free there
+    uint32_t live_xmm;
+    uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+
+    // An expression's stacks.
+    TapeValue* vtop;           // the top operand
+    TapeOp* otop;              // the top operator
+    uint32_t gp_free;          // the temporaries' registers that hold nothing
+    uint32_t xmm_free;
+
+    // Bindings.
+    TapeValue* bindings;       // by identifier
+    uint32_t* tags;            // by identifier: a record's or enum's type, 0 for none
+    uint32_t* globals;         // by identifier: its object symbol at file scope, 0 for none
+    uint8_t* type_classes;     // by type base index
+    TapeType* types;
+    uint32_t type_count;
+    uint32_t type_capacity;
+    uint32_t ident_capacity;   // the bindings' tables cover identifiers below it
+
+    // The function being compiled.
+    int32_t locals;            // bytes of the frame the locals in scope take
+    int32_t temps;             // ... with the current expression's temporaries
+    int32_t frame_max;
+    uint32_t out_args_max;     // bytes of stack arguments its calls need
+    uint32_t frame_patch;      // where its `sub rsp` immediate is
+    uint32_t function_type;
+    uint32_t function_start;
+    int32_t return_slot;       // where a memory-class result's address is kept
+    int32_t va_save;           // a variadic function's register save area
+    uint32_t va_gp;            // the named parameters' general registers and vector registers
+    uint32_t va_fp;
+    uint32_t va_stack;         // the first unnamed stack argument's offset from rbp
+    uint32_t scope_depth;      // 0 at file scope
+
+    TapeUndo* undo;
+    uint32_t undo_count;
+    uint32_t undo_capacity;
+
+    TapeControl* controls;     // BUSTER_TAPE_CONTROL_STACK of them
+    uint32_t control_count;
+
+    TapeLabel* labels;
+    uint32_t label_count;
+    uint32_t label_capacity;
+
+    TapeCase* cases;           // the open switches' cases, innermost last
+    uint32_t case_count;
+    uint32_t case_capacity;
+
+    TapeMember* members;
+    uint32_t member_count;
+    uint32_t member_capacity;
+    TapeMemberSlot* member_slots;       // a power of two of them, half full at most: the table doubles into
+    TapeMemberSlot* member_slots_other; // its other span, so that what a unit touches stays as small as its members
+    uint32_t member_slots_other_used;
+    uint32_t member_slot_mask;
+    uint32_t member_slot_count;
+
+    uint32_t* params;          // function types' parameter types
+    uint32_t param_count;
+    uint32_t param_capacity;
+    uint32_t* param_names;     // the last parsed function declarator's parameter names
+    uint32_t param_name_count;
+
+    uint8_t* replay_kinds;     // tokens set aside to compile later (a for statement's third expression)
+    uint32_t* replay_data;
+    uint32_t replay_used;
+    uint32_t replay_capacity;
+
+    Tape* tape;
+    TapeCompiled* compiled;
+    const CDirectRequest* request;
+    const char* bail;
+    bool pic;
+    bool unsigned_char;
+    bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
+    uint32_t pending_sym;
+    uint32_t pending_type;
+    uint32_t pending_name;
+    uint32_t static_counter;   // for the names of functions' static objects
+
+    // Identifiers the generator knows by name.
+    uint32_t id_va_start;
+    uint32_t id_va_end;
+    uint32_t id_va_copy;
+    uint32_t id_va_list;
+    uint32_t id_expect;
+    uint32_t id_func;
+    uint32_t id_function;
+    uint32_t id_pretty_function;
+    uint32_t id_alloca;
+    uint32_t id_unreachable;
+    uint32_t id_inff;
+    uint32_t id_inf;
+    uint32_t id_nanf;
+    uint32_t id_nan;
+    uint32_t id_huge_val;
+    uint32_t id_huge_valf;
+    uint32_t id_clz;
+    uint32_t id_clzl;
+    uint32_t id_clzll;
+    uint32_t id_ctz;
+    uint32_t id_ctzl;
+    uint32_t id_ctzll;
+    uint32_t id_popcount;
+    uint32_t id_popcountl;
+    uint32_t id_popcountll;
+    uint32_t id_bswap16;
+    uint32_t id_bswap32;
+    uint32_t id_bswap64;
+    uint32_t id_constant_p;
+    uint32_t id_trap;
+    uint32_t id_main;
+    uint32_t id_memcpy;
+    uint32_t id_memset;
+    uint32_t attribute_ids[128];
+    uint32_t mode_ids[16];
+
+    TapeValue values[BUSTER_TAPE_VALUE_STACK];
+    TapeOp ops[BUSTER_TAPE_OP_STACK];
+};
+
+#ifdef BUSTER_TAPE_DEBUG_BAIL
+// A test harness's: the token the first bail was at.
+static uint32_t tape_cc_debug_bail_pos;
+#endif
+
+// A value's 16 bytes moved whole (see tape_expr_push_ident for why not by fields).
+static inline __attribute__((always_inline)) void tape_value_copy(TapeValue* to, const TapeValue* from)
+{
+    _mm_storeu_si128((__m128i*)to, _mm_loadu_si128((const __m128i*)from));
+}
+
+// The unit leaves the path: the first reason stays. Every loop of the generator ends on it or goes on consuming
+// tokens to the unit's end, so nothing else is needed to stop.
+static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char* reason)
+{
+    if (cc->bail == NULL)
+    {
+        cc->bail = reason;
+#ifdef BUSTER_TAPE_DEBUG_BAIL
+        tape_cc_debug_bail_pos = cc->pos;
+#endif
+    }
+}
+
+static inline uint32_t tape_cc_here(const TapeCC* cc)
+{
+    return (uint32_t)(cc->cp - cc->text);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Instructions. An opcode word: the opcode's byte, with BUSTER_TAPE_X_* for what goes around it.
+
+#define BUSTER_TAPE_X_0F      0x0100u // the 0F escape
+#define BUSTER_TAPE_X_66      0x0200u // a mandatory prefix: 66,
+#define BUSTER_TAPE_X_F3      0x0400u // F3,
+#define BUSTER_TAPE_X_F2      0x0600u // or F2
+#define BUSTER_TAPE_X_W       0x0800u // REX.W
+#define BUSTER_TAPE_X_BYTE    0x1000u // the reg field names a byte register (sil, dil need a REX)
+#define BUSTER_TAPE_X_BYTE_RM 0x2000u // the rm field names a byte register
+
+static inline uint8_t* tape_x_head(uint8_t* p, uint32_t op, uint32_t reg, uint32_t index, uint32_t base)
+{
+    static const uint8_t prefixes[4] = { 0, 0x66, 0xf3, 0xf2 };
+    const uint32_t prefix = (op >> 9) & 3u;
+    p[0] = prefixes[prefix];
+    p += prefix != 0;
+    const uint32_t rex = 0x40u | (((op >> 11) & 1u) << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
+    const bool need = rex != 0x40u || ((op & BUSTER_TAPE_X_BYTE) != 0 && reg >= 4u) || ((op & BUSTER_TAPE_X_BYTE_RM) != 0 && base >= 4u);
+    p[0] = (uint8_t)rex;
+    p += need;
+    p[0] = 0x0f;
+    p += (op >> 8) & 1u;
+    p[0] = (uint8_t)op;
+    return p + 1;
+}
+
+// op reg, rm (both registers).
+static inline void tape_x_rr(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t rm)
+{
+    uint8_t* const p = cc->cp;
+    if (__builtin_expect((op & 0x0600u) == 0, 1))
+    {
+        // No mandatory prefix: the instruction as one word, the escape and a REX shifted in front where they are needed.
+        const uint32_t rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (rm >> 3);
+        const uint32_t need = rex != 0x40u || ((op & BUSTER_TAPE_X_BYTE) != 0 && reg >= 4u) || ((op & BUSTER_TAPE_X_BYTE_RM) != 0 && rm >= 4u);
+        const uint32_t escape = (op >> 8) & 1u;
+        uint32_t word = (op & 0xffu) | ((0xc0u | ((reg & 7u) << 3) | (rm & 7u)) << 8);
+        word = escape ? (word << 8) | 0x0fu : word;
+        word = need ? (word << 8) | rex : word;
+        memcpy(p, &word, 4);
+        cc->cp = p + need + escape + 2u;
+    }
+    else
+    {
+        uint8_t* q = tape_x_head(p, op, reg, 0, rm);
+        q[0] = (uint8_t)(0xc0u | ((reg & 7u) << 3) | (rm & 7u));
+        cc->cp = q + 1;
+    }
+}
+
+// op reg, [base + disp], with a mandatory prefix or a base that needs a SIB byte.
+static __attribute__((noinline)) void tape_x_rb_slow(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+{
+    uint8_t* p = tape_x_head(cc->cp, op, reg, 0, base);
+    const bool sib = (base & 7u) == 4u;
+    const bool none = disp == 0 && (base & 7u) != 5u;
+    const bool small = disp == (int32_t)(int8_t)disp;
+    const uint32_t mod = none ? 0u : (small ? 1u : 2u);
+    p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | (base & 7u));
+    p[1] = 0x24;
+    p += 1 + sib;
+    memcpy(p, &disp, 4);
+    cc->cp = p + (none ? 0 : (small ? 1 : 4));
+}
+
+// op reg, [base + disp]. No branch but the one to the rare encodings: the instruction is built as one
+// word of at most eight bytes (REX, escape, opcode, ModRM, displacement), each optional part shifted in.
+// tape_x_rb's instruction where it has no mandatory prefix and its base isn't rsp or r12: built as one word.
+static inline __attribute__((always_inline)) void tape_x_rb_plain(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+{
+    uint8_t* const p = cc->cp;
+    const uint32_t rex_bits = ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
+    const uint32_t need = (uint32_t)(rex_bits != 0) | ((op >> 12) & (reg >> 2) & 1u);
+    const uint32_t escape = (op >> 8) & 1u;
+    const uint32_t none = (uint32_t)(disp == 0) & (uint32_t)((base & 7u) != 5u);
+    const uint32_t small = disp == (int32_t)(int8_t)disp;
+    const uint32_t mod = none ? 0u : 2u - small;
+    const uint32_t disp_bytes = none ? 0u : 4u - 3u * small;
+    uint64_t word = (((((uint64_t)(uint32_t)disp << 8) | (mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu));
+    word = (word << (escape * 8u)) | (0x0fu & (0u - escape));
+    word = (word << (need * 8u)) | ((0x40u | rex_bits) & (0u - need));
+    memcpy(p, &word, 8);
+    cc->cp = p + need + escape + 2u + disp_bytes;
+}
+
+static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+{
+    if (__builtin_expect((uint32_t)((op & 0x0600u) != 0) | (uint32_t)((base & 7u) == 4u), 0))
+    {
+        tape_x_rb_slow(cc, op, reg, base, disp);
+    }
+    else
+    {
+        tape_x_rb_plain(cc, op, reg, base, disp);
+    }
+}
+
+static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t sym, int64_t addend, uint32_t type)
+{
+    uint8_t* p = tape_x_head(cc->cp, op, reg, 0, 0);
+    p[0] = (uint8_t)(((reg & 7u) << 3) | 5u);
+    memset(p + 1, 0, 4);
+    if (cc->dead == 0)
+    {
+        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, addend, type);
+    }
+    cc->cp = p + 5;
+}
+
+// op reg, m for an operand with an index register or one at a symbol.
+static __attribute__((noinline)) void tape_x_rm_slow(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+{
+    if (m->kind == TAPE_VALUE_IND)
+    {
+        const uint32_t index = m->index & 15u;
+        const uint32_t scale = (m->index >> 4) & 3u;
+        const uint32_t base = m->reg;
+        const int32_t disp = m->disp;
+        uint8_t* p = tape_x_head(cc->cp, op, reg, index, base);
+        const bool none = disp == 0 && (base & 7u) != 5u;
+        const bool small = disp == (int32_t)(int8_t)disp;
+        const uint32_t mod = none ? 0u : (small ? 1u : 2u);
+        p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u);
+        p[1] = (uint8_t)((scale << 6) | ((index & 7u) << 3) | (base & 7u));
+        memcpy(p + 2, &disp, 4);
+        cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
+    }
+    else
+    {
+        tape_x_global(cc, op, reg, m->sym, (int64_t)m->disp - 4 - (int64_t)tail, R_X86_64_PC32);
+    }
+}
+
+// op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
+// which a pc-relative operand's addend needs.
+// An operand that isn't a local or an indirect object without an index, or an instruction tape_x_rb_plain doesn't
+// build.
+static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+{
+    if ((m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND) && m->index == 0)
+    {
+        tape_x_rb_slow(cc, op, reg, m->reg, m->disp);
+    }
+    else
+    {
+        tape_x_rm_slow(cc, op, reg, m, tail);
+    }
+}
+
+static inline void tape_x_rm(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+{
+    // A local is the object at [rbp + disp] and carries rbp as its register, so it and an object through a
+    // pointer are one case here. Everything that sends an operand the other way is gathered into one word and
+    // tested once: which kind an operand is, and whether its base is rsp or r12, follow no pattern a jump for each
+    // could learn (five jumps here were 20 K of a compile's mispredicted branches).
+    const uint32_t kind_other = ((((1u << TAPE_VALUE_LOCAL) | (1u << TAPE_VALUE_IND)) >> m->kind) & 1u) ^ 1u;
+    const uint32_t base_other = ((((uint32_t)m->reg & 7u) ^ 4u) - 1u) >> 31;
+    const uint32_t other = kind_other | (uint32_t)m->index | (op & 0x0600u) | base_other;
+    if (__builtin_expect(other == 0, 1))
+    {
+        tape_x_rb_plain(cc, op, reg, m->reg, m->disp);
+    }
+    else
+    {
+        tape_x_rm_other(cc, op, reg, m, tail);
+    }
+}
+
+static inline void tape_x_byte(TapeCC* cc, uint32_t byte)
+{
+    cc->cp[0] = (uint8_t)byte;
+    cc->cp += 1;
+}
+
+static inline void tape_x_imm8(TapeCC* cc, int32_t value)
+{
+    cc->cp[0] = (uint8_t)value;
+    cc->cp += 1;
+}
+
+static inline void tape_x_imm32(TapeCC* cc, int32_t value)
+{
+    memcpy(cc->cp, &value, 4);
+    cc->cp += 4;
+}
+
+// mov reg, imm: the shortest of xor, the 32-bit move, the sign-extended one and the 64-bit one. Flags are kept
+// (no xor) where `keep_flags`.
+static void tape_x_mov_ri(TapeCC* cc, uint32_t reg, int64_t value, bool keep_flags)
+{
+    if (value == 0 && !keep_flags)
+    {
+        tape_x_rr(cc, 0x31, reg, reg);
+    }
+    else if (value == (int64_t)(uint32_t)value)
+    {
+        uint8_t* p = cc->cp;
+        p[0] = 0x41;
+        p += reg >> 3;
+        p[0] = (uint8_t)(0xb8u | (reg & 7u));
+        const uint32_t low = (uint32_t)value;
+        memcpy(p + 1, &low, 4);
+        cc->cp = p + 5;
+    }
+    else if (value == (int64_t)(int32_t)value)
+    {
+        tape_x_rr(cc, 0xc7 | BUSTER_TAPE_X_W, 0, reg);
+        tape_x_imm32(cc, (int32_t)value);
+    }
+    else
+    {
+        uint8_t* p = cc->cp;
+        p[0] = (uint8_t)(0x48u | (reg >> 3));
+        p[1] = (uint8_t)(0xb8u | (reg & 7u));
+        memcpy(p + 2, &value, 8);
+        cc->cp = p + 10;
+    }
+}
+
+// The eight arithmetic operations that share an encoding, by their number in it.
+enum
+{
+    TAPE_ALU_ADD = 0,
+    TAPE_ALU_OR = 1,
+    TAPE_ALU_AND = 4,
+    TAPE_ALU_SUB = 5,
+    TAPE_ALU_XOR = 6,
+    TAPE_ALU_CMP = 7
+};
+
+// op reg, imm (32 or, with `wide`, 64 bits; the immediate fits 32 signed bits).
+static inline void tape_x_alu_ri(TapeCC* cc, uint32_t alu, uint32_t reg, int32_t value, bool wide)
+{
+    const bool small = value == (int32_t)(int8_t)value;
+    tape_x_rr(cc, (small ? 0x83u : 0x81u) | (wide ? BUSTER_TAPE_X_W : 0u), alu, reg);
+    memcpy(cc->cp, &value, 4);
+    cc->cp += small ? 1 : 4;
+}
+
+// op m, imm for an operand of `size` bytes.
+static inline void tape_x_alu_mi(TapeCC* cc, uint32_t alu, const TapeValue* m, int32_t value, uint32_t size)
+{
+    const bool small = size == 1u || value == (int32_t)(int8_t)value;
+    const uint32_t width = size == 8u ? BUSTER_TAPE_X_W : (size == 2u ? BUSTER_TAPE_X_66 : 0u);
+    const uint32_t tail = size == 1u || small ? 1u : (size == 2u ? 2u : 4u);
+    tape_x_rm(cc, (size == 1u ? 0x80u : (small ? 0x83u : 0x81u)) | width, alu, m, tail);
+    memcpy(cc->cp, &value, 4);
+    cc->cp += tail;
+}
+
+// mov m, imm for an operand of `size` bytes (the immediate fits 32 signed bits).
+static inline void tape_x_mov_mi(TapeCC* cc, const TapeValue* m, int32_t value, uint32_t size)
+{
+    const uint32_t width = size == 8u ? BUSTER_TAPE_X_W : (size == 2u ? BUSTER_TAPE_X_66 : 0u);
+    const uint32_t tail = size == 1u ? 1u : (size == 2u ? 2u : 4u);
+    tape_x_rm(cc, (size == 1u ? 0xc6u : 0xc7u) | width, 0, m, tail);
+    memcpy(cc->cp, &value, 4);
+    cc->cp += tail;
+}
+
+// The load of a class from memory into a general register, and its store.
+static const uint16_t tape_x_load_ops[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_I8] = 0xbe | BUSTER_TAPE_X_0F,
+    [TAPE_CLASS_U8] = 0xb6 | BUSTER_TAPE_X_0F,
+    [TAPE_CLASS_BOOL] = 0xb6 | BUSTER_TAPE_X_0F,
+    [TAPE_CLASS_I16] = 0xbf | BUSTER_TAPE_X_0F,
+    [TAPE_CLASS_U16] = 0xb7 | BUSTER_TAPE_X_0F,
+    [TAPE_CLASS_I32] = 0x8b,
+    [TAPE_CLASS_U32] = 0x8b,
+    [TAPE_CLASS_I64] = 0x8b | BUSTER_TAPE_X_W,
+    [TAPE_CLASS_U64] = 0x8b | BUSTER_TAPE_X_W,
+    [TAPE_CLASS_PTR] = 0x8b | BUSTER_TAPE_X_W,
+    [TAPE_CLASS_F32] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3,
+    [TAPE_CLASS_F64] = 0x10 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2,
+};
+
+static const uint16_t tape_x_store_ops[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_I8] = 0x88 | BUSTER_TAPE_X_BYTE,
+    [TAPE_CLASS_U8] = 0x88 | BUSTER_TAPE_X_BYTE,
+    [TAPE_CLASS_BOOL] = 0x88 | BUSTER_TAPE_X_BYTE,
+    [TAPE_CLASS_I16] = 0x89 | BUSTER_TAPE_X_66,
+    [TAPE_CLASS_U16] = 0x89 | BUSTER_TAPE_X_66,
+    [TAPE_CLASS_I32] = 0x89,
+    [TAPE_CLASS_U32] = 0x89,
+    [TAPE_CLASS_I64] = 0x89 | BUSTER_TAPE_X_W,
+    [TAPE_CLASS_U64] = 0x89 | BUSTER_TAPE_X_W,
+    [TAPE_CLASS_PTR] = 0x89 | BUSTER_TAPE_X_W,
+    [TAPE_CLASS_F32] = 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3,
+    [TAPE_CLASS_F64] = 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2,
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Jumps. A forward jump's rel32 field holds the offset of the chain's next one until its target is known.
+
+static inline uint32_t tape_cc_jump(TapeCC* cc, uint32_t chain)
+{
+    uint8_t* const p = cc->cp;
+    p[0] = 0xe9;
+    memcpy(p + 1, &chain, 4);
+    cc->cp = p + 5;
+    return (uint32_t)(p + 1 - cc->text);
+}
+
+static inline uint32_t tape_cc_jump_if(TapeCC* cc, uint32_t condition, uint32_t chain)
+{
+    uint8_t* const p = cc->cp;
+    p[0] = 0x0f;
+    p[1] = (uint8_t)(0x80u | condition);
+    memcpy(p + 2, &chain, 4);
+    cc->cp = p + 6;
+    return (uint32_t)(p + 2 - cc->text);
+}
+
+static inline void tape_cc_patch_chain(TapeCC* cc, uint32_t chain, uint32_t target)
+{
+    uint8_t* const text = cc->text;
+    uint32_t at = chain;
+    while (at != 0)
+    {
+        uint32_t next;
+        memcpy(&next, text + at, 4);
+        const int32_t rel = (int32_t)(target - (at + 4u));
+        memcpy(text + at, &rel, 4);
+        at = next;
+    }
+}
+
+// Two chains as one: the second's end linked to the first's head.
+static inline uint32_t tape_cc_join_chains(TapeCC* cc, uint32_t first, uint32_t second)
+{
+    uint32_t result = first;
+    if (second != 0)
+    {
+        result = second;
+        if (first != 0)
+        {
+            uint8_t* const text = cc->text;
+            uint32_t at = second;
+            uint32_t next;
+            memcpy(&next, text + at, 4);
+            while (next != 0)
+            {
+                at = next;
+                memcpy(&next, text + at, 4);
+            }
+            memcpy(text + at, &first, 4);
+        }
+    }
+    return result;
+}
+
+// A jump back to a known place: two bytes where it is near.
+static inline void tape_cc_jump_back(TapeCC* cc, uint32_t target)
+{
+    const int64_t near = (int64_t)target - ((int64_t)tape_cc_here(cc) + 2);
+    if (near >= -128)
+    {
+        cc->cp[0] = 0xeb;
+        cc->cp[1] = (uint8_t)near;
+        cc->cp += 2;
+    }
+    else
+    {
+        const int32_t rel = (int32_t)(near - 3);
+        cc->cp[0] = 0xe9;
+        memcpy(cc->cp + 1, &rel, 4);
+        cc->cp += 5;
+    }
+}
+
+static inline void tape_cc_jump_back_if(TapeCC* cc, uint32_t condition, uint32_t target)
+{
+    const int64_t near = (int64_t)target - ((int64_t)tape_cc_here(cc) + 2);
+    if (near >= -128)
+    {
+        cc->cp[0] = (uint8_t)(0x70u | condition);
+        cc->cp[1] = (uint8_t)near;
+        cc->cp += 2;
+    }
+    else
+    {
+        const int32_t rel = (int32_t)(near - 4);
+        cc->cp[0] = 0x0f;
+        cc->cp[1] = (uint8_t)(0x80u | condition);
+        memcpy(cc->cp + 2, &rel, 4);
+        cc->cp += 6;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The temporaries' registers.
+
+static inline int32_t tape_cc_temp_slot(TapeCC* cc, uint32_t size, uint32_t align)
+{
+    const int32_t at = (int32_t)(((uint32_t)cc->temps + size + align - 1u) & ~(align - 1u));
+    cc->temps = at;
+    if (at > cc->frame_max)
+    {
+        cc->frame_max = at;
+    }
+    return -at;
+}
+
+// A value's general registers marked free (rbp, a local array's base under an index, is no temporary).
+static inline void tape_cc_release_registers(TapeCC* cc, const TapeValue* v)
+{
+    if (((BUSTER_TAPE_KINDS_GP >> v->kind) & 1u) != 0)
+    {
+        uint32_t freed = 1u << v->reg;
+        if (v->index != 0)
+        {
+            freed |= 1u << (v->index & 15u);
+        }
+        cc->gp_free |= freed & BUSTER_TAPE_GP_TEMPS;
+    }
+}
+
+// An indirect value's address in one register: the index folded in.
+static void tape_cc_collapse(TapeCC* cc, TapeValue* v)
+{
+    if (v->index != 0)
+    {
+        const uint32_t index = v->index & 15u;
+        const uint32_t to = v->reg == TAPE_RBP ? index : v->reg;
+        tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, to, v, 0);
+        if (to != index)
+        {
+            cc->gp_free |= 1u << index;
+        }
+        v->reg = (uint8_t)to;
+        v->index = 0;
+        v->disp = 0;
+    }
+}
+
+// The value at `v` leaves its general register(s) for a frame slot: a REG becomes a LOCAL temporary, an address or
+// an indirect object its slot's.
+static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue* v)
+{
+    if (cc->dead != 0)
+    {
+        // Code that isn't kept can't move a value the kept code made: its registers are just lent, and
+        // tape_cc_dead_leave restores them.
+        tape_cc_release_registers(cc, v);
+        return;
+    }
+    if (v->kind == TAPE_VALUE_IND)
+    {
+        // The address in one register first.
+        tape_cc_collapse(cc, v);
+    }
+    const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
+    tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, TAPE_RBP, slot);
+    cc->gp_free |= 1u << v->reg;
+    if (v->kind == TAPE_VALUE_REG)
+    {
+        v->kind = TAPE_VALUE_LOCAL;
+        v->reg = TAPE_RBP;
+        v->disp = slot;
+        v->sym = 0;
+    }
+    else if (v->kind == TAPE_VALUE_IND)
+    {
+        v->kind = TAPE_VALUE_IND_SLOT;
+        v->sym = (uint32_t)slot;
+    }
+    else
+    {
+        // REG_DISP: the sum, kept as a pointer value.
+        const int32_t disp = v->disp;
+        v->kind = TAPE_VALUE_LOCAL;
+        v->reg = TAPE_RBP;
+        v->disp = slot;
+        v->sym = 0;
+        if (disp != 0)
+        {
+            const TapeValue m = *v;
+            tape_x_alu_mi(cc, TAPE_ALU_ADD, &m, disp, 8);
+        }
+    }
+}
+
+static __attribute__((noinline)) void tape_cc_spill_xmm_value(TapeCC* cc, TapeValue* v)
+{
+    if (cc->dead != 0)
+    {
+        cc->xmm_free |= 1u << v->reg;
+        return;
+    }
+    const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
+    tape_x_rb(cc, 0x11 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F2, v->reg, TAPE_RBP, slot);
+    cc->xmm_free |= 1u << v->reg;
+    v->kind = TAPE_VALUE_LOCAL;
+    v->reg = TAPE_RBP;
+    v->disp = slot;
+    v->sym = 0;
+}
+
+// The lowest value of the expression that holds a general register leaves it.
+static __attribute__((noinline)) void tape_cc_spill_one(TapeCC* cc)
+{
+    bool found = false;
+    for (TapeValue* v = cc->values; v <= cc->vtop && !found; v += 1)
+    {
+        if (((BUSTER_TAPE_KINDS_GP >> v->kind) & 1u) != 0)
+        {
+            tape_cc_spill_value(cc, v);
+            found = true;
+        }
+    }
+    if (!found)
+    {
+        tape_cc_bail(cc, "an expression needs more registers than the temporaries");
+        cc->gp_free = BUSTER_TAPE_GP_TEMPS;
+    }
+}
+
+// Every value from `from` to the top leaves the caller-saved registers (before a call).
+static void tape_cc_spill_all(TapeCC* cc, TapeValue* from, const TapeValue* to)
+{
+    for (TapeValue* v = from; v <= to; v += 1)
+    {
+        if (((BUSTER_TAPE_KINDS_GP >> v->kind) & 1u) != 0)
+        {
+            tape_cc_spill_value(cc, v);
+        }
+        else if (v->kind == TAPE_VALUE_XMM)
+        {
+            tape_cc_spill_xmm_value(cc, v);
+        }
+    }
+}
+
+// A free general register, in an order that leaves the first arguments' registers for last.
+static inline uint32_t tape_cc_gp_alloc(TapeCC* cc)
+{
+    static const uint8_t order[8] = { TAPE_RAX, TAPE_R10, TAPE_R9, TAPE_R8, TAPE_RCX, TAPE_RDX, TAPE_RSI, TAPE_RDI };
+    if (__builtin_expect(cc->gp_free == 0, 0))
+    {
+        tape_cc_spill_one(cc);
+    }
+    const uint32_t free_mask = cc->gp_free;
+    uint32_t reg = TAPE_RAX;
+    for (uint32_t i = 0; i < 8; i += 1)
+    {
+        if ((free_mask >> order[i]) & 1u)
+        {
+            reg = order[i];
+            break;
+        }
+    }
+    cc->gp_free = free_mask & ~(1u << reg);
+    return reg;
+}
+
+static inline uint32_t tape_cc_xmm_alloc(TapeCC* cc)
+{
+    if (__builtin_expect(cc->xmm_free == 0, 0))
+    {
+        bool found = false;
+        for (TapeValue* v = cc->values; v <= cc->vtop && !found; v += 1)
+        {
+            if (v->kind == TAPE_VALUE_XMM)
+            {
+                tape_cc_spill_xmm_value(cc, v);
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            tape_cc_bail(cc, "an expression needs more vector registers than there are");
+            cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
+        }
+    }
+    // The high registers first: the low ones are the arguments'.
+    const uint32_t reg = 31u - (uint32_t)__builtin_clz(cc->xmm_free);
+    cc->xmm_free &= ~(1u << reg);
+    return reg;
+}
+
+// A value's registers are free again.
+static inline void tape_cc_release(TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t kind = v->kind;
+    if (((BUSTER_TAPE_KINDS_GP >> kind) & 1u) != 0)
+    {
+        // rbp, a local array's base under an index, is no temporary: the mask keeps it out.
+        uint32_t freed = 1u << v->reg;
+        if (v->index != 0)
+        {
+            freed |= 1u << (v->index & 15u);
+        }
+        cc->gp_free |= freed & BUSTER_TAPE_GP_TEMPS;
+    }
+    else if (kind == TAPE_VALUE_XMM)
+    {
+        cc->xmm_free |= 1u << v->reg;
+    }
+}
+
+// The general register `reg` is wanted for itself (a shift's count, a division's halves, an argument): whatever
+// value of the expression holds it moves to another register or to a slot.
+static __attribute__((noinline)) void tape_cc_gp_evict(TapeCC* cc, uint32_t reg)
+{
+    if (cc->dead != 0)
+    {
+        cc->gp_free |= 1u << reg;
+    }
+    else if (((cc->gp_free >> reg) & 1u) == 0)
+    {
+        for (TapeValue* v = cc->values; v <= cc->vtop; v += 1)
+        {
+            if (((BUSTER_TAPE_KINDS_GP >> v->kind) & 1u) != 0)
+            {
+                if (v->reg == reg)
+                {
+                    if ((cc->gp_free & ~(1u << reg)) != 0)
+                    {
+                        const uint32_t to = tape_cc_gp_alloc(cc);
+                        tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, to, reg);
+                        v->reg = (uint8_t)to;
+                        cc->gp_free |= 1u << reg;
+                    }
+                    else
+                    {
+                        tape_cc_spill_value(cc, v);
+                    }
+                }
+                else if (v->kind == TAPE_VALUE_IND && v->index != 0 && (v->index & 15u) == reg)
+                {
+                    tape_cc_spill_value(cc, v);
+                }
+            }
+        }
+    }
+}
+
+// `reg` taken for a value: the caller has evicted it or knows it free.
+static inline void tape_cc_gp_take(TapeCC* cc, uint32_t reg)
+{
+    cc->gp_free &= ~(1u << reg);
+}
+
+#endif

@@ -1982,16 +1982,21 @@ static void check_init_designate(CheckInitWalker* walker, uint32_t* position, ui
         {
             uint32_t close = token + 1;
             uint32_t depth = 1;
+            // The parentheses open in the designator: a prototype's `...` in one (`[sizeof(int (*)(int, ...))]`, #3744)
+            // is no range's.
+            uint32_t groups = 0;
             uint32_t ellipsis = BUSTER_CHECK_NONE;
             while (close < end && depth != 0)
             {
                 const uint8_t inner = parser->tokens.kinds[close];
-                if (depth == 1 && inner == PARSE_KIND_ELLIPSIS)
+                if (depth == 1 && groups == 0 && inner == PARSE_KIND_ELLIPSIS)
                 {
                     ellipsis = close;
                 }
                 depth += inner == PARSE_KIND_L_SQUARE;
                 depth -= inner == PARSE_KIND_R_SQUARE;
+                groups += inner == PARSE_KIND_L_PAREN;
+                groups -= inner == PARSE_KIND_R_PAREN && groups != 0;
                 close += depth != 0;
             }
             uint64_t index = 0;

@@ -17,6 +17,13 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The cached-include classification fix and original regression fixtures for
+#3613 use the project default terms. Clang 23.1.4 at LLVM revision
+`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` is the external behavioral oracle;
+its `clang/lib/Lex/HeaderSearch.cpp` was consulted for the distinction between
+directory searches and absolute lookups. No upstream implementation or test
+fixture is imported.
+
 The diagnostic fix-it ownership and insertion-line renderer, generated-spelling
 excerpts, macro edit-boundary mapping, declaration-time initializer macro
 visibility, header/directive repairs, Unicode-name correction metadata,

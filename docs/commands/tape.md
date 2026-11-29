@@ -1,0 +1,90 @@
+# tape
+
+Run commands and resolve source paths from the repository root. Follow the
+[shared agent rules](../../AGENTS.md), including the 9700X lock and `cores`
+requirements. [Command index](README.md).
+
+## Module overview
+
+The tape path ([#3743](https://github.com/buster14a/buster/issues/3743)) is a
+second one-pass compiler for a plain `-c` of one C file, built for one core's
+throughput. [Its design, its measurements and what it does not do
+yet](../tape-path.md) are in its own document; this guide has the commands.
+
+- `src/buster/compiler/c_tape.c` is the unit and its entry,
+  `c_tape_try_compile` (`c_tape.h`), which takes the direct path's request
+  (`CDirectRequest`) and answers as `c_direct_try_compile` does: 0 with the
+  object written, 1 with nothing written for a unit it leaves, -1 for an
+  output error.
+- `c_tape_base.c` is the contract between the two halves: the token kinds, the
+  identifier table, the window of final tokens and `tape_refill`, and the
+  arena.
+- `c_tape_front.c` is the front: bytes to windows of final tokens (the block
+  lexer, names, directives, macros, includes).
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_values.c`, `c_tape_types.c`,
+  `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
+- `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
+
+## Compiling with it
+
+The path is opt-in: `--tape`, or `BUSTER_TAPE` set to anything but `0`, sends
+a plain `-c` there first. A unit it leaves goes on to the direct path and,
+behind that, the full pipeline, so the option never changes whether a unit
+compiles.
+
+```sh
+./build/compiler -c --tape file.c -o file.o
+BUSTER_TAPE=1 ./build/compiler -c file.c -o file.o
+readelf -p .comment file.o          # "buster tape" when the path wrote it
+BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
+```
+
+`BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
+each unit the path leaves. **The path prints no warnings yet**, and it accepts
+some programs the full pipeline rejects; it is not a default for that reason.
+`-MD` and its kin leave for the direct path.
+
+## `test-tape`
+
+```sh
+./build/compiler test-tape
+```
+
+- **Programs.** 44 small programs, each a `long run(long)`, are compiled by
+  the path with no predefined macros and no search directories, loaded in the
+  test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
+  `PC32` and `PLT32` relocations applied, the code's pages made executable)
+  and called. The expected results are frozen in `c_tape_test_cases.inc`: they
+  are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
+  each also run under clang's undefined-behaviour sanitizer when the table was
+  made. A new case needs its result from clang the same way. Two of them are
+  the front's macro plans and kept expansions (nested invocations that paste,
+  arguments that are macros, a name defined after an expansion was kept): each
+  check a plan's use makes was taken out in turn, and the program failed.
+- **Windows.** Every such object is compiled again with the front's windows at
+  {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
+  segment) and must be the same bytes: the generator may not depend on where
+  a window ends.
+- **A generated unit** of 1,500 functions in four shapes, some sixty thousand
+  tokens, crosses the windows of the path's own size; the test computes the
+  result `run` must give.
+- **Refusals.** Eleven units the path must leave (a syntax error, an
+  undeclared name, an `#error`, an unterminated comment or conditional, a
+  missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
+  type and others): it answers 1, names a reason, and no object exists
+  afterwards.
+
+Under MemorySanitizer the called program's result is unpoisoned: the generated
+code is not instrumented.
+
+## Measuring
+
+Timings come from the 9700X under the lock, from a Release build, as
+[the shared rules](../../AGENTS.md#sharing-the-9700x) say.
+`./build/compiler -c --tape --time-stages ...` prints the stages: the front's
+work happens inside the generator's pulls, so preprocessing and code
+generation are one stage there. The record's harness
+(`tape_main.c`, in [the measurement
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29))
+calls the entry in a loop with hardware counters and splits a profile between
+the front (`front_*`) and the generator (`tape_cc_*`, `tape_x_*`).
