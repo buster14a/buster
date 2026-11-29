@@ -438,9 +438,14 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
         const bool file_scope = !local && kind == C_BINDING_OBJECT;
         const bool main_file = !file_scope || check_input_in_main_file(reader, token);
         const bool const_variable = file_scope && check_input_type_const(reader->types, reader->declared_types[token]);
-        // An invalid declaration (#1447, a recovered parameter's) is never unused, as clang's ShouldDiagnoseUnusedDecl skips it.
-        const bool invalid_declaration = output->invalid_declarations != NULL && output->invalid_declarations[token] != 0;
-        bool declaration_used = invalid_declaration || (parameter || local || local_typedef ? used_tokens[token] != 0 : used[event] != 0);
+        // An invalid declaration (#1447, a recovered parameter's) is never unused, as clang's ShouldDiagnoseUnusedDecl skips it,
+        // but a parameter, which DiagnoseUnusedParameters gives of a valid function whatever its own validity (an incomplete
+        // one's, `int f(struct T t) { }`); an invalid function's are never unused (check_input_parameter_marks).
+        const bool invalid_declaration = !parameter && output->invalid_declarations != NULL && output->invalid_declarations[token] != 0;
+        // Nor is such a parameter's use a reference to it (clang builds no DeclRefExpr of an invalid declaration).
+        const bool invalid_parameter = parameter && output->invalid_declarations != NULL && output->invalid_declarations[token] != 0;
+        bool declaration_used = invalid_declaration ||
+                                (!invalid_parameter && (parameter || local || local_typedef ? used_tokens[token] != 0 : used[event] != 0));
         // A typedef's name in a declaration's specifiers is no use event: a later token of its scope that names it is a use.
         // Only a block's typedef no use event named asks, and only its scope's tokens are read.
         const uint32_t typedef_scope = local_typedef && !declaration_used ?

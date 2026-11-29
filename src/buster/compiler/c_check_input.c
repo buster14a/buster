@@ -8277,6 +8277,9 @@ struct CheckDeclaratorParameter
     uint8_t abi;
     uint32_t abi_token;
     uint32_t place;
+    // An incomplete type's tag's declaration as the list saw it, for a definition's error's note (#1447,
+    // check_input_declarator_end): a tag the list declared is no longer visible there.
+    uint32_t incomplete_tag;
     const CheckNoderefType* noderef;
     const CheckInputAttribute* nonnull;
     const CheckInputAttribute* nonnull_type;
@@ -9042,6 +9045,16 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
     function->parameter_last = index;
     function->parameter_count += 1;
     function->invalid_parameter |= frame->invalid_parameter;
+    parameters[index].incomplete_tag = BUSTER_CHECK_NONE;
+    if (__builtin_expect(!type_is_complete(reader->types, parameters[index].type), 0))
+    {
+        const TypeId plain = type_strip_aligned(reader->types, parameters[index].type);
+        const uint8_t plain_kind = type_kind(reader->types, plain);
+        const bool tagged = plain_kind == BUSTER_TYPE_KIND_STRUCT || plain_kind == BUSTER_TYPE_KIND_UNION || plain_kind == BUSTER_TYPE_KIND_ENUM;
+        const uint32_t tag_name = tagged ? reader->types->tags.name[reader->types->types.index[type_index(plain)]] : 0;
+        const uint32_t binding = tagged ? c_bindings_lookup(&reader->bindings, C_BINDING_TAG, tag_name) : 0;
+        parameters[index].incomplete_tag = binding != 0 ? reader->bindings.declaration[binding - 1] : BUSTER_CHECK_NONE;
+    }
     // Another parameter's name, or an enumeration constant's that the list declared, which
     // clang reports at the parameter (`int f(enum E { K } e, int K)`).
     const uint32_t identifier = frame->name != BUSTER_CHECK_NONE ? reader->parser->tokens.names[frame->name] : 0;
@@ -10353,18 +10366,52 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
     }
     const bool definition_next = run->cursor < reader->parser->tokens.count && reader->parser->tokens.kinds[run->cursor] == PARSE_KIND_L_BRACE;
     reader->declarator_no_prototype = complete && own != NULL && run->name != BUSTER_CHECK_NONE && !definition_next && !own->identifier_list ? run->name : BUSTER_CHECK_NONE;
-    const TypeId result = complete && captured && object_sizes && nonnulls ? run->result : 0;
-    if (complete && run->function_part != BUSTER_CHECK_NONE && reader->pp->options.language.standard < 2023 &&
-        run->cursor < reader->parser->tokens.count && reader->parser->tokens.kinds[run->cursor] == PARSE_KIND_L_BRACE)
+    TypeId result = complete && captured && object_sizes && nonnulls ? run->result : 0;
+    // A definition's parameters, in their order, as clang's CheckParmsForFunctionDef checks them once the body opens: an
+    // incomplete one's "variable has incomplete type" (#1447), its note at its tag's declaration as the list saw it, then
+    // the parameter invalid, its uses quiet, its function valid; and before C23 a missing name's -Wc23-extensions. Both
+    // complete at the body's `{`, where each parameter's suborders keep them in that order.
+    if (complete && run->function_part != BUSTER_CHECK_NONE && definition_next)
     {
         const CheckDeclaratorPart* function = run->parts + run->function_part;
-        for (uint32_t parameter = function->parameter_first; parameter != BUSTER_CHECK_NONE; parameter = run->parameters[parameter].next)
+        const bool before_c23 = reader->pp->options.language.standard < 2023;
+        uint64_t order = 0;
+        for (uint32_t parameter = function->parameter_first; result != 0 && parameter != BUSTER_CHECK_NONE; parameter = run->parameters[parameter].next)
         {
-            const uint32_t token = run->parameters[parameter].missing_name;
-            if (token != BUSTER_CHECK_NONE)
+            const CheckDeclaratorParameter* record = run->parameters + parameter;
+            const uint32_t token = record->missing_name;
+            order += 2;
+            if (__builtin_expect(!type_is_complete(reader->types, record->type), 0))
             {
-                check_input_warning(reader, CHECK_WARNING_ID_C23_PARAMETER, CHECK_WARNING_EVENT_C23_PARAMETER, token,
-                                    CHECK_WARNING_COMPLETE_AT_TOKEN, run->cursor);
+                const uint32_t before = reader->output->report_count;
+                check_input_incomplete_variable(reader, record->place, record->type);
+                if (reader->output->report_count == before + 1)
+                {
+                    CheckInputReport* report = reader->output->reports + before;
+                    report->completion = run->cursor;
+                    report->suborder = order - 1;
+                    report->note_token = record->incomplete_tag != BUSTER_CHECK_NONE ? record->incomplete_tag : report->note_token;
+                }
+                const bool recovered = check_input_variable_recover(reader, before, false);
+                if (recovered && token == BUSTER_CHECK_NONE)
+                {
+                    check_input_invalid_declare(reader, record->place);
+                }
+                result = recovered ? result : 0;
+            }
+            if (before_c23 && token != BUSTER_CHECK_NONE)
+            {
+                const CheckWarningEvent event = {
+                    .id = CHECK_WARNING_ID_C23_PARAMETER,
+                    .kind = CHECK_WARNING_EVENT_C23_PARAMETER,
+                    .token = token,
+                    .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+                    .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+                    .completion = run->cursor,
+                    .suborder = order,
+                    .payload = { .token = BUSTER_CHECK_WARNING_NO_SOURCE },
+                };
+                check_input_warning_event(reader, &event, NULL, 0);
             }
         }
     }
@@ -13518,12 +13565,25 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     {
                         check_input_report(reader, name, CHECK_INPUT_DECLARATION);
                     }
+                    // An incomplete parameter is clang's CheckParmsForFunctionDef's error (#1447), "variable has incomplete
+                    // type", each one's, as the body opens: the parameter is invalid, its uses quiet, and its function
+                    // stays valid, so it can be unused. A prototype's are check_input_declarator_end's, invalid here.
                     for (uint32_t parameter = parameters; valid && parameter != BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
                     {
-                        valid = type_is_complete(reader->types, reader->declared_types[parameter]);
-                        if (!valid)
+                        if (__builtin_expect(!type_is_complete(reader->types, reader->declared_types[parameter]) &&
+                                             (reader->output->invalid_declarations == NULL || reader->output->invalid_declarations[parameter] == 0), 0))
                         {
-                            check_input_report(reader, parameter, CHECK_INPUT_DECLARATION);
+                            const uint32_t before = reader->output->report_count;
+                            check_input_incomplete_variable(reader, parameter, reader->declared_types[parameter]);
+                            if (reader->output->report_count == before + 1)
+                            {
+                                reader->output->reports[before].completion = i;
+                            }
+                            valid = check_input_variable_recover(reader, before, false);
+                            if (valid)
+                            {
+                                check_input_invalid_declare(reader, parameter);
+                            }
                         }
                     }
                 }

@@ -3233,8 +3233,9 @@ static bool check_driver_parameter_declarator_error(const CheckInputReport* repo
 // dropped specifier's (check_input_specifiers_recover), a kept unevaluated literal's escape, or a misplaced attribute
 // list's that the tag's declaration reads past (#2468: `struct U [[gnu::aligned(8)]] { … }`), whose declaration a later
 // constant may read. A rejected unit's rounds read past it (check_driver_rejected_common). So they do a recovered
-// parameter's (#1447): a `void` one's, an `int` in its place, and its own declarator's error or its name's redefinition,
-// which leave the function bound and invalid, its body read as clang reads it (check_driver_error_scoped's `declarator`).
+// parameter's (#1447): a `void` one's, an `int` in its place, an incomplete one's in a definition, and its own declarator's
+// error or its name's redefinition, which leave the function bound and invalid, its body read as clang reads it
+// (check_driver_error_scoped's `declarator`).
 static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3245,7 +3246,8 @@ static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInp
     const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT;
     const bool void_parameter = message == CHECK_INPUT_VOID_PARAMETER_NAMED || message == CHECK_INPUT_VOID_PARAMETER_ONLY ||
                                 message == CHECK_INPUT_VOID_PARAMETER_QUALIFIED;
-    const bool parameter = void_parameter || (check_driver_parameter_declarator_error(report) && check_driver_in_parameters(parser, report->token));
+    const bool incomplete = message == CHECK_INPUT_INCOMPLETE_OBJECT;
+    const bool parameter = void_parameter || ((check_driver_parameter_declarator_error(report) || incomplete) && check_driver_in_parameters(parser, report->token));
     return report->recovered && (specifier || list || name || literal || parameter || check_input_attribute_recoverable(report));
 }
 

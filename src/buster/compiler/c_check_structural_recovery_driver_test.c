@@ -221,6 +221,21 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "int d4(int (*fp)(void x)) { int z4; return 0; }\n"
         "int d5(int (*fp)(int, void)) { int z5; return fp(1, 2); }\n"
         "int (*d6(void x))(int) { int z6; return 0; }\n",
+        // A definition's incomplete parameter (#1447): clang's CheckParmsForFunctionDef's "variable has incomplete type"
+        // as the body opens, after the list's -Wvisibility, its note at the tag's declaration (the list's own too), each
+        // parameter's error before its missing name's -Wc23-extensions; the parameter is invalid and its uses are no
+        // references, its function valid, so it can be unused. One the list completes isn't.
+        "struct W;\n"
+        "typedef struct W TW;\n"
+        "int q(struct W w, struct W) { return 0; }\n"
+        "int r(int, struct X) { return 0; }\n"
+        "int s(TW t, int y) { int z; return y << 40; }\n"
+        "int u(TW) { return 0; }\n"
+        "int v(struct Y *p, struct Y y) { return p != 0; }\n"
+        "int w(struct Z { int a; } *p, struct Z z) { return z.a + p->a; }\n"
+        "int x(struct T t) { return t.a; }\n"
+        "struct S { int a; } g;\n"
+        "int calls(void) { int unused; return g.b; }\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };
