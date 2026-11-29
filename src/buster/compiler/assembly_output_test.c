@@ -414,7 +414,7 @@ static bool assembly_test_against_as(AssemblyTest* test, const char* name, const
     snprintf(errors_path, sizeof(errors_path), "%s/%s.as.err", test->directory, name);
     unlink(object_path);
     bool passed = object_write_file(source_path, text, length) == OBJECT_ERROR_NONE && oracle_epoch_file(source_path);
-    char* arguments[] = { "as", "--64", "-o", object_path, source_path, 0 };
+    char* arguments[] = { "as", "--64", "--nocompress-debug-sections", "-o", object_path, source_path, 0 };
     passed = passed && asm_test_tool(arguments, object_path, output_path, errors_path) == 0;
     if (!passed)
     {
@@ -1401,7 +1401,7 @@ static void assembly_test_forms(AssemblyTest* test, uint32_t variants)
             snprintf(errors_path, sizeof(errors_path), "%s/forms.err", test->directory);
             unlink(object_path);
             const bool written = object_write_file(source_path, result.bytes, result.length) == OBJECT_ERROR_NONE && oracle_epoch_file(source_path);
-            char* tool[] = { "as", "--64", "-o", object_path, source_path, 0 };
+            char* tool[] = { "as", "--64", "--nocompress-debug-sections", "-o", object_path, source_path, 0 };
             const bool assembled = written && asm_test_tool(tool, object_path, output_path, errors_path) == 0;
             if (pass == 0 && !assembled)
             {
@@ -1578,7 +1578,7 @@ static bool assembly_test_c_program(AssemblyTest* test, const char* compiler, co
     char* object[24];
     assembly_test_compile_arguments(test, assembly, compiler, tier1, "-S", text_path, source);
     assembly_test_compile_arguments(test, object, compiler, tier1, "-c", object_path, source);
-    char* assembler[] = { "as", "--64", "-o", reassembled_path, text_path, 0 };
+    char* assembler[] = { "as", "--64", "--nocompress-debug-sections", "-o", reassembled_path, text_path, 0 };
     char* buster[] = { (char*)compiler, "assemble", "-o", reassembled_path, text_path, 0 };
     // (Some of the programs call libm's functions, which the direct path's C link brings and an object's link names.)
     char* link[] = { (char*)compiler, "-o", program_path, reassembled_path, "-lm", 0 };
@@ -1677,7 +1677,7 @@ static bool assembly_test_compare(AssemblyTest* test, const char* compiler, cons
     char* object[24];
     assembly_test_compile_arguments(test, assembly, compiler, tier1, "-S", text_path, source);
     assembly_test_compile_arguments(test, object, compiler, tier1, "-c", object_path, source);
-    char* assembler[] = { "as", "--64", "-o", reassembled_path, text_path, 0 };
+    char* assembler[] = { "as", "--64", "--nocompress-debug-sections", "-o", reassembled_path, text_path, 0 };
     unlink(reassembled_path);
     bool passed = object_test_run(assembly, output_path, errors_path) == 0;
     snprintf(error, error_size, "-S failed (see %s)", errors_path);
