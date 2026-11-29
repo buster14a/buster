@@ -27,14 +27,34 @@
 // ---------------------------------------------------------------------------------------------------------------------
 // The window.
 
+#define BUSTER_TAPE_WINDOW_PAIRS_MAX (UINT32_C(1) << 24)
+
+static void tape_cc_pairs_of(const uint8_t* kinds, uint8_t* pairs, uint32_t count);
+
+// The window's pointers after the tape's window changed, with its tokens' pairs.
+static void tape_cc_window(TapeCC* cc)
+{
+    Tape* const tape = cc->tape;
+    cc->kinds = tape->kinds;
+    cc->data = tape->data;
+    cc->pairs = cc->window_pairs;
+    if (tape->count >= BUSTER_TAPE_WINDOW_PAIRS_MAX)
+    {
+        tape_cc_bail(cc, "a window of more tokens than the path's pairs hold");
+    }
+    else
+    {
+        tape_cc_pairs_of(tape->kinds, cc->window_pairs, tape->count);
+    }
+}
+
 // More tokens where cc->pos is at the window's end. Tokens from cc->hold on (or from pos) stay.
 static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
 {
     Tape* const tape = cc->tape;
     const uint32_t keep = cc->hold < cc->pos ? cc->hold : cc->pos;
     (void)tape_refill(tape, keep);
-    cc->kinds = tape->kinds;
-    cc->data = tape->data;
+    tape_cc_window(cc);
     cc->pos -= keep;
     if (cc->hold != UINT32_MAX)
     {

@@ -2524,11 +2524,33 @@ static const uint8_t tape_expr_leads[256] = {
     [TAPE_KW_CHOOSE_EXPR] = BUSTER_TAPE_LEAD_SINGLE + 4,
 };
 
-// An identifier's or a constant's follow counts; another token's doesn't.
-static const uint8_t tape_expr_lead_masks[256] = {
-    [TAPE_IDENT] = 0xff,
-    [TAPE_INT] = 0xff,
-};
+// Every token's operand case at once: pairs[i] is tape_expr_leads[kinds[i]], plus tape_expr_follows[kinds[i + 1]] where
+// the token is an identifier or a small constant (another token's follow doesn't count). 64 tokens a step: the two
+// tables' lookups are a permute each (a window's kinds are all below TAPE_FRONT_FIRST, 128), the identifiers and
+// constants a compare. The expression loop then jumps on one byte it loads, where it looked three tables up one after
+// another before its jump could resolve. `kinds` has BUSTER_TAPE_WINDOW_PAD bytes of TAPE_END after its `count`
+// tokens, and `pairs` room for 64 past them.
+_Static_assert(TAPE_FRONT_FIRST == 128, "a window's kinds index the two halves of a table by a permute");
+static void tape_cc_pairs_of(const uint8_t* kinds, uint8_t* pairs, uint32_t count)
+{
+    const __m512i leads_low = _mm512_loadu_si512(tape_expr_leads);
+    const __m512i leads_high = _mm512_loadu_si512(tape_expr_leads + 64);
+    const __m512i follows_low = _mm512_loadu_si512(tape_expr_follows);
+    const __m512i follows_high = _mm512_loadu_si512(tape_expr_follows + 64);
+    const __m512i kind_ident = _mm512_set1_epi8(TAPE_IDENT);
+    const __m512i kind_int = _mm512_set1_epi8(TAPE_INT);
+    for (uint32_t i = 0; i < count; i += 64)
+    {
+        const __m512i k0 = _mm512_loadu_si512(kinds + i);
+        const __m512i k1 = _mm512_loadu_si512(kinds + i + 1u);
+        const __m512i lead = _mm512_permutex2var_epi8(leads_low, k0, leads_high);
+        const __m512i follow = _mm512_permutex2var_epi8(follows_low, k1, follows_high);
+        const __mmask64 counted = _mm512_cmpeq_epi8_mask(k0, kind_ident) | _mm512_cmpeq_epi8_mask(k0, kind_int);
+        _mm512_storeu_si512(pairs + i, _mm512_mask_add_epi8(lead, counted, lead, follow));
+    }
+    // The window's end is its own case, whatever follows it.
+    pairs[count] = tape_expr_leads[TAPE_END];
+}
 
 #define BUSTER_TAPE_KINDS_PUSHABLE (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IMM) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL))
 
@@ -2564,6 +2586,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BASE, .prec = 0 });
     const TapeOp* const base = cc->otop;
     const uint8_t* kinds = cc->kinds;
+    const uint8_t* pairs = cc->pairs;
     const uint32_t* data = cc->data;
     uint32_t pos = cc->pos;
     TapeExprState state = TAPE_EXPR_OPERAND;
@@ -2574,6 +2597,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
             cc->pos = pos;
             state = tape_cc_special(cc, state == TAPE_EXPR_SPECIAL_CLOSE);
             kinds = cc->kinds;
+            pairs = cc->pairs;
             data = cc->data;
             pos = cc->pos;
         }
@@ -2581,9 +2605,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         // leaves the state as it is goes straight back to the jump (`continue`).
         while (state == TAPE_EXPR_OPERAND)
         {
-            const uint32_t k0 = kinds[pos];
-            const uint32_t k1 = kinds[pos + 1u];
-            switch (tape_expr_leads[k0] + (tape_expr_follows[k1] & tape_expr_lead_masks[k0]))
+            switch (pairs[pos])
             {
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_RPAREN:
                     tape_expr_push_ident(cc, data[pos]);
@@ -2629,12 +2651,12 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     break;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_ASSIGN:
                     tape_expr_push_ident(cc, data[pos]);
-                    tape_expr_assign(cc, k1);
+                    tape_expr_assign(cc, kinds[pos + 1u]);
                     pos += 2;
                     continue;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_BINARY:
                     tape_expr_push_ident(cc, data[pos]);
-                    tape_expr_binary(cc, k1);
+                    tape_expr_binary(cc, kinds[pos + 1u]);
                     pos += 2;
                     continue;
                 case BUSTER_TAPE_LEAD_IDENT + TAPE_FOLLOW_QUESTION:
@@ -2674,7 +2696,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     break;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_BINARY:
                     tape_expr_push_int(cc, data[pos]);
-                    tape_expr_binary(cc, k1);
+                    tape_expr_binary(cc, kinds[pos + 1u]);
                     pos += 2;
                     continue;
                 case BUSTER_TAPE_LEAD_INT + TAPE_FOLLOW_QUESTION:
@@ -2707,6 +2729,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                         state = TAPE_EXPR_END;
                     }
                     kinds = cc->kinds;
+                    pairs = cc->pairs;
                     data = cc->data;
                     pos = cc->pos;
                     break;
@@ -2714,6 +2737,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     cc->pos = pos;
                     tape_cc_refill(cc);
                     kinds = cc->kinds;
+                    pairs = cc->pairs;
                     data = cc->data;
                     pos = cc->pos;
                     break;
@@ -2722,11 +2746,12 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     cc->pos = pos + 1u;
                     tape_cc_open_paren(cc);
                     kinds = cc->kinds;
+                    pairs = cc->pairs;
                     data = cc->data;
                     pos = cc->pos;
                     break;
                 case BUSTER_TAPE_LEAD_SINGLE + 2:
-                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_UNARY, .prec = BUSTER_TAPE_PREC_UNARY, .token = (uint8_t)k0 });
+                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_UNARY, .prec = BUSTER_TAPE_PREC_UNARY, .token = kinds[pos] });
                     pos += 1;
                     continue;
                 case BUSTER_TAPE_LEAD_SINGLE + 3:
@@ -2745,8 +2770,9 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     break;
                 default:
                     cc->pos = pos;
-                    state = tape_cc_operand_slow(cc, k0);
+                    state = tape_cc_operand_slow(cc, kinds[pos]);
                     kinds = cc->kinds;
+                    pairs = cc->pairs;
                     data = cc->data;
                     pos = cc->pos;
                     break;
@@ -2775,6 +2801,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                         state = TAPE_EXPR_END;
                     }
                     kinds = cc->kinds;
+                    pairs = cc->pairs;
                     data = cc->data;
                     pos = cc->pos;
                     while ((kinds[pos] == TAPE_ARROW || kinds[pos] == TAPE_DOT) && kinds[pos + 1u] == TAPE_IDENT)
@@ -2852,6 +2879,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                         cc->pos = pos;
                         (void)tape_cc_peek(cc, 1);
                         kinds = cc->kinds;
+                        pairs = cc->pairs;
                         data = cc->data;
                         pos = cc->pos;
                     }
@@ -2865,6 +2893,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     cc->pos = pos;
                     tape_cc_refill(cc);
                     kinds = cc->kinds;
+                    pairs = cc->pairs;
                     data = cc->data;
                     pos = cc->pos;
                     break;

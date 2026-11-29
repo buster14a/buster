@@ -380,8 +380,11 @@ struct TapeCC
     // The window (tape_cc_refill reloads these).
     const uint8_t* kinds;
     const uint32_t* data;
+    const uint8_t* pairs;      // beside kinds: each token's case as an operand with the token after it (tape_cc_pairs_of)
     uint32_t pos;
     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
+    uint8_t* window_pairs;     // the tape's window's pairs, made at each refill
+    uint8_t* replay_pairs;     // the set-aside tokens' pairs
 
     // Code.
     uint8_t* cp;               // the next byte of code
