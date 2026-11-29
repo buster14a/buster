@@ -1412,6 +1412,28 @@ straight-line consumer's 0.43 M of it, and Lua's five scripts 21.85 M fewer
 `luaV_execute` −3.87 M. Without the returned-value rule, `memsys5Size` lost
 0.48 M; with it, no function loses more than 23 K.
 
+#### A phi operand's tie (#2553)
+
+A phi operand's definition is hinted to its phi (`phi_hints`), so the rule
+above, which ties a definition nothing else hints, skipped every phi operand.
+Where the phi's first range starts after the definition, as a join's does when
+the join is laid out after its arms, and `tier1_cfg_operand_targets` finds no
+phi after it with a range before the definition, that hint names no register
+there: the result took whatever register was free. `tier1_cfg_ties` now counts
+such a hint as none, and the tie names the dying operand's register.
+
+Lua's `op_arith` increments `pc` (a `TIER1_RULE_ADDRESS`, tied to its base
+since #2592) on its integer and floating paths before their join. Its fetch
+then reads `i` and increments `pc` again for the dispatch. The increments took
+whichever of `i`'s and `pc`'s registers was free first; from main `8e4d3287`
+to `c1d531dc1` that became `i`'s, and every arithmetic handler's dispatch swapped
+`pc` and `i` through `r11`. 126.6 M of `luaV_execute`'s 154.2 M tagged edge moves
+on the five scripts sat right before a handler's indirect jump. Each increment
+now adds in place, in the register the dispatch takes `pc` in.
+`test-tier1-cfg`'s phi-ties fixture is a diamond whose arms each define a value
+tied to a dying operand, joined by a phi after them; an untied control takes
+the free register.
+
 ### Recipes evicted before a read (#2618)
 
 A recipe often enters a block in a register its range's hint names and loses
