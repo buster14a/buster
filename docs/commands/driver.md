@@ -19,7 +19,7 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--tape` (and `BUSTER_TAPE` set to anything but `0`) sending a plain `-c` first to [the tape path](tape.md) (`c_tape.c`, tested by `./build/compiler test-tape`, #3743), which hands a unit it leaves to the direct path, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
   lowering every definition, referenced or not (#129's test option; `-c` and
@@ -255,6 +255,26 @@ anything the full pipeline diagnoses. Each default warning and error has a
 check that refuses the unit (but one, below), so a compile's standard error and
 exit status are the full pipeline's alone, and the direct path only writes the
 object sooner.
+
+The macro argument collector keeps tokens without their individual source
+lines. If a call crosses lines and an argument's prescan reaches `__LINE__`,
+including through another macro, the direct path leaves the unit to the full
+pipeline (#3718). A macro body's `__LINE__` still uses the closing parenthesis's
+line. Unexpanded arguments, stringization and a same-line prescan remain direct.
+The unused-argument shortcut checks fixed and variadic arity, including an empty
+parameter list (#3601). `tests/direct/macro-arguments/` records both refusals and
+the cases that stay direct; `test-direct` runs them across block placements and
+with both window and file-tail collection.
+
+The remaining parser-strictness cases from #3601 are runtime fixtures under
+`tests/direct/strict-types/` and `tests/direct/strict-semantics/`. They cover
+constant type names and declarators, `main` parameter types, aliases, address
+expressions, pointer casts and bit-field conversions. Member access preserves
+the record's `const` and `volatile` qualifiers, including nested members and
+array decay. `test-direct` requires malformed or diagnosed cases to leave before
+publishing an object, retains positive controls, and executes a program that
+reads qualified members and writes through their stored pointers.
+
 `BUSTER_TEST_DIRECT_BAILS=FILE` appends a line of the refusing rule and the
 input to FILE each time it refuses one (read on that fallback alone). The
 checks are written for [the compile's count](ci.md#the-compiles-count-before-the-merge):
@@ -399,7 +419,66 @@ enum's, a record's, one on a pointer's, an array's or a function's declarator)
 is the full pipeline's error or warning, or a type it doesn't model, and leaves
 where it is declared. An attribute after a bit-field's width (`int a : 3
 __attribute__((packed))`) was taken for another member's start, an int; it
-leaves.
+leaves. So does an `__int128` bit-field (#3587). Its 16-byte unit was read
+through 4 bytes, and from the unit's start for a member past its first 64 bits.
+A static initializer merged it through a `uint64_t`, overflowing the stack.
+
+Three of Lua 5.4.8's constructs kept 13 of its 34 units off the direct path
+(#3592); with them, 31 compile on it with its Makefile's flags but `-Wall
+-Wextra` and the host's glibc headers:
+- **Noreturn functions.** A function is noreturn where any declaration so far
+  says so: GNU's attribute, from the specifiers (every declarator's) or its own
+  declarator, or `_Noreturn` (`FastSym.is_noreturn`, as the full pipeline's
+  binder carries it to later declarations). A call of one by name, or of
+  `__builtin_unreachable`, that is its expression's whole (`f(args);`, the name
+  the expression's first token and a `;` after its `)`) ends the path
+  (`fast_cc_noreturn_statement` clears `cc->live`). The full pipeline's
+  warning CFG stops at any evaluated call that never returns, so this is its
+  narrower part: a cast's, `sizeof`'s, a conditional's or `&&`'s call, a
+  function pointer's, a shadowing parameter's and a typedef's noreturn keep the
+  path live. A noreturn definition's (Lua's `l_noret`, musl's `_Exit` and its
+  kin) `return`, reached or not, and an end that may be reached are
+  `-Winvalid-noreturn`, and leave; so does a definition without the attribute
+  after a declaration with it, which main's direct path compiled quietly where
+  the full pipeline warns. A non-void function's end past such a call is no
+  longer `-Wreturn-type`'s.
+- **A function pointer against `void *`** for `==` and `!=` (Lua's `f !=
+  NULL`): clang questions the pair only with `-pedantic`. A relational
+  comparison is `-Wcompare-distinct-pointer-types`, and a conditional's arms
+  `-Wpointer-type-mismatch` (`fast_cc_pointer_pair_valid`'s `FTOK_QUESTION`);
+  both leave.
+- **`__extension__` in a type name.** It is GNU's unary operator there, so
+  `(__extension__ (lua_CFunction)(p))`, Lua's `cast_func`, is a parenthesized
+  expression. `(__extension__ long) x`, `sizeof (__extension__ int)` and
+  `(__extension__ T) 1` are the full pipeline's "expected expression", which
+  main's direct path compiled as casts (`BUSTER_FTOK_TYPE_NAME_KEYWORDS`).
+  Before a block's declaration or a `for`'s first clause it is quiet
+  (`fast_cc_is_declaration_start`).
+
+Two more of Lua's units, `lbaselib.c` and `lstrlib.c`, compile on it since
+glibc's `tolower` and `toupper` do (#3592), so 33 of its 34 units do:
+- **glibc's `__tobody`.** Under `__OPTIMIZE__`, `<ctype.h>` makes `tolower`,
+  `toupper`, `tolower_l` and `toupper_l` a statement expression. A definition of
+  `__tobody` that is glibc's, token for token, takes as its body the
+  conditional expression it computes, made of its own tokens
+  (`fast_pp_tobody_body`): `((int) (sizeof (c) > 1 ? (__builtin_constant_p (c)
+  ? ((int) (c) < -128 || (int) (c) > 255 ? (int) (c) : (a)[(int) (c)]) : f args)
+  : (a)[(int) (c)]))`. Both conditions are constants, so the arm they select is
+  compiled and the others are checked as dead arms. `c` is evaluated once, by
+  that arm. A redefinition is still checked against the definition's text, and
+  any other body keeps its tokens, so a use of it leaves at its `({`.
+  `tolower(*p++)` still leaves: the increment is in `sizeof`'s operand.
+- **`__builtin_constant_p`'s operand** with a side effect is compiled without
+  code and gives 0, as the full pipeline and clang give
+  (`fast_cc_constant_p_effects`). A side effect means an increment, a decrement,
+  an assignment, a brace, or a call (a `(` after a name, a `]` or a `)` that
+  doesn't close a cast's type name). Main's direct path compiled the operand as
+  a call's argument, so `__builtin_constant_p(g())` called `g`. Any other
+  operand compiles as before.
+
+What keeps `lvm.c` off: its computed `goto` (`&&L_OP_MOVE` in its dispatch
+table), and a conditional of two enumerators passed to an enum parameter (a
+conditional's arms carry no enum).
 `if (x);` and `switch (x);` leave on any line. A loop's empty body (`for (...);`)
 is `-Wempty-body` only where the `;` is on the `)`'s line, the loop is a block's
 own statement and the next statement is a block or starts past the keyword's
@@ -422,24 +501,68 @@ it can't read, a conditional it can't judge and a statement an empty macro may
 start leave; a system header's loop and `-w` stay quiet. On the 9700X it adds
 42 K instructions to `sqlite3.c`'s 212 M, all in those 20 reads.
 
-A skipped group's text is passed 64 bytes at a time (`fast_pp_skip_inactive_in`),
-and a line splice there joins its lines as the full pipeline's reading does: a
-`#` after a splice starts a directive only where its line held nothing but
-blanks (or comments) before it, so `int x \` then `#else` is no directive and a
-lone `\` then `#else` is one, with `\r\n` and blanks between the backslash and
-its newline too. Its masks read it as a line's end; only where that would
-misread the line's first character (the text after the splice is a `#`, a
-comment or a backslash, or the splice or its blanks reach the block's end) is
-the splice an event, decided as a comment, a blank. A splice inside or right
-after a skipped directive's name, or between its `#` and its name, leaves where
-the name it makes is another conditional (`#el\` then `se`, `#\` then `endif`),
-and so does a UCN's backslash there. The blocks with no event take an inner
-loop of their own, so that the decisions' code and calls don't take its
-registers: sqlite3.c's skips went from 8.16 M instructions to 7.44 M on the
-9700X with the splices read. A block comment between a skipped directive's `#`
-and its name leaves where a conditional's name follows it (`#/**/else`): `/`
-has a character class of its own, so the name test that each skipped
-directive makes already takes it, and the comment is read in a cold helper.
+A skipped group is a walk along the list of directive lines that the front's
+first pass leaves ([#3703](https://github.com/buster14a/buster/issues/3703)'s
+step 3; `fast_pp_skip_group`, `FastScan`): the scan reads the text 64 bytes a
+block and settles where comments and literals are and which `#` are the first
+of their lines, and the walk reads nothing of the group but each directive's
+name. A line splice joins its lines as the full pipeline's reading does: a `#`
+after a splice starts a directive only where its line held nothing but blanks
+(or comments) before it, so `int x \` then `#else` is no directive and a lone
+`\` then `#else` is one, with `\r\n` and blanks between the backslash and its
+newline too (the list takes a backslash right before the newline; the walk
+checks the line before a `#` for the splices with blanks). A literal that a
+splice carries on hides its next line (a comment's start there is none). A
+splice inside or right after a skipped conditional's name, or between its `#`
+and its name, leaves where the name it makes is another conditional (`#el\`
+then `se`, `#\` then `endif`), and so do a UCN's backslash outside comments
+and literals, a raw string literal and a block comment between a `#` and a
+conditional's name (`#/**/else`). A directive whose name starts with another
+letter than `i` or `e` is no conditional and is passed by that letter. C23: an
+apostrophe after a name's or a number's character that may be a digit
+separator leaves only where the rest of its line holds what one of the two
+readings hides in a literal (a comment's start, a UCN, a raw string's quote).
+
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
+
+A list's separators and closers are the full pipeline's (#3601). A sweep that
+deleted or duplicated one token at a time in the 515 C files under `tests/`
+and c-testsuite's that the direct path compiles (up to 400 mutants a file,
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/direct-mutants-3601-2026-11-28))
+found the direct path compiling mutants the full pipeline refuses, and one it
+never finished: a member list whose last declarator a `}` follows looped
+without reading a token. Each list now ends where C's does. A member's, a
+declaration's, a `for` clause's and a parameter list's declarators end at a
+`,` or the list's end, and a declarator follows each `,`; enumerators do the
+same. An initializer's element follows the list's `{`, a `,` or a
+designator's `=`, and a braced scalar's `}` closes it. An attribute's name
+follows `((` or a `,`, a `for`'s step ends at its `)`, a function pointer
+parameter's group closes after its name, and a type name's declarator names
+nothing. A specifier list's named types (a typedef's name, a tag, `__int128`,
+`__builtin_va_list`) are counted as its keywords are, and a pointer's
+qualifier given twice is `-Wduplicate-decl-specifier`. An initializer that
+reaches a flexible array member leaves: it is an error in a block, and a
+static object it lengthens lost its elements on main's direct path (a 4-byte
+object where the full pipeline writes 12). Run again on this change, the
+sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
+#3601 lists them.
+
+A line's first `#` among a function-like macro call's arguments starts a
+directive there (#3717). C leaves it undefined; the full pipeline acts on it
+before the call ends, or refuses it (`#include`, `#pragma`, `#embed`), so the
+unit leaves. The parentheses' skipper of a body that names no parameter
+(`testcase`, `assert` under `NDEBUG`) gives up at any `#`, and the expansion
+engine's reader of the arguments refuses one that starts a line. A window ends
+at such a `#`, so the window's bulk arguments never hold one, and the identity
+wrapper (`ALWAYS(x)`, whose `(x)` the window gives) is taken only where the
+window holds its `)`. Before, an unused or stringified argument read the
+directive as tokens and a wrapper's acted on it mid-call, each a different
+object from the full pipeline's (#3703's spine census found it; no corpus unit
+has such a call).
 
 `./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
 DIRECTORY...` compiles every C file under the directories with this

@@ -95,6 +95,11 @@ typedef enum FastSecId
 // ---------------------------------------------------------------------------------------------------------------------
 // Object buffers, symbols, relocations, and per-function label/jump tables
 
+// A run of instructions under one cursor test is at most BUSTER_FTEXT_BATCH bytes, and .text's buffer has
+// BUSTER_FTEXT_GUARD bytes past its capacity for one that starts at the limit (fast_text_begin).
+#define BUSTER_FTEXT_BATCH 512u
+#define BUSTER_FTEXT_GUARD 1024u
+
 typedef struct FastByteBuf FastByteBuf;
 struct FastByteBuf
 {
@@ -143,6 +148,10 @@ struct FastFuncFDE
 typedef struct FastObj FastObj;
 struct FastObj
 {
+    // The text's cursor: the next instruction's place, and the last place one may start (fast_text_begin). text.len
+    // is the cursor's offset once the object is written.
+    uint8_t* text_at;
+    uint8_t* text_limit;
     FastArena* arena;
     FastByteBuf text;
     FastByteBuf rodata;
@@ -228,7 +237,7 @@ static bool fast_obj_init(FastObj* obj, FastArena* arena, bool pic, bool unwind_
     obj->label_cap = 8192u;
     obj->fixup_cap = 16384u;
 
-    obj->text.data = (uint8_t*)fast_arena_alloc(arena, obj->text.cap, 64);
+    obj->text.data = (uint8_t*)fast_arena_alloc(arena, (uint64_t)obj->text.cap + BUSTER_FTEXT_GUARD, 64);
     obj->rodata.data = (uint8_t*)fast_arena_alloc(arena, obj->rodata.cap, 64);
     obj->rodata_str.data = (uint8_t*)fast_arena_alloc(arena, obj->rodata_str.cap, 64);
     obj->data.data = (uint8_t*)fast_arena_alloc(arena, obj->data.cap, 64);
@@ -254,6 +263,9 @@ static bool fast_obj_init(FastObj* obj, FastArena* arena, bool pic, bool unwind_
               obj->syms != NULL && obj->fdes != NULL && obj->labels != NULL && obj->fixups != NULL;
     if (ok)
     {
+        obj->text_at = obj->text.data;
+        obj->text_limit = obj->text.data + obj->text.cap - 16u;
+
         // Strtab byte 0 is always '\0'
         obj->strtab.data[0] = 0;
         obj->strtab.len = 1u;
@@ -404,109 +416,520 @@ static inline void fast_obj_add_rela(FastObj* obj, FastRelaBuf* rb, uint64_t off
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Direct inline x86-64 machine-code emission helpers (zero-overhead unaligned stores into .text!)
+// x86-64 machine code into .text: the cursor, and each instruction as stored words (#3703)
+//
+// The text's next byte is obj->text_at, and obj->text_limit is the last place an instruction may start: 16 bytes
+// before the buffer's capacity (the earlier length + 16 <= capacity), and the buffer has BUSTER_FTEXT_GUARD bytes more
+// past that capacity. An instruction is built in a register as a little-endian word of its bytes and stored whole, 8
+// bytes at a time; the bytes past its end are garbage that the next instruction overwrites, and the object takes the
+// text up to the cursor alone. Each byte stored through the object's struct, as before, reloaded the length, the data
+// and the capacity (-fno-strict-aliasing), and an instruction of five bytes made five bounds tests.
+//
+// The x86w_* encoders write at P and return the place after the instruction, with no test. The x86_* emitters take the
+// cursor (fast_text_begin), encode and put it back (fast_text_end): one test an instruction. A run of instructions of
+// at most BUSTER_FTEXT_BATCH bytes may take the cursor once around all of them. Past the limit the object overflows:
+// the cursor's place becomes the limit, whose guard takes a run's bytes, and the object is never written.
 
-static inline void x86_u8(FastObj* obj, uint8_t b)
+// The cursor's offset in .text: a label's, a relocation's or a jump's place, and the text's length.
+static inline __attribute__((always_inline)) uint32_t fast_text_offset(const FastObj* obj, const uint8_t* p)
 {
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        obj->text.data[obj->text.len++] = b;
-    }
-    else
+    return (uint32_t)(p - obj->text.data);
+}
+
+// Past the limit the object overflows, and the cursor's place is the limit. Written here, not called: a call on the
+// cold path makes the function it is in save the registers that live across the call, on the hot path too.
+static inline __attribute__((always_inline)) uint8_t* fast_text_begin(FastObj* obj)
+{
+    uint8_t* p = obj->text_at;
+    if (__builtin_expect(p > obj->text_limit, 0))
     {
         obj->overflow = true;
-    }
-}
-
-static inline void x86_u16(FastObj* obj, uint16_t v)
-{
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        memcpy(obj->text.data + obj->text.len, &v, 2);
-        obj->text.len += 2u;
-    }
-    else
-    {
-        obj->overflow = true;
-    }
-}
-
-static inline void x86_u32(FastObj* obj, uint32_t v)
-{
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        memcpy(obj->text.data + obj->text.len, &v, 4);
-        obj->text.len += 4u;
-    }
-    else
-    {
-        obj->overflow = true;
-    }
-}
-
-static inline void x86_u64(FastObj* obj, uint64_t v)
-{
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        memcpy(obj->text.data + obj->text.len, &v, 8);
-        obj->text.len += 8u;
-    }
-    else
-    {
-        obj->overflow = true;
-    }
-}
-
-// REX prefix builder: W=64-bit, R=reg.3, X=idx.3, B=rm/base.3
-static inline void x86_rex(FastObj* obj, bool w, uint32_t reg, uint32_t idx, uint32_t rm, bool force)
-{
-    const uint8_t rex = (uint8_t)(0x40u | (w ? 8u : 0u) | ((reg & 8u) >> 1) | ((idx & 8u) >> 2) | ((rm & 8u) >> 3));
-    if (force || rex != 0x40u)
-    {
-        x86_u8(obj, rex);
-    }
-}
-
-// Emit ModRM + optional SIB + disp directly into `p`, returning updated `p`!
-static inline __attribute__((always_inline)) uint8_t* x86_put_mem_disp(uint8_t* p, uint32_t reg, uint32_t base, int32_t disp)
-{
-    const uint32_t r = reg & 7u;
-    const uint32_t b = base & 7u;
-    if (disp == 0 && b != 5u)
-    {
-        *p++ = (uint8_t)((r << 3) | b);
-        if (b == 4u) { *p++ = 0x24u; }
-    }
-    else if (disp >= -128 && disp <= 127)
-    {
-        *p++ = (uint8_t)(0x40u | (r << 3) | b);
-        if (b == 4u) { *p++ = 0x24u; }
-        *p++ = (uint8_t)(int8_t)disp;
-    }
-    else
-    {
-        *p++ = (uint8_t)(0x80u | (r << 3) | b);
-        if (b == 4u) { *p++ = 0x24u; }
-        memcpy(p, &disp, 4);
-        p += 4;
+        p = obj->text_limit;
     }
     return p;
 }
 
-// Emit ModRM + optional SIB + disp for [base + disp32]
+static inline __attribute__((always_inline)) void fast_text_end(FastObj* obj, uint8_t* p)
+{
+    obj->text_at = p;
+}
+
+static inline __attribute__((always_inline)) uint8_t* x86w_word(uint8_t* p, uint64_t word, uint32_t length)
+{
+    memcpy(p, &word, 8);
+    return p + length;
+}
+
+// An optional prefix byte, stored whether it is present or not, and the place where the rest starts: after it where
+// it is present (PRESENT 1), on it where it isn't, whose byte the rest's word overwrites. Two stores and no shift.
+static inline __attribute__((always_inline)) uint8_t* x86w_optional(uint8_t* p, uint32_t prefix, uint32_t present)
+{
+    *p = (uint8_t)prefix;
+    return p + present;
+}
+
+// A REX prefix's byte (W, and R, X and B from the registers' fourth bits) and whether it is written: where any bit is
+// set, or FORCE (a byte register's spl, bpl, sil, dil).
+static inline __attribute__((always_inline)) uint32_t x86w_rex_byte(bool w, uint32_t reg, uint32_t idx, uint32_t rm)
+{
+    return 0x40u | (w ? 8u : 0u) | ((reg & 8u) >> 1) | ((idx & 8u) >> 2) | ((rm & 8u) >> 3);
+}
+
+static inline __attribute__((always_inline)) uint32_t x86w_rex_present(uint32_t rex, bool force)
+{
+    return (uint32_t)(rex != 0x40u) | (uint32_t)force;
+}
+
+// [BASE + DISP] for the field REG: the ModRM byte, a SIB byte where the base is rsp or r12, and the displacement in the
+// fewest bytes (none where it is 0 and the base isn't rbp or r13), as a word in their order; *LENGTH their count, 1 to
+// 6.
+static inline __attribute__((always_inline)) uint64_t x86w_mem(uint32_t reg, uint32_t base, int32_t disp, uint32_t* length)
+{
+    // Selected, not branched on: whether a local's displacement fits a byte isn't predictable, and a test of it
+    // mispredicted 36 K times a compile of sqlite3.c (#3703). mod is 0 (no displacement), 1 (disp8) or 2 (disp32),
+    // and the displacement's bytes mod + (mod & 2): 0, 1 or 4.
+    const uint32_t b = base & 7u;
+    const uint32_t sib = (uint32_t)(b == 4u);
+    const uint32_t none = (uint32_t)(disp == 0) & (uint32_t)(b != 5u);
+    const uint32_t short_disp = (uint32_t)((int32_t)(int8_t)disp == disp);
+    const uint32_t mod = 2u - short_disp - none;
+    const uint32_t disp_bytes = mod + (mod & 2u);
+    const uint64_t disp_bits = (uint64_t)(uint32_t)disp & ((UINT64_C(1) << (disp_bytes * 8u)) - 1u);
+    *length = 1u + sib + disp_bytes;
+    return (uint64_t)((mod << 6) | ((reg & 7u) << 3) | b) | ((uint64_t)(sib * 0x24u) << 8) | (disp_bits << (8u + sib * 8u));
+}
+
+static inline __attribute__((always_inline)) uint32_t x86w_modrm_rr(uint32_t reg, uint32_t rm)
+{
+    return 0xc0u | ((reg & 7u) << 3) | (rm & 7u);
+}
+
+// OPCODE (OPCODE_LENGTH bytes) and the ModRM byte of REG and RM, after the REX prefix that W, REG and RM ask for (or
+// FORCE).
+static inline __attribute__((always_inline)) uint8_t* x86w_rr(uint8_t* p, bool w, uint32_t opcode, uint32_t opcode_length, uint32_t reg, uint32_t rm, bool force)
+{
+    const uint32_t rex = x86w_rex_byte(w, reg, 0, rm);
+    uint8_t* q = x86w_optional(p, rex, x86w_rex_present(rex, force));
+    const uint64_t body = (uint64_t)opcode | ((uint64_t)x86w_modrm_rr(reg, rm) << (opcode_length * 8u));
+    return x86w_word(q, body, opcode_length + 1u);
+}
+
+// mov dst, src (89 /r); nothing where a 64-bit move's registers are the same.
+static inline __attribute__((always_inline)) uint8_t* x86w_mov_rr(uint8_t* p, bool w64, uint32_t dst, uint32_t src)
+{
+    uint8_t* next = p;
+    if (!(dst == src && w64))
+    {
+        next = x86w_rr(p, w64, 0x89u, 1u, src, dst, false);
+    }
+    return next;
+}
+
+// dst = imm: xor r32, r32 for 0; mov r32, imm32 where it fits 32 bits unsigned; mov r/m64, simm32 where a 64-bit
+// value fits it signed; movabs otherwise.
+static inline __attribute__((always_inline)) uint8_t* x86w_mov_ri(uint8_t* p, bool w64, uint32_t dst, uint64_t imm)
+{
+    uint8_t* next = p;
+    if (imm == 0)
+    {
+        next = x86w_rr(p, false, 0x31u, 1u, dst, dst, false);
+    }
+    else if (imm <= UINT32_MAX)
+    {
+        uint8_t* q = x86w_optional(p, 0x41u, (uint32_t)(dst >= 8u));
+        next = x86w_word(q, (uint64_t)(0xb8u + (dst & 7u)) | (imm << 8), 5u);
+    }
+    else if (w64 && (int64_t)imm >= INT32_MIN && (int64_t)imm <= INT32_MAX)
+    {
+        const uint64_t word = (uint64_t)(0x48u | ((dst & 8u) >> 3)) | (UINT64_C(0xc7) << 8) | ((uint64_t)(0xc0u | (dst & 7u)) << 16) |
+                              ((uint64_t)(uint32_t)imm << 24);
+        next = x86w_word(p, word, 7u);
+    }
+    else
+    {
+        const uint64_t head = (uint64_t)(0x48u | ((dst & 8u) >> 3)) | ((uint64_t)(0xb8u + (dst & 7u)) << 8);
+        memcpy(p, &head, 8);
+        memcpy(p + 2, &imm, 8);
+        next = p + 10;
+    }
+    return next;
+}
+
+// Load 1/2/4/8 bytes from [base + disp] into dst: mov for 4 and 8, movsx/movzx into the 32-bit register for 1 and 2.
+// x86_load's opcode by signedness and size (past 15 as 15): mov (8B) for 4 and more, movsx/movzx r32 for the rest
+// (0F BF/B7 for 2, 0F BE/B6 otherwise), and its length in bits 16 and up.
+static const uint32_t x86w_load_opcodes[2][16] = {
+    {
+        0x2b60fu, 0x2b60fu, 0x2b70fu, 0x2b60fu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu,
+        0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu,
+    },
+    {
+        0x2be0fu, 0x2be0fu, 0x2bf0fu, 0x2be0fu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu,
+        0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu, 0x1008bu,
+    },
+};
+
+// The opcode (OPCODE_LENGTH bytes, 1 or 2) and then [BASE + DISP] for REG, as one word.
+static inline __attribute__((always_inline)) uint8_t* x86w_op_mem(uint8_t* p, uint64_t opcode, uint32_t opcode_length, uint32_t reg, uint32_t base, int32_t disp)
+{
+    uint32_t mem_length = 0;
+    const uint64_t mem = x86w_mem(reg, base, disp, &mem_length);
+    return x86w_word(p, opcode | (mem << (opcode_length * 8u)), opcode_length + mem_length);
+}
+
+// The frame's [rbp + disp] forms (#3703): a third of a unit's instructions load from it or store to it (sqlite3.c:
+// 57,565 of its 315,220 are 64-bit loads from it, 22,910 64-bit stores to it). Each is a template, the instruction's bytes up to
+// its ModRM (mod 1, a disp8's) in a constant table by size, signedness and register, and the bytes' count in the top
+// byte; the displacement is patched in, a disp32 with the ModRM's mod flipped to 2.
+#define BUSTER_X86W_REX(w, reg) (0x40u | ((w) ? 8u : 0u) | (((reg) & 8u) >> 1))
+#define BUSTER_X86W_MODRM_FRAME(reg) (0x45u | (((reg) & 7u) << 3))
+// PREFIX (where PRESENT), OPCODE (OPCODE_LENGTH bytes) and the ModRM byte, and their count in the top byte.
+#define BUSTER_X86W_FRAME_HEAD(prefix, present, opcode, opcode_length, modrm) \
+    ((present) ? ((UINT64_C(0xff) & (prefix)) | ((uint64_t)(opcode) << 8) | ((uint64_t)(modrm) << (8u + 8u * (opcode_length))) | ((uint64_t)(2u + (opcode_length)) << 56)) \
+               : ((uint64_t)(opcode) | ((uint64_t)(modrm) << (8u * (opcode_length))) | ((uint64_t)(1u + (opcode_length)) << 56)))
+// x86_load's opcode for a size and signedness, as x86w_load_opcodes has it.
+#define BUSTER_X86W_LOAD_OPCODE(size, sgn) ((size) >= 4u ? 0x8bu : ((size) == 2u ? ((sgn) ? 0xbf0fu : 0xb70fu) : ((sgn) ? 0xbe0fu : 0xb60fu)))
+#define BUSTER_X86W_LOAD_FRAME(size, sgn, dst) \
+    BUSTER_X86W_FRAME_HEAD(BUSTER_X86W_REX((size) == 8u, dst), BUSTER_X86W_REX((size) == 8u, dst) != 0x40u, BUSTER_X86W_LOAD_OPCODE(size, sgn), \
+                           (size) >= 4u ? 1u : 2u, BUSTER_X86W_MODRM_FRAME(dst))
+#define BUSTER_X86W_LOAD_FRAME_ROW(size, sgn) \
+    { \
+        BUSTER_X86W_LOAD_FRAME(size, sgn, 0u), BUSTER_X86W_LOAD_FRAME(size, sgn, 1u), BUSTER_X86W_LOAD_FRAME(size, sgn, 2u), BUSTER_X86W_LOAD_FRAME(size, sgn, 3u), \
+        BUSTER_X86W_LOAD_FRAME(size, sgn, 4u), BUSTER_X86W_LOAD_FRAME(size, sgn, 5u), BUSTER_X86W_LOAD_FRAME(size, sgn, 6u), BUSTER_X86W_LOAD_FRAME(size, sgn, 7u), \
+        BUSTER_X86W_LOAD_FRAME(size, sgn, 8u), BUSTER_X86W_LOAD_FRAME(size, sgn, 9u), BUSTER_X86W_LOAD_FRAME(size, sgn, 10u), BUSTER_X86W_LOAD_FRAME(size, sgn, 11u), \
+        BUSTER_X86W_LOAD_FRAME(size, sgn, 12u), BUSTER_X86W_LOAD_FRAME(size, sgn, 13u), BUSTER_X86W_LOAD_FRAME(size, sgn, 14u), BUSTER_X86W_LOAD_FRAME(size, sgn, 15u), \
+    }
+#define BUSTER_X86W_LOAD_FRAME_SIZES(sgn) \
+    { \
+        BUSTER_X86W_LOAD_FRAME_ROW(0u, sgn), BUSTER_X86W_LOAD_FRAME_ROW(1u, sgn), BUSTER_X86W_LOAD_FRAME_ROW(2u, sgn), \
+        BUSTER_X86W_LOAD_FRAME_ROW(3u, sgn), BUSTER_X86W_LOAD_FRAME_ROW(4u, sgn), BUSTER_X86W_LOAD_FRAME_ROW(5u, sgn), \
+        BUSTER_X86W_LOAD_FRAME_ROW(6u, sgn), BUSTER_X86W_LOAD_FRAME_ROW(7u, sgn), BUSTER_X86W_LOAD_FRAME_ROW(8u, sgn), \
+    }
+// x86_store's: the operand-size prefix for 2, REX (W for 8; for 1, spl, bpl, sil and dil need it), 88 for 1 and 89.
+#define BUSTER_X86W_STORE_REX(size, src) (BUSTER_X86W_REX((size) == 8u, src) != 0x40u || ((size) == 1u && (src) >= 4u && (src) <= 7u))
+#define BUSTER_X86W_STORE_FRAME_PLAIN(size, src) \
+    BUSTER_X86W_FRAME_HEAD(BUSTER_X86W_REX((size) == 8u, src), BUSTER_X86W_STORE_REX(size, src), (size) == 1u ? 0x88u : 0x89u, 1u, BUSTER_X86W_MODRM_FRAME(src))
+#define BUSTER_X86W_STORE_FRAME(size, src) \
+    ((size) == 2u ? (((BUSTER_X86W_STORE_FRAME_PLAIN(size, src) & UINT64_C(0x00ffffffffffffff)) << 8) | 0x66u | ((BUSTER_X86W_STORE_FRAME_PLAIN(size, src) >> 56) + 1u) << 56) \
+                  : BUSTER_X86W_STORE_FRAME_PLAIN(size, src))
+#define BUSTER_X86W_STORE_FRAME_ROW(size) \
+    { \
+        BUSTER_X86W_STORE_FRAME(size, 0u), BUSTER_X86W_STORE_FRAME(size, 1u), BUSTER_X86W_STORE_FRAME(size, 2u), BUSTER_X86W_STORE_FRAME(size, 3u), \
+        BUSTER_X86W_STORE_FRAME(size, 4u), BUSTER_X86W_STORE_FRAME(size, 5u), BUSTER_X86W_STORE_FRAME(size, 6u), BUSTER_X86W_STORE_FRAME(size, 7u), \
+        BUSTER_X86W_STORE_FRAME(size, 8u), BUSTER_X86W_STORE_FRAME(size, 9u), BUSTER_X86W_STORE_FRAME(size, 10u), BUSTER_X86W_STORE_FRAME(size, 11u), \
+        BUSTER_X86W_STORE_FRAME(size, 12u), BUSTER_X86W_STORE_FRAME(size, 13u), BUSTER_X86W_STORE_FRAME(size, 14u), BUSTER_X86W_STORE_FRAME(size, 15u), \
+    }
+
+// Loads by signedness, size (0 to 8) and destination; stores by size and source.
+static const uint64_t x86w_load_frame_heads[2][9][16] = {
+    BUSTER_X86W_LOAD_FRAME_SIZES(0u),
+    BUSTER_X86W_LOAD_FRAME_SIZES(1u),
+};
+static const uint64_t x86w_store_frame_heads[9][16] = {
+    BUSTER_X86W_STORE_FRAME_ROW(0u), BUSTER_X86W_STORE_FRAME_ROW(1u), BUSTER_X86W_STORE_FRAME_ROW(2u),
+    BUSTER_X86W_STORE_FRAME_ROW(3u), BUSTER_X86W_STORE_FRAME_ROW(4u), BUSTER_X86W_STORE_FRAME_ROW(5u),
+    BUSTER_X86W_STORE_FRAME_ROW(6u), BUSTER_X86W_STORE_FRAME_ROW(7u), BUSTER_X86W_STORE_FRAME_ROW(8u),
+};
+
+// A frame form's HEAD (a template above) with [rbp + DISP]'s displacement: a disp8's after the ModRM, or a disp32's
+// with the ModRM's mod 1 made 2 (01 ^ 11). At most 4 bytes of head and 4 of displacement: one word. Selected, not
+// branched on (x86w_mem).
+static inline __attribute__((always_inline)) uint8_t* x86w_frame(uint8_t* p, uint64_t head, int32_t disp)
+{
+    const uint32_t head_length = (uint32_t)(head >> 56);
+    const uint64_t bytes = head & UINT64_C(0xffffffff);
+    const uint32_t shift = head_length * 8u;
+    const uint32_t short_disp = (uint32_t)((int32_t)(int8_t)disp == disp);
+    const uint64_t short_word = bytes | ((uint64_t)(uint8_t)disp << shift);
+    const uint64_t long_word = (bytes ^ (UINT64_C(0xc0) << (shift - 8u))) | ((uint64_t)(uint32_t)disp << shift);
+    return x86w_word(p, short_disp != 0 ? short_word : long_word, head_length + 4u - 3u * short_disp);
+}
+
+static inline __attribute__((always_inline)) uint8_t* x86w_load(uint8_t* p, uint32_t dst, uint32_t base, int32_t disp, uint32_t size, bool is_signed)
+{
+    const uint32_t rex = x86w_rex_byte(size == 8u, dst, 0, base);
+    uint8_t* q = x86w_optional(p, rex, (uint32_t)(rex != 0x40u));
+    const uint32_t opcode = x86w_load_opcodes[is_signed ? 1 : 0][size < 16u ? size : 15u];
+    return x86w_op_mem(q, opcode & 0xffffu, opcode >> 16, dst, base, disp);
+}
+
+// Store 1/2/4/8 bytes from src to [base + disp].
+static inline __attribute__((always_inline)) uint8_t* x86w_store(uint8_t* p, uint32_t base, int32_t disp, uint32_t src, uint32_t size)
+{
+    const uint32_t rex = x86w_rex_byte(size == 8u, src, 0, base);
+    uint8_t* q = x86w_optional(p, 0x66u, (uint32_t)(size == 2u));
+    q = x86w_optional(q, rex, x86w_rex_present(rex, size == 1u && src >= 4u && src <= 7u));
+    return x86w_op_mem(q, size == 1u ? UINT64_C(0x88) : UINT64_C(0x89), 1u, src, base, disp);
+}
+
+// Store an immediate into [base + disp] (size 1/2/4/8; 8 takes a sign-extended imm32).
+static inline __attribute__((always_inline)) uint8_t* x86w_store_imm(uint8_t* p, uint32_t base, int32_t disp, int32_t imm, uint32_t size)
+{
+    // 8 and 4 take C7 and an imm32, 2 the operand-size prefix and an imm16, and any other size C6 and an imm8.
+    const uint32_t wide = (uint32_t)(size == 8u) | (uint32_t)(size == 4u);
+    const uint32_t operand16 = (uint32_t)(size == 2u);
+    const uint32_t rex = x86w_rex_byte(size == 8u, 0, 0, base);
+    uint8_t* q = x86w_optional(p, 0x66u, operand16);
+    q = x86w_optional(q, rex, (uint32_t)(rex != 0x40u));
+    q = x86w_op_mem(q, (wide | operand16) != 0 ? UINT64_C(0xc7) : UINT64_C(0xc6), 1u, 0, base, disp);
+    const uint32_t imm_length = wide != 0 ? 4u : (operand16 != 0 ? 2u : 1u);
+    return x86w_word(q, (uint64_t)(uint32_t)imm, imm_length);
+}
+
+// lea dst, [base + disp]: at most 8 bytes, one word.
+static inline __attribute__((always_inline)) uint8_t* x86w_lea(uint8_t* p, uint32_t dst, uint32_t base, int32_t disp)
+{
+    uint32_t mem_length = 0;
+    const uint64_t mem = x86w_mem(dst, base, disp, &mem_length);
+    const uint64_t word = (uint64_t)x86w_rex_byte(true, dst, 0, base) | (UINT64_C(0x8d) << 8) | (mem << 16);
+    return x86w_word(p, word, 2u + mem_length);
+}
+
+// Integer ALU reg, reg: op = 0x01 (ADD), 0x09 (OR), 0x21 (AND), 0x29 (SUB), 0x31 (XOR), 0x39 (CMP), 0x85 (TEST).
+static inline __attribute__((always_inline)) uint8_t* x86w_alu_rr(uint8_t* p, bool w64, uint8_t op, uint32_t dst, uint32_t src)
+{
+    return x86w_rr(p, w64, op, 1u, src, dst, false);
+}
+
+// Integer ALU reg, imm (ext: 0 = ADD, 1 = OR, 4 = AND, 5 = SUB, 6 = XOR, 7 = CMP): 83 /ext ib, or 81 /ext id.
+static inline __attribute__((always_inline)) uint8_t* x86w_alu_ri(uint8_t* p, bool w64, uint8_t ext, uint32_t dst, int32_t imm)
+{
+    const uint32_t rex = x86w_rex_byte(w64, 0, 0, dst);
+    uint8_t* q = x86w_optional(p, rex, (uint32_t)(rex != 0x40u));
+    const uint32_t short_imm = (uint32_t)(imm >= -128 && imm <= 127);
+    const uint64_t modrm = (uint64_t)(0xc0u | ((uint32_t)ext << 3) | (dst & 7u));
+    const uint64_t body = short_imm != 0 ? (UINT64_C(0x83) | (modrm << 8) | ((uint64_t)(uint8_t)(int8_t)imm << 16))
+                                         : (UINT64_C(0x81) | (modrm << 8) | ((uint64_t)(uint32_t)imm << 16));
+    return x86w_word(q, body, short_imm != 0 ? 3u : 6u);
+}
+
+// IMUL dst, src (0F AF /r).
+static inline __attribute__((always_inline)) uint8_t* x86w_imul_rr(uint8_t* p, bool w64, uint32_t dst, uint32_t src)
+{
+    return x86w_rr(p, w64, 0xaf0fu, 2u, dst, src, false);
+}
+
+// IMUL dst, src, imm (6B /r ib, or 69 /r id).
+static inline __attribute__((always_inline)) uint8_t* x86w_imul_rri(uint8_t* p, bool w64, uint32_t dst, uint32_t src, int32_t imm)
+{
+    const uint32_t rex = x86w_rex_byte(w64, dst, 0, src);
+    uint8_t* q = x86w_optional(p, rex, (uint32_t)(rex != 0x40u));
+    const uint32_t short_imm = (uint32_t)(imm >= -128 && imm <= 127);
+    const uint64_t modrm = (uint64_t)x86w_modrm_rr(dst, src);
+    const uint64_t body = short_imm != 0 ? (UINT64_C(0x6b) | (modrm << 8) | ((uint64_t)(uint8_t)(int8_t)imm << 16))
+                                         : (UINT64_C(0x69) | (modrm << 8) | ((uint64_t)(uint32_t)imm << 16));
+    return x86w_word(q, body, short_imm != 0 ? 3u : 6u);
+}
+
+// Unary F7: ext = 2 (NOT), 3 (NEG), 6 (DIV), 7 (IDIV).
+static inline __attribute__((always_inline)) uint8_t* x86w_f7(uint8_t* p, bool w64, uint8_t ext, uint32_t reg)
+{
+    return x86w_rr(p, w64, 0xf7u, 1u, ext, reg, false);
+}
+
+// Shift reg by imm8 (ext: 4 = SHL, 5 = SHR, 7 = SAR): D1 /ext for 1, C1 /ext ib otherwise.
+static inline __attribute__((always_inline)) uint8_t* x86w_shift_ri(uint8_t* p, bool w64, uint8_t ext, uint32_t reg, uint8_t count)
+{
+    const uint32_t rex = x86w_rex_byte(w64, 0, 0, reg);
+    uint8_t* q = x86w_optional(p, rex, (uint32_t)(rex != 0x40u));
+    const uint32_t one = (uint32_t)(count == 1u);
+    const uint64_t modrm = (uint64_t)(0xc0u | ((uint32_t)ext << 3) | (reg & 7u));
+    const uint64_t body = one != 0 ? (UINT64_C(0xd1) | (modrm << 8)) : (UINT64_C(0xc1) | (modrm << 8) | ((uint64_t)count << 16));
+    return x86w_word(q, body, 3u - one);
+}
+
+static inline __attribute__((always_inline)) uint8_t* x86w_shift_cl(uint8_t* p, bool w64, uint8_t ext, uint32_t reg)
+{
+    return x86w_rr(p, w64, 0xd3u, 1u, ext, reg, false);
+}
+
+// Sign / zero extend register (dst = ext(src)) from 1, 2 or 4 bytes; nothing for another size.
+static inline __attribute__((always_inline)) uint8_t* x86w_extend(uint8_t* p, uint32_t dst, uint32_t src, uint32_t from_size, bool is_signed)
+{
+    uint8_t* next = p;
+    if (from_size == 1u)
+    {
+        next = x86w_rr(p, false, is_signed ? 0xbe0fu : 0xb60fu, 2u, dst, src, src >= 4u && src <= 7u);
+    }
+    else if (from_size == 2u)
+    {
+        next = x86w_rr(p, false, is_signed ? 0xbf0fu : 0xb70fu, 2u, dst, src, false);
+    }
+    else if (from_size == 4u)
+    {
+        // movsxd dst64, src32; or mov dst32, src32, which zero-extends.
+        next = is_signed ? x86w_rr(p, true, 0x63u, 1u, dst, src, false) : x86w_rr(p, false, 0x89u, 1u, src, dst, false);
+    }
+    return next;
+}
+
+// setcc r8, then movzx r32, r8.
+static inline __attribute__((always_inline)) uint8_t* x86w_setcc_zext(uint8_t* p, uint32_t cc, uint32_t dst)
+{
+    const bool byte_register = dst >= 4u && dst <= 7u;
+    uint8_t* next = x86w_rr(p, false, 0x0fu | ((0x90u + (cc & 0xfu)) << 8), 2u, 0, dst, byte_register);
+    return x86w_rr(next, false, 0xb60fu, 2u, dst, dst, byte_register);
+}
+
+static inline __attribute__((always_inline)) uint8_t* x86w_push(uint8_t* p, uint32_t reg)
+{
+    return x86w_word(x86w_optional(p, 0x41u, (uint32_t)(reg >= 8u)), 0x50u + (reg & 7u), 1u);
+}
+
+static inline __attribute__((always_inline)) uint8_t* x86w_pop(uint8_t* p, uint32_t reg)
+{
+    return x86w_word(x86w_optional(p, 0x41u, (uint32_t)(reg >= 8u)), 0x58u + (reg & 7u), 1u);
+}
+
+// SSE2 scalar float/double register to register (F2 for double, F3 for float): op 0x10 = mov, 0x58 = add,
+// 0x5c = sub, 0x59 = mul, 0x5e = div.
+static inline __attribute__((always_inline)) uint8_t* x86w_sse_rr(uint8_t* p, bool is_double, uint8_t op, uint32_t dst, uint32_t src)
+{
+    const uint32_t rex = x86w_rex_byte(false, dst, 0, src);
+    uint8_t* q = x86w_optional(p, is_double ? 0xf2u : 0xf3u, 1u);
+    q = x86w_optional(q, rex, (uint32_t)(rex != 0x40u));
+    return x86w_word(q, UINT64_C(0x0f) | ((uint64_t)op << 8) | ((uint64_t)x86w_modrm_rr(dst, src) << 16), 3u);
+}
+
+// movsd/movss between xmm and [base + disp]: 0x10 loads, 0x11 stores.
+static inline __attribute__((always_inline)) uint8_t* x86w_sse_mem(uint8_t* p, bool is_double, uint8_t op, uint32_t xmm, uint32_t base, int32_t disp)
+{
+    const uint32_t rex = x86w_rex_byte(false, xmm, 0, base);
+    uint8_t* q = x86w_optional(p, is_double ? 0xf2u : 0xf3u, 1u);
+    q = x86w_optional(q, rex, (uint32_t)(rex != 0x40u));
+    return x86w_op_mem(q, UINT64_C(0x0f) | ((uint64_t)op << 8), 2u, xmm, base, disp);
+}
+
+// A rel32 field at P, 0 until its relocation (TYPE against SYM_IDX, with ADDEND as the field's place makes it): the
+// field's place is the relocation's offset.
+static inline __attribute__((always_inline)) void x86w_rela(FastObj* obj, const uint8_t* field, uint32_t sym_idx, uint32_t rtype, int64_t addend)
+{
+    fast_obj_add_rela(obj, &obj->rela_text, fast_text_offset(obj, field), sym_idx, rtype, addend);
+}
+
+// [rip + disp32] for REG after HEAD (HEAD_LENGTH bytes, at most 3), the field against SYM_IDX: the word's bytes past
+// the ModRM byte are the field's zeros.
+static inline __attribute__((always_inline)) uint8_t* x86w_head_rip(FastObj* obj, uint8_t* p, uint64_t head, uint32_t head_length, uint32_t reg, uint32_t sym_idx, uint32_t rtype, int64_t addend)
+{
+    const uint64_t word = head | ((uint64_t)(((reg & 7u) << 3) | 5u) << (head_length * 8u));
+    memcpy(p, &word, 8);
+    x86w_rela(obj, p + head_length + 1u, sym_idx, rtype, addend - 4);
+    return p + head_length + 5u;
+}
+
+// lea dst, [rip + sym + addend], or mov dst, [rip + sym@GOTPCREL] (relaxable to lea by the linker outside PIC) for an
+// external or preemptible symbol, and then its addend: lea dst, [dst + addend], or add dst, imm32 past 2 GB.
+static inline __attribute__((always_inline)) uint8_t* x86w_lea_sym(FastObj* obj, uint8_t* p, uint32_t dst, uint32_t sym_idx, int64_t addend)
+{
+    const FastObjSym* s = obj->syms + sym_idx;
+    const bool use_got = (obj->pic || s->section == 0) && s->binding != STB_LOCAL && s->visibility == STV_DEFAULT && s->type != STT_SECTION;
+    const uint64_t rex = x86w_rex_byte(true, dst, 0, 0);
+    uint8_t* next = p;
+    if (use_got)
+    {
+        next = x86w_head_rip(obj, p, rex | (UINT64_C(0x8b) << 8), 2u, dst, sym_idx, R_X86_64_REX_GOTPCRELX, 0);
+        if (addend != 0)
+        {
+            if (addend >= INT32_MIN && addend <= INT32_MAX)
+            {
+                next = x86w_lea(next, dst, dst, (int32_t)addend);
+            }
+            else
+            {
+                const uint64_t word = (uint64_t)x86w_rex_byte(true, 0, 0, dst) | (UINT64_C(0x81) << 8) | ((uint64_t)(0xc0u | (dst & 7u)) << 16) |
+                                      ((uint64_t)(uint32_t)addend << 24);
+                next = x86w_word(next, word, 7u);
+            }
+        }
+    }
+    else
+    {
+        next = x86w_head_rip(obj, p, rex | (UINT64_C(0x8d) << 8), 2u, dst, sym_idx, R_X86_64_PC32, addend);
+    }
+    return next;
+}
+
+static inline __attribute__((always_inline)) uint8_t* x86w_call_sym(FastObj* obj, uint8_t* p, uint32_t sym_idx)
+{
+    const uint64_t word = 0xe8u;
+    memcpy(p, &word, 8);
+    x86w_rela(obj, p + 1, sym_idx, R_X86_64_PLT32, -4);
+    return p + 5;
+}
+
+static inline __attribute__((always_inline)) void fast_obj_add_fixup(FastObj* obj, uint32_t patch, uint32_t label_id)
+{
+    if (__builtin_expect(obj->fixup_count < obj->fixup_cap, 1))
+    {
+        obj->fixups[obj->fixup_count++] = (FastJumpFixup){ .patch_off = patch, .label_id = label_id };
+    }
+    else
+    {
+        obj->overflow = true;
+    }
+}
+
+// jmp rel32 to a label of the function (E9), patched at its end (fast_obj_patch_func_jumps).
+static inline __attribute__((always_inline)) uint8_t* x86w_jmp_label(FastObj* obj, uint8_t* p, uint32_t label_id)
+{
+    const uint64_t word = 0xe9u;
+    memcpy(p, &word, 8);
+    fast_obj_add_fixup(obj, fast_text_offset(obj, p + 1), label_id);
+    return p + 5;
+}
+
+// jcc rel32 to a label of the function (0F 8x).
+static inline __attribute__((always_inline)) uint8_t* x86w_jcc_label(FastObj* obj, uint8_t* p, uint32_t cc, uint32_t label_id)
+{
+    const uint64_t word = 0x0fu | ((uint64_t)(0x80u + (cc & 0xfu)) << 8);
+    memcpy(p, &word, 8);
+    fast_obj_add_fixup(obj, fast_text_offset(obj, p + 2), label_id);
+    return p + 6;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The emitters: one cursor test an instruction
+
+static inline __attribute__((always_inline)) void x86_u8(FastObj* obj, uint8_t b)
+{
+    fast_text_end(obj, x86w_word(fast_text_begin(obj), b, 1u));
+}
+
+static inline __attribute__((always_inline)) void x86_u16(FastObj* obj, uint16_t v)
+{
+    fast_text_end(obj, x86w_word(fast_text_begin(obj), v, 2u));
+}
+
+static inline __attribute__((always_inline)) void x86_u32(FastObj* obj, uint32_t v)
+{
+    fast_text_end(obj, x86w_word(fast_text_begin(obj), v, 4u));
+}
+
+static inline __attribute__((always_inline)) void x86_u64(FastObj* obj, uint64_t v)
+{
+    fast_text_end(obj, x86w_word(fast_text_begin(obj), v, 8u));
+}
+
+// REX prefix builder: W = 64-bit, R = reg.3, X = idx.3, B = rm/base.3
+static inline __attribute__((always_inline)) void x86_rex(FastObj* obj, bool w, uint32_t reg, uint32_t idx, uint32_t rm, bool force)
+{
+    const uint32_t rex = x86w_rex_byte(w, reg, idx, rm);
+    if (x86w_rex_present(rex, force) != 0)
+    {
+        x86_u8(obj, (uint8_t)rex);
+    }
+}
+
+// ModRM + optional SIB + disp for [base + disp]
 static inline __attribute__((always_inline)) void x86_mem_disp(FastObj* obj, uint32_t reg, uint32_t base, int32_t disp)
 {
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        uint8_t* p = obj->text.data + obj->text.len;
-        p = x86_put_mem_disp(p, reg, base, disp);
-        obj->text.len = (uint32_t)(p - obj->text.data);
-    }
-    else { obj->overflow = true; }
+    uint32_t length = 0;
+    const uint64_t mem = x86w_mem(reg, base, disp, &length);
+    fast_text_end(obj, x86w_word(fast_text_begin(obj), mem, length));
 }
 
 // Emit ModRM + SIB + disp for [base + idx*scale + disp] (scale_log2: 0=1, 1=2, 2=4, 3=8; idx != RSP)
-static inline void x86_mem_sib(FastObj* obj, uint32_t reg, uint32_t base, uint32_t idx, uint32_t scale_log2, int32_t disp)
+static inline __attribute__((always_inline)) void x86_mem_sib(FastObj* obj, uint32_t reg, uint32_t base, uint32_t idx, uint32_t scale_log2, int32_t disp)
 {
     const uint32_t r = reg & 7u;
     const uint32_t b = base & 7u;
@@ -532,160 +955,119 @@ static inline void x86_mem_sib(FastObj* obj, uint32_t reg, uint32_t base, uint32
 }
 
 // Emit [rip + disp32] with relocation
-static inline void x86_mem_rip(FastObj* obj, uint32_t reg, uint32_t sym_idx, uint32_t rtype, int64_t addend)
+static inline __attribute__((always_inline)) void x86_mem_rip(FastObj* obj, uint32_t reg, uint32_t sym_idx, uint32_t rtype, int64_t addend)
 {
-    x86_u8(obj, (uint8_t)(((reg & 7u) << 3) | 5u));
-    const uint32_t rel_off = obj->text.len;
-    x86_u32(obj, 0u);
-    fast_obj_add_rela(obj, &obj->rela_text, rel_off, sym_idx, rtype, addend - 4);
+    uint8_t* p = fast_text_begin(obj);
+    fast_text_end(obj, x86w_head_rip(obj, p, 0, 0, reg, sym_idx, rtype, addend));
 }
 
-// Basic register instructions
-static inline void x86_push(FastObj* obj, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_push(FastObj* obj, uint32_t reg)
 {
-    if (reg >= 8u) { x86_u8(obj, 0x41u); }
-    x86_u8(obj, (uint8_t)(0x50u + (reg & 7u)));
+    fast_text_end(obj, x86w_push(fast_text_begin(obj), reg));
 }
 
-static inline void x86_pop(FastObj* obj, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_pop(FastObj* obj, uint32_t reg)
 {
-    if (reg >= 8u) { x86_u8(obj, 0x41u); }
-    x86_u8(obj, (uint8_t)(0x58u + (reg & 7u)));
+    fast_text_end(obj, x86w_pop(fast_text_begin(obj), reg));
 }
 
 static inline __attribute__((always_inline)) void x86_mov_rr(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
 {
-    if (dst == src && w64) { return; }
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        uint8_t* p = obj->text.data + obj->text.len;
-        const uint8_t rex = (uint8_t)(0x40u | (w64 ? 8u : 0u) | ((src & 8u) >> 1) | ((dst & 8u) >> 3));
-        if (rex != 0x40u) { *p++ = rex; }
-        *p++ = 0x89u;
-        *p++ = (uint8_t)(0xc0u | ((src & 7u) << 3) | (dst & 7u));
-        obj->text.len = (uint32_t)(p - obj->text.data);
-    }
-    else { obj->overflow = true; }
+    fast_text_end(obj, x86w_mov_rr(fast_text_begin(obj), w64, dst, src));
 }
 
 static inline __attribute__((always_inline)) void x86_mov_ri(FastObj* obj, bool w64, uint32_t dst, uint64_t imm)
 {
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        uint8_t* p = obj->text.data + obj->text.len;
-        if (imm == 0)
-        {
-            const uint8_t rex = (uint8_t)(0x40u | ((dst & 8u) >> 1) | ((dst & 8u) >> 3));
-            if (rex != 0x40u) { *p++ = rex; }
-            *p++ = 0x31u;
-            *p++ = (uint8_t)(0xc0u | ((dst & 7u) << 3) | (dst & 7u));
-        }
-        else if (imm <= UINT32_MAX)
-        {
-            if (dst >= 8u) { *p++ = 0x41u; }
-            *p++ = (uint8_t)(0xb8u + (dst & 7u));
-            const uint32_t v32 = (uint32_t)imm;
-            memcpy(p, &v32, 4); p += 4;
-        }
-        else if (w64 && (int64_t)imm >= INT32_MIN && (int64_t)imm <= INT32_MAX)
-        {
-            *p++ = (uint8_t)(0x48u | ((dst & 8u) >> 3));
-            *p++ = 0xc7u;
-            *p++ = (uint8_t)(0xc0u | (dst & 7u));
-            const uint32_t v32 = (uint32_t)(int32_t)(int64_t)imm;
-            memcpy(p, &v32, 4); p += 4;
-        }
-        else
-        {
-            *p++ = (uint8_t)(0x48u | ((dst & 8u) >> 3));
-            *p++ = (uint8_t)(0xb8u + (dst & 7u));
-            memcpy(p, &imm, 8); p += 8;
-        }
-        obj->text.len = (uint32_t)(p - obj->text.data);
-    }
-    else { obj->overflow = true; }
+    fast_text_end(obj, x86w_mov_ri(fast_text_begin(obj), w64, dst, imm));
 }
 
-// Load 1/2/4/8 bytes from [base + disp] into dst (sign- or zero-extending into 32/64-bit register!)
-static inline __attribute__((always_inline)) void x86_load(FastObj* obj, uint32_t dst, uint32_t base, int32_t disp, uint32_t size, bool is_signed)
+// Load 1/2/4/8 bytes from [base + disp] into dst (sign- or zero-extending into a 32-bit register below 4): a local's or
+// a spill slot's [rbp + disp], a constant base where it is inlined, from the frame's templates, and any other base by
+// the general encoder. A size past the templates' (no scalar has one) takes the general encoder out of line: inline,
+// its registers made the frame's emitters save some.
+static __attribute__((noinline, cold)) void x86_load_wide(FastObj* obj, uint32_t dst, uint32_t base, int32_t disp, uint32_t size, bool is_signed)
 {
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        uint8_t* p = obj->text.data + obj->text.len;
-        const uint8_t rex = (uint8_t)(0x40u | (size == 8u ? 8u : 0u) | ((dst & 8u) >> 1) | ((base & 8u) >> 3));
-        if (rex != 0x40u) { *p++ = rex; }
-        if (size >= 4u) { *p++ = 0x8bu; }
-        else
-        {
-            *p++ = 0x0fu;
-            *p++ = size == 2u ? (is_signed ? 0xbfu : 0xb7u) : (is_signed ? 0xbeu : 0xb6u);
-        }
-        p = x86_put_mem_disp(p, dst, base, disp);
-        obj->text.len = (uint32_t)(p - obj->text.data);
-    }
-    else { obj->overflow = true; }
+    fast_text_end(obj, x86w_load(fast_text_begin(obj), dst, base, disp, size, is_signed));
 }
 
-// Store 1/2/4/8 bytes from src to [base + disp]
-static inline __attribute__((always_inline)) void x86_store(FastObj* obj, uint32_t base, int32_t disp, uint32_t src, uint32_t size)
+static __attribute__((noinline, cold)) void x86_store_wide(FastObj* obj, uint32_t base, int32_t disp, uint32_t src, uint32_t size)
 {
-    if (__builtin_expect(obj->text.len + 16u <= obj->text.cap, 1))
-    {
-        uint8_t* p = obj->text.data + obj->text.len;
-        if (size == 2u) { *p++ = 0x66u; }
-        const uint8_t rex = (uint8_t)(0x40u | (size == 8u ? 8u : 0u) | ((src & 8u) >> 1) | ((base & 8u) >> 3));
-        if (rex != 0x40u || (size == 1u && src >= 4u && src <= 7u)) { *p++ = rex; }
-        *p++ = size == 1u ? 0x88u : 0x89u;
-        p = x86_put_mem_disp(p, src, base, disp);
-        obj->text.len = (uint32_t)(p - obj->text.data);
-    }
-    else { obj->overflow = true; }
+    fast_text_end(obj, x86w_store(fast_text_begin(obj), base, disp, src, size));
 }
 
-// Store immediate into [base + disp] (size 1/2/4/8 where imm fits sign-extended imm32)
-static inline void x86_store_imm(FastObj* obj, uint32_t base, int32_t disp, int32_t imm, uint32_t size)
+static inline __attribute__((always_inline)) void x86_load_frame(FastObj* obj, uint32_t dst, int32_t disp, uint32_t size, bool is_signed)
 {
-    if (size == 8u)
+    if (__builtin_expect(size <= 8u, 1))
     {
-        x86_rex(obj, true, 0, 0, base, false);
-        x86_u8(obj, 0xc7u);
-        x86_mem_disp(obj, 0, base, disp);
-        x86_u32(obj, (uint32_t)imm);
-    }
-    else if (size == 4u)
-    {
-        x86_rex(obj, false, 0, 0, base, false);
-        x86_u8(obj, 0xc7u);
-        x86_mem_disp(obj, 0, base, disp);
-        x86_u32(obj, (uint32_t)imm);
-    }
-    else if (size == 2u)
-    {
-        x86_u8(obj, 0x66u);
-        x86_rex(obj, false, 0, 0, base, false);
-        x86_u8(obj, 0xc7u);
-        x86_mem_disp(obj, 0, base, disp);
-        x86_u16(obj, (uint16_t)imm);
+        fast_text_end(obj, x86w_frame(fast_text_begin(obj), x86w_load_frame_heads[is_signed ? 1 : 0][size][dst & 15u], disp));
     }
     else
     {
-        x86_rex(obj, false, 0, 0, base, false);
-        x86_u8(obj, 0xc6u);
-        x86_mem_disp(obj, 0, base, disp);
-        x86_u8(obj, (uint8_t)imm);
+        x86_load_wide(obj, dst, FREG_RBP, disp, size, is_signed);
     }
 }
 
-// LEA dst, [base + disp]
-static inline void x86_lea(FastObj* obj, uint32_t dst, uint32_t base, int32_t disp)
+static inline __attribute__((always_inline)) void x86_load_based(FastObj* obj, uint32_t dst, uint32_t base, int32_t disp, uint32_t size, bool is_signed)
 {
-    x86_rex(obj, true, dst, 0, base, false);
-    x86_u8(obj, 0x8du);
-    x86_mem_disp(obj, dst, base, disp);
+    fast_text_end(obj, x86w_load(fast_text_begin(obj), dst, base, disp, size, is_signed));
+}
+
+static inline __attribute__((always_inline)) void x86_load(FastObj* obj, uint32_t dst, uint32_t base, int32_t disp, uint32_t size, bool is_signed)
+{
+    if (__builtin_constant_p(base) && base == FREG_RBP)
+    {
+        x86_load_frame(obj, dst, disp, size, is_signed);
+    }
+    else
+    {
+        x86_load_based(obj, dst, base, disp, size, is_signed);
+    }
+}
+
+// Store 1/2/4/8 bytes from src to [base + disp]: the frame's from its templates, as x86_load.
+static inline __attribute__((always_inline)) void x86_store_frame(FastObj* obj, int32_t disp, uint32_t src, uint32_t size)
+{
+    if (__builtin_expect(size <= 8u, 1))
+    {
+        fast_text_end(obj, x86w_frame(fast_text_begin(obj), x86w_store_frame_heads[size][src & 15u], disp));
+    }
+    else
+    {
+        x86_store_wide(obj, FREG_RBP, disp, src, size);
+    }
+}
+
+static inline __attribute__((always_inline)) void x86_store_based(FastObj* obj, uint32_t base, int32_t disp, uint32_t src, uint32_t size)
+{
+    fast_text_end(obj, x86w_store(fast_text_begin(obj), base, disp, src, size));
+}
+
+static inline __attribute__((always_inline)) void x86_store(FastObj* obj, uint32_t base, int32_t disp, uint32_t src, uint32_t size)
+{
+    if (__builtin_constant_p(base) && base == FREG_RBP)
+    {
+        x86_store_frame(obj, disp, src, size);
+    }
+    else
+    {
+        x86_store_based(obj, base, disp, src, size);
+    }
+}
+
+// Store immediate into [base + disp] (size 1/2/4/8 where imm fits sign-extended imm32)
+static inline __attribute__((always_inline)) void x86_store_imm(FastObj* obj, uint32_t base, int32_t disp, int32_t imm, uint32_t size)
+{
+    fast_text_end(obj, x86w_store_imm(fast_text_begin(obj), base, disp, imm, size));
+}
+
+// LEA dst, [base + disp]
+static inline __attribute__((always_inline)) void x86_lea(FastObj* obj, uint32_t dst, uint32_t base, int32_t disp)
+{
+    fast_text_end(obj, x86w_lea(fast_text_begin(obj), dst, base, disp));
 }
 
 // LEA dst, [base + idx * (1<<scale) + disp]
-static inline void x86_lea_sib(FastObj* obj, uint32_t dst, uint32_t base, uint32_t idx, uint32_t scale_log2, int32_t disp)
+static inline __attribute__((always_inline)) void x86_lea_sib(FastObj* obj, uint32_t dst, uint32_t base, uint32_t idx, uint32_t scale_log2, int32_t disp)
 {
     x86_rex(obj, true, dst, idx, base, false);
     x86_u8(obj, 0x8du);
@@ -693,128 +1075,55 @@ static inline void x86_lea_sib(FastObj* obj, uint32_t dst, uint32_t base, uint32
 }
 
 // LEA dst, [rip + sym + addend] (or MOV dst, [rip + sym@REX_GOTPCRELX] for external/PIC symbols!)
-static inline void x86_lea_sym(FastObj* obj, uint32_t dst, uint32_t sym_idx, int64_t addend)
+static inline __attribute__((always_inline)) void x86_lea_sym(FastObj* obj, uint32_t dst, uint32_t sym_idx, int64_t addend)
 {
-    const FastObjSym* s = obj->syms + sym_idx;
-    const bool use_got = (obj->pic || s->section == 0) && s->binding != STB_LOCAL && s->visibility == STV_DEFAULT && s->type != STT_SECTION;
-    if (use_got)
-    {
-        // mov dst, [rip + sym@GOTPCREL] (relaxable to lea by linker in non-PIE!)
-        x86_rex(obj, true, dst, 0, 0, false);
-        x86_u8(obj, 0x8bu);
-        x86_mem_rip(obj, dst, sym_idx, R_X86_64_REX_GOTPCRELX, 0);
-        if (addend != 0)
-        {
-            if (addend >= INT32_MIN && addend <= INT32_MAX)
-            {
-                x86_lea(obj, dst, dst, (int32_t)addend);
-            }
-            else
-            {
-                // rare >2GB addend
-                x86_rex(obj, true, 0, 0, dst, false);
-                x86_u8(obj, 0x81u);
-                x86_u8(obj, (uint8_t)(0xc0u | (dst & 7u)));
-                x86_u32(obj, (uint32_t)addend);
-            }
-        }
-    }
-    else
-    {
-        // lea dst, [rip + sym + addend]
-        x86_rex(obj, true, dst, 0, 0, false);
-        x86_u8(obj, 0x8du);
-        x86_mem_rip(obj, dst, sym_idx, R_X86_64_PC32, addend);
-    }
+    uint8_t* p = fast_text_begin(obj);
+    fast_text_end(obj, x86w_lea_sym(obj, p, dst, sym_idx, addend));
 }
 
 // Integer ALU reg, reg: op_base = 0x01(ADD), 0x09(OR), 0x21(AND), 0x29(SUB), 0x31(XOR), 0x39(CMP), 0x85(TEST)
-static inline void x86_alu_rr(FastObj* obj, bool w64, uint8_t op, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_alu_rr(FastObj* obj, bool w64, uint8_t op, uint32_t dst, uint32_t src)
 {
-    x86_rex(obj, w64, src, 0, dst, false);
-    x86_u8(obj, op);
-    x86_u8(obj, (uint8_t)(0xc0u | ((src & 7u) << 3) | (dst & 7u)));
+    fast_text_end(obj, x86w_alu_rr(fast_text_begin(obj), w64, op, dst, src));
 }
 
 // Integer ALU reg, imm32 (ext: 0=ADD, 1=OR, 4=AND, 5=SUB, 6=XOR, 7=CMP)
-static inline void x86_alu_ri(FastObj* obj, bool w64, uint8_t ext, uint32_t dst, int32_t imm)
+static inline __attribute__((always_inline)) void x86_alu_ri(FastObj* obj, bool w64, uint8_t ext, uint32_t dst, int32_t imm)
 {
-    x86_rex(obj, w64, 0, 0, dst, false);
-    if (imm >= -128 && imm <= 127)
-    {
-        x86_u8(obj, 0x83u);
-        x86_u8(obj, (uint8_t)(0xc0u | (ext << 3) | (dst & 7u)));
-        x86_u8(obj, (uint8_t)(int8_t)imm);
-    }
-    else
-    {
-        x86_u8(obj, 0x81u);
-        x86_u8(obj, (uint8_t)(0xc0u | (ext << 3) | (dst & 7u)));
-        x86_u32(obj, (uint32_t)imm);
-    }
+    fast_text_end(obj, x86w_alu_ri(fast_text_begin(obj), w64, ext, dst, imm));
 }
 
 // IMUL dst, src
-static inline void x86_imul_rr(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_imul_rr(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
 {
-    x86_rex(obj, w64, dst, 0, src, false);
-    x86_u8(obj, 0x0fu);
-    x86_u8(obj, 0xafu);
-    x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
+    fast_text_end(obj, x86w_imul_rr(fast_text_begin(obj), w64, dst, src));
 }
 
 // IMUL dst, src, imm32
-static inline void x86_imul_rri(FastObj* obj, bool w64, uint32_t dst, uint32_t src, int32_t imm)
+static inline __attribute__((always_inline)) void x86_imul_rri(FastObj* obj, bool w64, uint32_t dst, uint32_t src, int32_t imm)
 {
-    x86_rex(obj, w64, dst, 0, src, false);
-    if (imm >= -128 && imm <= 127)
-    {
-        x86_u8(obj, 0x6bu);
-        x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
-        x86_u8(obj, (uint8_t)(int8_t)imm);
-    }
-    else
-    {
-        x86_u8(obj, 0x69u);
-        x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
-        x86_u32(obj, (uint32_t)imm);
-    }
+    fast_text_end(obj, x86w_imul_rri(fast_text_begin(obj), w64, dst, src, imm));
 }
 
 // Unary F7: ext=2(NOT), 3(NEG), 6(DIV), 7(IDIV)
-static inline void x86_f7(FastObj* obj, bool w64, uint8_t ext, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_f7(FastObj* obj, bool w64, uint8_t ext, uint32_t reg)
 {
-    x86_rex(obj, w64, 0, 0, reg, false);
-    x86_u8(obj, 0xf7u);
-    x86_u8(obj, (uint8_t)(0xc0u | (ext << 3) | (reg & 7u)));
+    fast_text_end(obj, x86w_f7(fast_text_begin(obj), w64, ext, reg));
 }
 
 // Shift reg by imm8 or CL (ext: 4=SHL, 5=SHR, 7=SAR)
-static inline void x86_shift_ri(FastObj* obj, bool w64, uint8_t ext, uint32_t reg, uint8_t count)
+static inline __attribute__((always_inline)) void x86_shift_ri(FastObj* obj, bool w64, uint8_t ext, uint32_t reg, uint8_t count)
 {
-    x86_rex(obj, w64, 0, 0, reg, false);
-    if (count == 1u)
-    {
-        x86_u8(obj, 0xd1u);
-        x86_u8(obj, (uint8_t)(0xc0u | (ext << 3) | (reg & 7u)));
-    }
-    else
-    {
-        x86_u8(obj, 0xc1u);
-        x86_u8(obj, (uint8_t)(0xc0u | (ext << 3) | (reg & 7u)));
-        x86_u8(obj, count);
-    }
+    fast_text_end(obj, x86w_shift_ri(fast_text_begin(obj), w64, ext, reg, count));
 }
 
-static inline void x86_shift_cl(FastObj* obj, bool w64, uint8_t ext, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_shift_cl(FastObj* obj, bool w64, uint8_t ext, uint32_t reg)
 {
-    x86_rex(obj, w64, 0, 0, reg, false);
-    x86_u8(obj, 0xd3u);
-    x86_u8(obj, (uint8_t)(0xc0u | (ext << 3) | (reg & 7u)));
+    fast_text_end(obj, x86w_shift_cl(fast_text_begin(obj), w64, ext, reg));
 }
 
 // Double-precision 64-bit shifts for 128-bit integers: shld (0xA4) / shrd (0xAC) dst, src, imm8
-static inline void x86_shld_ri(FastObj* obj, uint32_t dst, uint32_t src, uint8_t count)
+static inline __attribute__((always_inline)) void x86_shld_ri(FastObj* obj, uint32_t dst, uint32_t src, uint8_t count)
 {
     x86_rex(obj, true, src, 0, dst, false);
     x86_u8(obj, 0x0fu);
@@ -823,7 +1132,7 @@ static inline void x86_shld_ri(FastObj* obj, uint32_t dst, uint32_t src, uint8_t
     x86_u8(obj, count);
 }
 
-static inline void x86_shrd_ri(FastObj* obj, uint32_t dst, uint32_t src, uint8_t count)
+static inline __attribute__((always_inline)) void x86_shrd_ri(FastObj* obj, uint32_t dst, uint32_t src, uint8_t count)
 {
     x86_rex(obj, true, src, 0, dst, false);
     x86_u8(obj, 0x0fu);
@@ -833,80 +1142,34 @@ static inline void x86_shrd_ri(FastObj* obj, uint32_t dst, uint32_t src, uint8_t
 }
 
 // Sign / zero extend register in-place (dst = ext(src))
-static inline void x86_extend(FastObj* obj, uint32_t dst, uint32_t src, uint32_t from_size, bool is_signed)
+static inline __attribute__((always_inline)) void x86_extend(FastObj* obj, uint32_t dst, uint32_t src, uint32_t from_size, bool is_signed)
 {
-    if (from_size == 1u)
-    {
-        x86_rex(obj, false, dst, 0, src, src >= 4u && src <= 7u);
-        x86_u8(obj, 0x0fu);
-        x86_u8(obj, is_signed ? 0xbeu : 0xb6u);
-        x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
-    }
-    else if (from_size == 2u)
-    {
-        x86_rex(obj, false, dst, 0, src, false);
-        x86_u8(obj, 0x0fu);
-        x86_u8(obj, is_signed ? 0xbfu : 0xb7u);
-        x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
-    }
-    else if (from_size == 4u)
-    {
-        if (is_signed)
-        {
-            // movsxd dst64, src32
-            x86_rex(obj, true, dst, 0, src, false);
-            x86_u8(obj, 0x63u);
-            x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
-        }
-        else
-        {
-            // mov dst32, src32 (zero-extends to 64!)
-            x86_rex(obj, false, src, 0, dst, false);
-            x86_u8(obj, 0x89u);
-            x86_u8(obj, (uint8_t)(0xc0u | ((src & 7u) << 3) | (dst & 7u)));
-        }
-    }
+    fast_text_end(obj, x86w_extend(fast_text_begin(obj), dst, src, from_size, is_signed));
 }
 
 // setcc r8 + movzx r32, r8
-static inline void x86_setcc_zext(FastObj* obj, uint32_t cc, uint32_t dst)
+static inline __attribute__((always_inline)) void x86_setcc_zext(FastObj* obj, uint32_t cc, uint32_t dst)
 {
-    x86_rex(obj, false, 0, 0, dst, dst >= 4u && dst <= 7u);
-    x86_u8(obj, 0x0fu);
-    x86_u8(obj, (uint8_t)(0x90u + (cc & 0xfu)));
-    x86_u8(obj, (uint8_t)(0xc0u | (dst & 7u)));
-    x86_extend(obj, dst, dst, 1u, false);
+    fast_text_end(obj, x86w_setcc_zext(fast_text_begin(obj), cc, dst));
 }
 
 // SSE2 scalar float/double instructions (is_double: true -> F2 prefix, false -> F3 prefix)
-static inline void x86_sse_rr(FastObj* obj, bool is_double, uint8_t op, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_sse_rr(FastObj* obj, bool is_double, uint8_t op, uint32_t dst, uint32_t src)
 {
-    x86_u8(obj, is_double ? 0xf2u : 0xf3u);
-    x86_rex(obj, false, dst, 0, src, false);
-    x86_u8(obj, 0x0fu);
-    x86_u8(obj, op); // 0x10=mov, 0x58=add, 0x5c=sub, 0x59=mul, 0x5e=div
-    x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
+    fast_text_end(obj, x86w_sse_rr(fast_text_begin(obj), is_double, op, dst, src));
 }
 
-static inline void x86_sse_load(FastObj* obj, bool is_double, uint32_t xmm, uint32_t base, int32_t disp)
+static inline __attribute__((always_inline)) void x86_sse_load(FastObj* obj, bool is_double, uint32_t xmm, uint32_t base, int32_t disp)
 {
-    x86_u8(obj, is_double ? 0xf2u : 0xf3u);
-    x86_rex(obj, false, xmm, 0, base, false);
-    x86_u8(obj, 0x0fu);
-    x86_u8(obj, 0x10u);
-    x86_mem_disp(obj, xmm, base, disp);
+    fast_text_end(obj, x86w_sse_mem(fast_text_begin(obj), is_double, 0x10u, xmm, base, disp));
 }
 
-static inline void x86_sse_store(FastObj* obj, bool is_double, uint32_t base, int32_t disp, uint32_t xmm)
+static inline __attribute__((always_inline)) void x86_sse_store(FastObj* obj, bool is_double, uint32_t base, int32_t disp, uint32_t xmm)
 {
-    x86_u8(obj, is_double ? 0xf2u : 0xf3u);
-    x86_rex(obj, false, xmm, 0, base, false);
-    x86_u8(obj, 0x0fu);
-    x86_u8(obj, 0x11u);
-    x86_mem_disp(obj, xmm, base, disp);
+    fast_text_end(obj, x86w_sse_mem(fast_text_begin(obj), is_double, 0x11u, xmm, base, disp));
 }
 
-static inline void x86_ucomis(FastObj* obj, bool is_double, uint32_t lhs, uint32_t rhs)
+static inline __attribute__((always_inline)) void x86_ucomis(FastObj* obj, bool is_double, uint32_t lhs, uint32_t rhs)
 {
     if (is_double) { x86_u8(obj, 0x66u); }
     x86_rex(obj, false, lhs, 0, rhs, false);
@@ -916,7 +1179,7 @@ static inline void x86_ucomis(FastObj* obj, bool is_double, uint32_t lhs, uint32
 }
 
 // cvtsi2sd/ss xmm, gpr (w64=true for 64-bit int, false for 32-bit int)
-static inline void x86_cvtsi2fp(FastObj* obj, bool is_double, bool w64, uint32_t xmm, uint32_t gpr)
+static inline __attribute__((always_inline)) void x86_cvtsi2fp(FastObj* obj, bool is_double, bool w64, uint32_t xmm, uint32_t gpr)
 {
     x86_u8(obj, is_double ? 0xf2u : 0xf3u);
     x86_rex(obj, w64, xmm, 0, gpr, false);
@@ -926,7 +1189,7 @@ static inline void x86_cvtsi2fp(FastObj* obj, bool is_double, bool w64, uint32_t
 }
 
 // cvttsd/ss2si gpr, xmm (w64=true for 64-bit int, false for 32-bit int)
-static inline void x86_cvttfp2si(FastObj* obj, bool is_double, bool w64, uint32_t gpr, uint32_t xmm)
+static inline __attribute__((always_inline)) void x86_cvttfp2si(FastObj* obj, bool is_double, bool w64, uint32_t gpr, uint32_t xmm)
 {
     x86_u8(obj, is_double ? 0xf2u : 0xf3u);
     x86_rex(obj, w64, gpr, 0, xmm, false);
@@ -936,7 +1199,7 @@ static inline void x86_cvttfp2si(FastObj* obj, bool is_double, bool w64, uint32_
 }
 
 // movq/movd xmm, gpr (to_xmm=true -> 66 0F 6E; to_xmm=false -> 66 0F 7E)
-static inline void x86_mov_xmm_gpr(FastObj* obj, bool w64, bool to_xmm, uint32_t xmm, uint32_t gpr)
+static inline __attribute__((always_inline)) void x86_mov_xmm_gpr(FastObj* obj, bool w64, bool to_xmm, uint32_t xmm, uint32_t gpr)
 {
     x86_u8(obj, 0x66u);
     x86_rex(obj, w64, xmm, 0, gpr, false);
@@ -946,38 +1209,32 @@ static inline void x86_mov_xmm_gpr(FastObj* obj, bool w64, bool to_xmm, uint32_t
 }
 
 // Call direct symbol (PLT32) or indirect register
-static inline void x86_call_sym(FastObj* obj, uint32_t sym_idx)
+static inline __attribute__((always_inline)) void x86_call_sym(FastObj* obj, uint32_t sym_idx)
 {
-    x86_u8(obj, 0xe8u);
-    const uint32_t rel_off = obj->text.len;
-    x86_u32(obj, 0u);
-    fast_obj_add_rela(obj, &obj->rela_text, rel_off, sym_idx, R_X86_64_PLT32, -4);
+    uint8_t* p = fast_text_begin(obj);
+    fast_text_end(obj, x86w_call_sym(obj, p, sym_idx));
 }
 
-static inline void x86_call_reg(FastObj* obj, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_call_reg(FastObj* obj, uint32_t reg)
 {
-    x86_rex(obj, false, 0, 0, reg, false);
-    x86_u8(obj, 0xffu);
-    x86_u8(obj, (uint8_t)(0xd0u | (reg & 7u)));
+    fast_text_end(obj, x86w_rr(fast_text_begin(obj), false, 0xffu, 1u, 2u, reg, false));
 }
 
-static inline void x86_jmp_reg(FastObj* obj, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_jmp_reg(FastObj* obj, uint32_t reg)
 {
-    x86_rex(obj, false, 0, 0, reg, false);
-    x86_u8(obj, 0xffu);
-    x86_u8(obj, (uint8_t)(0xe0u | (reg & 7u)));
+    fast_text_end(obj, x86w_rr(fast_text_begin(obj), false, 0xffu, 1u, 4u, reg, false));
 }
 
-static inline void x86_ret(FastObj* obj) { x86_u8(obj, 0xc3u); }
-static inline void x86_leave(FastObj* obj) { x86_u8(obj, 0xc9u); }
-static inline void x86_cdq(FastObj* obj) { x86_u8(obj, 0x99u); }
-static inline void x86_cqo(FastObj* obj) { x86_u8(obj, 0x48u); x86_u8(obj, 0x99u); }
-static inline void x86_rep_movsb(FastObj* obj) { x86_u8(obj, 0xf3u); x86_u8(obj, 0xa4u); }
-static inline void x86_rep_stosb(FastObj* obj) { x86_u8(obj, 0xf3u); x86_u8(obj, 0xaau); }
-static inline void x86_ud2(FastObj* obj) { x86_u8(obj, 0x0fu); x86_u8(obj, 0x0bu); }
+static inline __attribute__((always_inline)) void x86_ret(FastObj* obj) { x86_u8(obj, 0xc3u); }
+static inline __attribute__((always_inline)) void x86_leave(FastObj* obj) { x86_u8(obj, 0xc9u); }
+static inline __attribute__((always_inline)) void x86_cdq(FastObj* obj) { x86_u8(obj, 0x99u); }
+static inline __attribute__((always_inline)) void x86_cqo(FastObj* obj) { x86_u16(obj, 0x9948u); }
+static inline __attribute__((always_inline)) void x86_rep_movsb(FastObj* obj) { x86_u16(obj, 0xa4f3u); }
+static inline __attribute__((always_inline)) void x86_rep_stosb(FastObj* obj) { x86_u16(obj, 0xaaf3u); }
+static inline __attribute__((always_inline)) void x86_ud2(FastObj* obj) { x86_u16(obj, 0x0b0fu); }
 
 // movsxd dst64, dword [base + idx*4] (for dense switch jump tables!)
-static inline void x86_movsxd_sib4(FastObj* obj, uint32_t dst, uint32_t base, uint32_t idx)
+static inline __attribute__((always_inline)) void x86_movsxd_sib4(FastObj* obj, uint32_t dst, uint32_t base, uint32_t idx)
 {
     x86_rex(obj, true, dst, idx, base, false);
     x86_u8(obj, 0x63u);
@@ -985,7 +1242,7 @@ static inline void x86_movsxd_sib4(FastObj* obj, uint32_t dst, uint32_t base, ui
 }
 
 // SSE conversions float <-> double, zeroing, RIP-relative load & sign-flip XOR
-static inline void x86_cvtss2sd(FastObj* obj, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_cvtss2sd(FastObj* obj, uint32_t dst, uint32_t src)
 {
     x86_u8(obj, 0xf3u);
     x86_rex(obj, false, dst, 0, src, false);
@@ -994,7 +1251,7 @@ static inline void x86_cvtss2sd(FastObj* obj, uint32_t dst, uint32_t src)
     x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
 }
 
-static inline void x86_cvtsd2ss(FastObj* obj, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_cvtsd2ss(FastObj* obj, uint32_t dst, uint32_t src)
 {
     x86_u8(obj, 0xf2u);
     x86_rex(obj, false, dst, 0, src, false);
@@ -1003,7 +1260,7 @@ static inline void x86_cvtsd2ss(FastObj* obj, uint32_t dst, uint32_t src)
     x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
 }
 
-static inline void x86_sse_zero(FastObj* obj, uint32_t xmm)
+static inline __attribute__((always_inline)) void x86_sse_zero(FastObj* obj, uint32_t xmm)
 {
     x86_rex(obj, false, xmm, 0, xmm, false);
     x86_u8(obj, 0x0fu);
@@ -1011,7 +1268,7 @@ static inline void x86_sse_zero(FastObj* obj, uint32_t xmm)
     x86_u8(obj, (uint8_t)(0xc0u | ((xmm & 7u) << 3) | (xmm & 7u)));
 }
 
-static inline void x86_sse_load_rip(FastObj* obj, bool is_double, uint32_t xmm, uint32_t sym_idx, int64_t addend)
+static inline __attribute__((always_inline)) void x86_sse_load_rip(FastObj* obj, bool is_double, uint32_t xmm, uint32_t sym_idx, int64_t addend)
 {
     x86_u8(obj, is_double ? 0xf2u : 0xf3u);
     x86_rex(obj, false, xmm, 0, 0, false);
@@ -1020,7 +1277,7 @@ static inline void x86_sse_load_rip(FastObj* obj, bool is_double, uint32_t xmm, 
     x86_mem_rip(obj, xmm, sym_idx, R_X86_64_PC32, addend);
 }
 
-static inline void x86_sse_xor_rip(FastObj* obj, bool is_double, uint32_t xmm, uint32_t sym_idx, int64_t addend)
+static inline __attribute__((always_inline)) void x86_sse_xor_rip(FastObj* obj, bool is_double, uint32_t xmm, uint32_t sym_idx, int64_t addend)
 {
     if (is_double) { x86_u8(obj, 0x66u); }
     x86_rex(obj, false, xmm, 0, 0, false);
@@ -1030,7 +1287,7 @@ static inline void x86_sse_xor_rip(FastObj* obj, bool is_double, uint32_t xmm, u
 }
 
 // Bit-scan & byte-swap instructions for __builtin_clz/ctz/bswap/popcount
-static inline void x86_bsr(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_bsr(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
 {
     x86_rex(obj, w64, dst, 0, src, false);
     x86_u8(obj, 0x0fu);
@@ -1038,7 +1295,7 @@ static inline void x86_bsr(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
     x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
 }
 
-static inline void x86_bsf(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_bsf(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
 {
     x86_rex(obj, w64, dst, 0, src, false);
     x86_u8(obj, 0x0fu);
@@ -1046,14 +1303,14 @@ static inline void x86_bsf(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
     x86_u8(obj, (uint8_t)(0xc0u | ((dst & 7u) << 3) | (src & 7u)));
 }
 
-static inline void x86_bswap(FastObj* obj, bool w64, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_bswap(FastObj* obj, bool w64, uint32_t reg)
 {
     x86_rex(obj, w64, 0, 0, reg, false);
     x86_u8(obj, 0x0fu);
     x86_u8(obj, (uint8_t)(0xc8u + (reg & 7u)));
 }
 
-static inline void x86_popcnt(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
+static inline __attribute__((always_inline)) void x86_popcnt(FastObj* obj, bool w64, uint32_t dst, uint32_t src)
 {
     x86_u8(obj, 0xf3u);
     x86_rex(obj, w64, dst, 0, src, false);
@@ -1063,7 +1320,7 @@ static inline void x86_popcnt(FastObj* obj, bool w64, uint32_t dst, uint32_t src
 }
 
 // test r8, r8 (e.g. test al, al in variadic prologue)
-static inline void x86_test_r8(FastObj* obj, uint32_t reg)
+static inline __attribute__((always_inline)) void x86_test_r8(FastObj* obj, uint32_t reg)
 {
     x86_rex(obj, false, reg, 0, reg, reg >= 4u && reg <= 7u);
     x86_u8(obj, 0x84u);
@@ -1090,39 +1347,29 @@ static inline void fast_label_bind(FastObj* obj, uint32_t id)
 {
     if (id < obj->label_count)
     {
-        obj->labels[id] = obj->text.len;
+        obj->labels[id] = fast_text_offset(obj, obj->text_at);
     }
 }
 
-static inline void x86_jmp_label(FastObj* obj, uint32_t label_id)
+static inline __attribute__((always_inline)) void x86_jmp_label(FastObj* obj, uint32_t label_id)
 {
-    x86_u8(obj, 0xe9u);
-    const uint32_t patch = obj->text.len;
-    x86_u32(obj, 0u);
-    if (__builtin_expect(obj->fixup_count < obj->fixup_cap, 1))
-    {
-        obj->fixups[obj->fixup_count++] = (FastJumpFixup){ .patch_off = patch, .label_id = label_id };
-    }
-    else
-    {
-        obj->overflow = true;
-    }
+    uint8_t* p = fast_text_begin(obj);
+    fast_text_end(obj, x86w_jmp_label(obj, p, label_id));
 }
 
-static inline void x86_jcc_label(FastObj* obj, uint32_t cc, uint32_t label_id)
+// Switch dispatch follows its case bodies, so their displacements are already known.
+static inline __attribute__((always_inline)) void x86_jcc_offset(FastObj* obj, uint32_t cc, uint32_t target)
 {
-    x86_u8(obj, 0x0fu);
-    x86_u8(obj, (uint8_t)(0x80u + (cc & 0xfu)));
-    const uint32_t patch = obj->text.len;
-    x86_u32(obj, 0u);
-    if (__builtin_expect(obj->fixup_count < obj->fixup_cap, 1))
-    {
-        obj->fixups[obj->fixup_count++] = (FastJumpFixup){ .patch_off = patch, .label_id = label_id };
-    }
-    else
-    {
-        obj->overflow = true;
-    }
+    uint8_t* p = fast_text_begin(obj);
+    const uint32_t displacement = target - fast_text_offset(obj, p + 6);
+    const uint64_t word = 0x0fu | ((uint64_t)(0x80u + (cc & 0xfu)) << 8) | ((uint64_t)displacement << 16);
+    fast_text_end(obj, x86w_word(p, word, 6u));
+}
+
+static inline __attribute__((always_inline)) void x86_jcc_label(FastObj* obj, uint32_t cc, uint32_t label_id)
+{
+    uint8_t* p = fast_text_begin(obj);
+    fast_text_end(obj, x86w_jcc_label(obj, p, cc, label_id));
 }
 
 static void fast_obj_patch_func_jumps(FastObj* obj)
@@ -1227,6 +1474,7 @@ static void fast_obj_remap_relas(FastRelaBuf* rb, const FastObjSym* syms)
 
 static bool fast_obj_write_elf(FastObj* obj, const char* path)
 {
+    obj->text.len = fast_text_offset(obj, obj->text_at);
     if (obj->overflow)
     {
         return false;

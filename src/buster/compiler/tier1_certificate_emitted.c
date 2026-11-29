@@ -273,9 +273,10 @@ struct Tier1CertEmittedBuild
     const Tier1EmitResult* emitted;
     // The nodes' immediates' requests, checked a batch at a time (canonically).
     Tier1CertEmittedChoices choices;
-    // The resources each of the code's records writes (BUSTER_X86_RESOURCE_*), by record: one x86_instructions_effects
-    // call over them all, which the walks read record by record (#2924: a call a record cost more than the column).
+    // x86_instructions_effects_opmasks derives these columns once from the canonical emitted records. Walks use the
+    // register writes and opmask reads/writes at the same index as the instruction they just checked.
     const uint64_t* writes;
+    const uint16_t* opmasks;
     // Rebuilt from the IR, independently of the emitter's lists: result projections are defined at their producer's
     // body boundary, even when their own IR positions occur later in the block.
     uint32_t* asm_result_heads;
@@ -853,7 +854,7 @@ static bool tier1_cert_emitted_add_use(Tier1CertEmittedKernel* kernel, uint32_t 
 // each; a part's padding (an eightbyte's bytes past the aggregate's) is the callee's to ignore, as the ABI says.
 
 static bool tier1_cert_emitted_original(Tier1CertEmittedBuild* build, uint32_t node, uint32_t kind, uint32_t chunk, Tier1CertSource** record, Tier1CertInstruction** instruction);
-static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, const X86Instruction* records, uint32_t count);
+static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, uint32_t first_record, uint32_t count);
 
 // Piece `k` of a copy of `size` bytes from `from_base` + `from` to `to_base` + `to` through general register `data`, its
 // read and its write, as tier1_emit_copy_bytes makes them; and how many pieces it makes.
@@ -1250,7 +1251,7 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
             valid = tier1_cert_emitted_exactly(records[at + 2 * k], read) && tier1_cert_emitted_exactly(records[at + 2 * k + 1], write);
             valid = valid && tier1_cert_emitted_take_reference(build, at + 2 * k, 0) && tier1_cert_emitted_take_reference(build, at + 2 * k + 1, 0);
         }
-        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, records + at, 2 * pieces);
+        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         at += valid ? 2 * pieces : 0;
         // The part's value where the copy put it; a whole aggregate's, 64 bytes at a time.
         for (uint32_t j = 0; valid && j < (step->chunks != 0 ? step->chunks : 1); j += 1)
@@ -1324,7 +1325,7 @@ static bool tier1_cert_emitted_step(Tier1CertEmittedBuild* build, uint32_t node,
     {
         valid = at + k < end && tier1_cert_emitted_exactly(records[at + k], expected[k]) && tier1_cert_emitted_take_reference(build, at + k, 0);
     }
-    valid = valid && (expected_count == 0 || tier1_cert_emitted_originals(build, node, &kernel, records + at, expected_count));
+    valid = valid && (expected_count == 0 || tier1_cert_emitted_originals(build, node, &kernel, at, expected_count));
     at += valid ? expected_count : 0;
     if (valid && step->kind == TIER1_CERT_STEP_ZMM)
     {
@@ -1843,7 +1844,7 @@ static uint32_t tier1_cert_emitted_clobbers(bool wide, uint64_t writes, uint16_t
 // TIER1_RULE_ATOMIC_RMW); any other write leaves a register holding nothing known. A gather or scatter saves its mask
 // through a general register by kmovw: track those low two bytes too. Its restore clears the mask's upper six bytes,
 // so they remain clobbered even where its incoming byte or word value survives (#2808).
-static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, const X86Instruction* records, uint32_t count)
+static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t node, const Tier1CertEmittedKernel* kernel, uint32_t first_record, uint32_t count)
 {
     uint64_t writes = 0;
     uint16_t masks = 0;
@@ -1866,22 +1867,11 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
         mask_holds[reg] = (uint8_t)reg;
     }
     bool valid = true;
-    // The records' effects with their opmask registers, a batch of BUSTER_CERT_EMITTED_EFFECTS at a time.
-    uint64_t batch_reads[BUSTER_CERT_EMITTED_EFFECTS];
-    uint64_t batch_writes[BUSTER_CERT_EMITTED_EFFECTS];
-    // Zeroed: MSan doesn't model the opmask column's down-converting masked store (vpmovqw) as writing it.
-    uint16_t batch_opmasks[BUSTER_CERT_EMITTED_EFFECTS] = { 0 };
-    for (uint32_t r = 0; valid && r < count; r += 1)
+    for (uint32_t r = first_record; valid && r - first_record < count; r += 1)
     {
-        const uint32_t lane = r % BUSTER_CERT_EMITTED_EFFECTS;
-        if (lane == 0)
-        {
-            const uint32_t left = count - r;
-            x86_instructions_effects_opmasks(records + r, left < BUSTER_CERT_EMITTED_EFFECTS ? left : BUSTER_CERT_EMITTED_EFFECTS, batch_reads, batch_writes, batch_opmasks);
-        }
-        uint64_t written = batch_writes[lane];
-        uint16_t opmasks = batch_opmasks[lane];
-        const X86Instruction record = records[r];
+        uint64_t written = build->writes[r];
+        uint16_t opmasks = build->opmasks[r];
+        const X86Instruction record = build->emitted->code.records[r];
         // An asm body's record of a form the semantics' tables don't cover (cpuid, the x87's, MMX's): its registers are
         // the body's touched ones, killed below, and of the rest it writes at most memory through its operand; the front
         // end placed no record of the stack's or control's in a body (check_asm_inline_touched).
@@ -1896,30 +1886,42 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
                            record.displacement == 0 && record.reg < 16 && record.rm < 16;
         const bool load = plain && record.form == X86_FORM_MOV_R64_RM64;
         const bool store = plain && record.form == X86_FORM_MOV_RM64_R64;
-        const uint8_t copied = load ? holds[record.rm] : store ? holds[record.reg] : UINT8_MAX;
-        const bool mask_save = plain && record.form == X86_FORM_KMOVW_R32_K && record.rm < 8;
-        const bool mask_restore = plain && record.form == X86_FORM_KMOVW_K_R32 && record.reg < 8;
-        const uint8_t mask_copied = mask_save ? mask_holds[record.rm] : mask_restore ? saved_masks[record.rm] : UINT8_MAX;
-        for (uint32_t reg = 0; reg < 16; reg += 1)
+        // A single record cannot save and later restore a register. A plain self move is the only
+        // 64-bit copy that preserves its own destination. All other writes retain their normal clobbers.
+        if (count == 1)
         {
-            holds[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : holds[reg];
-            saved_masks[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : saved_masks[reg];
+            if ((load || store) && record.reg == record.rm)
+            {
+                writes &= ~BUSTER_X86_RESOURCE_GPR(record.reg);
+            }
         }
-        for (uint32_t reg = 0; reg < 8; reg += 1)
+        else
         {
-            mask_holds[reg] = ((opmasks >> 8 >> reg) & 1) != 0 ? UINT8_MAX : mask_holds[reg];
-        }
-        if (load || store)
-        {
-            holds[load ? record.reg : record.rm] = copied;
-        }
-        if (mask_save)
-        {
-            saved_masks[record.reg] = mask_copied;
-        }
-        if (mask_restore)
-        {
-            mask_holds[record.reg] = mask_copied;
+            const uint8_t copied = load ? holds[record.rm] : store ? holds[record.reg] : UINT8_MAX;
+            const bool mask_save = plain && record.form == X86_FORM_KMOVW_R32_K && record.rm < 8;
+            const bool mask_restore = plain && record.form == X86_FORM_KMOVW_K_R32 && record.reg < 8;
+            const uint8_t mask_copied = mask_save ? mask_holds[record.rm] : mask_restore ? saved_masks[record.rm] : UINT8_MAX;
+            for (uint32_t reg = 0; reg < 16; reg += 1)
+            {
+                holds[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : holds[reg];
+                saved_masks[reg] = (written & BUSTER_X86_RESOURCE_GPR(reg)) != 0 ? UINT8_MAX : saved_masks[reg];
+            }
+            for (uint32_t reg = 0; reg < 8; reg += 1)
+            {
+                mask_holds[reg] = ((opmasks >> 8 >> reg) & 1) != 0 ? UINT8_MAX : mask_holds[reg];
+            }
+            if (load || store)
+            {
+                holds[load ? record.reg : record.rm] = copied;
+            }
+            if (mask_save)
+            {
+                saved_masks[record.reg] = mask_copied;
+            }
+            if (mask_restore)
+            {
+                mask_holds[record.reg] = mask_copied;
+            }
         }
         // No record writes the frame base register but the prologue and the epilogues, nor rsp but a call's and a ret's
         // own push and pop.
@@ -1931,15 +1933,15 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
         // were (tier1_cert_emitted_unchanged); a write the semantics doesn't bound kills the 64 bytes from its operand on.
         int64_t at = 0;
         bool entry = false;
-        if ((written & BUSTER_X86_RESOURCE_MEMORY) != 0 && !tier1_cert_emitted_unchanged(record) && tier1_cert_emitted_frame_operand(build, records[r], &at, &entry))
+        if ((written & BUSTER_X86_RESOURCE_MEMORY) != 0 && !tier1_cert_emitted_unchanged(record) && tier1_cert_emitted_frame_operand(build, record, &at, &entry))
         {
-            const X86FormDescription* description = x86_form_description(records[r].form & (BUSTER_X86_FORM_FIXUP - 1));
+            const X86FormDescription* description = x86_form_description(record.form & (BUSTER_X86_FORM_FIXUP - 1));
             const int64_t end = at + (description->operand_bytes != 0 ? description->operand_bytes : BUSTER_CERT_MAX_WIDTH);
             // An asm body's stores past the spans' room widen the last one of their range (more killed, never less).
             valid = valid && (tier1_cert_emitted_span(&spans, at, end, entry) || (kernel->body != 0 && tier1_cert_emitted_widen(&spans, at, end, entry)));
         }
     }
-    for (uint32_t reg = 0; reg < 16; reg += 1)
+    for (uint32_t reg = 0; count > 1 && reg < 16; reg += 1)
     {
         writes &= holds[reg] == reg ? ~BUSTER_X86_RESOURCE_GPR(reg) : ~UINT64_C(0);
     }
@@ -1971,7 +1973,7 @@ static bool tier1_cert_emitted_originals(Tier1CertEmittedBuild* build, uint32_t 
     {
         const uint32_t first = clobber_count;
         clobber_count += tier1_cert_emitted_clobbers(build->wide, writes, masks, clobbers + clobber_count);
-        if ((masks >> 8) != 0 && kernel->body == 0 && !kernel->call)
+        if (count > 1 && (masks >> 8) != 0 && kernel->body == 0 && !kernel->call)
         {
             // KMOVW preserves the saved low word and its existing tokens, while clearing the upper six bytes.
             for (uint32_t i = first; valid && i < clobber_count; i += 1)
@@ -2988,7 +2990,7 @@ static bool tier1_cert_emitted_row(Tier1CertEmittedBuild* build, uint32_t node, 
             viewed = 1;
         }
     }
-    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, placed, row->record_count);
+    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, r, row->record_count);
     // The result's move and the borrowed registers' reloads.
     for (uint32_t at = r + (valid ? row->record_count + viewed : 0); valid && at < end; at += 1)
     {
@@ -3057,7 +3059,7 @@ static bool tier1_cert_emitted_asm(Tier1CertEmittedBuild* build, uint32_t node, 
     valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r);
     // The emitted records, each now its placement's. Every result snapshot is defined in the declared fixed register
     // after the body kills its touched registers and before any of the result transfers or restores are decoded.
-    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, emitted->code.records + r, body->count);
+    valid = valid && tier1_cert_emitted_originals(build, node, &kernel, r, body->count);
     for (uint32_t result = valid && body->result != 0 ? node : BUSTER_IR_NONE; valid && result != BUSTER_IR_NONE;
          result = result == node ? build->asm_result_heads[node] : build->asm_result_next[result])
     {
@@ -3111,7 +3113,7 @@ static bool tier1_cert_emitted_result(Tier1CertEmittedBuild* build, uint32_t nod
             .definition = BUSTER_TIER1_CFG_NONE,
             .definition_location = BUSTER_CERT_NONE,
         };
-        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, records + at, 2 * pieces);
+        valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         valid = valid && tier1_cert_emitted_define(build, node, build->result_parts + k, tier1_cert_emitted_stack(build, staged, tier1_cert_emitted_part_width(vector, parts[k].bytes, false)));
         at += valid ? 2 * pieces : 0;
     }
@@ -3150,7 +3152,7 @@ static bool tier1_cert_emitted_result(Tier1CertEmittedBuild* build, uint32_t nod
             {
                 valid = tier1_cert_emitted_take_reference(build, at + j, 0);
             }
-            valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, records + at, load_count);
+            valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) && tier1_cert_emitted_originals(build, node, &kernel, at, load_count);
             const uint32_t location = vector ? tier1_cert_emitted_vector(build, parts[k].reg & 0x1f, tier1_cert_emitted_part_width(true, parts[k].bytes, false)) : tier1_cert_emitted_gpr(parts[k].reg, 8);
             valid = valid && tier1_cert_emitted_define(build, node, build->result_parts + k, location);
         }
@@ -3185,7 +3187,7 @@ static bool tier1_cert_emitted_result(Tier1CertEmittedBuild* build, uint32_t nod
         };
         valid = valid && tier1_cert_emitted_add_use(&kernel, value, tier1_cert_emitted_gpr(source, 8)) &&
                 tier1_cert_emitted_add_use(&kernel, build->parameter_parts + 2 * function->parameter_count, tier1_cert_emitted_gpr(holder, 8)) &&
-                tier1_cert_emitted_originals(build, node, &kernel, records + at, 2 * pieces);
+                tier1_cert_emitted_originals(build, node, &kernel, at, 2 * pieces);
         at += valid ? 2 * pieces : 0;
         const X86Instruction move = tier1_emit_move(holder, X86_REGISTER_RAX, 8);
         valid = valid && (holder == X86_REGISTER_RAX || (at < end && tier1_cert_emitted_exactly(records[at], move) && tier1_cert_emitted_append_move(build, at, BUSTER_IR_NONE, tier1_cert_emitted_gpr(X86_REGISTER_RAX, 8))));
@@ -3213,7 +3215,7 @@ static bool tier1_cert_emitted_steps_begin(Tier1CertEmittedBuild* build, uint32_
 
 // A return's ret: rsp back at the return address, and an instruction that reads every callee-saved register's value at
 // entry in its register and the return address in its slot.
-static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t node, const X86Instruction* ret, uint32_t r)
+static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t node, uint32_t r)
 {
     Tier1CertEmittedKernel kernel = {
         .definition = BUSTER_TIER1_CFG_NONE,
@@ -3237,7 +3239,7 @@ static bool tier1_cert_emitted_return(Tier1CertEmittedBuild* build, uint32_t nod
     }
     const bool hidden = function->result_size != 0 && function->result_abi.kind == BUSTER_ABI_RESULT_MEMORY;
     valid = valid && (!hidden || tier1_cert_emitted_add_use(&kernel, build->parameter_parts + 2 * function->parameter_count, tier1_cert_emitted_gpr(X86_REGISTER_RAX, 8)));
-    return valid && tier1_cert_emitted_originals(build, node, &kernel, ret, 1);
+    return valid && tier1_cert_emitted_originals(build, node, &kernel, r, 1);
 }
 
 // Save only a whole scalar result of a kernel whose concrete records were regenerated and compared. The caller
@@ -3314,7 +3316,6 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
     bool valid = !calls || (tier1_cert_emitted_steps_begin(build, node) && (build->step_next == build->step_before || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r)));
     valid = valid && (tier1_cert_emitted_kernel(build, node, &kernel) || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, r));
     build->step_next = calls ? build->step_before : build->step_next;
-    X86Instruction found[BUSTER_CERT_EMITTED_KERNEL];
     uint32_t found_count = 0;
     uint32_t at = r;
     bool epilogue = false;
@@ -3330,7 +3331,6 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         if (here == origin)
         {
             valid = tier1_cert_emitted_take_reference(build, at, found_count == kernel.referenced ? &kernel.reference : 0);
-            found[found_count] = emitted->code.records[at];
             found_count += 1;
             at += 1;
             // After the epilogue, the ret ends the run.
@@ -3364,9 +3364,11 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
     uint32_t failed = r;
     for (uint32_t k = 0; valid && k < found_count; k += 1)
     {
+        // Only the ret can follow an intervening aggregate-result copy or epilogue.
+        const X86Instruction found = emitted->code.records[returns && k + 1 == found_count ? at - 1 : r + k];
         valid = k == kernel.request ? tier1_cert_emitted_choices_defer(&build->choices, kernel.request_row, kernel.request_value, kernel.request_context,
-                                                                       kernel.request_destination, found[k], r, &failed)
-                                    : tier1_cert_emitted_exactly(found[k], kernel.records[k]);
+                                                                       kernel.request_destination, found, r, &failed)
+                                    : tier1_cert_emitted_exactly(found, kernel.records[k]);
     }
     valid = valid || tier1_cert_emitted_refuse(build, TIER1_CERT_EMITTED_KERNEL, failed);
     if (returns)
@@ -3374,7 +3376,7 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         // A return: its records before its ret, then its epilogue (none where the frame has none), then the ret, which
         // gives back the callee-saved registers and returns.
         const uint32_t before = found_count - (found_count != 0);
-        valid = valid && found_count != 0 && tier1_cert_emitted_originals(build, node, &kernel, found, before);
+        valid = valid && found_count != 0 && tier1_cert_emitted_originals(build, node, &kernel, r, before);
         // An aggregate result (#789, #1284): from its address, the ret's operand, in its register.
         const bool aggregate = function->result_size != 0;
         const uint32_t address = build->plan->patterns[node].values[0];
@@ -3382,12 +3384,12 @@ static bool tier1_cert_emitted_run(Tier1CertEmittedBuild* build, uint32_t node, 
         valid = valid && (aggregate ? tier1_cert_emitted_result(build, node, address, source, result_first != UINT32_MAX ? result_first : at - 1, result_first != UINT32_MAX ? result_end : at - 1) : result_first == UINT32_MAX);
         valid = valid && (!epilogue || tier1_cert_emitted_epilogue(build, epilogue_first, epilogue_end));
         build->sp = epilogue ? build->sp : build->stack;
-        valid = valid && tier1_cert_emitted_return(build, node, &found[found_count - 1], at - 1);
+        valid = valid && tier1_cert_emitted_return(build, node, at - 1);
     }
     else
     {
         valid = valid && (!calls || tier1_cert_emitted_wholes(build, node));
-        valid = valid && tier1_cert_emitted_originals(build, node, &kernel, found, found_count);
+        valid = valid && tier1_cert_emitted_originals(build, node, &kernel, r, found_count);
         // A call's aggregate result parts, in their registers after it.
         for (uint32_t k = 0; valid && k < kernel.result_count; k += 1)
         {
@@ -3644,11 +3646,15 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
     // The records' write sets, in one call.
     uint64_t* record_reads = valid ? arena_push_array(scratch, (uint64_t)records + 1, 8, 8) : 0;
     uint64_t* record_writes = valid ? arena_push_array(scratch, (uint64_t)records + 1, 8, 8) : 0;
-    valid = valid && ((record_reads != 0 && record_writes != 0) || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_CAPACITY, UINT32_MAX));
+    uint16_t* record_opmasks = valid ? arena_push_array(scratch, (uint64_t)records + 1, 2, 2) : 0;
+    valid = valid && ((record_reads != 0 && record_writes != 0 && record_opmasks != 0) || tier1_cert_emitted_refuse(&build, TIER1_CERT_EMITTED_CAPACITY, UINT32_MAX));
     if (valid)
     {
-        x86_instructions_effects(code->records, records, record_reads, record_writes);
+        // The opmask column's narrowing masked store is not modeled as an initialization by MSan.
+        memset(record_opmasks, 0, (size_t)records * sizeof(*record_opmasks));
+        x86_instructions_effects_opmasks(code->records, records, record_reads, record_writes, record_opmasks);
         build.writes = record_writes;
+        build.opmasks = record_opmasks;
     }
     // The prologue's frame: rsp after it, the frame base register's offset, the pushes' slots.
     uint32_t prologue_end = 0;

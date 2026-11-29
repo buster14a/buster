@@ -565,7 +565,7 @@ static void x86_zen5_shape(uint32_t form, uint32_t operands, X86CostShape* shape
         // LEA's address registers are its sources: the base by CHAIN_RM, the index by CHAIN_INDEX.
         if (shape->lea)
         {
-            experiments |= 1u << X86_COST_CHAIN_RM;
+            experiments |= operands != X86_COST_LEA_INDEX_DISP ? 1u << X86_COST_CHAIN_RM : 0;
             experiments |= operands != X86_COST_LEA_BASE ? 1u << X86_COST_CHAIN_INDEX : 0;
         }
         // The address chain needs a register or flags result to feed back into the base.
@@ -685,6 +685,12 @@ static void x86_zen5_address(const X86CostShape* shape, X86Instruction* record, 
         case X86_COST_LEA_INDEX:
             record->mode = BUSTER_X86_MEMORY_BASE_INDEX(0);
             record->index = index;
+            break;
+        case X86_COST_LEA_INDEX_DISP:
+            record->rm = 0;
+            record->mode = BUSTER_X86_MEMORY_INDEX(3);
+            record->index = index;
+            record->displacement = 4660;
             break;
         case X86_COST_LEA_SCALED:
             record->mode = BUSTER_X86_MEMORY_BASE_INDEX(3);
