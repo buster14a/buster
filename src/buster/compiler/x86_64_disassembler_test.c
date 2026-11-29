@@ -9,16 +9,21 @@
 #include <sys/wait.h>
 #include <ctype.h>
 
-static bool x86_decode_test_process(char* const* arguments, const char* output)
+static bool x86_decode_test_process(char* const* arguments, const char* output, const char* diagnostics)
 {
     const pid_t child = fork();
     bool success = child >= 0;
     if (child == 0)
     {
         const int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd >= 0 && dup2(fd, STDOUT_FILENO) >= 0 && dup2(fd, STDERR_FILENO) >= 0)
+        const int errors = diagnostics != NULL ? open(diagnostics, O_WRONLY | O_CREAT | O_TRUNC, 0600) : fd;
+        if (fd >= 0 && errors >= 0 && dup2(fd, STDOUT_FILENO) >= 0 && dup2(errors, STDERR_FILENO) >= 0)
         {
             close(fd);
+            if (errors != fd)
+            {
+                close(errors);
+            }
             execvp(arguments[0], arguments);
         }
         _exit(127);
@@ -304,12 +309,12 @@ static bool x86_decode_test_objdump(uint64_t* state, uint32_t count, const char*
     if (valid && raw == 0)
     {
         char* const arguments[] = {"as", assembly, "-o", object, 0};
-        valid = x86_decode_test_process(arguments, log);
+        valid = x86_decode_test_process(arguments, log, NULL);
     }
     if (valid && raw == 0)
     {
         char* const arguments[] = {"objcopy", "-O", "binary", "-j", ".text", object, assembled, 0};
-        valid = x86_decode_test_process(arguments, log);
+        valid = x86_decode_test_process(arguments, log, NULL);
     }
     FILE* rebuilt = valid && raw == 0 ? fopen(assembled, "rb") : 0;
     valid = valid && (raw != 0 || rebuilt != 0);
@@ -335,7 +340,7 @@ static bool x86_decode_test_objdump(uint64_t* state, uint32_t count, const char*
     if (valid)
     {
         char* const arguments[] = {"objdump", "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", "--insn-width=16", binary, 0};
-        valid = x86_decode_test_process(arguments, listing);
+        valid = x86_decode_test_process(arguments, listing, NULL);
     }
     FILE* input = valid ? fopen(listing, "r") : 0;
     valid = valid && input != 0;
@@ -406,44 +411,98 @@ static bool x86_decode_test_objdump(uint64_t* state, uint32_t count, const char*
     return valid;
 }
 
-// The VEX and EVEX buckets' index against its definition, a scan of the bucket's signatures: for a key, the one
-// form whose signature matches, 0 when none does, UINT16_MAX when several do (or the bucket has no index). Keys are
-// each signature with random bits where its mask doesn't look, and random keys.
+// The lane index (x86_decode_lane_indices, x86_decode_cells, x86_decode_lists) against its definition, a scan of the
+// bucket's compact signatures (x86_decode_compact): for a key, the rows whose signatures match, in catalogue order;
+// none, one, or the cell's list. Keys are each signature with random bits where its mask doesn't look, and random keys.
 static uint64_t x86_decode_test_index(uint64_t* state)
 {
     uint64_t failures = 0;
     uint64_t checked = 0;
-    uint64_t indexed = 0;
-    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(x86_decode_indices); i += 1)
+    uint64_t listed = 0;
+    for (uint32_t b = 0; b < BUSTER_X86_DECODE_BUCKETS; b += 1)
     {
-        const uint32_t bucket_index = i + BUSTER_X86_DECODE_MAPS * 256;
-        const X86DecodeBucket bucket = x86_decode_buckets[bucket_index];
-        indexed += bucket.count != 0 && x86_decode_indices[i].first != UINT32_MAX;
+        const X86DecodeBucket bucket = x86_decode_buckets[b];
+        const X86DecodeLaneIndex* index = &x86_decode_lane_indices[b];
         for (uint32_t sample = 0; sample < bucket.count * 4 + (bucket.count != 0 ? 16 : 0); sample += 1)
         {
             const uint32_t entry = bucket.first + sample / 4;
-            const uint64_t noise = x86_test_random(state) ^ (x86_test_random(state) << 32);
-            const uint64_t key = sample < bucket.count * 4 ? x86_decode_keys[entry] | (noise & ~x86_decode_masks[entry]) : noise;
-            uint16_t expected = 0;
+            const uint32_t noise = (uint32_t)x86_test_random(state) & ((1u << 24) - 1);
+            const uint32_t key = sample < bucket.count * 4
+                                     ? x86_decode_compact(x86_decode_keys[entry], false) | (noise & ~x86_decode_compact(x86_decode_masks[entry], true))
+                                     : noise;
+            uint16_t expected[65];
+            uint32_t matches = 0;
             for (uint32_t j = 0; j < bucket.count; j += 1)
             {
                 const uint32_t candidate = bucket.first + j;
-                if ((key & x86_decode_masks[candidate]) == x86_decode_keys[candidate])
-                {
-                    expected = expected == 0 ? x86_decode_forms[candidate] : UINT16_MAX;
-                }
+                expected[matches] = x86_decode_forms[candidate];
+                matches += (key & x86_decode_compact(x86_decode_masks[candidate], true)) == x86_decode_compact(x86_decode_keys[candidate], false);
             }
-            expected = x86_decode_indices[i].first == UINT32_MAX ? UINT16_MAX : expected;
-            const uint16_t actual = x86_decode_index_row(bucket_index, key);
-            if (actual != expected && failures < 8)
+            expected[matches] = 0;
+            const bool common = (key & index->common_mask) == index->common_key;
+            const uint16_t cell = common ? x86_decode_cells[index->first + _pext_u32(key, index->varying)] : 0;
+            const bool list = (cell & BUSTER_X86_DECODE_LIST) != 0;
+            const uint16_t single[2] = { cell, 0 };
+            const uint16_t* actual = list ? x86_decode_lists + (cell & ~BUSTER_X86_DECODE_LIST) : single;
+            bool same = list == (matches > 1);
+            for (uint32_t k = 0; same && k <= matches; k += 1)
             {
-                fprintf(stderr, "disassembler index: bucket %u key %016llx names %u, its signatures %u\n", bucket_index, (unsigned long long)key, actual, expected);
+                same = actual[k] == expected[k];
             }
-            failures += actual != expected;
+            if (!same && failures < 8)
+            {
+                fprintf(stderr, "disassembler index: bucket %u key %06x gives %u (list %u), its signatures %u forms, the first %u\n", b, key, cell, list, matches, expected[0]);
+            }
+            failures += !same;
+            listed += list;
             checked += 1;
         }
     }
-    printf("disassembler index: %llu keys in %llu indexed buckets against their signatures, failures=%llu\n", (unsigned long long)checked, (unsigned long long)indexed, (unsigned long long)failures);
+    printf("disassembler index: %llu keys in every bucket against their signatures (%llu by a cell's list), failures=%llu\n", (unsigned long long)checked,
+           (unsigned long long)listed, (unsigned long long)failures);
+    return failures;
+}
+
+// The length pass's hints (x86_decode_lengths) at random instances of every supported form, in 64-bit and x32
+// addressing: an instruction's hint is its length, or none for a bucket the tails couldn't describe (0F 78's, whose
+// immediates differ between unprefixed and F2 forms); no other hint is wrong, and no other bucket has none.
+static uint64_t x86_decode_test_hints(uint64_t* state)
+{
+    uint64_t failures = x86_decode_tails_unknown != 1;
+    uint64_t checked = 0;
+    uint64_t unhinted = 0;
+    const X86EncoderMode saved = x86_test_mode;
+    for (uint32_t address32 = 0; address32 < 2; address32 += 1)
+    {
+        x86_test_mode = address32 ? X86_ENCODER_MODE_ADDRESS32 : X86_ENCODER_MODE_64;
+        for (uint32_t row = 1; row < X86_FORM_COUNT; row += 1)
+        {
+            for (uint32_t sample = 0; sample < 4 && x86_decode_form_supported(row) && !(address32 && x86_form_is_bound_memory(row)); sample += 1)
+            {
+                const X86Instruction instruction = x86_random_instruction(state, (uint16_t)row, false);
+                uint8_t bytes[128] = {0};
+                const uint32_t size = encode_one(&instruction, bytes, x86_test_mode);
+                uint8_t lengths[64];
+                X86DecodeWindow window;
+                x86_decode_lengths(bytes, size, lengths, &window);
+                const X86FormDescription* form = &x86_form_descriptions[row];
+                uint32_t opcode_index;
+                const uint32_t map = x86_decode_form_map(form, &opcode_index);
+                const bool known = x86_decode_tails[x86_decode_bucket(form->family, map, x86_opcode_byte(form, opcode_index))] != 0;
+                const bool right = known ? lengths[0] == size : lengths[0] == 0 || lengths[0] == size;
+                if (!right && failures < 8)
+                {
+                    fprintf(stderr, "disassembler hints: %s (%u bytes) hinted %u\n", form->mnemonic, size, lengths[0]);
+                }
+                failures += !right;
+                unhinted += lengths[0] == 0;
+                checked += 1;
+            }
+        }
+    }
+    x86_test_mode = saved;
+    printf("disassembler hints: %llu instances' lengths, %llu without a hint (buckets without one: %u), failures=%llu\n", (unsigned long long)checked,
+           (unsigned long long)unhinted, x86_decode_tails_unknown, (unsigned long long)failures);
     return failures;
 }
 
@@ -467,8 +526,8 @@ static uint64_t x86_decode_test_prefix_mask(const uint8_t* bytes, uint32_t lengt
 }
 
 // The decoder's own contract, checked without a second decoder (#2924). Records tile the consumed bytes from the
-// start, and the stop is explained. Each record decodes alone to itself: a one-instruction slice takes
-// x86_decode_one, never the lanes of a batch. Its text is the same at every capacity that holds it (the planned
+// start, and the stop is explained. Each record decodes alone to itself: a one-instruction slice is a window of one
+// lane, where the stream's record was one of up to 16. Its text is the same at every capacity that holds it (the planned
 // writer at a full buffer, the bounded writer at its exact length). The listing's address and byte columns are
 // the ones written here, and the record re-encodes to an instruction that decodes back to it. Bytes that stop the
 // decode decode alone to nothing, with the same status.
@@ -631,11 +690,17 @@ static uint64_t x86_decode_test_simple(uint64_t seed)
     bool present[X86_FORM_COUNT] = {0};
     uint16_t forms[X86_FORM_COUNT];
     uint32_t form_count = 0;
-    for (uint32_t entry = 0; entry < BUSTER_ARRAY_LENGTH(x86_decode_simple); entry += 1)
+    // The ordinary legacy forms (no prefix, a one-byte opcode or 0F's, general registers, the compact checks) whose
+    // opcode has a length hint: dense streams of them fill whole windows of lanes.
+    for (uint32_t row = 1; row < X86_FORM_COUNT; row += 1)
     {
-        const uint32_t metadata = x86_decode_simple[entry];
-        const uint16_t row = (uint16_t)metadata;
-        if (metadata != 0 && metadata != UINT32_MAX && x86_decode_length_table[entry >> 5] != 0 && !present[row])
+        const X86FormDescription* form = &x86_form_descriptions[row];
+        const uint8_t second = x86_opcode_byte(form, 1);
+        const uint32_t map = form->opcode_bytes == 1 ? 0 : form->opcode_bytes == 2 && x86_opcode_byte(form, 0) == 0x0f && second != 0x38 && second != 0x3a ? 1 : 2;
+        const bool ordinary = x86_decode_form_supported(row) && (x86_decode_checks[row].flags & 1) && form->family == BUSTER_X86_FAMILY_LEGACY && form->prefixes == 0 &&
+                              map < 2 && form->opcode != 0x9b && form->opcode != 0x90 && (form->reg & BUSTER_X86_OPERAND_CLASS) <= BUSTER_X86_CLASS_GPR64 &&
+                              (form->rm & BUSTER_X86_OPERAND_CLASS) <= BUSTER_X86_CLASS_GPR64;
+        if (ordinary && x86_decode_legacy_tails[map * 256 + (form->opcode & 0xff)] != 0x0f && !present[row])
         {
             present[row] = true;
             forms[form_count++] = row;
@@ -789,7 +854,7 @@ static uint64_t x86_decode_test_cli(void)
     snprintf(binary, sizeof(binary), "%s/input.bin", directory);
     snprintf(expected, sizeof(expected), "%s/expected.txt", directory);
     snprintf(actual, sizeof(actual), "%s/actual.txt", directory);
-    // 3,073 instructions cross both the 1,024-record decode chunks and the text buffer's flush boundary.
+    // 3,073 instructions cross both the decode packets and the text buffer's flush boundary.
     static const uint8_t pattern[] = {0x90, 0x48, 0x89, 0xc8, 0x48, 0x83, 0xc0, 0x01, 0x75, 0xf8, 0xc5, 0xf8, 0x77, 0xc3};
     uint8_t bytes[sizeof(pattern) * 512 + 1];
     for (uint32_t i = 0; i < 512; i += 1)
@@ -801,7 +866,9 @@ static uint64_t x86_decode_test_cli(void)
     valid = valid && decoded != 0;
     uint64_t failures = !valid;
     uint64_t checked = 0;
-    const uint32_t sizes[] = {0, 1, sizeof(bytes)};
+    // After 42 full patterns and four further instructions, the next VEX prefix is incomplete.
+    const uint32_t partial = 42 * sizeof(pattern) + 11;
+    const uint32_t sizes[] = {0, 1, partial, sizeof(bytes)};
     for (uint32_t sample = 0; valid && sample < BUSTER_ARRAY_LENGTH(sizes); sample += 1)
     {
         const uint32_t size = sizes[sample];
@@ -812,7 +879,9 @@ static uint64_t x86_decode_test_cli(void)
             valid = fclose(input) == 0 && valid;
         }
         const X86DecodeResult result = x86_disassemble(bytes, size, decoded, sizeof(bytes));
-        valid = valid && result.status == X86_DECODE_OK && result.consumed == size;
+        const bool truncated = size == partial;
+        valid = valid && result.status == (truncated ? X86_DECODE_TRUNCATED : X86_DECODE_OK) &&
+                result.consumed == size - (uint32_t)truncated && (!truncated || result.count == 256);
         for (uint32_t assembly = 0; valid && assembly < 2; assembly += 1)
         {
             FILE* reference = fopen(expected, "wb");
@@ -840,6 +909,10 @@ static uint64_t x86_decode_test_cli(void)
                     valid = fprintf(reference, "%s\n", text) >= 0;
                 }
             }
+            if (valid && truncated)
+            {
+                valid = fprintf(reference, "disassemble: truncated instruction at byte 0x%x; usage: disassemble [--assembly] raw-binary\n", size - 1) >= 0;
+            }
             if (reference != 0)
             {
                 valid = fclose(reference) == 0 && valid;
@@ -853,16 +926,44 @@ static uint64_t x86_decode_test_cli(void)
                     arguments[count++] = "--assembly";
                 }
                 arguments[count] = binary;
-                const bool same = x86_decode_test_process(arguments, actual) && x86_decode_test_same_file(expected, actual);
+                const bool success = x86_decode_test_process(arguments, actual, NULL);
+                const bool same = success == !truncated && x86_decode_test_same_file(expected, actual);
                 failures += !same;
                 checked += 1;
                 // Empty listing writes nothing. Every other case must catch even a delayed stdio flush error.
-                if (size != 0 || assembly)
+                if (!truncated && (size != 0 || assembly))
                 {
-                    failures += x86_decode_test_process(arguments, "/dev/full");
+                    failures += x86_decode_test_process(arguments, "/dev/full", NULL);
                     checked += 1;
                 }
             }
+        }
+        failures += !valid;
+    }
+    // The first 1,024 instructions have already been decoded when their output fails.
+    // A truncated instruction in a later group must not change that failure's kind or offset.
+    if (valid)
+    {
+        memset(bytes, 0x90, 1279);
+        bytes[1279] = 0xc5;
+        FILE* input = fopen(binary, "wb");
+        valid = input != NULL && fwrite(bytes, 1, 1280, input) == 1280;
+        if (input != NULL)
+        {
+            valid = fclose(input) == 0 && valid;
+        }
+        FILE* reference = fopen(expected, "wb");
+        valid = valid && reference != NULL && fputs("disassemble: input or formatting failure at byte 0x400; usage: disassemble [--assembly] raw-binary\n", reference) >= 0;
+        if (reference != NULL)
+        {
+            valid = fclose(reference) == 0 && valid;
+        }
+        for (uint32_t assembly = 0; valid && assembly < 2; assembly += 1)
+        {
+            char* arguments[] = {"/proc/self/exe", "disassemble", assembly ? "--assembly" : binary, assembly ? binary : NULL, NULL};
+            const bool success = x86_decode_test_process(arguments, "/dev/full", actual);
+            failures += success || !x86_decode_test_same_file(expected, actual);
+            checked += 1;
         }
         failures += !valid;
     }
@@ -1067,6 +1168,60 @@ static uint64_t x86_decode_test_fixtures(void)
     return failures;
 }
 
+// A cramped form's 64-bit instance with a memory operand and 67 before it decodes to no instruction of that form with a
+// 32-bit address, in a process without the address32 templates, as every command but the tests is: only the cramped
+// forms' table refuses it there. Runs before the tests build those templates.
+static uint64_t x86_decode_test_cramped_decoding(uint64_t* state)
+{
+    uint64_t failures = x86_encoder_initialized_address32;
+    uint64_t checked = 0;
+    const X86EncoderMode saved = x86_test_mode;
+    x86_test_mode = X86_ENCODER_MODE_64;
+    // The cramped instances may exist only with a segment override. Visit the same encoded form
+    // numbers as the decoder's address32 table before the tests initialize the address32 templates.
+    for (uint32_t number = 1; number < BUSTER_X86_FORM_TEMPLATES; number += 1)
+    {
+        const uint32_t row = number % X86_FORM_COUNT;
+        const bool cramped = ((x86_decode_address32_cramped[number / 64] >> (number % 64)) & 1) != 0;
+        for (uint32_t sample = 0; cramped && x86_decode_form_supported(row) && sample < 16; sample += 1)
+        {
+            X86Instruction instruction = x86_random_instruction(state, (uint16_t)row, false);
+            instruction.form = (uint16_t)number;
+            uint8_t bytes[32] = { 0x67 };
+            const uint32_t size = (instruction.mode & BUSTER_X86_MODE_MEMORY) != 0 ? encode_one(&instruction, bytes + 1, X86_ENCODER_MODE_64) : 0;
+            X86Decoded decoded[2];
+            const X86DecodeResult result = size != 0 && size < 15 ? x86_disassemble(bytes, size + 1, decoded, 2) : (X86DecodeResult){ 0 };
+            const bool accepted = result.count != 0 && decoded[0].address32 && (decoded[0].instruction.form & BUSTER_X86_FORM_NUMBER) == number;
+            if (accepted && failures < 8)
+            {
+                fprintf(stderr, "disassembler cramped: %s took a 32-bit address\n", x86_form_descriptions[row].mnemonic);
+            }
+            failures += accepted;
+            checked += size != 0 && size < 15;
+        }
+    }
+    x86_test_mode = saved;
+    failures += checked == 0;
+    printf("disassembler cramped decoding: %llu instances with 67, failures=%llu\n", (unsigned long long)checked, (unsigned long long)failures);
+    return failures;
+}
+
+// The forms whose address32 template has no room for a memory operand, as the disassembler keeps them, against the
+// templates' own test (x86_form_lacks_room, which needs the address32 templates built).
+static uint64_t x86_decode_test_cramped(void)
+{
+    uint64_t failures = 0;
+    uint64_t cramped = 0;
+    for (uint32_t form = 0; form < BUSTER_X86_FORM_TEMPLATES; form += 1)
+    {
+        const bool kept = ((x86_decode_address32_cramped[form / 64] >> (form % 64)) & 1) != 0;
+        failures += kept != x86_form_lacks_room(form, X86_ENCODER_MODE_ADDRESS32);
+        cramped += kept;
+    }
+    printf("disassembler cramped address32 forms: %llu of %u against the templates, failures=%llu\n", (unsigned long long)cramped, BUSTER_X86_FORM_TEMPLATES, (unsigned long long)failures);
+    return failures;
+}
+
 static int run_x86_disassembler_tests(int argc, char** argv)
 {
     uint64_t count = 100000;
@@ -1152,14 +1307,21 @@ static int run_x86_disassembler_tests(int argc, char** argv)
         }
         skipped = true;
     }
+    // The tests encode with 32-bit addresses, whose templates the disassembler doesn't build (its tables are baked and
+    // keep only what they need of them: x86_decode_address32_cramped, checked against the templates' test here).
     bool initialized = arguments && x86_disassembler_initialize();
+    uint64_t cramped_state = seed;
+    failures += initialized ? x86_decode_test_cramped_decoding(&cramped_state) : 0;
+    initialized = initialized && (x86_encoder_initialized_address32 || x86_encoder_initialize_address32());
     if (initialized)
     {
         uint64_t state = seed;
+        failures += x86_decode_test_cramped();
         failures += x86_decode_test_fixtures();
         failures += x86_decode_test_simple(seed);
         failures += x86_decode_test_format_bounds(&state);
         failures += x86_decode_test_index(&state);
+        failures += x86_decode_test_hints(&state);
         failures += x86_decode_test_cli();
         uint8_t bytes[128];
         uint64_t classified = 0;
