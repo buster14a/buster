@@ -370,9 +370,12 @@ static const TapeKeyword tape_keywords[] = {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Memory. Fresh pages are the dearest thing a short compile buys from the kernel (a fault and a cleared page each), so
-// the path's tables live in one reservation of address space that costs nothing until a page is written, in base
-// pages (a huge page would be cleared whole for a table that uses a corner of it), and every table is laid out to be
-// written densely from its start. A table takes a span of the reservation and never moves.
+// the path's tables live in one reservation of address space that costs nothing until a page is written, and every
+// table is laid out to be written densely from its start. A table takes a span of the reservation and never moves.
+// On the 9700X a base page costs about 320 ns to fault in and a huge page 20 us, the price of 63 base pages
+// (docs/tape-path.md): so a span is of base pages, where a huge page would be cleared whole for a table that uses a
+// corner of it, unless its owner knows it will write a quarter of a megabyte or more and takes it with
+// tape_arena_span_huge.
 
 typedef struct TapeArena TapeArena;
 struct TapeArena
@@ -380,7 +383,10 @@ struct TapeArena
     uint8_t* base;
     uint64_t size;
     uint64_t used;
+    bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
 };
+
+#define BUSTER_TAPE_HUGE_PAGE (UINT64_C(1) << 21)
 
 #define BUSTER_TAPE_PAGE UINT64_C(4096)
 
@@ -391,6 +397,7 @@ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
     arena->base = ok ? (uint8_t*)base : NULL;
     arena->size = ok ? bytes : 0;
     arena->used = 0;
+    arena->huge = false;
     if (ok)
     {
         (void)madvise(base, bytes, MADV_NOHUGEPAGE);
@@ -418,6 +425,27 @@ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
     {
         result = arena->base + arena->used;
         arena->used += rounded;
+    }
+    return result;
+}
+
+// A span for a table its owner expects to write densely for 256 KB or more in a large unit: it starts at a huge
+// page's boundary and, where the arena says the unit is large, is advised to be of huge pages before its first byte
+// is written (a page that already has base pages under it stays so).
+static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
+{
+    const uint64_t start = (uint64_t)(uintptr_t)arena->base + arena->used;
+    const uint64_t padding = (BUSTER_TAPE_HUGE_PAGE - (start & (BUSTER_TAPE_HUGE_PAGE - 1u))) & (BUSTER_TAPE_HUGE_PAGE - 1u);
+    const uint64_t rounded = (bytes + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+    void* result = NULL;
+    if (rounded >= bytes && padding <= arena->size - arena->used && rounded <= arena->size - arena->used - padding)
+    {
+        result = arena->base + arena->used + padding;
+        arena->used += padding + rounded;
+        if (arena->huge)
+        {
+            (void)madvise(result, rounded, MADV_HUGEPAGE);
+        }
     }
     return result;
 }
@@ -489,8 +517,9 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     }
     memset(idents, 0, sizeof(*idents));
     // The spans are the largest the table may reach; only what a unit uses is ever written.
-    idents->slots = (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
-    idents->other = (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    // (Probed at hashed places: of huge pages in a large unit, one fault and one TLB entry for the megabyte in use.)
+    idents->slots = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
     const bool ok = idents->slots != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;

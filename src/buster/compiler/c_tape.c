@@ -17,9 +17,12 @@
 #include "buster/compiler/c_tape_cc.c"
 
 #include <stdio.h>
+#include <sys/stat.h>
 
 // The address space every table of a compile is carved from. Nothing of it costs anything until a page is written.
 #define BUSTER_TAPE_RESERVATION (UINT64_C(1) << 34)
+// The main file's size from which the unit's large tables are of huge pages (tape_arena_span_huge).
+#define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
 
 static bool c_tape_default_output_path(const char* input_path, char* buffer, size_t capacity)
 {
@@ -40,7 +43,9 @@ static bool c_tape_default_output_path(const char* input_path, char* buffer, siz
     return ok;
 }
 
-int c_tape_try_compile(const CDirectRequest* request)
+// The compile. `window_tokens` and `segment_tokens` are the tests' (0: the front's own sizes): a unit's object must
+// not depend on where its tokens fall in the windows.
+static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
 {
     int status = 1;
     char default_output[1024];
@@ -56,10 +61,16 @@ int c_tape_try_compile(const CDirectRequest* request)
     TapeArena arena = { 0 };
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
+        struct stat status_of_input;
+        arena.huge = !request->avoid_huge_pages && stat(request->input_path, &status_of_input) == 0 && (uint64_t)status_of_input.st_size >= BUSTER_TAPE_LARGE_UNIT;
         Tape tape = { 0 };
         const char* bail = NULL;
         if (tape_front_open(&tape, &arena, request))
         {
+            if (window_tokens != 0)
+            {
+                tape_front_window(&tape, window_tokens, segment_tokens, false);
+            }
             if (request->mark_stage != NULL)
             {
                 request->mark_stage(request->clock_context, request->stage_setup);
@@ -104,3 +115,10 @@ int c_tape_try_compile(const CDirectRequest* request)
     }
     return status;
 }
+
+int c_tape_try_compile(const CDirectRequest* request)
+{
+    return c_tape_compile(request, 0, 0);
+}
+
+#include "buster/compiler/c_tape_test.c"

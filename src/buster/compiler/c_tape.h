@@ -15,4 +15,7 @@
 // or -1 on a fatal output-file error (reported on stderr).
 int c_tape_try_compile(const CDirectRequest* request);
 
+// The path's tests (`build/compiler test-tape`).
+int run_c_tape_tests(int argc, char** argv);
+
 #endif
