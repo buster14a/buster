@@ -1384,6 +1384,73 @@ static void tier1_cfg_ties(const Tier1CfgInput* input, const uint32_t* offsets, 
     }
 }
 
+// A non-phi value defined after its loop body in layout follows the convention that body's first range opened
+// with, where no operand, tie, call argument register or other range already hints the definition. An unused recipe may otherwise hold that
+// register when the definition arrives; the allocator's guarded recipe yielding then keeps the body convention.
+// Lua's startfunc loads k into the register its handlers use, rather than swapping it with base at the dispatch edge.
+// Sixteen independent value rows test eligibility and search their defining pieces together. All scatter targets are
+// distinct: a value's intervals belong to its own disjoint slice. No interval order or existing hint changes.
+static void tier1_cfg_definition_hints(const Tier1CfgInput* input, const uint8_t* phis, const uint32_t* offsets, const uint8_t* register_hints, Tier1CfgPieces* pieces)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i one = _mm512_set1_epi32(1);
+    const __m512i none = _mm512_set1_epi32(-1);
+    const __m512i ordinals = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint32_t v = 0; v < input->value_count; v += 16)
+    {
+        const uint32_t left = input->value_count - v;
+        const __mmask16 lanes = left >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << left) - 1);
+        const __m512i first = _mm512_maskz_loadu_epi32(lanes, offsets + v);
+        const __m512i end = _mm512_maskz_loadu_epi32(lanes, offsets + v + 1);
+        const __m512i definition = _mm512_maskz_loadu_epi32(lanes, input->definitions + v);
+        const __m512i phi = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, phis + v));
+        const __m512i recipe = input->rematerializable != 0 ? _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, input->rematerializable + v)) : zero;
+        __mmask16 eligible = _mm512_mask_cmpeq_epi32_mask(lanes, _mm512_or_si512(phi, recipe), zero);
+        eligible = _mm512_mask_cmplt_epu32_mask(eligible, first, end);
+        const __m512i starts = _mm512_mask_i32gather_epi32(zero, eligible, first, pieces->starts, 4);
+        const __m512i ends = _mm512_mask_i32gather_epi32(zero, eligible, first, pieces->ends, 4);
+        eligible = _mm512_mask_cmplt_epu32_mask(eligible, starts, definition);
+        eligible = _mm512_mask_cmple_epu32_mask(eligible, ends, definition);
+        __m512i low = first;
+        __m512i high = end;
+        __mmask16 searching = eligible;
+        while (searching != 0)
+        {
+            const __m512i middle = _mm512_add_epi32(low, _mm512_srli_epi32(_mm512_sub_epi32(high, low), 1));
+            const __m512i positions = _mm512_mask_i32gather_epi32(zero, searching, middle, pieces->starts, 4);
+            const __mmask16 before = _mm512_mask_cmple_epu32_mask(searching, positions, definition);
+            low = _mm512_mask_add_epi32(low, before, middle, one);
+            high = _mm512_mask_mov_epi32(high, (__mmask16)(searching & ~before), middle);
+            searching = _mm512_mask_cmplt_epu32_mask(eligible, low, high);
+        }
+        const __m512i own = _mm512_sub_epi32(low, one);
+        __mmask16 found = _mm512_mask_cmpgt_epu32_mask(eligible, low, first);
+        const __m512i own_starts = _mm512_mask_i32gather_epi32(zero, found, own, pieces->starts, 4);
+        const __m512i own_ends = _mm512_mask_i32gather_epi32(zero, found, own, pieces->ends, 4);
+        found = _mm512_mask_cmpeq_epi32_mask(found, own_starts, definition);
+        found = _mm512_mask_cmpgt_epu32_mask(found, own_ends, definition);
+        const __m512i hints = _mm512_mask_i32gather_epi32(zero, found, own, pieces->hints, 4);
+        const __m512i intervals = _mm512_mask_i32gather_epi32(zero, found, own, pieces->hint_intervals, 4);
+        found = _mm512_mask_cmpeq_epi32_mask(found, hints, none);
+        found = _mm512_mask_cmpeq_epi32_mask(found, intervals, none);
+        if (register_hints != 0 && found != 0)
+        {
+            // Gather each byte through four bytes wholly inside the column, or one masked load for a shorter column.
+            // The final call argument hints include those propagated to a two-address result's operands (#2823).
+            const bool wide = pieces->count >= 4;
+            const __m512i base = wide ? _mm512_min_epu32(own, _mm512_set1_epi32((int)(pieces->count - 4))) : zero;
+            const __m512i bytes = wide ? _mm512_mask_i32gather_epi32(zero, found, base, register_hints, 1) :
+                _mm512_set1_epi32(_mm_cvtsi128_si32(_mm_maskz_loadu_epi8((__mmask16)((1u << pieces->count) - 1), register_hints)));
+            const __m512i shift = _mm512_slli_epi32(_mm512_sub_epi32(own, base), 3);
+            const __m512i hint = _mm512_and_si512(_mm512_srlv_epi32(bytes, shift), _mm512_set1_epi32(UINT8_MAX));
+            found = _mm512_mask_cmpeq_epi32_mask(found, hint, _mm512_set1_epi32(UINT8_MAX));
+        }
+        const __m512i values = _mm512_add_epi32(ordinals, _mm512_set1_epi32((int)v));
+        _mm512_mask_i32scatter_epi32(pieces->hints, found, own, values, 4);
+        _mm512_mask_i32scatter_epi32(pieces->hint_intervals, found, own, first, 4);
+    }
+}
+
 // A range laid out before its value's definition that nothing hints (#2784): a loop's body laid out before its header,
 // none of whose predecessors precede it, so that it has no anchor. It takes its value's defining interval's hint,
 // followed back along the hint intervals to the first that another value's range gives before it: the register the
@@ -3214,6 +3281,7 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         candidate.intervals.avoided_registers = crossed;
         if (ready)
         {
+            tier1_cfg_definition_hints(input, phis, candidate.value_interval_offsets, argument_hints, &pieces);
             *prepared = (Tier1CfgPrepared){
                 .candidate = candidate,
                 .live = live,
@@ -3263,6 +3331,73 @@ static void tier1_cfg_problem_registers(const Tier1CfgInput* input, Tier1Allocat
     intervals->clobber_count = input->clobber_count;
 }
 
+// Keep an incoming value in its existing spill home when its first register fragment
+// in this block is evicted before any use or outgoing edge. Each predecessor must
+// already deliver this very value in its spill slot, so no new edge store is needed.
+static void tier1_cfg_keep_unread_spills(const Tier1CfgInput* input, Tier1CfgAllocation* result)
+{
+    Tier1Allocation* allocation = &result->allocation;
+    bool changed = false;
+    for (uint32_t i = 0; i < allocation->interval_count; i += 1)
+    {
+        const uint32_t first = allocation->fragment_offsets[i];
+        if (first + 1 < allocation->fragment_offsets[i + 1] &&
+            allocation->kinds[first] == BUSTER_TIER1_ALLOCATE_REGISTER &&
+            allocation->kinds[first + 1] == BUSTER_TIER1_ALLOCATE_SPILL)
+        {
+            const uint32_t entry = allocation->starts[first];
+            const uint32_t value = result->intervals.values[i];
+            const uint32_t block = tier1_cfg_block_of(input, entry);
+            bool keep = block != 0 && input->block_starts[block] == entry &&
+                        (input->definitions[value] < entry || input->definitions[value] >= allocation->ends[first]) &&
+                        input->predecessor_offsets[block] < input->predecessor_offsets[block + 1] &&
+                        tier1_cfg_entry_unread(result, i, first, entry);
+            for (uint32_t k = input->predecessor_offsets[block]; keep && k < input->predecessor_offsets[block + 1]; k += 1)
+            {
+                const uint32_t pred = input->predecessors[k];
+                uint32_t location = 0;
+                uint8_t kind = 0;
+                keep = tier1_cfg_location(result, value, input->block_starts[pred + 1] - 1, &location, &kind) &&
+                       kind == BUSTER_TIER1_ALLOCATE_SPILL;
+            }
+            if (keep)
+            {
+                allocation->kinds[first] = BUSTER_TIER1_ALLOCATE_SPILL;
+                allocation->registers[first] = UINT8_MAX;
+                changed = true;
+            }
+        }
+    }
+    if (changed)
+    {
+        uint32_t next = 0;
+        for (uint32_t i = 0; i < allocation->interval_count; i += 1)
+        {
+            const uint32_t first = allocation->fragment_offsets[i];
+            const uint32_t end = allocation->fragment_offsets[i + 1];
+            allocation->fragment_offsets[i] = next;
+            for (uint32_t f = first; f < end; f += 1)
+            {
+                if (f > first && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL && allocation->kinds[next - 1] == BUSTER_TIER1_ALLOCATE_SPILL)
+                {
+                    allocation->ends[next - 1] = allocation->ends[f];
+                }
+                else
+                {
+                    allocation->starts[next] = allocation->starts[f];
+                    allocation->ends[next] = allocation->ends[f];
+                    allocation->kinds[next] = allocation->kinds[f];
+                    allocation->registers[next] = allocation->registers[f];
+                    next += 1;
+                }
+            }
+        }
+        allocation->fragment_offsets[allocation->interval_count] = next;
+        allocation->splits -= allocation->fragment_count - next;
+        allocation->fragment_count = next;
+    }
+}
+
 // One assignment (3. above) over the prepared intervals, for `input`'s registers and `column`, the registers each
 // interval may take: null for the prepared column, the input the preparation was given; else tier1_cfg_column's for
 // another problem over the same values. Failure leaves the result unchanged; tier1_allocate restores the output arena.
@@ -3275,6 +3410,10 @@ static Tier1CfgError tier1_cfg_assign(const Tier1CfgInput* input, const Tier1Cfg
     const Tier1CfgError error = allocated == TIER1_ALLOCATION_OK ? TIER1_CFG_OK : allocated == TIER1_ALLOCATION_CONSTRAINT ? TIER1_CFG_CONSTRAINT : allocated == TIER1_ALLOCATION_INVALID ? TIER1_CFG_INVALID : TIER1_CFG_CAPACITY;
     if (error == TIER1_CFG_OK)
     {
+        if (candidate.allocation.splits != 0)
+        {
+            tier1_cfg_keep_unread_spills(input, &candidate);
+        }
         *result = candidate;
     }
     return error;
@@ -3939,6 +4078,10 @@ static Tier1CfgError tier1_cfg_assign_verdict(const Tier1CfgInput* input, const 
     const Tier1CfgError error = allocated == TIER1_ALLOCATION_OK ? TIER1_CFG_OK : allocated == TIER1_ALLOCATION_CONSTRAINT ? TIER1_CFG_CONSTRAINT : allocated == TIER1_ALLOCATION_INVALID ? TIER1_CFG_INVALID : TIER1_CFG_CAPACITY;
     if (error == TIER1_CFG_OK)
     {
+        if (candidate.allocation.splits != 0)
+        {
+            tier1_cfg_keep_unread_spills(input, &candidate);
+        }
         *result = candidate;
     }
     *taken = verdict.taken;

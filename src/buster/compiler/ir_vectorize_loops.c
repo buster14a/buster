@@ -21,22 +21,13 @@
 // (calls, divisions, fences, volatile accesses, floating reductions, a data use of the induction, or a data-dependent
 // address) refuses the loop, counted by reason (IrVectorizeRefusal).
 //
-// The rewrite leaves every original row where it is and appends three blocks per loop:
-// - G, the guard, reached from the preheader instead of the header: the speculatable uniform rows' clones, the trip
-//   count, `vector_n` (the trip count rounded down to the lanes), the splats, the reductions' identities, and, for each
-//   store and each other access of another address, an exact test of their byte ranges over the vector iterations
-//   (modular, so no end wraps). It enters the vector loop where vector_n is nonzero and no range overlaps, and the
-//   scalar loop otherwise.
-// - VB, the vector loop: lane 0's induction, the accumulators, the index and pointer chains for lane 0, and each vector
-//   row in the original order, so a store and the loads of its own address keep their order element by element.
-// - VX, the exit: each accumulator reduced (`reduce`, `lane_extract`) and combined with its initial value; then the
-//   scalar loop, whose header phis take the start and the initial values from G or the vector loop's results from VX:
-//   the original loop is both the remainder and the fallback.
-// Where the target has masked moves and the loop computes no floating value (#2807, ir_vectorize_masked_legal), the
-// remainder is one masked vector iteration instead: G's overlap tests cover the whole trip count, and G enters P where it
-// is nonzero; P enters VB where a whole vector is, else T; and T, after VB, runs the remaining lanes' iteration under a
-// mask of them (masked loads and stores, each reduction's update selected by it), reduces as VX does and enters the
-// original header at the trip's end, whose exit test fails at once. A loop shorter than a vector runs in T alone.
+// The rewrite leaves the original rows in place. The entry tests whether a whole vector fits before cloning body
+// uniforms or checking memory ranges. A short trip takes the original scalar loop. For a full vector, G checks the
+// narrow indices and the store/access pairs for overlap, prepares splats and reduction seeds, and enters either the
+// original loop or VB. VB computes the vector iterations in the original memory order. VX reduces its accumulators,
+// then enters the scalar loop for the remainder. With masked moves and no floating or strided operations, G checks
+// the full trip's ranges, and VB ends at a tail test. Any remaining lanes run in one masked iteration before the
+// reductions and the handoff to the scalar header at the trip's end.
 // Vector widths come from IrVectorizeTarget, the operations the target selects at each width (Tier 1's tables give
 // it: ir_vectorize_target.c): the widest width at which every row is legal and no value is narrower than 16 bytes.
 //
@@ -2027,6 +2018,7 @@ static uint32_t ir_vectorize_plan(IrVectorizeWork* work, uint32_t loop, IrVector
         if (plan->strided)
         {
             ir_vectorize_group_plan(work, loop, plan);
+            ir_vectorize_group_alias_guards(plan);
         }
         uint32_t largest = 0;
         for (uint32_t k = 0; k < plan->row_count; k += 1)
@@ -2846,27 +2838,12 @@ static uint32_t ir_vectorize_group_guards(IrVectorizeWork* work, IrVectorizeBuil
     return result;
 }
 
-// One accepted loop's G, VB and VX, and its preheader's branch and header's phis rewritten. A masked tail's (#2807)
-// are G, P, VB, T, TM and TX: G enters P where the trip count is nonzero (its overlap tests cover every element); P
-// enters VB where a whole vector is, else T; VB exits to T, which enters TM where the trip count has a remainder of the
-// lanes, else TX; TM runs the remaining lanes' iteration under a mask of them; and TX reduces as VX does and enters the
-// original header at the trip's end, whose exit test fails at once.
-static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, uint32_t loop, const IrVectorizeLoop* plan)
+// Clone the speculatable uniform rows in original order. Only header rows needed to make the bound available
+// can precede the short-trip branch. Body uniforms, including vector setup, belong on its full-vector edge.
+static void ir_vectorize_uniforms(IrVectorizeWork* work, IrVectorizeBuild* build, uint32_t loop, uint32_t begin, uint32_t end)
 {
     const IrFunction* f = work->function;
-    IrFunction* v = build->view;
-    const uint32_t lanes = plan->lanes;
-    const uint32_t itype = f->type[plan->induction];
-    const bool masked = plan->masked;
-    const uint32_t g = ir_vectorize_block(build);
-    const uint32_t pick = g + 1;
-    const uint32_t body = masked ? g + 2 : g + 1;
-    const uint32_t exit = masked ? g + 3 : g + 2;
-    // TM and TX, the masked iteration and the join the header is entered from (VX itself without a masked tail).
-    const uint32_t tail = g + 4;
-    const uint32_t join = masked ? g + 5 : exit;
-    // G: the speculatable uniforms, in order.
-    for (uint32_t k = 0; k < plan->row_count; k += 1)
+    for (uint32_t k = begin; k < end; k += 1)
     {
         const uint32_t i = work->rows[k];
         if (work->classes[i] == IR_VECTORIZE_CLASS_UNIFORM && work->placed_g[i] != 0)
@@ -2875,39 +2852,76 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             work->values[i] = copy ? ir_vectorize_operand(work, loop, f->op[i] == IR_PHI ? f->extra[f->a[i] + 1] : f->a[i], NULL) : ir_vectorize_clone(work, build, loop, i, NULL);
         }
     }
-    // The trip count from the start (plus the exit test's offset, which must not wrap) to the bound, 0 where the bound
-    // isn't past it, as 64 bits.
+}
+
+// The trip test enters G only for at least one full vector. G checks the memory ranges before VB. VB exits to
+// the scalar remainder or, with masked moves, to T, TM and TX for the partial vector and its reductions.
+static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, uint32_t loop, const IrVectorizeLoop* plan)
+{
+    const IrFunction* f = work->function;
+    IrFunction* v = build->view;
+    const uint32_t lanes = plan->lanes;
+    const uint32_t itype = f->type[plan->induction];
+    const bool masked = plan->masked;
+    // Without overlap or narrow-index guards a masked loop can start with its tail as soon as it pays (#3479).
+    const bool direct_tail = masked && plan->guards == 0 && plan->narrows == 0 && lanes > 4;
+    const uint32_t entry = ir_vectorize_block(build);
+    const uint32_t g = entry + 1;
+    const uint32_t body = g + 1;
+    const uint32_t exit = g + 2;
+    const uint32_t tail = g + 3;
+    const uint32_t join = masked ? g + 4 : exit;
+    const uint32_t headers = ir_vectorize_inside(work, loop, plan->bound) ? plan->header_rows : 0;
+    ir_vectorize_uniforms(work, build, loop, 0, headers);
     const uint32_t start = plan->start;
     const uint32_t bound = ir_vectorize_operand(work, loop, plan->bound, NULL);
-    const uint32_t zero64 = ir_vectorize_const(build, IR_I64, 0);
+    const uint32_t ge = plan->predicate == IR_ULT ? IR_UGE : IR_GE;
     uint32_t first = start;
     uint32_t unwrapped = BUSTER_IR_NONE;
     if (plan->offset_row != BUSTER_IR_NONE)
     {
         const uint32_t offset = ir_vectorize_const(build, itype, plan->offset);
         first = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, offset, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        unwrapped = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, first, start, plan->predicate == IR_ULT ? IR_UGE : IR_GE, BUSTER_IR_NONE);
+        unwrapped = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, first, start, ge, BUSTER_IR_NONE);
     }
-    const uint32_t past = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, bound, first, plan->predicate == IR_ULT ? IR_UGT : IR_GT, BUSTER_IR_NONE);
-    uint32_t difference = BUSTER_IR_NONE;
-    if (itype == IR_I64)
+    const uint32_t step = ir_vectorize_const(build, itype, lanes);
+    uint32_t short_minimum = 4;
+    if (direct_tail && plan->reductions == 1)
     {
-        difference = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, bound, first, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        // On Zen 5 a masked dword min/max beats its scalar diamond from two elements.
+        // A byte comparison count reaches that point at three (#3479).
+        const IrVectorizeReduction reduction = work->reduction[0];
+        if (lanes == 16 && work->sizes[reduction.phi] == 2 && reduction.operation < BUSTER_IR_REDUCE_ADD)
+        {
+            short_minimum = 2;
+        }
+        else if (lanes == 64 && reduction.operation == BUSTER_IR_VECTORIZE_COUNT)
+        {
+            short_minimum = 3;
+        }
     }
-    else
+    const uint32_t minimum = direct_tail ? ir_vectorize_const(build, itype, short_minimum) : step;
+    const uint32_t threshold = ir_vectorize_row(build, IR_ADD, itype, 0, 0, first, minimum, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    const uint32_t fits = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, threshold, first, ge, BUSTER_IR_NONE);
+    const uint32_t enough = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, bound, threshold, ge, BUSTER_IR_NONE);
+    uint32_t whole = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, enough, fits, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    if (unwrapped != BUSTER_IR_NONE)
     {
-        const uint32_t extend = plan->predicate == IR_ULT ? IR_ZEXT : IR_SEXT;
-        const uint32_t wide_bound = ir_vectorize_row(build, extend, IR_I64, 0, 0, bound, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t wide_start = ir_vectorize_row(build, extend, IR_I64, 0, 0, first, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        difference = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, wide_bound, wide_start, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        whole = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, whole, unwrapped, BUSTER_IR_NONE, BUSTER_IR_NONE);
     }
-    const uint32_t trip = ir_vectorize_row(build, IR_SELECT, IR_I64, 0, 0, past, difference, zero64, BUSTER_IR_NONE);
+    ir_vectorize_row(build, IR_CBR, IR_VOID, 0, 0, whole, g, plan->header, BUSTER_IR_NONE);
+
+    ir_vectorize_block(build);
+    ir_vectorize_uniforms(work, build, loop, headers, plan->row_count);
+    // The entry proved bound >= first + minimum in the induction's comparison domain. Even for a signed induction
+    // crossing zero the modular difference in its own width is the exact, positive unsigned trip count.
+    const uint32_t difference = ir_vectorize_row(build, IR_SUB, itype, 0, 0, bound, first, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    const uint32_t trip = itype == IR_I64 ? difference : ir_vectorize_row(build, IR_ZEXT, IR_I64, 0, 0, difference, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t round = ir_vectorize_const(build, IR_I64, work->mutation == BUSTER_IR_VECTORIZE_MUTATE_TAIL ? UINT64_MAX : 0 - (uint64_t)lanes);
     const uint32_t vector_n = ir_vectorize_row(build, IR_AND, IR_I64, 0, 0, trip, round, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t narrow = itype == IR_I64 ? vector_n : ir_vectorize_row(build, IR_TRUNC, itype, 0, 0, vector_n, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t end = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, narrow, BUSTER_IR_NONE, BUSTER_IR_NONE);
-    const uint32_t step = ir_vectorize_const(build, itype, lanes);
-    // A masked tail covers every element: its loop runs where the trip count is nonzero, and ends at the trip's end.
+    // A masked tail covers every element. Check its memory ranges through the trip's end.
     const uint32_t covered = masked ? trip : vector_n;
     uint32_t stop = end;
     if (masked)
@@ -2915,11 +2929,7 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         const uint32_t narrow_trip = itype == IR_I64 ? trip : ir_vectorize_row(build, IR_TRUNC, itype, 0, 0, trip, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
         stop = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, narrow_trip, BUSTER_IR_NONE, BUSTER_IR_NONE);
     }
-    uint32_t enter = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, covered, zero64, IR_NE, BUSTER_IR_NONE);
-    if (unwrapped != BUSTER_IR_NONE)
-    {
-        enter = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, enter, unwrapped, enter, BUSTER_IR_NONE);
-    }
+    uint32_t enter;
     // The overlap tests: lane 0's pointers at the start, and each pair's ranges of vector_n elements (a masked tail's
     // trip count's) apart modulo 2^64.
     const uint32_t guards = work->mutation == BUSTER_IR_VECTORIZE_MUTATE_GUARDS ? 0 : plan->guards;
@@ -2937,9 +2947,14 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             maximum = allowed < maximum ? allowed + 1 : maximum;
         }
         const uint32_t limit = ir_vectorize_const(build, IR_I64, maximum);
-        const uint32_t small = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, covered, limit, IR_ULT, BUSTER_IR_NONE);
-        enter = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, enter, small, enter, BUSTER_IR_NONE);
+        enter = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, covered, limit, IR_ULT, BUSTER_IR_NONE);
     }
+    else
+    {
+        enter = ir_vectorize_const(build, IR_I1, 1);
+    }
+    uint32_t contiguous[4] = { BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE };
+    uint32_t clearance[4] = { BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE };
     for (uint32_t pair = 0; pair < guards; pair += 1)
     {
         uint32_t base[2] = { 0, 0 };
@@ -2952,7 +2967,16 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             base[side] = f->type[f->a[access]] == IR_I64 ? pointer : ir_vectorize_row(build, IR_PTRTOINT, IR_I64, 0, 0, pointer, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
             const uint64_t stride = ir_vectorize_stride(work, access);
             const int64_t step_bytes = work->coefficients[f->a[access]];
-            if (step_bytes > 0 && stride <= BUSTER_IR_VECTORIZE_STRIDE_LIMIT)
+            if (step_bytes > 0 && stride == 1 && work->sizes[access] < BUSTER_ARRAY_LENGTH(contiguous))
+            {
+                const uint32_t size = work->sizes[access];
+                if (contiguous[size] == BUSTER_IR_NONE)
+                {
+                    contiguous[size] = size == 0 ? covered : ir_vectorize_row(build, IR_SHL, IR_I64, 0, 0, covered, ir_vectorize_const(build, IR_I64, size), BUSTER_IR_NONE, BUSTER_IR_NONE);
+                }
+                length[side] = contiguous[size];
+            }
+            else if (step_bytes > 0 && stride <= BUSTER_IR_VECTORIZE_STRIDE_LIMIT)
             {
                 // Preserve the existing conservative forward range for the already admitted streams.
                 const uint32_t factor = ir_vectorize_const(build, IR_I64, stride == 1 ? work->sizes[access] : (uint64_t)step_bytes);
@@ -2970,11 +2994,28 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             }
         }
         const uint32_t forward = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, base[1], base[0], BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t backward = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, base[0], base[1], BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t after = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, forward, length[0], IR_UGE, BUSTER_IR_NONE);
-        const uint32_t before = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, backward, length[1], IR_UGE, BUSTER_IR_NONE);
-        const uint32_t apart = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, after, before, after, BUSTER_IR_NONE);
-        enter = ir_vectorize_row(build, IR_SELECT, IR_I1, 0, 0, enter, apart, enter, BUSTER_IR_NONE);
+        uint32_t apart;
+        const uint32_t size = work->sizes[plan->guard_pairs[pair * 2]];
+        if (size < BUSTER_ARRAY_LENGTH(contiguous) && length[0] == contiguous[size] && length[1] == contiguous[size])
+        {
+            // Equal nonempty ranges of length L are disjoint precisely when the unsigned forward distance
+            // lies in [L, 2^64 - L]. The preceding trip bound gives L < 2^59 for contiguous scalar streams.
+            if (clearance[size] == BUSTER_IR_NONE)
+            {
+                const uint32_t twice = ir_vectorize_row(build, IR_ADD, IR_I64, 0, 0, length[0], length[0], BUSTER_IR_NONE, BUSTER_IR_NONE);
+                clearance[size] = ir_vectorize_row(build, IR_NEG, IR_I64, 0, 0, twice, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            const uint32_t distance = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, forward, length[0], BUSTER_IR_NONE, BUSTER_IR_NONE);
+            apart = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, distance, clearance[size], IR_ULE, BUSTER_IR_NONE);
+        }
+        else
+        {
+            const uint32_t backward = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, base[0], base[1], BUSTER_IR_NONE, BUSTER_IR_NONE);
+            const uint32_t after = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, forward, length[0], IR_UGE, BUSTER_IR_NONE);
+            const uint32_t before = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, backward, length[1], IR_UGE, BUSTER_IR_NONE);
+            apart = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, after, before, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        }
+        enter = ir_vectorize_row(build, IR_AND, IR_I1, 0, 0, enter, apart, BUSTER_IR_NONE, BUSTER_IR_NONE);
     }
     enter = ir_vectorize_narrow_guards(work, build, loop, plan, covered, enter);
     enter = ir_vectorize_group_guards(work, build, loop, plan, enter);
@@ -3008,15 +3049,12 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
             count += 1;
         }
     }
-    ir_vectorize_row(build, IR_CBR, IR_VOID, 0, 0, enter, masked ? pick : body, plan->header, BUSTER_IR_NONE);
-    // P: the vector loop where a whole vector is, else the masked tail alone.
-    if (masked)
+    if (direct_tail)
     {
-        ir_vectorize_block(build);
-        const uint32_t whole = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, vector_n, zero64, IR_NE, BUSTER_IR_NONE);
-        ir_vectorize_row(build, IR_CBR, IR_VOID, 0, 0, whole, body, exit, BUSTER_IR_NONE);
+        const uint32_t zero = ir_vectorize_const(build, IR_I64, 0);
+        enter = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, vector_n, zero, IR_NE, BUSTER_IR_NONE);
     }
-    const uint32_t before = masked ? pick : g;
+    ir_vectorize_row(build, IR_CBR, IR_VOID, 0, 0, enter, body, direct_tail ? exit : plan->header, BUSTER_IR_NONE);
     // VB: lane 0's induction and the accumulators, then the loop's rows in order.
     ir_vectorize_block(build);
     const uint32_t induction = ir_vectorize_row(build, IR_PHI, itype, 0, 0, 0, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
@@ -3062,17 +3100,16 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         if (work->classes[i] == IR_VECTORIZE_CLASS_REDUCTION)
         {
             updates[count] = work->values[ir_vectorize_incoming(f, i, plan->latch)];
+            work->values[i] = updates[count];
             count += 1;
         }
     }
     // VX: each accumulator reduced; an arithmetic one combined with its initial value (a min/max's lanes started from it).
-    // With a masked tail, T first: the accumulators P or VB leave, and whether the trip count has a remainder; then TM,
+    // With a masked tail, T first: the accumulators VB leaves, and whether the trip count has a remainder; then TM,
     // the masked iteration at VB's end (G's `end`); then TX, which joins the accumulators and reduces as VX does.
     ir_vectorize_block(build);
     uint32_t tails[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
-    uint32_t masked_updates[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
-    uint32_t joins[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
-    if (masked)
+    if (direct_tail)
     {
         count = 0;
         for (uint32_t i = f->block_offsets[plan->header]; f->op[i] == IR_PHI; i += 1)
@@ -3084,6 +3121,12 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
                 count += 1;
             }
         }
+    }
+    uint32_t masked_updates[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
+    uint32_t joins[BUSTER_IR_VECTORIZE_REDUCTION_LIMIT] = { 0 };
+    if (masked)
+    {
+        const uint32_t zero64 = ir_vectorize_const(build, IR_I64, 0);
         const uint32_t below = ir_vectorize_const(build, IR_I64, lanes - 1);
         const uint32_t remaining = ir_vectorize_row(build, IR_AND, IR_I64, 0, 0, trip, below, BUSTER_IR_NONE, BUSTER_IR_NONE);
         const uint32_t partial = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, remaining, zero64, IR_NE, BUSTER_IR_NONE);
@@ -3141,13 +3184,13 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         }
     }
     ir_vectorize_row(build, IR_BR, IR_VOID, 0, 0, plan->header, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
-    // The phis' incoming pairs, the preheader's branch to G and the header's phis.
-    const uint32_t induction_pairs[4] = { before, start, body, next };
+    // The phis' incoming pairs, the preheader's branch to the trip test and the scalar header's phis.
+    const uint32_t induction_pairs[4] = { g, start, body, next };
     const uint32_t induction_extra = ir_vectorize_pairs(build, induction_pairs, 2);
     if (!build->counting)
     {
         v->a[induction] = induction_extra;
-        v->a[f->block_offsets[(uint64_t)plan->preheader + 1] - 1] = g;
+        v->a[f->block_offsets[(uint64_t)plan->preheader + 1] - 1] = entry;
     }
     count = 0;
     for (uint32_t i = f->block_offsets[plan->header]; f->op[i] == IR_PHI; i += 1)
@@ -3157,28 +3200,32 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         const uint32_t back = ir_vectorize_incoming(f, i, plan->latch);
         if (reduction)
         {
-            const uint32_t pairs[4] = { before, seeds[count], body, updates[count] };
+            const uint32_t pairs[4] = { g, seeds[count], body, updates[count] };
             const uint32_t offset = ir_vectorize_pairs(build, pairs, 2);
-            const uint32_t tail_offset = masked ? ir_vectorize_pairs(build, pairs, 2) : 0;
-            const uint32_t join_pairs[4] = { exit, tails[count], tail, masked_updates[count] };
+            const uint32_t tail_offset = direct_tail ? ir_vectorize_pairs(build, pairs, 2) : 0;
+            const uint32_t join_pairs[4] = { exit, direct_tail ? tails[count] : updates[count], tail, masked_updates[count] };
             const uint32_t join_offset = masked ? ir_vectorize_pairs(build, join_pairs, 2) : 0;
             if (!build->counting)
             {
                 v->a[phis[count]] = offset;
+                if (direct_tail)
+                {
+                    v->a[tails[count]] = tail_offset;
+                }
             }
             if (!build->counting && masked)
             {
-                v->a[tails[count]] = tail_offset;
                 v->a[joins[count]] = join_offset;
             }
         }
         const uint32_t final = reduction ? finals[count] : stop;
-        const uint32_t pairs[6] = { g, initial, plan->latch, back, join, final };
-        const uint32_t offset = ir_vectorize_pairs(build, pairs, 3);
+        const uint32_t predecessors = direct_tail ? 3 : 4;
+        const uint32_t pairs[8] = { entry, initial, plan->latch, back, join, final, g, initial };
+        const uint32_t offset = ir_vectorize_pairs(build, pairs, predecessors);
         if (!build->counting)
         {
             v->a[i] = offset;
-            v->b[i] = 3;
+            v->b[i] = predecessors;
         }
         count += reduction ? 1 : 0;
     }

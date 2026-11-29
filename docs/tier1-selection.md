@@ -384,7 +384,7 @@ patterns are:
   states. The copy reads a nonterminal of the comparison itself (`FCMP`,
   `ECMP`), not every state's `FCOND`, which would take them to 1032. A floating
   `==` or `!=`'s class is `FCMP_EQ` unless the select that reads it, directly or
-  through its copy (its last user), recurs (`tier1_burs_equality`): then it is
+  through its copy (its last user), recurs (`tier1_burs_recurrent_equalities`): then it is
   the direct production. The select tests the materialized truth value.
   The classifier and candidate generator use the same recurrence check.
   `test-tier1-select` runs the rule's records natively for each condition,

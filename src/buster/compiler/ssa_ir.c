@@ -916,8 +916,9 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
     if (check.error == IR_OK)
     {
         check = input_verified ? ir_check(ir_cfg_validated(input, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0) :
-                                 ir_verify_cfg(input, scratch, output, &work.cfg);
+                                 ir_prepare_cfg(input, scratch, output, &work.cfg, BUSTER_TIER1_PRIVATE_VALUES != 0);
     }
+    const bool order_deferred = !BUSTER_TIER1_PRIVATE_VALUES && !input_verified && check.error == IR_OK;
     if (check.error == IR_OK && input->block_count != 0 && work.cfg.predecessor_offsets[1] != 0)
     {
         check = ir_check(IR_ERROR_STRUCTURE, input->block_offsets[0], 0);
@@ -931,12 +932,35 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
         // Bound the complete dense workspace; above that cap use the bounded predecessor reader.
         dense = !BUSTER_TIER1_PRIVATE_VALUES && ssa_dense_fits(&work.source);
         // Eligibility is complete, but kinds are still VALUE: check every real use with this dominance tree before
-        // exposing READ/WRITE. Their types and operand ordering were already checked by the full IR verifier.
+        // exposing READ/WRITE. Input row validation established the operand types and bounds.
         check.error = ssa_ir_error(ssa_prepare_path(&work.work, &work.source, scratch, dense));
     }
-    if (check.error == IR_OK)
+    if (!BUSTER_TIER1_PRIVATE_VALUES && (order_deferred || check.error == IR_OK))
     {
-        check = BUSTER_TIER1_PRIVATE_VALUES ? ssa_ir_check_cross_uses(&work, &uses) : ssa_ir_check_dominance(&work);
+        // The tree comes from the structurally checked CFG. Check source order and dominance in the
+        // same operand walk. Promotion admits dead predecessors, so retry in its original diagnostic
+        // order if the stronger tree proof fails or preparation reported an earlier error.
+        const IrDominance tree = {
+            .block_count = input->block_count,
+            .enter = work.work.dominators.preorder,
+            .leave = work.work.dominators.subtree_end,
+        };
+        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree).error != IR_OK)
+        {
+            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
+            if (local.error != IR_OK)
+            {
+                check = local;
+            }
+            else if (check.error == IR_OK)
+            {
+                check = ssa_ir_check_dominance(&work);
+            }
+        }
+    }
+    else if (check.error == IR_OK)
+    {
+        check = ssa_ir_check_cross_uses(&work, &uses);
     }
     if (check.error == IR_OK)
     {

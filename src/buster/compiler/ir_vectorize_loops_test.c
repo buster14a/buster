@@ -38,11 +38,11 @@ struct IrVectorizeTest
     // An FNV-1a digest of every fixture's result and counts at every target, in order (#2924): frozen where the pass's
     // vector path and its scalar twin agreed, then refrozen for #2808's count and strided-store admissions. For the
     // latter, every other original fixture's transformed IR and counts at all six targets match the base byte for
-    // byte. The fixtures don't depend on the seed, which picks execution inputs alone.
+    // byte. #3479 changes each admitted loop's entry and its masked-tail edges. The seed picks execution inputs alone.
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xf27b1ae257b44c8d)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xb574587a8b1e5515)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture
@@ -68,6 +68,8 @@ struct IrVectorizeTestFixture
     uint32_t byte_masks;
     // Its counts (#2808), reductions whose masked tail needs no select.
     uint32_t counts;
+    // Minimum trip count for entering a masked reduction at the 64-byte target, when specified.
+    uint32_t masked_minimum;
     // Whether a load is strided (#2808): its tail is the scalar loop's.
     bool strided;
     // Whether some trials fault (#2808: a 32-bit index's wrap): the input and the result must fault alike, leaving the
@@ -82,6 +84,8 @@ struct IrVectorizeTestFixture
     // Nonzero: the exact appended vector loads at the full target, including masked loads. Grouping is observable
     // here even when duplicated loads would still execute correctly.
     uint32_t vector_loads;
+    // A nonzero expected number of emitted store/load alias guards at the full target.
+    uint32_t alias_guards;
 };
 
 static const IrVectorizeTestFixture ir_vectorize_test_fixtures[] = {
@@ -197,7 +201,7 @@ static InterpreterResult ir_vectorize_test_run(const IrFunction* function, uint8
 static uint32_t ir_vectorize_test_arguments(IrVectorizeTest* test, const IrVectorizeTestFixture* fixture, const IrFunction* function, uint8_t* buffer, uint32_t bytes, uint32_t trial, InterpreterValue* arguments)
 {
     static const int64_t deltas[] = { 0, 1, -1, 2, -2, 4, -4, 8, -8, 16, -16, 63, -63, 64, -64, 128, -128, 4096 };
-    static const int64_t lengths[] = { 0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 129, 255, 300 };
+    static const int64_t lengths[] = { 0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 129, 255, 300 };
     static const int64_t signed_lengths[] = { -1, -17, INT32_MIN, 5 };
     const uint32_t count = function->parameter_count;
     const char* roles = fixture->roles;
@@ -375,6 +379,39 @@ static void ir_vectorize_test_fixture(IrVectorizeTest* test, const IrVectorizeTe
         }
         if (ac.error == IR_OK && a.changed)
         {
+            // A short call of add-i32 must reach the original scalar loop before computing pointers, ranges or
+            // vector values. Check both tail policies and all widths independently of the whole-function digest.
+            if (strcmp(fixture->name, "add-i32") == 0)
+            {
+                const IrFunction* result = &a.function;
+                const uint32_t entry = function.block_count;
+                const uint32_t branch = result->block_offsets[entry + 1] - 1;
+                bool trip_only = result->op[branch] == IR_CBR && result->b[branch] == entry + 1 &&
+                    result->c[branch] < entry && result->op[result->block_offsets[result->c[branch]]] == IR_PHI;
+                for (uint32_t i = result->block_offsets[entry]; i < branch; i += 1)
+                {
+                    trip_only &= result->op[i] == IR_CONST || result->op[i] == IR_ADD || result->op[i] == IR_ICMP || result->op[i] == IR_AND;
+                }
+                ir_vectorize_test_expect(test, trip_only, fixture->name, "only the full-vector trip test precedes scalar fallback");
+            }
+            if (t == 0 && fixture->masked_minimum != 0)
+            {
+                const IrFunction* result = &a.function;
+                const uint32_t entry = function.block_count;
+                bool minimum = false;
+                for (uint32_t row = result->block_offsets[entry]; row < result->block_offsets[entry + 1]; row += 1)
+                {
+                    if (result->op[row] == IR_ADD && result->op[result->b[row]] == IR_CONST)
+                    {
+                        minimum |= result->constants[result->a[result->b[row]]].low == fixture->masked_minimum;
+                    }
+                }
+                ir_vectorize_test_expect(test, minimum, fixture->name, "the entry adds the measured trip minimum to the start");
+            }
+            if (t == 0 && fixture->alias_guards != 0)
+            {
+                ir_vectorize_test_expect(test, a.guards == fixture->alias_guards, fixture->name, "a store tests the shared input span once");
+            }
             if (t == 0 && fixture->vector_loads != 0)
             {
                 uint32_t loads = 0;
@@ -510,6 +547,21 @@ static void ir_vectorize_test_scans(IrVectorizeTest* test)
     }
 }
 
+// The member with the lowest address need not be the group's first load. Only
+// stores with their own check against that member may drop the other comparisons.
+static void ir_vectorize_test_group_guards(IrVectorizeTest* test)
+{
+    IrVectorizeLoop plan = {
+        .guards = 6,
+        .guard_pairs = { 7, 21, 9, 22, 7, 20, 7, 22, 9, 20, 7, 19 },
+        .group_count = 1,
+        .groups = { { .count = 3, .rows = { 20, 21, 22 }, .offsets = { 0, -1, 1 }, .first = -1, .last = 1 } },
+    };
+    const uint32_t expected[] = { 7, 21, 9, 22, 9, 20, 7, 19 };
+    ir_vectorize_group_alias_guards(&plan);
+    ir_vectorize_test_expect(test, plan.guards == 4 && memcmp(plan.guard_pairs, expected, sizeof(expected)) == 0, "group-guards", "only checks covered by the same store and lowest field are removed");
+}
+
 static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
 {
     IrVectorizeTest test = {
@@ -538,6 +590,7 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
     int result = 2;
     if (valid)
     {
+        ir_vectorize_test_group_guards(&test);
         Arena source = arena_reserve(UINT64_C(1) << 24);
         Arena input = arena_reserve(UINT64_C(1) << 26);
         Arena vector = arena_reserve(UINT64_C(1) << 26);
@@ -562,16 +615,16 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
             { .name = "sitofp-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
             { .name = "uitofp-i32", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
             { .name = "uitofp-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
-            { .name = "minmax-select", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS },
+            { .name = "minmax-select", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .masked_minimum = 2 },
             { .name = "refuse-minmax-clobber", .roles = "pnk", .refusal = IR_VECTORIZE_REFUSE_SHAPE },
             { .name = "refuse-minmax-partial", .roles = "ppnk", .refusal = IR_VECTORIZE_REFUSE_USE },
             // #2808: counts of comparisons (bytes compared as bytes, into a 64-bit count; an int's into an int), strided
             // loads (#2743's array-of-structs sum, RGB to gray through 32-bit indices, pairs, a stride of eight bytes),
             // and a 32-bit index that wraps.
-            { .name = "count-u8", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1 },
+            { .name = "count-u8", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1, .masked_minimum = 3 },
             { .name = "count-i32", .roles = "pnkk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1 },
             { .name = "aos-sum", .roles = "pn", .vectorized = { 1, 1, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 2 },
-            { .name = "rgb-gray", .roles = "ppm", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 1 },
+            { .name = "rgb-gray", .roles = "ppm", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 1, .alias_guards = 1 },
             { .name = "strided-pairs-i16", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true },
             { .name = "stride8-u8", .roles = "pn", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true },
             // Elements 64 bytes apart, the last ending the buffer (past 255 of them, its start is before the buffer: both fault):
