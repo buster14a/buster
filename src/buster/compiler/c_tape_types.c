@@ -1726,9 +1726,10 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             }
             else if (kind == TAPE_LPAREN)
             {
-                // A nested declarator, unless what follows is a parameter list of an abstract declarator.
+                // A nested declarator, unless what follows is a parameter list of an abstract declarator. An attribute
+                // here starts a nested declarator, `int (__attribute__((a)) *)(void)`.
                 const uint32_t next = tape_cc_peek(cc, 1);
-                const bool params = next == TAPE_RPAREN || next == TAPE_ELLIPSIS || tape_cc_starts_type(cc, next, cc->data[cc->pos + 1u]);
+                const bool params = next == TAPE_RPAREN || next == TAPE_ELLIPSIS || (next != TAPE_KW_ATTRIBUTE && tape_cc_starts_type(cc, next, cc->data[cc->pos + 1u]));
                 if (params)
                 {
                     f->named = 1;
