@@ -1357,6 +1357,15 @@ static inline __attribute__((always_inline)) void x86_jmp_label(FastObj* obj, ui
     fast_text_end(obj, x86w_jmp_label(obj, p, label_id));
 }
 
+// Switch dispatch follows its case bodies, so their displacements are already known.
+static inline __attribute__((always_inline)) void x86_jcc_offset(FastObj* obj, uint32_t cc, uint32_t target)
+{
+    uint8_t* p = fast_text_begin(obj);
+    const uint32_t displacement = target - fast_text_offset(obj, p + 6);
+    const uint64_t word = 0x0fu | ((uint64_t)(0x80u + (cc & 0xfu)) << 8) | ((uint64_t)displacement << 16);
+    fast_text_end(obj, x86w_word(p, word, 6u));
+}
+
 static inline __attribute__((always_inline)) void x86_jcc_label(FastObj* obj, uint32_t cc, uint32_t label_id)
 {
     uint8_t* p = fast_text_begin(obj);
