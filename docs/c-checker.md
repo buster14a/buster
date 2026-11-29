@@ -2152,12 +2152,11 @@ remain outside this string-specific scaling claim.
 
 ### String literal blocks (#1388)
 
-`check_literal_strings` decodes an ordinary or UTF-8 string literal's body 64
-source bytes at a time (`check_literal_string_blocks`) on a host with the
-vector ISA, and through `check_literal_string_part_scalar`, its twin and
-oracle, with `--scalar` or on any other host. Each block is one masked load
-that reads no byte past its part. Escapes start where simdjson finds them, at
-the backslashes ending an odd run (the run's carry crossing blocks), and
+`check_literal_strings` validates each part of a group before allocating
+its decoded bytes. It reuses the first part's validated span when measuring
+and writing the group. For an ordinary or UTF-8 quoted string, the block
+reader processes up to 64 source bytes with a bounded load. Escapes start where simdjson
+finds them, at the backslashes ending an odd run (the run's carry crossing blocks), and
 `vpermi2b` tables give each byte its digit value and flags and a simple
 escape's value, with `vpermb` moving each class one lane down so that a byte
 sees what follows it. Masks of plain bytes, simple escapes, `\x` with one or
@@ -2169,7 +2168,15 @@ a quote, line break or NUL, and the unit holding the first byte UTF-8
 validation (Keiser and Lemire's, run only on a block with a byte past 127)
 rejects. A block takes at most 60 bytes unless it is the part's last, so every
 unit it decodes (four bytes at most) ends in it. Wide, UTF-16 and UTF-32
-literals and raw ones take the scalar step. `test-checker` decodes 30,000
+literals use the character reader.
+
+For an ordinary or UTF-8 raw literal, the checker compares the opening
+and closing delimiters within the token. It validates UTF-8 and searches
+for internal closing sequences in 64-byte blocks. The byte writer copies
+complete characters and resumes at a leading byte that crosses a block
+boundary. Protected-page fixtures check a near-matching 16-byte delimiter,
+an internal terminator and a malformed four-byte character at each offset
+through 65. `test-checker` decodes 30,000
 random groups of one to three parts both ways, each part ending at a
 `PROT_NONE` page, half of them 60 to 68 or 124 to 132 bytes long
 (`check_test_string_literal_blocks`), and both must agree on every field and
