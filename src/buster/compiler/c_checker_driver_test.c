@@ -101,7 +101,10 @@ struct CheckDriverSweep
 // call the frontend's, as main does, rather than this unit's copy of the preprocessor, whose command state would then
 // be split between the two units (check-call-graph's split state).
 int main_source_command_reusable(int argc, char** argv);
+int main_source_command_pooled(int argc, char** argv);
+void main_source_command_pool_release(void);
 int main_preprocessor_command_reusable(int count, char** arguments);
+
 
 typedef struct CheckDriverRunModes CheckDriverRunModes;
 struct CheckDriverRunModes
@@ -326,7 +329,8 @@ static bool check_test_driver_run_in_process(char* const* arguments, char** text
                             dup2(stdout_capture ? capture : discard, STDOUT_FILENO) >= 0 && dup2(stdout_capture ? discard : capture, STDERR_FILENO) >= 0;
     if (redirected)
     {
-        result = main_source_command_reusable(count, (char**)arguments);
+        // The runs share their arenas from one to the next (main_source_command_pooled, #2658).
+        result = main_source_command_pooled(count, (char**)arguments);
     }
     fflush(NULL);
     const bool restored = saved_output >= 0 && saved_errors >= 0 && dup2(saved_output, STDOUT_FILENO) >= 0 && dup2(saved_errors, STDERR_FILENO) >= 0;
@@ -11963,6 +11967,8 @@ static int run_checker_driver_tests(int argc, char** argv)
     }
     printf("checker-driver: %" PRIu64 " checks, %" PRIu64 " failures\n", test.checks, test.failures);
     const int returned = test.failures != 0;
+    // The in-process runs' arenas, which nothing reserves now.
+    main_source_command_pool_release();
     oracle_epoch_end(epoch);
     return returned;
 }

@@ -1152,6 +1152,8 @@ int main_preprocessor_command(int count, char** arguments);
 int run_source_check_command_reusable(int count, char** arguments);
 int main_preprocessor_command_reusable(int count, char** arguments);
 int main_source_command_reusable(int argc, char** argv);
+int main_source_command_pooled(int argc, char** argv);
+void main_source_command_pool_release(void);
 
 #if BUSTER_UNIT == BUSTER_UNIT_DRIVER
 #include "buster/compiler/c_driver_information.c"
@@ -2640,6 +2642,31 @@ int main_source_command_reusable(int argc, char** argv)
         result = main_preprocessing(argc - 1, argv + 1) ? main_preprocessor_command_reusable(argc - 1, argv + 1) : run_source_check_command_reusable(argc - 1, argv + 1);
     }
     return result;
+}
+
+// The arenas of main_source_command_pooled's runs (#2658): a pool of the process's, which one thread at a time runs them
+// with, kept from one run to the next.
+static ArenaPool main_source_pool;
+
+// main_source_command_reusable for a caller that runs many command lines one after another in this process, one thread
+// at a time (#2658): test-checker-driver's in-process runs and test-direct --differential's workers. The runs share a
+// pool (lane.c's ArenaPool), the thread's while a run lasts, so that a run takes the arenas the runs before it released
+// rather than reserving its own and unmapping them at its end. A run reserved about 140 arenas, most of 64 GiB of
+// address space; under TSan and MSan each mmap and munmap also resets its range's shadow, whose pages the next run
+// faulted in again. A child forked during a run inherits the pool, as it inherits the run's arenas.
+int main_source_command_pooled(int argc, char** argv)
+{
+    ArenaPool* const caller_pool = arena_pool;
+    arena_pool = &main_source_pool;
+    const int result = main_source_command_reusable(argc, argv);
+    arena_pool = caller_pool;
+    return result;
+}
+
+// Unmaps the arenas main_source_command_pooled's runs left in its pool, for a caller done with its runs.
+void main_source_command_pool_release(void)
+{
+    arena_pool_release(&main_source_pool);
 }
 
 #if BUSTER_FUZZ_AVAILABLE
