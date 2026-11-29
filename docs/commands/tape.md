@@ -52,7 +52,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 44 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 45 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -67,6 +67,13 @@ some programs the full pipeline rejects; it is not a default for that reason.
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where
   a window ends.
+- **Orders.** Three units whose functions `first` and `second` have the same
+  statements in another order: the object's symbol table must give both the
+  same size. A statement's code may not depend on the statement before it; a
+  temporary's register left taken by one shows as another register, whose
+  encoding has another length, in the next. (A conditional's second arm that
+  divided did that until its first arm's register was freed for the second
+  arm's code: two of the three fail on the generator before.)
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.

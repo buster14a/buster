@@ -249,4 +249,47 @@ static void ir_vectorize_group_plan(IrVectorizeWork* work, uint32_t loop, IrVect
     }
 }
 
+// A forward group's fields share a positive stride S, with all fields inside one S-byte
+// interval. The guard for its lowest field already covers N*S bytes, including the last
+// lane of every member. Keep one test per store that already guards that field. Narrow
+// index and dynamic field-offset proofs still run before the vector path may be entered.
+static void ir_vectorize_group_alias_guards(IrVectorizeLoop* plan)
+{
+    if (plan->guards < 2 || plan->group_count == 0)
+    {
+        return;
+    }
+    _Static_assert(BUSTER_IR_VECTORIZE_GUARD_LIMIT == 8, "eight pairs of row IDs fit one register");
+    const __m512i pairs = _mm512_loadu_si512(plan->guard_pairs);
+    const __m256i loads = _mm512_cvtepi64_epi32(_mm512_srli_epi64(pairs, 32));
+    const __m256i stores = _mm512_cvtepi64_epi32(pairs);
+    uint32_t keep = (1u << plan->guards) - 1;
+    for (uint32_t g = 0; g < plan->group_count; g += 1)
+    {
+        const IrVectorizeGroup* group = &plan->groups[g];
+        const uint32_t members = (1u << group->count) - 1;
+        const __m256i offsets = _mm256_loadu_si256((const __m256i*)group->offsets);
+        const uint32_t lowest = (uint32_t)__builtin_ctz(members & _mm256_cmpeq_epi32_mask(offsets, _mm256_set1_epi32(group->first)));
+        uint32_t leaders = keep & _mm256_cmpeq_epi32_mask(loads, _mm256_set1_epi32((int32_t)group->rows[lowest]));
+        if (leaders != 0)
+        {
+            uint32_t others = 0;
+            for (uint32_t k = 0; k < group->count; k += 1)
+            {
+                others |= _mm256_cmpeq_epi32_mask(loads, _mm256_set1_epi32((int32_t)group->rows[k]));
+            }
+            others &= ~leaders;
+            while (leaders != 0)
+            {
+                const uint32_t pair = (uint32_t)__builtin_ctz(leaders);
+                leaders &= leaders - 1;
+                const uint32_t same_store = _mm256_cmpeq_epi32_mask(stores, _mm256_set1_epi32((int32_t)plan->guard_pairs[2 * pair]));
+                keep &= ~(same_store & others);
+            }
+        }
+    }
+    _mm512_mask_compressstoreu_epi64(plan->guard_pairs, (__mmask8)keep, pairs);
+    plan->guards = (uint32_t)__builtin_popcount(keep);
+}
+
 #endif

@@ -883,6 +883,30 @@
           "}\n",
     },
     {
+        .name = "a pointer difference divided under held temporaries",
+        .argument = 9,
+        .expected = INT64_C(13320959),
+        .source =
+          "struct V { int a; int b; int c; };\n"
+          "static struct V records[100];\n"
+          "static long differences(long x1, long y1, long x2, long y2, long x3, long y3, struct V* p, struct V** q, long i, long x4)\n"
+          "{\n"
+          "    /* Five products held while p - q[i] is divided by 12: the division's evictions moved the first product\n"
+          "       into the registers q[i]'s load had used, where the released operand's spill overwrote it. */\n"
+          "    return x1 * y1 + (x2 * y2 + (x3 * y3 + (x4 * x4 + (x1 * x2 + (p - q[i])))));\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct V* q[4] = { records + 3, records + 17, records + 40, records + 71 };\n"
+          "    long r = 0;\n"
+          "    for (long k = 0; k < 4; k += 1)\n"
+          "    {\n"
+          "        r = r * 31 + differences(x, x + 2, x - 3, 5, 7, x + k, records + 90 - k, q, k, x + 1);\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "negative operands",
         .argument = -37,
         .expected = INT64_C(76389),
@@ -1078,5 +1102,42 @@
           "    r = r * 31 + (long)sizeof(DIRECT(x  y, )) + (long)sizeof(DIRECT(x  y, ));\n"
           "    r = r * 31 + WRAP2(__COUNTER__, __COUNTER__) + WRAP2(__COUNTER__, __COUNTER__) + WRAP1(__COUNTER__);\n"
           "    return (long)(r % 1000000007ul);\n"
+          "}\n",
+    },
+    {
+        .name = "a conditional whose second arm wants the first arm's register",
+        .argument = 5,
+        .expected = INT64_C(711910521),
+        .source =
+          "static long twice(long v) { return v * 2; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    for (long n = x; n < x + 12; n += 1)\n"
+          "    {\n"
+          "        /* Second arms that divide, where the first arm's value is in rax; none of them calls. */\n"
+          "        r += n > 6 ? (n - 4) / 2 : (n - 1) / 3;\n"
+          "        r += n > 7 ? (n + 5) / 2 : (n + 2) / 3;\n"
+          "        r += n > 8 ? (n * 3) / 2 : (n * 7) / 3;\n"
+          "        r += n > 9 ? (n - 4) % 5 : (n + 11) % 3;\n"
+          "        r += n > 10 ? n + 1 : (n + 40) / 7;\n"
+          "        r += n > 11 ? n - 1 : (n + 41) % 7;\n"
+          "        r += n > 12 ? n * 2 : (n + 42) / (n + 1);\n"
+          "        r += n > 13 ? n * 3 : (n + 43) % (n + 2);\n"
+          "        r += n > 14 ? n * 4 : (n + 44) / 5;\n"
+          "        r += n > 6 ? (n - 4) / 2 : (n - 1) / 3;\n"
+          "        r += n > 7 ? (n + 5) / 2 : (n + 2) / 3;\n"
+          "        /* A value under the conditional, a shift's count, calls in either arm, a nested one, floating arms. */\n"
+          "        r += (n + 1) * (n > 8 ? n % 7 : n << 2);\n"
+          "        r += (n + 2) * (n > 9 ? n : (n << (n & 3)) / 3);\n"
+          "        r += n > 10 ? n : twice(n) + 1;\n"
+          "        r += n > 11 ? twice(n) : n / 5;\n"
+          "        r += n > 12 ? 2 : (n > 8 ? n / 7 : (n + 60) / 9);\n"
+          "        double d = n > 9 ? (double)n * 1.5 : (double)n / 4;\n"
+          "        float f = n > 10 ? (float)n : (float)(n / 3);\n"
+          "        r += (long)(d * 8) + (long)f;\n"
+          "        r = r * 31 + (n > 13 ? r % 11 : r / (n + 3));\n"
+          "    }\n"
+          "    return r % 1000000007l;\n"
           "}\n",
     },

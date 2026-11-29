@@ -1665,6 +1665,9 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         }
         tape_cc_release(cc, b);
         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+        // b holds nothing now. It is still the top value, and the division's evictions below scan up to the top: a
+        // stale b there was moved or spilled over the registers it once held, which by then hold other values.
+        b->kind = TAPE_VALUE_VOID;
         if (size > 1 && (size & (size - 1)) == 0)
         {
             tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, a->reg);

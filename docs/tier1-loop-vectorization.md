@@ -114,13 +114,21 @@ address. Positive strides of up to eight elements retain the conservative
 `N * stride` length; other streams use
 `(N - 1) * abs(stride) + element_bytes`. With any test, N must be below 2^56,
 and a larger stride further limits N so its range length fits in 64 bits.
+For grouped loads, a store that already guards the lowest field tests its
+range once. Each field ends within one stride of the lowest, so this range
+covers every member through the final vector iteration. Each store keeps
+its own test. The narrow-index and field-offset checks still run.
 More than eight pairs refuse.
 
-**The rewrite** appends three blocks per loop and leaves every original row in
-place: the guard (G), reached from the preheader instead of the header; the
-vector loop (VB); and its exit (VX), which reduces each accumulator (`reduce`,
-then `lane_extract` of lane 0) and enters
-the original header, whose phis take G's start or VX's results. Min/max
+**The rewrite** keeps every original row. The preheader enters a trip test.
+Guarded loops and loops with scalar tails branch to the original scalar
+header when fewer than a vector's lanes remain, with the initial induction and accumulator values. The comparison uses
+the induction's signedness and checks that adding the exit offset and lane count
+preserves order. At a zero start and constant offset the optimizer folds this
+to one comparison with the bound. On the full-vector edge, the guard (G)
+prepares the uniforms and checks the memory ranges. G enters the vector loop
+(VB) or falls back to the scalar header. The vector exit (VX) reduces each
+accumulator (`reduce`, then `lane_extract` of lane 0) before the scalar remainder. Min/max
 broadcasts the incoming accumulator into every lane in G and uses `lane_op`
 in VB. The other reductions start at their identity and combine their scalar
 result with the incoming value in VX. The original
@@ -136,15 +144,16 @@ vector load's and store's lanes (`IrVectorizeTarget.masked`: `vmovdqu8` to
 value, the remainder is one masked vector iteration instead
 (`ir_vectorize_masked_legal`). A loop with no vector load or store, a
 reduction of a uniform, needs the mask too. A floating loop keeps the scalar remainder: its
-inactive lanes would raise flags the scalar loop never raises. The rewrite then
-appends G, P, VB, T, TM and TX:
+inactive lanes would raise flags the scalar loop never raises. On this path, the trip test still sends short calls directly to the scalar loop.
 
-- G's overlap tests cover the whole trip count, and G enters P where it is
-  nonzero.
-- P enters VB where a whole vector is, else T: a loop shorter than a vector runs
-  in the tail alone.
-- T, after VB, enters TM where the trip count has a remainder of the lanes,
-  else TX.
+- Where a masked loop needs neither an overlap guard nor a narrow-index check
+  and has more than four lanes, the entry takes the scalar path below four
+  elements. For a partial vector at or above four elements, G enters T with
+  the initial accumulators. A full vector enters VB. On leaving VB, T uses
+  its updated accumulators. T enters TM for a nonempty remainder and TX
+  otherwise.
+- Loops with range checks use the full-width entry test. G checks all addresses
+  through the end of the trip before entering VB.
 - TM makes the mask, `(1 << remainder) - 1` at the mask's type. Under it come
   masked loads (zeros in the inactive lanes) and masked stores, and each
   reduction's update is selected by the mask, so that its inactive lanes keep

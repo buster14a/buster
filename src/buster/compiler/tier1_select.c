@@ -3943,6 +3943,8 @@ struct Tier1SelectForest
     const uint32_t* blocks;
     const uint32_t* uses;
     const uint32_t* costs;
+    // The completed BURS classifier owns these classes. Reference selection checks recurrence directly.
+    const uint32_t* burs_classes;
     // Each node's last memory barrier before it, plus one (0 for none): a store, a call, a volatile or atomic load
     // (BUSTER_IR_OBSERVABLE), a fence or a move of rsp, which a load isn't folded past (tier1_select_load_folds;
     // tier1_select_barriers). An atomic access is never folded itself, and a load moved past a fence would leave the place
@@ -5649,6 +5651,20 @@ static inline __attribute__((always_inline)) void tier1_select_add_comparison(co
     tier1_select_add_candidate(candidates, pattern);
 }
 
+// Push a row's operand lanes in IR order. A reference back to the select consumes no slot. Once the
+// bounded stack fills, later operands belong outside this walk, including a later reference to the select.
+static bool tier1_select_recurrence_push(uint32_t* stack, uint32_t* depth, __m512i values, __mmask16 active, __m512i select, bool passed)
+{
+    const uint32_t room = BUSTER_TIER1_SELECT_RECURRENCE_ROWS - *depth;
+    const uint32_t matches = _mm512_mask_cmpeq_epi32_mask(active, values, select);
+    const uint32_t before = (matches & (0u - matches)) - 1u;
+    const bool found = passed && matches != 0 && (uint32_t)__builtin_popcount(active & before) < room;
+    const uint32_t pushed = _pdep_u32((1u << room) - 1u, active & ~matches);
+    _mm512_mask_compressstoreu_epi32(stack + *depth, (__mmask16)pushed, values);
+    *depth += (uint32_t)__builtin_popcount(pushed);
+    return found;
+}
+
 // Whether a select's values recur through it by an operation (#2922): a walk back from its two values, through their
 // operands and the incoming values of the phis it meets, reaches the select itself within
 // BUSTER_TIER1_SELECT_RECURRENCE_ROWS rows along a path through a row that is neither a phi nor a copy, as a loop's
@@ -5659,62 +5675,79 @@ static inline __attribute__((always_inline)) void tier1_select_add_comparison(co
 // results through phis alone (`best = select(p[i] == t, i, best)`) fuses: its chain is the two cmovs, which the 9700X
 // runs at the loop's pace, faster than the truth value's longer sequence (docs/tier1-selection.md). Its condition isn't
 // walked: two cmovs shorten the comparison's path to the result. A row reached through an operation is walked again
-// where an earlier visit reached it through phis alone. Classification and candidate generation query the same select
-// (tier1_select_candidates and tier1_burs_equality), the scalar rare case of the classifiers.
+// where an earlier visit reached it through phis alone. Both selection paths ask it of the same select
+// (tier1_select_candidates and the BURS classifier). A vector holds the visited row IDs and each row's
+// operands are pushed together, in the order that the bounded depth-first walk visits them.
 static __attribute__((noinline)) bool tier1_select_recurrent(const IrFunction* function, uint32_t select)
 {
-    const uint32_t count = function->instruction_count;
-    // Each row to visit and whether its path from the select's values passed an operation.
-    uint32_t stack[BUSTER_TIER1_SELECT_RECURRENCE_ROWS];
-    bool operated[BUSTER_TIER1_SELECT_RECURRENCE_ROWS];
-    uint32_t seen[BUSTER_TIER1_SELECT_RECURRENCE_ROWS];
-    bool seen_operated[BUSTER_TIER1_SELECT_RECURRENCE_ROWS];
+    _Static_assert(BUSTER_TIER1_SELECT_RECURRENCE_ROWS == 16, "one lane per visited row");
+    uint32_t stack[BUSTER_TIER1_SELECT_RECURRENCE_ROWS] = { function->b[select], function->c[select] };
+    __m512i seen = _mm512_setzero_si512();
+    __mmask16 seen_operated = 0;
+    uint32_t operated = 0;
     uint32_t depth = 2;
     uint32_t visited = 0;
     bool found = false;
-    stack[0] = function->b[select];
-    stack[1] = function->c[select];
-    operated[0] = false;
-    operated[1] = false;
+    const __m512i selected = _mm512_set1_epi32((int)select);
     while (depth != 0 && !found && visited < BUSTER_TIER1_SELECT_RECURRENCE_ROWS)
     {
         depth -= 1;
         const uint32_t row = stack[depth];
-        const bool through = operated[depth];
-        bool known = row >= count;
-        for (uint32_t k = 0; k < visited && !known; k += 1)
+        const bool through = ((operated >> depth) & 1u) != 0;
+        const __mmask16 earlier = (__mmask16)((1u << visited) - 1u);
+        const __m512i current = _mm512_set1_epi32((int)row);
+        const __mmask16 known = _mm512_mask_cmpeq_epi32_mask(through ? earlier & seen_operated : earlier, seen, current);
+        if (row < function->instruction_count && known == 0)
         {
-            known = seen[k] == row && (seen_operated[k] || !through);
-        }
-        if (!known)
-        {
-            seen[visited] = row;
-            seen_operated[visited] = through;
+            const __mmask16 slot = (__mmask16)(1u << visited);
+            seen = _mm512_mask_mov_epi32(seen, slot, current);
+            seen_operated |= through ? slot : 0;
             visited += 1;
             const uint32_t op = function->op[row];
             const bool passed = through || (op != IR_PHI && op != IR_COPY);
-            const uint32_t operands = (uint32_t)ir_operand_count(function, row);
-            for (uint32_t p = 0; p < operands && !found && depth < BUSTER_TIER1_SELECT_RECURRENCE_ROWS; p += 1)
+            const uint32_t old_depth = depth;
+            const __mmask16 direct = (__mmask16)ir_value_mask(function, row);
+            if (direct != 0)
             {
-                const uint32_t value = ir_operand(function, row, p, 0).value;
-                found = value == select && passed;
-                stack[depth] = value;
-                operated[depth] = passed;
-                depth += value != select ? 1 : 0;
+                const __m128i operands = _mm_setr_epi32((int)function->a[row], (int)function->b[row], (int)function->c[row], 0);
+                found = tier1_select_recurrence_push(stack, &depth, _mm512_castsi128_si512(operands), direct, selected, passed);
             }
+            if (ir_operand_more[op] && !found && depth < BUSTER_TIER1_SELECT_RECURRENCE_ROWS)
+            {
+                const bool phi = op == IR_PHI;
+                const bool call = op == IR_CALL || op == IR_CALL_INDIRECT;
+                const uint32_t count = phi ? function->b[row] : call ? function->calls[function->b[row]].argument_count : ir_extra_value_count(function, row);
+                const uint32_t first = phi ? function->a[row] : call ? function->calls[function->b[row]].argument_first : ir_intrinsic_extra(function->c[row]);
+                for (uint32_t i = 0; i < count && !found && depth < BUSTER_TIER1_SELECT_RECURRENCE_ROWS;)
+                {
+                    const uint32_t left = count - i;
+                    const uint32_t lanes = left < 16 ? left : 16;
+                    const __mmask16 active = (__mmask16)((1u << lanes) - 1u);
+                    const uint32_t* values = function->extra + first;
+                    const __m512i incoming = phi
+                        ? _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), active, _mm512_setr_epi32(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31), values + (uint64_t)i * 2, 4)
+                        : _mm512_maskz_loadu_epi32(active, values + i);
+                    found = tier1_select_recurrence_push(stack, &depth, incoming, active, selected, passed);
+                    i += lanes;
+                }
+            }
+            const uint32_t prefix = (1u << old_depth) - 1u;
+            operated = (operated & prefix) | (passed ? ~prefix : 0u);
         }
     }
     return found;
 }
 
+// A validated single-block function has no phi (the entry block forbids them). Every
+// operand precedes its user, so neither value of a select can depend on the select.
+static bool tier1_select_may_recur(const IrFunction* function)
+{
+    return function->block_count > 1;
+}
+
 // Whether `select` may take the comparison `tested` by two cmovs (#2922): a floating == or != that is its condition, or
 // whose I1 copy is, through no truth value's chain, and the select's values don't recur through it.
-static bool tier1_select_equality_select(const IrFunction* function, uint32_t select, uint32_t tested)
-{
-    const uint32_t condition = function->a[select];
-    const bool direct = tested == condition || (function->op[condition] == IR_COPY && function->a[condition] == tested);
-    return direct && function->op[tested] == IR_FCMP && function->c[tested] <= IR_NE && !tier1_select_recurrent(function, select);
-}
+static bool tier1_select_equality_select(const Tier1SelectForest* forest, uint32_t select, uint32_t tested);
 
 // The comparison `tested`, an FCMP of F32 or F64 values by <, <=, > or >= that only `root`'s pattern uses, as the
 // pattern's own (#141, TIER1_RULE_FLOAT_BRANCH_COMPARE): ucomis of its operands, swapped for < and <=, and the unsigned
@@ -5730,7 +5763,7 @@ static bool tier1_select_float_comparison(const Tier1SelectForest* forest, uint3
     const uint32_t predicate = function->c[tested];
     const bool equal = predicate == IR_EQ || predicate == IR_NE;
     const bool result = function->op[tested] == IR_FCMP && tier1_select_tree_child(forest, root, tested) && tier1_select_float_width(function->type[left]) != 0 &&
-                        ((predicate >= IR_LT && predicate <= IR_GE) || (equality && equal));
+                        ((predicate >= IR_LT && predicate <= IR_GE) || (equality && equal && tier1_select_equality_select(forest, root, tested)));
     if (result)
     {
         const bool swapped = predicate == IR_LT || predicate == IR_LE;
@@ -8011,8 +8044,8 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         // A floating comparison (#2791): its ucomis, then the select's mov and cmovCC. For == and != a cmovne and a cmovp
         // (#2922), where the condition is their comparison or its copy (ir_truth.c's), no truth value's chain of theirs,
         // and the select's values don't recur through it (tier1_select_recurrent); the grammar takes the same
-        // (tier1_burs_equality).
-        else if (tier1_select_float_comparison(forest, node, tested, negated, tier1_select_equality_select(function, node, tested), &folded))
+        // (tier1_burs_recurrent_equalities).
+        else if (tier1_select_float_comparison(forest, node, tested, negated, true, &folded))
         {
             folded.rule = TIER1_RULE_FLOAT_SELECT_COMPARE;
             folded.source_width = folded.width;
@@ -8575,7 +8608,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         symbol_first = tier1_select_symbol_firsts(function, blocks, uses, known_bits, canonical, scratch, &ok);
         error = ok ? error : TIER1_SELECT_ERROR_MEMORY;
     }
-    const Tier1SelectForest forest =
+    Tier1SelectForest forest =
     {
         .function = function,
         .blocks = blocks,
@@ -8610,6 +8643,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
     if (error == TIER1_SELECT_OK)
     {
         tier1_burs_classify_vector(&forest, users, words, classes, left_kids, right_kids);
+        forest.burs_classes = classes;
         tier1_burs_label_vector(maximum_depth, level_offsets, level_nodes, classes, left_kids, right_kids, labels);
         memset(built, 0, count);
     }
