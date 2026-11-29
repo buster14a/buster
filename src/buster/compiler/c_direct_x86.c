@@ -2084,7 +2084,9 @@ static void fast_join(FastImage* image, FastObj* sink, const FastCut* begin, con
             const __m512i moved = _mm512_set1_epi64((int64_t)(uint64_t)(uint32_t)text_delta);
             for (uint32_t i = 0; i < count; i += 8u)
             {
-                const __mmask8 lanes = (__mmask8)_bzhi_u32(0xffu, count - i);
+                // (BZHI reads its index's low byte: the records left are clamped to a vector's eight first.)
+                const uint32_t left = count - i;
+                const __mmask8 lanes = (__mmask8)_bzhi_u32(0xffu, left < 8u ? left : 8u);
                 _mm512_mask_storeu_epi64(out + i, lanes, _mm512_add_epi32(_mm512_maskz_loadu_epi64(lanes, in + i), moved));
             }
             image->fde_count += count;

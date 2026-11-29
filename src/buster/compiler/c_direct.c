@@ -6375,6 +6375,69 @@ static bool c_direct_test_join_sinks(const char* obj_path)
     return ok;
 }
 
+// #3703, step 5: the join of a long fragment, a whole file's bodies from one sink (as one lane's run of them is, and a
+// unit's that one sink took in order): 300 functions after another sink's one, which moves them. Each unwind record,
+// each function's symbol's place and each relocation (a call of the first sink's function, whose image symbol the
+// second sink's symbol takes) is where its own function is. The loops that place them work on eight records at a
+// time and on counts past a byte's.
+static bool c_direct_test_join_long(void)
+{
+    FastArena arena;
+    if (!fast_arena_init(&arena, UINT64_C(48) * 1024u * 1024u, true))
+    {
+        return false;
+    }
+    enum { functions = 300 };
+    FastImage* image = (FastImage*)fast_arena_alloc(&arena, sizeof(FastImage), 64);
+    FastObj* one = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+    FastObj* two = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+    uint32_t* made = (uint32_t*)fast_arena_alloc(&arena, 32u * sizeof(uint32_t), 64);
+    bool ok = image != NULL && one != NULL && two != NULL && made != NULL && fast_image_init(image, &arena, true, true) &&
+              fast_obj_init(one, &arena, true, NULL) && fast_obj_init(two, &arena, true, NULL);
+    if (ok)
+    {
+        FastCut end;
+        const uint32_t f0 = c_direct_test_join_function(one, 21u, 0xc0u);
+        const uint32_t g1 = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g1, FSEC_TEXT, f0, 21u);
+        // Sink 2's symbols before its first function's: one of the first sink's function, and two it never joins as
+        // the image's first, so that its symbols' numbers aren't the image's.
+        const uint32_t unused = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 2u, STB_GLOBAL, STT_FUNC);
+        const uint32_t g1_two = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+        (void)unused;
+        uint32_t statics[functions];
+        for (uint32_t i = 0; i < functions; i += 1)
+        {
+            const uint32_t at = c_direct_test_join_function(two, 5u, (uint8_t)i);
+            fast_obj_add_rela(two, &two->rela_text, at + 1u, g1_two, R_X86_64_PLT32, -4);
+            statics[i] = fast_obj_add_sym(two, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_FUNC);
+            fast_obj_define(two, statics[i], FSEC_TEXT, at, 5u);
+            ok = ok && at == 16u * i;
+        }
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+        fast_obj_cut(two, &end);
+        fast_join(image, two, &two->cut, &end, c_direct_test_join_symbol, made);
+        two->cut = end;
+
+        // The image: the first function at 0, sink 2's at 32 and every 16 bytes after; symbols g1 (7), g2 (8), then
+        // the statics from 9.
+        ok = ok && !image->overflow && image->fde_count == functions + 1u && image->rela_text.count == functions &&
+             image->sym_count == 9u + functions && made[1] == 7u && made[2] == 8u && image->part_count == 2u && image->parts[1].offset == 32u;
+        ok = ok && image->fdes[0].text_off == 0u && image->fdes[0].text_size == 21u;
+        for (uint32_t i = 0; i < functions && ok; i += 1)
+        {
+            const uint32_t at = 32u + 16u * i;
+            ok = image->fdes[1u + i].text_off == at && image->fdes[1u + i].text_size == 5u &&
+                 c_direct_test_join_rela(&image->rela_text, i, at + 1u, 7u, R_X86_64_PLT32, -4) &&
+                 c_direct_test_join_place(image, 9u + i, FSEC_TEXT, at, 5u);
+        }
+    }
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
 // #3703, step 5: the join. A unit that has every kind of thing the join places (code before and after file-scope data
 // in each section, strings, a jump table, constants of the unit's one copy first used in a body that is dropped, static
 // locals with relocations, an inline body checked, deferred and emitted, another only checked, a tentative
@@ -7220,6 +7283,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL the join's places for three sinks' fragments\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_join_long())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join of a long fragment\n");
         failed += 1u;
     }
 
