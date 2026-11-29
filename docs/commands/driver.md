@@ -511,9 +511,14 @@ of the blocks. Two that it still read otherwise leave the direct path: a line
 splice in a literal right after an escaped backslash (`\\` and a newline,
 pass A's byte machine), where C's translation phases splice first and the
 escape takes the byte after the splice; and a C23 `u8` string, whose type is
-`char8_t`'s array. Two more are their own issues: `__LINE__` in an argument of
-a call that spans lines (#3718), and a lone carriage return, which ends a line
-for clang and the full pipeline (#3719).
+`char8_t`'s array. `__LINE__` in an argument of a call that spans lines is
+#3718's.
+
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
 
 A list's separators and closers are the full pipeline's (#3601). A sweep that
 deleted or duplicated one token at a time in the 515 C files under `tests/`

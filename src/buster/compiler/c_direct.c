@@ -1590,6 +1590,24 @@ static bool c_direct_test_scan(void)
         // A comment the file's end cuts leaves.
         { "a /* open",
           "..ccccccc", false, 0, 4, 0 },
+        // A lone carriage return leaves (#3719): in code, after a newline, another '\r' or a backslash, as the text's
+        // last byte, in a block comment, a line comment and a string. "\r\n" stays.
+        { "a\rb",
+          "...", false, 0, 16, 0 },
+        { "a\n\rb \r\r\nc",
+          ".........", false, 0, 16, 0 },
+        { "x \\\ry",
+          ".....", false, 0, 16, 0 },
+        { "a\r",
+          "..", false, 0, 16, 0 },
+        { "/* a\rb */ c",
+          "ccccccccc..", false, 0, 16, 0 },
+        { "// x\r#define V 2\ny",
+          "cccccccccccccccc..", false, 0, 16, 0 },
+        { "\"a\rb\" c",
+          ".tttt..", false, 0, 16, 0 },
+        { "a\r\nb /* c\r\n */ // d\r\n\"e\r\n",
+          ".....ccccccccc.ccccc..tt.", false, 0, 0, 0 },
         // Without raw string literals, R is a name before a string.
         { "x = R\"(raw)\" y",
           "......tttttt..", false, 0, 0, 0 },
@@ -1739,6 +1757,21 @@ static bool c_direct_test_passes(void)
         // A literal's prefix at a block's last byte, its quote the next block's first or the first of the file's last
         // bytes: one token (the windows' last block before those bytes gave a name and a plain string).
         { "", "s = u8\"abcdefghijklmn\";", false, false, 4, { FTOK_IDENT, FTOK_ASSIGN, FTOK_STR_LIT, FTOK_SEMI }, { 0 } },
+        // A lone carriage return, a '\r' with no '\n' after it, ends a line for the full pipeline (it counts it, and a
+        // line comment ends there) and leaves wherever it stands (#3719): in code, after a newline or another '\r',
+        // after a backslash, in a comment, a literal or a skipped group, as the file's last byte; and in a literal
+        // longer than a scan's step, whose bytes fast_lex_one reads past the scan's end. "\r\n" is one newline.
+        { "", "a\rb = __LINE__;", false, true, 0, { 0 }, { 0 } },
+        { "", "a\n\rb \r\r\nc", false, true, 0, { 0 }, { 0 } },
+        { "", "a = b \\\r+ c;", false, true, 0, { 0 }, { 0 } },
+        { "", "a // c\rb\n", false, true, 0, { 0 }, { 0 } },
+        { "", "a /* c\r */ b", false, true, 0, { 0 }, { 0 } },
+        { "", "s = \"a\rb\";", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 0\nx\ry\n#endif\n;", false, true, 0, { 0 }, { 0 } },
+        { "", "a = b;\r", false, true, 0, { 0 }, { 0 } },
+        { "", "s = \"\r0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 \"; t = \"0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 \r\";", false, true, 0, { 0 }, { 0 } },
+        { "", "a\r\nb /* c\r\n */ = \"d\\\r\ne\"; // f\r\n__LINE__", false, false, 6,
+          { FTOK_IDENT, FTOK_IDENT, FTOK_ASSIGN, FTOK_STR_LIT, FTOK_SEMI, FTOK_INT_LIT }, { 0, 0, 0, 0, 0, 5 } },
     };
     enum { capacity = 64, shifts = 131, text_size = 1024 };
     static const uint32_t steps[] = { 0, 1, 2, 3 };
@@ -2249,6 +2282,23 @@ static bool c_direct_test_rendered(const char* text, uint64_t length, char* out,
     return ok;
 }
 
+// The rule by which the preprocessor leaves `text`, or NULL where it takes the text whole.
+static const char* c_direct_test_bail_reason(const char* text, uint64_t length)
+{
+    FastArena arena = { 0 };
+    FastArena scratch = { 0 };
+    const char* reason = "setup";
+    if (fast_arena_init(&arena, UINT64_C(32) * 1024u * 1024u, true) && fast_arena_init(&scratch, UINT64_C(6) * 1024u * 1024u, true))
+    {
+        FastPP* pp = (FastPP*)fast_arena_alloc(&scratch, sizeof(FastPP), 64);
+        const bool ran = pp != NULL && fast_pp_init(pp, &arena, &scratch, false) && fast_pp_run_buffer(pp, "<test>", text, length);
+        reason = pp != NULL && pp->bailout ? pp->bailout_reason : ran ? NULL : "setup";
+    }
+    fast_arena_destroy(&scratch);
+    fast_arena_destroy(&arena);
+    return reason;
+}
+
 // `text` with each '@' replaced by `separator`, appended at buffer[*io_length].
 static void c_direct_test_put(char* buffer, uint32_t* io_length, const char* text, const char* separator)
 {
@@ -2356,6 +2406,17 @@ static bool c_direct_test_macros(void)
         { "#define D2 a \\\n+ b\nD2 __LINE__\n", "a + b 3" },
         { "#if 1 /* c */ + \\\n2 == 3\nyes __LINE__\n#endif\n__LINE__\n", "yes 3 5" },
         { "#define F(a, b) a b\nF(__LINE__,\n__LINE__) __LINE__\n", "3 3 3" },
+        // #3734: __LINE__ in a condition is the directive's line, in #if, #elif and a skipped group's #elif, written
+        // there or through a macro.
+        { "#if __LINE__ == 1\nyes\n#else\nno\n#endif\n", "yes" },
+        { "x\n#if __LINE__ == 2 && 1\nyes __LINE__\n#elif __LINE__ == 4\nno\n#endif\n", "x yes 3" },
+        { "#if 1\n#elif __LINE__\n#endif\n#if 0\n#elif __LINE__ == 5\nyes\n#else\nno\n#endif\n", "yes" },
+        { "#if 0\n#if 1\n#endif\n#elif __LINE__ == 4\nyes __LINE__\n#endif\n", "yes 5" },
+        { "#define L __LINE__\n#define LN() __LINE__\n#if L == 3 && LN() == 3\nyes\n#endif\n", "yes" },
+        { "#line 10\n#if __LINE__ == 10\nyes __LINE__\n#endif\n", "yes 11" },
+        { "#if __LINE__ == 1 /* c */ // d\nyes\n#endif\n__LINE__\n", "yes 4" },
+        // A condition over two lines that expands no __LINE__ stays.
+        { "#if defined(__LINE__) && \\\n1\nyes __LINE__\n#endif\n", "yes 3" },
     };
     for (uint32_t i = 0; ok && i < sizeof(lines) / sizeof(lines[0]); i += 1)
     {
@@ -2368,6 +2429,35 @@ static bool c_direct_test_macros(void)
         if (!ok)
         {
             fprintf(stderr, "test-direct: macros: lines case %u: %s\n", i, rendered);
+        }
+    }
+    // #3734: the same conditions at each offset of a block of the windows and of the skipped group's scan.
+    for (uint32_t k = 0; ok && k < 140u; k += 1)
+    {
+        const int length = snprintf(buffer, buffer_size, "%*s\n#if __LINE__ == 2\nyes\n#endif\n#if 0\n%*s\n#elif __LINE__ == 7\nyes\n#else\nno\n#endif\n%100s\n",
+                                    (int)k, "", (int)k, "", "");
+        ok = length > 0 && c_direct_test_rendered(buffer, (uint64_t)length, rendered, rendered_size) && strcmp(rendered, "yes yes") == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: macros: __LINE__ in conditions at offset %u: %s\n", k, rendered);
+        }
+    }
+    // A condition over several physical lines that expands a __LINE__ leaves: its tokens' lines are not kept.
+    static const char* const spread[] = {
+        "#if 1 && \\\n__LINE__ == 2\nyes\n#endif\n",
+        "#if __LINE__ == 1 \\\n&& 1\nyes\n#endif\n",
+        "#if __LINE__ /* a comment\nover two lines */ == 1\nyes\n#endif\n",
+        "#if 0\n#elif 1 && \\\n__LINE__\nyes\n#endif\n",
+        "#define L __LINE__\n#if L \\\n== 2\nyes\n#endif\n",
+    };
+    for (uint32_t i = 0; ok && i < sizeof(spread) / sizeof(spread[0]); i += 1)
+    {
+        const int length = snprintf(buffer, buffer_size, "%s%100s\n", spread[i], "");
+        const char* const reason = length > 0 ? c_direct_test_bail_reason(buffer, (uint64_t)length) : NULL;
+        ok = reason != NULL && strcmp(reason, "__LINE__ in a condition over several lines") == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: macros: spread condition %u: %s\n", i, reason != NULL ? reason : "stays direct");
         }
     }
     free(rendered);
@@ -3172,6 +3262,13 @@ static bool c_direct_test_raw_strings(const char* obj_path)
     static const int32_t expected_directive_line[] = { 4 };
     ok = ok && c_direct_test_compile_source_with("#define X 1\n#ifdef X\n#endif\nconst int line = __LINE__;\n", obj_path, 0, NULL, 0, false, NULL, NULL,
                                                  NULL, NULL, expected_directive_line, sizeof(expected_directive_line), (CDirectTestMode){ 0 });
+    // #3734: a condition's __LINE__ is its directive's line, in #if and in a skipped group's #elif, in a whole compile.
+    static const int32_t expected_condition_line[] = { 9 };
+    ok = ok && c_direct_test_compile_source_with("#if __LINE__ != 1\n#error\n#endif\n#if 0\n#elif __LINE__ == 5\n#else\n#error\n#endif\n"
+                                                 "const int line = __LINE__;\n"
+                                                 "/* ........................................................................................ */\n",
+                                                 obj_path, 0, NULL, 0, false, NULL, NULL, NULL, NULL, expected_condition_line,
+                                                 sizeof(expected_condition_line), (CDirectTestMode){ 0 });
     const CDirectTestMode raw = { .raw_strings = 1u };
     static const char tail[] = "/* ........................................................................................ */\n";
     for (uint32_t k = 0; ok && k < 140u; k += 1)
@@ -4971,6 +5068,65 @@ static bool c_direct_test_front_readings(const char* obj_path)
     static const char u8_source[] = "int f(void) { return u8\"\\xff\"[0]; }\n";
     ok = ok && c_direct_test_compile_mode(u8_source, obj_path, 0, NULL, NULL, (CDirectTestMode){ 0 }) &&
          c_direct_test_compile_mode(u8_source, obj_path, 1, NULL, NULL, (CDirectTestMode){ .c23 = true });
+    return ok;
+}
+
+// A lone carriage return (#3719), a '\r' with no '\n' after it, ends a line for clang and the full pipeline. #3719's
+// two texts, whose objects the direct path wrote with other values than theirs (a line it didn't count; a line comment
+// it read on past one, over a definition), leave it after 0 to 139 blanks, with the file's end right after them (its
+// last bytes are fast_lex_one's) and with a comment after them (the windows'); with "\r\n" in its place each compiles,
+// its .data the value clang gives. A header whose last byte is one leaves too, and one that ends in "\r\n" compiles.
+static bool c_direct_test_lone_returns(const char* obj_path)
+{
+    static const char* const sources[] = {
+        "%*sint a;%sint b = __LINE__;\n%s",
+        "%*sint v; // x%s#define V 2\n#ifndef V\n#define V 1\n#endif\nint w = V;\n%s",
+    };
+    static const char trailer[] = "/* A comment after the text, so that its bytes are the windows' and the scan's, not the file's last bytes that "
+                                  "fast_lex_one lexes: 0123456789 0123456789 0123456789 0123456789 0123456789 */\n";
+    bool ok = true;
+    for (uint32_t s = 0; ok && s < (uint32_t)(sizeof(sources) / sizeof(sources[0])); s += 1)
+    {
+        for (uint32_t pad = 0; ok && pad < 140u; pad += 1)
+        {
+            for (uint32_t t = 0; ok && t < 2u; t += 1)
+            {
+                char source[1024];
+                snprintf(source, sizeof(source), sources[s], (int)pad, "", "\r", t != 0 ? trailer : "");
+                ok = c_direct_test_compile_source(source, obj_path, 1, NULL, NULL);
+                snprintf(source, sizeof(source), sources[s], (int)pad, "", "\r\n", t != 0 ? trailer : "");
+                uint32_t text_length = 0;
+                uint32_t symbol_count = 0;
+                ok = ok && c_direct_test_compile_source_keep(source, obj_path, NULL, 0, &text_length, &symbol_count, NULL) && c_direct_test_data_word(obj_path) == 2u;
+                unlink(obj_path);
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: a lone carriage return, text %u after %u blanks%s\n", s, pad, t != 0 ? ", a comment after it" : "");
+                }
+            }
+        }
+    }
+    char directory[256];
+    char header[320];
+    snprintf(directory, sizeof(directory), "/tmp/buster_direct_test_%d_returns", (int)getpid());
+    snprintf(header, sizeof(header), "%s/returns.h", directory);
+    ok = ok && mkdir(directory, 0700) == 0;
+    static const char* const endings[] = { "\r", "\r\n" };
+    for (uint32_t e = 0; ok && e < 2u; e += 1)
+    {
+        FILE* const file = fopen(header, "wb");
+        ok = file != NULL && fputs("extern int h;", file) != EOF && fputs(endings[e], file) != EOF;
+        ok = (file == NULL || fclose(file) == 0) && ok;
+        const char* directories[1] = { directory };
+        ok = ok && c_direct_test_compile_source_with("#include <returns.h>\nint f(void) { return h; }\n", obj_path, e == 0 ? 1 : 0, directories, 1, false, NULL, NULL,
+                                                     NULL, NULL, NULL, 0, (CDirectTestMode){ 0 });
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: a header that ends in %s\n", e == 0 ? "a lone carriage return" : "\"\\r\\n\"");
+        }
+    }
+    unlink(header);
+    rmdir(directory);
     return ok;
 }
 
@@ -7224,6 +7380,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL the front's readings of splices, prefixes and long names (#3716)\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_lone_returns(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL lone carriage returns\n");
         failed += 1u;
     }
 
