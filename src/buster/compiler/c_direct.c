@@ -399,6 +399,10 @@ struct CDirectTestMode
     bool warnings;               // the warnings' checks on, as without -w (#3667); -w otherwise
     uint32_t scan_step;          // the blocks pass A takes a step (FastPP.scan_step), or 0 for its own; the tokens' tests only
     bool by_content;             // the tokens' tests only: a name's, a string's and a pooled number's data by its content
+    bool main_text;              // the tokens' tests only: the text is the unit's main file's (its definitions are read
+                                 // where they stand), not a file before it (they wait where they can)
+    const char* predefines;      // the tokens' tests only: a predefines' text of `predefines_length` bytes, run first
+    uint64_t predefines_length;
 };
 
 static bool c_direct_test_compile_source_with(const char* source, const char* obj_path, int expected_status, const char* const* directories,
@@ -706,7 +710,22 @@ static bool c_direct_test_tokens_mode(const char* text, uint64_t length, uint8_t
             fast_pp_set_language(pp, mode.c23, mode.strict_iso, mode.no_gnu_keywords, mode.trigraphs, mode.raw_strings);
             pp->scan_step = mode.scan_step != 0 ? mode.scan_step : pp->scan_step;
         }
-        ok = ok && fast_pp_run_buffer(pp, "<test>", text, length) && pp->out_count <= capacity;
+        if (ok && mode.predefines != NULL)
+        {
+            pp->in_predefines = true;
+            ok = fast_pp_run_buffer(pp, "<predefines>", mode.predefines, mode.predefines_length);
+            pp->in_predefines = false;
+        }
+        if (ok && mode.main_text)
+        {
+            ok = fast_pp_push_memory(pp, "<test>", (const uint8_t*)text, length, UINT32_MAX, false, false);
+            pp->main_serial = ok ? pp->files[pp->file_depth - 1u].serial : 0u;
+            ok = ok && fast_pp_drain(pp) && pp->out_count <= capacity;
+        }
+        else
+        {
+            ok = ok && fast_pp_run_buffer(pp, "<test>", text, length) && pp->out_count <= capacity;
+        }
         if (ok)
         {
             memcpy(kinds, pp->out_kind, pp->out_count);
@@ -1987,6 +2006,45 @@ static bool c_direct_test_directive_lines(void)
         { "", "#define X ## y\n", false, true, 0, { 0 }, { 0 } },
         { "", "#define X y ##\n", false, true, 0, { 0 }, { 0 } },
         { "", "#define X+1\n", false, true, 0, { 0 }, { 0 } },
+        // "##" between two names or numbers may wait; any other '#' is the reader's, where the macro is defined.
+        { "", "#define CAT(a, b) a ## b\n#define J x##y\n#define K 1 ## 2\nCAT(p, q) J K CAT(3,4)", false, false, 4,
+          { FTOK_IDENT, FTOK_IDENT, FTOK_INT_LIT, FTOK_INT_LIT }, { 0, 0, 12, 34 } },
+        { "", "#define S(x) #x\n#define T(x) S(x) ## _t\nS(a)", false, false, 1, { FTOK_STR_LIT }, { 0 } },
+        { "", "#define X a ### b\nint a;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        { "", "#define F(x) x # y\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define F(x) ( ## x)\nint a;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        // A condition read from its line's bytes: `defined`, names, integers, operators, a comment.
+        { "", "#define A 1\n#define Z 0\n#if defined(A) && !defined(B)\n61\n#endif\n#if defined A && defined ( Z ) && !defined B\n62\n#endif\n"
+              "#if defined(B) || defined(C)\n63\n#elif defined(A)\n64\n#else\n65\n#endif\n", false, false, 3, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 61, 62, 64 } },
+        { "", "#define A 1\n#define Z 0\n#if A\n71\n#endif\n#if Z\n72\n#endif\n#if U\n73\n#endif\n#if !U && A && !Z\n74\n#endif\n#if (A + 2) * 3 == 9 && 7 / 2 == 3 && 7 % 4 == 3\n75\n#endif\n",
+          false, false, 3, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 71, 74, 75 } },
+        { "", "#if 1 << 4 == 16 && 256 >> 4 == 16 && (5 & 3) == 1 && (5 | 3) == 7 && (5 ^ 3) == 6 && ~0 == -1\n81\n#endif\n#if 1 < 2 && 2 <= 2 && 3 > 2 && 3 >= 3 && 1 != 2\n82\n#endif\n"
+              "#if 0 ? 1 : 2\n83\n#endif\n#if (1, 0)\n84\n#endif\n#if 0x10 == 16 && 010 == 8 && 10UL == 10 && -1 < 0 && +1 > 0\n85\n#endif\n", false, false, 4,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 81, 82, 83, 85 } },
+        { "", "#define A 1\n#if defined(A) /* a comment */ && A // another\n91\n#endif\n#if/**/A/**/==/**/1\n92\n#endif\n#if A /* a comment\n of two lines */ == 1\n93\n#endif\n", false,
+          false, 3, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 91, 92, 93 } },
+        { "", "#define A (1)\n#define F(x) x\n#define N -1\n#if A == 1 && F(2) == 2 && N < 0 && 'a' == 97\n101\n#endif\n#if defined(A) \\\n && A\n102\n#endif\n", false, false, 2,
+          { FTOK_INT_LIT, FTOK_INT_LIT }, { 101, 102 } },
+        { "", "#define A 1\n#define B A\n#define C B\n#if C == 1\n111\n#endif\n#if true\n112\n#endif\n#if 18446744073709551615U > 4294967296 && 4294967296 > 0\n113\n#endif\n",
+          false, false, 2, { FTOK_INT_LIT, FTOK_INT_LIT }, { 111, 113 } },
+        { "", "#if true\n121\n#endif\n", true, false, 1, { FTOK_INT_LIT }, { 121 } },
+        // What the full pipeline diagnoses in a condition leaves.
+        { "", "#if\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 +\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if (1\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1)\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 2\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if defined\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if defined(\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if defined(A\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if defined(1)\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 = 1\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 ++ 1\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1.0\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 08\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 / 0\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if \"a\"\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 /* a comment the file ends in\n", false, true, 0, { 0 }, { 0 } },
     };
     enum { capacity = 64, shifts = 67, text_size = 1024 };
     static const uint32_t steps[] = { 0, 1 };
@@ -2009,10 +2067,14 @@ static bool c_direct_test_directive_lines(void)
             memset(text + length, ' ', padding);
             length += padding;
             ok = length <= text_size;
-            for (uint32_t s = 0; ok && s < sizeof(steps) / sizeof(steps[0]); s += 1)
+            // (By both readings of a definition: a file's before the main one, which waits where it can, and the main
+            // file's, read where it stands.)
+            for (uint32_t s = 0; ok && s < 2u * sizeof(steps) / sizeof(steps[0]); s += 1)
             {
                 uint32_t count = 0;
-                const bool taken = c_direct_test_step_tokens(text, length, steps[s], c->c23, kinds, data, capacity, &count);
+                const uint32_t step = steps[s / 2u];
+                const bool taken = c_direct_test_tokens_mode(text, length, kinds, data, capacity, &count, true,
+                                                             (CDirectTestMode){ .c23 = c->c23, .scan_step = step, .main_text = (s & 1u) != 0 });
                 ok = taken == !c->leaves && (c->leaves || count == c->count);
                 for (uint32_t t = 0; ok && !c->leaves && t < count && t < 12u; t += 1)
                 {
@@ -2021,8 +2083,8 @@ static bool c_direct_test_directive_lines(void)
                 }
                 if (!ok)
                 {
-                    fprintf(stderr, "test-direct: directive lines: case %u after %u blanks and before %u, %u blocks a step: %u tokens%s\n", i, shift, padding, steps[s],
-                            count, taken ? "" : ", left");
+                    fprintf(stderr, "test-direct: directive lines: case %u (%.40s) after %u blanks and before %u, %u blocks a step, %s: %u tokens%s\n", i, c->text,
+                            shift, padding, step, (s & 1u) != 0 ? "the main file" : "a file before it", count, taken ? "" : ", left");
                 }
             }
         }

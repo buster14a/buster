@@ -7615,13 +7615,18 @@ static __attribute__((noinline)) void fast_pp_handle_define(FastPP* pp, FastIncl
     }
 
     const bool is_func = f->ptr < f->end && *f->ptr == '(';
-    // A new name's line with nothing or one plain token after it needs no reader, and any other line that the reader
-    // can't refuse stays unread until the macro is used. A name defined before is the reader's: its definitions are
-    // compared. The predefines' __STDC macros and __FLT_EVAL_METHOD__ are the full pipeline's builtins.
+    // A new name's line with nothing or one plain token after it needs no reader, and a line that the reader can't
+    // refuse may stay unread until the macro is used. The main file's definitions are read where they stand, the plain
+    // ones here and the others by the reader: half of the macros sqlite3.c defines are used, and a body read at its
+    // first use costs more than one read here. Any other file's stay unread where they can: a unit uses few of the
+    // macros its headers define (66 of 2,100 for a unit of musl's). A name defined before is the reader's: its
+    // definitions are compared. The predefines' __STDC macros and __FLT_EVAL_METHOD__ are the full pipeline's builtins.
     const bool language_defined = pp->in_predefines && fast_pp_language_defined_name((const uint8_t*)pp->idents.strings + pp->idents.entries[name_id].str_offset,
                                                                                     pp->idents.entries[name_id].length);
+    const bool waits = f->serial != pp->main_serial;
     if (pp->idents.entries[name_id].macro_idx == 0 &&
-        ((!is_func && fast_pp_define_plain(pp, f, name_id, language_defined)) || (!pp->bailout && fast_pp_define_unread(pp, f, name_id, is_func, language_defined))))
+        ((waits && fast_pp_define_unread(pp, f, name_id, is_func, language_defined)) ||
+         (!pp->bailout && !is_func && fast_pp_define_plain(pp, f, name_id, language_defined))))
     {
         return;
     }
@@ -7788,8 +7793,203 @@ static __attribute__((noinline)) void fast_pp_predefine(FastIdentTable* t, uint3
     }
 }
 
+// The tokens a condition's line may have for fast_pp_if_plain.
+#define BUSTER_FIF_TOKENS 62u
+
+// A one-character punctuator of a condition's line, by its byte: its token's kind, and the kind of the two-character
+// one that the same byte twice, or the byte and '=', make. 0: no operator of a condition (and "++", "--", "=" alone).
+typedef struct FastIfOperator FastIfOperator;
+struct FastIfOperator
+{
+    uint8_t one;
+    uint8_t twice;
+    uint8_t equals;
+};
+
+static const FastIfOperator fast_if_operators[128] = {
+    ['('] = { FTOK_LPAREN, 0, 0 },
+    [')'] = { FTOK_RPAREN, 0, 0 },
+    ['!'] = { FTOK_BANG, 0, FTOK_NE },
+    ['~'] = { FTOK_TILDE, 0, 0 },
+    ['+'] = { FTOK_PLUS, 0, 0 },
+    ['-'] = { FTOK_MINUS, 0, 0 },
+    ['*'] = { FTOK_STAR, 0, 0 },
+    ['%'] = { FTOK_PERCENT, 0, 0 },
+    ['<'] = { FTOK_LT, FTOK_LSHIFT, FTOK_LE },
+    ['>'] = { FTOK_GT, FTOK_RSHIFT, FTOK_GE },
+    ['='] = { 0, FTOK_EQ, 0 },
+    ['&'] = { FTOK_AMP, FTOK_LAND, 0 },
+    ['|'] = { FTOK_PIPE, FTOK_LOR, 0 },
+    ['^'] = { FTOK_CARET, 0, 0 },
+    ['?'] = { FTOK_QUESTION, 0, 0 },
+    [':'] = { FTOK_COLON, 0, 0 },
+    [','] = { FTOK_COMMA, 0, 0 },
+};
+
+// A #if's or an #elif's condition read from its line's bytes, f's position after the directive's name, and evaluated
+// (#3703): no window, no reader and no expansion's frames for a line of names, `defined NAME` and `defined(NAME)`,
+// integers and operators, which is what most conditions are (958 of sqlite3.c's 1,149 lines, 268 of the 301 of musl's
+// headers). Each token is what the reader's line and fast_pp_expand_buffer give fast_pp_eval_if_expr for it:
+//   - `defined` and its name: an integer, 1 where the name is defined;
+//   - a name that is no macro's: itself (0, or C23's true); an object-like macro's whose body is one integer: that
+//     integer;
+//   - an integer: fast_lex_number's token;
+//   - an operator of one or two characters.
+// A comment that ends in the line is passed. False, with f's position as it was, where the line holds anything else,
+// which the reader's line decides: a function-like macro or one of another body, a builtin's name, a character
+// constant, a line splice, a comment that goes on, a punctuator that is no condition's, more tokens than
+// BUSTER_FIF_TOKENS, a line in the file's tail. True where the direct path left meanwhile.
+static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
+{
+    const uint8_t* const limit = f->base + f->tail_at;
+    const uint8_t* p = f->ptr;
+    FastTok toks[BUSTER_FIF_TOKENS + 2u];
+    uint32_t count = 0;
+    bool plain = true;
+    bool ended = false;
+    while (plain && !ended)
+    {
+        while (p < limit && (*p == ' ' || *p == '\t'))
+        {
+            p += 1;
+        }
+        const uint8_t c = p < limit ? *p : 0u;
+        plain = p < limit && count < BUSTER_FIF_TOKENS && c < 128u && !pp->bailout;
+        if (!plain)
+        {
+        }
+        else if (c == '\n')
+        {
+            ended = true;
+        }
+        else if ((fast_char_class[c] & 2u) != 0)
+        {
+            const uint32_t length = fast_scan_ident_len(p, limit);
+            uint8_t kind = FTOK_IDENT;
+            const uint32_t id = fast_ident_lookup(&pp->idents, p, length, &kind);
+            const FastIdentEntry* const entry = pp->idents.entries + id;
+            p += length;
+            if (__builtin_expect(id == 0, 0))
+            {
+                fast_pp_bail(pp, "ident table full");
+            }
+            else if (entry->pp_kw == FPP_KW_DEFINED)
+            {
+                // `defined NAME` or `defined ( NAME )`, the name unexpanded.
+                while (p < limit && (*p == ' ' || *p == '\t')) { p += 1; }
+                const bool paren = p < limit && *p == '(';
+                p += paren ? 1 : 0;
+                while (p < limit && (*p == ' ' || *p == '\t')) { p += 1; }
+                plain = p < limit && *p < 128u && (fast_char_class[*p] & 2u) != 0;
+                if (plain)
+                {
+                    const uint32_t name_length = fast_scan_ident_len(p, limit);
+                    uint8_t name_kind = FTOK_IDENT;
+                    const uint32_t name = fast_ident_lookup(&pp->idents, p, name_length, &name_kind);
+                    p += name_length;
+                    while (paren && p < limit && (*p == ' ' || *p == '\t')) { p += 1; }
+                    plain = name != 0 && (name_kind == FTOK_IDENT || (name_kind >= 64u && name_kind < 126u)) && (!paren || (p < limit && *p == ')'));
+                    p += paren ? 1 : 0;
+                    if (plain)
+                    {
+                        toks[count++] = fast_tok_make(FTOK_INT_LIT, 0, 0, fast_pp_defined(pp, name) ? 1u : 0u);
+                    }
+                }
+            }
+            else if (entry->pp_kw != 0)
+            {
+                plain = false;
+            }
+            else if (entry->macro_idx != 0)
+            {
+                const uint32_t index = entry->macro_idx;
+                if (pp->macros[index].unread != 0)
+                {
+                    fast_pp_macro_read(pp, index);
+                }
+                const FastMacro* const macro = pp->macros + index;
+                const FastTok body = pp->macro_toks[macro->body_start];
+                plain = macro->is_func == 0 && macro->active != 0 && macro->body_count == 1u && body.kind == FTOK_INT_LIT && !pp->bailout;
+                if (plain)
+                {
+                    toks[count++] = body;
+                }
+            }
+            else
+            {
+                toks[count++] = fast_tok_make(kind, 0, 0, id);
+            }
+        }
+        else if (c >= '0' && c <= '9')
+        {
+            const FastLexed lexed = fast_lex_number(pp, p, f->end, 0);
+            plain = lexed.tok.kind == FTOK_INT_LIT && lexed.p < limit && *lexed.p != '\'' && *lexed.p != '\\' && *lexed.p != '"';
+            toks[count++] = lexed.tok;
+            p = lexed.p;
+        }
+        else if (c == '/')
+        {
+            // A comment that ends in the line is a blank; a line comment with a backslash may go on, as the reader
+            // judges it. Any other '/' divides.
+            const uint8_t next = p[1];
+            if (next == '*')
+            {
+                const uint8_t* q = p + 2;
+                while (q < limit && *q != '\n' && !(q[0] == '*' && q[1] == '/'))
+                {
+                    q += 1;
+                }
+                plain = q < limit && *q == '*';
+                p = q + 2;
+            }
+            else if (next == '/')
+            {
+                const uint8_t* q = p + 2;
+                while (q < limit && *q != '\n' && *q != '\\')
+                {
+                    q += 1;
+                }
+                plain = q < limit && *q == '\n';
+                p = q;
+            }
+            else
+            {
+                plain = next != '=';
+                toks[count++] = fast_tok_make(FTOK_SLASH, 0, 0, 0);
+                p += 1;
+            }
+        }
+        else
+        {
+            // (A third character that could go on with two, "<<=" or ">>=", a digraph and "->" are the reader's.)
+            const FastIfOperator op = fast_if_operators[c];
+            const uint8_t next = p[1];
+            const bool other = (c == '<' && (next == ':' || next == '%')) || (c == '%' && (next == ':' || next == '>')) || ((c == ':' || c == '-') && next == '>');
+            const uint8_t kind = next == c ? op.twice : next == '=' ? op.equals : other ? 0u : op.one;
+            const uint32_t length = next == c || next == '=' ? 2u : 1u;
+            plain = kind != 0 && !(length == 2u && p[2] == '=');
+            toks[count++] = fast_tok_make(kind, 0, 0, 0);
+            p += length;
+        }
+    }
+    const bool read = plain && ended && !pp->bailout;
+    if (read)
+    {
+        f->ptr = p + 1;
+        f->line += 1u;
+        f->at_bol = true;
+        *out_value = fast_pp_eval_if_expr(pp, toks, count);
+    }
+    return read || pp->bailout;
+}
+
 static bool fast_pp_eval_if_line(FastPP* pp, FastIncludeFile* f)
 {
+    bool value = false;
+    if (fast_pp_if_plain(pp, f, &value))
+    {
+        return value;
+    }
     FastTok raw[512 + 16];
     FastTok expanded[1024];
     uint32_t rc = fast_pp_read_line(pp, f, raw, 512u);
