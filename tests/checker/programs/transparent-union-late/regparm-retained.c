@@ -9,7 +9,10 @@ unsigned long ordinary(union U) __asm__("external_late_plain") __attribute__((re
 Three early;
 unsigned long early(union U u) { return ordinary(u); }
 Three target;
-Three alias __attribute__((alias("target")));
+// Expand the oracle's global-renaming macros before stringifying the alias target.
+#define ALIAS_TARGET_RAW(name) #name
+#define ALIAS_TARGET(name) ALIAS_TARGET_RAW(name)
+Three forwarded __attribute__((alias(ALIAS_TARGET(target))));
 unsigned long delayed_external(union U) __asm__("external_late_zero") __attribute__((regparm(2)));
 static Two delayed;
 static unsigned long delayed(union U u) { return delayed_external(u); }
@@ -22,6 +25,6 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(delayed), Two), "deferred
 int tested(int n)
 {
     union U u = { .q = { n, n + 3 } };
-    Three* saved = alias;
-    return (int)(early(u.p) + target(u.p) + alias(u.p) + saved(u.p) + ordinary(u.p) + plain(u.p) + zero(u.p) + delayed(u.p));
+    Three* saved = forwarded;
+    return (int)(early(u.p) + target(u.p) + forwarded(u.p) + saved(u.p) + ordinary(u.p) + plain(u.p) + zero(u.p) + delayed(u.p));
 }
