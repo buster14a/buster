@@ -1728,7 +1728,7 @@ static void tape_cc_wide_to_memory(TapeCC* cc, TapeValue* v)
     if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0)
     {
         const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
-        TapeValue target = { .type = v->type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+        TapeValue target = { .type = v->type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
         tape_cc_wide_write(cc, &target, v);
         *v = target;
     }
@@ -1864,7 +1864,7 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
             tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, low, TAPE_RBP, slot);
             tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8);
             cc->gp_free |= 1u << low;
-            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
         }
     }
     else if (!(token == TAPE_STAR || token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE) ||
@@ -1912,7 +1912,7 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
             const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
             tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, slot);
             tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot + 8);
-            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
         }
         else
         {
@@ -1920,7 +1920,7 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
             const uint32_t low_op = tape_alu_of_token[token];
             const uint32_t high_op = token == TAPE_PLUS ? 2u : (token == TAPE_MINUS ? 3u : low_op);
             const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
-            TapeValue target = { .type = type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+            TapeValue target = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
             TapeValue target_high = target;
             target_high.disp += 8;
             tape_cc_wide_write(cc, &target, a);

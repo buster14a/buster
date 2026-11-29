@@ -28,7 +28,6 @@
 
 #define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
-#define BUSTER_TAPE_MEMBER_SLOTS (UINT32_C(1) << 22)
 #define BUSTER_TAPE_PARAMS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_UNDO_MAX (UINT32_C(1) << 18)
 #define BUSTER_TAPE_LABELS_MAX (UINT32_C(1) << 14)
@@ -66,8 +65,9 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->type_capacity = BUSTER_TAPE_TYPES_MAX;
     cc->members = (TapeMember*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBERS_MAX * sizeof(TapeMember));
     cc->member_capacity = BUSTER_TAPE_MEMBERS_MAX;
-    cc->member_slots = (TapeMemberSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_SLOTS * sizeof(TapeMemberSlot));
-    cc->member_slot_mask = BUSTER_TAPE_MEMBER_SLOTS - 1u;
+    cc->member_slots = (TapeMemberSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_SLOTS_MAX * sizeof(TapeMemberSlot));
+    cc->member_slots_other = (TapeMemberSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBER_SLOTS_MAX * sizeof(TapeMemberSlot));
+    cc->member_slot_mask = BUSTER_TAPE_MEMBER_SLOTS_FIRST - 1u;
     cc->params = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_PARAMS_MAX * 4u);
     cc->param_capacity = BUSTER_TAPE_PARAMS_MAX;
     cc->param_names = (uint32_t*)tape_arena_span(arena, BUSTER_TAPE_PARAM_NAMES * 4u);
@@ -81,7 +81,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->replay_kinds = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD);
     cc->replay_data = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u);
     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
-    bool ok = cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL &&
+    bool ok = cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
     if (ok)
     {
@@ -271,7 +271,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
 {
     if (!target->is_static)
     {
-        TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .disp = target->base + (int32_t)offset };
+        TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base + (int32_t)offset };
         tape_cc_store(cc, &place, cc->vtop);
         cc->vtop -= 1;
     }
@@ -378,7 +378,7 @@ static uint32_t tape_cc_init_string(TapeCC* cc, TapeInitTarget* target, uint32_t
         }
         else
         {
-            TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .disp = target->base + (int32_t)offset };
+            TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base + (int32_t)offset };
             tape_cc_copy_record(cc, &place, &literal, copied);
             if (count > copied)
             {
@@ -503,7 +503,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         if (!target->is_static)
         {
             // Everything the list leaves out is zero.
-            const TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .disp = target->base };
+            const TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base };
             tape_cc_zero(cc, &place, tape_cc_size(cc, type));
         }
         else
@@ -707,6 +707,23 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             f->high = f->index;
                         }
                         (void)tape_cc_init_string(cc, target, sub_type, sub_offset);
+                    }
+                    else if (target->is_static && tape_class_in(sub_class, BUSTER_TAPE_CLASSES_INTEGER) && (token == TAPE_INT || (token == TAPE_MINUS && tape_cc_peek(cc, 1) == TAPE_INT)) &&
+                             (tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_COMMA || tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_RBRACE))
+                    {
+                        // A table's entry, most of them: an integer constant for an integer, written as it is read.
+                        const bool negative = token == TAPE_MINUS;
+                        const int64_t value = negative ? -(int64_t)cc->data[cc->pos + 1u] : (int64_t)cc->data[cc->pos];
+                        const uint32_t size = tape_class_sizes[sub_class];
+                        const int64_t stored = sub_class == TAPE_CLASS_BOOL ? value != 0 : value;
+                        uint8_t* const bytes = tape_cc_static_bytes(cc, target, sub_offset + size);
+                        memcpy(bytes + sub_offset, &stored, size);
+                        cc->pos += 1u + negative;
+                        f->index += 1;
+                        if (f->index > f->high)
+                        {
+                            f->high = f->index;
+                        }
                     }
                     else
                     {
@@ -1123,7 +1140,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                     cc->temps = cc->locals;
                 }
                 const int32_t at = -cc->locals;
-                tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .disp = at });
+                tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at });
                 if (initialized)
                 {
                     TapeInitTarget target = { .is_static = false, .base = at };
@@ -1586,7 +1603,7 @@ static void tape_cc_return(TapeCC* cc)
             {
                 // Its eightbytes into rax and rdx, xmm0 and xmm1, from a copy that is whole eightbytes long.
                 const int32_t slot = tape_cc_temp_slot(cc, 16, 8);
-                TapeValue copy = { .type = result_type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+                TapeValue copy = { .type = result_type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
                 tape_cc_copy_record(cc, &copy, v, record->size);
                 tape_cc_release(cc, v);
                 const uint32_t first = tape_abi_eightbyte(record->abi, 0);
@@ -1753,7 +1770,7 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         const uint32_t cls = tape_cc_class(cc, type);
         const uint32_t name = cc->param_names[i];
         const uint32_t size = tape_cc_size(cc, type);
-        TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL };
+        TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP };
         if (cls == TAPE_CLASS_RECORD)
         {
             const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
@@ -2003,7 +2020,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     {
                         cc->frame_max = cc->locals;
                     }
-                    TapeValue slot = { .type = tape_class_types[promoted], .kind = TAPE_VALUE_LOCAL, .disp = -cc->locals };
+                    TapeValue slot = { .type = tape_class_types[promoted], .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = -cc->locals };
                     tape_cc_store(cc, &slot, v);
                     control->c = (uint32_t)cc->locals | ((uint32_t)tape_class_in(promoted, BUSTER_TAPE_CLASSES_WIDE) << 24);
                     if (cc->locals > 0xffffff)
