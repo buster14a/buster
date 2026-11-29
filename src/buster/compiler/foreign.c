@@ -1923,13 +1923,15 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
             high = _mm512_inserti32x4(high, name_rows[5], 1);
             high = _mm512_inserti32x4(high, name_rows[6], 2);
             high = _mm512_inserti32x4(high, name_rows[7], 3);
-            for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS && object->lto_section == 0; p += 1)
+            uint32_t matches = 0;
+            for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
             {
-                const uint32_t matches = active & import_match_names(low, high, lto_patterns[p], lto_significant[p]);
-                if (matches != 0)
-                {
-                    object->lto_section = first + (uint32_t)__builtin_ctz(matches);
-                }
+                matches |= import_match_names(low, high, lto_patterns[p], lto_significant[p]);
+            }
+            matches &= active;
+            if (matches != 0)
+            {
+                object->lto_section = first + (uint32_t)__builtin_ctz(matches);
             }
         }
         // Elf64_Shdr's words: sh_name and sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link and sh_info,

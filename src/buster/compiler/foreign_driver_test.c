@@ -271,14 +271,16 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
     [FOREIGN_DRIVER_TEST_LTO] = {
         .name = "fdriver_lto",
         .text = ".section .gnu.lto_.opts,\"\",@progbits\n.byte 1\n"
+                ".section .llvm.lto,\"\",@progbits\n.byte 2\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
     },
-    // clang's fat LTO object: .llvm.lto holds the bitcode.
+    // The first plugin section wins even when another producer's marker follows it in the same batch.
     [FOREIGN_DRIVER_TEST_LTO_LLVM] = {
         .name = "fdriver_lto_llvm",
         .text = ".section .llvm.lto,\"\",@progbits\n.byte 1\n"
+                ".section .gnu.lto_.opts,\"\",@progbits\n.byte 2\n"
                 ".section .text.start,\"ax\",@progbits\n.globl _start\n.type _start,@function\n_start:\n"
                 "mov $42,%edi\nmov $60,%eax\nsyscall\n.size _start,.-_start\n"
                 ".section .note.GNU-stack,\"\",@progbits\n",
@@ -2388,7 +2390,7 @@ static void foreign_driver_test_plugin(ForeignTestTally* tally, const char* dire
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "plugin_lto_llvm_direct", arguments, BUSTER_ARRAY_LENGTH(arguments), arena);
         foreign_test_expect(tally,
                             foreign_driver_test_contains(diagnostic, ".llvm.lto") && foreign_driver_test_contains(diagnostic, files->objects[FOREIGN_DRIVER_TEST_LTO_LLVM]),
-                            "a clang fat LTO object is refused by section and input", diagnostic.pointer);
+                            "a mixed LTO object is refused by its first plugin section and input", diagnostic.pointer);
     }
     {
         char* arguments[] = {

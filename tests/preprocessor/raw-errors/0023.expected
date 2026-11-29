@@ -1,0 +1,11 @@
+%d/structure.c:4:8: error: attempt to use a poisoned identifier
+%d/structure.c:4:17: error: character 'A' cannot be specified by a universal character name
+%d/structure.c:5:8: error: character 'A' cannot be specified by a universal character name
+%d/structure.c:5:15: error: attempt to use a poisoned identifier
+%d/structure.c:6:7: error: attempt to use a poisoned identifier
+%d/structure.c:6:16: error: character 'A' cannot be specified by a universal character name
+%d/structure.c:7:8: error: attempt to use a poisoned identifier
+%d/structure.c:7:17: error: invalid universal character
+%d/structure.c:7:24: error: attempt to use a poisoned identifier
+%d/structure.c:7:33: error: character 'B' cannot be specified by a universal character name
+%d/structure.c:7:40: error: attempt to use a poisoned identifier

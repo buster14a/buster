@@ -6899,7 +6899,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
 }
 
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_literal, once per literal.
-static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length)
+static inline __attribute__((always_inline)) bool check_input_spelling_buffer(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length, uint8_t* local, uint32_t room)
 {
     const uint32_t source = parse_source_index(&reader->parser->tokens, token);
     PPTokens* output = &reader->pp->output;
@@ -6911,13 +6911,18 @@ static inline __attribute__((always_inline)) bool check_input_spelling(CheckInpu
         return false;
     }
     const uint64_t capacity = kind == BUSTER_PP_KIND_INTEGER ? 24 : (uint64_t)output->values[source] - output->locations[source] + 1;
-    uint8_t* buffer = arena_push(reader->scratch, capacity, 1);
+    uint8_t* buffer = local != NULL && capacity <= room ? local : arena_push(reader->scratch, capacity, 1);
     if (buffer != 0)
     {
         *length = pp_spelling(reader->pp, kind, output->values[source], output->locations[source], buffer, bytes);
     }
     reader->output->resource |= buffer == 0;
     return buffer != 0;
+}
+
+static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length)
+{
+    return check_input_spelling_buffer(reader, token, bytes, length, NULL, 0);
 }
 
 #include "c_check_function_name_input.c"

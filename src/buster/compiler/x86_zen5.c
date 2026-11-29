@@ -61,6 +61,8 @@ typedef enum X86CostOperands
     // An EVEX record of a memory operand (a base, no index) under an opmask: a masked store (merging) or a zeroing
     // masked load (a zeroing vmovdqu8 load takes two cycles more from its address than an unmasked one).
     X86_COST_MASKED_MEMORY,
+    // Index-only LEA with an encoded disp32. The scaled index is its only dependency.
+    X86_COST_LEA_INDEX_DISP,
     X86_COST_OPERANDS_COUNT,
 } X86CostOperands;
 
@@ -220,7 +222,7 @@ static uint32_t x86_zen5_case_find(uint32_t form, uint32_t operands)
     return found;
 }
 
-// A record's operand kind, or X86_COST_OPERANDS_COUNT for an address shape no row describes (an index without a base, a
+// A record's operand kind, or X86_COST_OPERANDS_COUNT for an address shape no row describes (a non-LEA index without a base, a
 // 32-bit address). `form` is the form number without a segment override or fixup mark.
 static uint32_t x86_zen5_operands(const X86Instruction* instruction, uint32_t form)
 {
@@ -271,6 +273,10 @@ static uint32_t x86_zen5_operands(const X86Instruction* instruction, uint32_t fo
             else if (base)
             {
                 operands = displacement ? X86_COST_LEA_THREE : (mode & BUSTER_X86_MODE_SCALE) != 0 ? X86_COST_LEA_SCALED : X86_COST_LEA_INDEX;
+            }
+            else
+            {
+                operands = X86_COST_LEA_INDEX_DISP;
             }
         }
         else if (!index || base)
