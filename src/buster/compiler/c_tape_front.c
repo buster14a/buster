@@ -88,6 +88,8 @@ typedef enum TapeFrontKind
 // A slot's flags (TapeSlot.flags).
 #define BUSTER_FRONT_SLOT_MACRO 1u    // the name is a macro (macro_of has it)
 #define BUSTER_FRONT_SLOT_ALIASED 2u  // some macro's whole body is this name: defining it must look for them
+#define BUSTER_FRONT_SLOT_CACHED 4u   // a kept expansion met the name as a macro or holds it as a token: defining or
+                                      // undefining it ends the epoch (any other name's definition changes none of them)
 
 // A macro's flags.
 #define BUSTER_FRONT_MACRO_FUNCTION 1u
@@ -2595,10 +2597,10 @@ static uint32_t front_macro_add(TapeFront* F, uint32_t id, const FrontMacro* mac
         TapeSlot* const slot = front_slot(F, id);
         F->macros[index].saved_kind = slot->kind;
         F->macro_of[id] = index;
+        F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
         slot->flags |= BUSTER_FRONT_SLOT_MACRO;
         slot->kind = TAPE_FRONT_MACRO;
         slot->data = id;
-        F->epoch += 1;
     }
     return index;
 }
@@ -2690,7 +2692,7 @@ static void front_macro_pop(TapeFront* F, uint32_t id)
         {
             TapeSlot* const slot = front_slot(F, id);
             F->macro_of[id] = m;
-            F->epoch += 1;
+            F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
             slot->flags |= BUSTER_FRONT_SLOT_MACRO;
             slot->kind = TAPE_FRONT_MACRO;
             slot->data = id;
@@ -2999,7 +3001,7 @@ static void front_undefine(TapeFront* F, uint32_t id)
         slot->data = id;
         slot->flags &= (uint8_t)~BUSTER_FRONT_SLOT_MACRO;
         F->macro_of[id] = 0;
-        F->epoch += 1;
+        F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
     }
 }
 
@@ -3813,12 +3815,56 @@ static bool front_frame_push(TapeFront* F, uint32_t m, const FrontTok* name, uin
 static uint32_t front_census[65536];
 #endif
 
+// An object-like macro met where the engine's tokens go straight to the tape (no invocation is collecting them): the
+// one token the lexer would have put for it, or the expansion kept for it this epoch when none of the macros that
+// expansion met is being expanded now (such a macro's name would be painted here, and wasn't there). Nothing is
+// made here: a kept expansion comes from a use in the text. True when the macro's tokens are on the tape.
+static bool front_engine_kept(TapeFront* F, uint32_t m)
+{
+    const FrontMacro* const macro = F->macros + m;
+    Tape* const tape = F->tape;
+    bool done = false;
+    if ((macro->flags & BUSTER_FRONT_MACRO_SIMPLE) != 0)
+    {
+        if (front_tape_reserve(F, 1))
+        {
+            const TapeSlot* const slot = front_slot(F, macro->ident);
+            tape->kinds[tape->count] = slot->kind;
+            tape->data[tape->count] = slot->data;
+            tape->count += 1;
+            done = true;
+        }
+    }
+    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch == F->epoch && macro->cache_count != UINT32_MAX)
+    {
+        uint64_t active = 0;
+        for (uint32_t c = 0; c < F->context_count; c += 1)
+        {
+            if (F->contexts[c].kind == BUSTER_FRONT_CONTEXT_LIST && F->contexts[c].macro != 0)
+            {
+                active |= UINT64_C(1) << (F->contexts[c].macro & 63u);
+            }
+        }
+        if ((macro->cache_met & active) == 0 && front_tape_reserve(F, macro->cache_count))
+        {
+            front_tokens_copy(tape->kinds + tape->count, tape->data + tape->count, F->cache_kinds + macro->cache_start, F->cache_data + macro->cache_start, macro->cache_count);
+            tape->count += macro->cache_count;
+            done = true;
+        }
+    }
+    return done;
+}
+
 // A name that is a macro, met by the engine.
 static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
 {
     const FrontMacro* const macro = F->macros + m;
     F->expansions += 1;
     F->trial_met |= UINT64_C(1) << (m & 63u);
+    if (F->trial)
+    {
+        front_slot(F, macro->ident)->flags |= BUSTER_FRONT_SLOT_CACHED;
+    }
 #ifdef BUSTER_FRONT_CENSUS
     front_census[m < 65536u ? m : 0] += 1;
 #endif
@@ -3826,6 +3872,10 @@ static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
     {
         tok->flags |= BUSTER_FRONT_TOK_NOEXPAND;
         front_emit(F, tok);
+    }
+    else if (F->frame_count == 0 && !F->trial && front_engine_kept(F, m))
+    {
+        // (Its tokens went straight to the tape.)
     }
     else if ((macro->flags & BUSTER_FRONT_MACRO_FUNCTION) != 0)
     {
@@ -6009,6 +6059,10 @@ static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_
                 {
                     F->cache_kinds[F->cache_count + i] = F->obuf[start + i].kind;
                     F->cache_data[F->cache_count + i] = F->obuf[start + i].data;
+                    if (front_kind_is_name(F->obuf[start + i].kind))
+                    {
+                        front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                    }
                 }
                 F->macros[m].cache_start = F->cache_count;
                 F->macros[m].cache_count = count;
@@ -6074,6 +6128,17 @@ static __attribute__((noinline)) bool front_macro_planned(TapeFront* F, uint32_t
             const uint8_t kind = F->body_kinds[body + k];
             const uint32_t data = F->body_data[body + k];
             const uint32_t inner = front_kind_is_name(kind) ? front_macro_of(F, data) : 0;
+            if (front_kind_is_name(kind))
+            {
+                // The plan holds the name, or what the macro it names gives: either way it ends with that name's
+                // next definition.
+                TapeSlot* const named = front_slot(F, data);
+                named->flags |= BUSTER_FRONT_SLOT_CACHED;
+                if (inner != 0 && front_kind_is_name(named->kind))
+                {
+                    front_slot(F, named->data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                }
+            }
             if (inner == 0)
             {
                 ok = (kind < TAPE_FRONT_FIRST || kind == TAPE_FRONT_PARAMETER) && front_cache_reserve(F, 1);
