@@ -635,13 +635,28 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o b
 build/costs --self-test --root .
 ```
 
-The five active tables were recollected on 26 November 2026 from all 60 suite
-logs of passing merge candidates 45779319802, 45779273785 and 45778920528
-(#2658). The [reproduction record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-work-reuse-2658-2026-11-26)
-contains the exact logs, checksums, old and new schedules and held-out runs.
-Every current heading has three measured samples in each active row. The
-schedule comparisons predict shorter longest shards; they do not measure a
-whole-candidate speedup or include vector shard one's extra compilation.
+The five active tables were recollected on 29 November 2026 from all 100 suite
+logs of passing merge candidates 46311997032, 46310930930, 46307551707,
+46306774137 and 46306129569 (#2658), when three headings added since the 26
+November collect (#3638) still had the row's median: the runtime fixtures'
+contracts took 145–182 s on one CPU under the sanitizers and sat at the start of
+every row's longest shard. Every current heading has five measured samples in
+each active row. The same collect introduced the runner's run order
+([parallel](parallel.md#the-parallel-runner)), the widest commands first; timed
+by the new tables, the old deal in the list's order and the new one in the run
+order gave the longest shards (seconds of the slowest CPU, an 8573C):
+
+| Row | Old deal, list order | New deal, run order |
+| --- | ---: | ---: |
+| `vector` plain | 358.6 | 279.3 |
+| `vector` ASan | 902.3 | 700.1 |
+| `vector` TSan | 1,526.5 | 1,097.8 |
+| `vector` MSan | 1,158.5 | 976.6 |
+| `native` plain | 515.3 | 435.6 |
+
+These are schedule predictions, not a candidate's measured time. The
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-run-order-2658-2026-11-29)
+has the logs' list, the plans and the candidate's simulation.
 
 - **What a cost is.** A command's time times the CPUs it held (its heading's
   `[N CPUs]`, at most the runner's 4), in seconds: `parallel`'s unit. A
@@ -735,13 +750,16 @@ whole-candidate speedup or include vector shard one's extra compilation.
 
 The tables name their runner's CPUs (`#: runner-cpus 4`). With that line,
 `parallel` deals as `test_deal_scheduled` (`test_deal.h`) does: the costliest
-command first, each to the shard that, run on 4 CPUs in the list's order as
-the runner runs it, would end the earliest with it. A deal by costs alone
-couldn't see that the shard holding a row's longest command also started its
-8-CPU commands first, which hold every CPU. With the 11 November tables, that
-deal predicted 389 s for the plain `x86-64` row's longest shard against 321 s
-by schedule, and 527 s against 454 s for the plain `native` row. `plan` shares
-the function, so its deal is the runner's.
+command first, each to the shard that, run on 4 CPUs as the runner runs it,
+would end the earliest with it. A deal by costs alone couldn't see that the
+shard holding a row's longest command also started its 8-CPU commands first,
+which hold every CPU. With the 11 November tables, that deal predicted 389 s for
+the plain `x86-64` row's longest shard against 321 s by schedule, and 527 s
+against 454 s for the plain `native` row. The runner then runs each shard's
+commands in the run order (`test_deal_run_order`, #2658): the widest first,
+then the costliest; the deal simulates the same order. `plan` shares the
+functions, so its deal and its schedule are the runner's; with `--deal FILE`,
+the order follows FILE's costs, as the runner's follows the costs it's given.
 
 The test job in `9700x.yml` gives each row its count (`shards`):
 

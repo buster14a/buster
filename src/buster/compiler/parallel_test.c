@@ -1761,6 +1761,44 @@ static void parallel_test_shards(ParallelTest* test)
         parallel_test_check(test, name, status == 0, parallel_test_normalize(&test->arena, parallel_test_read(&test->arena, output)), first_cases[i].expected);
         test->arena.length = 0;
     }
+    // The shard's order (test_deal_run_order, #2658): with costs that name their runner's CPUs, the widest command starts
+    // first, then the costliest of one CPU, then the rest; equal ones keep the list's order. In the list's order, narrow
+    // (60 s on one CPU) would hold three CPUs idle while wide (10 s on all four) waited behind it. Without the runner's
+    // CPUs, the shard keeps the list's order.
+    const bool order_ready = parallel_test_write(list, parallel_test_string("== narrow\necho narrow\n== wide [8 CPUs]\necho wide\n== short\necho short\n== other\necho other\n"));
+    static const ParallelTestShard order_cases[] = {
+        {
+            "1/1",
+            true,
+            "parallel: shard 1 of 1, 4 of 4 commands, at most 4 CPUs at once\n"
+            "== wide [8 CPUs]: passed" BUSTER_PARALLEL_TEST_USAGE "wide\n"
+            "== narrow: passed" BUSTER_PARALLEL_TEST_USAGE "narrow\n"
+            "== short: passed" BUSTER_PARALLEL_TEST_USAGE "short\n"
+            "== other: passed" BUSTER_PARALLEL_TEST_USAGE "other\n"
+            "parallel: 4 commands in * s, * s of CPU, at most 4 CPUs at once: 4 passed, 0 failed, 0 skipped, 0 not started\n",
+        },
+        {
+            "1/1",
+            false,
+            "parallel: shard 1 of 1, 4 of 4 commands, at most 4 CPUs at once\n"
+            "== narrow: passed" BUSTER_PARALLEL_TEST_USAGE "narrow\n"
+            "== wide [8 CPUs]: passed" BUSTER_PARALLEL_TEST_USAGE "wide\n"
+            "== short: passed" BUSTER_PARALLEL_TEST_USAGE "short\n"
+            "== other: passed" BUSTER_PARALLEL_TEST_USAGE "other\n"
+            "parallel: 4 commands in * s, * s of CPU, at most 4 CPUs at once: 4 passed, 0 failed, 0 skipped, 0 not started\n",
+        },
+    };
+    for (uint64_t i = 0; i < sizeof(order_cases) / sizeof(order_cases[0]); i += 1)
+    {
+        const char* text = order_cases[i].costs ? "#: runner-cpus 4\n60 narrow\n40 wide [8 CPUs]\n10 short\n10 other\n" : "60 narrow\n40 wide [8 CPUs]\n10 short\n10 other\n";
+        const bool written = order_ready && parallel_test_write(costs, parallel_test_string(text));
+        char* arguments[] = { "compiler", "parallel", "--jobs", "4", "--shard", (char*)order_cases[i].shard, "--costs", costs, list, 0 };
+        const int status = written ? parallel_test_command(test, arguments, "/dev/null", -1) : -1;
+        char name[128];
+        snprintf(name, sizeof(name), "shards, the run order %s the runner's CPUs", order_cases[i].costs ? "with" : "without");
+        parallel_test_check(test, name, status == 0, parallel_test_normalize(&test->arena, parallel_test_read(&test->arena, output)), order_cases[i].expected);
+        test->arena.length = 0;
+    }
     // Peaks (#2031): with the runner's memory, a command waits for the running commands' peaks to leave room for its own
     // in 90% of it (test_deal_memory_fits), and the deal simulates the same. big (50 s) goes to shard 1; a (30 s, 600 MiB)
     // to shard 2. By time alone b (30 s, 600 MiB) joins a, both ending at 30 s; but of a runner of 1,000 MiB they may

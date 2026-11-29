@@ -32,7 +32,10 @@
 // time times the CPUs it held, as a runner's report gives them; a command without a line costs its CPUs times 10 s. A
 // FILE that names its runner's CPUs (`#: runner-cpus N`, as tools/ci/costs.c's tables do) deals each command to the
 // shard that, run on N CPUs, would end the earliest with it (test_deal_scheduled, #2031), shard 1 later by its
-// row's once-only steps where FILE gives them (`#: first-shard SECONDS`). The deal depends on the list
+// row's once-only steps where FILE gives them (`#: first-shard SECONDS`), and the shard runs its commands in another
+// order, which the deal simulates: the widest first (the most CPUs held), then the costliest of the same width
+// (test_deal_run_order, #2658), so that no command of one CPU holds the others idle in front of one of every CPU, and
+// the report follows that order. The deal depends on the list
 // and the costs alone, never on the machine, so that the N shards run every command once. Where FILE gives commands'
 // peak memory (`#: peak MIB TITLE`, #2031), a command also waits for memory: the running commands' peaks and its own
 // fit in 90% of the machine's (--memory MIB, or MemTotal), or it runs alone, and the summary names one past that
@@ -662,9 +665,11 @@ static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list
 // deal as test_deal_scheduled does instead: the costliest first, each to the shard that, run on that many CPUs as
 // parallel_run runs it, would end the earliest with it (#2031), shard 1 ending the costs' first-shard time later than
 // its commands alone: the time of its row's once-only steps. Where the costs give the runner's memory too, the simulated
-// shards hold the commands running at once to their share of it by their peaks, as parallel_run does. The deal needs
-// room for no more shards than commands, however many --shard asks for.
-static bool parallel_shards(Arena* arena, const ParallelList* list, const ParallelCosts* costs, uint64_t shards, uint64_t* assigned)
+// shards hold the commands running at once to their share of it by their peaks, as parallel_run does. run[k] is the
+// k-th command a shard starts (of those the deal gives it): with costs that name their runner's CPUs, the widest first,
+// then the costliest (test_deal_run_order, #2658), which the deal's simulation follows; else the list's order. The deal
+// needs room for no more shards than commands, however many --shard asks for.
+static bool parallel_shards(Arena* arena, const ParallelList* list, const ParallelCosts* costs, uint64_t shards, uint64_t* assigned, uint64_t* run)
 {
     const uint64_t count = list->count;
     const uint64_t runner_cpus = costs->runner_cpus;
@@ -683,17 +688,22 @@ static bool parallel_shards(Arena* arena, const ParallelList* list, const Parall
             held[i] = list->commands[i].cpus < runner_cpus ? list->commands[i].cpus : runner_cpus;
         }
         const uint64_t budget = costs->runner_memory * BUSTER_PARALLEL_MEMORY_PERCENT / 100;
-        test_deal_scheduled(costs->milliseconds, held, costs->peaks, count, shards, runner_cpus, budget, costs->first_milliseconds, order, loads, assigned, ends, holds, memories);
+        test_deal_scheduled(costs->milliseconds, held, costs->peaks, count, shards, runner_cpus, budget, costs->first_milliseconds, order, run, loads, assigned, ends, holds, memories);
     }
     else if (valid)
     {
         test_deal(costs->milliseconds, count, shards, order, loads, assigned);
+        for (uint64_t i = 0; i < count; i += 1)
+        {
+            run[i] = i;
+        }
     }
     return valid;
 }
 
-// The list's commands that the deal gives shard `shard` (from 0), in the list's order, as a list of their own, each with
-// its peak from the costs.
+// The list's commands that the deal gives shard `shard` (from 0), in the order the shard starts them (parallel_shards'
+// run order: the list's, or with costs that name their runner's CPUs, the widest first, then the costliest), as a list
+// of their own, each with its peak from the costs.
 static ParallelList parallel_list_shard(Arena* arena, const ParallelList* list, const ParallelCosts* costs, uint64_t shard, uint64_t shards)
 {
     // The list stays as it is while the shard's commands are copied.
@@ -701,14 +711,16 @@ static ParallelList parallel_list_shard(Arena* arena, const ParallelList* list, 
     const ParallelCommand* const commands = list->commands;
     ParallelList result = { .commands = BUSTER_ARENA_PUSH_ARRAY(arena, ParallelCommand, count + 1) };
     uint64_t* assigned = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1);
-    if (result.commands == 0 || assigned == 0 || !parallel_shards(arena, list, costs, shards, assigned))
+    uint64_t* run = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, count + 1);
+    if (result.commands == 0 || assigned == 0 || run == 0 || !parallel_shards(arena, list, costs, shards, assigned, run))
     {
         result.error = "out of memory for the shard";
     }
     ParallelCommand* const kept = result.commands;
     uint64_t kept_count = 0;
-    for (uint64_t i = 0; result.error == 0 && i < count; i += 1)
+    for (uint64_t k = 0; result.error == 0 && k < count; k += 1)
     {
+        const uint64_t i = run[k];
         if (assigned[i] == shard)
         {
             kept[kept_count] = commands[i];
