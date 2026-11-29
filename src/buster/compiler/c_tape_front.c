@@ -2209,13 +2209,28 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         const TapeSlot* slots = idents->slots;
         const uint8_t* const name_bytes = idents->bytes;
         uint32_t slot_mask = idents->mask;
+        // 64 names a step: first their hashes, each slot's line asked for, then the lookups, whose lines have come
+        // by then (a lookup's branch on a name the table hasn't got then waits for nothing but a compare).
+        uint32_t hashes[64];
         for (uint32_t k = 0; k < name_tokens; k += 1)
         {
+            if ((k & 63u) == 0)
+            {
+                const uint32_t chunk_end = k + 64u < name_tokens ? k + 64u : name_tokens;
+                for (uint32_t ahead = k; ahead < chunk_end; ahead += 1)
+                {
+                    const uint32_t ahead_length = names[ahead * 2u + 1u] - names[ahead * 2u];
+                    const __m128i ahead_key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, ahead_length), text + names[ahead * 2u]);
+                    const uint32_t ahead_hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(ahead_key), (uint64_t)_mm_extract_epi64(ahead_key, 1), ahead_length);
+                    hashes[ahead & 63u] = ahead_hash;
+                    _mm_prefetch((const char*)(slots + (ahead_hash & slot_mask & ~1u)), _MM_HINT_T0);
+                }
+            }
             const uint8_t* const q = text + names[k * 2u];
             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
             const uint32_t index = word_tokens[k];
             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
-            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
+            const uint32_t hash = hashes[k & 63u];
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
@@ -2230,12 +2245,27 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             }
             if (__builtin_expect(!found, 0))
             {
-                slot = front_ident_slow(F, q, length);
-                slots = idents->slots;
-                slot_mask = idents->mask;
+                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
+                // free one. A new name, or one longer than a slot's 16 bytes, is the table's to find or add.
+                uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
+                slot = NULL;
+                while (length <= 16u && slot == NULL && slots[near].id != 0)
+                {
+                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length)
+                    {
+                        slot = slots + near;
+                    }
+                    near = (near + 1u) & slot_mask;
+                }
                 if (slot == NULL)
                 {
-                    slot = slots;
+                    slot = front_ident_slow(F, q, length);
+                    slots = idents->slots;
+                    slot_mask = idents->mask;
+                    if (slot == NULL)
+                    {
+                        slot = slots;
+                    }
                 }
             }
             uint32_t slot_kind = slot->kind;
@@ -2649,6 +2679,101 @@ static void front_macro_pop(TapeFront* F, uint32_t id)
 }
 
 // #define, from the line's tokens after the directive's name.
+// A name's token as a directive's line has it: the name itself, also where it is a macro's.
+static bool front_line_word(TapeFront* F, const uint8_t* word, uint32_t length, uint8_t* kind, uint32_t* data)
+{
+    const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, word, length);
+    if (slot != NULL)
+    {
+        *data = slot->id;
+        *kind = (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? F->macros[F->macro_of[slot->id]].saved_kind : slot->kind;
+    }
+    return slot != NULL;
+}
+
+// A #define of the commonest shape, read without the block lexer: a name, then nothing or one name or number, then
+// nothing or one comment that ends on the line. The line's tokens as its lexer would make them and the cursor at the
+// line's end, or false with nothing changed (the line's lexer reads every other shape).
+static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
+{
+    const uint8_t* q = cursor->cur;
+    while (*q == ' ' || *q == '\t')
+    {
+        q += 1;
+    }
+    const uint8_t* const name = q;
+    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        q += 1;
+    }
+    const uint32_t name_length = (uint32_t)(q - name);
+    bool ok = name_length != 0 && name != cursor->cur && !front_is_digit(*name) && (*q == ' ' || *q == '\t' || *q == '\n');
+    while (*q == ' ' || *q == '\t')
+    {
+        q += 1;
+    }
+    const uint8_t* const body = q;
+    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        q += 1;
+    }
+    const uint32_t body_length = (uint32_t)(q - body);
+    while (*q == ' ' || *q == '\t')
+    {
+        q += 1;
+    }
+    if (ok && q[0] == '/' && q[1] == '*')
+    {
+        // A comment whose end is among its first 64 bytes, with no newline and no backslash before it.
+        const __m512i v = _mm512_loadu_si512(q + 2);
+        const uint64_t closes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(q + 3), _mm512_set1_epi8('/'));
+        const uint64_t stops = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) | _mm512_testn_epi8_mask(v, v);
+        ok = closes != 0 && (_blsmsk_u64(closes) & stops) == 0;
+        q += 4u + (uint32_t)_tzcnt_u64(closes | (UINT64_C(1) << 59));
+        while (*q == ' ' || *q == '\t')
+        {
+            q += 1;
+        }
+    }
+    else if (ok && q[0] == '/' && q[1] == '/')
+    {
+        const uint8_t* const line_end = front_line_comment_end(q + 2, cursor->end);
+        ok = line_end != NULL;
+        q = ok ? line_end : q;
+    }
+    ok = ok && *q == '\n' && q < cursor->end && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 2, sizeof(FrontTok), 0);
+    uint32_t count = 0;
+    if (ok)
+    {
+        const uint8_t flags = BUSTER_FRONT_TOK_SOURCE | BUSTER_FRONT_TOK_SPACE;
+        uint8_t body_kind = 0;
+        uint32_t body_data = 0;
+        if (body_length != 0 && front_is_digit(*body))
+        {
+            ok = front_number(F, body, &body_kind, &body_data) == body + body_length;
+        }
+        else if (body_length != 0)
+        {
+            ok = front_line_word(F, body, body_length, &body_kind, &body_data);
+        }
+        uint8_t name_kind = 0;
+        uint32_t name_data = 0;
+        ok = ok && front_line_word(F, name, name_length, &name_kind, &name_data);
+        if (ok)
+        {
+            F->line_toks[0] = (FrontTok){ .data = name_data, .spell = (uint32_t)(name - F->text), .kind = name_kind, .flags = flags };
+            F->line_toks[1] = (FrontTok){ .data = body_data, .spell = (uint32_t)(body - F->text), .kind = body_kind, .flags = flags };
+            count = body_length != 0 ? 2 : 1;
+        }
+    }
+    if (ok)
+    {
+        F->line_tok_count = count;
+        cursor->cur = q;
+    }
+    return ok;
+}
+
 static void front_define(TapeFront* F)
 {
     const FrontTok* toks = F->line_toks;
@@ -4675,8 +4800,15 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                     const uint8_t* const at = q + _tzcnt_u64(lines);
                     lines &= lines - 1u;
                     BUSTER_FRONT_COUNT(21, 1);
+                    // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
+                    // splice): most of a skipped group's directives are #define, passed at their first letter.
+                    const uint8_t* word = at + 1;
+                    while (front_is_blank(*word))
+                    {
+                        word += 1;
+                    }
                     const uint8_t* after = at;
-                    const FrontDirective directive = front_directive_name(at, &after);
+                    const FrontDirective directive = *word == 'i' || *word == 'e' || *word == '\\' ? front_directive_name(at, &after) : FRONT_DIRECTIVE_NULL;
                     if (*after == '\\' && (after[1] == '\n' || after[1] == '\r'))
                     {
                         // (A name that goes on after a splice is clang's whole name.)
@@ -5106,7 +5238,7 @@ static void front_directive(TapeFront* F, bool inside)
             {
                 front_bail(F, "a #define between a macro's arguments");
             }
-            else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
+            else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
             {
                 front_define(F);
             }
@@ -5702,6 +5834,23 @@ static bool front_segment(TapeFront* F, bool inside)
         {
             F->pending = FRONT_STOP_BUDGET;
             front_directive(F, inside);
+            // Another directive on the next line, the commonest thing after one: found here, not by the lexer.
+            if (!F->bailed && !F->unit_done && F->pending == FRONT_STOP_BUDGET && F->file_depth != 0)
+            {
+                FrontCursor* const cursor = &F->files[F->file_depth - 1u].cursor;
+                const uint8_t* q = cursor->cur;
+                bool fresh = q == cursor->start || q[-1] == '\n';
+                while (front_is_blank(*q) || *q == '\n')
+                {
+                    fresh = fresh || *q == '\n';
+                    q += 1;
+                }
+                if (*q == '#' && fresh && q < cursor->end)
+                {
+                    cursor->cur = q;
+                    F->pending = FRONT_STOP_DIRECTIVE;
+                }
+            }
         }
         else if (F->pending == FRONT_STOP_END)
         {
