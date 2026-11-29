@@ -183,10 +183,21 @@ static void check_test_function_regparm(CheckTest* test, TypeTable* table)
                            type_check_derivation(table, BUSTER_TYPE_KIND_FUNCTION, flags, integer, 0, NULL, &properties) == TYPE_ERROR_OPERAND &&
                            type_check_derivation(table, BUSTER_TYPE_KIND_FUNCTION, flags | BUSTER_TYPE_FLAG_FUNCTION_INFO, integer, 0, NULL, &properties) == TYPE_ERROR_OPERAND,
                       "malformed function ranges fail before reading optional metadata words");
-    const TypeId wrapped = type_aligned(table, functions[4], 4);
-    check_test_expect(test, wrapped != 0 && type_function_regparm(table, wrapped) == 4 &&
-                           type_function_set_regparm(table, wrapped, 3) == 0 && table->last_error == TYPE_ERROR_OPERAND,
-                      "regparm queries see alignment sugar but its bare constructor never drops a wrapper");
+    // Alignment belongs to the function-pointer typedef, not to its function type.
+    const TypeId function_pointer = type_pointer(table, functions[4]);
+    const TypeId wrapped = type_aligned(table, function_pointer, 4);
+    check_test_expect(test, wrapped != 0 && type_kind(table, wrapped) == BUSTER_TYPE_KIND_ALIGNED &&
+                           type_element(table, wrapped) == function_pointer && type_alignment(table, wrapped) == 16 &&
+                           type_function_regparm(table, wrapped) == 0 && type_function_regparm(table, type_element(table, function_pointer)) == 4,
+                      "an aligned function pointer retains the pointee's regparm without becoming a function");
+    const uint32_t wrapped_types = table->types.count;
+    const uint32_t wrapped_parameters = table->parameters.count;
+    check_test_expect(test, type_function_set_regparm(table, wrapped, 0) == 0 && table->last_error == TYPE_ERROR_OPERAND &&
+                           type_function_set_regparm(table, wrapped, 3) == 0 && table->last_error == TYPE_ERROR_OPERAND &&
+                           table->types.count == wrapped_types && table->parameters.count == wrapped_parameters &&
+                           type_element(table, wrapped) == function_pointer && type_alignment(table, wrapped) == 16 &&
+                           type_function_regparm(table, type_element(table, function_pointer)) == 4,
+                      "the bare regparm constructor rejects aligned pointers without changing wrappers or function metadata");
 }
 
 // The Swift parameter attributes' ABIs (#1447, TypeParameterABI), part of a function's type: in its key (an equal request
