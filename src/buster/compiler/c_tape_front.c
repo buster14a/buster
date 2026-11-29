@@ -3329,18 +3329,44 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
     bool ok = at != NULL;
     if (ok)
     {
+        const uint32_t length = left_length + right_length;
         memcpy(at, F->text + left->spell, left_length);
         memcpy(at + left_length, F->text + right->spell, right_length);
-        FrontCursor cursor = { .cur = at, .end = at + left_length + right_length, .start = at, .comment_end = NULL };
-        const FrontStop stop = front_lex_line(F, &F->paste, &cursor);
-        ok = stop == FRONT_STOP_LINE && F->paste.count == 1 && cursor.cur == cursor.end;
-        if (ok)
+        // Most pastes make a name of a name and a name's characters: that one is the table's to find, as a
+        // directive's line has a name (front_line_word), without the lexer.
+        uint32_t letters = (F->classes[at[0]] & 0xe0u) == BUSTER_FRONT_CODE_LETTER ? 1u : 0u;
+        while (letters != 0 && letters < length && (F->classes[at[letters]] & BUSTER_FRONT_CODE_LETTER) != 0)
         {
-            *result = (FrontTok){ .data = F->paste.data[0], .spell = (uint32_t)(at - F->text), .kind = F->paste.kinds[0], .flags = (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE) };
+            letters += 1;
+        }
+        uint8_t kind = 0;
+        uint32_t data = 0;
+        if (letters == length && length != 0)
+        {
+            ok = front_line_word(F, at, length, &kind, &data);
+            if (!ok)
+            {
+                front_bail(F, "the identifier table is full");
+            }
         }
         else
         {
-            front_bail(F, "a paste that makes no token");
+            FrontCursor cursor = { .cur = at, .end = at + length, .start = at, .comment_end = NULL };
+            const FrontStop stop = front_lex_line(F, &F->paste, &cursor);
+            ok = stop == FRONT_STOP_LINE && F->paste.count == 1 && cursor.cur == cursor.end;
+            if (ok)
+            {
+                kind = F->paste.kinds[0];
+                data = F->paste.data[0];
+            }
+            else
+            {
+                front_bail(F, "a paste that makes no token");
+            }
+        }
+        if (ok)
+        {
+            *result = (FrontTok){ .data = data, .spell = (uint32_t)(at - F->text), .kind = kind, .flags = (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE) };
         }
     }
     return ok;
