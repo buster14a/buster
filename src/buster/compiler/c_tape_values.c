@@ -23,6 +23,8 @@
 #include "buster/compiler/c_tape_types.c"
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
+// A 128-bit integer in a register or a constant is a 64-bit value extended: by its sign with this flag, else by zeros.
+#define BUSTER_TAPE_VALUE_WIDE_SIGNED 0x02u
 
 // Condition codes past the instruction set's: a condition known at compile time, in a FLAGS value.
 #define BUSTER_TAPE_CC_TRUE 16u
@@ -138,7 +140,7 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
     uint32_t result = cls;
     if (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION)
     {
-        const uint32_t to = cls == TAPE_CLASS_ARRAY ? tape_cc_pointer_to(cc, cc->types[v->type >> 3].inner) : tape_cc_pointer_to(cc, v->type);
+        const uint32_t to = cls == TAPE_CLASS_ARRAY ? tape_cc_pointer_to(cc, cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner) : tape_cc_pointer_to(cc, v->type);
         tape_cc_ready(cc, v);
         switch (v->kind)
         {
@@ -571,7 +573,7 @@ static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
 {
-    const TapeType* const type = cc->types + (v->type >> 3);
+    const TapeType* const type = cc->types + (v->type >> BUSTER_TAPE_TYPE_SHIFT);
     const uint32_t unit = type->size;
     const uint32_t offset = type->bit_offset;
     const uint32_t width = type->bit_width;
@@ -626,7 +628,7 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
 // The bit-field at `target` takes `value` (a general value, decayed). The value's registers are released.
 static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t value_class)
 {
-    const TapeType* const type = cc->types + (target->type >> 3);
+    const TapeType* const type = cc->types + (target->type >> BUSTER_TAPE_TYPE_SHIFT);
     const uint32_t unit = type->size;
     const uint32_t offset = type->bit_offset;
     const uint32_t width = type->bit_width;
@@ -810,6 +812,9 @@ static __attribute__((noinline)) void tape_cc_convert_float(TapeCC* cc, TapeValu
     v->type = to_type;
 }
 
+static void tape_cc_convert_wide(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
+static void tape_cc_wide_write(TapeCC* cc, TapeValue* target, TapeValue* v);
+
 // The value converted to `to_type`, as C's cast and its implicit conversions do. The value has decayed; `from` is its class.
 static void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type)
 {
@@ -894,6 +899,10 @@ static void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to
     else if (from == TAPE_CLASS_RECORD && to == TAPE_CLASS_RECORD)
     {
         v->type = to_type;
+    }
+    else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        tape_cc_convert_wide(cc, v, from, to, to_type);
     }
     else
     {
@@ -980,6 +989,11 @@ static void tape_cc_store(TapeCC* cc, TapeValue* target, TapeValue* value)
 {
     const uint32_t to_type = target->type;
     const uint32_t to = tape_cc_class(cc, to_type);
+    // A condition with jumps waiting is made a value before any other code: code made now would be on one path only.
+    if (value->kind == TAPE_VALUE_FLAGS)
+    {
+        tape_cc_flags_to_reg(cc, value);
+    }
     uint32_t from = tape_cc_decay(cc, value);
     tape_cc_ready(cc, target);
     if (((BUSTER_TAPE_KINDS_MEMORY >> target->kind) & 1u) == 0)
@@ -1065,6 +1079,14 @@ static void tape_cc_store(TapeCC* cc, TapeValue* target, TapeValue* value)
             from = TAPE_CLASS_I32;
         }
         tape_cc_bitfield_store(cc, target, value, from);
+    }
+    else if (tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
+    {
+        if (!tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_convert_wide(cc, value, from, to, to_type);
+        }
+        tape_cc_wide_write(cc, target, value);
     }
     else
     {
@@ -1641,14 +1663,322 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// 128-bit integers. One is an object of 16 bytes in memory, or a 64-bit value in a register or a constant that
+// stands for its extension. Sums, products, the bitwise operators and shifts by a constant are made; the rest
+// leaves the path.
+
+// The high half of a 128-bit value held as a register or a constant is known zero.
+static inline bool tape_cc_wide_high_zero(const TapeValue* v)
+{
+    return (v->kind == TAPE_VALUE_REG && (v->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) == 0) ||
+           (v->kind == TAPE_VALUE_IMM && ((v->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) == 0 || v->imm >= 0));
+}
+
+// A 128-bit value written to the 16 bytes at `target` (LOCAL, GLOBAL or IND). The value's registers are released.
+static void tape_cc_wide_write(TapeCC* cc, TapeValue* target, TapeValue* v)
+{
+    TapeValue high = *target;
+    high.disp += 8;
+    tape_cc_ready(cc, v);
+    if (v->kind == TAPE_VALUE_IMM)
+    {
+        if (v->imm == (int64_t)(int32_t)v->imm)
+        {
+            tape_x_mov_mi(cc, target, (int32_t)v->imm, 8);
+        }
+        else
+        {
+            tape_x_mov_ri(cc, TAPE_R11, v->imm, true);
+            tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+        }
+        tape_x_mov_mi(cc, &high, (v->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) != 0 && v->imm < 0 ? -1 : 0, 8);
+    }
+    else if (v->kind == TAPE_VALUE_REG)
+    {
+        tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, v->reg, target, 0);
+        if ((v->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) != 0)
+        {
+            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, v->reg);
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, TAPE_R11);
+            tape_x_imm8(cc, 63);
+            tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, &high, 0);
+        }
+        else
+        {
+            tape_x_mov_mi(cc, &high, 0, 8);
+        }
+        cc->gp_free |= 1u << v->reg;
+    }
+    else if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+    {
+        tape_cc_copy_record(cc, target, v, 16);
+        tape_cc_release(cc, v);
+    }
+    else
+    {
+        tape_cc_bail(cc, "a 128-bit value the path can't store");
+    }
+}
+
+// A 128-bit value as 16 bytes in memory: a temporary of the frame where it was a register or a constant.
+static void tape_cc_wide_to_memory(TapeCC* cc, TapeValue* v)
+{
+    tape_cc_ready(cc, v);
+    if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0)
+    {
+        const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+        TapeValue target = { .type = v->type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+        tape_cc_wide_write(cc, &target, v);
+        *v = target;
+    }
+}
+
+static __attribute__((noinline)) void tape_cc_convert_wide(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type)
+{
+    const bool from_wide = tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128);
+    const bool to_wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128);
+    if (from_wide && to_wide)
+    {
+        v->type = to_type;
+    }
+    else if (to_wide)
+    {
+        if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
+        {
+            tape_cc_bail(cc, "a conversion of a floating value to a 128-bit integer");
+        }
+        else
+        {
+            // The value as 64 bits, which stand for their extension.
+            const bool is_signed = tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED);
+            if (v->kind != TAPE_VALUE_IMM)
+            {
+                if (tape_class_sizes[from] < 8u || v->kind == TAPE_VALUE_FLAGS)
+                {
+                    tape_cc_convert(cc, v, from, is_signed ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
+                }
+                tape_cc_to_reg(cc, v, TAPE_CLASS_I64);
+            }
+            v->flags = (uint8_t)(is_signed ? BUSTER_TAPE_VALUE_WIDE_SIGNED : 0);
+            v->type = to_type;
+        }
+    }
+    else if (tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && to != TAPE_CLASS_BOOL)
+    {
+        // The low bytes.
+        if (v->kind == TAPE_VALUE_IMM)
+        {
+            v->flags = 0;
+            v->imm = tape_imm_normalize(to, v->imm);
+            v->type = to_type;
+        }
+        else if (v->kind == TAPE_VALUE_REG)
+        {
+            v->flags = 0;
+            v->type = BUSTER_TAPE_T_ULONG;
+            tape_cc_convert(cc, v, TAPE_CLASS_U64, to_type);
+        }
+        else
+        {
+            v->type = to_type;
+        }
+    }
+    else
+    {
+        tape_cc_bail(cc, "a conversion of a 128-bit integer the path doesn't make");
+    }
+}
+
+static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
+{
+    const bool shift = token == TAPE_SHL || token == TAPE_SHR;
+    const uint32_t cls = shift ? ca : (ca == TAPE_CLASS_U128 || cb == TAPE_CLASS_U128 ? (uint32_t)TAPE_CLASS_U128 : (uint32_t)TAPE_CLASS_I128);
+    const uint32_t type = cls == TAPE_CLASS_U128 ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128;
+    if (shift)
+    {
+        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || b->kind != TAPE_VALUE_IMM || b->imm < 0 || b->imm > 127)
+        {
+            tape_cc_bail(cc, "a shift of or by a 128-bit integer that isn't one by a constant");
+        }
+        else
+        {
+            const uint32_t n = (uint32_t)b->imm;
+            const bool arithmetic = token == TAPE_SHR && ca == TAPE_CLASS_I128;
+            tape_cc_wide_to_memory(cc, a);
+            const uint32_t low = tape_cc_gp_alloc(cc);
+            tape_cc_ready(cc, a);
+            TapeValue high_half = *a;
+            high_half.disp += 8;
+            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, low, a, 0);
+            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, &high_half, 0);
+            tape_cc_release(cc, a);
+            if (token == TAPE_SHR)
+            {
+                if (n >= 64u)
+                {
+                    tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, low, TAPE_R11);
+                    if (n > 64u)
+                    {
+                        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, arithmetic ? 7u : 5u, low);
+                        tape_x_imm8(cc, (int32_t)(n - 64u));
+                    }
+                    if (arithmetic)
+                    {
+                        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, TAPE_R11);
+                        tape_x_imm8(cc, 63);
+                    }
+                    else
+                    {
+                        tape_x_rr(cc, 0x31, TAPE_R11, TAPE_R11);
+                    }
+                }
+                else if (n != 0)
+                {
+                    // shrd low, high, n; then the high half's own shift.
+                    tape_x_rr(cc, 0xac | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, TAPE_R11, low);
+                    tape_x_imm8(cc, (int32_t)n);
+                    tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, arithmetic ? 7u : 5u, TAPE_R11);
+                    tape_x_imm8(cc, (int32_t)n);
+                }
+            }
+            else if (n >= 64u)
+            {
+                tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, low);
+                if (n > 64u)
+                {
+                    tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, TAPE_R11);
+                    tape_x_imm8(cc, (int32_t)(n - 64u));
+                }
+                tape_x_rr(cc, 0x31, low, low);
+            }
+            else if (n != 0)
+            {
+                // shld high, low, n; then the low half's own shift.
+                tape_x_rr(cc, 0xa4 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, low, TAPE_R11);
+                tape_x_imm8(cc, (int32_t)n);
+                tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, low);
+                tape_x_imm8(cc, (int32_t)n);
+            }
+            const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, low, TAPE_RBP, slot);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot + 8);
+            cc->gp_free |= 1u << low;
+            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+        }
+    }
+    else if (!(token == TAPE_STAR || token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_AMP || token == TAPE_CARET || token == TAPE_PIPE) ||
+             !(tape_class_in(ca, BUSTER_TAPE_CLASSES_GP) || tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128)) || !(tape_class_in(cb, BUSTER_TAPE_CLASSES_GP) || tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128)))
+    {
+        tape_cc_bail(cc, "an operator on 128-bit integers that the path doesn't make (a division, a comparison)");
+    }
+    else
+    {
+        if (!tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_convert_wide(cc, a, ca, cls, type);
+        }
+        if (!tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_convert_wide(cc, b, cb, cls, type);
+        }
+        if (token == TAPE_STAR)
+        {
+            // The halves' products: low by low in full, the cross terms' low halves added to its high half.
+            const bool no_cross = tape_cc_wide_high_zero(a) && tape_cc_wide_high_zero(b);
+            tape_cc_wide_to_memory(cc, a);
+            tape_cc_wide_to_memory(cc, b);
+            tape_cc_gp_evict(cc, TAPE_RAX);
+            tape_cc_gp_evict(cc, TAPE_RDX);
+            tape_cc_ready(cc, a);
+            tape_cc_ready(cc, b);
+            TapeValue a_high = *a;
+            TapeValue b_high = *b;
+            a_high.disp += 8;
+            b_high.disp += 8;
+            tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, a, 0);
+            tape_x_rm(cc, 0xf7 | BUSTER_TAPE_X_W, 4, b, 0);
+            if (!no_cross)
+            {
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, &a_high, 0);
+                tape_x_rm(cc, 0xaf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, TAPE_R11, b, 0);
+                tape_x_rr(cc, 0x01 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RDX);
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, a, 0);
+                tape_x_rm(cc, 0xaf | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_W, TAPE_R11, &b_high, 0);
+                tape_x_rr(cc, 0x01 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RDX);
+            }
+            tape_cc_release(cc, a);
+            tape_cc_release(cc, b);
+            const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, slot);
+            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot + 8);
+            *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+        }
+        else
+        {
+            // A copy of the left operand in a temporary, the right one applied to it half by half.
+            const uint32_t low_op = tape_alu_of_token[token];
+            const uint32_t high_op = token == TAPE_PLUS ? 2u : (token == TAPE_MINUS ? 3u : low_op);
+            const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
+            TapeValue target = { .type = type, .kind = TAPE_VALUE_LOCAL, .disp = slot };
+            TapeValue target_high = target;
+            target_high.disp += 8;
+            tape_cc_wide_write(cc, &target, a);
+            tape_cc_ready(cc, b);
+            if (b->kind == TAPE_VALUE_IMM)
+            {
+                tape_x_mov_ri(cc, TAPE_R11, b->imm, true);
+                tape_x_rm(cc, ((low_op << 3) | 1u) | BUSTER_TAPE_X_W, TAPE_R11, &target, 0);
+                tape_x_alu_mi(cc, high_op, &target_high, (b->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) != 0 && b->imm < 0 ? -1 : 0, 8);
+            }
+            else if (b->kind == TAPE_VALUE_REG)
+            {
+                tape_x_rm(cc, ((low_op << 3) | 1u) | BUSTER_TAPE_X_W, b->reg, &target, 0);
+                if ((b->flags & BUSTER_TAPE_VALUE_WIDE_SIGNED) != 0)
+                {
+                    // The sign's copies: a move and an arithmetic shift keep the carry of the low halves' sum? No:
+                    // the shift sets the flags, so the sign is made first and the low half's operation after it.
+                    tape_cc_bail(cc, "a 128-bit operation with a signed 64-bit operand in a register");
+                }
+                else
+                {
+                    tape_x_alu_mi(cc, high_op, &target_high, 0, 8);
+                }
+                cc->gp_free |= 1u << b->reg;
+            }
+            else
+            {
+                TapeValue b_high = *b;
+                b_high.disp += 8;
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, b, 0);
+                tape_x_rm(cc, ((low_op << 3) | 1u) | BUSTER_TAPE_X_W, TAPE_R11, &target, 0);
+                tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, &b_high, 0);
+                tape_x_rm(cc, ((high_op << 3) | 1u) | BUSTER_TAPE_X_W, TAPE_R11, &target_high, 0);
+                tape_cc_release(cc, b);
+            }
+            *a = target;
+        }
+    }
+    cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+}
+
 // a = a op b for a binary operator that isn't && or ||. Both values have decayed; b is consumed.
 static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
 {
+    // A condition with jumps waiting is made a value before any other code (the left one was when the operator came).
+    if (__builtin_expect(b->kind == TAPE_VALUE_FLAGS, 0))
+    {
+        tape_cc_flags_to_reg(cc, b);
+    }
     uint32_t ca = tape_cc_decay(cc, a);
     uint32_t cb = tape_cc_decay(cc, b);
     if (__builtin_expect(!tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER), 0))
     {
-        if (ca == TAPE_CLASS_PTR || cb == TAPE_CLASS_PTR)
+        if (tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(cb, BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_binary_wide(cc, token, a, b, ca, cb);
+        }
+        else if (ca == TAPE_CLASS_PTR || cb == TAPE_CLASS_PTR)
         {
             tape_cc_binary_pointer(cc, token, a, b, ca, cb);
         }
@@ -1946,7 +2276,7 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
         tape_cc_deref(cc, v);
     }
     const uint32_t type = v->type;
-    const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> 3, name) : NULL;
+    const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : NULL;
     if (__builtin_expect(member == NULL, 0))
     {
         tape_cc_bail(cc, "a member the value's type doesn't have");
@@ -1961,6 +2291,10 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
 // a[i]: the element. `a` is the value below the top, `i` the top; the result replaces `a`.
 static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
 {
+    if (i->kind == TAPE_VALUE_FLAGS)
+    {
+        tape_cc_flags_to_reg(cc, i);
+    }
     uint32_t ca = tape_cc_decay(cc, a);
     uint32_t ci = tape_cc_decay(cc, i);
     if (ca != TAPE_CLASS_PTR && ci == TAPE_CLASS_PTR)

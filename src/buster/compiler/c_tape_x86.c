@@ -20,11 +20,15 @@
 #include "buster/compiler/c_tape_elf.c"
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Types. A handle's low three bits count pointers over its base, an index into TapeCC.types; the first indices are the
-// basic types. So `*p`, `&x` and "is it a pointer" are arithmetic on the handle.
+// Types. A handle's low three bits count pointers over its base, an index into TapeCC.types (from bit 4); the first
+// indices are the basic types. So `*p`, `&x` and "is it a pointer" are arithmetic on the handle.
 
 #define BUSTER_TAPE_TYPE_DEPTH 7u
-#define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << 3)
+// Bit 3: the base type is const-qualified (the pointee, for a pointer). Only what compares types looks at it
+// (_Generic, a conditional's pointer type); a qualifier on a pointer itself isn't kept.
+#define BUSTER_TAPE_TYPE_CONST 8u
+#define BUSTER_TAPE_TYPE_SHIFT 4u
+#define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << BUSTER_TAPE_TYPE_SHIFT)
 
 typedef enum TapeBasic
 {
@@ -44,7 +48,9 @@ typedef enum TapeBasic
     TAPE_BASIC_FLOAT,
     TAPE_BASIC_DOUBLE,
     TAPE_BASIC_LDOUBLE,
-    TAPE_BASIC_UNSUPPORTED,    // a type the path declares but can't compute with (__int128, _Complex, __float128)
+    TAPE_BASIC_UNSUPPORTED,    // a type the path declares but can't compute with (_Complex, __float128)
+    TAPE_BASIC_INT128,
+    TAPE_BASIC_UINT128,
     TAPE_BASIC_VA_TAG,         // the record of __builtin_va_list's one element
     TAPE_BASIC_VA_LIST,        // __builtin_va_list: an array of one of them
     TAPE_BASIC_COUNT
@@ -63,6 +69,9 @@ typedef enum TapeBasic
 #define BUSTER_TAPE_T_DOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_DOUBLE)
 #define BUSTER_TAPE_T_LDOUBLE BUSTER_TAPE_TYPE(TAPE_BASIC_LDOUBLE)
 #define BUSTER_TAPE_T_UNSUPPORTED BUSTER_TAPE_TYPE(TAPE_BASIC_UNSUPPORTED)
+#define BUSTER_TAPE_T_INT128 BUSTER_TAPE_TYPE(TAPE_BASIC_INT128)
+#define BUSTER_TAPE_T_UINT128 BUSTER_TAPE_TYPE(TAPE_BASIC_UINT128)
+#define BUSTER_TAPE_CLASSES_WIDE128 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I128) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U128))
 #define BUSTER_TAPE_T_VA_LIST BUSTER_TAPE_TYPE(TAPE_BASIC_VA_LIST)
 
 // What code a value of a type needs: its width, its signedness, where it lives.
@@ -87,6 +96,8 @@ typedef enum TapeClass
     TAPE_CLASS_FUNCTION,
     TAPE_CLASS_BITFIELD,
     TAPE_CLASS_UNSUPPORTED,
+    TAPE_CLASS_I128,           // 128-bit integers: an object of 16 bytes, or a 64-bit value extended (c_tape_values.c)
+    TAPE_CLASS_U128,
     TAPE_CLASS_COUNT
 } TapeClass;
 
@@ -122,6 +133,8 @@ static const uint8_t tape_class_sizes[TAPE_CLASS_COUNT] = {
     [TAPE_CLASS_F32] = 4,
     [TAPE_CLASS_F64] = 8,
     [TAPE_CLASS_F80] = 16,
+    [TAPE_CLASS_I128] = 16,
+    [TAPE_CLASS_U128] = 16,
 };
 
 typedef enum TapeTypeKind
@@ -486,11 +499,17 @@ struct TapeCC
     uint32_t id_main;
     uint32_t id_memcpy;
     uint32_t id_memset;
-    uint32_t attribute_ids[48];
+    uint32_t attribute_ids[96];
+    uint32_t mode_ids[16];
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
 };
+
+#ifdef BUSTER_TAPE_DEBUG_BAIL
+// A test harness's: the token the first bail was at.
+static uint32_t tape_cc_debug_bail_pos;
+#endif
 
 // The unit leaves the path: the first reason stays. Every loop of the generator ends on it or goes on consuming
 // tokens to the unit's end, so nothing else is needed to stop.
@@ -499,6 +518,9 @@ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char*
     if (cc->bail == NULL)
     {
         cc->bail = reason;
+#ifdef BUSTER_TAPE_DEBUG_BAIL
+        tape_cc_debug_bail_pos = cc->pos;
+#endif
     }
 }
 
