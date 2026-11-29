@@ -477,16 +477,18 @@ struct FastIdentTable
 
     uint32_t va_opt_id;        // __VA_OPT__'s IdentId, a seed's (#3577: a macro body's check)
 
-    const uint64_t* predefined; // the predefines' lines that wait for their names (FastPP.predefined_index), or NULL
+    const uint64_t* waiting;   // the definitions that wait for their names (FastPP.waiting_index), or NULL where none
+    uint32_t waiting_mask;     // ... its slots' count less one
 
     FastArena* arena;
 };
 
-// The predefines' lines that wait for their names' first use (#3703, fast_pp_predefine_lines): an entry is a line's
-// place in the predefines' text, plus one, under 32 bits of its name's hash; 0 is a free one.
-#define BUSTER_FPREDEFINED_SLOTS 1024u
-#define BUSTER_FPREDEFINED_LINES 640u
-static void fast_pp_predefine(FastIdentTable* t, uint32_t id, uint64_t hash, const uint8_t* text, uint32_t len);
+// The definitions that wait for their names' first use (#3703, fast_pp_definitions_wait): an entry is a macro's index
+// under the high half of its name's key's hash, whose low bits are the entry's place; 0 is a free one. The index
+// starts with BUSTER_FWAITING_SLOTS and doubles as the definitions reach five eighths of its slots.
+#define BUSTER_FWAITING_SLOTS     1024u
+#define BUSTER_FWAITING_MAX_SLOTS 32768u
+static bool fast_pp_definition_binds(FastIdentTable* t, uint32_t id, uint32_t index, const uint8_t* text, uint32_t len);
 
 static inline uint64_t fast_hash_ident(const uint8_t* p, uint32_t len)
 {
@@ -710,10 +712,17 @@ static __attribute__((noinline)) FastNameSlot* fast_ident_find(FastIdentTable* t
                     .id = id,
                 };
                 found = empty;
-                // A name's first use: where the predefines define it, it is that macro's from here on.
-                if (t->predefined != NULL)
+                // A name's first use: where a definition waits for it, it is that macro's from here on.
+                if (t->waiting != NULL)
                 {
-                    fast_pp_predefine(t, id, fast_ident_key_hash(k0, k1), text, len);
+                    const uint32_t tag = (uint32_t)(fast_ident_key_hash(k0, k1) >> 32);
+                    uint32_t place = tag & t->waiting_mask;
+                    uint64_t waits = t->waiting[place];
+                    while (waits != 0 && !((uint32_t)(waits >> 32) == tag && fast_pp_definition_binds(t, id, (uint32_t)waits, text, len)))
+                    {
+                        place = (place + 1u) & t->waiting_mask;
+                        waits = t->waiting[place];
+                    }
                 }
             }
         }
@@ -1362,8 +1371,10 @@ struct FastMacroText
 {
     const uint8_t* text;
     uint32_t length;
-    uint32_t name;
+    uint32_t name;           // the name's IdentId; BUSTER_FWAITING_PREDEFINED or 0 while the definition waits for it
 };
+// A definition that waits is the predefines' (FastMacroText.name, until the macro is bound).
+#define BUSTER_FWAITING_PREDEFINED 0x80000000u
 
 // What the reader gives of a definition's line after its name (fast_pp_define_read): the body's tokens' place in
 // macro_toks, the parameters' count, and where the line's text ends.
@@ -1371,8 +1382,6 @@ typedef struct FastDefinition FastDefinition;
 struct FastDefinition
 {
     const uint8_t* text_end;
-    const uint8_t* text;     // the definition's text after its name, and whether the predefines hold it: its caller's,
-    bool predefined;         // for fast_pp_defined_before
     uint32_t body_start;
     uint32_t body_count;
     uint16_t param_count;
@@ -1723,12 +1732,12 @@ struct FastPP
     uint8_t* unread_text;
     uint64_t* unread_masks;
     uint32_t* unread_directives;
-    // The predefines' definitions that wait for their names' first use (fast_pp_predefine_lines): the text that holds
-    // them, where its windows would stop, the lines' index (BUSTER_FPREDEFINED_SLOTS entries) and their count.
-    const uint8_t* predefined_base;
-    uint64_t predefined_tail;
-    uint64_t* predefined_index;
-    uint32_t predefined_count;
+    // The definitions that wait for their names' first use (fast_pp_definitions_wait): their index, its slots in use
+    // and the definitions in it, and the block a growth copies the entries through.
+    uint64_t* waiting_index;
+    uint64_t* waiting_spare;
+    uint32_t waiting_slots;
+    uint32_t waiting_count;
     // Pass A's buffers (FastScan), a pair for each depth of the include stack, made at a depth's first file; the blocks
     // a scan's step takes (BUSTER_FSCAN_STEP_BLOCKS, or fewer where a test asks); and whether the next window's first
     // token, a '(', is an identity macro's, whose name was the last token of the window before (#3577).
@@ -7006,19 +7015,6 @@ static bool fast_pp_define_read(FastPP* pp, FastIncludeFile* f, bool is_func, Fa
     return true;
 }
 
-// Whether the macro at `cid` was defined before `own`, a definition whose macro has or will have the index
-// `own_index`. The predefines' macros come before any text's. Two of the text's are in their indices' order, and so are
-// two of the predefines' unless the text that waits for names holds both: one of that text's is bound where its name is
-// first used (fast_pp_predefine), and they are in their lines' order.
-static inline bool fast_pp_defined_before(const FastPP* pp, uint32_t cid, uint32_t own_index, const FastDefinition* own)
-{
-    const bool predefined = pp->macros[cid].predefined != 0;
-    const uint8_t* const text = pp->macro_texts[cid].text;
-    const uint64_t size = pp->predefined_base != NULL ? pp->predefined_tail : 0u;
-    const bool both_wait = predefined && own->predefined && (uint64_t)(text - pp->predefined_base) < size && (uint64_t)(own->text - pp->predefined_base) < size;
-    return predefined != own->predefined ? predefined : both_wait ? text < own->text : cid < own_index;
-}
-
 // The macro a definition's line makes, from what its reader gave (fast_pp_define_read): glibc's __tobody's body made
 // the expression it computes, the parameters the body names for the substitution's walk, and the fast mode its body
 // allows. `own_index` is the macro's place in the table.
@@ -7155,13 +7151,12 @@ static FastMacro fast_pp_define_macro(FastPP* pp, uint32_t name_id, uint32_t own
                 // glibc's `(__ASSERT_VOID_CAST (0))` is six tokens. The test here asked for five, so no assert was
                 // ever taken as the no-op it is: each of sqlite3.c's 5,327 went through the expansion stack, its body
                 // a frame and __ASSERT_VOID_CAST a second one (#2850).
-                // The cast's macro as it was bound when this one was defined: where it was defined later
-                // (fast_pp_defined_before), the macro bound at the definition is gone for good, and no call takes the
-                // reduction (#3703: the body may be read at the macro's first use). Its own body is read
-                // (fast_pp_define_asks).
+                // The cast's macro as it was bound when this one was defined: one defined later has a greater index
+                // (a definition takes its index where it stands, though it may wait for its name), and then the macro
+                // bound at the definition is gone for good, and no call takes the reduction (#3703: the body may be
+                // read at the macro's first use). Its own body is read (fast_pp_define_asks).
                 const uint32_t cid = pp->idents.entries[bt[1].data].macro_idx;
-                if (cid != 0 && fast_pp_defined_before(pp, cid, own_index, &definition) && pp->macros[cid].unread == 0 && pp->macros[cid].active != 0 &&
-                    pp->macros[cid].is_func == 0 &&
+                if (cid != 0 && cid < own_index && pp->macros[cid].unread == 0 && pp->macros[cid].active != 0 && pp->macros[cid].is_func == 0 &&
                     pp->macros[cid].body_count == 3u)
                 {
                     const FastTok* const cb = pp->macro_toks + pp->macros[cid].body_start;
@@ -7212,7 +7207,7 @@ static uint32_t fast_pp_define_asks(const FastPP* pp, bool is_func, FastDefiniti
     if (is_func && !definition.has_ops && definition.body_count == 6u && bt[0].kind == FTOK_LPAREN && bt[1].kind == FTOK_IDENT && bt[1].extra == 0)
     {
         const uint32_t cid = pp->idents.entries[bt[1].data].macro_idx;
-        asked = cid != 0 && fast_pp_defined_before(pp, cid, own_index, &definition) && pp->macros[cid].unread != 0 && pp->macros[cid].is_func == 0 ? cid : 0u;
+        asked = cid != 0 && cid < own_index && pp->macros[cid].unread != 0 && pp->macros[cid].is_func == 0 ? cid : 0u;
     }
     return asked;
 }
@@ -7253,8 +7248,6 @@ static __attribute__((noinline)) bool fast_pp_macro_tokens(FastPP* pp, uint32_t 
     // scan that starts inside a block reads that block a byte at a time.
     (void)fast_pp_scan_at(pp, &body, 0, false);
     const bool read = !pp->bailout && fast_pp_define_read(pp, &body, is_func, out);
-    out->text = place.text;
-    out->predefined = pp->in_predefines;
     pp->in_predefines = in_predefines;
     pp->unread_window = pp->win;
     pp->win = text_window;
@@ -7654,10 +7647,6 @@ static __attribute__((noinline)) void fast_pp_handle_define(FastPP* pp, FastIncl
             return;
         }
     }
-    definition.text = text;
-    definition.predefined = pp->in_predefines;
-    // (The index the macro will have, unless a body read here binds a predefined macro first: among the text's macros
-    // the order of two indices is that of their definitions either way.)
     const uint32_t index = pp->macro_count + 1u;
     const uint32_t asked = fast_pp_define_asks(pp, is_func, definition, index);
     if (asked != 0)
@@ -7671,74 +7660,151 @@ static __attribute__((noinline)) void fast_pp_handle_define(FastPP* pp, FastIncl
     pp->macros[midx].predefined = pp->in_predefines ? 1u : 0u;
 }
 
-// The predefines' "#define" lines from the one whose '#' f's position follows, for as long as each can wait for its
-// name's first use (#3703): the line is indexed by its name's hash and nothing of it is defined, and the names' table
-// binds the macro, unread, where the name first enters it (fast_ident_find, fast_pp_predefine). Before a unit's own
-// text a compile defined 474 macros of the predefines, of which a one-function unit uses none and a unit of musl's a
-// few dozen: 0.3 M of the 0.85 M instructions the first runs, in the definitions, the names' table and the scan.
+// The index of the definitions that wait, with twice the slots: its entries through the spare block and back, each to
+// the first free slot from its own place on. False where it has all the slots it may have.
+static __attribute__((noinline)) bool fast_pp_waiting_grow(FastPP* pp)
+{
+    const uint32_t old_slots = pp->waiting_slots;
+    const bool grown = old_slots < BUSTER_FWAITING_MAX_SLOTS;
+    if (grown)
+    {
+        uint64_t* const index = pp->waiting_index;
+        uint64_t* const spare = pp->waiting_spare;
+        const uint32_t mask = 2u * old_slots - 1u;
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < old_slots; i += 1)
+        {
+            spare[count] = index[i];
+            count += index[i] != 0 ? 1u : 0u;
+        }
+        // (The slots past the old ones are the arena's untouched bytes: zero.)
+        memset(index, 0, (size_t)old_slots * sizeof(uint64_t));
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            uint32_t slot = (uint32_t)(spare[i] >> 32) & mask;
+            while (index[slot] != 0)
+            {
+                slot = (slot + 1u) & mask;
+            }
+            index[slot] = spare[i];
+        }
+        pp->waiting_slots = 2u * old_slots;
+        pp->idents.waiting_mask = mask;
+    }
+    return grown;
+}
+
+// The "#define" lines from the one whose '#' f's position follows, for as long as each can wait for its name's first
+// use (#3703): the definition takes its macro's index and its text's place (macro_texts), and nothing else of it is
+// made: its name is not interned, and the index of waiting definitions has the macro under the name's hash. The names'
+// table binds the macro, unread, where the name first enters it (fast_ident_find, fast_pp_definition_binds): from its
+// definition on nothing asks about a name without interning it, so the name is the macro's wherever it is met, as if
+// it had been bound where it was defined. A unit uses few of the macros it defines before its own text: of the 474 of
+// the predefines a one-function unit uses none, and a unit of musl's uses 66 of the 2,100 its headers and the
+// predefines define. A definition that waits costs its line's bytes' check; one read where it stands costs its name's
+// slot and entry, its macro and its body's tokens.
 //
-// A line waits where it is "#define", a blank, a name the table doesn't have (a keyword, a builtin, a name an earlier
-// line's body used are defined at once, as a line defined twice is), and a text that may stay unread
-// (fast_pp_define_unread's rules, by the bytes alone: no comment). Its numbers' forms are not asked about: a number the
-// direct path doesn't take leaves where its macro is first used, and one that nothing uses is no error (a number is
-// read where a body's token is used; a text's definition asks, so that a unit leaves where it did). Any other line is
-// the directives' reader's, and the lines after it are looked at again. True where a line was taken: f's position is
-// the next line's start.
-static bool fast_pp_predefine_lines(FastPP* pp, FastIncludeFile* f)
+// A line waits where it is `#define`, blanks and a name the table doesn't have yet, in any file but the main one
+// (whose macros are mostly used), and its text may stay unread (fast_pp_define_unread's rules; the predefines' numbers'
+// forms are not asked about: a number the direct path doesn't take leaves where its macro is first used, and one that
+// nothing uses is no error to anyone, where a text's definition asks so that a unit leaves where it did). A name
+// the table has (a keyword, a builtin, a name used before, an include guard's after its #ifndef) is defined where it
+// stands, and so is a name that waits already: its first definition is bound, and the two are compared. Any other line
+// is the directives' reader's, and the lines after it are looked at again. True where a line was taken: f's position
+// is the next line's start.
+static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
 {
     const uint8_t* const text = f->base;
     const uint64_t tail = f->tail_at;
     const uint8_t* p = f->ptr - 1;
     const uint8_t* const first = p;
-    if (pp->predefined_base == NULL && pp->file_depth == 1u)
-    {
-        pp->predefined_base = text;
-        pp->predefined_tail = tail;
-    }
-    uint64_t* const index = pp->predefined_index;
-    uint32_t count = pp->predefined_count;
+    uint64_t* const index = pp->waiting_index;
     uint32_t lines = 0;
-    bool more = pp->predefined_base == text && index != NULL;
+    bool more = index != NULL && pp->waiting_slots != 0;
     while (more)
     {
         const uint64_t start = (uint64_t)(p - text);
-        uint64_t head = 0;
+        const uint8_t* name = NULL;
         more = false;
-        if (start + 8u < tail && count < BUSTER_FPREDEFINED_LINES)
+        if (start + 16u < tail)
         {
+            // `#define` and a blank as they are mostly spelled, or with blanks after the '#'.
+            uint64_t head = 0;
             memcpy(&head, p, 8);
-        }
-        if (head == UINT64_C(0x20656e6966656423))
-        {
-            const uint8_t* const name = p + 8;
-            const uint32_t length = fast_scan_ident_len(name, text + tail);
-            const uint64_t at = start + 8u + length;
-            const uint8_t after = text[at];
-            const bool is_func = after == '(';
-            bool clean = false;
-            const uint64_t line_end = at < tail ? fast_pp_define_line_end(text, at, tail, &clean) : tail;
-            uint32_t newlines = 0;
-            if (length != 0 && (fast_char_class[name[0]] & 2u) != 0 && clean && line_end < tail && line_end - at <= BUSTER_FMACRO_UNREAD_BYTES &&
-                (line_end == at || fast_pp_define_text_stays(NULL, text, at, line_end, is_func, false, &newlines)))
+            const uint8_t* q = p + 1;
+            while (head != UINT64_C(0x20656e6966656423) && (uint64_t)(q - text) + 8u < tail && (*q == ' ' || *q == '\t'))
             {
-                uint64_t k0 = 0;
-                uint64_t k1 = 0;
-                fast_ident_key(name, length, &k0, &k1);
-                const uint64_t hash = fast_ident_key_hash(k0, k1);
-                const uint64_t entry = ((hash >> 32) << 32) | (start + 1u);
-                uint32_t slot = (uint32_t)hash & (BUSTER_FPREDEFINED_SLOTS - 1u);
+                q += 1;
+            }
+            const bool named = head == UINT64_C(0x20656e6966656423) || (memcmp(q, "define", 6) == 0 && (q[6] == ' ' || q[6] == '\t'));
+            q += 7;
+            while (named && (uint64_t)(q - text) < tail && (*q == ' ' || *q == '\t'))
+            {
+                q += 1;
+            }
+            name = named ? q : NULL;
+        }
+        const uint32_t length = name != NULL && (uint64_t)(name - text) < tail && (fast_char_class[name[0]] & 2u) != 0 ? fast_scan_ident_len(name, text + tail) : 0u;
+        const uint64_t at = name != NULL ? (uint64_t)(name - text) + length : tail;
+        if (length != 0 && at < tail && pp->macro_count + 1u < BUSTER_FPP_MAX_MACROS && !pp->bailout)
+        {
+            const bool is_func = text[at] == '(';
+            // The line's end and its comments' bytes, as fast_pp_define_unread has them.
+            const FastScan* scan = &f->scan;
+            bool by_bytes = !(scan->valid && at >= scan->lower && (at >> 6) >= scan->first_block && (at >> 6) < scan->end_block && fast_scan_code_at(scan, at));
+            uint64_t limit = tail;
+            uint64_t line_end = limit;
+            if (by_bytes)
+            {
+                line_end = fast_pp_define_line_end(text, at, limit, &by_bytes);
+            }
+            if (!by_bytes)
+            {
+                scan = fast_pp_scan_at(pp, f, at, false);
+                const uint64_t scanned = (uint64_t)scan->end_block * 64u;
+                limit = scanned < tail ? scanned : tail;
+                line_end = pp->bailout ? limit : fast_scan_line_end(scan, text, at, limit);
+            }
+            uint32_t newlines = 0;
+            const bool stays = line_end < limit && line_end - at <= BUSTER_FMACRO_UNREAD_BYTES &&
+                               (line_end == at || (pp->in_predefines ? fast_pp_define_text_stays(by_bytes ? NULL : scan, text, at, line_end, is_func, false, &newlines) :
+                                                                       fast_pp_define_text_stays(by_bytes ? NULL : scan, text, at, line_end, is_func, true, &newlines)));
+            uint64_t k0 = 0;
+            uint64_t k1 = 0;
+            fast_ident_key(name, length, &k0, &k1);
+            if (stays && !fast_ident_has(&pp->idents, k0, k1, name, length))
+            {
+                const uint32_t tag = (uint32_t)(fast_ident_key_hash(k0, k1) >> 32);
+                uint32_t mask = pp->waiting_slots - 1u;
+                uint32_t slot = tag & mask;
                 bool twice = false;
                 while (index[slot] != 0 && !twice)
                 {
-                    const uint8_t* const other = text + (uint32_t)index[slot] - 1u + 8u;
-                    twice = (index[slot] >> 32) == (hash >> 32) && memcmp(other, name, length) == 0 && (fast_char_class[other[length]] & 1u) == 0;
-                    slot = (slot + 1u) & (BUSTER_FPREDEFINED_SLOTS - 1u);
+                    const uint8_t* const other = pp->macro_texts[(uint32_t)index[slot]].text;
+                    twice = (uint32_t)(index[slot] >> 32) == tag && memcmp(other - length, name, length) == 0 && (fast_char_class[other[-(ptrdiff_t)length - 1]] & 1u) == 0;
+                    slot = twice ? slot : (slot + 1u) & mask;
                 }
-                if (!twice && !fast_ident_has(&pp->idents, k0, k1, name, length))
+                if (twice)
                 {
-                    index[slot] = entry;
-                    count += 1u;
-                    lines += 1u;
+                    // The name's first definition is bound here, and this one is the reader's, which compares the two.
+                    (void)fast_ident_intern(&pp->idents, name, length);
+                }
+                else if (pp->waiting_count * 8u < pp->waiting_slots * 5u || fast_pp_waiting_grow(pp))
+                {
+                    mask = pp->waiting_slots - 1u;
+                    slot = tag & mask;
+                    while (index[slot] != 0)
+                    {
+                        slot = (slot + 1u) & mask;
+                    }
+                    const uint32_t macro = ++pp->macro_count;
+                    pp->macro_texts[macro] = (FastMacroText){ .text = text + at, .length = (uint32_t)(line_end - at), .name = pp->in_predefines ? BUSTER_FWAITING_PREDEFINED : 0u };
+                    index[slot] = ((uint64_t)tag << 32) | macro;
+                    pp->waiting_count += 1u;
+                    // (The names' table asks the index from the first definition on: the next line's may be its name.)
+                    pp->idents.waiting = index;
+                    pp->idents.waiting_mask = mask;
+                    lines += newlines + 1u;
                     p = text + line_end + 1u;
                     more = line_end + 1u < tail && *p == '#';
                 }
@@ -7748,8 +7814,6 @@ static bool fast_pp_predefine_lines(FastPP* pp, FastIncludeFile* f)
     const bool taken = p != first;
     if (taken)
     {
-        pp->predefined_count = count;
-        pp->idents.predefined = index;
         f->line += lines;
         f->ptr = p;
         f->at_bol = true;
@@ -7758,45 +7822,33 @@ static bool fast_pp_predefine_lines(FastPP* pp, FastIncludeFile* f)
     return taken;
 }
 
-// The name `id`, new to the names' table (the `len` bytes at `text`, its key's hash `hash`), where the predefines hold a
-// line that waits for it (fast_pp_predefine_lines): the line's macro, bound unread as fast_pp_define_unread binds one,
-// so that the name is that macro's from its first use on, as it was when the line was defined before any text.
-static __attribute__((noinline)) void fast_pp_predefine(FastIdentTable* t, uint32_t id, uint64_t hash, const uint8_t* text, uint32_t len)
+// Whether the macro at `index`, a definition that waits (fast_pp_definitions_wait), is the one of the name `id`, new
+// to the names' table (the `len` bytes at `text`): then the macro is bound to the name, unread, as
+// fast_pp_define_unread binds one, so that the name is that macro's from its first use on, as it was when its
+// definition was bound where it stood.
+static __attribute__((noinline)) bool fast_pp_definition_binds(FastIdentTable* t, uint32_t id, uint32_t index, const uint8_t* text, uint32_t len)
 {
     FastPP* const pp = (FastPP*)(void*)((uint8_t*)t - offsetof(FastPP, idents));
-    const uint8_t* const base = pp->predefined_base;
-    const uint64_t* const index = t->predefined;
-    uint32_t slot = (uint32_t)hash & (BUSTER_FPREDEFINED_SLOTS - 1u);
-    const uint8_t* line = NULL;
-    while (index[slot] != 0 && line == NULL)
+    FastMacroText* const place = pp->macro_texts + index;
+    const uint8_t* const after_name = place->text;
+    const bool same = memcmp(after_name - len, text, len) == 0 && (fast_char_class[after_name[-(ptrdiff_t)len - 1]] & 1u) == 0;
+    if (same)
     {
-        const uint8_t* const other = base + (uint32_t)index[slot] - 1u;
-        line = (index[slot] >> 32) == (hash >> 32) && memcmp(other + 8, text, len) == 0 && (fast_char_class[other[8u + len]] & 1u) == 0 ? other : NULL;
-        slot = (slot + 1u) & (BUSTER_FPREDEFINED_SLOTS - 1u);
+        const bool predefined = (place->name & BUSTER_FWAITING_PREDEFINED) != 0;
+        pp->macros[index] = (FastMacro){
+            .is_func = *after_name == '(' ? 1u : 0u,
+            .active = 1u,
+            .unread = 1u,
+            .predefined = predefined ? 1u : 0u,
+            .language_defined = predefined && fast_pp_language_defined_name(text, len) ? 1u : 0u,
+            .plain_start = pp->macro_param_count,
+        };
+        place->name = id;
+        t->entries[id].macro_idx = index;
+        fast_ident_set_macro_bit(t, id, true);
+        fast_pp_name_slot(pp, id);
     }
-    if (line != NULL)
-    {
-        const uint8_t* const after_name = line + 8 + len;
-        const uint64_t at = (uint64_t)(after_name - base);
-        bool clean = false;
-        const uint64_t line_end = fast_pp_define_line_end(base, at, pp->predefined_tail, &clean);
-        if (pp->macro_count + 1u >= BUSTER_FPP_MAX_MACROS)
-        {
-            fast_pp_bail(pp, "too many macros");
-        }
-        else
-        {
-            fast_pp_bind_macro(pp, id, (FastMacro){
-                .is_func = *after_name == '(' ? 1u : 0u,
-                .active = 1u,
-                .unread = 1u,
-                .predefined = 1u,
-                .language_defined = fast_pp_language_defined_name(text, len) ? 1u : 0u,
-                .plain_start = pp->macro_param_count,
-            });
-            pp->macro_texts[pp->macro_count] = (FastMacroText){ .text = after_name, .length = (uint32_t)(line_end - at), .name = id };
-        }
-    }
+    return same;
 }
 
 // The tokens a condition's line may have for fast_pp_if_plain.
@@ -8143,8 +8195,8 @@ static __attribute__((noinline)) void fast_pp_line_operands(FastPP* pp, FastIncl
 
 static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastIncludeFile* f)
 {
-    // The predefines' definitions wait for their names' first use where they can.
-    if (__builtin_expect(pp->in_predefines, 0) && fast_pp_predefine_lines(pp, f))
+    // A file's definitions before the main one's wait for their names' first use where they can.
+    if (f->serial != pp->main_serial && fast_pp_definitions_wait(pp, f))
     {
         return;
     }
@@ -8429,7 +8481,9 @@ static bool fast_pp_init(FastPP* pp, FastArena* arena, FastArena* scratch, bool 
         pp->unread_text = (uint8_t*)fast_arena_alloc(scratch, BUSTER_FMACRO_COPY_BYTES, 64);
         pp->unread_masks = (uint64_t*)fast_arena_alloc(scratch, (2u * (uint64_t)BUSTER_FMACRO_SCAN_BLOCKS + 2u) * 2u * sizeof(uint64_t), 64);
         pp->unread_directives = (uint32_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FSCAN_DIRECTIVES * sizeof(uint32_t), 64);
-        pp->predefined_index = (uint64_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FPREDEFINED_SLOTS * sizeof(uint64_t), 64);
+        pp->waiting_index = (uint64_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FWAITING_MAX_SLOTS * sizeof(uint64_t), 64);
+        pp->waiting_spare = (uint64_t*)fast_arena_alloc(scratch, (uint64_t)BUSTER_FWAITING_MAX_SLOTS / 2u * sizeof(uint64_t), 64);
+        pp->waiting_slots = pp->waiting_index != NULL && pp->waiting_spare != NULL ? BUSTER_FWAITING_SLOTS : 0u;
 
         ok = pp->out_kind != NULL && pp->out_data != NULL && pp->num_pool != NULL && pp->lit_bytes != NULL &&
              pp->lit_slices != NULL && pp->lit_coded != NULL && pp->macros != NULL && pp->macro_texts != NULL && pp->macro_toks != NULL && pp->macro_params != NULL &&

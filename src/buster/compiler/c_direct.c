@@ -2254,6 +2254,213 @@ static bool c_direct_test_directive_lines(void)
     return ok;
 }
 
+// Definitions that wait for their names' first use (#3703): the predefines' and those of a file before the main one
+// are bound where their names first enter the names' table, and mean what they meant when each was bound where it
+// stood. Each case is a predefines' text and a text after it; the predefines' lines wait (200 blanks after them keep
+// them out of the buffer's last bytes) or are the directives' reader's (no blank after them: the last bytes are
+// fast_lex_one's), and the tokens are the same, by the text as a file before the main one and as the main file.
+typedef struct CDirectWaitingCase CDirectWaitingCase;
+struct CDirectWaitingCase
+{
+    const char* predefines;
+    const char* text;
+    bool leaves;             // the direct path leaves
+    bool read_leaves;        // ... where the predefines' lines are read as they stand, and not where they wait
+    uint32_t count;
+    uint8_t kinds[12];
+    uint32_t values[12];     // a number's value, a '(''s mark, else 0 and not compared
+};
+
+static bool c_direct_test_waiting(void)
+{
+    static const CDirectWaitingCase cases[] = {
+        // A predefined macro used, one used by another's body, a function-like one, and a name none defines.
+        { "#define A 1\n#define B A\n#define F(x) (x + A)\n", "B F(2) C", false, false, 7,
+          { FTOK_INT_LIT, FTOK_LPAREN, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_RPAREN, FTOK_IDENT }, { 1, 1, 2, 0, 1 } },
+        // A number the direct path doesn't take leaves where its macro is used, and where its line is read as it stands.
+        { "#define W 08\n#define N 7\n", "N", false, true, 1, { FTOK_INT_LIT }, { 7 } },
+        { "#define W 08\n", "W", true, true, 0, { 0 }, { 0 } },
+        // A name defined twice: the same definition, and another.
+        { "#define A 1\n#define A 1\n", "A", false, false, 1, { FTOK_INT_LIT }, { 1 } },
+        { "#define A 1\n#define A 2\n", "A", true, true, 0, { 0 }, { 0 } },
+        { "#define F(x) x\n#define F(y) y\n", "a", true, true, 0, { 0 }, { 0 } },
+        // A keyword's name is defined where it stands; a builtin's leaves.
+        { "#define int long\n", "int x;", false, false, 3, { FTOK_KW_LONG, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        { "#define defined 1\n", "x", true, true, 0, { 0 }, { 0 } },
+        { "#define __LINE__ 3\n", "x", true, true, 0, { 0 }, { 0 } },
+        // A name an earlier line's body used (that line has a comment: it is read where it stands) is in the table.
+        { "#define P Q /* c */\n#define Q 5\n", "P", false, false, 1, { FTOK_INT_LIT }, { 5 } },
+        // #undef, #ifdef, defined and a definition again find the macro that waits.
+        { "#define A 1\n", "#undef A\nA", false, false, 1, { FTOK_IDENT }, { 0 } },
+        { "#define A 1\n", "#ifdef A\n1\n#endif\n#undef A\n#ifdef A\n2\n#endif\n3", false, false, 2, { FTOK_INT_LIT, FTOK_INT_LIT }, { 1, 3 } },
+        { "#define A 1\n", "#ifndef A\n1\n#else\n2\n#endif", false, false, 1, { FTOK_INT_LIT }, { 2 } },
+        { "#define A 1\n", "#define A 1\nA", false, false, 1, { FTOK_INT_LIT }, { 1 } },
+        { "#define A 1\n", "#define A 2\nA", true, true, 0, { 0 }, { 0 } },
+        { "#define A 1\n", "#if defined(A) && !defined(B) && A == 1\n4\n#endif", false, false, 1, { FTOK_INT_LIT }, { 4 } },
+        { "#define A 1\n#undef A\n#define B 2\n", "A B", false, false, 2, { FTOK_IDENT, FTOK_INT_LIT }, { 0, 2 } },
+        { "#define A 1\n", "#if 0\nA\n#endif\nB", false, false, 1, { FTOK_IDENT }, { 0 } },
+        // The predefines' __STDC macros are the full pipeline's builtins, bound where they stand or later.
+        { "#define __STDC__ 1\n", "__STDC__", false, false, 1, { FTOK_INT_LIT }, { 1 } },
+        { "#define __STDC__ 1\n", "#undef __STDC__\n", true, true, 0, { 0 }, { 0 } },
+        { "#define __STDC__ 1\n", "#define __STDC__ 1\n", true, true, 0, { 0 }, { 0 } },
+        // "##" in a body that waits.
+        { "#define C64(c) c##L\n#define U32(c) c ## U\n", "C64(5) U32(6)", false, false, 2, { FTOK_INT_I64, FTOK_INT_U32 }, { 0 } },
+        // glibc's assert's shape: the reduction where the cast's macro was defined before the macro, whichever of
+        // the two is the predefines', and its body's tokens where it was defined after.
+        { "#define VOID_CAST (void)\n#define CHECK(x) (VOID_CAST (0))\n", "{ CHECK(a > b); }", false, false, 3, { FTOK_LBRACE, FTOK_SEMI, FTOK_RBRACE }, { 0 } },
+        { "#define CHECK(x) (LATER (0))\n#define LATER (void)\n", "{ CHECK(a); }", false, false, 11,
+          { FTOK_LBRACE, FTOK_LPAREN, FTOK_LPAREN, FTOK_KW_VOID, FTOK_RPAREN, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_RPAREN, FTOK_SEMI, FTOK_RBRACE },
+          { 0, 1, 1, 0, 0, 1, 0 } },
+        { "#define VOID_CAST (void)\n", "#define CHECK(x) (VOID_CAST (0))\n{ CHECK(a); }", false, false, 3, { FTOK_LBRACE, FTOK_SEMI, FTOK_RBRACE }, { 0 } },
+        { "#define CHECK(x) (LATER (0))\n", "#define LATER (void)\n{ CHECK(a); }", false, false, 11,
+          { FTOK_LBRACE, FTOK_LPAREN, FTOK_LPAREN, FTOK_KW_VOID, FTOK_RPAREN, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_RPAREN, FTOK_SEMI, FTOK_RBRACE },
+          { 0, 1, 1, 0, 0, 1, 0 } },
+        // Names of more than sixteen bytes that differ in their last, and a name that is another's end.
+        { "#define a_name_of_more_than_16_bytes_1 1\n#define a_name_of_more_than_16_bytes_2 2\n",
+          "a_name_of_more_than_16_bytes_2 a_name_of_more_than_16_bytes_1 a_name_of_more_than_16_bytes_3", false, false, 3,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_IDENT }, { 2, 1, 0 } },
+        { "#define ABC_DEF 1\n#define DEF 2\n#define F 3\n", "DEF ABC_DEF EF F BC_DEF", false, false, 5,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_IDENT, FTOK_INT_LIT, FTOK_IDENT }, { 2, 1, 0, 3, 0 } },
+        // A function-like macro's name without a call, empty bodies, and a string that holds a comment's start.
+        { "#define F(x) x\n", "int F;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        { "#define E\n#define E2 \n#define U \"http://x\"\n", "E E2 U x", false, false, 2, { FTOK_STR_LIT, FTOK_IDENT }, { 0 } },
+        // `#  define` and a tab after it wait as `#define` and a space do.
+        { "#  define A 1\n#\tdefine\tB\t2\n# define  C(x)  x\n", "A B C(3)", false, false, 3, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 1, 2, 3 } },
+        // What the full pipeline diagnoses in a definition leaves where the macro is defined, used or not.
+        { "#define A 1\n#define BAD(x) #y\n", "A", true, true, 0, { 0 }, { 0 } },
+        { "#define A 1\n#define F(a, a) a\n", "A", true, true, 0, { 0 }, { 0 } },
+        { "#define A 1\n#define X+1\n", "A", true, true, 0, { 0 }, { 0 } },
+        { "#define A 1\n#define X ## y\n", "A", true, true, 0, { 0 }, { 0 } },
+        { "#define A 1\n#define X \"abc\n", "A", true, true, 0, { 0 }, { 0 } },
+        { "#define A 1\n#define X __VA_OPT__\n", "A", true, true, 0, { 0 }, { 0 } },
+    };
+    enum { capacity = 64, buffer_size = 2048 };
+    uint8_t kinds[capacity];
+    uint32_t data[capacity];
+    char predefines[buffer_size];
+    char text[buffer_size];
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        const CDirectWaitingCase* const c = cases + i;
+        const uint32_t text_length = (uint32_t)snprintf(text, buffer_size, "%s%200s", c->text, "");
+        for (uint32_t layout = 0; ok && layout < 4u; layout += 1)
+        {
+            const bool waits = (layout & 1u) != 0;
+            const uint32_t predefines_length = (uint32_t)snprintf(predefines, buffer_size, "%s%*s", c->predefines, waits ? 200 : 0, "");
+            const bool leaves = waits ? c->leaves : c->read_leaves;
+            uint32_t count = 0;
+            const bool taken = c_direct_test_tokens_mode(text, text_length, kinds, data, capacity, &count, true,
+                                                         (CDirectTestMode){ .main_text = (layout & 2u) != 0, .predefines = predefines, .predefines_length = predefines_length });
+            ok = taken == !leaves && (leaves || count == c->count);
+            for (uint32_t t = 0; ok && !leaves && t < count && t < 12u; t += 1)
+            {
+                const bool valued = kinds[t] == FTOK_INT_LIT || kinds[t] == FTOK_LPAREN;
+                ok = kinds[t] == c->kinds[t] && (!valued || data[t] == c->values[t]);
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: waiting definitions: case %u (%.40s | %.40s), the predefines %s, the text %s: %u tokens%s\n", i, c->predefines, c->text,
+                        waits ? "wait" : "are read", (layout & 2u) != 0 ? "the main file's" : "a file's before it", count, taken ? "" : ", left");
+            }
+        }
+    }
+
+    // 3,000 definitions, through the index's growths: the predefines', and a file's before the main one. Each fifth is
+    // used, in another order, and a name none defines stays a name.
+    enum { definitions = 3000, many_size = 96 * 1024, many_capacity = 1024 };
+    char* const many = (char*)malloc(many_size);
+    char* const uses = (char*)malloc(many_size);
+    uint8_t* const many_kinds = (uint8_t*)malloc(many_capacity);
+    uint32_t* const many_data = (uint32_t*)malloc(many_capacity * sizeof(uint32_t));
+    ok = ok && many != NULL && uses != NULL && many_kinds != NULL && many_data != NULL;
+    if (ok)
+    {
+        uint32_t length = 0;
+        for (uint32_t i = 0; i < definitions; i += 1)
+        {
+            length += (uint32_t)snprintf(many + length, many_size - length, i % 3u == 0 ? "#define P%u %u\n" : i % 3u == 1 ? "#define a_long_name_of_a_macro_%u (%u)\n" : "#define F%u(x) %u\n", i, i);
+        }
+        const uint32_t defined_length = length;
+        uint32_t uses_length = 0;
+        uint32_t used = 0;
+        for (uint32_t k = 0; k < definitions / 5u; k += 1)
+        {
+            const uint32_t i = (k * 7u % (definitions / 5u)) * 5u;
+            uses_length += (uint32_t)snprintf(uses + uses_length, many_size - uses_length, i % 3u == 0 ? "P%u\n" : i % 3u == 1 ? "a_long_name_of_a_macro_%u\n" : "F%u(0)\n", i);
+            used += 1u;
+        }
+        uses_length += (uint32_t)snprintf(uses + uses_length, many_size - uses_length, "P%u%200s", definitions, "");
+        for (uint32_t mode = 0; ok && mode < 2u; mode += 1)
+        {
+            uint32_t count = 0;
+            uint32_t run_length = uses_length;
+            const char* run = uses;
+            CDirectTestMode test_mode = { 0 };
+            if (mode == 0)
+            {
+                // (The predefines' lines, then blanks: none of the lines is the buffer's last bytes'.)
+                length = defined_length + (uint32_t)snprintf(many + defined_length, many_size - defined_length, "%200s", "");
+                test_mode.predefines = many;
+                test_mode.predefines_length = length;
+            }
+            else
+            {
+                memcpy(many + defined_length, uses, uses_length);
+                run = many;
+                run_length = defined_length + uses_length;
+            }
+            ok = c_direct_test_tokens_mode(run, run_length, many_kinds, many_data, many_capacity, &count, true, test_mode);
+            // A name's use is its number (a parenthesized one's has its parentheses), then the name none defines.
+            uint32_t at = 0;
+            for (uint32_t k = 0; ok && k < used; k += 1)
+            {
+                const uint32_t i = (k * 7u % (definitions / 5u)) * 5u;
+                const bool grouped = i % 3u == 1u;
+                ok = at + (grouped ? 3u : 1u) <= count && (!grouped || (many_kinds[at] == FTOK_LPAREN && many_kinds[at + 2u] == FTOK_RPAREN)) &&
+                     many_kinds[at + (grouped ? 1u : 0u)] == FTOK_INT_LIT && many_data[at + (grouped ? 1u : 0u)] == i;
+                at += grouped ? 3u : 1u;
+            }
+            ok = ok && at + 1u == count && many_kinds[at] == FTOK_IDENT;
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: waiting definitions: %u definitions, %s: %u tokens, %u compared\n", (uint32_t)definitions,
+                        mode == 0 ? "the predefines'" : "a file's", count, at);
+            }
+        }
+    }
+
+    // Directive lines closer than a block's sixteenth: 32 null directives a block, a list's worth and more of them in a
+    // step, and a definition among them.
+    if (ok)
+    {
+        enum { nulls = 6000 };
+        uint32_t length = 0;
+        for (uint32_t i = 0; i < nulls; i += 1)
+        {
+            length += (uint32_t)snprintf(many + length, many_size - length, i == nulls / 2u ? "#define DENSE 9\n" : "#\n");
+        }
+        length += (uint32_t)snprintf(many + length, many_size - length, "DENSE __LINE__%200s", "");
+        static const uint32_t steps[] = { 0, 1, 3 };
+        for (uint32_t s = 0; ok && s < 2u * sizeof(steps) / sizeof(steps[0]); s += 1)
+        {
+            uint32_t count = 0;
+            ok = c_direct_test_tokens_mode(many, length, many_kinds, many_data, many_capacity, &count, true,
+                                           (CDirectTestMode){ .scan_step = steps[s / 2u], .main_text = (s & 1u) != 0 }) &&
+                 count == 2u && many_kinds[0] == FTOK_INT_LIT && many_data[0] == 9u && many_kinds[1] == FTOK_INT_LIT && many_data[1] == nulls + 1u;
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: waiting definitions: %u directive lines, %u blocks a step: %u tokens\n", (uint32_t)nulls, steps[s / 2u], count);
+            }
+        }
+    }
+    free(many);
+    free(uses);
+    free(many_kinds);
+    free(many_data);
+    return ok;
+}
+
 static bool c_direct_test_lexer(void)
 {
     enum { capacity = 1024, buffer_size = 65536 };
@@ -7204,6 +7411,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL directive lines read where they stand\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_waiting())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL definitions that wait for their names\n");
         failed += 1u;
     }
 
