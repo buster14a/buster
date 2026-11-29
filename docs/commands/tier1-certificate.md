@@ -68,8 +68,9 @@ requirements. [Command index](README.md).
   register and row, then corrupts the owner, predecessor store and supplied
   assertions, with and without a frame pointer and through both emitter paths;
   it also combines a carried row with a by-value aggregate call. `test-tier1-emit`
-  also requires zero repeat stores for a single earlier
-  predecessor, while joins and backward-layout predecessors still store.
+  also requires zero repeat stores for a single earlier predecessor, a join
+  and a later predecessor, and in a loop whose header calls, whose entry
+  stores the rows instead (#2610).
   Its aggregate-copy regression (#1816) runs the real emitter and decoder with
   a rematerialized address, 16 bytes from rsp and at rsp itself (rsp's
   register copy, #3149), and dead, live, owed, expired, spilled or relocated
