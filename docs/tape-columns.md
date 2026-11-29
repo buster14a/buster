@@ -9,8 +9,11 @@ as far as the measurements that decide it ([#3743](https://github.com/buster14a/
 - **Stamping** (code for a shape, here a template learned from the generator's own output) reaches the statements
   whose exact like has been seen: 16.5% of the generator's cycles. Looking every statement up costs as much.
 - **Ordering** (the unchanged generator, statements sorted so that like follows like) is the part that works: 30
-  to 36% fewer cycles on the statements that are 56% of the generator's work, half their mispredictions gone. The
-  passes that sort and put back cost about what that saves.
+  to 36% fewer cycles on the statements that are 56% of the generator's work, half their mispredictions gone. An
+  order that keeps most of that is cheap to produce (a statement's first eight token kinds, sorted in batches of
+  2,048 to 8,192 statements: 21 to 30 cycles a statement). The design around it, emulated whole in the generator,
+  comes to **32.1 M cycles for today's 31.9 M**: compiling a statement away from its place costs what the order
+  saves.
 - Neither is near the factor of two the test asked for. Two findings outlast the design: a misprediction in the
   generator is worth **46 to 52 cycles**, not 18, so mispredictions are about 20 M of its 32 M cycles; and the
   dispatch experiment's 0.27 to 0.30 mispredictions a token is a floor for statements **in source order** only.
@@ -32,7 +35,8 @@ A compile by columns, not rows:
 5. **Gather.** The code in source order, and what depends on a statement's place filled in: jump links, calls of
    functions already written, the relocations' offsets.
 
-The tape generator keeps no register state from one statement to the next, which is what makes a statement a unit.
+The tape generator keeps no register state from one statement to the next, which is what makes a statement a unit
+(but for a register it leaves taken after one rare shape, [found below](#a-cheap-order-and-a-statements-place)).
 The test the brief set: project the whole compile from the stages' measured costs, and build the path only if the
 generator comes out about twice as fast, since [the budget](tape-path.md#what-several-gbs-means) gives the
 generator 12 M of a compile's 28 M cycles and it takes 32 M today.
@@ -47,6 +51,8 @@ generator 12 M of a compile's 28 M cycles and it takes 32 M today.
 | 1. classify | ends 0.24 to 0.27 cycles a token; a shape's key and lookup 11 cycles a statement; a semantic key 2.4 to 3.3 cycles a token for its words and 14 to 18 a statement for its hash and lookup; a sort by the first eight kinds 56 a statement | 1.2 M cycles to class by kinds, 3.5 to 4.8 M for keys a template can be trusted on, 5.0 M to sort |
 | 2. stamp | grouped: 24 to 40 cycles and 0.01 to 0.44 mispredictions a statement; in source order 135 to 143 and 1.6 to 1.7; the generator on the same statements 139 to 441 and 1.5 to 5.3 | grouping does what was hoped, on statements that cost little |
 | 2. order alone | the generator on `sqlite3.c`'s own 34,804 expression statements and conditions: 17.96 M cycles where they stand, 16.44 M side by side in source order, **11.56 M sorted by shape**, 19.69 M shuffled; the same instructions | like after like is worth 30 to 36% with no code written for any shape |
+| 2. a cheap order | by the first eight kinds inside runs of 2,048 statements: 12.88 M (by every kind 12.76 M, by four kinds 13.69 M; runs of 256: 13.86 M, of 8,192: 12.27 M); the sort 21 to 30 cycles a statement | the order is worth 4 to 5.7 M on these statements and costs 0.7 to 1.1 M to produce |
+| 2. a statement's place | emulated in the generator: the statement loop with these statements set aside 17.3 M (70 to 105 cycles for each of them), the sort 0.9 M, the second pass 13.2 M, the link 0.65 M: **32.1 M** for 31.9 M; the second pass in source order 17.0 M | compiling a statement away from its place costs 2.5 M before any order, and the order buys that back |
 | 3. resolve | declarations, scopes and parameters are 9.3 M cycles of today's generator (29%); a column of bindings is 1.8 cycles a token more | the ordered part is a third of the work and stays |
 | 4. gather | 46 to 77 cycles and 1.1 to 1.7 mispredictions a statement from fragments; a template can go straight to its place (36 to 60 cycles), general code cannot | the fragments' way gives back mispredictions that grouping took |
 | 5. projection | stamping as built: 32.3 to 33.4 M for 31.9; ordering as built: 34.8 M; each with its passes as lean as they could be made: 30.2 and 27.8 to 29.4 M | 0.92 to 1.15 times, against the 2 the brief asked for |
@@ -231,6 +237,123 @@ own turns of the statement loop by the marks, one compile a process:
   420 K mispredictions are 20 M of its 32 M cycles and its 68.7 M instructions the other 12 M: **the generator at
   its budget is the generator without its mispredictions.**
 
+## A cheap order, and a statement's place
+
+The section above leaves one way open: the unchanged generator on its statements in an order that costs little to
+produce. Three questions, in the order they were measured: how short a key and how small a batch keep the gain;
+what producing that order costs; and what it costs to compile a statement away from its place, which every order
+but the source's needs.
+
+**How short a key, how small a batch.** The dispatch program over the 34,804 statements' 355,020 tokens, the sort
+kept inside runs of the source order and the key cut to a statement's first kinds (`mkorders.py`), mispredictions
+a token:
+
+| source order | inside each function | runs of 64 | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | the whole unit |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.454 | 0.353 | 0.340 | 0.278 | 0.250 | 0.226 | 0.204 | 0.186 | 0.169 | 0.152 | 0.132 |
+
+| key: the first | 1 kind | 2 | 3 | 4 | 6 | 8 | every kind |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| runs of 2,048 | 0.384 | 0.346 | 0.316 | 0.274 | 0.229 | 0.213 | 0.204 |
+| runs of 8,192 | 0.381 | 0.340 | 0.306 | 0.260 | 0.206 | 0.183 | 0.169 |
+
+and the generator itself, unchanged, on `reorder.py`'s units in those orders (the statements' own turns by the
+marks, one compile a process):
+
+| the same 34,804 statements | cycles | mispredicted | expression statements | `if` heads |
+| --- | ---: | ---: | ---: | ---: |
+| where they stand in `sqlite3.c` | 17.96 M | 255.3 K | 12.43 M | 5.53 M |
+| side by side, source order | 16.25 M | 222.3 K | 11.21 M | 5.05 M |
+| sorted inside each function | 15.02 M | 196.2 K | 10.36 M | 4.66 M |
+| inside runs of 256 | 13.86 M | 175.4 K | 9.59 M | 4.27 M |
+| inside runs of 512 | 13.52 M | 166.3 K | 9.36 M | 4.16 M |
+| runs of 2,048, by the first 2 kinds | 14.65 M | 193.6 K | 10.02 M | 4.63 M |
+| runs of 2,048, by the first 4 kinds | 13.69 M | 172.9 K | 9.52 M | 4.17 M |
+| runs of 2,048, by the first 8 kinds | 12.88 M | 153.8 K | 8.94 M | 3.94 M |
+| runs of 2,048, by every kind | 12.76 M | 150.6 K | 8.84 M | 3.93 M |
+| runs of 8,192, by every kind | 12.27 M | 135.8 K | 8.47 M | 3.80 M |
+| the whole unit, by every kind | 11.46 M | 115.3 K | 7.85 M | 3.62 M |
+
+- **Eight kinds are the key.** In runs of 2,048 they keep 5.08 M of the 5.20 M cycles that every kind takes off
+  where the statements stand; four kinds keep 4.27 M, two 3.31 M. Eight kinds are one 8-byte load.
+- **The batch matters more than the key.** Runs of 256 keep 4.10 M, of 2,048 5.20 M, of 8,192 5.69 M, the whole
+  unit 6.50 M. A function is too small a batch: half of these statements are in functions with 37 or more of them
+  but the median function has 6, and sorting inside each keeps 2.94 M, of which 1.71 M is standing side by side
+  at all.
+- Expression statements and `if` heads gain alike.
+
+**Compiling a statement away from its place.** The structure that asks least keeps today's statement loop as the
+one pass in source order, since it is what knows scopes, declarations and control flow, and takes from it only the
+statements that can wait:
+
+1. **The defer step.** At an expression statement or an `if` head whose end is within 64 tokens and which holds no
+   brace and no record's or enum's keyword, the loop writes no code. One 64-byte compare finds the `;` (for a
+   head, its closing parenthesis: the first whose count equals the opening ones' before it). The step records the
+   statement (its first token, the code's offset, the frame's depth, its function), its key (the first eight
+   kinds through a 128-entry table to six bits each, packed by `pext`), and **the binding of each of its names as
+   it is now**, the names compressed out of the tokens by `vpcompressd`: by the time the statement is compiled
+   the bindings' table holds another function's locals.
+2. **The flush**, at a function's end once enough statements wait. A radix sort of the keys. **The second pass**:
+   the generator's own expression compiler on each statement in key order, a name read from the snapshot, the
+   code written to a span of its own. **The link**: the code's growth before each hole; every jump of the first
+   pass moved by the growth between its field and its target; the first pass's code and the fragments gathered
+   into the final code; the relocations' and the fixups' offsets, the functions' places and their frames.
+
+That was emulated in a copy of the generator's sources (`defer/col_defer.c` in the record; `defer/patch.py` has
+its hooks). The defer step, the sort and the second pass are the real work on the real tokens: 24,132 expression
+statements and 10,788 `if` heads are set aside (93 and 176 stay), 346,605 tokens and 110,802 names, and each of
+the 34,920 fragments is exactly as long as the same statement's code in the unchanged compile; together they are
+669,912 of `.text`'s 960,278 bytes. The link does the real amount of work over the real counts but not to a valid
+object (the first pass still patches its jumps as if nothing were missing), so the emulation measures time and its
+output is not a program. The generator alone on the stream, one compile a process, 32 processes a row:
+
+| | M cycles | first pass | sort | second pass | link | mispredicted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| today's generator | 31.88 | | | | | 425.4 K |
+| the emulation's build, nothing set aside | 32.40 | | | | | 427.2 K |
+| statements set aside and never compiled | 16.97 | 16.97 | | | | 199.0 K |
+| batches of 2,048, the second pass in source order | 34.50 | 17.06 | | 16.86 | 0.59 | 444.4 K |
+| batches of 2,048, in key order | 33.82 | 17.16 | 1.31 | 14.75 | 0.61 | 372.3 K |
+| the same, the tokens asked for four statements ahead | 32.65 | 17.12 | 1.30 | 13.63 | 0.60 | 371.7 K |
+| the same, the key sorted in four 12-bit passes | 32.37 | 17.09 | 1.06 | 13.64 | 0.59 | 370.2 K |
+| **batches of 8,192, the same** | **32.12** | 17.32 | 0.91 | 13.24 | 0.65 | 353.8 K |
+| batches of 8,192, the second pass in source order | 34.96 | 17.33 | | 17.02 | 0.61 | 442.6 K |
+
+And the 34,920 statements' ledger (the first two lines by the marks, in the emulation's build):
+
+| | M cycles | a statement |
+| --- | ---: | ---: |
+| compiled in place | 17.95 | 514 cycles, 7.2 mispredictions |
+| set aside: the statement loop's turn with the defer step | 2.81 | 70 an expression statement (125 instructions, 0.77 mispredictions), 105 an `if` head (211, 0.94) |
+| the sort | 0.74 to 1.26 | 21 to 36 |
+| the second pass, source order | 17.02 | 487 |
+| the second pass, key order | 13.24 to 13.64 | 379 to 391 |
+| the link | 0.59 to 0.65 | 17 to 19 |
+
+- **The order is cheap to produce.** Six 8-bit passes over the keys take 36 cycles a statement; the whole key in
+  four 12-bit passes 26 to 30; the first four kinds exactly and a 12-bit hash of the key, three passes, 21 to 24,
+  for a second pass 0.22 M dearer; two kinds and the hash, 14 to 16, and 0.66 M dearer. So 0.9 M buys 3.4 M
+  (batches of 2,048) to 3.8 M (8,192) of the second pass.
+- **The place is what costs.** Set aside and compiled later *in source order*, the statements cost 2.81 + 17.02 +
+  0.61 = 20.4 M for 17.95 M in place: 2.5 M more. The statement loop still meets every one of them in source
+  order, and its turn for one still mispredicts 0.77 to 0.94 times (its jump on the statement's first token, the
+  test for a typedef's name, the step's loop over a long statement) and runs 125 to 211 instructions; the second
+  pass in source order is only 0.9 M cheaper than the statements were in place with their turns. The order then
+  takes 3.8 M off the second pass for a sort of 0.9 M: **0.2 M over today's generator, 0.3 M under the same build
+  with nothing set aside.** It trades 72 K mispredictions for 13 M instructions.
+- **What the rounds changed.** The names' index by token kept to a batch's tokens, not the unit's: 0.66 M of the
+  first pass. The second pass asking for a statement's tokens, names and function four statements ahead (it knows
+  its order): 1.1 M, since in key order the tokens are read from all over the batch. A larger batch has fewer
+  mispredictions (350 K at 16,384) and a larger working set; 4,096 to 8,192 statements is the best.
+- **What it could reach.** With the step's instructions halved and the hooks' own tests gone, about 31.4 M: 1.5%
+  under today's generator, for a second pass, a link, loops' back jumps that can no longer be short where a hole
+  lies inside the loop, and relocations out of source order. That is not worth building.
+- **A register that stays taken.** In the hashed orders three fragments came out a byte shorter than in place. The
+  generator leaves a temporary's register marked taken after a statement like
+  `x = n > 4 ? (n - 4) / 2 : (n - 1) / 3;` (a conditional whose arms divide; four statements of `sqlite3.c`)
+  until the function ends: in place too, the statement after it loads into `rcx` where it would have used `r8`.
+  The code is correct; the function has one register fewer from there.
+
 ## 3. Resolve
 
 By the timed marks, what resolve would have to do is in today's generator already: file scope 4.38 M, a function's
@@ -285,13 +408,15 @@ Against the generator alone, 31.9 M cycles (in a whole compile it is half of the
 | every repeat of a shape by kinds free (code written for each of 2,867 shapes) | 17.3 to 19.6 | 1.63 to 1.84 |
 | **ordering, as measured**: the ends 0.18, the sort 4.97, the bindings' column 1.28, the 47,509 statements with code gathered from fragments at 61 cycles 2.9; less the 6.40 that sorted order takes off the expression statements and conditions | 34.8 | 0.92 |
 | ordering, lean: a sort at a quarter of that, a gather without its test at 25 cycles | 29.4 | 1.09 |
+| **ordering, emulated whole in the generator** ([above](#a-cheap-order-and-a-statements-place)): the first pass 17.3, the sort 0.9, the second pass 13.2, the link 0.65 | 32.1 | 0.99 |
 | the same, if the returns, the initializers and the loops' heads (4.4 M) gain as the expression statements do | 27.8 | 1.15 |
 | ordering's ceiling, nothing added | 23.9 to 25.5 | 1.25 to 1.33 |
 
 (The ranges of the fifth and sixth rows: with and without the 2.29 M of the statements that make no code, which are
 among the repeats and are resolve's. The last row's: with and without the 4.4 M.) Against the compile: 69.7 M
 cycles today, 0.75 GB/s; the best lean row is 65.6 M, 0.80 GB/s; the budget is 28 M. **No row reaches the factor of
-two**, and the rows a compiler could be built to are 0.92 to 1.15.
+two**, and the rows a compiler could be built to are 0.92 to 1.15. The lean rows are estimates from the passes'
+separate costs; the row emulated whole is the one that was run, and it is 0.99.
 
 ## Below the statement
 
@@ -332,7 +457,8 @@ turn 11%, names of globals and functions 11%. There is no column in that to take
   quarter of a cycle a token to find statements, 30 cycles to stamp one with the tape generator's bytes exactly,
   a generator a third cheaper where like follows like. `sqlite3.c` does not have the shape for the first (a
   statement with an exact like is a short one that the generator already compiles for 140 to 310 cycles), and the
-  second costs in sorting, in the column and in gathering what it saves in mispredictions.
+  second, with an order that costs little, gives back in setting statements aside and compiling them from another
+  place what it saves in mispredictions.
 - **The generator's cycles are its mispredictions.** About 20 M of 32 M at what an avoided one measures, and its
   instructions about 12 M, which is its budget. The rounds that cut instructions at 2 to 5% a table were cutting
   the smaller part. Each test of the generator that follows no pattern is worth some 50 cycles a misprediction
@@ -341,11 +467,12 @@ turn 11%, names of globals and functions 11%. There is no column in that to take
   `tape_cc_load_into`'s test of the operand's kind (23 K), the reduction's switch (19 K), the statement end's
   (14 K) would be about 4 M cycles between them, with no reordering of anything.
 - **Source order is not a law.** The 0.27 to 0.30 floor came from one order of the tokens; the same dispatch over
-  the same statements sorted has a quarter of source order's mispredictions. A compiler that could take its statements in the order it liked, cheaply,
-  would have the generator at 24 to 26 M. The cost here is that C binds names in source order and code has a
-  place: the column, the sort and the gather are 4 to 9 M. Whoever finds an order that is nearly free to produce
-  (the front already sees every statement's tokens before the generator does) has the largest thing left in the
-  generator; this page does not have it.
+  the same statements sorted has a quarter of source order's mispredictions. A compiler that could take its
+  statements in the order it liked, cheaply, would have the generator at 24 to 26 M. The order itself turned out
+  not to be the cost: a key of eight kinds and a radix sort are under 1 M. The cost is that C binds names in
+  source order and code has a place. The statement loop still meets every statement in source order and
+  mispredicts on it there, and the same statements compiled from another place in source order cost what they did
+  in place, so the order's 3.8 M buys back the detour and no more: 32.1 M for 31.9 M.
 - **The goal.** With the generator at this page's best row and the front at the tape path's document's listed
   4 to 7 M less, a compile stays near 58 to 62 M cycles, 0.85 to 0.90 GB/s. The reading of
   [the tape path's document](tape-path.md#what-is-left-to-take-out), about 1 GB/s on one core for this file,
