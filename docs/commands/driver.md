@@ -19,7 +19,7 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--tape` (and `BUSTER_TAPE` set to anything but `0`) sending a plain `-c` first to [the tape path](tape.md) (`c_tape.c`, tested by `./build/compiler test-tape`, #3743), which hands a unit it leaves to the direct path, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
   lowering every definition, referenced or not (#129's test option; `-c` and
@@ -481,24 +481,33 @@ it can't read, a conditional it can't judge and a statement an empty macro may
 start leave; a system header's loop and `-w` stay quiet. On the 9700X it adds
 42 K instructions to `sqlite3.c`'s 212 M, all in those 20 reads.
 
-A skipped group's text is passed 64 bytes at a time (`fast_pp_skip_inactive_in`),
-and a line splice there joins its lines as the full pipeline's reading does: a
-`#` after a splice starts a directive only where its line held nothing but
-blanks (or comments) before it, so `int x \` then `#else` is no directive and a
-lone `\` then `#else` is one, with `\r\n` and blanks between the backslash and
-its newline too. Its masks read it as a line's end; only where that would
-misread the line's first character (the text after the splice is a `#`, a
-comment or a backslash, or the splice or its blanks reach the block's end) is
-the splice an event, decided as a comment, a blank. A splice inside or right
-after a skipped directive's name, or between its `#` and its name, leaves where
-the name it makes is another conditional (`#el\` then `se`, `#\` then `endif`),
-and so does a UCN's backslash there. The blocks with no event take an inner
-loop of their own, so that the decisions' code and calls don't take its
-registers: sqlite3.c's skips went from 8.16 M instructions to 7.44 M on the
-9700X with the splices read. A block comment between a skipped directive's `#`
-and its name leaves where a conditional's name follows it (`#/**/else`): `/`
-has a character class of its own, so the name test that each skipped
-directive makes already takes it, and the comment is read in a cold helper.
+A skipped group is a walk along the list of directive lines that the front's
+first pass leaves ([#3703](https://github.com/buster14a/buster/issues/3703)'s
+step 3; `fast_pp_skip_group`, `FastScan`): the scan reads the text 64 bytes a
+block and settles where comments and literals are and which `#` are the first
+of their lines, and the walk reads nothing of the group but each directive's
+name. A line splice joins its lines as the full pipeline's reading does: a `#`
+after a splice starts a directive only where its line held nothing but blanks
+(or comments) before it, so `int x \` then `#else` is no directive and a lone
+`\` then `#else` is one, with `\r\n` and blanks between the backslash and its
+newline too (the list takes a backslash right before the newline; the walk
+checks the line before a `#` for the splices with blanks). A literal that a
+splice carries on hides its next line (a comment's start there is none). A
+splice inside or right after a skipped conditional's name, or between its `#`
+and its name, leaves where the name it makes is another conditional (`#el\`
+then `se`, `#\` then `endif`), and so do a UCN's backslash outside comments
+and literals, a raw string literal and a block comment between a `#` and a
+conditional's name (`#/**/else`). A directive whose name starts with another
+letter than `i` or `e` is no conditional and is passed by that letter. C23: an
+apostrophe after a name's or a number's character that may be a digit
+separator leaves only where the rest of its line holds what one of the two
+readings hides in a literal (a comment's start, a UCN, a raw string's quote).
+
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
 
 A list's separators and closers are the full pipeline's (#3601). A sweep that
 deleted or duplicated one token at a time in the 515 C files under `tests/`
@@ -521,6 +530,19 @@ static object it lengthens lost its elements on main's direct path (a 4-byte
 object where the full pipeline writes 12). Run again on this change, the
 sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
 #3601 lists them.
+
+A line's first `#` among a function-like macro call's arguments starts a
+directive there (#3717). C leaves it undefined; the full pipeline acts on it
+before the call ends, or refuses it (`#include`, `#pragma`, `#embed`), so the
+unit leaves. The parentheses' skipper of a body that names no parameter
+(`testcase`, `assert` under `NDEBUG`) gives up at any `#`, and the expansion
+engine's reader of the arguments refuses one that starts a line. A window ends
+at such a `#`, so the window's bulk arguments never hold one, and the identity
+wrapper (`ALWAYS(x)`, whose `(x)` the window gives) is taken only where the
+window holds its `)`. Before, an unused or stringified argument read the
+directive as tokens and a wrapper's acted on it mid-call, each a different
+object from the full pipeline's (#3703's spine census found it; no corpus unit
+has such a call).
 
 `./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
 DIRECTORY...` compiles every C file under the directories with this

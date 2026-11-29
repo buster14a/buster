@@ -385,10 +385,8 @@ patterns are:
   `ECMP`), not every state's `FCOND`, which would take them to 1032. A floating
   `==` or `!=`'s class is `FCMP_EQ` unless the select that reads it, directly or
   through its copy (its last user), recurs (`tier1_burs_equality`): then it is
-  the REG leaf's, and the select tests munch's truth value, as
-  `tier1_select_candidates` makes no fused candidate of such a select; both
-  paths ask the same walk of the same select, the classifiers' scalar rare
-  case. The tables have 1018 of their 1024 states (main's 1006).
+  the direct production. The select tests the materialized truth value.
+  The classifier and candidate generator use the same recurrence check.
   `test-tier1-select` runs the rule's records natively for each condition,
   precision and select width, with the comparison's operands in two registers
   or one and the destination its own, the chosen value's, the other value's or
@@ -406,11 +404,9 @@ patterns are:
   keeps, and runs them natively; and a loop of each predicate's select whose
   accumulator recurs through an addition (directly or through another phi),
   through phis alone or only through its result, where `==` and `!=` fuse but
-  for the first and maximal munch's cover chooses the same.
-  `tests/ir/float-selects.ir` and `float-select-loops.ir` are among the
-  grammar's twin fixtures (main's grammar took munch's fallback for one of the
-  first's selects), which must take no fallback; a fused select's candidate
-  must cost its pattern's 3 or 4. The driver's pattern test requires `ucomis` and a
+  for the first. The fixtures `tests/ir/float-selects.ir` and
+  `float-select-loops.ir` check the selected encodings. A fused select's
+  candidate must cost its pattern's 3 or 4. The driver's pattern test requires `ucomis` and a
   `cmov` or jump of its flags, no `setcc`, in four C selects of ordered
   comparisons, a parity `cmov` in three of `==` and `!=` (a loop's sum and a
   running last match among them), and the truth value in a conditional scale
@@ -465,9 +461,8 @@ patterns are:
   `pxor`, at every target. Two constants (`k_fsel`'s 3.0 and 1.0) are
   each their own `FLOAT_CONSTANT` and blended: their bits selected in general
   registers by a `cmov` and one `movq` would need a second general register,
-  which no rule has but the scratch one. Grammar-wise the select is the REG
-  leaf's (`tier1_burs_classify` takes integer selects alone), so both paths
-  take munch's candidate, the folded one first by its fold. `test-tier1-select`
+  which no rule has but the scratch one. The grammar's `FLOAT_BLEND` production
+  selects the folded comparison when the condition can supply the lane mask. `test-tier1-select`
   runs both rules' records natively (`tier1_float_blend_test.c`): the blend at
   both widths and both conditions, the values in two registers or one and the
   destination its own, either value's or both's, past xmm7 too, by the lane
@@ -788,8 +783,8 @@ a value known to be 0 or 1 and the constant 0, is the condition's `and` with tha
 value, and one between the constant 1 and such a value its `or`: clang's
 integers for `c && x` and `c || y`, where a select is a `test` and a `cmov`.
 Where the condition is a comparison that only the select reads, #2676's `cmp`
-and `cmovCC` (above) folds it instead and wins munch's rank: it needs no
-`setcc` for the condition, one record fewer than the `and`.
+and `cmovCC` (above) fold it. This saves the `setcc` that the `and` form
+needs to materialize the condition.
 
 ### Proven upper bits (#1219)
 
@@ -1079,23 +1074,20 @@ uses. The passes are:
    single user past no barrier, whether an address's displacement fits 32 bits);
    and its visible children, those a pattern may fold (a tree child, a constant,
    or a frame object's address in its block or the entry block), any other operand
-   being the register leaf's state. A frame object's address, and an address
-   whose constant index or offset doesn't fit 32 bits, take the scalar rule;
+   being the register leaf's state. Frame objects and addresses outside the displacement range
+   retain the materialized base or index needed by their encoding;
 2. labels: each node's state, a table lookup on its operator and its children's
    representers; vector gathers visit one depth level at a time, every visible
    child at a lower one;
 3. rules: each node's rule for its goal, a statement's or a register's;
-4. patterns: the node's candidate of its rule's kind, which
-   `tier1_select_candidates`' walks fill (`tier1_burs_pick`). A node of an
-   operator the grammar doesn't cover (calls, phis, floating arithmetic, masks
-   and the rest) takes maximal munch's, made for every such node in the levels'
-   order, so that a node is refused at one place; the covered nodes' patterns are made as the walk below needs them. A rule whose candidate the walks didn't make (a
-   walk past `BUSTER_TIER1_SELECT_WALK`) takes munch's too.
+4. patterns: `tier1_select_candidates` fills the legal encodings for the root.
+   The goal rule selects among them, including walked addresses, comparisons,
+   conversions, branches, calls, masks and vector arithmetic. The selector checks
+   operations that can be unsupported in dependency order and constructs other
+   patterns as the emission walk needs them.
 
-The cover is the cheapest the grammar has for each tree, and the grammar has
-every candidate the generator makes for the operators it covers, so it is never
-costlier than munch's in the grammar's cost. That cost is each pattern's
-structural bound on its records, not the records the consumer writes: an
+The cover minimizes the grammar cost for each tree. Each pattern's cost is
+a structural bound on the number of records it can emit. An
 `add`, `and`, `or` or `xor` from memory costs 2, a `sub` 3 for its scratch
 copy, and an `imul` 3 with its immediate form's penalty. An addition of a load
 costs 2 both ways, as the load and a `lea` of two registers and as an `add` from
@@ -1118,8 +1110,8 @@ its 2,602 functions); on Lua 5.4.8's 34 sources with its Makefile's
 `-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX`, 76,475 against 76,681 (76,124
 against 76,332 without the two defines). "Remaining acceptance" below compares
 the vector path at two earlier heads (#1117's post-merge review).
-On Lua 5.4.8's 1,081 functions as `--tier1` plans them, 80,411 of 98,565 nodes
-take their rule's candidate and 42 munch's.
+In that earlier Lua 5.4.8 comparison, `--tier1` planned 1,081 functions.
+Of 98,565 nodes, 80,411 selected their rule's candidate and 42 used maximal munch.
 
 A reverse node pass then marks what the code computes:
 the nodes with an effect (stores, calls, terminators, volatile loads), the
@@ -1128,22 +1120,15 @@ or division the optimizer kept for the fault it may raise), and each value a
 marked node's chosen pattern reads. Every other node is covered, its users'
 patterns computing it themselves: a constant as an immediate, a load as a
 memory operand, an address as a displacement, a truth value's chain as a
-comparison, however deep their walks went (#140). A pattern's `fold_count` is
-only maximal munch's rank. An iterative pass publishes the effective-use CSR.
+comparison, however deep their walks went (#140). A pattern's `fold_count` counts the nodes it computes itself. An iterative pass publishes the effective-use CSR.
 There is no recursive tree walk or speculative input load.
 
-Maximal munch remains a separate test reference and the fallback outside the
-grammar. It ranks candidates by coverage and a switch's rule
-priority, independently of the BURS costs and tables. The tests execute its
-cover and the costed cover against the original IR, require the costed cover's
-estimate to be no higher than the reference's, and fold every costed cover the
-fixtures select into a digest frozen while both host paths still agreed
-(`BUSTER_TIER1_SELECT_TEST_PLAN_DIGEST`, #2924): a change to any cover shows there. Both algorithms
-prefer `lea` for multiplication by 3, 5 and 9, and a shift for a power of two
-under #1217's immediate-`imul` penalty. A division by a register ranks below
-every constant-divisor rule even when the constant has other uses and does not
-count among the folds, as the costed cover, whose `TIER1_RULE_DIVIDE` costs 8
-against the others' 1, 2, 5 and 7, always did.
+The IR fixtures freeze each node's ordered candidate rules and the index selected
+by the previous implementation. The selector tests also freeze the costs and
+effective uses of 5,957 full plans, execute the selected code against an
+independent IR interpreter, and check the structural cost against the emitted
+patterns. The floating select fixtures check fusion at loop recurrences.
+The constant-divisor fixtures include constants shared by two divisions.
 
 The current cost is a **structural upper bound on record count**, including
 possible copies and operand-overlap repairs. It is not a measured latency,
@@ -1990,9 +1975,9 @@ Some bodies keep their function on Tier 0, which then compiles it whole:
 
 ## Tests and benchmark
 
-`test-tier1-select` checks identical scalar/vector costed plans and emitted
-records, plus an independent maximal-munch reference. All three execute in a
-child process against the original IR. Its independent arithmetic/IR oracles cover
+`test-tier1-select` checks frozen plans and emitted records. Its execution
+fixtures compare the generated code against an interpreter of the original IR
+on 64 operand samples per function. Its arithmetic and IR oracles cover
 constant boundaries, aliasing registers, shifts, signed/unsigned comparisons,
 selects, addresses, exact memory access widths, volatile loads, intervening
 stores and multiply-used loads. Failure tests distinguish invalid IR,
@@ -2012,31 +1997,23 @@ every scale, among them pairs past it whose sum fits. On each function
 (`tier1_burs_check_function`) each visible child must be the node's own earlier
 operand, every node's state and rule must hold their equations, and every node
 of a class the grammar covers must have a candidate; the classes themselves the
-frozen plan digest checks. The same check
-runs on every function `test-tier1-pipeline` plans and every function
-`benchmark-tier1-select-source` selects, outside its time, where a difference
-fails the benchmark. `test-tier1-pipeline` also replans each function through
-the other host path and compares patterns, coverage, working costs and effective
-uses field by field. The independent maximal-munch reference builds children
-first, so its `costs` column contains complete subtree costs; the selector test
-checks those against the definition worked out from the function alone
-(`tier1_select_test_plan_costs`). Both production paths keep the previous costed
-path's lazy working costs: when a pattern is built before its children, their
-costs are left out. Nothing reads this column after the plan. There is no new
-subtree recomputation pass; historically that pass took selection on the frozen
-`sqlite3.c` from 222.9 core cycles per IR instruction to 241.3 on the 9700X
-(`Tier1SelectPlan`'s header).
+frozen plan digest checks. The repository IR fixtures also freeze each node's
+ordered candidate kinds and selected index. Each function contributes one
+ordered digest, so directory traversal order is immaterial.
+
+The grammar checks run on every function that `test-tier1-pipeline` plans.
+They also run outside the timed portion of `benchmark-tier1-select-source`.
+The pipeline compares the plans returned by the verifying and preverified
+entry points field by field, including coverage, costs and effective uses.
+The selector test checks that the plan's estimated cost sums the intrinsic
+costs of the retained patterns. Its working subtree costs include children
+already built when the parent was selected.
 
 `test-checker-driver` compiles the #1395 arithmetic, address and load-add-loop
-regressions through `--tier1` and `--tier1 --scalar` for the same baseline
-target, with and without rematerialization. Every fixture function must select
-through Tier 1, the complete object files must be byte-identical, and each
-linked object must print the independent Clang build's output. Baseline-host
-builds exercise the scalar production route; native builds exercise both kernel
-routes when their host supports the full vector path. A parameter-free leaf
-with four volatile loads isolates unrestricted register allocation from phi
-ordering. Both production allocators now use the same level-rule policy; the
-independent scan remains a test reference ([allocation guide](tier1-allocation.md)).
+regressions for the same target with and without rematerialization. The
+fixtures check complete object bytes and compare linked output with Clang.
+A parameter-free leaf with four volatile loads exercises unrestricted register
+allocation independently of phi ordering. [Allocation guide](tier1-allocation.md)
 
 `test-tier1-select --manifest` writes CSV with separate origins for actual
 `plan` emission, direct `expansion` fixtures and test `wrapper` records. Every
