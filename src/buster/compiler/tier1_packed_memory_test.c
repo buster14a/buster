@@ -303,7 +303,7 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
     {
         for (uint32_t operation = 0; operation < 10; operation += 1)
         {
-            for (uint32_t shape = 0; shape < (operation == 4 ? 9u : 7u); shape += 1)
+            for (uint32_t shape = 0; shape < (operation == 4 ? 10u : 7u); shape += 1)
             {
                 const bool convert = operation >= 6;
                 const bool fma = operation == 4 || operation == 5;
@@ -374,6 +374,11 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
                     if (observed != BUSTER_IR_NONE)
                     {
                         tier1_select_test_append(&function, &next, IR_STORE, IR_VOID, 3, observed, BUSTER_IR_NONE);
+                    }
+                    if (shape == 9)
+                    {
+                        // The unrolled loop's induction step sits between the FMA and its store back (#2829).
+                        tier1_select_test_append(&function, &next, IR_ADD, IR_I64, 4, 4, BUSTER_IR_NONE);
                     }
                     tier1_select_test_append(&function, &next, IR_STORE, IR_VOID, output_address, root, BUSTER_IR_NONE);
                     tier1_select_test_append(&function, &next, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);

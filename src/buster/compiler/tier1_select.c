@@ -5567,15 +5567,19 @@ static inline __attribute__((always_inline)) bool tier1_select_load_folds(const 
     return foldable;
 }
 
-// Recognize a packed FMA whose result the next node stores back to the address of its addend, as a vectorized
-// `y[i] += k * x[i]` does. The users column is the BURS labels' child storage by the time candidates are built, so
-// the store is looked for where the vectorizer and the unroller put it, right after the FMA.
+// Recognize a packed FMA whose result a later node of its block stores back to the address of its addend, as a vectorized
+// `y[i] += k * x[i]` does. The users column holds the BURS labels' children by the time candidates are built, so the
+// store is found by a walk to the FMA's one use, which stops at the block's end.
 static bool tier1_select_fma_updates_addend(const Tier1SelectForest* forest, uint32_t node, uint32_t addend)
 {
     const IrFunction* f = forest->function;
-    const uint32_t store = node + 1;
-    bool update = forest->uses[node] == 1 && f->op[addend] == IR_LOAD && tier1_select_tree_child(forest, node, addend) &&
-                  store < f->instruction_count && f->op[store] == IR_STORE && f->b[store] == node && forest->blocks[store] == forest->blocks[node];
+    bool update = forest->uses[node] == 1 && f->op[addend] == IR_LOAD && tier1_select_tree_child(forest, node, addend);
+    uint32_t store = BUSTER_IR_NONE;
+    for (uint32_t s = node + 1; update && store == BUSTER_IR_NONE && s < f->instruction_count && forest->blocks[s] == forest->blocks[node]; s += 1)
+    {
+        store = f->op[s] == IR_STORE && f->b[s] == node ? s : BUSTER_IR_NONE;
+    }
+    update = update && store != BUSTER_IR_NONE;
     if (update)
     {
         const uint32_t read = f->a[addend];
