@@ -2064,8 +2064,8 @@ static bool c_direct_test_directive_lines(void)
         { "", "#if 2 --1\n#endif\n", false, true, 0, { 0 }, { 0 } },
         // What the line's reader decides: a name that only starts as `defined` does, a builtin's, a macro of more
         // tokens than one, a function-like macro's call, a line comment that a splice carries on.
-        { "", "#define defines 1\n#define N 1 + 1\n#define G() 3\n#if defines == 1 && N == 2 && G() == 3 && __LINE__\n131\n#endif\n#if 1 // c \\\n + 1\n132\n#endif\n", false,
-          false, 2, { FTOK_INT_LIT, FTOK_INT_LIT }, { 131, 132 } },
+        { "", "#define defines 1\n#define N 1 + 1\n#define G() 3\n#if defines == 1\n131\n#endif\n#if N == 2\n132\n#endif\n#if G() == 3\n133\n#endif\n#if __LINE__\n134\n#endif\n"
+              "#if 1 // c \\\n + 1\n135\n#endif\n", false, false, 5, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 131, 132, 133, 134, 135 } },
         // What the full pipeline diagnoses in a condition leaves.
         { "", "#define defines 1\n#define ZERO 0\n#if defines ZERO\n#endif\n", false, true, 0, { 0 }, { 0 } },
         { "", "#define A 1\n#if defined(A x\n#endif\n", false, true, 0, { 0 }, { 0 } },
@@ -2348,6 +2348,9 @@ static bool c_direct_test_waiting(void)
         { "#define __STDC__ 1\n", "__STDC__", false, false, 1, { FTOK_INT_LIT }, { 1 } },
         { "#define __STDC__ 1\n", "#undef __STDC__\n", true, true, 0, { 0 }, { 0 } },
         { "#define __STDC__ 1\n", "#define __STDC__ 1\n", true, true, 0, { 0 }, { 0 } },
+        // (... and where its name is in the table already, and its line is read where it stands.)
+        { "#define Q 'a' __STDC__\n#define __STDC__ 1\n", "#undef __STDC__\n", true, true, 0, { 0 }, { 0 } },
+        { "#define Q 'a' __STDC__\n#define __STDC__ 1\n", "__STDC__", false, false, 1, { FTOK_INT_LIT }, { 1 } },
         // "##" in a body that waits.
         { "#define C64(c) c##L\n#define U32(c) c ## U\n", "C64(5) U32(6)", false, false, 2, { FTOK_INT_I64, FTOK_INT_U32 }, { 0 } },
         // glibc's assert's shape: the reduction where the cast's macro was defined before the macro, whichever of
@@ -2473,6 +2476,43 @@ static bool c_direct_test_waiting(void)
                         mode == 0 ? "the predefines'" : "a file's", count, at);
             }
         }
+    }
+
+    // Names the table has when their definitions come, 3,000 of them, so that some stand past their buckets' two
+    // slots: each is used, defined, asked about and used again, and none of the definitions waits.
+    if (ok)
+    {
+        uint32_t length = 0;
+        for (uint32_t i = 0; i < definitions; i += 1)
+        {
+            length += (uint32_t)snprintf(many + length, many_size - length, "k%u\n", i);
+        }
+        for (uint32_t i = 0; i < definitions; i += 1)
+        {
+            length += (uint32_t)snprintf(many + length, many_size - length, "#define k%u %u\n", i, i);
+        }
+        length += (uint32_t)snprintf(many + length, many_size - length, "#if defined(k%u) && defined(k%u) && !defined(k%u)\n", 7u, definitions - 1u, (uint32_t)definitions);
+        for (uint32_t i = 0; i < definitions; i += 97u)
+        {
+            length += (uint32_t)snprintf(many + length, many_size - length, "k%u\n", i);
+        }
+        length += (uint32_t)snprintf(many + length, many_size - length, "#endif\n%200s", "");
+        enum { known_capacity = 4096 };
+        uint8_t* const known_kinds = (uint8_t*)malloc(known_capacity);
+        uint32_t* const known_data = (uint32_t*)malloc(known_capacity * sizeof(uint32_t));
+        uint32_t count = 0;
+        ok = known_kinds != NULL && known_data != NULL && c_direct_test_tokens_mode(many, length, known_kinds, known_data, known_capacity, &count, true, (CDirectTestMode){ 0 }) &&
+             count == definitions + (definitions + 96u) / 97u;
+        for (uint32_t t = 0; ok && t < count; t += 1)
+        {
+            ok = t < definitions ? known_kinds[t] == FTOK_IDENT : known_kinds[t] == FTOK_INT_LIT && known_data[t] == (t - definitions) * 97u;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "test-direct: waiting definitions: %u names used before their definitions: %u tokens\n", (uint32_t)definitions, count);
+        }
+        free(known_kinds);
+        free(known_data);
     }
 
     // A condition that is a chain of operands, '!', "&&" and "||" has its value as its tokens come, and any other is
