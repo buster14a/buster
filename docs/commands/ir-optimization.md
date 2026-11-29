@@ -147,7 +147,8 @@ Each runs by the parser and the pass at six targets of every operation
 the IR has: at most 64, 32 and 16 bytes wide with masked moves, 64 bytes without
 them or masks from a general register, 64 bytes with them but no select of 32-
 or 64-bit lanes, and 64 bytes with them but no mask of 8 lanes or fewer from a
-general register (an AVX512F target without DQ's `kmovb`) (#2807). Its
+general register (an AVX512F target without DQ's `kmovb`) (#2807). The last two
+make the masked tail's mask by a shift rather than BMI2's `bzhi` (#3479). Its
 result and counts are folded into a frozen digest (#2924), and the kinds and the
 refusing kinds' scan are checked against their definitions. A fixture expects how
 many loops each width vectorizes, or its refusal's reason, and how many of them

@@ -136,6 +136,20 @@ loop is the remainder and the fallback. The vector loop's induction is lane
 0's, the original's type, stepping by the lanes to `start + vector_n` by the
 original's predicate.
 
+**The scalar loop's `int` index (#3479).** Without the vector loop, Tier 1's
+induction certificate (`tier1_select_ranges.c`) proves a signed 32-bit index
+that starts at 0 nonnegative. Its 64-bit address then reads the 32-bit
+register as it is, with no sign extension. The rewrite gives the scalar header
+one more incoming value, the vector loop's end, `start + trunc(vector_n)`, whose
+32 bits the certificate can't bound. The extension came back into the scalar
+loop with one more live value, and so did spills: at znver5, `clamp_i32`
+stored and reloaded `n` and reloaded `a` on every iteration. Where the
+induction is signed and 32 bits wide, starts at a constant in [0, INT32_MAX]
+and is tested with a nonnegative offset, the trip count, `bound - first`, is
+below 2^31. G ANDs it with `INT32_MAX`, and every vector end and the scalar
+loop's start from VX or TX with it where the start isn't 0. No value changes,
+and the certificate holds again.
+
 **The masked remainder (#2807).** Where the target makes the lanes' mask from
 a general register (`IrVectorizeTarget.mask`: Tier 1's `kmov` of the mask's
 bytes, `kmovb`, AVX512DQ's, for 8 lanes or fewer), has masked moves of each
@@ -154,7 +168,11 @@ inactive lanes would raise flags the scalar loop never raises. On this path, the
   otherwise.
 - Loops with range checks use the full-width entry test. G checks all addresses
   through the end of the trip before entering VB.
-- TM makes the mask, `(1 << remainder) - 1` at the mask's type. Under it come
+- TM makes the mask, `(1 << remainder) - 1` at the mask's type: `bzhi(~0,
+  remainder)` where the target has BMI2 (`IrVectorizeTarget.bzhi`, #3479), whose
+  count can be in any register. A shift takes its count in `cl` alone, which moved
+  the scalar loop's values out of `rcx` around the tail, and on the short calls'
+  path too. Under it come
   masked loads (zeros in the inactive lanes) and masked stores, and each
   reduction's update is selected by the mask, so that its inactive lanes keep
   the accumulator. A min/max's `lane_op` reads those zeros too, and the select

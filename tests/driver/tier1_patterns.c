@@ -796,6 +796,18 @@ __attribute__((noinline)) void patterns_construct_escape(patterns_u64x8* out, un
     *out = value;
 }
 
+// #3479: a vectorized loop over an int index, called with few elements. The prefix puts it in this Zen 5 unit. The
+// scalar loop that its short calls run must keep its index unextended and its values in registers, as it does without
+// the vector loop, and the masked tail's mask must take no shift by cl.
+__attribute__((noinline)) void patterns_construct_short_clamp(int* d, const int* a, int lo, int hi, int n)
+{
+    for (int i = 0; i < n; i += 1)
+    {
+        const int v = a[i];
+        d[i] = v < lo ? lo : v > hi ? hi : v;
+    }
+}
+
 #elif defined(BUSTER_TIER1_PATTERNS_ORACLE)
 
 #include <limits.h>
@@ -916,6 +928,7 @@ void patterns_construct_volatile(patterns_u64x8* out, const volatile unsigned lo
 void patterns_construct_effects(patterns_u64x8* out, volatile unsigned long long* p, unsigned long long x);
 void patterns_construct_call(patterns_u64x8* out, volatile unsigned long long* p, unsigned long long x, unsigned long long y);
 void patterns_construct_escape(patterns_u64x8* out, unsigned long long x, unsigned long long y);
+void patterns_construct_short_clamp(int* d, const int* a, int lo, int hi, int n);
 
 unsigned long long patterns_construct_step(volatile unsigned long long* p)
 {
@@ -952,6 +965,36 @@ static bool patterns_construct_bytes(const char* name, const void* actual, const
             fprintf(stderr, "vector construction %s byte %u: expected=%02x actual=%02x\n", name, first, expected[first], bytes[first]);
         }
     }
+    return valid;
+}
+
+// #3479's short clamp at lengths around its vector's 16 lanes and its masked tail, and negative ones: the elements past
+// the length stay as they were.
+static bool patterns_short_runs(void)
+{
+    static const int lengths[] = { INT_MIN, -17, -1, 0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 17, 31, 32, 33, 47, 64, 100 };
+    int source[128];
+    int result[128];
+    bool valid = true;
+    for (unsigned i = 0; i < sizeof(source) / sizeof(source[0]); i += 1)
+    {
+        source[i] = (int)((i * 2654435761u) >> 4) - 0x4000000;
+    }
+    for (unsigned l = 0; l < sizeof(lengths) / sizeof(lengths[0]); l += 1)
+    {
+        const int n = lengths[l];
+        const int lo = -0x1000000;
+        const int hi = 0x2000000;
+        memset(result, 0x5a, sizeof(result));
+        patterns_construct_short_clamp(result, source, lo, hi, n);
+        for (int i = 0; i < 128; i += 1)
+        {
+            const int v = source[i];
+            const int expected = i < n ? (v < lo ? lo : v > hi ? hi : v) : 0x5a5a5a5a;
+            valid = result[i] == expected && valid;
+        }
+    }
+    puts(valid ? "Tier 1 short vectorized calls: pass" : "Tier 1 short vectorized calls: FAIL");
     return valid;
 }
 
@@ -1710,6 +1753,7 @@ int main(void)
     valid = memcmp(united.q, overridden, sizeof(overridden)) == 0 && valid;
     valid = mask_runs() && valid;
     valid = patterns_construct_runs() && valid;
+    valid = patterns_short_runs() && valid;
     puts(valid ? "Tier 1 patterns native oracle: pass" : "Tier 1 patterns native oracle: FAIL");
     return valid ? 0 : 1;
 }
@@ -1799,6 +1843,7 @@ typedef enum PatternsKind
     PATTERNS_CONSTRUCT_INLINED,
     PATTERNS_CONSTRUCT_VOLATILE,
     PATTERNS_SEMANTIC,
+    PATTERNS_SHORT_LOOP,
 } PatternsKind;
 
 typedef struct PatternsFunction PatternsFunction;
@@ -1868,6 +1913,7 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_construct_u16", PATTERNS_CONSTRUCT },
     { "patterns_construct_u8", PATTERNS_CONSTRUCT },
     { "patterns_construct_volatile", PATTERNS_CONSTRUCT_VOLATILE },
+    { "patterns_construct_short_clamp", PATTERNS_SHORT_LOOP },
     { "patterns_construct_effects", PATTERNS_SEMANTIC },
     { "patterns_construct_call", PATTERNS_SEMANTIC },
     { "patterns_construct_escape", PATTERNS_SEMANTIC },
@@ -2253,6 +2299,47 @@ static bool patterns_pair_self_test(void)
     return valid;
 }
 
+// #3479: a vectorized function's scalar loop, the one whose body holds a cmov (a backward conditional jump to an address
+// at or before it), extends no index and touches no stack slot; and no shift in the function takes its count in cl.
+static bool patterns_short_loop(const PatternsBody* body)
+{
+    unsigned wide = 0;
+    unsigned cl_shifts = 0;
+    unsigned loops = 0;
+    unsigned extensions = 0;
+    unsigned slots = 0;
+    for (unsigned i = 0; i < body->count; i += 1)
+    {
+        const PatternsInstruction* instruction = &body->instructions[i];
+        const char* operation = instruction->operation;
+        wide += strstr(instruction->operands, "%zmm") != NULL;
+        cl_shifts += (strncmp(operation, "shl", 3) == 0 || strncmp(operation, "shr", 3) == 0 || strncmp(operation, "sar", 3) == 0) && strncmp(instruction->operands, "%cl,", 4) == 0;
+        const unsigned long long target = operation[0] == 'j' && strcmp(operation, "jmp") != 0 ? strtoull(instruction->operands, NULL, 16) : ~0ull;
+        bool selects = false;
+        unsigned first = i;
+        while (target <= instruction->address && first > 0 && body->instructions[first].address > target)
+        {
+            first -= 1;
+        }
+        for (unsigned k = first; target <= instruction->address && k < i; k += 1)
+        {
+            selects |= strncmp(body->instructions[k].operation, "cmov", 4) == 0;
+        }
+        for (unsigned k = first; selects && k < i; k += 1)
+        {
+            extensions += strncmp(body->instructions[k].operation, "movslq", 6) == 0 || strcmp(body->instructions[k].operation, "cltq") == 0;
+            slots += strstr(body->instructions[k].operands, "(%rsp") != NULL;
+        }
+        loops += selects;
+    }
+    const bool valid = wide != 0 && cl_shifts == 0 && loops == 1 && extensions == 0 && slots == 0;
+    if (!valid)
+    {
+        fprintf(stderr, "patterns short loop: zmm=%u cl-shifts=%u scalar-loops=%u extensions=%u stack-slots=%u\n", wide, cl_shifts, loops, extensions, slots);
+    }
+    return valid;
+}
+
 static bool patterns_shape(const PatternsFunction* function, const PatternsBody* body, bool expanded)
 {
     unsigned sets = 0;
@@ -2411,6 +2498,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         valid = valid && source_loads == 8;
         break;
     case PATTERNS_SEMANTIC:
+        break;
+    case PATTERNS_SHORT_LOOP:
+        valid = valid && patterns_short_loop(body);
         break;
     }
     if (!valid)

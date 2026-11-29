@@ -132,6 +132,9 @@ struct IrVectorizeTarget
     // A count of a mask of 1 << k lanes' set bits in a general register, a bit k for 2 to 64 lanes (#2808): the kmov of the
     // mask type's bytes to one, and popcnt.
     uint8_t count;
+    // BMI2's bzhi of a 64-bit register (#3479): the masked tail's mask from its remainder in any register. Without it the
+    // mask is (1 << remainder) - 1, whose shift count x86 takes in cl alone.
+    bool bzhi;
 };
 
 // test-ir-vectorize's mutants (IrVectorizeOptions.mutation): each breaks one rule of the rewrite, and the tests' oracle
@@ -2916,11 +2919,27 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
     // The entry proved bound >= first + minimum in the induction's comparison domain. Even for a signed induction
     // crossing zero the modular difference in its own width is the exact, positive unsigned trip count.
     const uint32_t difference = ir_vectorize_row(build, IR_SUB, itype, 0, 0, bound, first, BUSTER_IR_NONE, BUSTER_IR_NONE);
-    const uint32_t trip = itype == IR_I64 ? difference : ir_vectorize_row(build, IR_ZEXT, IR_I64, 0, 0, difference, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    uint32_t trip = itype == IR_I64 ? difference : ir_vectorize_row(build, IR_ZEXT, IR_I64, 0, 0, difference, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    // A signed 32-bit induction from a nonnegative constant, tested with a nonnegative offset: here first is in
+    // [0, INT32_MAX], and bound - first is at most INT32_MAX. Every vector end and the scalar loop's start from VX or TX
+    // then lies in [start, bound]. Masking the trip count and those starts to 31 bits leaves each value unchanged. Tier
+    // 1's induction certificate (tier1_select_ranges.c) can then prove the scalar loop's index nonnegative again, as
+    // without the vector loop. That keeps a sign extension and its register out of the short calls' loop (#3479).
+    uint64_t constant_start = 0;
+    const bool nonnegative = itype == IR_I32 && plan->predicate == IR_LT && ir_vectorize_constant(f, start, &constant_start) && constant_start <= INT32_MAX &&
+                             (plan->offset_row == BUSTER_IR_NONE || (plan->offset & UINT32_MAX) <= INT32_MAX);
+    if (nonnegative)
+    {
+        trip = ir_vectorize_row(build, IR_AND, IR_I64, 0, 0, trip, ir_vectorize_const(build, IR_I64, INT32_MAX), BUSTER_IR_NONE, BUSTER_IR_NONE);
+    }
     const uint32_t round = ir_vectorize_const(build, IR_I64, work->mutation == BUSTER_IR_VECTORIZE_MUTATE_TAIL ? UINT64_MAX : 0 - (uint64_t)lanes);
     const uint32_t vector_n = ir_vectorize_row(build, IR_AND, IR_I64, 0, 0, trip, round, BUSTER_IR_NONE, BUSTER_IR_NONE);
     const uint32_t narrow = itype == IR_I64 ? vector_n : ir_vectorize_row(build, IR_TRUNC, itype, 0, 0, vector_n, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
-    const uint32_t end = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, narrow, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    // A zero start folds away; any other adds a bit, which the mask takes off again.
+    const bool remask = nonnegative && constant_start != 0;
+    const uint32_t positive = remask ? ir_vectorize_const(build, itype, INT32_MAX) : BUSTER_IR_NONE;
+    uint32_t end = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, narrow, BUSTER_IR_NONE, BUSTER_IR_NONE);
+    end = remask ? ir_vectorize_row(build, IR_AND, itype, 0, 0, end, positive, BUSTER_IR_NONE, BUSTER_IR_NONE) : end;
     // A masked tail covers every element. Check its memory ranges through the trip's end.
     const uint32_t covered = masked ? trip : vector_n;
     uint32_t stop = end;
@@ -2928,6 +2947,7 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
     {
         const uint32_t narrow_trip = itype == IR_I64 ? trip : ir_vectorize_row(build, IR_TRUNC, itype, 0, 0, trip, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
         stop = ir_vectorize_row(build, IR_ADD, itype, 0, 0, start, narrow_trip, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        stop = remask ? ir_vectorize_row(build, IR_AND, itype, 0, 0, stop, positive, BUSTER_IR_NONE, BUSTER_IR_NONE) : stop;
     }
     uint32_t enter;
     // The overlap tests: lane 0's pointers at the start, and each pair's ranges of vector_n elements (a masked tail's
@@ -3136,10 +3156,21 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
         work->values[plan->induction] = end;
         const uint32_t mtype = ir_vectorize_mask_type(lanes);
         const uint32_t bits_type = mtype == IR_M8 ? IR_I8 : mtype == IR_M16 ? IR_I16 : mtype == IR_M32 ? IR_I32 : IR_I64;
-        const uint32_t one = ir_vectorize_const(build, IR_I64, 1);
-        const uint32_t bit = work->mutation == BUSTER_IR_VECTORIZE_MUTATE_MASK ? ir_vectorize_const(build, IR_I64, 2) : one;
-        const uint32_t shifted = ir_vectorize_row(build, IR_SHL, IR_I64, 0, 0, bit, remaining, BUSTER_IR_NONE, BUSTER_IR_NONE);
-        const uint32_t low = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, shifted, one, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        uint32_t low;
+        if (work->target->bzhi)
+        {
+            // bzhi(~0, remainder) takes its count in any register (#3479). A shift's count is cl's alone, which kept
+            // values the scalar loop reads out of rcx around the tail, and moved them for the short calls too.
+            const uint32_t ones = ir_vectorize_const(build, IR_I64, work->mutation == BUSTER_IR_VECTORIZE_MUTATE_MASK ? UINT64_MAX - 1 : UINT64_MAX);
+            low = ir_vectorize_row(build, IR_INTRINSIC, IR_I64, 0, 0, ones, remaining, BUSTER_IR_INTRINSIC_BZHI, BUSTER_IR_NONE);
+        }
+        else
+        {
+            const uint32_t one = ir_vectorize_const(build, IR_I64, 1);
+            const uint32_t bit = work->mutation == BUSTER_IR_VECTORIZE_MUTATE_MASK ? ir_vectorize_const(build, IR_I64, 2) : one;
+            const uint32_t shifted = ir_vectorize_row(build, IR_SHL, IR_I64, 0, 0, bit, remaining, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            low = ir_vectorize_row(build, IR_SUB, IR_I64, 0, 0, shifted, one, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        }
         const uint32_t narrow_low = bits_type == IR_I64 ? low : ir_vectorize_row(build, IR_TRUNC, bits_type, 0, 0, low, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
         const uint32_t mask = ir_vectorize_row(build, IR_BITCAST, mtype, 0, 0, narrow_low, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
         ir_vectorize_tail_rows(work, build, loop, plan, mask);
@@ -3327,6 +3358,7 @@ static __attribute__((unused)) void ir_vectorize_target_ir(IrVectorizeTarget* ta
     // A mask of 2 to 64 lanes, and its count.
     target->mask = 0x7e;
     target->count = 0x7e;
+    target->bzhi = true;
     // The IR requires exactly one index per data lane and vectors of 16 to 64 bytes.
     target->gather[2][0] = 7;
     target->gather[2][1] = 3;

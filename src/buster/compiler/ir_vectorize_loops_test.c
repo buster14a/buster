@@ -4,7 +4,8 @@
 // test-ir-vectorize [--seed N] [--print NAME] (#2743): the loop vectorizer's fixtures, tests/ir/vectorize/*.ir, one
 // function each. Each is parsed by both parser paths and vectorized at six targets: three of the IR's every operation,
 // 64, 32 and 16 bytes wide (IrVectorizeTarget.moves), then three at 64 bytes without masked moves, without selects of
-// 32- and 64-bit lanes, and without masks of 8 lanes or fewer (#2807); each result and its counts folded into a frozen
+// 32- and 64-bit lanes, and without masks of 8 lanes or fewer (#2807), the last two making the masked tail's mask by a
+// shift rather than bzhi (#3479); each result and its counts folded into a frozen
 // digest (#2924). A fixture expects how many loops each width vectorizes, or the refusal it gives, and how many of them
 // have a masked tail. Then the oracle, on every
 // fixture a target changed: the input, the result and the result after the ordinary optimizer (whose final
@@ -38,11 +39,12 @@ struct IrVectorizeTest
     // An FNV-1a digest of every fixture's result and counts at every target, in order (#2924): frozen where the pass's
     // vector path and its scalar twin agreed, then refrozen for #2808's count and strided-store admissions. For the
     // latter, every other original fixture's transformed IR and counts at all six targets match the base byte for
-    // byte. #3479 changes each admitted loop's entry and its masked-tail edges. The seed picks execution inputs alone.
+    // byte. #3479 changes each admitted loop's entry and its masked-tail edges, then its 32-bit signed trip counts'
+    // 31-bit masks and its masked tails' bzhi. The seed picks execution inputs alone.
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xb574587a8b1e5515)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x94f9ee0c23009b99)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture
@@ -171,6 +173,9 @@ static void ir_vectorize_test_target(uint32_t index, IrVectorizeTarget* target)
         target->select[IR_SIMD_LANE_I32] = 0;
         target->select[IR_SIMD_LANE_I64] = 0;
     }
+    // Without bzhi the masked tail's mask is a shift's (#3479), which the targets without selects and without byte masks
+    // keep checking.
+    target->bzhi = index != 4 && index != 5;
 }
 
 // A target's bytes at most: 64, 32, 16, then 64 three times.
