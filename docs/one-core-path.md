@@ -4689,6 +4689,9 @@ empty `--predefines` file
 The 258 decimal `#define`s already went through `fast_pp_decimal_defines`. The other 229 took the directive reader, a
 line-mode window each, and glibc's `strtod` read the 20 floating literals at their definitions.
 
+(Since [#3703](https://github.com/buster14a/buster/issues/3703)'s step 3b the predefines' definitions wait for their
+names' first use, and the batch below is gone: [the redesign's page](direct-path-redesign.md#step-3b-as-built).)
+
 - **One-token bodies in a batch** (`fast_pp_simple_defines`, which replaces the decimal batch): consecutive
   `#define NAME BODY` lines whose body is one token. That is a decimal, another number (hex, octal, suffixed, past 2^32,
   floating), an identifier or keyword, or a string without a prefix or an escape. The token is made by the lexer
