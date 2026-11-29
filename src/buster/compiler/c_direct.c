@@ -1588,9 +1588,15 @@ static bool c_direct_test_scan(void)
         // ... unless a line splice ends there, blanks before its newline or not.
         { "\"spliced \\\n string\" code \"another \\ \t\nline\" code \"crlf \\\r\nline\" x",
           ".tttttttttttttttttt.......ttttttttttttttttt.......ttttttttttttt..", false, 0, 0, 0 },
+        // ... and a "//" in such a string is no line comment that a splice with blanks ends: nothing leaves.
+        { "x = \"//b \\ \n\" y",
+          ".....tttttttt..", false, 0, 0, 0 },
         // A directive's '#' is its line's first character, past blanks, comments and a splice.
         { "#define A 1\n  # if 0\nx # y ## z\n/* c */ #endif\n \\\n# x\ny \\\n# z\n",
           "#.............#.................ccccccc.#.........#...........", false, 0, 0, 0 },
+        // ... nor is a '#' after a splice's "\r\n", in the block after the backslash's too.
+        { "a \\\r\n# b\n#c",
+          ".........#.", false, 0, 0, 0 },
         // ... and a '#' in a comment that a splice carries on is none.
         { "#\n#\n  #\n/* c */#\n// l \\\n#\n#",
           "#.#...#.ccccccc#.cccccccc.#", false, 0, 0, 0 },
@@ -1680,12 +1686,40 @@ static bool c_direct_test_scan(void)
                     ok = marks[b] == '.';
                 }
                 // ... and a scan that starts at the text's first byte, a line's start inside a block, reads it the same:
-                // that block's bytes from there on are the kernel's too.
+                // that block's bytes from there on are the kernel's too, and the bytes before them are not the scan's,
+                // here a comment's start that nothing closes.
                 if (ok)
                 {
+                    if (shift >= 2u)
+                    {
+                        text[0] = '/';
+                        text[1] = '*';
+                    }
                     memset(marks, '?', size);
                     ok = c_direct_test_scan_marks(text, size, steps[s], cases[i].c23, cases[i].raw_strings, shift, marks, &leave, &doubts) &&
                          leave == cases[i].leave && doubts == cases[i].doubts && memcmp(marks + shift, cases[i].marks, length) == 0;
+                    if (!ok)
+                    {
+                        fprintf(stderr, "test-direct: scan: case %u from its first byte, after %u bytes\n", i, shift);
+                    }
+                    memset(text, ' ', shift);
+                }
+                // ... and one that starts at a later line of it, where the line before ends in code and no splice joins
+                // them: the bytes, the comments and the directive lines from there on are the same.
+                for (uint32_t o = 1; ok && o < length; o += 1)
+                {
+                    const char* const t = cases[i].text;
+                    const bool spliced = o >= 2u && (t[o - 2u] == '\\' || (t[o - 2u] == '\r' && o >= 3u && t[o - 3u] == '\\'));
+                    if (t[o - 1u] == '\n' && cases[i].marks[o - 1u] == '.' && !spliced)
+                    {
+                        memset(marks, '?', size);
+                        ok = c_direct_test_scan_marks(text, size, steps[s], cases[i].c23, cases[i].raw_strings, shift + o, marks, &leave, &doubts) &&
+                             memcmp(marks + shift + o, cases[i].marks + o, length - o) == 0;
+                        if (!ok)
+                        {
+                            fprintf(stderr, "test-direct: scan: case %u from its byte %u, after %u blanks, %u blocks a step\n", i, o, shift, steps[s]);
+                        }
+                    }
                 }
                 if (!ok)
                 {
@@ -1696,6 +1730,34 @@ static bool c_direct_test_scan(void)
             free(marks);
             free(text);
         }
+    }
+    // A scan that starts at a quote right after an 'R' it does not read: with raw string literals, the quote is one's
+    // candidate all the same, and the unit leaves.
+    for (uint32_t shift = 0; ok && shift < shifts; shift += 1)
+    {
+        static const char raw[] = "R\"(raw)\" y";
+        const uint32_t size = shift + (uint32_t)(sizeof(raw) - 1u);
+        uint8_t* const text = (uint8_t*)malloc(size);
+        char* const marks = (char*)malloc(size);
+        ok = text != NULL && marks != NULL;
+        if (ok)
+        {
+            memset(text, ' ', shift);
+            memcpy(text + shift, raw, sizeof(raw) - 1u);
+        }
+        for (uint32_t with = 0; ok && with < 2u; with += 1)
+        {
+            uint32_t leave = 0;
+            uint32_t doubts = 0;
+            ok = c_direct_test_scan_marks(text, size, BUSTER_FSCAN_STEP_BLOCKS, false, (uint8_t)with, shift + 1u, marks, &leave, &doubts) &&
+                 leave == (with != 0 ? BUSTER_FSCAN_LEAVE_RAW : 0u) && memcmp(marks + shift + 1u, ".tttttt..", 9) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: scan: a quote after an 'R' the scan starts past, after %u blanks, raw strings %u: leaves %u\n", shift, with, leave);
+            }
+        }
+        free(marks);
+        free(text);
     }
     return ok;
 }
