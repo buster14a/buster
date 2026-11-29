@@ -3718,6 +3718,57 @@ static void tier1_cfg_test_argument_exclusions(Tier1CfgTestTally* tally, Arena* 
     arena_pop_to(output, saved);
 }
 
+// A two-predecessor join would reload v0 into r2 and spill it again before its next use.
+// Keep both incoming slots current only if every incoming edge and the whole fragment qualify.
+static void tier1_cfg_test_unread_spills(Tier1CfgTestTally* tally)
+{
+    for (uint32_t variant = 0; variant < 5; variant += 1)
+    {
+        const uint32_t blocks[] = { 0, 2, 4, variant == 4 ? 7 : 9, 10 };
+        const uint32_t predecessor_offsets[] = { 0, 0, 0, 2, 2 };
+        const uint32_t predecessors[] = { 0, 1 };
+        const uint32_t definitions[] = { variant == 3 ? 5 : 0 };
+        const Tier1CfgInput input = {
+            .block_starts = blocks, .block_count = 4, .definitions = definitions,
+            .predecessor_offsets = predecessor_offsets, .predecessors = predecessors,
+        };
+        const uint32_t interval_starts[] = { 0, 2, 4 };
+        const uint32_t interval_ends[] = { 2, 4, 9 };
+        const uint32_t values[] = { 0, 0, 0 };
+        const uint8_t classes[] = { 0, 0, 0 };
+        const uint32_t uses[] = { variant == 1 ? 6 : 7 };
+        const uint32_t use_offsets[] = { 0, 0, 0, 1 };
+        uint32_t value_offsets[] = { 0, 3 };
+        uint32_t fragment_offsets[] = { 0, 1, 2, 4 };
+        uint32_t starts[] = { 0, 2, 4, 7 };
+        uint32_t ends[] = { 2, 4, 7, 9 };
+        uint8_t kinds[] = { BUSTER_TIER1_ALLOCATE_SPILL, variant == 2 ? BUSTER_TIER1_ALLOCATE_REGISTER : BUSTER_TIER1_ALLOCATE_SPILL,
+                            BUSTER_TIER1_ALLOCATE_REGISTER, BUSTER_TIER1_ALLOCATE_SPILL };
+        uint8_t registers[] = { UINT8_MAX, variant == 2 ? 1 : UINT8_MAX, 2, UINT8_MAX };
+        uint32_t spill_ids[] = { 0 };
+        Tier1CfgAllocation result = {
+            .block_count = 4, .block_starts = blocks, .value_interval_offsets = value_offsets,
+            .intervals = { .count = 3, .values = values, .classes = classes, .starts = interval_starts, .ends = interval_ends,
+                           .use_offsets = use_offsets, .use_positions = uses },
+            .allocation = { .interval_count = 3, .fragment_count = 4, .splits = 1, .spill_ids = spill_ids,
+                            .fragment_offsets = fragment_offsets, .starts = starts, .ends = ends, .kinds = kinds, .registers = registers },
+        };
+        tier1_cfg_keep_unread_spills(&input, &result);
+        if (variant == 0)
+        {
+            tier1_cfg_test_expect(tally, result.allocation.fragment_count == 3 && result.allocation.splits == 0 && fragment_offsets[3] == 3 &&
+                                 starts[2] == 4 && ends[2] == 9 && kinds[2] == BUSTER_TIER1_ALLOCATE_SPILL && registers[2] == UINT8_MAX,
+                                 "keep and coalesce an incoming unread spill until the first use");
+        }
+        else
+        {
+            tier1_cfg_test_expect(tally, result.allocation.fragment_count == 4 && result.allocation.splits == 1 && fragment_offsets[3] == 4 &&
+                                 ends[2] == 7 && kinds[2] == BUSTER_TIER1_ALLOCATE_REGISTER && registers[2] == 2,
+                                 "keep a register at a read, incoming register, local definition or outgoing edge");
+        }
+    }
+}
+
 static void tier1_cfg_test_fixtures(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     static Tier1CfgTestBuilder builders[11];
@@ -4173,6 +4224,7 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
         {
             tally.oracle = true;
             tally.oracle_mutants = true;
+            tier1_cfg_test_unread_spills(&tally);
             tier1_cfg_test_fixtures(&tally, &output, &scratch);
             tier1_cfg_test_undefined(&tally, &output, &scratch);
             tier1_cfg_test_dominance(&tally, &output, &scratch);
