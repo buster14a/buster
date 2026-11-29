@@ -883,6 +883,30 @@
           "}\n",
     },
     {
+        .name = "a pointer difference divided under held temporaries",
+        .argument = 9,
+        .expected = INT64_C(13320959),
+        .source =
+          "struct V { int a; int b; int c; };\n"
+          "static struct V records[100];\n"
+          "static long differences(long x1, long y1, long x2, long y2, long x3, long y3, struct V* p, struct V** q, long i, long x4)\n"
+          "{\n"
+          "    /* Five products held while p - q[i] is divided by 12: the division's evictions moved the first product\n"
+          "       into the registers q[i]'s load had used, where the released operand's spill overwrote it. */\n"
+          "    return x1 * y1 + (x2 * y2 + (x3 * y3 + (x4 * x4 + (x1 * x2 + (p - q[i])))));\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct V* q[4] = { records + 3, records + 17, records + 40, records + 71 };\n"
+          "    long r = 0;\n"
+          "    for (long k = 0; k < 4; k += 1)\n"
+          "    {\n"
+          "        r = r * 31 + differences(x, x + 2, x - 3, 5, 7, x + k, records + 90 - k, q, k, x + 1);\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "negative operands",
         .argument = -37,
         .expected = INT64_C(76389),
