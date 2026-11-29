@@ -255,6 +255,26 @@ anything the full pipeline diagnoses. Each default warning and error has a
 check that refuses the unit (but one, below), so a compile's standard error and
 exit status are the full pipeline's alone, and the direct path only writes the
 object sooner.
+
+The macro argument collector keeps tokens without their individual source
+lines. If a call crosses lines and an argument's prescan reaches `__LINE__`,
+including through another macro, the direct path leaves the unit to the full
+pipeline (#3718). A macro body's `__LINE__` still uses the closing parenthesis's
+line. Unexpanded arguments, stringization and a same-line prescan remain direct.
+The unused-argument shortcut checks fixed and variadic arity, including an empty
+parameter list (#3601). `tests/direct/macro-arguments/` records both refusals and
+the cases that stay direct; `test-direct` runs them across block placements and
+with both window and file-tail collection.
+
+The remaining parser-strictness cases from #3601 are runtime fixtures under
+`tests/direct/strict-types/` and `tests/direct/strict-semantics/`. They cover
+constant type names and declarators, `main` parameter types, aliases, address
+expressions, pointer casts and bit-field conversions. Member access preserves
+the record's `const` and `volatile` qualifiers, including nested members and
+array decay. `test-direct` requires malformed or diagnosed cases to leave before
+publishing an object, retains positive controls, and executes a program that
+reads qualified members and writes through their stored pointers.
+
 `BUSTER_TEST_DIRECT_BAILS=FILE` appends a line of the refusing rule and the
 input to FILE each time it refuses one (read on that fallback alone). The
 checks are written for [the compile's count](ci.md#the-compiles-count-before-the-merge):

@@ -2302,6 +2302,93 @@ static void c_direct_test_put(char* buffer, uint32_t* io_length, const char* tex
     *io_length = n;
 }
 
+// A runtime macro fixture either expands to its recorded tokens or leaves for the named reason. Padding moves the
+// same call across the scan's blocks; a long tail makes it a window's call, and no tail exercises the file's end.
+static bool c_direct_test_macro_argument_text(const char* text, uint32_t length, bool take, const char* expected)
+{
+    FastArena arena = { 0 };
+    FastArena scratch = { 0 };
+    bool ok = fast_arena_init(&arena, UINT64_C(32) * 1024u * 1024u, true) && fast_arena_init(&scratch, UINT64_C(6) * 1024u * 1024u, true);
+    if (ok)
+    {
+        FastPP* const pp = (FastPP*)fast_arena_alloc(&scratch, sizeof(FastPP), 64);
+        ok = pp != NULL && fast_pp_init(pp, &arena, &scratch, false);
+        if (ok)
+        {
+            const bool expanded = fast_pp_run_buffer(pp, "<macro-argument-test>", text, length);
+            char rendered[4096];
+            ok = take ? expanded && c_direct_test_render(pp, rendered, sizeof(rendered)) && strcmp(rendered, expected) == 0 :
+                        !expanded && pp->bailout && pp->bailout_reason != NULL && strcmp(pp->bailout_reason, expected) == 0;
+        }
+    }
+    fast_arena_destroy(&scratch);
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
+static bool c_direct_test_macro_arguments(const char* obj_path)
+{
+    static const uint32_t shifts[] = { 0u, 63u, 64u, 127u };
+    FILE* const catalog = fopen("tests/direct/macro-arguments/catalog.tsv", "rb");
+    bool ok = catalog != NULL;
+    uint32_t cases = 0;
+    char row[4096];
+    while (ok && fgets(row, sizeof(row), catalog) != NULL)
+    {
+        char* const first = strchr(row, '\t');
+        char* const second = first != NULL ? strchr(first + 1, '\t') : NULL;
+        char* const newline = second != NULL ? strchr(second + 1, '\n') : NULL;
+        ok = first != NULL && second != NULL && newline != NULL && strchr(second + 1, '\t') == NULL;
+        if (ok)
+        {
+            *first = '\0';
+            *second = '\0';
+            *newline = '\0';
+            const bool take = strcmp(first + 1, "take") == 0;
+            ok = row[0] != '\0' && second[1] != '\0' && (take || strcmp(first + 1, "leave") == 0);
+            char path[512];
+            const int path_length = snprintf(path, sizeof(path), "tests/direct/macro-arguments/%s", row);
+            ok = ok && path_length > 0 && (uint32_t)path_length < sizeof(path);
+            FILE* const fixture = ok ? fopen(path, "rb") : NULL;
+            char source[8192];
+            const size_t length = fixture != NULL ? fread(source, 1, sizeof(source) - 1u, fixture) : 0u;
+            ok = fixture != NULL && length > 0 && feof(fixture) && !ferror(fixture) && ok;
+            if (fixture != NULL)
+            {
+                ok = fclose(fixture) == 0 && ok;
+            }
+            source[length] = '\0';
+            for (uint32_t s = 0; ok && s < sizeof(shifts) / sizeof(shifts[0]); s += 1)
+            {
+                for (uint32_t tail = 0; ok && tail <= 100u; tail += 100u)
+                {
+                    char padded[8448];
+                    memset(padded, ' ', shifts[s]);
+                    memcpy(padded + shifts[s], source, length);
+                    memset(padded + shifts[s] + length, ' ', tail);
+                    ok = c_direct_test_macro_argument_text(padded, shifts[s] + (uint32_t)length + tail, take, second + 1);
+                    if (!ok)
+                    {
+                        fprintf(stderr, "test-direct: macro argument fixture %s, shift %u, tail %u\n", row, shifts[s], tail);
+                    }
+                }
+            }
+            ok = ok && c_direct_test_compile_source(source, obj_path, take ? 0 : 1, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: macro argument fixture %s\n", row);
+            }
+            cases += 1u;
+        }
+    }
+    if (catalog != NULL)
+    {
+        ok = !ferror(catalog) && ok;
+        ok = fclose(catalog) == 0 && ok;
+    }
+    return ok && cases != 0;
+}
+
 static bool c_direct_test_macros(void)
 {
     enum { buffer_size = 262144, rendered_size = 65536 };
@@ -2388,7 +2475,7 @@ static bool c_direct_test_macros(void)
         { "#define D1 1 /* a comment\nover two lines */ + 2\nD1 __LINE__\n", "1 + 2 3" },
         { "#define D2 a \\\n+ b\nD2 __LINE__\n", "a + b 3" },
         { "#if 1 /* c */ + \\\n2 == 3\nyes __LINE__\n#endif\n__LINE__\n", "yes 3 5" },
-        { "#define F(a, b) a b\nF(__LINE__,\n__LINE__) __LINE__\n", "3 3 3" },
+        { "#define F(a, b) a b\nF(__LINE__, __LINE__) __LINE__\n", "2 2 2" },
     };
     for (uint32_t i = 0; ok && i < sizeof(lines) / sizeof(lines[0]); i += 1)
     {
@@ -2980,7 +3067,7 @@ static bool c_direct_test_aliases(const char* obj_path)
         "int counter;\n"
         "extern __typeof(counter) count2 __attribute__((alias(\"counter\")));\n"
         "const long table[3] = { 1, 2, 3 };\n"
-        "__typeof(table) table2 __attribute__((alias(\"table\")));\n"
+        "extern __typeof(table) table2 __attribute__((alias(\"table\")));\n"
         "char*** where(void) { return &env_like; }\n"
         "typedef long Wide;\n"
         "__typeof(Wide) wide = 3;\n";
@@ -5634,6 +5721,78 @@ static int c_direct_differential(int argc, char** argv)
 // A case's tail that puts its tokens before a file's last 80 bytes, which fast_lex_one lexes, not a window.
 #define BUSTER_DIRECT_TEST_TAIL "/* A window lexes the tokens before this comment: more than eighty bytes of the file follow them. */\n"
 
+// #3601's remaining refusals and their valid neighbors are runtime inputs: every refuse-*.c must leave without an
+// object, and every valid*.c must emit one with the warnings enabled. Enumerating both directories makes an added
+// case take effect without rebuilding; missing, empty or misnamed inputs fail instead of silently dropping coverage.
+static bool c_direct_test_strictness(const char* obj_path)
+{
+    static const char* const roots[] = {
+        "tests/direct/strict-types",
+        "tests/direct/strict-semantics",
+    };
+    char** files = NULL;
+    uint32_t count = 0;
+    uint32_t capacity = 0;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < sizeof(roots) / sizeof(roots[0]); i += 1)
+    {
+        const uint32_t before = count;
+        ok = c_direct_differential_collect(roots[i], &files, &count, &capacity) && count > before;
+    }
+    if (ok)
+    {
+        qsort(files, count, sizeof(char*), c_direct_differential_order);
+    }
+    uint32_t accepted[2] = { 0, 0 };
+    uint32_t refused[2] = { 0, 0 };
+    bool qualified = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const char* name = strrchr(files[i], '/');
+        name = name != NULL ? name + 1 : files[i];
+        const bool refuse = strncmp(name, "refuse-", 7) == 0;
+        const bool valid = strcmp(name, "valid.c") == 0 || strncmp(name, "valid-", 6) == 0;
+        const bool execute = strcmp(name, "valid-qualified-members.c") == 0;
+        const uint32_t suite = (uint32_t)(strncmp(files[i], roots[0], strlen(roots[0])) != 0);
+        uint64_t length = 0;
+        char* source = c_direct_differential_read(files[i], &length);
+        bool matched = (refuse || valid) && source != NULL && length != 0 && strlen(source) == length;
+        unlink(obj_path);
+        if (matched)
+        {
+            matched = c_direct_test_compile_source_with(source, obj_path, refuse ? 1 : 0, NULL, 0, execute, NULL, NULL, NULL,
+                                                         NULL, NULL, 0, (CDirectTestMode){ .warnings = true });
+        }
+#if !__has_feature(memory_sanitizer)
+        if (matched && execute)
+        {
+            typedef int (*CDirectStrictnessRun)(void);
+            void* mapping = NULL;
+            size_t mapped = 0;
+            const CDirectStrictnessRun run = (CDirectStrictnessRun)(uintptr_t)c_direct_test_code(obj_path, "direct_strictness_run", &mapping, &mapped);
+            matched = run != NULL && run() == 63;
+            if (mapping != NULL)
+            {
+                munmap(mapping, mapped);
+            }
+        }
+#endif
+        accepted[suite] += (uint32_t)(matched && valid);
+        refused[suite] += (uint32_t)(matched && refuse);
+        qualified |= matched && execute;
+        if (!matched)
+        {
+            fprintf(stderr, "test-direct: strictness fixture %s\n", files[i]);
+        }
+        ok = matched && ok;
+        unlink(obj_path);
+        free(source);
+        free(files[i]);
+    }
+    free(files);
+    return ok && accepted[0] != 0 && accepted[1] != 0 && refused[0] != 0 && refused[1] != 0 && qualified;
+}
+
 // A for's or a while's lone `;` body that the full pipeline's -Wempty-body leaves quiet compiles on the direct path with
 // the warnings' checks on (#3667; the forms it warns are bail_cases'): a `;` on another line than the `)`; a loop that
 // is a label's, a case's, an else's, an if's or another loop's statement, or its block's last; a next statement at or
@@ -6924,6 +7083,16 @@ static int c_direct_unit_tests(void)
         failed += 1u;
     }
 
+    if (c_direct_test_macro_arguments(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL macro argument lines and arity\n");
+        failed += 1u;
+    }
+
     if (c_direct_test_small_unit())
     {
         passed += 1u;
@@ -6991,6 +7160,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL a declaration's specifiers\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_strictness(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL direct parser strictness fixtures\n");
         failed += 1u;
     }
 

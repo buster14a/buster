@@ -35,6 +35,34 @@ static void fast_cc_check_main(FastCCState* cc, uint32_t name_id, FastType type,
     {
         fast_cc_bail(cc, "an inline main");
     }
+    if (name_id != 0 && name_id == cc->id_main && ftype_is_func(type))
+    {
+        const FastComplexType* function = cc->ctypes + (type & BUSTER_FTYPE_CIDX_MASK);
+        const uint32_t count = function->count;
+        bool valid = count <= 3u;
+        for (uint32_t i = 0; valid && i < count; i += 1)
+        {
+            const FastType parameter = ftype_unqual(cc->param_types[function->start + i]);
+            if (i == 0)
+            {
+                valid = parameter == FTYPE_I32;
+            }
+            else
+            {
+                // The compact pointer type cannot distinguish const from volatile at a deeper pointer level.
+                // Leave that rare spelling to the full reader; ordinary char ** and const char ** stay direct.
+                const FastType middle = ftype_is_ptr(parameter) ? ftype_deref(cc, parameter) : FTYPE_VOID;
+                const FastType inner = ftype_is_ptr(middle) ? ftype_deref(cc, middle) : FTYPE_VOID;
+                const uint32_t char_kind = (cc->unsigned_char ? FTYPE_U8 : FTYPE_I8) | BUSTER_FTYPE_SCALAR_CHAR;
+                valid = ftype_is_ptr(parameter) && ftype_is_ptr(middle) && ftype_unqual(inner) == char_kind &&
+                        ((parameter & BUSTER_FTYPE_QDEEP) | ((middle | inner) & BUSTER_FTYPE_VOL)) == 0;
+            }
+        }
+        if (!valid)
+        {
+            fast_cc_bail(cc, "main's parameter types");
+        }
+    }
 }
 
 // A declaration's declarators name what they declare, and the comma after one is followed by another: `int , x;`,
@@ -569,6 +597,7 @@ struct FastStaticConst
     FastType type;
     uint32_t enum_cidx;   // an enumerator's enum, for -Wimplicit-enum-enum-cast (#3577)
     uint8_t op;           // the binary operator or `!` that made it, outside parentheses (#3577: the precedence checks)
+    uint8_t bitfield_unary; // outer - or ~, preserved through parentheses for bit-field truncation
 };
 
 static double fsc_as_double(FastStaticConst v)
@@ -603,6 +632,12 @@ static FastStaticConst fsc_from_double(double d, bool is_f32)
 
 static void fsc_cast_to(FastCCState* cc, FastStaticConst* v, FastType target)
 {
+    v->bitfield_unary = 0;
+    if (ftype_is_ptr(v->type) && ftype_is_int(target) && !ftype_is_bool(target) && ftype_size(cc, target) < 8u)
+    {
+        fast_cc_bail(cc, "a pointer cast to a smaller integer in a static initializer");
+        return;
+    }
     if (v->sym_idx != 0)
     {
         // #3577: an address converts to an integer or a pointer, and to _Bool as true but a weak symbol's (which may be
@@ -666,6 +701,7 @@ static inline void fsc_made_by(FastStaticConst* vals, uint32_t vsp, uint32_t op)
 {
     FastStaticConst* v = vals + (vsp - (uint32_t)(vsp != 0));
     v->folded = 1u;
+    v->bitfield_unary = (uint8_t)((op == BUSTER_FPP_OP_UNARY_MINUS) | (op == BUSTER_FPP_OP_UNARY_TILDE));
     v->op = (uint8_t)((op & (UINT32_C(0) - (uint32_t)(op < 64u))) | ((uint32_t)FTOK_BANG * (uint32_t)(op == BUSTER_FPP_OP_UNARY_BANG)));
 }
 
@@ -976,7 +1012,7 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                             const FastMemberInfo* mi = fast_struct_find_member(cc, cur_t & BUSTER_FTYPE_CIDX_MASK, fast_cc_data(cc));
                             if (mi == NULL || mi->bit_width != 0) { fast_cc_bail(cc, "static field lookup"); break; }
                             byte_off += (int64_t)mi->byte_offset;
-                            cur_t = mi->type;
+                            cur_t = mi->type | (cur_t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
                             cc->pos += 1u;
                         }
                         else
@@ -986,7 +1022,7 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                             if (fast_cc_peek(cc) != FTOK_RBRACKET) { fast_cc_bail(cc, "static [idx]"); break; }
                             cc->pos += 1u;
                             if (!ftype_is_array(cur_t)) { fast_cc_bail(cc, "static subscript non-array"); break; }
-                            cur_t = cc->ctypes[cur_t & BUSTER_FTYPE_CIDX_MASK].inner;
+                            cur_t = cc->ctypes[cur_t & BUSTER_FTYPE_CIDX_MASK].inner | (cur_t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
                             byte_off += idx * (int64_t)ftype_size(cc, cur_t);
                         }
                     }
@@ -997,8 +1033,8 @@ static __attribute__((noinline)) FastStaticConst fast_cc_eval_static_const(FastC
                         break;
                     }
                     const uint32_t obj_sym = fast_cc_ensure_obj_sym(cc, si);
-                    const FastType ptr_t = ftype_is_array(cur_t) ?
-                                           ftype_make_ptr(cc, cc->ctypes[cur_t & BUSTER_FTYPE_CIDX_MASK].inner) :
+                    const FastType ptr_t = !took_addr && ftype_is_array(cur_t) ?
+                                           ftype_decay(cc, cur_t) :
                                            ftype_make_ptr(cc, cur_t);
                     if (vsp < 64u)
                     {
@@ -1881,6 +1917,8 @@ _Static_assert(offsetof(FastVal, kind) == 4u && offsetof(FastVal, reg) == 5u && 
 // A register's (or its spill's) sum of a known object's address and a constant (-Wfortify-source's destination): where it
 // points in addr_disp, which neither kind uses, a frame offset with sym_idx 0 or SYM_IDX's addend.
 #define BUSTER_FVAL_LASTING_ADDRESS 0x10u
+// A constant made by unary - or ~, whose significant bits determine bit-field truncation even in parentheses.
+#define BUSTER_FVAL_LASTING_SIGN_BITS 0x20u
 
 // A value's marks (#3577), lost where an operator makes a new value: a register variable, whose address is an error; a
 // function whose call's null constant arguments are -Wnonnull; the result of a call whose discarding is -Wunused-result;
@@ -1963,6 +2001,27 @@ static bool fast_cc_int_bits_quiet(uint32_t bits, uint32_t target, bool dst_sign
     const uint32_t positive = bits & 0xffu;
     const uint32_t negative = (bits >> 8) & 0xffu;
     return negative <= target && (positive < target || (positive == target && (!dst_signed || !src_signed)));
+}
+
+// A bit-field differs from an ordinary integer conversion: an unsigned source filling a narrower signed field changes its
+// value, and a negative value in an unsigned field is quiet only when - or ~ reduced its significant width.
+static bool fast_cc_bitfield_value_quiet(uint64_t value, uint32_t source_width, bool source_signed, uint32_t target_width, bool target_signed, bool unary)
+{
+    bool quiet = false;
+    if (source_width != 0 && source_width <= 64u && target_width != 0 && target_width <= 64u)
+    {
+        const uint64_t source_bits = value & (UINT64_MAX >> (64u - source_width));
+        const uint64_t source_sign = UINT64_C(1) << (source_width - 1u);
+        const int64_t signed_value = (int64_t)((source_bits ^ source_sign) - source_sign);
+        const uint64_t original = source_signed ? (uint64_t)signed_value : source_bits;
+        const uint32_t width = unary && (!source_signed || signed_value < 0) ? 64u - (uint32_t)__builtin_clrsbll(signed_value) : source_width;
+        const uint64_t target_bits = original & (UINT64_MAX >> (64u - target_width));
+        const uint64_t target_sign = UINT64_C(1) << (target_width - 1u);
+        const uint64_t converted = target_signed ? (target_bits ^ target_sign) - target_sign : target_bits;
+        const bool same_sign = source_signed || !target_signed || (int64_t)converted >= 0;
+        quiet = width <= target_width || (converted == original && same_sign);
+    }
+    return quiet;
 }
 
 // #3577: an arm of a conditional, as fast_cc_constant_conversion_quiet will check it: an integer constant (a literal or
@@ -3281,16 +3340,22 @@ static __attribute__((cold, noinline)) bool fast_cc_constant_conversion_quiet(Fa
 }
 
 // Whether a constant (or a conditional's integer arms) stored into a bit-field keeps its value as the full pipeline
-// sees it (#3577): fast_cc_int_bits_quiet with the field's width and signedness.
+// sees it (#3577, #3601): the field's width and signedness, with unary - and ~'s significant bits kept through parentheses.
 static __attribute__((cold, noinline)) bool fast_cc_bitfield_constant_quiet(FastCCState* cc, const FastVal* lhs, const FastVal* rhs)
 {
     const FastType st = ftype_decay(cc, rhs->type);
-    const bool unsigned64 = rhs->kind == FVAL_IMM && ftype_size(cc, st) == 8u && !ftype_is_signed(cc, st);
     bool quiet = rhs->kind == FVAL_IMM || BUSTER_FARMS_KIND(rhs) == FARMS_BITS;
-    if (quiet)
+    if (rhs->kind == FVAL_IMM)
     {
-        const uint32_t bits = rhs->kind == FVAL_IMM ? fast_cc_value_bits(rhs->imm, unsigned64) : BUSTER_FARMS_VALUE(rhs);
-        quiet = fast_cc_int_bits_quiet(bits, lhs->bf_width, lhs->bf_signed != 0, ftype_is_signed(cc, st));
+        quiet = fast_cc_bitfield_value_quiet((uint64_t)rhs->imm, ftype_size(cc, st) * 8u, ftype_is_signed(cc, st), lhs->bf_width,
+                                             lhs->bf_signed != 0, (rhs->lasting & BUSTER_FVAL_LASTING_SIGN_BITS) != 0);
+    }
+    else if (quiet)
+    {
+        const uint32_t bits = BUSTER_FARMS_VALUE(rhs);
+        quiet = ftype_size(cc, st) * 8u <= lhs->bf_width ||
+                (fast_cc_int_bits_quiet(bits, lhs->bf_width, lhs->bf_signed != 0, true) &&
+                 (lhs->bf_signed != 0 || ((bits >> 8) & 0xffu) == 0));
     }
     return quiet;
 }
@@ -3352,6 +3417,32 @@ static inline __attribute__((always_inline)) void fval_convert(FastExprCtx* ex, 
     if (plain != 0) { v->type = dst_u; }
     else if (v->kind == FVAL_IMM) { fval_convert_constant(ex, v, dst_type); }
     else { fval_convert_full(ex, v, dst_type); }
+}
+
+// An array member of a qualified record carries that qualifier on the array; a written `const int [2][3]` carries it
+// on the element. Compare these pointer targets after moving each array's qualifiers to its element, keeping every
+// dimension and any deeper pointer qualifiers. No type is copied or changed for this uncommon conversion.
+static __attribute__((cold, noinline)) bool fast_cc_array_pointer_conversion_quiet(const FastCCState* cc, FastType target, FastType source)
+{
+    bool quiet = true;
+    uint32_t depth = 0;
+    while (quiet && depth < 64u && (ftype_is_array(target) || ftype_is_array(source)))
+    {
+        quiet = ftype_is_array(target) && ftype_is_array(source);
+        if (quiet)
+        {
+            const FastComplexType* dt = cc->ctypes + (target & BUSTER_FTYPE_CIDX_MASK);
+            const FastComplexType* st = cc->ctypes + (source & BUSTER_FTYPE_CIDX_MASK);
+            quiet = dt->count == st->count || dt->complete == 0 || st->complete == 0;
+            target = dt->inner | (target & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
+            source = st->inner | (source & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
+        }
+        depth += 1u;
+    }
+    const uint32_t dropped = source & ~target & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL);
+    quiet = quiet && !ftype_is_array(target) && !ftype_is_array(source) && dropped == 0 &&
+            fast_cc_types_redeclarable(cc, ftype_unqual(target), ftype_unqual(source));
+    return quiet;
 }
 
 // Soundness check for implicit conversions (assignment, initialization, prototype args, return).
@@ -3440,6 +3531,14 @@ static __attribute__((noinline)) void fast_cc_check_implicit_conv_full(FastCCSta
     {
         const FastType d0 = ftype_deref(cc, dt);
         const FastType s0 = ftype_deref(cc, st);
+        if (ftype_is_array(d0) && ftype_is_array(s0))
+        {
+            if (!fast_cc_array_pointer_conversion_quiet(cc, d0, s0))
+            {
+                fast_cc_bail(cc, "incompatible or qualifier-dropping array pointer conversion");
+            }
+            return;
+        }
         // #3577: a conversion that drops the pointee's const or volatile (-Wincompatible-pointer-types-discards-
         // qualifiers), or that changes a deeper level's (in nested pointer types: there they must match). With masks
         // rather than branches: every pointer assignment and argument comes here.
@@ -3558,8 +3657,8 @@ static void fast_cc_check_static_initializer(FastCCState* cc, FastType target, c
     fast_cc_check_implicit_conv(cc, target, &cv);
     if (!cc->bailout && ftype_size(cc, target) > 8u) { fast_cc_bail(cc, "128-bit static scalar"); }
     if (!cc->bailout && bf != NULL && bf->bit_width != 0 && v->sym_idx == 0 && !v->is_string && v->is_float == 0 &&
-        !fast_cc_int_bits_quiet(fast_cc_value_bits(v->val, v->is_unsigned != 0 && v->val < 0), bf->bit_width, ftype_is_signed(cc, target),
-                                v->is_unsigned == 0))
+        !fast_cc_bitfield_value_quiet((uint64_t)v->val, ftype_size(cc, v->type) * 8u, ftype_is_signed(cc, v->type), bf->bit_width,
+                                      bf->bit_signed != 0, v->bitfield_unary != 0))
     {
         fast_cc_bail(cc, "bit-field constant conversion");
     }
@@ -7643,6 +7742,7 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
     }
     if (op == FEOP_ADDR)
     {
+        if (v->is_lvalue == 0 && !ftype_is_func(v->type)) { fast_cc_bail(cc, "address of a non-lvalue"); return; }
         if (v->kind == FVAL_BITFIELD) { fast_cc_bail(cc, "address of bitfield"); return; }
         // #3577: a misaligned member's address is the full pipeline's -Waddress-of-packed-member (which a cast to a
         // pointer it is aligned for, or a conversion to void *, quiets there: it leaves here all the same).
@@ -7663,7 +7763,8 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
         if (v->kind == FVAL_LOCAL) { v->kind = FVAL_LOCAL_ADDR; v->type = pt; v->is_lvalue = 0; return; }
         if (v->kind == FVAL_GLOBAL) { v->kind = FVAL_GLOBAL_ADDR; v->type = pt; v->is_lvalue = 0; return; }
         if (ex->eval_only > 0) { *v = (FastVal){ .type = pt, .kind = FVAL_REG }; return; }
-        const uint32_t r = fval_addr_to_gp(ex, v, true);
+        // A function designator made by *fp already carries the function's address in a register or its spill.
+        const uint32_t r = ftype_is_func(v->type) ? fval_to_gp(ex, v, true) : fval_addr_to_gp(ex, v, true);
         *v = (FastVal){ .type = pt, .kind = FVAL_REG, .reg = (uint8_t)r };
         return;
     }
@@ -7754,6 +7855,7 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
             }
             v->imm = w64 ? (int64_t)(UINT64_C(0) - (uint64_t)v->imm) :
                      (ftype_is_signed(cc, pt) ? (int64_t)(-(int32_t)v->imm) : (int64_t)(uint64_t)(-(uint32_t)v->imm));
+            v->lasting |= BUSTER_FVAL_LASTING_SIGN_BITS;
             return;
         }
         const uint32_t r = fval_to_gp(ex, v, true);
@@ -7771,6 +7873,7 @@ static __attribute__((noinline)) void fast_expr_reduce_unary(FastExprCtx* ex, Fa
         {
             const bool w64 = ftype_size(cc, pt) == 8u;
             v->imm = w64 ? ~v->imm : (ftype_is_signed(cc, pt) ? (int64_t)(~(int32_t)v->imm) : (int64_t)(uint64_t)(~(uint32_t)v->imm));
+            v->lasting |= BUSTER_FVAL_LASTING_SIGN_BITS;
             return;
         }
         const uint32_t r = fval_to_gp(ex, v, true);
@@ -8050,8 +8153,15 @@ static BUSTER_DIRECT_HOT void fast_expr_reduce_top(FastExprCtx* ex, FastExprOp* 
         fval_release(ex, lhs);
         // #3577: the left operand's entries are sequenced before the right's.
         BUSTER_FSEQ_REGION(ex, cur.seq_lo, cur.seq_mid, BUSTER_FSEQ_MARK(ex));
+        // A comma produces the right operand's value: arrays and functions decay even under sizeof or &.
+        if (ftype_is_array(rhs->type) || ftype_is_func(rhs->type))
+        {
+            fval_convert(ex, rhs, ftype_decay(cc, rhs->type));
+        }
         rhs->seq_start = 0;
         rhs->seq_ident = 0;
+        rhs->is_lvalue = 0;
+        rhs->lasting &= (uint8_t)~BUSTER_FVAL_LASTING_SIGN_BITS;
         ex->vstack[ex->vsp++] = *rhs;
         return;
     }
@@ -8966,6 +9076,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
             if (!ftype_is_record(rec_t)) { fast_cc_bail(cc, "member access on non-record"); break; }
             const FastMemberInfo* mi = fast_struct_find_member(cc, rec_t & BUSTER_FTYPE_CIDX_MASK, fid);
             if (mi == NULL) { fast_cc_bail(cc, "unknown struct member"); break; }
+            const FastType member_type = mi->type | (rec_t & (BUSTER_FTYPE_CONST | BUSTER_FTYPE_VOL));
             if (is_arrow)
             {
                 // Without code (sizeof's operand, #3592's dead branch), `->` keeps its member's bit-field (whose address is
@@ -8974,7 +9085,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                 if (mi->bit_width != 0)
                 {
                     *v = (FastVal){
-                        .type = mi->type, .kind = FVAL_BITFIELD, .bf_base = FVAL_INDIRECT,
+                        .type = member_type, .kind = FVAL_BITFIELD, .bf_base = FVAL_INDIRECT,
                         .reg = (uint8_t)pr, .off = (int32_t)mi->byte_offset,
                         .bf_off = mi->bit_offset, .bf_width = mi->bit_width,
                         .bf_unit = mi->bit_unit_size, .bf_signed = mi->bit_signed, .is_lvalue = 1u,
@@ -8982,7 +9093,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                 }
                 else
                 {
-                    *v = (FastVal){ .type = mi->type, .kind = FVAL_INDIRECT, .reg = (uint8_t)pr, .off = (int32_t)mi->byte_offset, .is_lvalue = 1u };
+                    *v = (FastVal){ .type = member_type, .kind = FVAL_INDIRECT, .reg = (uint8_t)pr, .off = (int32_t)mi->byte_offset, .is_lvalue = 1u };
                 }
                 // #3577: a misaligned member (FastMemberInfo's BUSTER_FMEMBER_UNALIGNED), whose address leaves.
                 if (mi->bit_signed > 1u) { v->lasting |= BUSTER_FVAL_LASTING_UNALIGNED; }
@@ -8998,12 +9109,11 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
                     v->bf_width = mi->bit_width;
                     v->bf_unit = mi->bit_unit_size;
                     v->bf_signed = mi->bit_signed;
-                    v->is_lvalue = 1u;
                 }
                 // #3577: a member isn't its object by name, the variable -Wunsequenced follows (BUSTER_FSEQ_MODIFY).
                 v->seq_start = 0;
                 v->seq_ident = 0;
-                v->type = mi->type;
+                v->type = member_type;
                 if (bkind == FVAL_GLOBAL) { v->imm += (int64_t)mi->byte_offset; }
                 else if (bkind == FVAL_SPILL_ADDR) { v->addr_disp += (int32_t)mi->byte_offset; }
                 else { v->off += (int32_t)mi->byte_offset; }
@@ -14424,6 +14534,11 @@ static bool fast_cc_compile_unit(FastCCState* cc)
             else if (dr.name_id != 0)
             {
                 const bool has_init = fast_cc_peek(cc) == FTOK_ASSIGN;
+                if (alias != NULL && !ds.is_extern)
+                {
+                    fast_cc_bail(cc, "alias attribute on an object definition");
+                    break;
+                }
                 const uint32_t declared = dr.name_id < cc->env_cap ? cc->sym_cur[dr.name_id] : 0u;
                 if ((declared != 0 && cc->syms[declared].kind == FSYM_GLOBAL && cc->syms[declared].is_alias != 0) ||
                     (alias != NULL && declared != 0 && cc->syms[declared].kind == FSYM_GLOBAL &&
