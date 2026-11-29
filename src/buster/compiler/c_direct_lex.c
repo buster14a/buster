@@ -311,7 +311,8 @@ static void* fast_arena_alloc(FastArena* a, uint64_t size, uint64_t align)
     void* result = NULL;
     const uint64_t mask = align - 1u;
     const uint64_t aligned = (a->used + mask) & ~mask;
-    if (aligned + size <= a->reserved)
+    // (An arena that failed to map, or was destroyed, has no base and reserves nothing.)
+    if (a->base != NULL && aligned + size <= a->reserved)
     {
         result = a->base + aligned;
         a->used = aligned + size;

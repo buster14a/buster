@@ -2598,9 +2598,7 @@ static bool c_direct_test_waiting(void)
             char chain[512];
             uint32_t chain_length = 0;
             state = state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
-            uint64_t bits = state >> 16;
-            const uint32_t terms = 1u + (uint32_t)(bits % 7u);
-            bits /= 7u;
+            const uint32_t terms = 1u + (uint32_t)((state >> 16) % 7u);
             for (uint32_t k = 0; k < terms; k += 1)
             {
                 state = state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
