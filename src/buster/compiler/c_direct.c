@@ -6159,7 +6159,7 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         FastObj* file = sinks[0];
         FastObj* one = sinks[1];
         FastObj* two = sinks[2];
-        FastMark end;
+        FastCut end;
         uint8_t* bytes = NULL;
         // The join zeroes the padding it leaves: the image's sections needn't start as zeros.
         memset(image->rodata.data, 0xee, 64);
@@ -6175,9 +6175,9 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         const uint32_t g11_at = fast_obj_alloc_section(file, FSEC_DATA, 8u, 8u, NULL);
         fast_obj_add_rela(file, &file->rela_data, g11_at, file->sec_sym_rodata_str, R_X86_64_64, (int64_t)ab);
         fast_obj_define(file, g11, FSEC_DATA, g11_at, 8u);
-        fast_obj_mark(file, &end);
+        fast_obj_cut(file, &end);
         fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
-        fast_obj_cut(file);
+        file->cut = end;
 
         // The first body, on sink 1: 21 bytes of code; the sign constant, the unit's first; a string; a jump table of
         // two entries; a static local in .data; and the function, g20.
@@ -6200,9 +6200,9 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         fast_obj_define(one, s0, FSEC_DATA, s0_at, 4u);
         const uint32_t g20_one = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
         fast_obj_define(one, g20_one, FSEC_TEXT, f1, 21u);
-        fast_obj_mark(one, &end);
+        fast_obj_cut(one, &end);
         fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
-        fast_obj_cut(one);
+        one->cut = end;
 
         // The file scope again: g12, two bytes of .rodata at no alignment; a string; g13 in .data.rel.ro, the first
         // body's address (the file scope's own symbol for g20).
@@ -6216,9 +6216,9 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         const uint32_t g13_at = fast_obj_alloc_section(file, FSEC_DATA_REL_RO, 8u, 8u, NULL);
         fast_obj_add_rela(file, &file->rela_data_rel_ro, g13_at, g20_file, R_X86_64_64, 0);
         fast_obj_define(file, g13, FSEC_DATA_REL_RO, g13_at, 8u);
-        fast_obj_mark(file, &end);
+        fast_obj_cut(file, &end);
         fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
-        fast_obj_cut(file);
+        file->cut = end;
 
         // The second body, on sink 2, 21 bytes as the first: the sign constant again, which the join drops for the
         // first body's; a constant of its own; a call of the first body; a static local in .bss; and g21.
@@ -6239,9 +6239,9 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         fast_obj_define(two, s1, FSEC_BSS, s1_at, 32u);
         const uint32_t g21 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 21u, STB_GLOBAL, STT_FUNC);
         fast_obj_define(two, g21, FSEC_TEXT, f2, 21u);
-        fast_obj_mark(two, &end);
+        fast_obj_cut(two, &end);
         fast_join(image, two, &two->cut, &end, c_direct_test_join_symbol, made);
-        fast_obj_cut(two);
+        two->cut = end;
 
         // The third body, on sink 1 after the first, where the second's part ends at the offset it starts at: 10
         // bytes; the sign constant by sink 1's anchor of it; a string; a jump table of one entry; and g22.
@@ -6255,28 +6255,28 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         fast_obj_add_rela(one, &one->rela_rodata, second_at, one->sec_sym_text, R_X86_64_PC32, (int64_t)f3 + 1);
         const uint32_t g22 = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 22u, STB_GLOBAL, STT_FUNC);
         fast_obj_define(one, g22, FSEC_TEXT, f3, 10u);
-        fast_obj_mark(one, &end);
+        fast_obj_cut(one, &end);
         fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
-        fast_obj_cut(one);
+        one->cut = end;
 
         // Two more bodies on sink 2, the fifth joined before the fourth: 5 bytes with a string, g23; then 7 bytes that
         // call the first body, g24.
-        FastMark fourth;
-        FastMark fifth;
+        FastCut fourth;
+        FastCut fifth;
         const uint32_t f4 = c_direct_test_join_function(two, 5u, 0xc4u);
         const uint32_t ij = fast_obj_add_string_lit(two, "ij", 2u);
         fast_obj_add_rela(two, &two->rela_text, f4 + 1u, two->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)ij - 4);
         const uint32_t g23 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 23u, STB_GLOBAL, STT_FUNC);
         fast_obj_define(two, g23, FSEC_TEXT, f4, 5u);
-        fast_obj_mark(two, &fourth);
+        fast_obj_cut(two, &fourth);
         const uint32_t f5 = c_direct_test_join_function(two, 7u, 0xc5u);
         fast_obj_add_rela(two, &two->rela_text, f5 + 1u, g20_two, R_X86_64_PLT32, -4);
         const uint32_t g24 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 24u, STB_GLOBAL, STT_FUNC);
         fast_obj_define(two, g24, FSEC_TEXT, f5, 7u);
-        fast_obj_mark(two, &fifth);
+        fast_obj_cut(two, &fifth);
         fast_join(image, two, &fourth, &fifth, c_direct_test_join_symbol, made);
         fast_join(image, two, &two->cut, &fourth, c_direct_test_join_symbol, made);
-        fast_obj_cut(two);
+        two->cut = fifth;
 
         // The unit's end: g14, a tentative definition, in .bss; and a byte in each data section at an alignment past
         // the sections' 16, which the image's sections take.
@@ -6286,9 +6286,9 @@ static bool c_direct_test_join_sinks(const char* obj_path)
         (void)fast_obj_alloc_section(file, FSEC_RODATA, 1u, 64u, NULL);
         (void)fast_obj_alloc_section(file, FSEC_DATA, 1u, 32u, NULL);
         (void)fast_obj_alloc_section(file, FSEC_DATA_REL_RO, 1u, 128u, NULL);
-        fast_obj_mark(file, &end);
+        fast_obj_cut(file, &end);
         fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
-        fast_obj_cut(file);
+        file->cut = end;
 
         ok = !image->overflow && f1 == 0u && f2 == 0u && f3 == 32u && f4 == 32u && f5 == 48u && cde == 0u && gh == 4u && ij == 0u &&
              table_at == 16u && second_at == 24u && g12_at == 4u;

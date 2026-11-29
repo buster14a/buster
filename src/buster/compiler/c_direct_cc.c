@@ -462,12 +462,13 @@ static uint32_t fast_cc_join_symbol(void* context, FastImage* image, uint32_t ki
 
 // The sink's open fragment, what it took since its last cut, joins the image after every fragment before it in the
 // unit's order (fast_join, c_direct_x86.c); the deferred bodies of the symbols it referenced first are readied; and
-// the sink is cut for the next fragment.
+// the sink is cut for the next fragment. One sink that takes a unit in order joins where the image or the ready
+// bodies are needed, which is the unit's end: its fragment is then the whole file.
 static void fast_cc_join(FastCCState* cc)
 {
     FastObj* sink = cc->obj;
-    FastMark end;
-    fast_obj_mark(sink, &end);
+    FastCut end;
+    fast_obj_cut(sink, &end);
     fast_join(cc->image, sink, &sink->cut, &end, fast_cc_join_symbol, cc);
     for (uint32_t i = sink->cut.references; i < end.references; i += 1)
     {
@@ -476,7 +477,7 @@ static void fast_cc_join(FastCCState* cc)
             fast_cc_ready_task(cc, link - 1u);
         }
     }
-    fast_obj_cut(sink);
+    sink->cut = end;
 }
 
 // Inline byte-copy `[dst_reg + dst_off] <- [src_reg + src_off]` of `size` bytes.
@@ -1497,9 +1498,6 @@ static __attribute__((noinline)) uint32_t fast_cc_init_static(FastCCState* cc, F
                        sec == FSEC_RODATA ? &cc->obj->rodata : &cc->obj->data_rel_ro;
     const uint32_t type_align = ftype_align(cc, root_t);
     if (align < type_align) { align = type_align; }
-    if (sec == FSEC_DATA && align > cc->obj->data_align) { cc->obj->data_align = align; }
-    if (sec == FSEC_RODATA && align > cc->obj->rodata_align) { cc->obj->rodata_align = align; }
-    if (sec == FSEC_DATA_REL_RO && align > cc->obj->data_rel_ro_align) { cc->obj->data_rel_ro_align = align; }
 
     // Fast path 1: `char s[] = "hello"` or `char s[N] = "hello"` (optionally braced `{"hello"}`)
     const bool is_arr = ftype_is_array(root_t);
@@ -13969,7 +13967,7 @@ static __attribute__((noinline)) void fast_cc_check_body(FastCCState* cc, uint32
     fast_cc_compile_func(cc, sym_idx, param_names_start, param_count);
     cc->checking = 0u;
     // The symbols the compile gave their first symbol in the sink lose it, and the sink goes back to where it was.
-    for (uint32_t i = saved.syms; i < obj->sym_count; i += 1u)
+    for (uint32_t i = saved.cut.syms; i < obj->sym_count; i += 1u)
     {
         const uint32_t target = obj->syms[i].name_off;
         if ((target >> BUSTER_FOBJ_KIND_SHIFT) == BUSTER_FOBJ_FILE)
@@ -14368,8 +14366,9 @@ static bool fast_cc_compile_unit(FastCCState* cc)
                     cc->cur_func_decl_pos = tu_loop_pos;
                     cc->cur_func_declared = declared;
                     fast_cc_compile_func(cc, si, dr.param_names_start, dr.param_count);
-                    // The body's fragment, with the file scope's before it, joins the image.
-                    fast_cc_join(cc);
+                    // A sink of its own gives the image each body as a fragment, with the file scope's before it, as a
+                    // lane's does. The attached sink's fragment goes on to the unit's end (fast_cc_join).
+                    if (!obj->attached) { fast_cc_join(cc); }
                 }
                 ended_by_body = true;
                 break; // function definition ends without ';'

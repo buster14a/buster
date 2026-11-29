@@ -25,6 +25,7 @@
 #include <sys/uio.h>
 #include <sys/stat.h>
 #include <elf.h>
+#include <immintrin.h>
 
 // ---------------------------------------------------------------------------------------------------------------------
 // x86-64 register & condition code constants
@@ -182,7 +183,7 @@ struct FastSymMap
 
 // The image's symbol of a sink's symbol that the join can't give one: a section's symbol but the text's or the
 // strings', whose places don't move together.
-#define BUSTER_FOBJ_UNMAPPED UINT32_MAX
+#define BUSTER_FOBJ_UNMAPPED 0x80000000u
 
 // An allocation in one of a sink's sections, and where the join placed it.
 typedef struct FastAlloc FastAlloc;
@@ -222,18 +223,13 @@ struct FastFuncFDE
     uint32_t text_size;   // function byte length
 };
 
-// A sink's places in its streams: a fragment lies between two of them, and a compile that is dropped (an inline body
-// checked where it is defined) goes back to the one it started at.
-typedef struct FastMark FastMark;
-struct FastMark
+// A fragment's bounds: a sink's places in the streams the join reads. (What a fragment took of .rodata, .data,
+// .data.rel.ro and .bss is its allocations'.)
+typedef struct FastCut FastCut;
+struct FastCut
 {
     uint32_t text;
-    uint32_t rodata;
     uint32_t rodata_str;
-    uint32_t data;
-    uint32_t data_rel_ro;
-    uint64_t bss_size;
-    uint64_t bss_align;
     uint32_t rela_text;
     uint32_t rela_rodata;
     uint32_t rela_data;
@@ -243,9 +239,18 @@ struct FastMark
     uint32_t defines;
     uint32_t references;
     uint32_t fdes;
-    uint32_t rodata_align;
-    uint32_t data_align;
-    uint32_t data_rel_ro_align;
+};
+
+// A sink's places as a compile that is dropped (an inline body checked where it is defined) goes back to them: a cut,
+// and its sections' lengths.
+typedef struct FastMark FastMark;
+struct FastMark
+{
+    FastCut cut;
+    uint32_t rodata;
+    uint32_t data;
+    uint32_t data_rel_ro;
+    uint64_t bss_size;
 };
 
 // A run of one sink's text in the image's: its bytes, and its place in .text (a multiple of 16, as its start in the
@@ -324,7 +329,6 @@ struct FastObj
     FastByteBuf data;
     FastByteBuf data_rel_ro;
     uint64_t bss_size;
-    uint64_t bss_align;
 
     FastRelaBuf rela_text;
     FastRelaBuf rela_rodata;
@@ -370,13 +374,8 @@ struct FastObj
     uint32_t reference_count;
     uint32_t reference_cap;
 
-    // Section max alignments
-    uint32_t rodata_align;
-    uint32_t data_align;
-    uint32_t data_rel_ro_align;
-
     // Where the open fragment starts
-    FastMark cut;
+    FastCut cut;
 
     bool pic;
     bool attached;             // the sections, relocations and unwind records are the image's own buffers
@@ -468,7 +467,7 @@ static bool fast_image_init(FastImage* image, FastArena* arena, bool pic, bool u
     return ok;
 }
 
-static inline void fast_obj_mark(const FastObj* obj, FastMark* mark);
+static inline void fast_obj_cut(const FastObj* obj, FastCut* cut);
 
 // A sink: attached to IMAGE, whose sections, relocations and unwind records it writes in place, or with buffers of its
 // own (IMAGE null).
@@ -478,13 +477,8 @@ static bool fast_obj_init(FastObj* obj, FastArena* arena, bool pic, FastImage* i
     obj->arena = arena;
     obj->pic = pic;
     obj->attached = image != NULL;
-    obj->rodata_align = 16u;
-    obj->data_align = 16u;
-    obj->data_rel_ro_align = 16u;
-    obj->bss_align = 8u;
 
-    // The symbols and the logs grow (fast_obj_grow_syms, fast_obj_grow_log): an attached sink's logs hold one fragment,
-    // which the join empties, and stay the few pages they start with.
+    // The symbols and the logs grow (fast_obj_grow_syms, fast_obj_grow_log).
     obj->text.cap = 2560u * 1024u;
     obj->sym_cap = 2048u;
     obj->label_cap = 8192u;
@@ -575,22 +569,17 @@ static bool fast_obj_init(FastObj* obj, FastArena* arena, bool pic, FastImage* i
         obj->sec_sym_data = 4u;
         obj->sec_sym_data_rel_ro = 5u;
         obj->sec_sym_bss = 6u;
-        fast_obj_mark(obj, &obj->cut);
+        fast_obj_cut(obj, &obj->cut);
     }
     return ok;
 }
 
-// The sink's places as they stand.
-static inline void fast_obj_mark(const FastObj* obj, FastMark* mark)
+// The sink's places in the join's streams as they stand: where a fragment ends and the next starts.
+static inline void fast_obj_cut(const FastObj* obj, FastCut* cut)
 {
-    *mark = (FastMark){
+    *cut = (FastCut){
         .text = (uint32_t)(obj->text_at - obj->text.data),
-        .rodata = obj->rodata.len,
         .rodata_str = obj->rodata_str.len,
-        .data = obj->data.len,
-        .data_rel_ro = obj->data_rel_ro.len,
-        .bss_size = obj->bss_size,
-        .bss_align = obj->bss_align,
         .rela_text = obj->rela_text.count,
         .rela_rodata = obj->rela_rodata.count,
         .rela_data = obj->rela_data.count,
@@ -600,34 +589,37 @@ static inline void fast_obj_mark(const FastObj* obj, FastMark* mark)
         .defines = obj->define_count,
         .references = obj->reference_count,
         .fdes = obj->fde_count,
-        .rodata_align = obj->rodata_align,
-        .data_align = obj->data_align,
-        .data_rel_ro_align = obj->data_rel_ro_align,
     };
+}
+
+// The sink's places as they stand, for fast_obj_rewind.
+static inline void fast_obj_mark(const FastObj* obj, FastMark* mark)
+{
+    fast_obj_cut(obj, &mark->cut);
+    mark->rodata = obj->rodata.len;
+    mark->data = obj->data.len;
+    mark->data_rel_ro = obj->data_rel_ro.len;
+    mark->bss_size = obj->bss_size;
 }
 
 // Back to MARK: what the sink took since is dropped. (The labels and fixups are a function's, emptied at its end.)
 static void fast_obj_rewind(FastObj* obj, const FastMark* mark)
 {
-    obj->text_at = obj->text.data + mark->text;
+    obj->text_at = obj->text.data + mark->cut.text;
     obj->rodata.len = mark->rodata;
-    obj->rodata_str.len = mark->rodata_str;
+    obj->rodata_str.len = mark->cut.rodata_str;
     obj->data.len = mark->data;
     obj->data_rel_ro.len = mark->data_rel_ro;
     obj->bss_size = mark->bss_size;
-    obj->bss_align = mark->bss_align;
-    obj->rela_text.count = mark->rela_text;
-    obj->rela_rodata.count = mark->rela_rodata;
-    obj->rela_data.count = mark->rela_data;
-    obj->rela_data_rel_ro.count = mark->rela_data_rel_ro;
-    obj->sym_count = mark->syms;
-    obj->alloc_count = mark->allocs;
-    obj->define_count = mark->defines;
-    obj->reference_count = mark->references;
-    obj->fde_count = mark->fdes;
-    obj->rodata_align = mark->rodata_align;
-    obj->data_align = mark->data_align;
-    obj->data_rel_ro_align = mark->data_rel_ro_align;
+    obj->rela_text.count = mark->cut.rela_text;
+    obj->rela_rodata.count = mark->cut.rela_rodata;
+    obj->rela_data.count = mark->cut.rela_data;
+    obj->rela_data_rel_ro.count = mark->cut.rela_data_rel_ro;
+    obj->sym_count = mark->cut.syms;
+    obj->alloc_count = mark->cut.allocs;
+    obj->define_count = mark->cut.defines;
+    obj->reference_count = mark->cut.references;
+    obj->fde_count = mark->cut.fdes;
     obj->label_count = 0;
     obj->fixup_count = 0;
 }
@@ -747,7 +739,7 @@ static uint32_t fast_obj_add_string_lit(FastObj* obj, const char* bytes, uint32_
 }
 
 // SIZE bytes of SEC at ALIGN, zeroed, and their record for the join (the sink's last: fast_obj_anchor,
-// fast_obj_define and fast_obj_grow name it).
+// fast_obj_define and fast_obj_grow name it). The section's alignment in the object is the join's to raise.
 static uint32_t fast_obj_alloc_section(FastObj* obj, FastSecId sec, uint32_t size, uint32_t align, uint8_t** out_ptr)
 {
     uint32_t off = 0;
@@ -760,7 +752,6 @@ static uint32_t fast_obj_alloc_section(FastObj* obj, FastSecId sec, uint32_t siz
         const uint64_t aligned = (obj->bss_size + mask) & ~mask;
         off = (uint32_t)aligned;
         obj->bss_size = aligned + size;
-        if (align > obj->bss_align) { obj->bss_align = align; }
         placed = true;
     }
     else
@@ -768,9 +759,6 @@ static uint32_t fast_obj_alloc_section(FastObj* obj, FastSecId sec, uint32_t siz
         FastByteBuf* buf = sec == FSEC_DATA ? &obj->data :
                            sec == FSEC_RODATA ? &obj->rodata :
                            sec == FSEC_DATA_REL_RO ? &obj->data_rel_ro : &obj->rodata_str;
-        if (sec == FSEC_DATA && align > obj->data_align) { obj->data_align = align; }
-        if (sec == FSEC_RODATA && align > obj->rodata_align) { obj->rodata_align = align; }
-        if (sec == FSEC_DATA_REL_RO && align > obj->data_rel_ro_align) { obj->data_rel_ro_align = align; }
         const uint32_t mask = align - 1u;
         const uint32_t aligned = (buf->len + mask) & ~mask;
         if (aligned + size <= buf->cap)
@@ -1866,13 +1854,15 @@ static void fast_obj_patch_func_jumps(FastObj* obj)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The join's placements (#3703, step 5): a fragment's allocations, strings, text, unwind records and relocations into
-// the image. The symbols are the caller's (fast_cc_join), which knows the file scope's names.
+// The join (#3703, step 5): a fragment's allocations, strings, text, unwind records, symbols and relocations placed in
+// the image. A fragment is whatever a sink took between two cuts: one function, or a whole unit's file scope and
+// bodies where one sink took them in order, and the join's loops are over the fragment's items, with nothing a
+// function costs but its own items.
 
 // The sink's allocations [BEGIN, END) placed in the image's sections in their order, each at its alignment from where
-// its section stands, its bytes copied where the sink's buffer isn't the image's own. A cached constant the unit has
-// already is dropped, and takes the unit's place.
-static void fast_join_allocs(FastImage* image, FastObj* sink, uint32_t begin, uint32_t end)
+// its section stands (and the section's alignment raised to it), its bytes copied where the sink's buffer isn't the
+// image's own. A cached constant the unit has already is dropped, and takes the unit's place.
+static __attribute__((noinline)) void fast_join_allocs(FastImage* image, FastObj* sink, uint32_t begin, uint32_t end)
 {
     FastAlloc* const allocs = sink->allocs;
     uint32_t bad = 0;
@@ -1899,6 +1889,7 @@ static void fast_join_allocs(FastImage* image, FastObj* sink, uint32_t begin, ui
         {
             FastByteBuf* out = a->section == FSEC_DATA ? &image->data : a->section == FSEC_RODATA ? &image->rodata : &image->data_rel_ro;
             const FastByteBuf* in = a->section == FSEC_DATA ? &sink->data : a->section == FSEC_RODATA ? &sink->rodata : &sink->data_rel_ro;
+            uint32_t* out_align = a->section == FSEC_DATA ? &image->data_align : a->section == FSEC_RODATA ? &image->rodata_align : &image->data_rel_ro_align;
             const uint32_t mask = align - 1u;
             const uint32_t aligned = (out->len + mask) & ~mask;
             if ((uint64_t)aligned + a->size <= out->cap)
@@ -1915,6 +1906,7 @@ static void fast_join_allocs(FastImage* image, FastObj* sink, uint32_t begin, ui
                 }
                 a->placed = aligned;
                 out->len = aligned + a->size;
+                if (align > *out_align) { *out_align = align; }
                 if (cached != 0) { image->cached[cached - 1u] = aligned; }
             }
             else
@@ -1930,151 +1922,97 @@ static void fast_join_allocs(FastImage* image, FastObj* sink, uint32_t begin, ui
     if (bad != 0) { image->overflow = true; }
 }
 
-// The sink's strings [BEGIN, END) after the image's: the distance of their places.
-static int32_t fast_join_strings(FastImage* image, const FastObj* sink, uint32_t begin, uint32_t end)
+// A part of the image's text that starts at the first function of the sink's text [BEGIN, END), which doesn't follow
+// the image's last part: at the next 16-byte boundary of both. Null, and the image overflows, without room for one.
+static __attribute__((noinline)) FastTextPart* fast_join_part(FastImage* image, const FastObj* sink, uint32_t begin, uint32_t end)
 {
-    const uint32_t length = end - begin;
-    const uint32_t at = image->rodata_str.len;
-    if ((uint64_t)at + length <= image->rodata_str.cap)
+    FastTextPart* part = NULL;
+    if (image->part_count == image->part_cap)
     {
-        if (image->rodata_str.data != sink->rodata_str.data)
+        const uint32_t grown = image->part_cap * 2u;
+        FastTextPart* parts = (FastTextPart*)fast_arena_alloc(image->arena, (uint64_t)grown * sizeof(FastTextPart), 64);
+        if (parts != NULL)
         {
-            memcpy(image->rodata_str.data + at, sink->rodata_str.data + begin, length);
+            memcpy(parts, image->parts, (uint64_t)image->part_count * sizeof(FastTextPart));
+            image->parts = parts;
+            image->part_cap = grown;
         }
-        image->rodata_str.len = at + length;
+    }
+    const uint32_t start = (begin + 15u) & ~15u;
+    if (image->part_count < image->part_cap && start <= end)
+    {
+        part = image->parts + image->part_count++;
+        *part = (FastTextPart){ .bytes = sink->text.data + start, .start = start, .length = 0, .offset = (image->text_len + 15u) & ~15u };
+        image->part_text = sink->text.data;
     }
     else
     {
         image->overflow = true;
     }
-    return (int32_t)(at - begin);
+    return part;
 }
 
-// The sink's text [BEGIN, END), a fragment's functions, each after its nops to a 16-byte boundary, joins the image's:
-// the last part goes on where the fragment follows it in the sink, and a part of its own starts at the fragment's
-// first function otherwise. Returns the distance of its places; a fragment without code has none.
-static int32_t fast_join_text(FastImage* image, const FastObj* sink, uint32_t begin, uint32_t end)
+// COUNT relocations from SRC to DST (the same place, where the sink's buffer is the image's): each one's symbol the
+// image's and its addend moved as the join mapped the sink's symbol (MAP: a FastSymMap as a word, the symbol below
+// the addend's gain), and its place moved by MOVED. Returns the mapped symbols' bits, BUSTER_FOBJ_UNMAPPED's among
+// them where one had no image symbol.
+//
+// One relocation at a time: its symbol's map entry is a load by an index the relocation holds, and Zen 5's gathers
+// cost more than the scalar loads they replace (a zmm vpgatherdd is 64 µops, one every 12.6 cycles:
+// docs/coding-style.md, "SIMD and Zen 5"). What is left of a relocation is three stores.
+static inline __attribute__((always_inline)) uint64_t fast_join_relas_moved(Elf64_Rela* dst, const Elf64_Rela* src, uint32_t count, const FastSymMap* map,
+                                                                            uint64_t moved)
 {
-    int32_t delta = 0;
-    if (end > begin)
+    uint64_t seen = 0;
+    for (uint32_t i = 0; i < count; i += 1)
     {
-        FastTextPart* last = image->part_count != 0 ? image->parts + (image->part_count - 1u) : NULL;
-        if (last == NULL || image->part_text != sink->text.data || last->start + last->length != begin)
-        {
-            if (image->part_count == image->part_cap)
-            {
-                const uint32_t grown = image->part_cap * 2u;
-                FastTextPart* parts = (FastTextPart*)fast_arena_alloc(image->arena, (uint64_t)grown * sizeof(FastTextPart), 64);
-                if (parts != NULL)
-                {
-                    memcpy(parts, image->parts, (uint64_t)image->part_count * sizeof(FastTextPart));
-                    image->parts = parts;
-                    image->part_cap = grown;
-                }
-            }
-            const uint32_t start = (begin + 15u) & ~15u;
-            if (image->part_count < image->part_cap && start <= end)
-            {
-                last = image->parts + image->part_count++;
-                *last = (FastTextPart){ .bytes = sink->text.data + start, .start = start, .length = 0, .offset = (image->text_len + 15u) & ~15u };
-                image->part_text = sink->text.data;
-            }
-            else
-            {
-                last = NULL;
-                image->overflow = true;
-            }
-        }
-        if (last != NULL)
-        {
-            last->length = end - last->start;
-            image->text_len = last->offset + last->length;
-            delta = (int32_t)(last->offset - last->start);
-        }
+        const uint64_t info = src[i].r_info;
+        uint64_t target;
+        memcpy(&target, map + (info >> 32), sizeof(target));
+        seen |= target;
+        dst[i].r_offset = src[i].r_offset + moved;
+        dst[i].r_info = (target << 32) | (uint32_t)info;
+        dst[i].r_addend = src[i].r_addend + ((int64_t)target >> 32);
     }
-    return delta;
+    return seen;
 }
 
-// The sink's unwind records [BEGIN, END) after the image's, their starts moved by the text's distance.
-static void fast_join_fdes(FastImage* image, const FastObj* sink, uint32_t begin, uint32_t end, int32_t text_delta)
-{
-    const uint32_t count = end - begin;
-    if ((uint64_t)image->fde_count + count <= image->fde_cap)
-    {
-        const FastFuncFDE* in = sink->fdes + begin;
-        FastFuncFDE* out = image->fdes + image->fde_count;
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            const FastFuncFDE record = in[i];
-            out[i] = (FastFuncFDE){ .text_off = record.text_off + (uint32_t)text_delta, .text_size = record.text_size };
-        }
-        image->fde_count += count;
-    }
-    else
-    {
-        image->overflow = true;
-    }
-}
-
-// The sink's relocations [BEGIN, END) of IN after OUT's: each one's symbol the image's and its addend moved as the join
-// mapped the sink's symbol (FastSymMap), and its place moved by TEXT_DELTA in the text (SEC is FSEC_TEXT) or, in a
-// data section, with the allocation of [ALLOC_BEGIN, ALLOC_END) it lies in. A section's relocations come in its
+// The sink's relocations [BEGIN, END) of a data section SEC, IN, after OUT's: as fast_join_relas_moved, each one's
+// place moved with the allocation of [ALLOC_BEGIN, ALLOC_END) it lies in. A section's relocations come in its
 // allocations' order, so the search goes on from the last one's allocation.
-static void fast_join_relas(FastImage* image, const FastObj* sink, FastRelaBuf* out, const FastRelaBuf* in, uint32_t begin, uint32_t end,
-                            FastSecId sec, int32_t text_delta, uint32_t alloc_begin, uint32_t alloc_end)
+static __attribute__((noinline)) void fast_join_data_relas(FastImage* image, const FastObj* sink, FastRelaBuf* out, const FastRelaBuf* in, uint32_t begin,
+                                                           uint32_t end, FastSecId sec, uint32_t alloc_begin, uint32_t alloc_end)
 {
     const uint32_t count = end - begin;
-    if ((uint64_t)out->count + count > out->cap)
+    if ((uint64_t)out->count + count <= out->cap)
     {
-        image->overflow = true;
-        return;
-    }
-    const Elf64_Rela* const src = in->data + begin;
-    Elf64_Rela* const dst = out->data + out->count;
-    const FastSymMap* const map = sink->sym_map;
-    uint32_t unmapped = 0;
-    if (sec == FSEC_TEXT)
-    {
-        const uint64_t moved = (uint64_t)(int64_t)text_delta;
-        for (uint32_t i = 0; i < count; i += 1)
-        {
-            const Elf64_Rela r = src[i];
-            const FastSymMap m = map[(uint32_t)ELF64_R_SYM(r.r_info)];
-            unmapped |= (uint32_t)(m.sym == BUSTER_FOBJ_UNMAPPED);
-            dst[i] = (Elf64_Rela){
-                .r_offset = r.r_offset + moved,
-                .r_info = ELF64_R_INFO((uint64_t)m.sym, ELF64_R_TYPE(r.r_info)),
-                .r_addend = r.r_addend + m.add,
-            };
-        }
-    }
-    else
-    {
+        const Elf64_Rela* const src = in->data + begin;
+        Elf64_Rela* const dst = out->data + out->count;
+        const FastSymMap* const map = sink->sym_map;
         const FastAlloc* const allocs = sink->allocs;
         const uint32_t span = alloc_end - alloc_begin;
         uint32_t cursor = alloc_begin;
+        uint64_t seen = 0;
         for (uint32_t i = 0; i < count; i += 1)
         {
-            const Elf64_Rela r = src[i];
-            const FastSymMap m = map[(uint32_t)ELF64_R_SYM(r.r_info)];
+            const uint64_t at = src[i].r_offset;
             uint32_t scanned = 0;
-            while (scanned < span && !(allocs[cursor].section == (uint8_t)sec && r.r_offset - allocs[cursor].offset < allocs[cursor].size))
+            while (scanned < span && !(allocs[cursor].section == (uint8_t)sec && at - allocs[cursor].offset < allocs[cursor].size))
             {
                 cursor = cursor + 1u == alloc_end ? alloc_begin : cursor + 1u;
                 scanned += 1u;
             }
             const uint32_t found = (uint32_t)(scanned < span);
             const uint64_t moved = found != 0 ? (uint64_t)allocs[cursor].placed - allocs[cursor].offset : 0u;
-            unmapped |= (uint32_t)(m.sym == BUSTER_FOBJ_UNMAPPED) | (found ^ 1u);
-            dst[i] = (Elf64_Rela){
-                .r_offset = r.r_offset + moved,
-                .r_info = ELF64_R_INFO((uint64_t)m.sym, ELF64_R_TYPE(r.r_info)),
-                .r_addend = r.r_addend + m.add,
-            };
+            seen |= fast_join_relas_moved(dst + i, src + i, 1u, map, moved) | ((uint64_t)(found ^ 1u) << 31);
         }
+        if ((seen & BUSTER_FOBJ_UNMAPPED) != 0) { image->overflow = true; }
+        out->count += count;
     }
-    if (unmapped != 0) { image->overflow = true; }
-    out->count += count;
+    else
+    {
+        image->overflow = true;
+    }
 }
 
 // What the join asks its caller for: the image's symbol of a sink's SYMBOL that stands for a file-scope symbol, a
@@ -2088,22 +2026,76 @@ typedef uint32_t FastJoinSymbol(void* context, FastImage* image, uint32_t kind, 
 // placed; each symbol the sink made in it gets the image's (the caller's for a file-scope symbol or a static local; an
 // anchor's is its section's, at its allocation's place); the symbols it defined get their places; and its
 // relocations are rewritten to all of that.
-static void fast_join(FastImage* image, FastObj* sink, const FastMark* begin, const FastMark* end, FastJoinSymbol* symbol, void* context)
+static void fast_join(FastImage* image, FastObj* sink, const FastCut* begin, const FastCut* end, FastJoinSymbol* symbol, void* context)
 {
-    fast_join_allocs(image, sink, begin->allocs, end->allocs);
-    const int32_t string_delta = fast_join_strings(image, sink, begin->rodata_str, end->rodata_str);
-    const int32_t text_delta = fast_join_text(image, sink, begin->text, end->text);
-    fast_join_fdes(image, sink, begin->fdes, end->fdes, text_delta);
-    if (end->rodata_align > image->rodata_align) { image->rodata_align = end->rodata_align; }
-    if (end->data_align > image->data_align) { image->data_align = end->data_align; }
-    if (end->data_rel_ro_align > image->data_rel_ro_align) { image->data_rel_ro_align = end->data_rel_ro_align; }
-
-    // The symbols the sink made in the fragment, in the order it made them, which is the image's.
     const FastObjSym* const syms = sink->syms;
     FastSymMap* const map = sink->sym_map;
     const FastAlloc* const allocs = sink->allocs;
+    uint32_t bad = (uint32_t)sink->overflow;
+    const bool data = end->allocs != begin->allocs;
+    if (data) { fast_join_allocs(image, sink, begin->allocs, end->allocs); }
+
+    // The strings, byte-aligned, after the image's: they move together.
+    {
+        const uint32_t length = end->rodata_str - begin->rodata_str;
+        const uint32_t at = image->rodata_str.len;
+        if ((uint64_t)at + length <= image->rodata_str.cap)
+        {
+            if (image->rodata_str.data != sink->rodata_str.data)
+            {
+                memcpy(image->rodata_str.data + at, sink->rodata_str.data + begin->rodata_str, length);
+            }
+            image->rodata_str.len = at + length;
+        }
+        else
+        {
+            bad = 1u;
+        }
+        map[sink->sec_sym_rodata_str].add = (int32_t)(at - begin->rodata_str);
+    }
+
+    // The text, a fragment's functions each after its nops to a 16-byte boundary: the image's last part goes on where
+    // the fragment follows it in the sink, and a part of its own starts at the fragment's first function otherwise.
+    // A fragment without code moves none.
+    int32_t text_delta = 0;
+    if (end->text != begin->text)
+    {
+        FastTextPart* last = image->part_count != 0 ? image->parts + (image->part_count - 1u) : NULL;
+        if (last == NULL || image->part_text != sink->text.data || last->start + last->length != begin->text)
+        {
+            last = fast_join_part(image, sink, begin->text, end->text);
+        }
+        if (last != NULL)
+        {
+            last->length = end->text - last->start;
+            image->text_len = last->offset + last->length;
+            text_delta = (int32_t)(last->offset - last->start);
+        }
+    }
     map[sink->sec_sym_text].add = text_delta;
-    map[sink->sec_sym_rodata_str].add = string_delta;
+
+    // The unwind records after the image's, eight at a time, their starts moved by the text's distance.
+    {
+        const uint32_t count = end->fdes - begin->fdes;
+        if ((uint64_t)image->fde_count + count <= image->fde_cap)
+        {
+            const FastFuncFDE* in = sink->fdes + begin->fdes;
+            FastFuncFDE* out = image->fdes + image->fde_count;
+            const __m512i moved = _mm512_set1_epi64((int64_t)(uint64_t)(uint32_t)text_delta);
+            for (uint32_t i = 0; i < count; i += 8u)
+            {
+                const __mmask8 lanes = (__mmask8)_bzhi_u32(0xffu, count - i);
+                _mm512_mask_storeu_epi64(out + i, lanes, _mm512_add_epi32(_mm512_maskz_loadu_epi64(lanes, in + i), moved));
+            }
+            image->fde_count += count;
+        }
+        else
+        {
+            bad = 1u;
+        }
+    }
+
+    // The symbols the sink made in the fragment, in the order it made them, which is the image's.
     for (uint32_t i = begin->syms; i < end->syms; i += 1)
     {
         const FastObjSym* ls = syms + i;
@@ -2122,46 +2114,58 @@ static void fast_join(FastImage* image, FastObj* sink, const FastMark* begin, co
     }
 
     // The symbols the fragment defined: their places in the image.
+    const uint32_t* const defines = sink->defines;
+    const uint32_t image_syms = image->sym_count;
     for (uint32_t i = begin->defines; i < end->defines; i += 1)
     {
-        const FastObjSym* ls = syms + sink->defines[i];
-        const uint32_t target = map[sink->defines[i]].sym;
-        const uint32_t kind = ls->name_off >> BUSTER_FOBJ_KIND_SHIFT;
-        if (target != 0 && target < image->sym_count && kind != BUSTER_FOBJ_ANCHOR)
+        const uint32_t index = defines[i];
+        const FastObjSym defined = syms[index];
+        const uint32_t target = map[index].sym;
+        const uint32_t kind = defined.name_off >> BUSTER_FOBJ_KIND_SHIFT;
+        if (target != 0 && target < image_syms && kind != BUSTER_FOBJ_ANCHOR)
         {
             FastObjSym* out = image->syms + target;
-            const uint32_t moved = ls->alloc != 0 ? allocs[ls->alloc - 1u].placed - allocs[ls->alloc - 1u].offset : (uint32_t)text_delta;
-            out->section = ls->section;
-            out->value = (uint32_t)ls->value + moved;
-            out->size = ls->size;
+            const uint32_t moved = defined.alloc != 0 ? allocs[defined.alloc - 1u].placed - allocs[defined.alloc - 1u].offset : (uint32_t)text_delta;
+            out->section = defined.section;
+            out->value = (uint32_t)defined.value + moved;
+            out->size = defined.size;
             out->defined = 1u;
         }
         else
         {
-            image->overflow = true;
+            bad = 1u;
         }
     }
 
-    fast_join_relas(image, sink, &image->rela_text, &sink->rela_text, begin->rela_text, end->rela_text, FSEC_TEXT, text_delta, 0, 0);
-    fast_join_relas(image, sink, &image->rela_rodata, &sink->rela_rodata, begin->rela_rodata, end->rela_rodata, FSEC_RODATA, 0, begin->allocs, end->allocs);
-    fast_join_relas(image, sink, &image->rela_data, &sink->rela_data, begin->rela_data, end->rela_data, FSEC_DATA, 0, begin->allocs, end->allocs);
-    fast_join_relas(image, sink, &image->rela_data_rel_ro, &sink->rela_data_rel_ro, begin->rela_data_rel_ro, end->rela_data_rel_ro, FSEC_DATA_REL_RO, 0,
-                    begin->allocs, end->allocs);
-    if (sink->overflow) { image->overflow = true; }
-}
-
-// The sink's next fragment starts where it stands. An attached sink's logs are emptied: its sections, relocations
-// and unwind records are the image's, joined in place, and nothing reads the logs again (a symbol's allocation is
-// read by the join of the fragment that made it alone).
-static void fast_obj_cut(FastObj* sink)
-{
-    if (sink->attached)
+    // The relocations: the text's move with it, and a data section's each with its allocation.
     {
-        sink->alloc_count = 0;
-        sink->define_count = 0;
-        sink->reference_count = 0;
+        const uint32_t count = end->rela_text - begin->rela_text;
+        if ((uint64_t)image->rela_text.count + count <= image->rela_text.cap)
+        {
+            const uint64_t seen = fast_join_relas_moved(image->rela_text.data + image->rela_text.count, sink->rela_text.data + begin->rela_text, count, map,
+                                                        (uint64_t)(int64_t)text_delta);
+            bad |= (uint32_t)((seen & BUSTER_FOBJ_UNMAPPED) != 0);
+            image->rela_text.count += count;
+        }
+        else
+        {
+            bad = 1u;
+        }
     }
-    fast_obj_mark(sink, &sink->cut);
+    if (data)
+    {
+        fast_join_data_relas(image, sink, &image->rela_rodata, &sink->rela_rodata, begin->rela_rodata, end->rela_rodata, FSEC_RODATA, begin->allocs, end->allocs);
+        fast_join_data_relas(image, sink, &image->rela_data, &sink->rela_data, begin->rela_data, end->rela_data, FSEC_DATA, begin->allocs, end->allocs);
+        fast_join_data_relas(image, sink, &image->rela_data_rel_ro, &sink->rela_data_rel_ro, begin->rela_data_rel_ro, end->rela_data_rel_ro, FSEC_DATA_REL_RO,
+                             begin->allocs, end->allocs);
+    }
+    else
+    {
+        // A data section's relocation lies in an allocation.
+        bad |= (uint32_t)(end->rela_rodata != begin->rela_rodata) | (uint32_t)(end->rela_data != begin->rela_data) |
+               (uint32_t)(end->rela_data_rel_ro != begin->rela_data_rel_ro);
+    }
+    if (bad != 0) { image->overflow = true; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
