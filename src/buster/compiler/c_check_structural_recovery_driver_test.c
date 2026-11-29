@@ -220,7 +220,9 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "int d3(const void x) { int z3; int s = 2; return s << 41; }\n"
         "int d4(int (*fp)(void x)) { int z4; return 0; }\n"
         "int d5(int (*fp)(int, void)) { int z5; return fp(1, 2); }\n"
-        "int (*d6(void x))(int) { int z6; return 0; }\n",
+        "int (*d6(void x))(int) { int z6; return 0; }\n"
+        // (After a later parameter's own declarator's error, which clang gives as it parses the list.)
+        "int d7(void, int a[-1]) { int z7; return 0; }\n",
         // A definition's incomplete parameter (#1447): clang's CheckParmsForFunctionDef's "variable has incomplete type"
         // as the body opens, after the list's -Wvisibility, its note at the tag's declaration (the list's own too), each
         // parameter's error before its missing name's -Wc23-extensions; the parameter is invalid and its uses are no

@@ -9961,6 +9961,13 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                                frame->name != BUSTER_CHECK_NONE ? frame->name : frame->missing_name;
                         const uint32_t before = reader->output->report_count;
                         check_input_report(reader, place, message);
+                        // (Given once the list is read, after its parameters' own declarators' errors, as clang builds the
+                        // function's type: `int f(void, int a[-1])` gives the negative size first.)
+                        const uint32_t close = function->token < parser->tokens.count ? parser->tree.parents[function->token] : BUSTER_CHECK_NONE;
+                        if (reader->output->report_count == before + 1 && close < parser->tokens.count && close > function->token)
+                        {
+                            reader->output->reports[before].completion = close + 1;
+                        }
                         const bool eligible = run->recover && reader->output->report_count == before + 1;
                         check_input_lane_refuse(reader, eligible && reader->lane, "a void parameter's recovery is read in source order");
                         valid = eligible && !reader->lane && check_input_recover_reports(reader, before);
@@ -10375,12 +10382,18 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
     {
         const CheckDeclaratorPart* function = run->parts + run->function_part;
         const bool before_c23 = reader->pp->options.language.standard < 2023;
+        // (Suborders only where an error is among them, so that a valid definition's warnings keep their order.)
+        bool incomplete = false;
+        for (uint32_t parameter = function->parameter_first; !incomplete && parameter != BUSTER_CHECK_NONE; parameter = run->parameters[parameter].next)
+        {
+            incomplete = !type_is_complete(reader->types, run->parameters[parameter].type);
+        }
         uint64_t order = 0;
         for (uint32_t parameter = function->parameter_first; result != 0 && parameter != BUSTER_CHECK_NONE; parameter = run->parameters[parameter].next)
         {
             const CheckDeclaratorParameter* record = run->parameters + parameter;
             const uint32_t token = record->missing_name;
-            order += 2;
+            order += incomplete ? 2u : 0u;
             if (__builtin_expect(!type_is_complete(reader->types, record->type), 0))
             {
                 const uint32_t before = reader->output->report_count;
@@ -10389,7 +10402,7 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
                 {
                     CheckInputReport* report = reader->output->reports + before;
                     report->completion = run->cursor;
-                    report->suborder = order - 1;
+                    report->suborder = order != 0 ? order - 1 : 0;
                     report->note_token = record->incomplete_tag != BUSTER_CHECK_NONE ? record->incomplete_tag : report->note_token;
                 }
                 const bool recovered = check_input_variable_recover(reader, before, false);
