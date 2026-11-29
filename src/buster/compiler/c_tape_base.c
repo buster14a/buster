@@ -431,7 +431,7 @@ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
 // ---------------------------------------------------------------------------------------------------------------------
 // Identifiers. A slot holds a name's first 16 bytes (zero padded), so that a lookup of a name of 16 bytes or fewer,
 // 93% of sqlite3.c's, is one hash, one cache line and one 16-byte compare; a longer name compares its tail in the name
-// bytes too. An identifier's id is dense, from 1 in the order of first sight, and never changes: the generator's
+// bytes too. A name's probe starts at the even slot of its hash's pair of slots, the two halves of one cache line. An identifier's id is dense, from 1 in the order of first sight, and never changes: the generator's
 // tables are indexed by it. The slot also holds the kind the lexer gives the name: TAPE_IDENT, a keyword's kind, or
 // one of the front's own (a macro's name), so the one line a lookup reads answers that too.
 
@@ -536,7 +536,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                 uint64_t high;
                 memcpy(&low, old_slots[i].name, 8);
                 memcpy(&high, old_slots[i].name + 8, 8);
-                uint32_t at = tape_ident_hash(low, high, old_slots[i].length) & mask;
+                uint32_t at = tape_ident_hash(low, high, old_slots[i].length) & mask & ~1u;
                 while (slots[at].id != 0)
                 {
                     at = (at + 1u) & mask;
@@ -591,7 +591,8 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
     const __m128i key = tape_ident_key(text, length);
     const uint64_t low = (uint64_t)_mm_cvtsi128_si64(key);
     const uint64_t high = (uint64_t)_mm_extract_epi64(key, 1);
-    uint32_t at = tape_ident_hash(low, high, length) & idents->mask;
+    // The probe starts at the even slot of the hash's pair: the pair is one cache line, which a lexer can test whole.
+    uint32_t at = tape_ident_hash(low, high, length) & idents->mask & ~1u;
     TapeSlot* result = NULL;
     bool searching = true;
     while (searching)
