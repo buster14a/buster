@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The tape path's tests (`build/compiler test-tape`, #3743), part of c_tape.c's unit.
+//
+//   run       small programs, each a `long run(long)`, compiled by the path, loaded here (the object's sections laid
+//             out, its relocations applied) and called: the result is the frozen one, which is clang 23.1's for the
+//             same source at -O0 and -O2 with -fwrapv, under its undefined-behaviour sanitizer.
+//   windows   every such object again with windows of one token and of a few: the bytes must not depend on where the
+//             tokens fall in the front's windows and segments. A generated unit of some thousand functions, whose
+//             result the test computes itself, crosses the windows of the usual size too.
+//   refusals  units the path must leave to the paths behind it: it answers 1, names a reason and writes nothing.
+
+#include <elf.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+#include <sanitizer/msan_interface.h>
+#define BUSTER_TAPE_TEST_UNPOISON(pointer, bytes) __msan_unpoison(pointer, bytes)
+#endif
+#endif
+#ifndef BUSTER_TAPE_TEST_UNPOISON
+#define BUSTER_TAPE_TEST_UNPOISON(pointer, bytes) ((void)(pointer), (void)(bytes))
+#endif
+
+typedef struct TapeTestCase TapeTestCase;
+struct TapeTestCase
+{
+    const char* name;
+    int64_t argument;
+    int64_t expected;
+    const char* source;
+};
+
+static const TapeTestCase tape_test_cases[] = {
+#include "buster/compiler/c_tape_test_cases.inc"
+};
+
+typedef struct TapeTestRefusal TapeTestRefusal;
+struct TapeTestRefusal
+{
+    const char* name;
+    const char* source;
+};
+
+static const TapeTestRefusal tape_test_refusals[] = {
+    {
+        .name = "a syntax error",
+        .source = "long run(long x)\n{\n    return x +;\n}\n",
+    },
+    {
+        .name = "an undeclared name",
+        .source = "long run(long x)\n{\n    return x + missing;\n}\n",
+    },
+    {
+        .name = "a missing semicolon",
+        .source = "long run(long x)\n{\n    long y = x\n    return y;\n}\n",
+    },
+    {
+        .name = "an #error",
+        .source = "#error stop here\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "an unterminated comment",
+        .source = "long run(long x)\n{\n    return x;\n}\n/* no end\n",
+    },
+    {
+        .name = "an unterminated conditional",
+        .source = "#if 1\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "an include that is not there",
+        .source = "#include \"buster_tape_test_no_such_file.h\"\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a member that is not there",
+        .source = "struct S\n{\n    long a;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    return s.b;\n}\n",
+    },
+    {
+        .name = "an unbalanced brace",
+        .source = "long run(long x)\n{\n    if (x)\n    {\n        return 1;\n    return x;\n}\n",
+    },
+    {
+        .name = "a _Pragma that pops a macro's definition",
+        .source = "#define K 1\n#pragma push_macro(\"K\")\n#undef K\n#define K 2\n#define RESTORE _Pragma(\"pop_macro(\\\"K\\\")\")\nlong run(long x)\n{\n    RESTORE\n    return x + K;\n}\n",
+    },
+    {
+        .name = "a complex type",
+        .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
+    },
+};
+
+// A file's bytes in fresh memory (the caller frees), NULL when it can't be read.
+static uint8_t* tape_test_read(const char* path, uint64_t* size)
+{
+    uint8_t* bytes = NULL;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat status;
+    if (fd >= 0 && fstat(fd, &status) == 0 && status.st_size > 0)
+    {
+        bytes = (uint8_t*)malloc((size_t)status.st_size);
+        uint64_t done = 0;
+        bool reading = bytes != NULL;
+        while (reading && done < (uint64_t)status.st_size)
+        {
+            const ssize_t got = read(fd, bytes + done, (size_t)((uint64_t)status.st_size - done));
+            reading = got > 0;
+            done += reading ? (uint64_t)got : 0;
+        }
+        if (bytes != NULL && done != (uint64_t)status.st_size)
+        {
+            free(bytes);
+            bytes = NULL;
+        }
+        *size = done;
+    }
+    if (fd >= 0)
+    {
+        (void)close(fd);
+    }
+    return bytes;
+}
+
+static bool tape_test_write(const char* path, const char* text, uint64_t length)
+{
+    bool ok = false;
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd >= 0)
+    {
+        ok = write(fd, text, length) == (ssize_t)length;
+        ok = close(fd) == 0 && ok;
+    }
+    return ok;
+}
+
+// An object loaded to run: its allocated sections in one mapping, code first.
+typedef struct TapeTestProgram TapeTestProgram;
+struct TapeTestProgram
+{
+    uint8_t* base;
+    uint64_t size;
+    int64_t (*run)(int64_t);
+};
+
+#define BUSTER_TAPE_TEST_SECTIONS 64u
+
+// The object's allocated sections laid out (those with code, then the others from the next page), its relocations
+// applied and the code's pages made executable. `why` names what the loader doesn't take.
+static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram* program, const char** why)
+{
+    memset(program, 0, sizeof(*program));
+    *why = NULL;
+    Elf64_Ehdr header;
+    bool ok = size >= sizeof(header);
+    if (ok)
+    {
+        memcpy(&header, object, sizeof(header));
+        ok = memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_type == ET_REL && header.e_machine == EM_X86_64 && header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shnum != 0 &&
+             header.e_shnum <= BUSTER_TAPE_TEST_SECTIONS && header.e_shoff <= size && (uint64_t)header.e_shnum * sizeof(Elf64_Shdr) <= size - header.e_shoff;
+    }
+    Elf64_Shdr sections[BUSTER_TAPE_TEST_SECTIONS];
+    uint64_t address[BUSTER_TAPE_TEST_SECTIONS];
+    memset(address, 0, sizeof(address));
+    uint64_t code_end = 0;
+    uint64_t total = 0;
+    uint32_t symtab = 0;
+    if (ok)
+    {
+        memcpy(sections, object + header.e_shoff, (size_t)header.e_shnum * sizeof(Elf64_Shdr));
+        // Two rounds: the sections with code, then (from a page's start) the others that are allocated.
+        for (uint32_t round = 0; round < 2 && ok; round += 1)
+        {
+            for (uint32_t i = 1; i < header.e_shnum && ok; i += 1)
+            {
+                const Elf64_Shdr* const section = &sections[i];
+                const bool file_backed = section->sh_type != SHT_NOBITS;
+                ok = !file_backed || (section->sh_offset <= size && section->sh_size <= size - section->sh_offset);
+                const bool allocated = (section->sh_flags & SHF_ALLOC) != 0;
+                const bool code = (section->sh_flags & SHF_EXECINSTR) != 0;
+                if (ok && allocated && code == (round == 0))
+                {
+                    const uint64_t align = section->sh_addralign != 0 ? section->sh_addralign : 1;
+                    ok = (align & (align - 1u)) == 0 && align <= 4096u && section->sh_size < (UINT64_C(1) << 30);
+                    total = (total + align - 1u) & ~(align - 1u);
+                    address[i] = total;
+                    total += section->sh_size;
+                }
+                if (section->sh_type == SHT_SYMTAB)
+                {
+                    symtab = i;
+                }
+            }
+            total = (total + 4095u) & ~UINT64_C(4095);
+            code_end = round == 0 ? total : code_end;
+        }
+        ok = ok && symtab != 0 && sections[symtab].sh_entsize == sizeof(Elf64_Sym) && sections[symtab].sh_link < header.e_shnum && total != 0;
+    }
+    if (!ok)
+    {
+        *why = "the object is not a relocatable ELF file the loader reads";
+    }
+    uint8_t* base = NULL;
+    if (ok)
+    {
+        void* const mapping = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        ok = mapping != MAP_FAILED;
+        base = ok ? (uint8_t*)mapping : NULL;
+        *why = ok ? NULL : "no memory for the program";
+    }
+    if (ok)
+    {
+        program->base = base;
+        program->size = total;
+        for (uint32_t i = 1; i < header.e_shnum; i += 1)
+        {
+            if ((sections[i].sh_flags & SHF_ALLOC) != 0 && sections[i].sh_type != SHT_NOBITS)
+            {
+                memcpy(base + address[i], object + sections[i].sh_offset, sections[i].sh_size);
+            }
+        }
+        const Elf64_Shdr* const symbols = &sections[symtab];
+        const uint64_t symbol_count = symbols->sh_size / sizeof(Elf64_Sym);
+        const Elf64_Shdr* const strings = &sections[symbols->sh_link];
+        for (uint32_t i = 1; i < header.e_shnum && ok; i += 1)
+        {
+            const Elf64_Shdr* const section = &sections[i];
+            const bool applies = section->sh_type == SHT_RELA && section->sh_info < header.e_shnum && (sections[section->sh_info].sh_flags & SHF_ALLOC) != 0;
+            const uint64_t count = applies ? section->sh_size / sizeof(Elf64_Rela) : 0;
+            for (uint64_t r = 0; r < count && ok; r += 1)
+            {
+                Elf64_Rela rela;
+                memcpy(&rela, object + section->sh_offset + r * sizeof(Elf64_Rela), sizeof(rela));
+                const uint64_t symbol_index = ELF64_R_SYM(rela.r_info);
+                Elf64_Sym symbol;
+                memset(&symbol, 0, sizeof(symbol));
+                ok = symbol_index < symbol_count && rela.r_offset <= sections[section->sh_info].sh_size && sections[section->sh_info].sh_size - rela.r_offset >= 4u;
+                if (ok)
+                {
+                    memcpy(&symbol, object + symbols->sh_offset + symbol_index * sizeof(Elf64_Sym), sizeof(symbol));
+                    ok = symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_ALLOC) != 0;
+                }
+                if (!ok)
+                {
+                    *why = "a relocation against a symbol the unit doesn't define";
+                }
+                else
+                {
+                    const uint64_t target = (uint64_t)(uintptr_t)base + address[symbol.st_shndx] + symbol.st_value + (uint64_t)rela.r_addend;
+                    uint8_t* const place = base + address[section->sh_info] + rela.r_offset;
+                    const uint64_t relative = target - (uint64_t)(uintptr_t)place;
+                    switch (ELF64_R_TYPE(rela.r_info))
+                    {
+                        case R_X86_64_64:
+                        {
+                            ok = sections[section->sh_info].sh_size - rela.r_offset >= 8u;
+                            if (ok)
+                            {
+                                memcpy(place, &target, 8);
+                            }
+                            break;
+                        }
+                        case R_X86_64_PC32:
+                        case R_X86_64_PLT32:
+                        {
+                            const int32_t field = (int32_t)(uint32_t)relative;
+                            ok = (uint64_t)(int64_t)field == relative;
+                            memcpy(place, &field, 4);
+                            break;
+                        }
+                        default:
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (!ok)
+                    {
+                        *why = "a relocation the loader doesn't apply";
+                    }
+                }
+            }
+        }
+        // The entry: the global function `run`.
+        uint64_t entry = UINT64_MAX;
+        for (uint64_t k = 1; k < symbol_count && ok; k += 1)
+        {
+            Elf64_Sym symbol;
+            memcpy(&symbol, object + symbols->sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+            const bool named = symbol.st_name < strings->sh_size && strings->sh_size - symbol.st_name >= 4u && memcmp(object + strings->sh_offset + symbol.st_name, "run", 4) == 0;
+            if (named && symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < header.e_shnum && (sections[symbol.st_shndx].sh_flags & SHF_EXECINSTR) != 0)
+            {
+                entry = address[symbol.st_shndx] + symbol.st_value;
+            }
+        }
+        if (ok && entry == UINT64_MAX)
+        {
+            ok = false;
+            *why = "the object defines no function `run`";
+        }
+        if (ok && code_end != 0 && mprotect(base, code_end, PROT_READ | PROT_EXEC) != 0)
+        {
+            ok = false;
+            *why = "the code's pages could not be made executable";
+        }
+        if (ok)
+        {
+            // (A function's address from an object's: the conversion the platform's dynamic loader makes too.)
+            void* const entry_address = base + entry;
+            memcpy(&program->run, &entry_address, sizeof(entry_address));
+        }
+    }
+    return ok;
+}
+
+static void tape_test_unload(TapeTestProgram* program)
+{
+    if (program->base != NULL)
+    {
+        (void)munmap(program->base, program->size);
+    }
+    memset(program, 0, sizeof(*program));
+}
+
+typedef struct TapeTestPaths TapeTestPaths;
+struct TapeTestPaths
+{
+    char source[512];
+    char object[512];
+};
+
+// One compile of the source file by the path: no predefined macros, no search directories, no PIC.
+static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
+{
+    const CDirectRequest request = {
+        .input_path = paths->source,
+        .output_path = paths->object,
+        .predefines_text = "",
+        .predefines_length = 0,
+        .pic = false,
+        .unwind_tables = true,
+        .quiet = true,
+        .release = true,
+        .out_bail_reason = bail,
+    };
+    *bail = NULL;
+    (void)unlink(paths->object);
+    return c_tape_compile(&request, window_tokens, segment_tokens);
+}
+
+// The window sizes every case is compiled at beside the path's own: {new tokens a refill, raw tokens a segment}.
+static const uint32_t tape_test_windows[][2] = {
+    { 1, 1 },
+    { 7, 3 },
+    { 64, 5 },
+};
+
+// A source compiled at each window size: every object the same bytes as the first's, which is returned (the caller
+// frees it), or NULL with a message printed.
+static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, uint64_t* size)
+{
+    const char* bail = NULL;
+    uint8_t* object = NULL;
+    const int status = tape_test_compile(paths, 0, 0, &bail);
+    if (status != 0)
+    {
+        fprintf(stderr, "test-tape: %s: the path answered %d (%s)\n", name, status, bail != NULL ? bail : "no reason");
+    }
+    else
+    {
+        object = tape_test_read(paths->object, size);
+        if (object == NULL)
+        {
+            fprintf(stderr, "test-tape: %s: no object was written\n", name);
+        }
+    }
+    for (uint32_t w = 0; w < sizeof(tape_test_windows) / sizeof(tape_test_windows[0]) && object != NULL; w += 1)
+    {
+        uint64_t other_size = 0;
+        const int other_status = tape_test_compile(paths, tape_test_windows[w][0], tape_test_windows[w][1], &bail);
+        uint8_t* const other = other_status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+        if (other == NULL || other_size != *size || memcmp(other, object, (size_t)other_size) != 0)
+        {
+            fprintf(stderr, "test-tape: %s: with windows of %u tokens and segments of %u the path answered %d (%s) and its object differs\n", name, tape_test_windows[w][0],
+                    tape_test_windows[w][1], other_status, bail != NULL ? bail : "no reason");
+            free(object);
+            object = NULL;
+        }
+        free(other);
+    }
+    return object;
+}
+
+// The object loaded and `run` called with the argument. (The path's code has no signature before its entry for the
+// function sanitizer to read.)
+static __attribute__((no_sanitize("function"))) bool tape_test_call(const uint8_t* object, uint64_t size, const char* name, int64_t argument, int64_t expected)
+{
+    TapeTestProgram program;
+    const char* why = NULL;
+    bool ok = tape_test_load(object, size, &program, &why);
+    if (!ok)
+    {
+        fprintf(stderr, "test-tape: %s: %s\n", name, why != NULL ? why : "the object could not be loaded");
+    }
+    else
+    {
+        int64_t result = program.run(argument);
+        BUSTER_TAPE_TEST_UNPOISON(&result, sizeof(result));
+        ok = result == expected;
+        if (!ok)
+        {
+            fprintf(stderr, "test-tape: %s: run(%lld) is %lld, expected %lld\n", name, (long long)argument, (long long)result, (long long)expected);
+        }
+    }
+    tape_test_unload(&program);
+    return ok;
+}
+
+#define BUSTER_TAPE_TEST_FUNCTIONS 1500u
+
+// A unit of BUSTER_TAPE_TEST_FUNCTIONS functions, each of one of four shapes, and a `run` that folds their results:
+// some sixty thousand tokens, so that the windows of the path's own size are crossed many times. Returns the text's
+// length and gives the result `run(argument)` must have, computed here the way the text computes it.
+static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argument, int64_t* expected)
+{
+    uint64_t length = 0;
+    uint64_t folded = 0;
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_FUNCTIONS && length + 512u < capacity; i += 1)
+    {
+        const uint64_t x = (uint64_t)argument + i;
+        uint64_t value = 0;
+        switch (i % 4u)
+        {
+            case 0:
+            {
+                length += (uint64_t)snprintf(text + length, capacity - length, "static unsigned long f%u(unsigned long x)\n{\n    return x * %uul + (x >> 3) + %uul;\n}\n", i, i * 2u + 1u, i);
+                value = x * (i * 2u + 1u) + (x >> 3) + i;
+                break;
+            }
+            case 1:
+            {
+                length += (uint64_t)snprintf(text + length, capacity - length,
+                                             "static unsigned long f%u(unsigned long x)\n{\n    unsigned long r = %uul;\n    for (unsigned long k = 0; k < 5; k += 1)\n    {\n        r = r * 31 + (x ^ k);\n    }\n    return r;\n}\n",
+                                             i, i);
+                value = i;
+                for (uint64_t k = 0; k < 5; k += 1)
+                {
+                    value = value * 31u + (x ^ k);
+                }
+                break;
+            }
+            case 2:
+            {
+                length += (uint64_t)snprintf(text + length, capacity - length,
+                                             "static unsigned long f%u(unsigned long x)\n{\n    unsigned long a[4] = { x, x + 1, %uul, 7 };\n    if (x & 1)\n    {\n        a[2] += a[0];\n    }\n    else\n    {\n        a[3] *= a[1];\n    }\n    return a[2] ^ a[3];\n}\n",
+                                             i, i);
+                const uint64_t third = (x & 1u) != 0 ? i + x : i;
+                const uint64_t fourth = (x & 1u) != 0 ? 7u : 7u * (x + 1u);
+                value = third ^ fourth;
+                break;
+            }
+            default:
+            {
+                length += (uint64_t)snprintf(text + length, capacity - length,
+                                             "struct S%u\n{\n    unsigned long low;\n    unsigned int high;\n};\nstatic unsigned long f%u(unsigned long x)\n{\n    struct S%u s = { x, %uu };\n    struct S%u* p = &s;\n    p->high += (unsigned int)x;\n    return p->low - p->high;\n}\n",
+                                             i, i, i, i, i);
+                value = x - (uint64_t)(uint32_t)(i + (uint32_t)x);
+                break;
+            }
+        }
+        folded = folded * 1099511628211u + value;
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "long run(long x)\n{\n    unsigned long r = 0;\n");
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_FUNCTIONS && length + 128u < capacity; i += 1)
+    {
+        length += (uint64_t)snprintf(text + length, capacity - length, "    r = r * 1099511628211ul + f%u((unsigned long)x + %uul);\n", i, i);
+    }
+    length += (uint64_t)snprintf(text + length, capacity - length, "    return (long)r;\n}\n");
+    *expected = (int64_t)folded;
+    return length;
+}
+
+int run_c_tape_tests(int argc, char** argv)
+{
+    (void)argc;
+    (void)argv;
+    bool ok = true;
+    const char* directory = getenv("TMPDIR");
+    directory = directory != NULL && directory[0] != '\0' ? directory : "/tmp";
+    TapeTestPaths paths;
+    const int source_length = snprintf(paths.source, sizeof(paths.source), "%s/buster_tape_test_%ld.c", directory, (long)getpid());
+    const int object_length = snprintf(paths.object, sizeof(paths.object), "%s/buster_tape_test_%ld.o", directory, (long)getpid());
+    if (source_length <= 0 || (size_t)source_length >= sizeof(paths.source) || object_length <= 0 || (size_t)object_length >= sizeof(paths.object))
+    {
+        fprintf(stderr, "test-tape: the temporary directory's path is too long\n");
+        ok = false;
+    }
+    uint32_t ran = 0;
+    const bool started = ok;
+    for (uint32_t i = 0; i < sizeof(tape_test_cases) / sizeof(tape_test_cases[0]) && started; i += 1)
+    {
+        const TapeTestCase* const test = &tape_test_cases[i];
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        const bool passed = object != NULL && tape_test_call(object, size, test->name, test->argument, test->expected);
+        free(object);
+        ok = ok && passed;
+        ran += passed;
+    }
+    uint32_t refused = 0;
+    for (uint32_t i = 0; i < sizeof(tape_test_refusals) / sizeof(tape_test_refusals[0]) && started; i += 1)
+    {
+        const TapeTestRefusal* const test = &tape_test_refusals[i];
+        const char* bail = NULL;
+        const int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+        const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0;
+        if (!passed)
+        {
+            fprintf(stderr, "test-tape: %s: the path answered %d (%s)%s\n", test->name, status, bail != NULL ? bail : "no reason", access(paths.object, F_OK) == 0 ? " and wrote an object" : "");
+        }
+        ok = ok && passed;
+        refused += passed;
+    }
+    uint32_t generated = 0;
+    if (ok)
+    {
+        const uint64_t capacity = (uint64_t)BUSTER_TAPE_TEST_FUNCTIONS * 640u + 4096u;
+        char* const text = (char*)malloc((size_t)capacity);
+        static const int64_t arguments[2] = { 3, -1234567 };
+        for (uint32_t a = 0; a < 2 && ok && text != NULL; a += 1)
+        {
+            int64_t expected = 0;
+            const uint64_t length = tape_test_generate(text, capacity, arguments[a], &expected);
+            uint64_t size = 0;
+            // (The windows of one token would take a minute for this unit; the cases above cover them.)
+            const char* bail = NULL;
+            uint8_t* object = NULL;
+            if (tape_test_write(paths.source, text, length) && tape_test_compile(&paths, 0, 0, &bail) == 0)
+            {
+                object = tape_test_read(paths.object, &size);
+            }
+            uint64_t other_size = 0;
+            uint8_t* const other = object != NULL && tape_test_compile(&paths, 333, 47, &bail) == 0 ? tape_test_read(paths.object, &other_size) : NULL;
+            const bool same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
+            if (!same)
+            {
+                fprintf(stderr, "test-tape: the generated unit: %s\n", object == NULL ? (bail != NULL ? bail : "it did not compile") : "its object depends on the windows' size");
+            }
+            const bool passed = same && tape_test_call(object, size, "the generated unit", arguments[a], expected);
+            free(other);
+            free(object);
+            ok = ok && passed;
+            generated += passed;
+        }
+        if (text == NULL)
+        {
+            fprintf(stderr, "test-tape: no memory for the generated unit\n");
+            ok = false;
+        }
+        free(text);
+    }
+    (void)unlink(paths.source);
+    (void)unlink(paths.object);
+    if (ok)
+    {
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u generated units of %u functions ran\n", ran,
+               (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, generated, BUSTER_TAPE_TEST_FUNCTIONS);
+    }
+    return ok ? 0 : 1;
+}

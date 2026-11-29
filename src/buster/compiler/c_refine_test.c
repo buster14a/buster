@@ -991,6 +991,9 @@ static const RefineFixture refine_fixtures[] = {
     { "\xC3\xA9t\xC3\xA9 \\u00e9t\\u00E9 \\U000000e9t\\u{e9}", 0, -1, false, 1, 2 },
     { "caf\\u00\\\ne9 caf\xC3\xA9", 0, -1, false, 0, 1 },
     { "x?" "?/u00e9 x\xC3\xA9", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
+    // A splice can precede the UCN's translated backslash and split its hexadecimal digits.
+    { "a\\\r\n\\u0\\\n0E9z a\xC3\xA9z", 0, -1, false, 0, 1 },
+    { "a?" "?/\n\r?" "?/U0001?" "?/\r\n0400z a\xF0\x90\x90\x80z", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
     // A named UCN is its character (#1447), its line splices removed: the identifier that another spelling of its character
     // makes (\u, \U or UTF-8), by a name, an alias or a name made by rule; where it starts the identifier, its name spelled
     // loosely too (two spaces), as clang recovers from it after its error.
@@ -1009,6 +1012,11 @@ static const RefineFixture refine_fixtures[] = {
     // the next, read loosely (x, then α, then x).
     { "x\\N{greek small letter alpha} x", 0, -1, false, 0, 2 },
     { "x\\N{greek small letter alpha} \\u03b1", 0, -1, false, 1, 2 },
+    // Splices of both physical forms followed by a UCN in the same key. A second key crosses
+    // the 64-byte boundary in the trigraph and the name is still one interned identifier.
+    { "a\\\nb?" "?/\r\nc\\\n\rd\\u00e9 abcd\xC3\xA9", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
+    { "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789a?" "?/\r\nb\\\nc "
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abc", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
     // Around the vectorized path's 63-byte limit: 62, 63, 64 and 65 bytes, and a spliced long one.
     { "a12345678901234567890123456789012345678901234567890123456789012 a12345678901234567890123456789012345678901234567890123456789012", 0, -1, false, 0, 1 },
     { "a123456789012345678901234567890123456789012345678901234567890123 a123456789012345678901234567890123456789012345678901234567890123", 0, -1, false, 0, 1 },

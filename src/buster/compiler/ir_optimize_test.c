@@ -44,7 +44,7 @@ struct IrOptimizeTest
 #define BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST UINT64_C(0x75253a506ea076dd)
 #define BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST UINT64_C(0x3eb6c488a41e3c42)
 #define BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST UINT64_C(0x9f4d956b5e0b38fc)
-#define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0xc92a6941c51cf4e2)
+#define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0x2973ec359d5b4b06)
 #define BUSTER_IR_OPTIMIZE_TEST_SEED UINT64_C(139)
 #define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x5d860cd5f67a13ce)
 #define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0xfb593fcec3c4c344)
@@ -536,6 +536,33 @@ static IrOptimizeExecution ir_optimize_test_execute_table(const IrFunction* f, A
                     const __int128 modulus = (__int128)1 << width;
                     const __int128 signed_value = values[a] >= modulus / 2 ? (__int128)values[a] - modulus : (__int128)values[a];
                     value = (uint64_t)signed_value;
+                } break;
+                case IR_SITOFP:
+                case IR_UITOFP:
+                {
+                    const uint32_t width = ir_type_bits[f->type[a]];
+                    if (width > 64 || (f->type[i] != IR_F32 && f->type[i] != IR_F64))
+                    {
+                        execution.status = 4;
+                        folded = false;
+                    }
+                    else
+                    {
+                        const __int128 modulus = (__int128)1 << width;
+                        const int64_t signed_value = (int64_t)(values[a] >= modulus / 2 ? (__int128)values[a] - modulus : (__int128)values[a]);
+                        if (f->type[i] == IR_F32)
+                        {
+                            const float number = op == IR_SITOFP ? (float)signed_value : (float)values[a];
+                            uint32_t bits = 0;
+                            memcpy(&bits, &number, sizeof(bits));
+                            value = bits;
+                        }
+                        else
+                        {
+                            const double number = op == IR_SITOFP ? (double)signed_value : (double)values[a];
+                            memcpy(&value, &number, sizeof(value));
+                        }
+                    }
                 } break;
                 case IR_ICMP:
                 {

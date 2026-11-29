@@ -200,3 +200,6 @@ buster-fixtures v1 checker-sources
 0188	0188.c	-	C23 raw attribute integer builtin
 0189	0189.c	rejected	C23 raw attribute invalid alignment
 0190	0190.c	rejected	C23 raw attribute evaluated fault
+0191	0191.c	-	variadic type names in enumerator, bound, designator and bit-field constants
+0192	0192.c	-	variadic type names in designator ranges and raw attribute constants
+0193	0193.c	rejected	a variadic type name still rejects a repeated parameter name
