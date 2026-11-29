@@ -120,6 +120,10 @@ static bool c_direct_run_cmdline_macros(FastPP* pp, FastArena* scratch, const ch
     return ok;
 }
 
+// A test's (c_direct_test_own_sink_objects): the unit's sink has buffers of its own, as a lane's among several has,
+// so that the join copies and moves every fragment where an attached sink's are in place.
+static bool c_direct_test_own_sink;
+
 int c_direct_try_compile(const CDirectRequest* request)
 {
     int status = 1; // 1 = clean bailout (caller runs full pipeline)
@@ -161,9 +165,10 @@ int c_direct_try_compile(const CDirectRequest* request)
 
     FastPP* pp = (FastPP*)fast_arena_alloc(&scratch, sizeof(FastPP), 64);
     FastObj* obj = (FastObj*)fast_arena_alloc(&scratch, sizeof(FastObj), 64);
+    FastImage* image = (FastImage*)fast_arena_alloc(&scratch, sizeof(FastImage), 64);
     FastCCState* cc = (FastCCState*)fast_arena_alloc(&scratch, sizeof(FastCCState), 64);
 
-    bool ok = pp != NULL && obj != NULL && cc != NULL && fast_pp_init(pp, &arena, &scratch, small) &&
+    bool ok = pp != NULL && obj != NULL && image != NULL && cc != NULL && fast_pp_init(pp, &arena, &scratch, small) &&
               (request->dependencies == NULL || fast_pp_collect_dependencies(pp));
     if (ok)
     {
@@ -269,8 +274,10 @@ int c_direct_try_compile(const CDirectRequest* request)
     // 5. Fused parse + typecheck + direct x86-64 machine-code generation
     if (ok)
     {
-        ok = fast_obj_init(obj, &arena, request->pic, request->unwind_tables) &&
-             fast_cc_init_state(cc, &arena, &scratch, pp, obj, request->unsigned_char, request->quiet) &&
+        // One lane: its sink is attached to the image, whose sections it writes in place (c_direct_x86.c).
+        ok = fast_image_init(image, &arena, request->pic, request->unwind_tables) &&
+             fast_obj_init(obj, &arena, request->pic, c_direct_test_own_sink ? NULL : image) &&
+             fast_cc_init_state(cc, &arena, &scratch, pp, obj, image, request->unsigned_char, request->quiet) &&
              fast_cc_compile_unit(cc);
     }
 
@@ -293,7 +300,7 @@ int c_direct_try_compile(const CDirectRequest* request)
     // 6. Direct single-writev ELF64 .o emission
     if (ok)
     {
-        const bool wrote = fast_obj_write_elf(obj, out_path);
+        const bool wrote = fast_image_write_elf(image, out_path);
         if (request->mark_stage != NULL)
         {
             request->mark_stage(request->clock_context, request->stage_object_write);
@@ -6627,20 +6634,21 @@ static uint64_t c_direct_test_emit_hash(void)
     for (uint32_t pic = 0; pic < 2u && ok; pic += 1)
     {
         FastObj* obj = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
-        ok = obj != NULL && fast_obj_init(obj, &arena, pic != 0, true);
+        ok = obj != NULL && fast_obj_init(obj, &arena, pic != 0, NULL);
         if (ok)
         {
+            // (A sink's symbols have no names; what lea_sym reads is their binding, visibility, type and section.)
             uint32_t syms[6];
-            syms[0] = fast_obj_add_sym(obj, "undefined", 9, STB_GLOBAL, STT_FUNC);
-            syms[1] = fast_obj_add_sym(obj, "exported", 8, STB_GLOBAL, STT_OBJECT);
+            syms[0] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+            syms[1] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 2u, STB_GLOBAL, STT_OBJECT);
             obj->syms[syms[1]].section = FSEC_DATA;
-            syms[2] = fast_obj_add_sym(obj, "hidden", 6, STB_GLOBAL, STT_OBJECT);
+            syms[2] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 3u, STB_GLOBAL, STT_OBJECT);
             obj->syms[syms[2]].section = FSEC_DATA;
             obj->syms[syms[2]].visibility = STV_HIDDEN;
-            syms[3] = fast_obj_add_sym(obj, "local", 5, STB_LOCAL, STT_OBJECT);
+            syms[3] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 4u, STB_LOCAL, STT_OBJECT);
             obj->syms[syms[3]].section = FSEC_BSS;
             syms[4] = obj->sec_sym_rodata;
-            syms[5] = fast_obj_add_sym(obj, "weak", 4, STB_WEAK, STT_FUNC);
+            syms[5] = fast_obj_add_sym(obj, BUSTER_FOBJ_FILE, 5u, STB_WEAK, STT_FUNC);
             c_direct_test_emit_forms(obj, syms, 6u);
             ok = !obj->overflow;
             const uint8_t* text = obj->text.data;
@@ -6676,6 +6684,513 @@ static bool c_direct_test_emit(void)
     if (!ok)
     {
         fprintf(stderr, "test-direct: the emitter's forms hash to %016llx, not %016llx\n", (unsigned long long)hash, (unsigned long long)BUSTER_DIRECT_EMIT_FORMS_HASH);
+    }
+    return ok;
+}
+
+// #3703, step 5: SOURCE's object by a sink attached to the image and by a sink of its own (c_direct_test_own_sink),
+// with PIC or without; the bytes of the first, which the second must be. NULL where either leaves the direct path.
+static uint8_t* c_direct_test_sink_objects(const char* source, const char* obj_path, bool pic, size_t* size)
+{
+    char src_path[256];
+    snprintf(src_path, sizeof(src_path), "/tmp/buster_direct_sink_%d.c", (int)getpid());
+    static const char predefines[] =
+        "#define __x86_64__ 1\n"
+        "#define __LP64__ 1\n"
+        "#define __STDC__ 1\n"
+        "#define __STDC_VERSION__ 201710L\n";
+    uint8_t* objects[2] = { NULL, NULL };
+    size_t sizes[2] = { 0, 0 };
+    FILE* file = fopen(src_path, "wb");
+    const size_t length = strlen(source);
+    bool ok = file != NULL && fwrite(source, 1, length, file) == length;
+    if (file != NULL)
+    {
+        ok = fclose(file) == 0 && ok;
+    }
+    for (uint32_t own = 0; own < 2u && ok; own += 1)
+    {
+        const CDirectRequest request = {
+            .input_path = src_path,
+            .output_path = obj_path,
+            .predefines_text = predefines,
+            .predefines_length = (uint32_t)(sizeof(predefines) - 1u),
+            .pic = pic,
+            .unwind_tables = true,
+            .quiet = true,
+            .release = true,
+        };
+        unlink(obj_path);
+        c_direct_test_own_sink = own != 0;
+        ok = c_direct_try_compile(&request) == 0;
+        c_direct_test_own_sink = false;
+        objects[own] = ok ? c_direct_test_file(obj_path, &sizes[own]) : NULL;
+        ok = objects[own] != NULL;
+    }
+    ok = ok && sizes[0] == sizes[1] && memcmp(objects[0], objects[1], sizes[0]) == 0;
+    unlink(src_path);
+    unlink(obj_path);
+    free(objects[1]);
+    if (!ok)
+    {
+        free(objects[0]);
+        objects[0] = NULL;
+    }
+    *size = ok ? sizes[0] : 0u;
+    return objects[0];
+}
+
+// A function of LENGTH bytes in SINK's text, as the compiler lays one out: after the nops to a 16-byte boundary. Its
+// start; its bytes are FILL.
+static uint32_t c_direct_test_join_function(FastObj* sink, uint32_t length, uint8_t fill)
+{
+    while ((fast_text_offset(sink, sink->text_at) & 15u) != 0)
+    {
+        x86_u8(sink, 0x90u);
+    }
+    const uint32_t start = fast_text_offset(sink, sink->text_at);
+    for (uint32_t i = 0; i < length; i += 1)
+    {
+        x86_u8(sink, fill);
+    }
+    if (sink->fde_count < sink->fde_cap)
+    {
+        sink->fdes[sink->fde_count++] = (FastFuncFDE){ .text_off = start, .text_size = length };
+    }
+    return start;
+}
+
+// The join's caller in c_direct_test_join_sinks: the image's symbol of file-scope symbol PAYLOAD (named gPAYLOAD, made
+// at its first mention and kept in CONTEXT's table), and a static local's (s.N).
+static uint32_t c_direct_test_join_symbol(void* context, FastImage* image, uint32_t kind, uint32_t payload, const FastObjSym* symbol)
+{
+    uint32_t* made = (uint32_t*)context;
+    char name[32];
+    uint32_t result = 0;
+    if (kind == BUSTER_FOBJ_FILE && payload < 32u)
+    {
+        if (made[payload] == 0)
+        {
+            const int length = snprintf(name, sizeof(name), "g%u", payload);
+            made[payload] = fast_image_add_sym(image, name, (uint32_t)length, symbol->binding, symbol->type);
+        }
+        result = made[payload];
+    }
+    else if (kind == BUSTER_FOBJ_STATIC)
+    {
+        const int length = snprintf(name, sizeof(name), "s.%u", image->static_locals++);
+        result = fast_image_add_sym(image, name, (uint32_t)length, STB_LOCAL, STT_OBJECT);
+    }
+    return result;
+}
+
+static bool c_direct_test_join_rela(const FastRelaBuf* relocations, uint32_t index, uint64_t offset, uint32_t symbol, uint32_t type, int64_t addend)
+{
+    const Elf64_Rela r = index < relocations->count ? relocations->data[index] : (Elf64_Rela){ 0 };
+    return index < relocations->count && r.r_offset == offset && ELF64_R_SYM(r.r_info) == symbol && ELF64_R_TYPE(r.r_info) == type && r.r_addend == addend;
+}
+
+static bool c_direct_test_join_place(const FastImage* image, uint32_t symbol, uint32_t section, uint64_t value, uint32_t size)
+{
+    const FastObjSym* s = image->syms + symbol;
+    return symbol < image->sym_count && s->section == section && s->value == value && s->size == size && s->defined == 1u;
+}
+
+// #3703, step 5: the join, on three sinks of their own whose fragments alternate as lanes' would: the file scope's
+// (sink 0) between bodies compiled on two others, and two bodies of one sink joined in the other order, as bodies
+// deferred to the unit's end may be. Every place the join computes is one this test states: each allocation's (at its
+// own alignment from where its section stood, over bytes that weren't zero, so that no two fragments move alike), the
+// unit's one copy of a constant that two sinks allocated, the strings', the text's parts and their nops (a part
+// starts where a fragment doesn't follow the last part in its own sink, though it starts at the offset the other
+// sink's part ended at), the unwind records', each symbol's and each relocation's place, symbol and addend; and the
+// object written from the parts.
+static bool c_direct_test_join_sinks(const char* obj_path)
+{
+    FastArena arena;
+    if (!fast_arena_init(&arena, UINT64_C(48) * 1024u * 1024u, true))
+    {
+        return false;
+    }
+    FastImage* image = (FastImage*)fast_arena_alloc(&arena, sizeof(FastImage), 64);
+    FastObj* sinks[3] = { NULL, NULL, NULL };
+    bool ok = image != NULL && fast_image_init(image, &arena, true, true);
+    for (uint32_t i = 0; i < 3u && ok; i += 1)
+    {
+        sinks[i] = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+        ok = sinks[i] != NULL && fast_obj_init(sinks[i], &arena, true, NULL);
+    }
+    uint32_t made[32] = { 0 };
+    if (ok)
+    {
+        FastObj* file = sinks[0];
+        FastObj* one = sinks[1];
+        FastObj* two = sinks[2];
+        FastCut end;
+        uint8_t* bytes = NULL;
+        // The join zeroes the padding it leaves: the image's sections needn't start as zeros.
+        memset(image->rodata.data, 0xee, 64);
+        memset(image->data.data, 0xee, 64);
+
+        // The file scope before the first body: g10 in .rodata, a string, g11 in .data that points at it.
+        const uint32_t g10 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 10u, STB_GLOBAL, STT_OBJECT);
+        (void)fast_obj_alloc_section(file, FSEC_RODATA, 4u, 4u, &bytes);
+        memcpy(bytes, "\xa0\xa1\xa2\xa3", 4);
+        fast_obj_define(file, g10, FSEC_RODATA, 0u, 4u);
+        const uint32_t ab = fast_obj_add_string_lit(file, "ab", 2u);
+        const uint32_t g11 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 11u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g11_at = fast_obj_alloc_section(file, FSEC_DATA, 8u, 8u, NULL);
+        fast_obj_add_rela(file, &file->rela_data, g11_at, file->sec_sym_rodata_str, R_X86_64_64, (int64_t)ab);
+        fast_obj_define(file, g11, FSEC_DATA, g11_at, 8u);
+        fast_obj_cut(file, &end);
+        fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
+        file->cut = end;
+
+        // The first body, on sink 1: 21 bytes of code; the sign constant, the unit's first; a string; a jump table of
+        // two entries; a static local in .data; and the function, g20.
+        const uint32_t f1 = c_direct_test_join_function(one, 21u, 0xc1u);
+        (void)fast_obj_alloc_section(one, FSEC_RODATA, 16u, 16u, &bytes);
+        memset(bytes, 0x11, 16);
+        one->allocs[one->alloc_count - 1u].cached = FCACHED_SIGN_F64 + 1u;
+        const uint32_t sign_one = fast_obj_anchor(one);
+        fast_obj_add_rela(one, &one->rela_text, f1 + 5u, sign_one, R_X86_64_PC32, -4);
+        const uint32_t cde = fast_obj_add_string_lit(one, "cde", 3u);
+        fast_obj_add_rela(one, &one->rela_text, f1 + 12u, one->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)cde - 4);
+        const uint32_t table_at = fast_obj_alloc_section(one, FSEC_RODATA, 8u, 4u, NULL);
+        const uint32_t table = fast_obj_anchor(one);
+        fast_obj_add_rela(one, &one->rela_text, f1 + 17u, table, R_X86_64_PC32, -4);
+        fast_obj_add_rela(one, &one->rela_rodata, table_at, one->sec_sym_text, R_X86_64_PC32, (int64_t)f1 + 3);
+        fast_obj_add_rela(one, &one->rela_rodata, table_at + 4u, one->sec_sym_text, R_X86_64_PC32, (int64_t)f1 + 9 + 4);
+        const uint32_t s0 = fast_obj_add_sym(one, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_OBJECT);
+        const uint32_t s0_at = fast_obj_alloc_section(one, FSEC_DATA, 4u, 4u, &bytes);
+        memcpy(bytes, "\xd0\xd1\xd2\xd3", 4);
+        fast_obj_define(one, s0, FSEC_DATA, s0_at, 4u);
+        const uint32_t g20_one = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g20_one, FSEC_TEXT, f1, 21u);
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+
+        // The file scope again: g12, two bytes of .rodata at no alignment; a string; g13 in .data.rel.ro, the first
+        // body's address (the file scope's own symbol for g20).
+        const uint32_t g12 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 12u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g12_at = fast_obj_alloc_section(file, FSEC_RODATA, 2u, 1u, &bytes);
+        memcpy(bytes, "\xb0\xb1", 2);
+        fast_obj_define(file, g12, FSEC_RODATA, g12_at, 2u);
+        (void)fast_obj_add_string_lit(file, "f", 1u);
+        const uint32_t g20_file = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
+        const uint32_t g13 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 13u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g13_at = fast_obj_alloc_section(file, FSEC_DATA_REL_RO, 8u, 8u, NULL);
+        fast_obj_add_rela(file, &file->rela_data_rel_ro, g13_at, g20_file, R_X86_64_64, 0);
+        fast_obj_define(file, g13, FSEC_DATA_REL_RO, g13_at, 8u);
+        fast_obj_cut(file, &end);
+        fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
+        file->cut = end;
+
+        // The second body, on sink 2, 21 bytes as the first: the sign constant again, which the join drops for the
+        // first body's; a constant of its own; a call of the first body; a static local in .bss; and g21.
+        const uint32_t f2 = c_direct_test_join_function(two, 21u, 0xc2u);
+        (void)fast_obj_alloc_section(two, FSEC_RODATA, 16u, 16u, &bytes);
+        memset(bytes, 0x11, 16);
+        two->allocs[two->alloc_count - 1u].cached = FCACHED_SIGN_F64 + 1u;
+        const uint32_t sign_two = fast_obj_anchor(two);
+        fast_obj_add_rela(two, &two->rela_text, f2 + 7u, sign_two, R_X86_64_PC32, -4);
+        (void)fast_obj_alloc_section(two, FSEC_RODATA, 4u, 4u, &bytes);
+        memcpy(bytes, "\xe0\xe1\xe2\xe3", 4);
+        const uint32_t constant = fast_obj_anchor(two);
+        fast_obj_add_rela(two, &two->rela_text, f2 + 12u, constant, R_X86_64_PC32, -4);
+        const uint32_t g20_two = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 20u, STB_GLOBAL, STT_FUNC);
+        fast_obj_add_rela(two, &two->rela_text, f2 + 17u, g20_two, R_X86_64_PLT32, -4);
+        const uint32_t s1 = fast_obj_add_sym(two, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_OBJECT);
+        const uint32_t s1_at = fast_obj_alloc_section(two, FSEC_BSS, 32u, 16u, NULL);
+        fast_obj_define(two, s1, FSEC_BSS, s1_at, 32u);
+        const uint32_t g21 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 21u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(two, g21, FSEC_TEXT, f2, 21u);
+        fast_obj_cut(two, &end);
+        fast_join(image, two, &two->cut, &end, c_direct_test_join_symbol, made);
+        two->cut = end;
+
+        // The third body, on sink 1 after the first, where the second's part ends at the offset it starts at: 10
+        // bytes; the sign constant by sink 1's anchor of it; a string; a jump table of one entry; and g22.
+        const uint32_t f3 = c_direct_test_join_function(one, 10u, 0xc3u);
+        fast_obj_add_rela(one, &one->rela_text, f3 + 2u, sign_one, R_X86_64_PC32, -4);
+        const uint32_t gh = fast_obj_add_string_lit(one, "gh", 2u);
+        fast_obj_add_rela(one, &one->rela_text, f3 + 6u, one->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)gh - 4);
+        const uint32_t second_at = fast_obj_alloc_section(one, FSEC_RODATA, 4u, 4u, NULL);
+        const uint32_t second = fast_obj_anchor(one);
+        fast_obj_add_rela(one, &one->rela_text, f3 + 8u, second, R_X86_64_PC32, -4);
+        fast_obj_add_rela(one, &one->rela_rodata, second_at, one->sec_sym_text, R_X86_64_PC32, (int64_t)f3 + 1);
+        const uint32_t g22 = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 22u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g22, FSEC_TEXT, f3, 10u);
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+
+        // Two more bodies on sink 2, the fifth joined before the fourth: 5 bytes with a string, g23; then 7 bytes that
+        // call the first body, g24.
+        FastCut fourth;
+        FastCut fifth;
+        const uint32_t f4 = c_direct_test_join_function(two, 5u, 0xc4u);
+        const uint32_t ij = fast_obj_add_string_lit(two, "ij", 2u);
+        fast_obj_add_rela(two, &two->rela_text, f4 + 1u, two->sec_sym_rodata_str, R_X86_64_PC32, (int64_t)ij - 4);
+        const uint32_t g23 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 23u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(two, g23, FSEC_TEXT, f4, 5u);
+        fast_obj_cut(two, &fourth);
+        const uint32_t f5 = c_direct_test_join_function(two, 7u, 0xc5u);
+        fast_obj_add_rela(two, &two->rela_text, f5 + 1u, g20_two, R_X86_64_PLT32, -4);
+        const uint32_t g24 = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 24u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(two, g24, FSEC_TEXT, f5, 7u);
+        fast_obj_cut(two, &fifth);
+        fast_join(image, two, &fourth, &fifth, c_direct_test_join_symbol, made);
+        fast_join(image, two, &two->cut, &fourth, c_direct_test_join_symbol, made);
+        two->cut = fifth;
+
+        // The unit's end: g14, a tentative definition, in .bss; and a byte in each data section at an alignment past
+        // the sections' 16, which the image's sections take.
+        const uint32_t g14 = fast_obj_add_sym(file, BUSTER_FOBJ_FILE, 14u, STB_GLOBAL, STT_OBJECT);
+        const uint32_t g14_at = fast_obj_alloc_section(file, FSEC_BSS, 8u, 8u, NULL);
+        fast_obj_define(file, g14, FSEC_BSS, g14_at, 8u);
+        (void)fast_obj_alloc_section(file, FSEC_RODATA, 1u, 64u, NULL);
+        (void)fast_obj_alloc_section(file, FSEC_DATA, 1u, 32u, NULL);
+        (void)fast_obj_alloc_section(file, FSEC_DATA_REL_RO, 1u, 128u, NULL);
+        fast_obj_cut(file, &end);
+        fast_join(image, file, &file->cut, &end, c_direct_test_join_symbol, made);
+        file->cut = end;
+
+        ok = !image->overflow && f1 == 0u && f2 == 0u && f3 == 32u && f4 == 32u && f5 == 48u && cde == 0u && gh == 4u && ij == 0u &&
+             table_at == 16u && second_at == 24u && g12_at == 4u;
+
+        // .rodata: g10 at 0; the sign constant at 16; the first table at 32; g12 at 40; the second body's constant at
+        // 44; the second table at 48.
+        static const uint8_t rodata[52] = {
+            0xa0, 0xa1, 0xa2, 0xa3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+            0, 0, 0, 0, 0, 0, 0, 0, 0xb0, 0xb1, 0, 0, 0xe0, 0xe1, 0xe2, 0xe3,
+            0, 0, 0, 0,
+        };
+        ok = ok && image->rodata.len == 65u && memcmp(image->rodata.data, rodata, 52) == 0 && image->cached[FCACHED_SIGN_F64] == 16u;
+        ok = ok && image->rodata_str.len == 15u && memcmp(image->rodata_str.data, "ab\0cde\0f\0gh\0ij", 15) == 0;
+        ok = ok && image->data.len == 33u && memcmp(image->data.data, "\0\0\0\0\0\0\0\0\xd0\xd1\xd2\xd3", 12) == 0 && image->data_rel_ro.len == 129u;
+        ok = ok && image->bss_size == 40u && image->bss_align == 16u;
+        ok = ok && image->rodata_align == 64u && image->data_align == 32u && image->data_rel_ro_align == 128u;
+
+        // .text: the bodies at 0, 32 and 64, then the fifth at 80 and the fourth at 96, in five parts.
+        ok = ok && image->part_count == 5u && image->text_len == 101u &&
+             image->parts[0].bytes == one->text.data && image->parts[0].offset == 0u && image->parts[0].length == 21u &&
+             image->parts[1].bytes == two->text.data && image->parts[1].offset == 32u && image->parts[1].length == 21u &&
+             image->parts[2].bytes == one->text.data + 32 && image->parts[2].offset == 64u && image->parts[2].length == 10u &&
+             image->parts[3].bytes == two->text.data + 48 && image->parts[3].offset == 80u && image->parts[3].length == 7u &&
+             image->parts[4].bytes == two->text.data + 32 && image->parts[4].offset == 96u && image->parts[4].length == 5u;
+        static const FastFuncFDE records[5] = { { 0u, 21u }, { 32u, 21u }, { 64u, 10u }, { 80u, 7u }, { 96u, 5u } };
+        ok = ok && image->fde_count == 5u && memcmp(image->fdes, records, sizeof(records)) == 0;
+
+        // The symbols, in the unit's order of first mention: g10, g11, s.0, g20, g12, g13, s.1, g21, g22, g24, g23, g14.
+        ok = ok && image->sym_count == 19u && image->static_locals == 2u &&
+             made[10] == 7u && made[11] == 8u && made[20] == 10u && made[12] == 11u && made[13] == 12u && made[21] == 14u && made[22] == 15u &&
+             made[24] == 16u && made[23] == 17u && made[14] == 18u;
+        ok = ok && c_direct_test_join_place(image, 7u, FSEC_RODATA, 0u, 4u) && c_direct_test_join_place(image, 8u, FSEC_DATA, 0u, 8u) &&
+             c_direct_test_join_place(image, 9u, FSEC_DATA, 8u, 4u) && c_direct_test_join_place(image, 10u, FSEC_TEXT, 0u, 21u) &&
+             c_direct_test_join_place(image, 11u, FSEC_RODATA, 40u, 2u) && c_direct_test_join_place(image, 12u, FSEC_DATA_REL_RO, 0u, 8u) &&
+             c_direct_test_join_place(image, 13u, FSEC_BSS, 0u, 32u) && c_direct_test_join_place(image, 14u, FSEC_TEXT, 32u, 21u) &&
+             c_direct_test_join_place(image, 15u, FSEC_TEXT, 64u, 10u) && c_direct_test_join_place(image, 16u, FSEC_TEXT, 80u, 7u) &&
+             c_direct_test_join_place(image, 17u, FSEC_TEXT, 96u, 5u) && c_direct_test_join_place(image, 18u, FSEC_BSS, 32u, 8u);
+
+        // The relocations: an anchor's against its section's symbol with its allocation's place; a string's with its
+        // fragment's distance; a table's entries with the text's; a file-scope symbol's against the image's.
+        ok = ok && image->rela_text.count == 11u &&
+             c_direct_test_join_rela(&image->rela_text, 0, 5u, 2u, R_X86_64_PC32, 16 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 1, 12u, 3u, R_X86_64_PC32, 3 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 2, 17u, 2u, R_X86_64_PC32, 32 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 3, 32u + 7u, 2u, R_X86_64_PC32, 16 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 4, 32u + 12u, 2u, R_X86_64_PC32, 44 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 5, 32u + 17u, 10u, R_X86_64_PLT32, -4) &&
+             c_direct_test_join_rela(&image->rela_text, 6, 64u + 2u, 2u, R_X86_64_PC32, 16 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 7, 64u + 6u, 3u, R_X86_64_PC32, 9 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 8, 64u + 8u, 2u, R_X86_64_PC32, 48 - 4) &&
+             c_direct_test_join_rela(&image->rela_text, 9, 80u + 1u, 10u, R_X86_64_PLT32, -4) &&
+             c_direct_test_join_rela(&image->rela_text, 10, 96u + 1u, 3u, R_X86_64_PC32, 12 - 4);
+        ok = ok && image->rela_rodata.count == 3u &&
+             c_direct_test_join_rela(&image->rela_rodata, 0, 32u, 1u, R_X86_64_PC32, 3) &&
+             c_direct_test_join_rela(&image->rela_rodata, 1, 36u, 1u, R_X86_64_PC32, 9 + 4) &&
+             c_direct_test_join_rela(&image->rela_rodata, 2, 48u, 1u, R_X86_64_PC32, 64 + 1);
+        ok = ok && image->rela_data.count == 1u && c_direct_test_join_rela(&image->rela_data, 0, 0u, 3u, R_X86_64_64, 0) &&
+             image->rela_data_rel_ro.count == 1u && c_direct_test_join_rela(&image->rela_data_rel_ro, 0, 0u, 10u, R_X86_64_64, 0);
+
+        // The object: its text is the parts, with the nops between them.
+        unlink(obj_path);
+        ok = ok && fast_image_write_elf(image, obj_path);
+        size_t size = 0;
+        uint8_t* object = ok ? c_direct_test_file(obj_path, &size) : NULL;
+        ok = object != NULL;
+        if (ok)
+        {
+            const Elf64_Ehdr* header = (const Elf64_Ehdr*)object;
+            const Elf64_Shdr* sections = (const Elf64_Shdr*)(object + header->e_shoff);
+            const uint8_t* text = object + sections[FSEC_TEXT].sh_offset;
+            ok = sections[FSEC_TEXT].sh_size == 101u && sections[FSEC_RELA_TEXT].sh_offset >= sections[FSEC_TEXT].sh_offset + 101u;
+            for (uint32_t i = 0; i < 101u && ok; i += 1)
+            {
+                const uint8_t expected = i < 21u ? 0xc1u : i < 32u ? 0x90u : i < 53u ? 0xc2u : i < 64u ? 0x90u : i < 74u ? 0xc3u :
+                                         i < 80u ? 0x90u : i < 87u ? 0xc5u : i < 96u ? 0x90u : 0xc4u;
+                ok = text[i] == expected;
+            }
+            // Every byte between two sections' bytes is a zero: .rodata at 64, .data at 32 and .data.rel.ro at 128 pad
+            // past the writer's 16 bytes of zeros (the merge queue's AddressSanitizer read past them).
+            uint64_t covered = sizeof(Elf64_Ehdr);
+            for (uint32_t s = 1u; s < FSEC_COUNT && ok; s += 1)
+            {
+                if (sections[s].sh_type != SHT_NOBITS && sections[s].sh_size != 0u && s != FSEC_TEXT)
+                {
+                    ok = sections[s].sh_offset >= covered;
+                    for (uint64_t at = covered; at < sections[s].sh_offset && ok; at += 1)
+                    {
+                        ok = object[at] == 0u;
+                    }
+                    covered = sections[s].sh_offset + sections[s].sh_size;
+                }
+                else if (s == FSEC_TEXT)
+                {
+                    covered = sections[s].sh_offset + sections[s].sh_size;
+                }
+            }
+            ok = ok && sections[FSEC_RODATA].sh_offset % 64u == 0u && sections[FSEC_DATA_REL_RO].sh_offset % 128u == 0u;
+        }
+        free(object);
+        unlink(obj_path);
+    }
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
+// #3703, step 5: the join of a long fragment, a whole file's bodies from one sink (as one lane's run of them is, and a
+// unit's that one sink took in order): 300 functions after another sink's one, which moves them. Each unwind record,
+// each function's symbol's place and each relocation (a call of the first sink's function, whose image symbol the
+// second sink's symbol takes) is where its own function is. The loops that place them work on eight records at a
+// time and on counts past a byte's.
+static bool c_direct_test_join_long(void)
+{
+    FastArena arena;
+    if (!fast_arena_init(&arena, UINT64_C(48) * 1024u * 1024u, true))
+    {
+        return false;
+    }
+    enum { functions = 300 };
+    FastImage* image = (FastImage*)fast_arena_alloc(&arena, sizeof(FastImage), 64);
+    FastObj* one = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+    FastObj* two = (FastObj*)fast_arena_alloc(&arena, sizeof(FastObj), 64);
+    uint32_t* made = (uint32_t*)fast_arena_alloc(&arena, 32u * sizeof(uint32_t), 64);
+    bool ok = image != NULL && one != NULL && two != NULL && made != NULL && fast_image_init(image, &arena, true, true) &&
+              fast_obj_init(one, &arena, true, NULL) && fast_obj_init(two, &arena, true, NULL);
+    if (ok)
+    {
+        FastCut end;
+        const uint32_t f0 = c_direct_test_join_function(one, 21u, 0xc0u);
+        const uint32_t g1 = fast_obj_add_sym(one, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+        fast_obj_define(one, g1, FSEC_TEXT, f0, 21u);
+        // Sink 2's symbols before its first function's: one of the first sink's function, and two it never joins as
+        // the image's first, so that its symbols' numbers aren't the image's.
+        const uint32_t unused = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 2u, STB_GLOBAL, STT_FUNC);
+        const uint32_t g1_two = fast_obj_add_sym(two, BUSTER_FOBJ_FILE, 1u, STB_GLOBAL, STT_FUNC);
+        (void)unused;
+        uint32_t statics[functions];
+        for (uint32_t i = 0; i < functions; i += 1)
+        {
+            const uint32_t at = c_direct_test_join_function(two, 5u, (uint8_t)i);
+            fast_obj_add_rela(two, &two->rela_text, at + 1u, g1_two, R_X86_64_PLT32, -4);
+            statics[i] = fast_obj_add_sym(two, BUSTER_FOBJ_STATIC, 0u, STB_LOCAL, STT_FUNC);
+            fast_obj_define(two, statics[i], FSEC_TEXT, at, 5u);
+            ok = ok && at == 16u * i;
+        }
+        fast_obj_cut(one, &end);
+        fast_join(image, one, &one->cut, &end, c_direct_test_join_symbol, made);
+        one->cut = end;
+        fast_obj_cut(two, &end);
+        fast_join(image, two, &two->cut, &end, c_direct_test_join_symbol, made);
+        two->cut = end;
+
+        // The image: the first function at 0, sink 2's at 32 and every 16 bytes after; symbols g1 (7), g2 (8), then
+        // the statics from 9.
+        ok = ok && !image->overflow && image->fde_count == functions + 1u && image->rela_text.count == functions &&
+             image->sym_count == 9u + functions && made[1] == 7u && made[2] == 8u && image->part_count == 2u && image->parts[1].offset == 32u;
+        ok = ok && image->fdes[0].text_off == 0u && image->fdes[0].text_size == 21u;
+        for (uint32_t i = 0; i < functions && ok; i += 1)
+        {
+            const uint32_t at = 32u + 16u * i;
+            ok = image->fdes[1u + i].text_off == at && image->fdes[1u + i].text_size == 5u &&
+                 c_direct_test_join_rela(&image->rela_text, i, at + 1u, 7u, R_X86_64_PLT32, -4) &&
+                 c_direct_test_join_place(image, 9u + i, FSEC_TEXT, at, 5u);
+        }
+    }
+    fast_arena_destroy(&arena);
+    return ok;
+}
+
+// #3703, step 5: the join. A unit that has every kind of thing the join places (code before and after file-scope data
+// in each section, strings, a jump table, constants of the unit's one copy first used in a body that is dropped, static
+// locals with relocations, an inline body checked, deferred and emitted, another only checked, a tentative
+// definition, a function used before its body) gives the same object by a sink of its own as by the attached one,
+// with PIC and without; and its static locals are numbered in the unit's order, the dropped body's not counted.
+static bool c_direct_test_join(const char* obj_path)
+{
+    static const char source[] =
+        "typedef unsigned long u64;\n"
+        "struct Pair { const char* name; int (*fn)(int); };\n"
+        "static int helper(int x);\n"
+        "int early(int x) { return helper(x) + 1; }\n"
+        "const double scale = 2.5;\n"
+        "int counter = 7;\n"
+        "int tentative;\n"
+        "static const char* const words[] = { \"zero\", \"one\", \"two\" };\n"
+        "static inline int twice(int x) { static int twices; twices += 1; return x + x + twices; }\n"
+        "static inline int unused(double d) { static int dropped; dropped += 1; return (int)-d + dropped; }\n"
+        "static int helper(int x) { static int calls; calls += 1; return twice(x) + calls; }\n"
+        "double negate(double d) { return -d; }\n"
+        "float negate_float(float f) { return -f; }\n"
+        "u64 to_u64(double d) { return (u64)d; }\n"
+        "double step(double d) { d++; return d + 1.5; }\n"
+        "char marker = 'm';\n"
+        "int dense(int x) { switch (x) { case 0: return 10; case 1: return 20; case 2: return 30; case 3: return 40; case 4: return 50; default: return -1; } }\n"
+        "long big[4] = { 1, 2, 3, 4 };\n"
+        "int table(int i)\n"
+        "{\n"
+        "    static const int values[] = { 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987, 1597, 2584 };\n"
+        "    static const struct Pair pairs[] = { { \"early\", early }, { \"dense\", dense } };\n"
+        "    return values[i] + pairs[i & 1].fn(i) + words[i % 3][0] + pairs[0].name[1];\n"
+        "}\n"
+        "double negate_again(double d) { return -d * scale; }\n"
+        "int last(int x) { static char buffer[33]; buffer[0] = (char)x; return buffer[0] + counter + tentative + marker + (int)big[x & 3]; }\n";
+    bool ok = true;
+    for (uint32_t pic = 0; pic < 2u && ok; pic += 1)
+    {
+        size_t size = 0;
+        uint8_t* object = c_direct_test_sink_objects(source, obj_path, pic != 0, &size);
+        ok = object != NULL;
+        if (ok)
+        {
+            // The static locals' symbols, in the unit's order: twices is the deferred body's, compiled at the unit's
+            // end, and dropped has none.
+            static const char* const names[] = { "calls.0", "values.1", "pairs.2", "buffer.3", "twices.4" };
+            const Elf64_Ehdr* header = (const Elf64_Ehdr*)object;
+            const Elf64_Shdr* sections = (const Elf64_Shdr*)(object + header->e_shoff);
+            const Elf64_Sym* symbols = (const Elf64_Sym*)(object + sections[FSEC_SYMTAB].sh_offset);
+            const char* strings = (const char*)(object + sections[FSEC_STRTAB].sh_offset);
+            const uint32_t count = (uint32_t)(sections[FSEC_SYMTAB].sh_size / sizeof(Elf64_Sym));
+            uint32_t found = 0;
+            uint32_t dotted = 0;
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                const char* name = strings + symbols[i].st_name;
+                if (strchr(name, '.') != NULL)
+                {
+                    ok = ok && dotted < 5u && strcmp(name, names[dotted]) == 0;
+                    dotted += 1u;
+                    found += 1u;
+                }
+            }
+            ok = ok && found == 5u;
+            // One sign constant for both negations, 16 bytes at a 16-byte boundary of .rodata, after `scale`.
+            ok = ok && sections[FSEC_RODATA].sh_size >= 32u;
+        }
+        free(object);
     }
     return ok;
 }
@@ -7446,6 +7961,36 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL the emitter's instruction forms\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_join_sinks(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join's places for three sinks' fragments\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_join_long())
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join of a long fragment\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_join(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL the join of a sink of its own, or the static locals' numbers\n");
         failed += 1u;
     }
 

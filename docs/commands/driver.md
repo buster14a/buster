@@ -588,6 +588,61 @@ path out. CI runs it on `tests/` with a floor of 260 (286 of 4,578 files on
 2026-11-25, 9.2 s on 4 CPUs in a Release build), in the sanitizer rows too,
 where a sanitizer's report in one run is a difference.
 
+## The direct path's sink, image and join (#3703, step 5)
+
+The direct path's generator doesn't write its object as it goes. Whoever
+compiles, a function's body or the file scope between two bodies, writes a
+**sink** (`FastObj`, `c_direct_x86.c`): code into its text, data into its
+sections, relocations against symbols of its own. What a sink took between two
+cuts is a **fragment**, and the **join** (`fast_join`) places a unit's
+fragments in the unit's order into the **image** (`FastImage`), the object as
+written. What only that order decides is the join's:
+
+- `.text` is parts of the sinks' texts, each at a 16-byte boundary after its
+  nops, gathered when the object is written. No byte of code is copied.
+- `.rodata`, `.data`, `.data.rel.ro` and `.bss` are a fragment's allocations
+  placed again one by one, each at its alignment from where its section stands
+  then. A place in one is named by a symbol of its allocation (an anchor),
+  never by its section's symbol and an offset, which the join would not know
+  how to move.
+- A file-scope symbol's place in `.symtab` is its first mention in the unit's
+  order, a static local's number is its turn among the unit's, and a constant
+  the unit keeps one copy of (a sign mask, 2^63) is the unit's first.
+
+A sink is **attached** to the image or **its own**. One sink that takes a unit
+in order is attached: its sections, relocations and unwind records are the
+image's own buffers, each byte written where it stays, and its one fragment,
+the whole file, joins at the unit's end. A sink of its own has buffers the
+join copies from, as each lane's will where a unit's bodies compile on several
+(step 5c); it is what the tests below build.
+
+`test-direct` checks the join three ways:
+
+- Three sinks of their own whose fragments alternate as lanes' would, two of
+  one sink joined out of order: every place the join computes (allocations,
+  the one copy of a constant two sinks made, strings, the text's parts and
+  nops, unwind records, each symbol and relocation) is stated by hand, and the
+  object is written from the parts.
+- A fragment of 300 functions after another sink's one: the loops that move
+  unwind records eight at a time, and relocations, on counts past a vector's
+  and a byte's.
+- A unit with every kind of thing the join places, compiled by the attached
+  sink and by a sink of its own joined body by body, with PIC and without:
+  the two objects are the same bytes.
+
+Each was tried on mutated copies of the join (23 mutants, all caught).
+The corpus's objects (12,824 compiles with PIC and 6,407 with `-fno-pic`,
+buster-performance's `direct-bodies-3703-2026-11-28` scripts) are main's with
+the attached sink and with a sink of its own (`c_direct_test_own_sink`
+initialized true in a throwaway build).
+
+What it costs one lane, on the 9700X's `sqlite3.c`: the generator's stage
++0.73 M cycles of 46.9 M (+1.6%) and +0.96 M instructions of 119.4 M, of which
+the join at the unit's end is 0.97 M instructions in 3 calls and the symbols'
+names, which main makes too, 0.39 M of those. Joined after every body it was
++1.49 M cycles: 807 instructions a body, most of them what a call costs
+however little its fragment holds.
+
 ## Build-system integration (#1113)
 
 Dependency files (`-M`, `-MM`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ` and `-MP`),
