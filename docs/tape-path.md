@@ -1,7 +1,8 @@
 # The tape path: one core, built for throughput (#3743): design
 
 Status: built and opt-in ([#3743](https://github.com/buster14a/buster/issues/3743),
-[#3745](https://github.com/buster14a/buster/pull/3745)); its tuning is in progress. The owner asked on 2026-11-29 for
+[#3745](https://github.com/buster14a/buster/pull/3745)); its tuning is in progress
+([#3747](https://github.com/buster14a/buster/pull/3747) is the second round). The owner asked on 2026-11-29 for
 a redesign of a plain `-c` of one C file with one goal: several GB/s of source on **one core** for `sqlite3.c`, or
 the nearest to it that can be reached, on a base that can grow to clang's feature set. This page is that design, the
 measurements it rests on, where it stands and what stands between it and the goal. Every figure is the 9700X's,
@@ -11,27 +12,27 @@ has the harnesses, the scripts and every reading. [The guide](commands/tape.md) 
 
 ## Where it stands
 
-One Release build for `znver5` at the PR's `b1df6991`, the product run both ways on the same binary (`-c` and
+One Release build for `znver5` at #3747's `c8538956d`, the product run both ways on the same binary (`-c` and
 `-c --tape`), whole processes on one CPU, 30 runs each, twice in turn:
 
-| | the direct path | the tape path |
-| --- | ---: | ---: |
-| a whole process | 16.92 ms, 0.56 GB/s | 14.2 ms, 0.67 GB/s |
-| user cycles | 84.92 M | 72.9 M |
-| the kernel's cycles | 7.24 M | 5.06 M |
-| instructions | 242.24 M | 197.19 M |
-| mispredicted branches | 892 K | 797 K |
-| a compile in a process that compiles 31 times (the harnesses) | 16.52 ms | 13.68 ms |
-| the front | 36.9 M cycles | 37.1 M (51.8% of the profile) |
-| the generator | 47.0 M cycles | 32.8 M (45.7%) |
-| the object | 2,056,632 bytes, 1,253,275 of code | 1,449,648 bytes, 960,278 of code |
+| | the direct path | the tape path | the tape path at #3745's merge |
+| --- | ---: | ---: | ---: |
+| a whole process | 17.13 ms, 0.56 GB/s | 13.07 ms, 0.73 GB/s | 14.2 ms, 0.67 GB/s |
+| user cycles | 86.0 M | 66.3 M | 72.9 M |
+| the kernel's cycles | 7.84 M | 4.76 to 4.91 M | 5.06 M |
+| instructions | 242.32 M | 166.47 M | 197.19 M |
+| mispredicted branches | 890 K | 788 K | 797 K |
+| a compile in a process that compiles 31 times (the harnesses) | 16.52 ms | 12.48 ms | 13.68 ms |
+| the object | 2,056,632 bytes, 1,253,275 of code | 1,449,648 bytes, 960,278 of code | the same |
 
-(The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c` at the PR's head.) The object links into
+(The direct path's first turn read 17.60 ms of CPU and 20.4 ms elapsed +- 12% right after the build; the row is its
+second. The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c` at the head.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
-220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); and
-`test-tape` runs 42 programs compiled by it against clang's results.
+220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 44 programs compiled by it against
+clang's results.
 
-That is a compiler that works and has 19% more throughput than the one it stands beside. **It is not the one that
+That is a compiler that works and has 31% more throughput than the one it stands beside. **It is not the one that
 was asked for**: both of its stages are about three times over the budget below, and the measurements under
 ["Where the cycles go"](#where-the-cycles-go) say why and how far this shape can go. The sections that follow give
 the budget, the design, what the operating system and the branch predictor charge, and what is left to take out.
@@ -98,16 +99,25 @@ and word the lexer gives a token of that name**. One cache line read answers "wh
 ### The front (`c_tape_front.c`)
 
 - **The block lexer.** 64 bytes a step in AVX-512: a byte's class by one `vpermi2b`, then masks for words, numbers,
-  punctuators (two- and three-byte operators by shifted compares, their kinds by `vpermb` tables), comments (a
-  prefix XOR of the opens and closes) and a line's first token (a carry). The kinds of a block's tokens are one
+  punctuators (two- and three-byte operators by shifted compares, their kinds by `vpermb` tables), comments (the
+  opens taken from the closes, one subtraction, where a block's comments open and close in turn) and a line's first
+  token (a carry). The kinds of a block's tokens are one
   `vpcompressb`. What masks cannot say (a literal, a number with a point or an exponent, a line splice, a `#`) is an
   *event*: the block is cut there and scalar code takes the one token. Whole blocks inside a comment cost a compare.
 - **Names** are looked up from the masks' starts and ends against the slot pairs.
-- **Skipped groups** are passed by masks, without tokens: only a `#` that starts a line's directive is read.
+- **Skipped groups** are passed by masks, without tokens: only a `#` that starts a line's directive is read, and a
+  block with no `#`, quote, backslash or comment edge moves two carries and nothing else.
 - **Directives and macros.** The preprocessor is an engine with explicit frames, not recursive calls. An object-like
   macro whose body is one token is answered by its name's slot (the lexer writes the body's token and never sees a
-  macro); bodies are stored expanded where their own macros allow it; function-like expansions run from *plans* made
-  at definition.
+  macro); an object-like macro's expansion is kept while no name it read is defined again (an *epoch*).
+- **Plans.** A function-like macro's uses run from a plan, made once an epoch by the engine itself: it expands an
+  invocation whose arguments are *markers*, one token each that no rule of the expansion looks into, and what comes
+  out is the plan, the expansion's tokens with the markers among them. A `##` that meets a marker leaves a marker of
+  its own, for a token each use makes. So a body that invokes other macros and pastes, as each of `<math.h>`'s
+  declarations does through some fifteen invocations, is one copy with a few names made, not fifteen expansions. A
+  use checks that its arguments are what one token would have been (final tokens and object-like macros' names whose
+  kept expansions have their parentheses in pairs and their commas inside them; a `##` operand of one token or none)
+  and is the engine's when they are not, so the plan never has to be right about what it cannot see.
 - **Files.** The main file is mapped; headers are read (below); a header's guard is remembered so that a second
   `#include` of it opens nothing.
 
@@ -264,7 +274,10 @@ instructions and 785 K mispredictions.)
   was already predicted well.
 - 8,041 macro calls whose bodies use no parameter carry 51,035 argument tokens, 7.4% of the text's raw tokens: lexed,
   looked up and thrown away.
-- File-scope prototypes are 104,640 tokens, 14.6%, most of them libc's and never called.
+- File-scope declarations without a body are 104,640 tokens, 14.6%, most of them libc's and never used. The 3,727
+  function prototypes among them are 62,386 tokens, and 31,032 of those (4.3% of the stream) are in a prototype
+  whose tokens, but for the name declared, are an earlier one's: `<math.h>`'s 86 `extern double NAME (double __x)`
+  and their like for each floating type.
 - By statement shape (identifiers and numbers as one kind each): 10 shapes cover 16.0% of the tokens, 25 cover
   24.0%, 100 cover 37.2%, 500 cover 52.3%. A table of shapes is not a way out: the common ones are the cheap ones.
 - The stream's 249,223 names are 11,283 distinct; 50 of them are 46.7% of the occurrences, 1,000 are 81.7%.
@@ -273,23 +286,77 @@ instructions and 785 K mispredictions.)
 about 10%, the 158 headers' opens, reads and closes about 15% (611 `openat` calls, 440 of them the search's misses),
 the object's write, the process's start and end. The direct path's is 7.2 to 8.5 M.
 
+### The second round (#3747)
+
+Each change against the one before it, the fused harness, 30 whole processes and 31 compiles in a process, twice in
+turn:
+
+| at | change | instructions | user cycles | mispredicted | a process |
+| --- | --- | ---: | ---: | ---: | ---: |
+| main `7b0a94fe0` | | 197.01 M | 71.94 M | 791 K | 13.90 ms |
+| `794005894` | the comments' mask by one subtraction for six shift-and-xor steps | 195.02 M | 71.2 M | 790 K | 13.89 ms |
+| `c923ff2c6` | a skipped block without a mark moves two carries (19,926 of 55,315 skipped blocks) | 193.72 M | 70.8 M | 797 K | 13.78 ms |
+| `12dec8d2a` | plans made by the engine for bodies that invoke macros and paste | 168.08 M | 66.2 M | 787 K | 12.96 ms |
+| `a27831775` | the engine reads an invocation's frame in place | 168.06 M | 66.2 M | 786 K | 12.9 ms |
+| `c8538956d` | a paste that makes a name asks the identifier table | 166.38 M | 65.7 M | 787 K | 12.85 ms |
+
+The plans took the names the engine meets from 18,780 to 5,315 a compile: 3,783 uses of 313 plans, 108 uses left to
+the engine. `dbb217d5a`, between the second and third rows, is three corrections to the kept expansions (a name a
+trial read and lost to a `##`; a `_Pragma` in a trial; a `_Pragma` that pops a macro's definition), found while
+reading the engine for the plans; each gave wrong tokens before.
+
+At `12dec8d2a` the front has 47.5% of the profile and the generator 49.8%: `front_lex_text` 19.7%, `tape_cc_expr`
+13.9%, `tape_cc_function` 7.3%, `front_skip` 4.3%, `tape_cc_call` 3.7%, the line lexer 3.2%, the front's refill
+3.1%, `front_segment` 3.1%, then nothing above 2.6%.
+
+**The compile waits for its own code.** The front end's counters for a compile at that build (user mode):
+
+- 213.2 M ops dispatched from the op cache and 21.9 M from the decoder, for 157.7 M retired: a third of what is
+  dispatched is thrown away after a misprediction.
+- The op queue is empty in 18.7 M of the 66.2 M cycles. Of the dispatch slots 41% had no op from the front end and
+  14% waited on the back end.
+- 778 K mispredicted branches: 204 K indirect jumps (27% of the 744 K executed), 487 K taken conditional branches,
+  449 returns.
+- 6.0 M misses of the first-level instruction cache's tags, 1.6 M fills from the second-level cache; 7.5 M misses
+  of the op cache in 52.7 M accesses. Three quarters of the fills are the generator's: `tape_cc_expr` 20.1%,
+  `tape_cc_function` 13.0%, `tape_cc_call` 5.0%.
+- The code the cycles are in, by lines of 64 bytes: half of the generator's samples are on 74 lines, 90% on 430
+  (27.5 KB), 95% on 599 (38 KB), 99% on 959 (61 KB) of 1,271 touched; the front's 90% on 274 (17.5 KB), 99% on 606
+  (39 KB). The instruction cache is 32 KB. The generator's hot code does not fit it and has no small kernel that
+  would: `tape_cc_expr`, 8.1 KB with 104 hot lines, takes 320 K fills a compile, its lines put out between two
+  visits by the functions it calls.
+
+No way of building the same source makes that smaller where it counts: `-O2` 66.8 M cycles for `-O3`'s 66.2 M, `-Os`
+68.9 M, an inline threshold of 100, 50 and 500 (the default is 225) 66.4 M, 67.1 M and 66.4 M,
+`-fno-inline-functions` 79.0 M; the emitters out of line (`tape_x_rr` 67.3 M, `tape_x_rb` 66.4 M, `tape_x_rm`
+66.1 M, all three 66.3 M against 66.2 M). The earlier profile-guided build is the same reading. So the generator's
+33 M cycles are a front end's: jumps it mispredicts and code it has to fetch again, with the
+work itself a minority. What would change it is a generator whose hot path is half the size: forms of operands and
+operators as tables with one emitter each, not a specialized block for each form. That is a second generator, not
+a tuning of this one.
+
 ## What is left to take out
 
-In the order of what the measurements above say each is worth; cycles of a compile on the 9700X.
+In the order of what the measurements above say each is worth; cycles of a compile on the 9700X at #3747's head
+(66.3 M the user's, 4.8 M the kernel's).
 
 | | M cycles | how |
 | --- | ---: | --- |
-| the generator's instructions (21 M of its 33 M) | 5 to 8 | a local's ModRM and displacement bytes precomputed at its binding (the emitter is about 45 instructions for each of 190 K emitted); the value stack's top, the operator stack's top and the code cursor in registers through the expression loop; file-scope prototypes read at their first use |
-| the generator's mispredictions (14 M) | 3 to 5 | the tests that follow no pattern gathered into one indexed jump or a select, as the emitter's five were (20 K fewer mispredictions, 1.4 M cycles): `switch (v->kind)` in the value code, the reducer's `switch (op.kind)`, the reduce-until loops, the statement end's loop, the member table's probe |
-| the front's lexer (14 M: about 300 instructions a block of text, 21 cycles a name) | 5 to 8 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare |
-| the front's expansion (6.5 M for 20,933 expansions) | 3 | plans for bodies that paste (`<math.h>`'s); arguments of calls that use no parameter passed to their closing parenthesis by masks |
-| the front's directives and skips (6 M for 11,901 lines and 3.48 MB) | 3 | most of a directive's cost is per line, not per byte |
+| the generator's code (33 M: 1.2 M instruction-cache fills, 440 K mispredictions) | 5 to 8 | a hot path that fits the instruction cache: operand and operator forms as tables with one emitter each (its 95% is 38 KB today); the value stack's top, the operator stack's top and the code cursor in registers through the expression loop |
+| the generator's mispredictions (13 M) | 3 to 5 | the tests that follow no pattern gathered into one indexed jump or a select, as the emitter's five were (20 K fewer mispredictions, 1.4 M cycles): `switch (v->kind)` in the value code, the reducer's `switch (op.kind)`, the reduce-until loops, the statement end's loop, the member table's probe |
+| the front's lexer (13 M: about 300 instructions a block of text, 21 cycles a name) | 4 to 6 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare |
+| a directive's line (the line lexer is 2.4 M for 7,666 calls, about 320 cycles each whatever the line's length; 4,382 are left now that a paste's name doesn't call it) | 1 | a lighter reader for a short line |
+| skipped groups (2.9 M for 3.48 MB) | 1 | the 24 K skipped blocks with a quote or a comment's edge still take every mask; a quote matters only on a line that also opens a comment |
+| repeated prototypes (31 K tokens) | 1 | a file-scope prototype whose tokens, but for the name, are an earlier one's takes that one's type |
 | the kernel (4.8 M) | 1 | the generator's small tables on fewer pages |
 
-That is 20 to 28 M of today's 78 M (72.9 M the user's, 5.1 M the kernel's), which would put the compile near 9 to
-10.5 ms, 0.9 to 1.05 GB/s. The budget at the top
-(28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its mispredictions, and nothing
-measured here says how to get the second half of that: a quarter of C's tokens are not predictable from what came
-before them, and the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that decides
-at each token. The honest reading is that **one core's reach with this shape is between 1 and 1.5 GB/s** for this
-file, and that several GB/s on one core needs a compiler that does not decide token by token.
+Taken out since #3745: the front's expansion, 4.7 M of the 3 M it was put at (the engine's work is a third of what
+it was), and 1.6 M of the lexer's and the skips'.
+
+That is 16 to 23 M of today's 71 M, which would put the compile near 8.7 to 10 ms, 0.95 to 1.1 GB/s. The budget at
+the top (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its mispredictions, and
+nothing measured here says how to get the second half of that: a quarter of C's tokens are not predictable from what
+came before them, the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that decides
+at each token, and a generator that covers C's forms one block each does not fit the instruction cache. The honest
+reading is that **one core's reach with this shape is between 1 and 1.5 GB/s** for this file, and that several GB/s
+on one core needs a compiler that does not decide token by token.
