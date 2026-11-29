@@ -1700,6 +1700,46 @@ static void ssa_ir_test_failures(SsaIrTestTally* tally)
         const uint64_t input_mark = input.length;
         const IrCheck conflict = ssa_ir_promote(&function, &aliased_input, &scratch, &result);
         ssa_ir_test_expect(tally, conflict.error != IR_OK && aliased_input.length == input_mark && scratch.length == scratch_mark && memcmp(&result, &sentinel, sizeof(result)) == 0, "output overlapping input storage is rejected transactionally");
+        // Source order is checked even if another error prevents building the promotion tree.
+        for (uint32_t backedge = 0; backedge < 2; backedge += 1)
+        {
+            IrFunction invalid = { 0 };
+            if (ssa_ir_test_expect(tally, ir_test_simple(&input, &invalid), "allocate promotion order fixture"))
+            {
+                invalid.b[1] = 1;
+                if (backedge != 0)
+                {
+                    invalid.result_type = IR_VOID;
+                    ir_test_instruction(&invalid, 2, IR_BR, IR_VOID, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                }
+                IrFunction result = sentinel;
+                const IrCheck check = ssa_ir_promote(&invalid, &output, &scratch, &result);
+                ssa_ir_test_expect(tally, check.error == IR_ERROR_DOMINANCE && check.instruction == 1 && check.detail == 1 &&
+                                   output.length == output_mark && scratch.length == scratch_mark && memcmp(&result, &sentinel, sizeof(result)) == 0,
+                                   "same-block self use reports the second operand before an entry backedge and restores both arenas");
+            }
+        }
+        // Different unreachable blocks need no dominance relation. Their uses disappear with them.
+        const IrSizes dead_sizes = { .instruction_count = 5, .block_count = 3, .constant_count = 1 };
+        IrFunction dead = { 0 };
+        if (ssa_ir_test_expect(tally, ir_create(&input, &dead_sizes, &dead) == IR_OK, "allocate unreachable promotion fixture"))
+        {
+            dead.result_type = IR_I64;
+            dead.block_offsets[1] = 2;
+            dead.block_offsets[2] = 4;
+            dead.block_offsets[3] = 5;
+            ir_test_instruction(&dead, 0, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&dead, 1, IR_RET, IR_VOID, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&dead, 2, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&dead, 3, IR_RET, IR_VOID, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&dead, 4, IR_RET, IR_VOID, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            IrFunction result = { 0 };
+            const IrCheck check = ssa_ir_promote(&dead, &output, &scratch, &result);
+            ssa_ir_test_expect(tally, check.error == IR_OK && result.block_count == 1 && scratch.length == scratch_mark,
+                               "promotion discards cross-block uses in unreachable code");
+            arena_pop_to(&output, output_mark);
+        }
+
         // The input verifier without a dominator view accepts this shape. The
         // adapter must discover that a hidden COPY operand comes from one arm
         // of the diamond and is unavailable on the other reaching edge.
