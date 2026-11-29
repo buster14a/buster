@@ -3969,6 +3969,11 @@ struct Tier1SelectForest
     // tier1_select_extension_forwards), and so for its block's repeats of it; 0 for any other node. Null where no node
     // has one (#2601, tier1_select_symbol_firsts): every pattern reads that node instead (tier1_select_add_candidate).
     const uint32_t* symbol_first;
+    // By node, for a loop's phi whose next value is it plus a constant (#2553, tier1_select_next_values), that next value
+    // plus one, which a memory operand folded into a later consumer reads instead (tier1_select_rebase), and the constant
+    // in next_offsets; 0 for any other node. Null where no phi has one.
+    const uint32_t* next_values;
+    const int32_t* next_offsets;
     // Whether the function has vectors (#141, ir_function_has_vectors_path): one scan of it, so that a function without
     // one pays no node's vector checks (tier1_select_candidates).
     bool vectors;
@@ -6198,11 +6203,257 @@ static bool tier1_select_masked_compare(const Tier1SelectForest* forest, uint32_
     return compare && tier1_select_vector_width(function->type[function->a[value]]) != 0 && tier1_select_tree_child(forest, node, value);
 }
 
+// The most incoming values of a phi that tier1_select_next_values reads, and that its family test searches.
+#define BUSTER_TIER1_SELECT_NEXT_INCOMING 32u
+// The longest chain tier1_select_next_origin follows.
+#define BUSTER_TIER1_SELECT_NEXT_STEPS 8u
+// A phi with two different next values (tier1_select_next_values): none is read in its place.
+#define BUSTER_TIER1_SELECT_NEXT_CONFLICT UINT32_MAX
+
+// The value `value` comes from through what a memory operand's walk takes (tier1_select_address): the conversions
+// between a pointer and its 64 bits, the 64-bit additions of a constant and the addresses of a constant index or none,
+// each in `value`'s block, at most BUSTER_TIER1_SELECT_NEXT_STEPS of them; the constant they add in *offset, so that
+// `value` is the returned value plus *offset. `value` itself where it is none of them.
+static uint32_t tier1_select_next_origin(const IrFunction* function, const uint32_t* blocks, uint32_t value, int64_t* offset)
+{
+    uint32_t origin = value;
+    int64_t sum = 0;
+    bool walking = true;
+    for (uint32_t step = 0; walking && step < BUSTER_TIER1_SELECT_NEXT_STEPS; step += 1)
+    {
+        const uint32_t op = function->op[origin];
+        const uint32_t a = function->a[origin];
+        const uint32_t b = function->b[origin];
+        const bool wide = function->type[origin] == IR_I64;
+        uint64_t constant = 0;
+        int64_t added = 0;
+        uint32_t next = BUSTER_IR_NONE;
+        if ((op == IR_INTTOPTR && function->type[a] == IR_I64) || (op == IR_PTRTOINT && wide))
+        {
+            next = a;
+        }
+        else if (op == IR_ADD && wide && tier1_select_constant(function, b, &constant))
+        {
+            next = a;
+            added = (int64_t)constant;
+        }
+        else if (op == IR_ADD && wide && tier1_select_constant(function, a, &constant))
+        {
+            next = b;
+            added = (int64_t)constant;
+        }
+        else if (op == IR_ADDRESS && (b == BUSTER_IR_NONE || tier1_select_constant(function, b, &constant)))
+        {
+            const IrAddress address = function->addresses[function->c[origin]];
+            const bool fits = !__builtin_mul_overflow((int64_t)constant, (int64_t)address.scale, &added) && !__builtin_add_overflow(added, address.offset, &added);
+            next = fits ? a : BUSTER_IR_NONE;
+        }
+        int64_t total = 0;
+        const bool summed = !__builtin_add_overflow(sum, added, &total);
+        walking = next < function->instruction_count && blocks[origin] == blocks[value] && summed;
+        sum = walking ? total : sum;
+        origin = walking ? next : origin;
+    }
+    *offset = sum;
+    return origin;
+}
+
+// Whether phi `phi` takes `value` among its first BUSTER_TIER1_SELECT_NEXT_INCOMING incoming values.
+static bool tier1_select_phi_takes(const IrFunction* function, uint32_t phi, uint32_t value)
+{
+    const uint32_t incoming = function->op[phi] == IR_PHI ? (function->b[phi] < BUSTER_TIER1_SELECT_NEXT_INCOMING ? function->b[phi] : BUSTER_TIER1_SELECT_NEXT_INCOMING) : 0;
+    bool takes = false;
+    for (uint32_t p = 0; !takes && p < incoming; p += 1)
+    {
+        takes = function->extra[function->a[phi] + p * 2 + 1] == value;
+    }
+    return takes;
+}
+
+// The most blocks tier1_select_next_ends follows from a next value's block before it gives up.
+#define BUSTER_TIER1_SELECT_NEXT_BLOCKS 32u
+
+// Whether a phi of block `to` takes `a` along the edge from block `from`; also where a phi of `to` has more incoming values
+// than BUSTER_TIER1_SELECT_NEXT_INCOMING, which tier1_select_next_ends doesn't search.
+static bool tier1_select_edge_takes(const IrFunction* function, uint32_t from, uint32_t to, uint32_t a)
+{
+    bool takes = false;
+    for (uint32_t phi = function->block_offsets[to]; !takes && phi < function->block_offsets[to + 1] && function->op[phi] == IR_PHI; phi += 1)
+    {
+        const uint32_t incoming = function->b[phi];
+        takes = incoming > BUSTER_TIER1_SELECT_NEXT_INCOMING;
+        for (uint32_t p = 0; !takes && p < incoming; p += 1)
+        {
+            takes = function->extra[function->a[phi] + p * 2] == from && function->extra[function->a[phi] + p * 2 + 1] == a;
+        }
+    }
+    return takes;
+}
+
+// Whether loop phi `a` dies where its next value `r` is defined once the memory operands folded into consumers after `r`
+// read `r` (tier1_select_rebase): whether `a` is live out of `r`'s block, where the loop's header, `a`'s block, defines it
+// anew. The blocks `r`'s reaches without passing the header (at most BUSTER_TIER1_SELECT_NEXT_BLOCKS; its own again, but
+// for the header, only around an inner loop) must not read `a`, nor any edge out of them hand it to a phi; and in `r`'s block
+// every read of `a` must be by `r`'s definition at the latest (by a value that no later consumer of the block takes as its
+// own), or a load of it that folds into a consumer after `r`. A read in the header itself, as substrFunc's `*z != 0`, or
+// in a block only the header leads to, as its `z2 = z` after the loop, reads the phi's next definition. Where `a` lives
+// on, reading `r` would only change its consumers' registers: sqlite3VdbeExec's opcode loop took other places for its
+// values in every handler. Each block's a, b and c operands are compared 16 at a time, as the operand sink's readers are
+// (tier1_sink_ir_readers), and the operations with more operands, a call's arguments among them, are read one by one.
+static bool tier1_select_next_ends(const IrFunction* function, const uint32_t* blocks, const uint32_t* uses, const uint32_t* users, uint32_t a, uint32_t r)
+{
+    const uint32_t block = blocks[r];
+    const uint32_t header = blocks[a];
+    uint32_t reached[BUSTER_TIER1_SELECT_NEXT_BLOCKS];
+    uint32_t count = 1;
+    reached[0] = block;
+    bool ends = true;
+    for (uint32_t k = 0; ends && k < count; k += 1)
+    {
+        const uint32_t terminator = function->block_offsets[reached[k] + 1] - 1;
+        const uint32_t successors = ir_successor_count(function, terminator);
+        for (uint32_t e = 0; ends && e < successors; e += 1)
+        {
+            const uint32_t to = ir_successor(function, terminator, e);
+            bool listed = to == header;
+            for (uint32_t q = 1; q < count; q += 1)
+            {
+                listed |= reached[q] == to;
+            }
+            // `r`'s block again without passing the header: an inner loop around it, which `a` lives through.
+            const bool around = to == block && to != header;
+            ends = !around && !tier1_select_edge_takes(function, reached[k], to, a) && (listed || count < BUSTER_TIER1_SELECT_NEXT_BLOCKS);
+            if (ends && !listed)
+            {
+                reached[count] = to;
+                count += 1;
+            }
+        }
+    }
+    const uint32_t* columns[3] = { function->a, function->b, function->c };
+    for (uint32_t k = 0; ends && k < count; k += 1)
+    {
+        const uint32_t end = function->block_offsets[reached[k] + 1];
+        for (uint32_t first = function->block_offsets[reached[k]]; ends && first < end; first += 16)
+        {
+            const uint32_t lanes = end - first < 16 ? end - first : 16;
+            const __mmask16 valid = (__mmask16)(0xffffu >> (16 - lanes));
+            const __m128i op = _mm_maskz_loadu_epi8(valid, function->op + first);
+            const __m512i fixed = ir_lookup_bytes(ir_operand_table, op);
+            const __m512i optional = ir_lookup_bytes(ir_optional_table, op);
+            for (uint32_t c = 0; ends && c < 3; c += 1)
+            {
+                const __m512i bit = _mm512_set1_epi32((int)(1u << c));
+                const __m512i operand = _mm512_maskz_loadu_epi32(valid, columns[c] + first);
+                const __mmask16 live = valid & (_mm512_test_epi32_mask(fixed, bit) | _mm512_test_epi32_mask(optional, bit));
+                for (uint32_t left = live & _mm512_cmpeq_epi32_mask(operand, _mm512_set1_epi32((int)a)); ends && left != 0; left &= left - 1)
+                {
+                    const uint32_t n = first + (uint32_t)__builtin_ctz(left);
+                    const bool taken = uses[n] == 1 && blocks[users[n]] == block;
+                    const bool load = function->op[n] == IR_LOAD && c == 0 && (n < r || (taken && users[n] > r));
+                    const bool early = n <= r && (!taken || users[n] <= r);
+                    ends = k == 0 && (load || early);
+                }
+            }
+            const __mmask16 more = valid & _mm512_cmpneq_epi32_mask(ir_lookup_bytes(ir_operand_more, op), _mm512_setzero_si512());
+            for (uint32_t left = more; ends && left != 0; left &= left - 1)
+            {
+                const uint32_t n = first + (uint32_t)__builtin_ctz(left);
+                const uint32_t direct = (uint32_t)__builtin_popcount(ir_value_mask(function, n));
+                const uint64_t operands = function->op[n] != IR_PHI && (k != 0 || n > r) ? ir_operand_count(function, n) : direct;
+                for (uint64_t p = direct; ends && p < operands; p += 1)
+                {
+                    ends = ir_operand(function, n, (uint32_t)p, reached[k]).value != a;
+                }
+            }
+        }
+    }
+    return ends;
+}
+
+// Each loop phi's next value that is the phi's value plus a constant (#2553): an incoming value of a phi `P` that comes
+// from a phi `a` by tier1_select_next_origin, where `a` is of P's family, which the operand sink's test
+// (tier1_sink_ir_family) reads more widely: `a` is P, takes P along an edge, or P takes `a` along another. The loop's back
+// edge then hands the value back to `a`, whose register it wants. In the column, by `a`, the value plus one, and the
+// constant in *offsets; BUSTER_TIER1_SELECT_NEXT_CONFLICT for a phi with two such values. A list walk's `pp = &p->next`,
+// whose phi isn't `p`'s family, is none: `p`'s register is its load's, `p = p->next`. So is a phi that the rebased reads
+// wouldn't let die at its next value's definition (tier1_select_next_ends). The phis are found 64 nodes at a time; the scan
+// of their incoming values is short and scalar. Null, with nothing allocated, where no phi has one.
+static uint32_t* tier1_select_next_values(const IrFunction* function, const uint32_t* blocks, const uint32_t* uses, const uint32_t* users, Arena* scratch, int32_t** offsets, bool* ok)
+{
+    const uint32_t count = function->instruction_count;
+    uint32_t* next_values = 0;
+    int32_t* next_offsets = 0;
+    for (uint32_t first = 0; *ok && first < count; first += 64)
+    {
+        const uint32_t lanes = count - first < 64 ? count - first : 64;
+        const __mmask64 valid = UINT64_MAX >> (64 - lanes);
+        const __m512i op = _mm512_maskz_loadu_epi8(valid, function->op + first);
+        for (uint64_t phis = _mm512_mask_cmpeq_epi8_mask(valid, op, _mm512_set1_epi8(IR_PHI)); *ok && phis != 0; phis &= phis - 1)
+        {
+            const uint32_t phi = first + (uint32_t)__builtin_ctzll(phis);
+            const uint32_t incoming = function->b[phi] < BUSTER_TIER1_SELECT_NEXT_INCOMING ? function->b[phi] : BUSTER_TIER1_SELECT_NEXT_INCOMING;
+            for (uint32_t p = 0; *ok && p < incoming; p += 1)
+            {
+                const uint32_t value = function->extra[function->a[phi] + p * 2 + 1];
+                int64_t offset = 0;
+                const uint32_t origin = value < count ? tier1_select_next_origin(function, blocks, value, &offset) : BUSTER_IR_NONE;
+                const bool next = origin != BUSTER_IR_NONE && origin != value && function->op[origin] == IR_PHI && offset != 0 && offset == (int32_t)offset &&
+                                  (origin == phi || tier1_select_phi_takes(function, origin, phi) || tier1_select_phi_takes(function, phi, origin)) &&
+                                  tier1_select_next_ends(function, blocks, uses, users, origin, value);
+                if (next && next_values == 0)
+                {
+                    next_values = ir_allocate(scratch, count, sizeof(uint32_t), ok);
+                    next_offsets = ir_allocate(scratch, count, sizeof(int32_t), ok);
+                    if (*ok)
+                    {
+                        memset(next_values, 0, (uint64_t)count * sizeof(uint32_t));
+                    }
+                }
+                if (next && *ok)
+                {
+                    const uint32_t known = next_values[origin];
+                    next_values[origin] = known == 0 || known == value + 1 ? value + 1 : BUSTER_TIER1_SELECT_NEXT_CONFLICT;
+                    next_offsets[origin] = (int32_t)offset;
+                }
+            }
+        }
+    }
+    *offsets = *ok ? next_offsets : 0;
+    return *ok ? next_values : 0;
+}
+
+// A memory operand folded into `node`, a later consumer than the access (a comparison's or an operation's load), that
+// reads a loop phi `a` past the definition of `a`'s next value `r` in the block (tier1_select_next_values) reads `r`
+// instead, less the constant: `a` then dies where `r` is defined, and `r` takes `a`'s register, which the back edge hands
+// back to `a`'s phi with no move. substrFunc's SQLITE_SKIP_UTF8 tests `*(z++) >= 0xc0`: its load reads `z` and its
+// comparison, which it folds into, follows `z + 1`, so that `z` lived past it, `z + 1` took another register, and every
+// iteration moved it back (`lea 1(%rbx),%rbp; cmpb $0xc0,(%rbx); ...; mov %rbp,%rbx`). The operand sink (#2592) can't
+// move `z + 1` past the comparison, which its branch takes from right before it. `r` is a phi's operand, live from its
+// definition to its block's end, so reading it there lengthens no life. An access of its own (a load or a store) keeps
+// its operand, where the sink moves `r` past it instead.
+static Tier1SelectAddress tier1_select_rebase(const Tier1SelectForest* forest, uint32_t node, Tier1SelectAddress address)
+{
+    const IrFunction* function = forest->function;
+    const uint32_t count = function->instruction_count;
+    const uint32_t a = address.base;
+    const uint32_t entry = forest->next_values != 0 && address.object == BUSTER_IR_NONE && !address.rip && a < count ? forest->next_values[a] : 0;
+    const uint32_t r = entry != 0 && entry <= count ? entry - 1 : BUSTER_IR_NONE;
+    const bool consumer = function->op[node] != IR_LOAD && function->op[node] != IR_STORE;
+    int64_t displacement = 0;
+    const bool rebased = r != BUSTER_IR_NONE && consumer && r < node && forest->blocks[r] == forest->blocks[node] && address.index != a &&
+                         !__builtin_sub_overflow(address.displacement, (int64_t)forest->next_offsets[a], &displacement) && displacement == (int64_t)(int32_t)displacement;
+    address.base = rebased ? r : a;
+    address.displacement = rebased ? displacement : address.displacement;
+    return address;
+}
+
 // The memory operand of `node`'s access through `pointer`, in values[first] and values[first + 1] (its base and index),
 // with its scale and displacement. Returns whether the walk took anything.
 static inline __attribute__((always_inline)) bool tier1_select_memory(const Tier1SelectForest* forest, uint32_t node, uint32_t pointer, Tier1SelectPattern* pattern, uint32_t first)
 {
-    const Tier1SelectAddress address = tier1_select_address(forest, node, (Tier1SelectAddress){ .base = pointer, .index = BUSTER_IR_NONE, .object = BUSTER_IR_NONE }, true);
+    const Tier1SelectAddress walked = tier1_select_address(forest, node, (Tier1SelectAddress){ .base = pointer, .index = BUSTER_IR_NONE, .object = BUSTER_IR_NONE }, true);
+    const Tier1SelectAddress address = tier1_select_rebase(forest, node, walked);
     pattern->values[first] = address.base;
     pattern->values[first + 1] = address.index;
     pattern->stack_object = address.object;
@@ -8608,6 +8859,15 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         symbol_first = tier1_select_symbol_firsts(function, blocks, uses, known_bits, canonical, scratch, &ok);
         error = ok ? error : TIER1_SELECT_ERROR_MEMORY;
     }
+    // The loop phis' next values that a later memory operand reads in their place (#2553, tier1_select_rebase).
+    const uint32_t* next_values = 0;
+    int32_t* next_offsets = 0;
+    if (error == TIER1_SELECT_OK)
+    {
+        bool ok = true;
+        next_values = tier1_select_next_values(function, blocks, uses, users, scratch, &next_offsets, &ok);
+        error = ok ? error : TIER1_SELECT_ERROR_MEMORY;
+    }
     Tier1SelectForest forest =
     {
         .function = function,
@@ -8621,6 +8881,8 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .symbol_access = plan.symbol_access,
         .symbol_count = plan.symbol_count,
         .symbol_first = symbol_first,
+        .next_values = next_values,
+        .next_offsets = next_offsets,
         .vectors = error == TIER1_SELECT_OK && ir_function_has_vectors(function),
     };
     // The bottom-up rewrite's cover (tier1_select_burs.c): each node's class and visible children, its state, and its

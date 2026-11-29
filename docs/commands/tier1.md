@@ -498,7 +498,12 @@ between them, and at least three increments of `pc` must be in place (`add
 $0x4`). In #2768's `patterns_spilled`, a handler that calls in one arm as Lua's
 `OP_GETTABUP` does, every indirect jump but the function's first must follow
 the load of its target at once, with no reload of a loop value between them.
-In #2745's objects that a 64-byte vector's value initializes whole (a struct's,
+In #2553's `patterns_skip`, SQLite's `substrFunc` loops with
+`SQLITE_SKIP_UTF8`'s `if (*(z++) >= 0xc0)`, no register may be copied into
+another right before a jump back: the comparison reads `z + 1` less one, and
+`z + 1` takes `z`'s register. The oracle runs it on ASCII, two- to four-byte
+characters, stray continuation bytes and an empty text, at counts before, at
+and past the text's end. In #2745's objects that a 64-byte vector's value initializes whole (a struct's,
 a union's, a compound literal's, and a union's other member read back), no
 store of a zero immediate may be left; a volatile object and a union whose
 designator moves to another member after the vector's keep their eight. In

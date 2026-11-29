@@ -1402,6 +1402,65 @@ layout, which the change moves, and nothing here separates that layout from the
 removed moves. speedtest1 runs 0.34%
 fewer user cycles over 8 placements (-0.71% to +0.04%).
 
+### Folded reads through the next value (#2553)
+
+The operand sink leaves one shape of `*(p++)` alone: SQLite's
+`SQLITE_SKIP_UTF8`, `if (*(z++) >= 0xc0)`, whose load of `z` folds into the
+comparison. The IR reads `z` before it defines `z + 1`, but the read happens at
+the comparison, after `z + 1`, so `z` was live where `z + 1` was defined and
+`z + 1` took another register. The edge back to the loop's header moved it into
+`z`'s: `lea 1(%rbx),%rbp; cmpb $0xc0,(%rbx); jae ...; mov %rbp,%rbx` on every
+ASCII character of `substrFunc`'s loops, 4.62 M of speedtest1's 20.05 M tagged
+phi moves. The sink can't move `z + 1` past the comparison, whose branch takes it
+from right before it, and loading `*z` apart from the comparison would cost the
+instruction the move does.
+
+Selection reads the next value instead (`tier1_select_rebase`). A memory
+operand folded into a consumer, not an access of its own, that reads a loop
+phi `a` after `a`'s next value `r = a + k` is defined in the same block reads
+`r` with a displacement less `k`: `add $1,%rbx; cmpb $0xc0,-0x1(%rbx)`. `r` is
+a phi's operand, live from its definition to its block's end, so reading it
+there lengthens no life, and `a` dies at `r`'s definition, whose register `r`
+then takes. `tier1_select_next_values` finds the pairs once a function, from
+the phis' incoming values, 64 opcodes at a time for the phis:
+
+- `r` comes from `a` by what a memory operand's walk takes
+  (`tier1_select_next_origin`): conversions between a pointer and its 64 bits,
+  64-bit additions of a constant and addresses of a constant index, in `r`'s
+  block;
+- `r`'s phi is of `a`'s family, as the sink's test reads it: `a` itself, a phi
+  `a` takes, or one that takes `a` along another edge. A list walk's
+  `pp = &p->next` isn't, and `p`'s register stays its load's;
+- `a` dies at `r` once the folded reads read `r` (`tier1_select_next_ends`):
+  `a` isn't live out of `r`'s block, where the header defines it anew. The blocks
+  `r`'s block reaches without passing the header (at most 32) read no `a` and
+  hand it to no phi, and in `r`'s block every read of `a` is by `r`'s definition
+  or is a load that folds into a consumer after it. A read in the header, as
+  `*z != 0` is, or in a block only the header leads to, as `z2 = z` after the
+  loop, reads the phi's next definition. The blocks' `a`, `b` and `c` operands
+  are compared 16 at a time; calls' arguments and intrinsics' third operands
+  one by one.
+
+The last rule keeps the rewrite where it pays. Without it the first form also
+rewrote two reads in `sqlite3VdbeExec`'s handlers that the rule refuses; its opcode
+loop's convention, which takes its places from the first handler, then took other
+places for the loop's values, and the function ran 1.10 M more instructions (0.51 M
+fewer phi moves, 1.38 M more edge stores and reloads; callgrind, main `3c81242b`). Counting `a`'s uses in
+`r`'s block alone missed `substrFunc` itself, whose `z` is read in the header and
+after the loop.
+
+By callgrind at main `c1a22346` (#1189's tags and `gap.c`, #1217's inputs, Lua's
+hash seed fixed, this container's builds): speedtest1 runs 2,230.04 M
+instructions instead of 2,235.00 M (-0.22%), and its tagged edge traffic falls
+from 118.35 M to 113.68 M, all of it phi moves (20.04 M to 15.38 M) but 954 of
+a live-in value's; no other tag changes. `substrFunc` runs 4.88 M fewer, 0.26 M of them
+a callee-saved register's save and restore it no longer needs; `walChecksumBytes`,
+a loop of one block, 61.8 K fewer; `sqlite3_str_vappendf` 10.0 K; no function's
+code runs more (`sqlite3GetToken`'s, the same bytes, ran 56 more on that run's
+data). The rewrite changes 18 of speedtest1's 1,420 functions, and Lua's 33
+objects are the same bytes. `tests/driver/tier1_patterns.c`'s `patterns_skip`
+checks the loops' shape and runs them against Clang's build.
+
 ### Two-address results (#2685)
 
 A two-address instruction writes its first operand's register: `sub`, `and`,
