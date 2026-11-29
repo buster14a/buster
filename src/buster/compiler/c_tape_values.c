@@ -856,11 +856,12 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
         }
         else if (tape_class_sizes[to] <= tape_class_sizes[from])
         {
-            // Narrower or as wide: memory is read at its new width; a register keeps its bits, owed an extension.
+            // Narrower or as wide: memory is read at its new width; a register keeps its bits, owed an extension
+            // (as wide too: a signed char's register as an unsigned char holds the wrong upper bits).
             if (((BUSTER_TAPE_KINDS_MEMORY >> kind) & 1u) == 0)
             {
                 tape_cc_to_reg(cc, v, from);
-                if (tape_class_sizes[to] < tape_class_sizes[from] && tape_class_sizes[to] <= 4u)
+                if (tape_class_sizes[to] < tape_class_sizes[from] ? tape_class_sizes[to] <= 4u : tape_class_sizes[to] < 4u)
                 {
                     v->flags |= BUSTER_TAPE_VALUE_DIRTY;
                 }
@@ -892,6 +893,12 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
                 }
                 v->flags = 0;
             }
+        }
+        if (to == TAPE_CLASS_U16 && tape_class_sizes[from] == 1u && tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) && v->kind == TAPE_VALUE_REG)
+        {
+            // A signed char widened to an unsigned short: its register holds the sign's extension past 16 bits,
+            // which an unsigned short's doesn't.
+            v->flags |= BUSTER_TAPE_VALUE_DIRTY;
         }
         v->type = to_type;
     }

@@ -1001,7 +1001,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_expect(cc, TAPE_SEMI, "expected ; after _Static_assert");
         return true;
     }
-    if (!tape_cc_specifiers(cc, &spec))
+    if (!tape_cc_specifiers_single(cc, &spec) && !tape_cc_specifiers(cc, &spec))
     {
         return false;
     }
@@ -1876,6 +1876,11 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
 }
 
 // A function's definition, from its body's `{` to its `}`.
+// The kinds of `( ( void ) ( N ) )` as the eight bytes a load of them gives.
+#define BUSTER_TAPE_SHAPE_VOID_CONSTANT ((uint64_t)TAPE_LPAREN | ((uint64_t)TAPE_LPAREN << 8) | ((uint64_t)TAPE_KW_VOID << 16) | ((uint64_t)TAPE_RPAREN << 24) | \
+                                         ((uint64_t)TAPE_LPAREN << 32) | ((uint64_t)TAPE_INT << 40) | ((uint64_t)TAPE_RPAREN << 48) | ((uint64_t)TAPE_RPAREN << 56))
+_Static_assert(BUSTER_TAPE_WINDOW_PAD >= 9u, "a statement's first nine kinds are read past the window's end");
+
 static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -1945,6 +1950,25 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         bool ended = false;
         switch (kind)
         {
+            case TAPE_LPAREN:
+            {
+                // `( ( void ) ( N ) ) ;`, what assert expands to under NDEBUG (5,422 statements of sqlite3.c, 6.8% of
+                // its tokens): the expression compiler would emit nothing for it. Its first eight kinds are one
+                // 64-bit compare; past the window's end they are the padding's and the general way reads on.
+                uint64_t shape;
+                memcpy(&shape, cc->kinds + cc->pos, 8);
+                if (shape == BUSTER_TAPE_SHAPE_VOID_CONSTANT && cc->kinds[cc->pos + 8u] == TAPE_SEMI)
+                {
+                    cc->pos += 9;
+                }
+                else
+                {
+                    tape_cc_expression_statement(cc);
+                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+                }
+                ended = true;
+                break;
+            }
             case TAPE_LBRACE:
                 (void)tape_cc_control_push(cc, TAPE_CONTROL_BLOCK);
                 cc->scope_depth += 1;
@@ -2259,6 +2283,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 
 // The whole unit compiled into `compiled`, its object's layout made. False where the unit leaves the path, the
 // reason at tape->bail.
+#ifdef BUSTER_TAPE_DEBUG_STATS
+static const TapeCC* tape_cc_debug_last;   // a harness's view of the tables' sizes after a compile
+#endif
+
 static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* request, TapeCompiled* compiled)
 {
     TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
@@ -2299,6 +2327,9 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
             }
         }
         compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
+#ifdef BUSTER_TAPE_DEBUG_STATS
+        tape_cc_debug_last = cc;
+#endif
         if (cc->bail == NULL && tape->bail != NULL)
         {
             cc->bail = tape->bail;

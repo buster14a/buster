@@ -609,13 +609,9 @@ static __attribute__((noinline)) void tape_x_rb_slow(TapeCC* cc, uint32_t op, ui
 
 // op reg, [base + disp]. No branch but the one to the rare encodings: the instruction is built as one
 // word of at most eight bytes (REX, escape, opcode, ModRM, displacement), each optional part shifted in.
-static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+// tape_x_rb's instruction where it has no mandatory prefix and its base isn't rsp or r12: built as one word.
+static inline __attribute__((always_inline)) void tape_x_rb_plain(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
 {
-    if (__builtin_expect((op & 0x0600u) != 0 || (base & 7u) == 4u, 0))
-    {
-        tape_x_rb_slow(cc, op, reg, base, disp);
-        return;
-    }
     uint8_t* const p = cc->cp;
     const uint32_t rex_bits = ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
     const uint32_t need = (uint32_t)(rex_bits != 0) | ((op >> 12) & (reg >> 2) & 1u);
@@ -629,6 +625,18 @@ static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t bas
     word = (word << (need * 8u)) | ((0x40u | rex_bits) & (0u - need));
     memcpy(p, &word, 8);
     cc->cp = p + need + escape + 2u + disp_bytes;
+}
+
+static inline void tape_x_rb(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+{
+    if (__builtin_expect((uint32_t)((op & 0x0600u) != 0) | (uint32_t)((base & 7u) == 4u), 0))
+    {
+        tape_x_rb_slow(cc, op, reg, base, disp);
+    }
+    else
+    {
+        tape_x_rb_plain(cc, op, reg, base, disp);
+    }
 }
 
 static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t sym, int64_t addend, uint32_t type)
@@ -669,17 +677,36 @@ static __attribute__((noinline)) void tape_x_rm_slow(TapeCC* cc, uint32_t op, ui
 
 // op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
 // which a pc-relative operand's addend needs.
-static inline void tape_x_rm(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+// An operand that isn't a local or an indirect object without an index, or an instruction tape_x_rb_plain doesn't
+// build.
+static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
 {
-    // A local is the object at [rbp + disp] and carries rbp as its register, so it and an object through a
-    // pointer are one case here: no branch tells them apart.
-    if (__builtin_expect((m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND) && m->index == 0, 1))
+    if ((m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND) && m->index == 0)
     {
-        tape_x_rb(cc, op, reg, m->reg, m->disp);
+        tape_x_rb_slow(cc, op, reg, m->reg, m->disp);
     }
     else
     {
         tape_x_rm_slow(cc, op, reg, m, tail);
+    }
+}
+
+static inline void tape_x_rm(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+{
+    // A local is the object at [rbp + disp] and carries rbp as its register, so it and an object through a
+    // pointer are one case here. Everything that sends an operand the other way is gathered into one word and
+    // tested once: which kind an operand is, and whether its base is rsp or r12, follow no pattern a jump for each
+    // could learn (five jumps here were 20 K of a compile's mispredicted branches).
+    const uint32_t kind_other = ((((1u << TAPE_VALUE_LOCAL) | (1u << TAPE_VALUE_IND)) >> m->kind) & 1u) ^ 1u;
+    const uint32_t base_other = ((((uint32_t)m->reg & 7u) ^ 4u) - 1u) >> 31;
+    const uint32_t other = kind_other | (uint32_t)m->index | (op & 0x0600u) | base_other;
+    if (__builtin_expect(other == 0, 1))
+    {
+        tape_x_rb_plain(cc, op, reg, m->reg, m->disp);
+    }
+    else
+    {
+        tape_x_rm_other(cc, op, reg, m, tail);
     }
 }
 
