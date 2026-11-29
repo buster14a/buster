@@ -4000,7 +4000,7 @@ static FrontEngineStatus front_engine(TapeFront* F)
                     if (has_macro)
                     {
                         F->current_end = frame->end_text;
-                        started = front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_context_push(F, BUSTER_FRONT_CONTEXT_LIST, start, start + count, 0, 0);
+                        (void)(front_context_push(F, BUSTER_FRONT_CONTEXT_BARRIER, 0, 0, 0, 0) && front_context_push(F, BUSTER_FRONT_CONTEXT_LIST, start, start + count, 0, 0));
                         frame = F->frames + (F->frame_count - 1u);
                         frame->state = BUSTER_FRONT_FRAME_RUN;
                         frame->out_start = F->obuf_count;

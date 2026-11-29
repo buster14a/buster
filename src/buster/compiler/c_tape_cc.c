@@ -513,7 +513,6 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         while (depth != 0 && cc->bail == NULL)
         {
             const uint32_t kind = tape_cc_peek(cc, 0);
-            TapeInitFrame* f = frames + depth - 1u;
             if (kind == TAPE_RBRACE)
             {
                 // The innermost braced list closes, with the lists the cursor went into without braces.
@@ -546,7 +545,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                     {
                         depth -= 1;
                     }
-                    f = frames + depth - 1u;
+                    TapeInitFrame* f = frames + depth - 1u;
                     bool more = true;
                     bool first_designator = true;
                     while (more && cc->bail == NULL)
@@ -638,7 +637,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                 {
                     depth -= 1;
                 }
-                f = frames + depth - 1u;
+                TapeInitFrame* f = frames + depth - 1u;
                 (void)designated;
                 if (f->index >= f->count)
                 {

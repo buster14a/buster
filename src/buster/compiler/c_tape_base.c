@@ -421,7 +421,7 @@ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
 {
     const uint64_t rounded = (bytes + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
     void* result = NULL;
-    if (rounded >= bytes && rounded <= arena->size - arena->used)
+    if (arena->base != NULL && rounded >= bytes && rounded <= arena->size - arena->used)
     {
         result = arena->base + arena->used;
         arena->used += rounded;
@@ -438,7 +438,7 @@ static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
     const uint64_t padding = (BUSTER_TAPE_HUGE_PAGE - (start & (BUSTER_TAPE_HUGE_PAGE - 1u))) & (BUSTER_TAPE_HUGE_PAGE - 1u);
     const uint64_t rounded = (bytes + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
     void* result = NULL;
-    if (rounded >= bytes && padding <= arena->size - arena->used && rounded <= arena->size - arena->used - padding)
+    if (arena->base != NULL && rounded >= bytes && padding <= arena->size - arena->used && rounded <= arena->size - arena->used - padding)
     {
         result = arena->base + arena->used + padding;
         arena->used += padding + rounded;
