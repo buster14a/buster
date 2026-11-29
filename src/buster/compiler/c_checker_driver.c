@@ -269,6 +269,9 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_ADDRESS_SPACE_MULTIPLE: result = "multiple address spaces specified for type"; break;
         case CHECK_INPUT_ADDRESS_SPACE_AUTOMATIC: result = "automatic variable qualified with an address space"; break;
         case CHECK_INPUT_ADDRESS_SPACE_PARAMETER: result = "parameter may not be qualified with an address space"; break;
+        case CHECK_INPUT_VOID_PARAMETER_NAMED: result = "argument may not have 'void' type"; break;
+        case CHECK_INPUT_VOID_PARAMETER_ONLY: result = "'void' must be the first and only parameter if specified"; break;
+        case CHECK_INPUT_VOID_PARAMETER_QUALIFIED: result = "'void' as parameter must not have type qualifiers"; break;
         case CHECK_INPUT_ADDRESS_SPACE_FIELD: result = "field may not be qualified with an address space"; break;
         case CHECK_INPUT_ADDRESS_SPACE_COMPOUND: result = "compound literal in function scope may not be qualified with an address space"; break;
         case CHECK_INPUT_GC_MULTIPLE: result = "multiple garbage collection attributes specified for type"; break;
@@ -3190,12 +3193,49 @@ static bool check_driver_in_body(const Parser* parser, uint32_t token)
     return closed && open < token;
 }
 
+// The `(` of the declarator's parameter list `token` is inside: an enclosing `(`, matched backward over the tokens, that the
+// parser marks a parameter list's (both paths do, #1968), before a `;` or a brace; BUSTER_CHECK_NONE where there is none.
+static uint32_t check_driver_parameters_open(const Parser* parser, uint32_t token)
+{
+    uint32_t depth = 0;
+    uint32_t open = BUSTER_CHECK_NONE;
+    bool scanning = token < parser->tokens.count;
+    for (uint32_t at = token; scanning && at > 0;)
+    {
+        at -= 1;
+        const uint8_t kind = parser->tokens.kinds[at];
+        open = kind == PARSE_KIND_L_PAREN && depth == 0 && parser->tree.roles[at] == PARSE_ROLE_OPEN_FUNCTION ? at : open;
+        depth += kind == PARSE_KIND_R_PAREN ? 1u : 0u;
+        depth -= kind == PARSE_KIND_L_PAREN && depth != 0 ? 1u : 0u;
+        scanning = open == BUSTER_CHECK_NONE && !(depth == 0 && (kind == PARSE_KIND_SEMI || kind == PARSE_KIND_L_BRACE || kind == PARSE_KIND_R_BRACE));
+    }
+    return open;
+}
+
+// Whether `token` is inside a declarator's parameter list (check_driver_parameters_open).
+static bool check_driver_in_parameters(const Parser* parser, uint32_t token)
+{
+    return check_driver_parameters_open(parser, token) != BUSTER_CHECK_NONE;
+}
+
+// Whether a reader's report is one of a declarator's own type (BuildArrayType, BuildFunctionType) or a parameter's name's
+// redefinition (#1447): in a parameter list, clang's ActOnParamDeclarator gives it as the list is parsed.
+static bool check_driver_parameter_declarator_error(const CheckInputReport* report)
+{
+    const CheckInputMessage message = report->message;
+    return message == CHECK_INPUT_ARRAY_NEGATIVE || message == CHECK_INPUT_ARRAY_NON_INTEGER || message == CHECK_INPUT_ARRAY_FUNCTIONS ||
+           message == CHECK_INPUT_ARRAY_INCOMPLETE || message == CHECK_INPUT_ARRAY_TOO_LARGE || message == CHECK_INPUT_FUNCTION_RETURN ||
+           (message == CHECK_INPUT_REDECLARATION && report->detail == CHECK_REDECLARATION_PARAMETER);
+}
+
 // Whether a recovered report is one whose declaration stays valid (#1835): a dropped attribute's
 // (check_input_attribute_recoverable, and an undeclared name's in its argument, CheckInputReport.attribute_name), a
 // dropped specifier's (check_input_specifiers_recover), a kept unevaluated literal's escape, or a misplaced attribute
 // list's that the tag's declaration reads past (#2468: `struct U [[gnu::aligned(8)]] { … }`), whose declaration a later
-// constant may read. A rejected unit's rounds read past it (check_driver_rejected_common).
-static bool check_driver_report_keeps_valid(const CheckInputReport* report)
+// constant may read. A rejected unit's rounds read past it (check_driver_rejected_common). So they do a recovered
+// parameter's (#1447): a `void` one's, an `int` in its place, and its own declarator's error or its name's redefinition,
+// which leave the function bound and invalid, its body read as clang reads it (check_driver_error_scoped's `declarator`).
+static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
     const bool specifier = message == CHECK_INPUT_SPECIFIER_COMBINE || message == CHECK_INPUT_SPECIFIER_SIGN || message == CHECK_INPUT_SPECIFIER_WIDTH ||
@@ -3203,26 +3243,10 @@ static bool check_driver_report_keeps_valid(const CheckInputReport* report)
     const bool list = message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE;
     const bool name = message == CHECK_INPUT_UNDECLARED && report->attribute_name;
     const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT;
-    return report->recovered && (specifier || list || name || literal || check_input_attribute_recoverable(report));
-}
-
-// Whether `token` is inside a declarator's parameter list: an enclosing `(`, matched backward over the tokens, is one the
-// parser marks a parameter list's (both paths do, #1968), before a `;` or a brace.
-static bool check_driver_in_parameters(const Parser* parser, uint32_t token)
-{
-    uint32_t depth = 0;
-    bool inside = false;
-    bool scanning = token < parser->tokens.count;
-    for (uint32_t at = token; scanning && at > 0;)
-    {
-        at -= 1;
-        const uint8_t kind = parser->tokens.kinds[at];
-        inside = kind == PARSE_KIND_L_PAREN && depth == 0 && parser->tree.roles[at] == PARSE_ROLE_OPEN_FUNCTION;
-        depth += kind == PARSE_KIND_R_PAREN ? 1u : 0u;
-        depth -= kind == PARSE_KIND_L_PAREN && depth != 0 ? 1u : 0u;
-        scanning = !inside && !(depth == 0 && (kind == PARSE_KIND_SEMI || kind == PARSE_KIND_L_BRACE || kind == PARSE_KIND_R_BRACE));
-    }
-    return inside;
+    const bool void_parameter = message == CHECK_INPUT_VOID_PARAMETER_NAMED || message == CHECK_INPUT_VOID_PARAMETER_ONLY ||
+                                message == CHECK_INPUT_VOID_PARAMETER_QUALIFIED;
+    const bool parameter = void_parameter || (check_driver_parameter_declarator_error(report) && check_driver_in_parameters(parser, report->token));
+    return report->recovered && (specifier || list || name || literal || parameter || check_input_attribute_recoverable(report));
 }
 
 // Whether a reader's report counts in the scopes around it (check_driver_rejected_warnings). Clang opens a definition's
@@ -3234,7 +3258,8 @@ static bool check_driver_in_parameters(const Parser* parser, uint32_t token)
 // (#1942): clang's JumpScopeChecker runs in ActOnFinishFunctionBody, once the body's scopes have closed. Nor does a
 // parameter's own declarator's (#1447): its array's or function's type (BuildArrayType, BuildFunctionType) and its name's
 // redefinition, which ActOnParamDeclarator gives as the list is parsed (`int g(int a[-1]) { int unused; }` warns of
-// `unused`), where a `void` parameter's error is the function type's, built once the body's scope is open.
+// `unused`), where a `void` parameter's error is the function type's, built once the body's scope is open, but in a
+// parameter's own prototype.
 static bool check_driver_error_scoped(const Parser* parser, const CheckInput* input, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3244,10 +3269,15 @@ static bool check_driver_error_scoped(const Parser* parser, const CheckInput* in
     const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT || message == CHECK_INPUT_UNEVALUATED_ESCAPE;
     const bool parsed = message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT ||
                         (message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_STRING_LITERAL);
-    const bool declarator = message == CHECK_INPUT_ARRAY_NEGATIVE || message == CHECK_INPUT_ARRAY_NON_INTEGER || message == CHECK_INPUT_ARRAY_FUNCTIONS ||
-                            message == CHECK_INPUT_ARRAY_INCOMPLETE || message == CHECK_INPUT_ARRAY_TOO_LARGE || message == CHECK_INPUT_FUNCTION_RETURN ||
-                            (message == CHECK_INPUT_REDECLARATION && report->detail == CHECK_REDECLARATION_PARAMETER);
-    const bool early = report->recovered && (specifier || literal || ((attribute || declarator) && (parsed || check_driver_in_parameters(parser, report->token))));
+    const bool declarator = check_driver_parameter_declarator_error(report);
+    // A `void` parameter's in a parameter's own prototype (`int g(int (*fp)(void x))`), that parameter's type's: its list's `(`,
+    // the report's token where it is qualified, is inside another list.
+    const bool qualified_void = message == CHECK_INPUT_VOID_PARAMETER_QUALIFIED;
+    const bool void_parameter = qualified_void || message == CHECK_INPUT_VOID_PARAMETER_NAMED || message == CHECK_INPUT_VOID_PARAMETER_ONLY;
+    const uint32_t list = void_parameter && !qualified_void ? check_driver_parameters_open(parser, report->token) : report->token;
+    const bool nested_void = void_parameter && list != BUSTER_CHECK_NONE && check_driver_in_parameters(parser, list);
+    const bool early = report->recovered &&
+                       (specifier || literal || nested_void || ((attribute || declarator) && (parsed || check_driver_in_parameters(parser, report->token))));
     const bool jump = message == CHECK_INPUT_JUMP_GOTO || message == CHECK_INPUT_JUMP_SWITCH || message == CHECK_INPUT_JUMP_INDIRECT ||
                       message == CHECK_INPUT_JUMP_ASM;
     return !jump && (!early || check_driver_in_body(parser, report->token));
@@ -8596,6 +8626,32 @@ typedef enum CheckDriverRound
     CHECK_DRIVER_ROUND_FAILED,
 } CheckDriverRound;
 
+// Whether an invalid declaration's name at `token` is a function definition's whose head's errors all leave it bound and
+// read (#1447, check_driver_report_keeps_valid: a parameter's, `int f(int a, int a) { ... }`), and at least one does: the
+// rounds read its body as clang reads it, where its name, a known error, would leave the definition out whole
+// (check_driver_rejected_declaration). Its uses stay quiet, as the readings read it invalid again.
+static bool check_driver_rejected_definition_kept(const Parser* parser, const CheckInput* input, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t top = token;
+    for (uint32_t steps = 0; top < count && parser->tree.parents[top] < count && steps < count; steps += 1)
+    {
+        top = parser->tree.parents[top];
+    }
+    const bool definition = top < count && parser->tree.roles[top] == PARSE_ROLE_CLOSE_BODY;
+    const uint32_t low = definition ? check_driver_subtree_start(parser, 0, top) : top;
+    const uint32_t open = definition ? check_driver_child_before(parser, top, PARSE_ROLE_OPEN_BODY, low, top) : BUSTER_CHECK_NONE;
+    bool any = false;
+    bool all = open != BUSTER_CHECK_NONE && low <= token && token < open;
+    for (uint32_t i = 0; all && i < input->report_count; i += 1)
+    {
+        const bool head = input->reports[i].token >= low && input->reports[i].token < open;
+        any |= head;
+        all = !head || check_driver_report_keeps_valid(parser, input->reports + i);
+    }
+    return any && all;
+}
+
 // Whether a known error is in the top-level declaration that holds `token` (#1447): an edited view's reading may find an
 // error the first reading found at another token of it (a macro's use and its declaration's name), so its own isn't fresh.
 static bool check_driver_rejected_top_known(const Parser* parser, const uint32_t* errors, uint32_t error_count, uint32_t token)
@@ -8658,7 +8714,7 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
         // A rejected atomic-pointee declaration has no initializer conversion, but its expression still contributes
         // warnings, just as the recovered implicit-int initializer does. Its known error is not published again.
-        const bool keeps = corrected || initializer || (!bodied && check_driver_report_keeps_valid(input->reports + i)) ||
+        const bool keeps = corrected || initializer || (!bodied && check_driver_report_keeps_valid(parser, input->reports + i)) ||
                            (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION);
         recovered |= at && keeps;
         atomic_initializer |= at && initializer;
@@ -9545,7 +9601,8 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         memcpy(known, errors, (uint64_t)error_count * sizeof(uint32_t));
         for (uint32_t token = 0; invalid_count != 0 && token < count; token += 1)
         {
-            if (first_input->invalid_declarations[token] != 0 && known_count < error_count + invalid_count)
+            if (first_input->invalid_declarations[token] != 0 && known_count < error_count + invalid_count &&
+                !check_driver_rejected_definition_kept(parser, first_input, token))
             {
                 known[known_count++] = token;
             }

@@ -203,6 +203,24 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "int g8(int a, int a) { int z8; return a; }\n"
         "int g9(int c, int d[-1]) { int z9; if (c = 1) return 2; return 0; }\n"
         "int uses(void) { int w; return g8(1, 2) + g9(1, 0); }\n",
+        // A parameter of type void that a prototype can't have (#1447): named alone, beside others or `...`, and qualified
+        // alone without a name, each in clang's words and place. The first two are ints, the last no parameter, and the
+        // function stays valid, so calls are checked against that and a definition's parameters can be unused. The error
+        // counts in the body's scope, but in a parameter's own prototype; another body's error leaves these bodies read.
+        "struct S { int a; } v;\n"
+        "typedef void V;\n"
+        "int p1(void x);\n"
+        "int p2(const void);\n"
+        "int p3(int, void);\n"
+        "int p4(void, ...);\n"
+        "int p5(V x, int y);\n"
+        "int calls(void) { return p1(1, 2) + p2(3) + p3(1) + p1(1) + p3(1, 2) + v.b; }\n"
+        "int d1(void x) { int z1; return x << 40; }\n"
+        "int d2(void, int b) { int z2; return b; }\n"
+        "int d3(const void x) { int z3; int s = 2; return s << 41; }\n"
+        "int d4(int (*fp)(void x)) { int z4; return 0; }\n"
+        "int d5(int (*fp)(int, void)) { int z5; return fp(1, 2); }\n"
+        "int (*d6(void x))(int) { int z6; return 0; }\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };

@@ -189,6 +189,14 @@ typedef enum CheckInputMessage
     CHECK_INPUT_ADDRESS_SPACE_MULTIPLE,
     CHECK_INPUT_ADDRESS_SPACE_AUTOMATIC,
     CHECK_INPUT_ADDRESS_SPACE_PARAMETER,
+    // A parameter of type `void` where a prototype can't have one (#1447, clang's GetFullTypeForDeclarator): one with a
+    // name, alone, "argument may not have 'void' type", at it; one beside others or `...`, "'void' must be the first and
+    // only parameter if specified", at its name or where it would be; and one alone without a name but qualified, "'void'
+    // as parameter must not have type qualifiers", at the list's `(`. Recovered: the first two are `int`s, the last the
+    // empty list, and the function stays valid.
+    CHECK_INPUT_VOID_PARAMETER_NAMED,
+    CHECK_INPUT_VOID_PARAMETER_ONLY,
+    CHECK_INPUT_VOID_PARAMETER_QUALIFIED,
     CHECK_INPUT_ADDRESS_SPACE_FIELD,
     CHECK_INPUT_ADDRESS_SPACE_COMPOUND,
     // Two garbage collection qualifiers on one type (#1447): objc_gc's weak and strong.
@@ -9926,8 +9934,28 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 {
                     CheckDeclaratorFrame* parent = &frames[depth - 2];
                     CheckDeclaratorPart* function = &parts[parent->function];
-                    const bool only_void = type == BUSTER_TYPE_VOID && frame->name == BUSTER_CHECK_NONE && function->parameter_count == 0 && i == frame->end;
-                    if (!only_void)
+                    const bool alone = function->parameter_count == 0 && i == frame->end;
+                    bool dropped = false;
+                    // A `void` parameter a prototype can't have (#1447, CHECK_INPUT_VOID_PARAMETER_*): its error, then an
+                    // `int` in its place, or for a qualified one alone without a name, no parameter, as clang recovers.
+                    if (__builtin_expect(type_kind(reader->types, type_strip_aligned(reader->types, type)) == BUSTER_TYPE_KIND_VOID &&
+                                         (type != BUSTER_TYPE_VOID || frame->name != BUSTER_CHECK_NONE || !alone), 0))
+                    {
+                        const CheckInputMessage message = !alone ? CHECK_INPUT_VOID_PARAMETER_ONLY :
+                                                          frame->name != BUSTER_CHECK_NONE ? CHECK_INPUT_VOID_PARAMETER_NAMED :
+                                                                                             CHECK_INPUT_VOID_PARAMETER_QUALIFIED;
+                        const uint32_t place = message == CHECK_INPUT_VOID_PARAMETER_QUALIFIED ? function->token :
+                                               frame->name != BUSTER_CHECK_NONE ? frame->name : frame->missing_name;
+                        const uint32_t before = reader->output->report_count;
+                        check_input_report(reader, place, message);
+                        const bool eligible = run->recover && reader->output->report_count == before + 1;
+                        check_input_lane_refuse(reader, eligible && reader->lane, "a void parameter's recovery is read in source order");
+                        valid = eligible && !reader->lane && check_input_recover_reports(reader, before);
+                        dropped = valid && message == CHECK_INPUT_VOID_PARAMETER_QUALIFIED;
+                        type = valid && !dropped ? BUSTER_TYPE_INT : type;
+                    }
+                    const bool only_void = dropped || (type == BUSTER_TYPE_VOID && frame->name == BUSTER_CHECK_NONE && alone);
+                    if (valid && !only_void)
                     {
                         const uint32_t qualifiers = type_qualifiers(type);
                         const uint8_t kind = type_kind(reader->types, type);
