@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The tape path's generator (#3743): reads the tape once, in order, and writes x86-64 System V code and an ELF64
-// relocatable object. Included by c_tape.c after a front (c_tape_front.c, or c_tape_scalar_front.c for tests).
+// relocatable object. Included by c_tape.c after the front (c_tape_front.c).
 //
 // Its parts, each a file included here:
 //   c_tape_elf.c       the object: sections, symbols, relocations, the file

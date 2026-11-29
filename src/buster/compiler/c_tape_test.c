@@ -88,6 +88,10 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    if (x)\n    {\n        return 1;\n    return x;\n}\n",
     },
     {
+        .name = "a _Pragma that pops a macro's definition",
+        .source = "#define K 1\n#pragma push_macro(\"K\")\n#undef K\n#define K 2\n#define RESTORE _Pragma(\"pop_macro(\\\"K\\\")\")\nlong run(long x)\n{\n    RESTORE\n    return x + K;\n}\n",
+    },
+    {
         .name = "a complex type",
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
     },

@@ -23,8 +23,6 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_values.c`, `c_tape_types.c`,
   `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-  `c_tape_scalar_front.c` is a second, scalar front for the generator's own
-  harness: it reads text that is already preprocessed.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
 
 ## Compiling with it
@@ -52,14 +50,17 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 42 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 44 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
   and called. The expected results are frozen in `c_tape_test_cases.inc`: they
   are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
   each also run under clang's undefined-behaviour sanitizer when the table was
-  made. A new case needs its result from clang the same way.
+  made. A new case needs its result from clang the same way. Two of them are
+  the front's macro plans and kept expansions (nested invocations that paste,
+  arguments that are macros, a name defined after an expansion was kept): each
+  check a plan's use makes was taken out in turn, and the program failed.
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where
@@ -67,10 +68,11 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Ten units the path must leave (a syntax error, an undeclared
-  name, an `#error`, an unterminated comment or conditional, a missing
-  include, a `_Complex` type and others): it answers 1, names a reason, and no
-  object exists afterwards.
+- **Refusals.** Eleven units the path must leave (a syntax error, an
+  undeclared name, an `#error`, an unterminated comment or conditional, a
+  missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
+  type and others): it answers 1, names a reason, and no object exists
+  afterwards.
 
 Under MemorySanitizer the called program's result is unpoisoned: the generated
 code is not instrumented.
