@@ -250,6 +250,19 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    y = ({ static int k; int unused2; k = k; s.b; });\n"
         "    return x << 40;\n"
         "}\n",
+        // A statement expression that is a condition (#1447): its last statement's expression is replaced as a condition is,
+        // so its earlier statements, a declaration and a complete comparison's -Wsign-compare among them, keep their warnings.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "int f(int x, unsigned u)\n"
+        "{\n"
+        "    if (({ x = x; s.b; })) return 1;\n"
+        "    while ((({ printf(\"%d\", 1.5); x < u; s.b; }))) x = 0;\n"
+        "    switch (({ int t = 1; t = t; s.b; })) { case 1: break; }\n"
+        "    do { x = 1; } while (({ x = x; s.b; }));\n"
+        "    if (x = 3) x = 0;\n"
+        "    return x << 40;\n"
+        "}\n",
         // A left-out initializer's complete operands (#1447): an automatic arithmetic or enumeration object's, kept as
         // `= ((void)(A), ..., -*__func__)`, a const one's and a for clause's too, and a statement expression's earlier
         // expression statements. The warnings clang gives as a full expression completes (-Wsign-compare here) aren't a

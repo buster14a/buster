@@ -8302,7 +8302,20 @@ static bool check_driver_edit_statement(CheckDriverEditor* editor, uint32_t term
                        parser->tree.roles[brace - 1] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[brace - 1] == group && !declares &&
                        head_role != PARSE_ROLE_RETURN;
     bool valid = contained;
-    if (valid && value)
+    // A statement expression that is a condition, through groups alone (`if (({ x = x; s.b; }))`): its last statement's
+    // expression is replaced as a condition is (#1447), so that its earlier statements, which clang builds before the
+    // error, are read, and the condition is still an int of no constant value.
+    uint32_t holder = value ? group : BUSTER_CHECK_NONE;
+    while (holder < count && parser->tree.roles[holder] == PARSE_ROLE_CLOSE_GROUP)
+    {
+        holder = parser->tree.parents[holder];
+    }
+    const bool conditional = holder < count && parser->tree.roles[holder] == PARSE_ROLE_CLOSE_CONDITION && low < terminator;
+    if (valid && value && conditional)
+    {
+        valid = check_driver_edit_apply(editor, low, terminator - 1, CHECK_DRIVER_EDIT_VALUE);
+    }
+    else if (valid && value)
     {
         valid = check_driver_edit_queue(editor, brace - 1);
     }
