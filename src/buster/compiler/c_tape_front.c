@@ -55,7 +55,9 @@
 #define BUSTER_FRONT_CONDITIONALS 256u          // nested conditionals
 #define BUSTER_FRONT_SKIP_DEPTH 64u             // nested conditionals inside a skipped group
 #define BUSTER_FRONT_DIRECTORIES 256u
-#define BUSTER_FRONT_WINDOW_TOKENS 1024u        // new tokens a refill aims for
+// (16,384, not 1,024: with the table below, sqlite3.c's compile is 0.4 ms of 14.4 shorter on the 9700X; the stages
+// change places a sixteenth as often.)
+#define BUSTER_FRONT_WINDOW_TOKENS 16384u       // new tokens a refill aims for
 #define BUSTER_FRONT_SEGMENT_TOKENS 2048u       // raw tokens a segment stops at
 #define BUSTER_FRONT_SLACK 192u                 // tokens past a budget a lexer step may write (a block's 64, a vector store's 64)
 #define BUSTER_FRONT_PARAMETERS 127u            // a macro's parameters (clang takes more; the front leaves)
@@ -6494,8 +6496,12 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     struct stat status;
     ok = ok && main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
     const uint64_t main_size = ok ? (uint64_t)status.st_size : 0;
+    // The identifier table's first size: a slot for each 160 bytes of the main file. For sqlite3.c that is 65,536
+    // slots, two megabytes, for 17,397 names: at twice that load an eighth of the text's lookups left their pair of
+    // slots, and the compile had 2.4 M more cycles and 35 K more mispredictions of its 74 M and 820 K (the 9700X).
+    // Four and eight times as many slots take no more cycles off and add huge pages to clear.
     uint32_t slots = 8192;
-    while ((uint64_t)slots * 320u < main_size)
+    while ((uint64_t)slots * 160u < main_size)
     {
         slots *= 2u;
     }

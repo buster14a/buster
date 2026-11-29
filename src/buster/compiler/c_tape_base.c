@@ -6,7 +6,7 @@
 //
 // The design in one paragraph. A unit is compiled as a stream of small windows of final tokens, the tape: the front
 // lexes a few kilobytes of source with AVX-512, interns its identifiers, runs the directives and expands the macros,
-// and leaves kinds[] (a byte a token) and data[] (a word a token) that stay in the first-level cache; the generator
+// and leaves kinds[] (a byte a token) and data[] (a word a token) that stay in the core's own caches; the generator
 // reads them once, in order, and writes x86-64 code as it goes. Nothing is kept between the two but the window, so a
 // token costs no memory traffic beyond the source's bytes in and the object's bytes out.
 //

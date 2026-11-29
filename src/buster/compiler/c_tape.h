@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The tape path (#3743): a one-core -c for a single C file, built for throughput. The front streams small windows of
-// final tokens (AVX-512 lexing, interned identifiers, directives and macros done) that stay in the first-level cache,
+// final tokens (AVX-512 lexing, interned identifiers, directives and macros done) that stay in the core's own caches,
 // and the generator turns each window into x86-64 code as it arrives. It takes the direct path's request and answers
 // as it does: a unit it doesn't compile leaves, with nothing written, for the paths behind it.
 

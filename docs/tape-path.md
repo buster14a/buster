@@ -49,13 +49,15 @@ Three measurements bound what a single pass over tokens can cost:
 - **The kernel**: a base page of fresh memory is about 320 ns, the source's mapping 0.18 ms, the headers 0.12 ms,
   the object's write 0.13 ms, a process 0.1 to 0.3 ms. A compile that touches 4 MB of fresh memory carefully pays the
   kernel about 0.6 ms, 3 M cycles.
-- **The lexer**: 77,395 blocks at about 40 cycles of vector work and 292,360 lookups at about 8 is 5.4 M cycles
-  before any directive or macro.
+- **A name's lookup** (["Where the cycles go"](#where-the-cycles-go)): 11 cycles in a loop that does nothing else
+  and mispredicts nothing, for a hash, one cache line and a 16-byte compare. The text's 292,360 names are 3.2 M cycles
+  at that price; its 77,395 blocks at an estimated 40 cycles of vector work are 3.1 M more, before any directive or
+  macro.
 
 The budget this design was sized to: the front 12 M cycles, the generator 12 M, the kernel 3 to 4 M: 28 M, 5.1 ms,
 **1.9 GB/s**. With each row at an excellent implementation's cost and not its floor (18 M each) it is 40 M, 7.3 ms,
-1.3 GB/s. 3 GB/s would need the whole compile in the cycles the lexer and the dispatch alone take; nothing measured
-here says a per-token compiler reaches it on one core.
+1.3 GB/s. 3 GB/s would need the whole compile in the cycles the lookups and the dispatch alone take; nothing
+measured here says a per-token compiler reaches it on one core.
 
 ## The shape
 
@@ -67,9 +69,11 @@ bytes --front--> windows of final tokens --generator--> x86-64 code --> the obje
   small window of *final* tokens: a kind byte and a 32-bit word each (`Tape.kinds`, `Tape.data`). The generator
   reads the window once, writing code as it goes, and asks for the next with `tape_refill(tape, keep)`, which moves
   the tokens it still needs to the window's start. Nothing of the unit is kept but what the object needs: no token
-  stream, no tree, no IR. A window is about a thousand tokens, 5 KB, and stays in the first-level cache between the
-  stage that writes it and the stage that reads it; each stage runs about a hundred thousand cycles at a time, so
-  its code and its predictor state stay warm too.
+  stream, no tree, no IR. A window is 16,384 tokens, 80 KB, which stays in the core's second-level cache between
+  the stage that writes it and the stage that reads it, and each stage runs about a million cycles at a time, so
+  its code and its predictor state stay warm. (Windows of 1,024 tokens, which fit the first-level cache, measured
+  0.3 to 0.9 M cycles a compile worse: the stages' code changes places sixteen times as often, and each stage's hot
+  code is the size of the first-level instruction cache.)
 - **Final tokens.** Everything a token is was decided once, in the front: a keyword's kind is its own, an
   identifier's word is its dense id (the generator's tables are indexed by it, with no hashing of its own), a small
   integer constant's word is its value, a number's or a string's is an index into a side table. The kinds are laid
@@ -213,20 +217,69 @@ The path is opt-in because of these, each a place to extend it:
 - **Tests in CI.** `test-tape` runs in the correctness inventory. The c-testsuite and SQLite's tests were run through
   the path's harness during development; they are not CI rows for it yet.
 
+## Where the cycles go
+
+The fused compile at the PR's `32a59149`, 31 compiles in a process: **76.6 M cycles, 203.5 M instructions, 852 K
+mispredicted branches**, 790 K first-level data-cache read misses, 21.1 M cycles with nothing coming from the front
+end. That is 107 cycles, 284 instructions and 1.19 mispredictions for each of the stream's tokens. The front has 51.6%
+of the profile and the generator 46.1%.
+
+**It is bound by mispredicted branches and by instructions, in that order of surprise.**
+
+- *A profile-guided build runs 10% fewer instructions in the same cycles.* The harness built with a profile of this
+  very compile: 182.9 M instructions for 203.8 M, 76.95 M cycles for 77.06 M, and 910 K mispredictions for 861 K.
+  Seven builds of the generator alone (`-O1` to `-O3`, `-Os`, `-Oz`, an inline threshold, a profile) fit
+  **cycles = 0.27 x instructions + 30 x mispredictions** within 1.5 M each: of its 35 M cycles, 21 M are instructions
+  at an IPC near 3.75 and 14 M are mispredictions at about 30 cycles each. In the fused run the cycles without ops
+  from the front end are the mispredictions times 25.
+- *The mispredictions are everywhere.* By stage: the front 42%, the generator 56%. By function: `tape_cc_expr`
+  14.8%, `front_lex_text` 14.6%, `tape_cc_function` 7.7%, the front's refill 5.4%, `tape_cc_call` 4.9%, the
+  emitter's `tape_x_rm` 3.7%, then thirty functions under 3.5% each. By source line no line has 3%: the generator's
+  top hundred lines hold 243 K of its 460 K, and its indirect jumps (the dispatches) are 178 K, 0.25 a token, close
+  to the dispatch experiment's floor. The rest are tests of a value's kind, a type's class, a member's slot, a loop
+  that reduces operators until a parenthesis: data that follows no pattern.
+- *It is not the data side.* For the generator: 152 K fills from the second-level cache or beyond a compile, 34 K
+  first-level TLB misses, 218 K failed store forwards, no stall on a full reorder buffer. Of its dispatch slots 54%
+  had no op from the front end, 25% retired, 4.8% waited on the back end. Its executed code is 1,707 lines of 64
+  bytes, 95% of the instructions in 32 KB of them.
+- *A name's lookup costs 11 cycles and its rare cases as much again.* `lookbench.c` replays the stream's 249,223
+  names against the table: the lookup alone 11.1 cycles a name with no misprediction; with its results stored 12.2;
+  with a block of the source read every four names 13.4; with the two branches the lexer has (a name longer than 16
+  bytes, 4.9% of them; a name outside its hash's pair of slots, 3.5%) 20.6 cycles and 26 K mispredictions. Moving the
+  rare cases to a list handled after the loop was no better (22.0): their work, not only their branches, costs.
+
+**What the stream is made of** (sqlite3.c's 716,157 tokens):
+
+- 5,422 statements `((void)(0));`, the expanded asserts: 48,798 tokens, 6.8% of the stream, and no code. The
+  generator now passes one by a 64-bit compare of eight kinds; that was 1.4% of its cycles, because such a statement
+  was already predicted well.
+- 8,041 macro calls whose bodies use no parameter carry 51,035 argument tokens, 7.4% of the text's raw tokens: lexed,
+  looked up and thrown away.
+- File-scope prototypes are 104,640 tokens, 14.6%, most of them libc's and never called.
+- By statement shape (identifiers and numbers as one kind each): 10 shapes cover 16.0% of the tokens, 25 cover
+  24.0%, 100 cover 37.2%, 500 cover 52.3%. A table of shapes is not a way out: the common ones are the cheap ones.
+- The stream's 249,223 names are 11,283 distinct; 50 of them are 46.7% of the occurrences, 1,000 are 81.7%.
+
+**The kernel** has 4.84 M cycles of a product compile (0.88 ms of 15.2): clearing pages 20%, the source's mapping
+about 10%, the 158 headers' opens, reads and closes about 15% (611 `openat` calls, 440 of them the search's misses),
+the object's write, the process's start and end. It is half of the direct path's 7.4 to 8.5 M.
+
 ## What is left to take out
 
-By the profile of the table above (cycles of a compile, the 9700X):
+In the order of what the measurements above say each is worth; cycles of a compile on the 9700X.
 
-| | M cycles | what it is |
+| | M cycles | how |
 | --- | ---: | --- |
-| `front_lex_text` | 15.1 | the block lexer and the names' lookups: about 110 cycles a block of text and 21 a name |
-| the front's expansion (`front_engine`, `front_substitute`, `front_segment`, `front_emit`) | 9.4 | 20,933 expansions, mostly glibc's nested pasting macros in `<math.h>` |
-| the front's directives and skips (`front_lex_line`, `front_skip`, `front_directive_name`) | 6.0 | 11,901 directive lines, 3.48 MB skipped |
-| the names the slot pair misses (`tape_intern_slot`), the window's moves | 2.7 | |
-| the generator's expressions (`tape_cc_expr`, `tape_cc_reduce`, `tape_cc_binary`, `tape_cc_call`) | 15.0 | |
-| the generator's statements and declarations (`tape_cc_function`, `tape_cc_declaration`, the specifiers and declarators) | 10.4 | |
-| the generator's values and encoding (`tape_x_rm`, `tape_cc_to_reg`, `tape_cc_load_into`, `tape_cc_store`) | 4.5 | |
-| the kernel | 5.4 | 923 page faults, the files, the process |
+| the generator's instructions (21 M of its 33 M) | 5 to 8 | a local's ModRM and displacement bytes precomputed at its binding (the emitter is about 45 instructions for each of 190 K emitted); the value stack's top, the operator stack's top and the code cursor in registers through the expression loop; file-scope prototypes read at their first use |
+| the generator's mispredictions (14 M) | 3 to 5 | the tests that follow no pattern gathered into one indexed jump or a select, as the emitter's five were (20 K fewer mispredictions, 1.4 M cycles): `switch (v->kind)` in the value code, the reducer's `switch (op.kind)`, the reduce-until loops, the statement end's loop, the member table's probe |
+| the front's lexer (15 M: about 300 instructions a block of text, 21 cycles a name) | 5 to 8 | tokens written straight into the window where a block has no macro's name (97% of tokens); the block's predicates kept in vectors; the names' rare cases removed at their source (a table at a quarter of today's load has a sixth of the misses; 24 bytes of a name in its slot) |
+| the front's expansion (6.5 M for 20,933 expansions) | 3 | plans for bodies that paste (`<math.h>`'s); arguments of calls that use no parameter passed to their closing parenthesis by masks |
+| the front's directives and skips (6 M for 11,901 lines and 3.48 MB) | 3 | most of a directive's cost is per line, not per byte |
+| the kernel (4.8 M) | 1 | the generator's small tables on fewer pages |
 
-The generator runs 112 instructions and 0.64 mispredicted branches a token where the budget has 40 and 0.3; the
-front 124 M instructions where its floor is about 40 M. The work in hand is those two.
+That is 20 to 28 M of today's 82 M, which would put the compile near 10 to 11 ms, 0.9 GB/s. The budget at the top
+(28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its mispredictions, and nothing
+measured here says how to get the second half of that: a quarter of C's tokens are not predictable from what came
+before them, and the 0.30 mispredictions a token of the dispatch experiment are a floor for a compiler that decides
+at each token. The honest reading is that **one core's reach with this shape is between 1 and 1.5 GB/s** for this
+file, and that several GB/s on one core needs a compiler that does not decide token by token.
