@@ -7081,10 +7081,12 @@ static void check_input_gnu_escapes(CheckInputReader* reader, uint32_t token, co
 // it gives. A literal it refuses too is the driver's to word (check_driver_literal).
 static __attribute__((noinline, cold)) CheckStringLiteral check_input_strings_extended(CheckInputReader* reader, uint32_t token, const CheckStringPart* parts, uint32_t count)
 {
-    const CheckStringLiteral literal = check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena);
-    reader->output->resource |= literal.resource;
     uint32_t open = 0;
     const bool pedantic = !check_input_assertion_message(reader, token, token + count, &open);
+    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena) :
+                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023,
+                                                                                  reader->scratch, reader->arena, NULL);
+    reader->output->resource |= literal.resource;
     for (uint32_t i = 0; literal.valid && i < count; i += 1)
     {
         check_input_unknown_escapes(reader, token + i, parts[i].bytes, parts[i].length, false, pedantic);

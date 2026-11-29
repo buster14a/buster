@@ -321,7 +321,7 @@ static String8 check_warning_string_value(const Parser* parser, Preprocessor* pp
 
 // A run of string literals from `token`, decoded and concatenated, as clang's messages print an attribute's string
 // (#1447: a TCB's, an aspect's), in `scratch`; empty where it decodes to nothing.
-static String8 check_warning_strings_value(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
+static String8 check_warning_strings_value_by(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch, bool* recovered)
 {
     const uint32_t count = parser->tokens.count;
     uint32_t end = token;
@@ -337,8 +337,72 @@ static String8 check_warning_strings_value(const Parser* parser, Preprocessor* p
         parts[i - token] = (CheckStringPart){ .bytes = (const uint8_t*)spelling.pointer, .length = spelling.length };
         valid = spelling.length != 0;
     }
-    const CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+    CheckStringLiteral decoded = valid ? check_literal_strings(parts, end - token, pp->options.language.standard >= 2023, scratch) : (CheckStringLiteral){ 0 };
+    bool repaired = false;
+    if (valid && !decoded.valid && !decoded.resource)
+    {
+        decoded = check_literal_strings_unevaluated(parts, end - token, pp->options.language.standard >= 2023, scratch, scratch, &repaired);
+    }
+    if (recovered != NULL)
+    {
+        *recovered = repaired && decoded.valid;
+    }
     return decoded.valid && decoded.byte_count != 0 ? (String8){ (char*)decoded.bytes, decoded.byte_count - 1 } : (String8){ "", 0 };
+}
+
+static String8 check_warning_strings_value(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
+{
+    return check_warning_strings_value_by(parser, pp, token, scratch, NULL);
+}
+
+// The diagnostic formatter takes C strings. A recovered \x contributes an embedded NUL, which Clang shows explicitly
+// instead of ending the message there. Keep the remaining decoded bytes, including concatenated tokens, intact.
+static String8 check_warning_message_nuls(String8 text, Arena* scratch)
+{
+    uint64_t zeros = 0;
+    uint64_t at = 0;
+    while (at < text.length)
+    {
+        const char* zero = memchr(text.pointer + at, 0, text.length - at);
+        zeros += zero != NULL;
+        at = zero != NULL ? (uint64_t)(zero - text.pointer) + 1 : text.length;
+    }
+    String8 result = text;
+    if (zeros != 0)
+    {
+        const bool fits = text.length < UINT64_MAX && zeros <= (UINT64_MAX - text.length - 1) / 7;
+        const uint64_t length = fits ? text.length + 7 * zeros : 0;
+        char* bytes = fits ? arena_push(scratch, length + 1, 1) : NULL;
+        uint64_t written = 0;
+        at = 0;
+        while (bytes != NULL && at < text.length)
+        {
+            const char* zero = memchr(text.pointer + at, 0, text.length - at);
+            const uint64_t end = zero != NULL ? (uint64_t)(zero - text.pointer) : text.length;
+            memcpy(bytes + written, text.pointer + at, end - at);
+            written += end - at;
+            if (zero != NULL)
+            {
+                memcpy(bytes + written, "<U+0000>", 8);
+                written += 8;
+            }
+            at = end + (zero != NULL);
+        }
+        if (bytes != NULL)
+        {
+            bytes[written] = 0;
+        }
+        result = (String8){ bytes, bytes != NULL ? written : 0 };
+    }
+    return result;
+}
+
+// Retain the existing spelling policy except for the malformed-hex recovery, whose value contains a real NUL.
+static String8 check_warning_attribute_message(const Parser* parser, Preprocessor* pp, uint32_t token, Arena* scratch)
+{
+    bool recovered = false;
+    const String8 decoded = check_warning_strings_value_by(parser, pp, token, scratch, &recovered);
+    return recovered ? check_warning_message_nuls(decoded, scratch) : check_warning_string_text(parser, pp, token, scratch);
 }
 
 // One publication pass's name views for type_print (#992): the identifier table's spelling columns and, where
@@ -2524,7 +2588,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         }
         case CHECK_WARNING_EVENT_UNAVAILABLE_USE:
         {
-            const String8 message = check_warning_string_text(parser, pp, payload->token, scratch);
+            const String8 message = check_warning_attribute_message(parser, pp, payload->token, scratch);
             result = message.length != 0 ? check_warning_text(scratch, "'%.*s' is unavailable: %.*s", (int)name.length, name.pointer, (int)message.length, message.pointer) :
                                           check_warning_text(scratch, "'%.*s' is unavailable", (int)name.length, name.pointer);
             break;
@@ -2661,7 +2725,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_DIAGNOSE_IF:
         {
             // diagnose_if's message, its string literals decoded and joined, as clang prints it (#1447).
-            const String8 message = check_warning_strings_value(parser, pp, payload->token, scratch);
+            const String8 value = check_warning_strings_value(parser, pp, payload->token, scratch);
+            const String8 message = check_warning_message_nuls(value, scratch);
             result = check_warning_text(scratch, "%.*s", (int)message.length, message.pointer);
             break;
         }
@@ -2669,7 +2734,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         {
             // The message is the attribute's string as written, without its quotes or prefix. An anonymous tag's name is its
             // type's spelling, with its own quotes (BUSTER_CHECK_DEPRECATED_TYPE_NAME).
-            const String8 message = check_warning_string_text(parser, pp, payload->token, scratch);
+            const String8 message = check_warning_attribute_message(parser, pp, payload->token, scratch);
             const bool typed = payload->data == BUSTER_CHECK_DEPRECATED_TYPE_NAME;
             const char* quotes = typed ? "" : "'";
             const String8 used = typed ? check_driver_warning_type(parser, pp, input, types, spell, scratch, payload->first_type, 0) : name;
@@ -2706,9 +2771,10 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             {
                 shown -= 1;
             }
+            const String8 version = { text.pointer != NULL ? text.pointer + start : "", shown };
+            const String8 displayed = check_warning_message_nuls(version, scratch);
             result = check_warning_text(scratch, "unsupported%s '%.*s' in the 'target_clones' attribute string; 'target_clones' attribute ignored",
-                                        (payload->data & BUSTER_CHECK_TARGET_CLONES_CPU) != 0 ? " CPU" : "", (int)shown,
-                                        text.pointer != NULL ? text.pointer + start : "");
+                                        (payload->data & BUSTER_CHECK_TARGET_CLONES_CPU) != 0 ? " CPU" : "", (int)displayed.length, displayed.pointer);
             break;
         }
         case CHECK_WARNING_EVENT_TARGET_CLONES_DUPLICATE:
@@ -2840,7 +2906,16 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                 event->kind == CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED_QUOTED || event->kind == CHECK_WARNING_EVENT_OBJC_UNSUPPORTED ||
                                 event->kind == CHECK_WARNING_EVENT_CAPTURE_DEPRECATED ||
                                 event->kind == CHECK_WARNING_EVENT_UNKNOWN_SANITIZER || event->kind == CHECK_WARNING_EVENT_SANITIZER_GLOBAL;
-            for (uint32_t token = payload->token; argued && token < count &&
+            bool recovered = false;
+            const String8 decoded = argued && !target && payload->token < count && parser->tokens.kinds[payload->token] == PARSE_KIND_STRING ?
+                                    check_warning_strings_value_by(parser, pp, payload->token, scratch, &recovered) : (String8){ 0 };
+            if (recovered)
+            {
+                const String8 displayed = check_warning_message_nuls(decoded, scratch);
+                length = displayed.length < sizeof(argument) - 1 ? (uint32_t)displayed.length : (uint32_t)sizeof(argument) - 1;
+                memcpy(argument, displayed.pointer, length);
+            }
+            for (uint32_t token = payload->token; argued && !recovered && token < count &&
                  (parser->tokens.kinds[token] == PARSE_KIND_STRING || (token == payload->token && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER));
                  token += 1)
             {
@@ -2858,6 +2933,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
             const uint32_t offset = (payload->data >> 4) & 0x3fffu;
             const uint32_t piece = offset <= whole.length ? ((payload->data >> 18) & 0x3fffu) : 0u;
             const uint32_t shown = offset <= whole.length ? (piece < whole.length - offset ? piece : (uint32_t)whole.length - offset) : 0u;
+            const String8 target_piece = { whole.pointer + (offset <= whole.length ? offset : 0), shown };
+            const String8 target_displayed = target ? check_warning_message_nuls(target_piece, scratch) : (String8){ "", 0 };
             static const char* const target_cases[] = { "unsupported", "duplicate", "unknown", "unknown" };
             static const char* const target_places[] = { "", " CPU", " tune CPU", "" };
             // An identifier's or a keyword's spelling as written, which swift_newtype's warning quotes (#1447).
@@ -2890,7 +2967,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                                    event->kind == CHECK_WARNING_EVENT_CONSUMED_OBJECT ? "Objective-C object" : "pointer") :
                 event->kind == CHECK_WARNING_EVENT_TARGET_UNSUPPORTED ?
                 check_warning_text(scratch, "%s%s '%.*s' in the 'target' attribute string; 'target' attribute ignored", target_cases[payload->data & 3u],
-                                   target_places[(payload->data >> 2) & 3u], (int)shown, whole.pointer + (offset <= whole.length ? offset : 0)) :
+                                   target_places[(payload->data >> 2) & 3u], (int)target_displayed.length, target_displayed.pointer) :
                 event->kind == CHECK_WARNING_EVENT_UNKNOWN_SANITIZER ? check_warning_text(scratch, "unknown sanitizer '%s' ignored", argument) :
                 event->kind == CHECK_WARNING_EVENT_SANITIZER_GLOBAL ?
                 check_warning_text(scratch, "'%.*s%s%.*s' attribute argument '%s' not supported on a global variable", (int)scope.length, scope.pointer,

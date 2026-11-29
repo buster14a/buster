@@ -376,6 +376,42 @@ line in that fixture: the census is where the machine's silence tests are
 written first. [The design](../node-machine.md)'s
 "Step 0: the census" has the results on `sqlite3.c`, Lua and musl.
 
+**Warning events outside expression spans (#3017).** The report also inventories
+every retained warning record in the reader's, stream's, initializer path's and
+final undefined-use analysis's event views. The original `event ... expressions=N` rows identify only the first
+event that refuses each expression; `event-inventory` instead counts every record,
+including multiple warnings at one token. Each warning ID reports `kept`,
+`covered`, `outside` and `unlocated`, followed by the totals. `covered` means its
+token is in at least one counted expression's inclusive span, including refused
+expressions. `outside` includes `unlocated` records and warnings in declarations,
+file-scope initializers or code that the lowering did not visit. Being outside is
+an audit finding, not by itself an unsound-expression verdict.
+
+The inventory uses the same conservative unit warning policy and suppression
+flags as the event refusal. It inventories retained semantic event records, not
+rendered diagnostics or the graph's separate action-warning bits. The span union
+uses one bit per token; masked edge words and full interior words preserve overlap
+and the logical tail. It is built only by the census command, with no new column
+in ordinary compilation or the reader-time machine.
+
+`--list N` lists the first N outside records per warning ID, with the input unit,
+presumed source file and line, token and whether it has a location. For example:
+
+```sh
+./build/compiler measure-node-machine --list 20 -nostdinc tests/checker/node-census/event-spans.c
+```
+
+The original runtime fixture has six local nonliteral-null initializers beginning
+with parentheses or a selection keyword, a parenthesized deprecated use, and
+clean controls. A file-scope null initializer, an unknown declaration attribute
+and a used but undefined static function deliberately exercise the outside list.
+`test-checker` checks the complete
+per-warning inventory, plus frozen span unions at word boundaries, overlapping and
+invalid spans, multiple records at a token, disabled/suppressed records, and
+unlocated records. The fixture's ten primary warnings match pinned Clang 23.1.4:
+seven nonliteral-null, one unknown attribute, one deprecated use and one undefined
+internal function. Three retained events are outside the spans and seven are covered.
+
 ### The shadow (step 1)
 
 `./build/compiler measure-node-machine --shadow [--scalar] [--verify] [--fused] [--interleave N] [--front|--front-first] [--front-lean] [--front-warm] [--front-types] [--front-flat|--front-flat-first] [--front-sweeps] [--front-tests] [--front-tests-last] [--front-alone|--front-alone-split|--front-alone-first] [--bodies] [--front-facts] [--front-window] [--window-tests] [--window-contexts] [--window-rows] [--no-window-summaries] [--passes N] [--repeat N] [--list N] [preprocessor options] file...`

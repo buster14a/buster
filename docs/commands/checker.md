@@ -91,7 +91,7 @@ unused-warning fixtures also check exact scope-completion tokens.
   --asm-definitions-only | --tier1-asm-only | --call-counts-only | --fp-contract-only | --imaginary-bit-int-only | --operand-diagnostics-only | --label-attributes-only |
   --attribute-recovery-only | --initializer-diagnostics-only | --malformed-calls-only | --string-plus-only | --assert-bool-only | --assert-diagnostics-only | --query-bool-only | --constant-logical-only | --quiet-roots-only | --unused-comparison-only |
   --float-precision-only | --reach-filter-only | --branch-truth-only |
-  --record-extensions-only | --auto-qualifiers-only | --invalid-records-only | --format-matches-only |
+  --record-extensions-only | --auto-qualifiers-only | --invalid-records-only | --format-matches-only | --hex-escape-recovery-only |
   --run-modes-only | --common-warnings-only | --missing-variable-only] [--in-process] [--clang-server PATH]
   [--differential] [--carets | --carets-all]` and `test-checker-asm`
   check the driver and inline assembly against Clang (named UCNs too, #1447,
@@ -183,6 +183,15 @@ unused-warning fixtures also check exact scope-completion tokens.
   and warning policy. Both use original runtime fixtures and compare complete
   ordered Clang diagnostics in GNU17/C23 through one and three requested lanes
   and deferred bodies.
+  `--hex-escape-recovery-only` runs `c_check_hex_escape_recovery_driver_test.c`
+  (#1447 C8 item 4). A plain `\x` without hexadecimal digits keeps its
+  unevaluated attribute or assertion while reporting the literal error. Original
+  runtime fixtures compare complete ordered Clang diagnostics and fixed diagnostic
+  counts in GNU17/GNU23: later semantic errors, deprecation and unavailability,
+  `nodiscard`, assertion messages with embedded NULs, concatenated and raw strings,
+  macros, encoding prefixes and warning policy. One and three requested lanes,
+  deferred bodies and rejected object output preservation are checked; valid
+  escaped-backslash and hexadecimal literals remain controls.
   `--float-precision-only` runs `c_check_float_precision_driver_test.c` (#1875):
   `-Wimplicit-float-conversion`'s and `-Wliteral-range`'s floating comparisons
   against clang's complete output, with their controls and policies
@@ -745,6 +754,15 @@ unused-warning fixtures also check exact scope-completion tokens.
   (`check_common_unreachable`): the walk starts at each statement expression's first entry too, taken as reached, so
   code after a `return` inside one is dropped as well. Still different: a comparison as its last value warns as a
   comparison where clang says "expression result unused".
+  Nested statement expressions reuse the inner-root sort buffers for memoized enclosing roots and compressed
+  consumed-node runs (#2995). Every run retains its owning parser region: it can be skipped only after that region
+  is proved inside the current one, preserving the first outside boundary even with discontiguous graph tokens.
+  Original root ownership and descending order within each region survive compaction and the existing stable sort.
+  Only evaluated statement expressions initialize the buffers; no additional allocation is made.
+  `test-checker-driver --common-warnings-only --in-process` checks exact ownership, ordering, gates, guarded scratch
+  tails, sibling boundaries and bounded traversal work through 4,096 nested regions. The runtime fixture
+  `tests/driver/warnings/inner-roots/nested.c` compares complete Clang diagnostics under `-Wall`, `-Werror` and `-w`.
+  These are correctness and work-bound checks, not a physical-host throughput measurement.
   A folded shift's warnings take clang's words (#1447, `check_driver_shift_message`): "shifting a negative signed
   value is undefined", and "signed shift result (0x…) requires N bits to represent, but 'T' only has W bits", the
   result's hexadecimal and its significant bits. Its `-Wshift-negative-value` is a runtime one like its counts: the

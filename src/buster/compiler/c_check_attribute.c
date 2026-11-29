@@ -1734,6 +1734,12 @@ static bool check_input_attribute_string(CheckInputReader* reader, uint32_t firs
         {
             decoded = check_input_strings_extended(reader, first, parts, end - first);
         }
+        else if (!evaluated && !decoded.valid && !decoded.resource)
+        {
+            decoded = check_literal_strings_unevaluated(parts, end - first, reader->pp->options.language.standard >= 2023,
+                                                        reader->scratch, reader->arena, NULL);
+            reader->output->resource |= decoded.resource;
+        }
         valid = decoded.valid && decoded.byte_count != 0;
         if (valid)
         {
@@ -1765,6 +1771,8 @@ static uint32_t check_input_unevaluated_refused(CheckInputReader* reader, uint32
         strings = parser->tokens.kinds[token] == PARSE_KIND_STRING;
     }
     uint32_t refused = BUSTER_CHECK_NONE;
+    uint32_t diagnosed = BUSTER_CHECK_NONE;
+    bool failed = false;
     // (Whether a token has a prefix or an escape, which alone may have the warnings below: most have neither.)
     bool notable = false;
     for (uint32_t token = first; strings && refused == BUSTER_CHECK_NONE && token < last; token += 1)
@@ -1774,13 +1782,42 @@ static uint32_t check_input_unevaluated_refused(CheckInputReader* reader, uint32
         uint32_t length = 0;
         const bool spelled = check_input_spelling(reader, token, &bytes, &length);
         notable |= spelled && length != 0 && (bytes[0] != '"' || memchr(bytes, '\\', length) != NULL);
-        bool had_error = false;
-        refused = spelled && check_literal_unevaluated_escapes(bytes, length, reader->pp != NULL && reader->pp->options.language.standard >= 2023, false, NULL, &had_error) != 0 ? token : BUSTER_CHECK_NONE;
+        const uint32_t diagnostics = spelled ? check_literal_unevaluated_escapes(bytes, length, reader->pp != NULL && reader->pp->options.language.standard >= 2023,
+                                                                               false, NULL, &failed) : 0;
+        diagnosed = diagnosed == BUSTER_CHECK_NONE && diagnostics != 0 ? token : diagnosed;
+        refused = failed ? diagnosed : BUSTER_CHECK_NONE;
         arena_pop_to(reader->scratch, mark);
+    }
+    // A plain \x without digits diagnoses but does not set Clang's literal error state. Keep its attribute or assertion,
+    // and publish the diagnostic through the existing recovered reports so later semantic checks still run. A later
+    // refused escape in the same concatenation instead keeps all its diagnostics together in the dropped report.
+    if (diagnosed != BUSTER_CHECK_NONE && refused == BUSTER_CHECK_NONE)
+    {
+        CheckInput* input = reader->output;
+        bool reported = false;
+        for (uint32_t r = 0; !reported && r < input->recovered_count; r += 1)
+        {
+            reported = input->recovered_reports[r].message == CHECK_INPUT_UNEVALUATED_ESCAPE && input->recovered_reports[r].token == diagnosed;
+        }
+        for (uint32_t r = 0; !reported && r < input->report_count; r += 1)
+        {
+            reported = input->reports[r].message == CHECK_INPUT_UNEVALUATED_ESCAPE && input->reports[r].token == diagnosed;
+        }
+        if (!reported)
+        {
+            const uint32_t before = input->report_count;
+            check_input_report(reader, diagnosed, CHECK_INPUT_UNEVALUATED_ESCAPE);
+            if (input->report_count > before)
+            {
+                input->reports[before].detail = last;
+                input->reports[before].completion = completion != BUSTER_CHECK_NONE ? completion : diagnosed;
+                (void)check_input_recover_reports(reader, before);
+            }
+        }
     }
     // Each encoding prefix's -Winvalid-unevaluated-string warning (#1447), once though a list may be read again; a literal
     // clang refuses has them from the driver, before its escapes' (check_driver_escapes).
-    for (uint32_t token = first; notable && refused == BUSTER_CHECK_NONE && token < last; token += 1)
+    for (uint32_t token = first; notable && diagnosed == BUSTER_CHECK_NONE && token < last; token += 1)
     {
         const uint64_t mark = reader->scratch->length;
         const uint8_t* bytes = NULL;
@@ -1806,7 +1843,7 @@ static uint32_t check_input_unevaluated_refused(CheckInputReader* reader, uint32
     // -pedantic's warnings of the delimited and named escapes of a literal clang takes (#1447), once each token though a
     // list may be read again: the driver's of one it refuses (check_driver_escape).
     bool had_error = false;
-    for (uint32_t token = first; notable && refused == BUSTER_CHECK_NONE && token < last; token += 1)
+    for (uint32_t token = first; notable && diagnosed == BUSTER_CHECK_NONE && token < last; token += 1)
     {
         const uint64_t mark = reader->scratch->length;
         const uint8_t* bytes = NULL;

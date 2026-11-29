@@ -71,7 +71,7 @@ static Tier1LivenessError tier1_liveness_validate_plan(const Tier1SelectPlan* pl
     const IrFunction* function = plan->function;
     const uint32_t count = function->instruction_count;
     Tier1LivenessError error = TIER1_LIVENESS_OK;
-    if (count > BUSTER_TIER1_ALLOCATE_MAX_INTERVALS || count > BUSTER_TIER1_ALLOCATE_MAX_POSITIONS / 2 || plan->effective_use_count > BUSTER_TIER1_ALLOCATE_MAX_USES)
+    if (count > BUSTER_TIER1_ALLOCATE_MAX_INPUTS || count > BUSTER_TIER1_ALLOCATE_MAX_POSITIONS / 2 || plan->effective_use_count > BUSTER_TIER1_ALLOCATE_MAX_USES)
     {
         error = TIER1_LIVENESS_LIMIT;
     }

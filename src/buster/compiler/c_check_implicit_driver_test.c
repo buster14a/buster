@@ -670,11 +670,14 @@ static void check_test_driver_unknown_builtins(CheckTest* test, const char* clan
     unlink(path);
 }
 
+#include "c_check_inner_roots_test.c"
+
 static void check_test_driver_common_warnings(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     check_test_common_self_candidates(test);
     check_test_common_sizeof_memo(test);
     check_test_common_empty_history(test);
+    check_test_driver_inner_roots(test, clang, executable);
     static const char defaults[] =
         "#include <stdio.h>\n#include <string.h>\nenum E { A, B, C };\n"
         "int *f(void) { int a = 1; return &a; }\n"

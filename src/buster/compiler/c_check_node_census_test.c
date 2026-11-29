@@ -2231,6 +2231,120 @@ static bool node_census_test_fixture(const char* directory, const char* name, co
     return valid;
 }
 
+// Frozen bitsets check inclusive edges, overlap, an interior word and the logical tail independently of the events.
+// The guard words must survive invalid spans too, including an empty input and a token just past its logical end.
+static void node_census_test_event_inventory(CheckTest* test)
+{
+    const uint64_t guard = UINT64_C(0x7ac35b29e140d68f);
+    uint64_t storage[] = { guard, 0, 0, 0, 0, guard };
+    uint64_t* const covered = storage + 1;
+    node_census_cover(covered, 193, 63, 192);
+    check_test_expect(test, storage[0] == guard && storage[5] == guard && covered[0] == (UINT64_C(1) << 63) &&
+                           covered[1] == UINT64_MAX && covered[2] == UINT64_MAX && covered[3] == 1,
+                      "node-census inventory covers edge masks and complete interior words without writing its guards");
+    memset(covered, 0, 4 * sizeof(uint64_t));
+    node_census_cover(covered, 129, 0, 0);
+    node_census_cover(covered, 129, 63, 64);
+    node_census_cover(covered, 129, 127, 128);
+    node_census_cover(covered, 129, 63, 64);
+    node_census_cover(covered, 129, 3, 2);
+    node_census_cover(covered, 129, 0, 129);
+    node_census_cover(covered, 0, 0, 0);
+    node_census_cover(covered, 129, UINT32_MAX, UINT32_MAX);
+    check_test_expect(test, storage[0] == guard && storage[5] == guard && covered[0] == UINT64_C(0x8000000000000001) &&
+                           covered[1] == UINT64_C(0x8000000000000001) && covered[2] == 1 && covered[3] == 0,
+                      "node-census inventory unions overlapping spans and ignores absent or invalid spans at the logical tail");
+
+    static Preprocessor pp;
+    const CheckInput input = { 0 };
+    const Parser parser = { .tokens = { .count = 129 } };
+    const CheckProgram program = {
+        .input = &input,
+        .parser = &parser,
+    };
+    NodeCensusScratch scratch = {
+        .program = &program,
+        .pp = &pp,
+        .covered_tokens = covered,
+    };
+    const CheckWarningEvent first[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 0 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 63 },
+        { .id = CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, .token = 63 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 65 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 64, .flags = BUSTER_CHECK_WARNING_SUPPRESSED },
+        { .id = CHECK_WARNING_ID_SIGN_COMPARE, .token = 128, .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED },
+        { .id = CHECK_WARNING_ID_COUNT, .token = 0 },
+    };
+    const CheckWarningEvent second[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 128 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 129 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 0, .flags = BUSTER_CHECK_WARNING_UNLOCATED },
+    };
+    const CheckWarningEvent third[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .token = 0 },
+    };
+    const CheckWarningEvent fourth[] = {
+        { .id = CHECK_WARNING_ID_UNDEFINED_INTERNAL, .token = 66, .completion_kind = CHECK_WARNING_COMPLETE_TU_END },
+    };
+    const CheckWarningEvents views[] = {
+        { .events = first, .count = BUSTER_ARRAY_LENGTH(first) },
+        { .events = second, .count = BUSTER_ARRAY_LENGTH(second) },
+        { .events = third, .count = BUSTER_ARRAY_LENGTH(third) },
+        { .events = fourth, .count = BUSTER_ARRAY_LENGTH(fourth) },
+    };
+    NodeCensus census = { 0 };
+    const uint32_t saved = node_census_list;
+    node_census_list = 0;
+    node_census_event_inventory(&census, &scratch, views, BUSTER_ARRAY_LENGTH(views));
+    node_census_event_inventory(&census, &scratch, NULL, 0);
+    node_census_list = saved;
+    const NodeCensusEvents* nulls = census.events + CHECK_WARNING_ID_NON_LITERAL_NULL;
+    const NodeCensusEvents* attributes = census.events + CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE;
+    const NodeCensusEvents* undefined = census.events + CHECK_WARNING_ID_UNDEFINED_INTERNAL;
+    check_test_expect(test, nulls->kept == 7 && nulls->outside == 3 && nulls->unlocated == 2 && attributes->kept == 1 &&
+                           attributes->outside == 0 && undefined->kept == 1 && undefined->outside == 1 && undefined->unlocated == 0 &&
+                           census.events[CHECK_WARNING_ID_SIGN_COMPARE].kept == 0,
+                      "node-census inventory counts every producer record and warning at a shared token, excluding suppressed and disabled events");
+
+    char path[PATH_MAX];
+    const bool named = check_test_fixture_path(path, sizeof(path), "checker/node-census/event-spans.c");
+    char* options[] = { "-nostdinc" };
+    NodeCensus file = { 0 };
+    const bool counted = named && node_census_file(&file, path, options, BUSTER_ARRAY_LENGTH(options)) && file.files == 1 && file.failures == 0;
+    static const struct
+    {
+        uint32_t id;
+        uint64_t kept;
+        uint64_t outside;
+    } expected[] = {
+        { CHECK_WARNING_ID_NON_LITERAL_NULL, 7, 1 },
+        { CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE, 1, 1 },
+        { CHECK_WARNING_ID_DEPRECATED_DECLARATIONS, 1, 0 },
+        { CHECK_WARNING_ID_UNDEFINED_INTERNAL, 1, 1 },
+    };
+    bool same = counted;
+    for (uint32_t id = 0; counted && id < CHECK_WARNING_ID_COUNT; id += 1)
+    {
+        uint64_t kept = 0;
+        uint64_t outside = 0;
+        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(expected); i += 1)
+        {
+            kept += expected[i].id == id ? expected[i].kept : 0;
+            outside += expected[i].id == id ? expected[i].outside : 0;
+        }
+        const NodeCensusEvents* events = file.events + id;
+        const bool held = events->kept == kept && events->outside == outside && events->unlocated == 0;
+        if (!held)
+        {
+            fprintf(stderr, "test-checker: node-census inventory id=%u kept=%" PRIu64 " (wanted %" PRIu64 ") outside=%" PRIu64 " (wanted %" PRIu64 ") unlocated=%" PRIu64 "\n",
+                    id, events->kept, kept, events->outside, outside, events->unlocated);
+        }
+        same = same && held;
+    }
+    check_test_expect(test, same, "node-census inventories initializer events and all four producer views, including file-scope and final-use events outside");
+}
+
 // What the tests on the window count on a fixture, which the verdicts don't show: the expressions they run on; the
 // records their loop lists for the tree's tests and the operators it lists for their own; the records then sent to the
 // census's code and the expressions walked for it; the operands further back than the block before their record's; the
@@ -7108,6 +7222,7 @@ static void node_alone_test_scans(CheckTest* test)
 
 static __attribute__((noinline)) void check_test_node_census(CheckTest* test)
 {
+    node_census_test_event_inventory(test);
     node_alone_test_scans(test);
     node_window_test_compile(test, false, false);
     node_window_test_compile(test, false, true);

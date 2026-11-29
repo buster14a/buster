@@ -1502,7 +1502,8 @@ static void check_driver_unevaluated_prefixes(const Parser* parser, Preprocessor
 // The escape sequences' diagnostics of an unevaluated string literal's tokens from `first` to `end` (#147), each at its
 // escape's backslash, in clang's order, published where `publication` puts them: an unknown escape's
 // -Wunknown-escape-sequence warning as the warning options and `input`'s pragmas map it, then the errors
-// (check_literal_unevaluated_escapes). The tokens before `first` have no escape clang refuses: none set its error state.
+// (check_literal_unevaluated_escapes). Replay preceding concatenated tokens too: they can have extension warnings even
+// though none set the literal's error state.
 static void check_driver_escapes(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t first, uint32_t end, uint32_t publication, Arena* scratch)
 {
     // Clang's unevaluated string literal warns of each token's encoding prefix first (#1447), its tokens before `first`
@@ -1514,7 +1515,7 @@ static void check_driver_escapes(const Parser* parser, Preprocessor* pp, const C
     }
     check_driver_unevaluated_prefixes(parser, pp, input, begin, end, publication, scratch);
     bool had_error = false;
-    for (uint32_t token = first; token < end && token < parser->tokens.count && !pp->fatal; token += 1)
+    for (uint32_t token = begin; token < end && token < parser->tokens.count && !pp->fatal; token += 1)
     {
         const uint64_t mark = scratch->length;
         const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
@@ -1664,24 +1665,26 @@ static bool check_driver_unparsed_escapes(const Parser* parser, Preprocessor* pp
     {
         strings = kinds[token] == PARSE_KIND_STRING;
     }
-    uint32_t refused = end;
-    for (uint32_t token = first; strings && refused == end && token < end; token += 1)
+    uint32_t diagnosed = end;
+    bool refused = false;
+    for (uint32_t token = first; strings && !refused && token < end; token += 1)
     {
         const uint64_t mark = scratch->length;
         const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
-        bool had_error = false;
-        refused = spelling.length != 0 && check_literal_unevaluated_escapes((const uint8_t*)spelling.pointer, (uint32_t)spelling.length, pp->options.language.standard >= 2023, false, NULL, &had_error) != 0 ? token : end;
+        const uint32_t diagnostics = spelling.length != 0 ? check_literal_unevaluated_escapes((const uint8_t*)spelling.pointer, (uint32_t)spelling.length,
+                                                                                              pp->options.language.standard >= 2023, false, NULL, &refused) : 0;
+        diagnosed = diagnosed == end && diagnostics != 0 ? token : diagnosed;
         arena_pop_to(scratch, mark);
     }
-    if (refused != end)
+    if (diagnosed != end)
     {
-        check_driver_escapes(parser, pp, input, refused, end, parse_source_index(&parser->tokens, refused), scratch);
+        check_driver_escapes(parser, pp, input, diagnosed, end, parse_source_index(&parser->tokens, diagnosed), scratch);
     }
     else if (strings)
     {
         check_driver_unevaluated_prefixes(parser, pp, input, first, end, parse_source_index(&parser->tokens, first), scratch);
     }
-    return refused != end;
+    return refused;
 }
 
 // An attribute's arguments in parentheses, from the `(` at `k`, split at their top-level commas, as
@@ -6115,7 +6118,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // joined, with its note at the attribute ("from 'diagnose_if' attribute on 'f':") or at the
                             // function's declaration ("candidate disabled: M"); the function named by its declaration's name.
                             const CheckInputReport* report = input->reports + index;
-                            const String8 message = report->detail != 0 ? check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            const String8 value = report->detail != 0 ? check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            const String8 message = check_warning_message_nuls(value, scratch);
                             const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && report->value < count ? (uint32_t)report->value : token;
                             const uint32_t function = parser->tokens.names[named];
                             const String8 function_name = { .pointer = (char*)intern_bytes(pp->table, function), .length = intern_length(pp->table, function) };
@@ -6156,7 +6160,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // A use of what an unavailable attribute marks (#147, check_input_deprecated_uses): its name, the
                             // attribute's message, and the note at it.
                             const CheckInputReport* report = input->reports + index;
-                            const String8 message = report->detail != 0 ? check_warning_string_text(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            const String8 message = report->detail != 0 ? check_warning_attribute_message(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
                             // The names are the tokens' (the note's its declaration's: an enumerator's enum's where the enum
                             // marks it), or at an anonymous tag's keyword its type's spelling, with its quotes.
                             const bool typed = input->declared_types != NULL;
@@ -13117,8 +13121,10 @@ static void check_driver_suppress_argument(const Parser* view, ParseDiagnostic* 
             uint8_t* buffer = arena_push(scratch, capacity, 1);
             const uint8_t* bytes = NULL;
             const uint32_t length = buffer != NULL ? pp_spelling(pp, pp->output.kinds[source], pp->output.values[source], pp->output.locations[source], buffer, &bytes) : 0;
-            bool had_error = false;
-            refused = length != 0 && check_literal_unevaluated_escapes(bytes, length, view->language.standard >= 2023, false, NULL, &had_error) != 0;
+            if (length != 0)
+            {
+                (void)check_literal_unevaluated_escapes(bytes, length, view->language.standard >= 2023, false, NULL, &refused);
+            }
             arena_pop_to(scratch, mark);
         }
     }
