@@ -146,7 +146,8 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
         compiled->section_align[s] = s == TAPE_SECTION_STRINGS ? 1u : 16u;
         if (s != TAPE_SECTION_BSS)
         {
-            compiled->sections[s].bytes = (uint8_t*)tape_arena_span(arena, capacity);
+            // (The code is written from its start to its end: of huge pages in a large unit.)
+            compiled->sections[s].bytes = (uint8_t*)(s == TAPE_SECTION_TEXT ? tape_arena_span_huge(arena, capacity) : tape_arena_span(arena, capacity));
             if (s == TAPE_SECTION_TEXT)
             {
                 compiled->scratch = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SCRATCH_MAX);

@@ -370,9 +370,12 @@ static const TapeKeyword tape_keywords[] = {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Memory. Fresh pages are the dearest thing a short compile buys from the kernel (a fault and a cleared page each), so
-// the path's tables live in one reservation of address space that costs nothing until a page is written, in base
-// pages (a huge page would be cleared whole for a table that uses a corner of it), and every table is laid out to be
-// written densely from its start. A table takes a span of the reservation and never moves.
+// the path's tables live in one reservation of address space that costs nothing until a page is written, and every
+// table is laid out to be written densely from its start. A table takes a span of the reservation and never moves.
+// On the 9700X a base page costs about 320 ns to fault in and a huge page 20 us, the price of 63 base pages
+// (docs/tape-path.md): so a span is of base pages, where a huge page would be cleared whole for a table that uses a
+// corner of it, unless its owner knows it will write a quarter of a megabyte or more and takes it with
+// tape_arena_span_huge.
 
 typedef struct TapeArena TapeArena;
 struct TapeArena
@@ -380,7 +383,10 @@ struct TapeArena
     uint8_t* base;
     uint64_t size;
     uint64_t used;
+    bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
 };
+
+#define BUSTER_TAPE_HUGE_PAGE (UINT64_C(1) << 21)
 
 #define BUSTER_TAPE_PAGE UINT64_C(4096)
 
@@ -391,6 +397,7 @@ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
     arena->base = ok ? (uint8_t*)base : NULL;
     arena->size = ok ? bytes : 0;
     arena->used = 0;
+    arena->huge = false;
     if (ok)
     {
         (void)madvise(base, bytes, MADV_NOHUGEPAGE);
@@ -422,10 +429,31 @@ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
     return result;
 }
 
+// A span for a table its owner expects to write densely for 256 KB or more in a large unit: it starts at a huge
+// page's boundary and, where the arena says the unit is large, is advised to be of huge pages before its first byte
+// is written (a page that already has base pages under it stays so).
+static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
+{
+    const uint64_t start = (uint64_t)(uintptr_t)arena->base + arena->used;
+    const uint64_t padding = (BUSTER_TAPE_HUGE_PAGE - (start & (BUSTER_TAPE_HUGE_PAGE - 1u))) & (BUSTER_TAPE_HUGE_PAGE - 1u);
+    const uint64_t rounded = (bytes + BUSTER_TAPE_HUGE_PAGE - 1u) & ~(BUSTER_TAPE_HUGE_PAGE - 1u);
+    void* result = NULL;
+    if (rounded >= bytes && padding <= arena->size - arena->used && rounded <= arena->size - arena->used - padding)
+    {
+        result = arena->base + arena->used + padding;
+        arena->used += padding + rounded;
+        if (arena->huge)
+        {
+            (void)madvise(result, rounded, MADV_HUGEPAGE);
+        }
+    }
+    return result;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Identifiers. A slot holds a name's first 16 bytes (zero padded), so that a lookup of a name of 16 bytes or fewer,
 // 93% of sqlite3.c's, is one hash, one cache line and one 16-byte compare; a longer name compares its tail in the name
-// bytes too. An identifier's id is dense, from 1 in the order of first sight, and never changes: the generator's
+// bytes too. A name's probe starts at the even slot of its hash's pair of slots, the two halves of one cache line. An identifier's id is dense, from 1 in the order of first sight, and never changes: the generator's
 // tables are indexed by it. The slot also holds the kind the lexer gives the name: TAPE_IDENT, a keyword's kind, or
 // one of the front's own (a macro's name), so the one line a lookup reads answers that too.
 
@@ -434,12 +462,15 @@ struct TapeSlot
 {
     uint8_t name[16];      // the name's first 16 bytes, zero padded
     uint32_t id;           // 0: an empty slot
-    uint32_t length;
+    uint32_t data;         // the word the lexer gives a token of this name: its id, or what the front put there (the
+                           // one token a macro of that name stands for)
     uint32_t text;         // the whole name's offset in TapeIdents.bytes
-    uint8_t kind;          // TapeKind, or the front's
+    uint16_t length;       // at most BUSTER_TAPE_IDENT_LENGTH_MAX
+    uint8_t kind;          // the kind the lexer gives it: TAPE_IDENT, a keyword's, or what the front put there
     uint8_t flags;         // the front's
-    uint16_t spare;
 };
+
+#define BUSTER_TAPE_IDENT_LENGTH_MAX 4096u
 
 _Static_assert(sizeof(TapeSlot) == 32u, "an identifier slot is half a cache line");
 
@@ -486,8 +517,9 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
     }
     memset(idents, 0, sizeof(*idents));
     // The spans are the largest the table may reach; only what a unit uses is ever written.
-    idents->slots = (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
-    idents->other = (TapeSlot*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    // (Probed at hashed places: of huge pages in a large unit, one fault and one TLB entry for the megabyte in use.)
+    idents->slots = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+    idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
     const bool ok = idents->slots != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
@@ -527,7 +559,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
                 uint64_t high;
                 memcpy(&low, old_slots[i].name, 8);
                 memcpy(&high, old_slots[i].name + 8, 8);
-                uint32_t at = tape_ident_hash(low, high, old_slots[i].length) & mask;
+                uint32_t at = tape_ident_hash(low, high, old_slots[i].length) & mask & ~1u;
                 while (slots[at].id != 0)
                 {
                     at = (at + 1u) & mask;
@@ -550,18 +582,18 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
 static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, uint32_t at, __m128i key, const uint8_t* text, uint32_t length)
 {
     uint32_t id = 0;
-    if (idents->count + 1u < idents->id_capacity && (uint64_t)idents->bytes_used + length + 17u < idents->bytes_capacity)
+    if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX && idents->count + 1u < idents->id_capacity && (uint64_t)idents->bytes_used + length + 17u < idents->bytes_capacity)
     {
         id = idents->count + 1u;
         idents->count = id;
         TapeSlot* const slot = idents->slots + at;
         _mm_storeu_si128((__m128i*)slot->name, key);
         slot->id = id;
-        slot->length = length;
+        slot->data = id;
+        slot->length = (uint16_t)length;
         slot->text = idents->bytes_used;
         slot->kind = TAPE_IDENT;
         slot->flags = 0;
-        slot->spare = 0;
         idents->slot_of[id] = at;
         memcpy(idents->bytes + idents->bytes_used, text, length);
         idents->bytes[idents->bytes_used + length] = 0;
@@ -582,7 +614,8 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
     const __m128i key = tape_ident_key(text, length);
     const uint64_t low = (uint64_t)_mm_cvtsi128_si64(key);
     const uint64_t high = (uint64_t)_mm_extract_epi64(key, 1);
-    uint32_t at = tape_ident_hash(low, high, length) & idents->mask;
+    // The probe starts at the even slot of the hash's pair: the pair is one cache line, which a lexer can test whole.
+    uint32_t at = tape_ident_hash(low, high, length) & idents->mask & ~1u;
     TapeSlot* result = NULL;
     bool searching = true;
     while (searching)
@@ -612,9 +645,9 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
 static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
 {
     uint32_t id = 0;
-    if (length <= 4096u)
+    if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX)
     {
-        uint8_t padded[4096 + 16];
+        uint8_t padded[BUSTER_TAPE_IDENT_LENGTH_MAX + 16];
         memcpy(padded, text, length);
         memset(padded + length, 0, 16);
         const TapeSlot* const slot = tape_intern_slot(idents, padded, length);
@@ -668,7 +701,8 @@ typedef enum TapeNumberType
     TAPE_NUMBER_ULLONG,
     TAPE_NUMBER_FLOAT,     // bits: the float's, in the low 32
     TAPE_NUMBER_DOUBLE,    // bits: the double's
-    TAPE_NUMBER_LDOUBLE    // bits: the value as a double's; its spelling is at `text` for a consumer that wants every bit
+    TAPE_NUMBER_LDOUBLE,   // bits: the value as a double's; its spelling is at `text` for a consumer that wants every bit
+    TAPE_NUMBER_FLOAT16    // a _Float16 constant (f16): bits the value as a double's, which holds every _Float16 value
 } TapeNumberType;
 
 typedef struct TapeNumber TapeNumber;
