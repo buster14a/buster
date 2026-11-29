@@ -7821,8 +7821,8 @@ static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
             }
             uint32_t newlines = 0;
             const bool stays = line_end < limit && line_end - at <= BUSTER_FMACRO_UNREAD_BYTES &&
-                               (text_end == at || (pp->in_predefines ? fast_pp_define_text_stays(scan, text, at, text_end, is_func, false, &newlines) :
-                                                                       fast_pp_define_text_stays(scan, text, at, text_end, is_func, true, &newlines)));
+                               (pp->in_predefines ? fast_pp_define_text_stays(scan, text, at, text_end, is_func, false, &newlines) :
+                                                    fast_pp_define_text_stays(scan, text, at, text_end, is_func, true, &newlines));
             uint64_t k0 = 0;
             uint64_t k1 = 0;
             fast_ident_key_text(name, length, &k0, &k1);
@@ -7838,12 +7838,9 @@ static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
                     twice = (uint32_t)(index[slot] >> 32) == tag && memcmp(other - length, name, length) == 0 && (fast_char_class[other[-(ptrdiff_t)length - 1]] & 1u) == 0;
                     slot = twice ? slot : (slot + 1u) & mask;
                 }
-                if (twice)
-                {
-                    // The name's first definition is bound here, and this one is the reader's, which compares the two.
-                    (void)fast_ident_intern(&pp->idents, name, length);
-                }
-                else if (pp->waiting_count * 8u < pp->waiting_slots * 5u || fast_pp_waiting_grow(pp))
+                // (A name that waits already: this line is the reader's, whose look at the name binds the first
+                // definition, and which compares the two.)
+                if (!twice && (pp->waiting_count * 8u < pp->waiting_slots * 5u || fast_pp_waiting_grow(pp)))
                 {
                     mask = pp->waiting_slots - 1u;
                     slot = tag & mask;
@@ -7908,8 +7905,11 @@ static __attribute__((noinline)) bool fast_pp_definition_binds(FastIdentTable* t
 // The tokens a condition's line may have for fast_pp_if_plain.
 #define BUSTER_FIF_TOKENS 62u
 
-// A one-character punctuator of a condition's line, by its byte: its token's kind, and the kind of the two-character
-// one that the same byte twice, or the byte and '=', make. 0: no operator of a condition (and "++", "--", "=" alone).
+// A one-character punctuator of a condition's line, by its byte: its token's kind (0: no operator of a condition, as
+// '=' alone), the kind of the two-character token that the byte and '=' make (0: none a condition has), and what the
+// same byte twice is: a token's kind, 0 for two tokens of one character, or BUSTER_FIF_REFUSED for a token no
+// condition has ("++", "--").
+#define BUSTER_FIF_REFUSED 0xffu
 typedef struct FastIfOperator FastIfOperator;
 struct FastIfOperator
 {
@@ -7923,8 +7923,8 @@ static const FastIfOperator fast_if_operators[128] = {
     [')'] = { FTOK_RPAREN, 0, 0 },
     ['!'] = { FTOK_BANG, 0, FTOK_NE },
     ['~'] = { FTOK_TILDE, 0, 0 },
-    ['+'] = { FTOK_PLUS, 0, 0 },
-    ['-'] = { FTOK_MINUS, 0, 0 },
+    ['+'] = { FTOK_PLUS, BUSTER_FIF_REFUSED, 0 },
+    ['-'] = { FTOK_MINUS, BUSTER_FIF_REFUSED, 0 },
     ['*'] = { FTOK_STAR, 0, 0 },
     ['%'] = { FTOK_PERCENT, 0, 0 },
     ['<'] = { FTOK_LT, FTOK_LSHIFT, FTOK_LE },
@@ -7969,14 +7969,18 @@ static inline bool fast_pp_definition_waits(const FastPP* pp, uint64_t hash, con
 //     integer (a macro that waits is bound and read for it);
 //   - an integer: fast_lex_number's token.
 // A condition that is a chain of operands, '!', "&&" and "||" is its value as the tokens come; any other is
-// fast_pp_eval_if_expr's, of the tokens. A comment that ends in the line is passed. False, with f's position as it
-// was, where the line holds anything else, which the reader's line decides: a function-like macro or one of another
-// body, a builtin's name, a character constant, a line splice, a comment that goes on, a punctuator that is no
-// condition's, more tokens than BUSTER_FIF_TOKENS, a line in the file's tail. True where the direct path left meanwhile.
+// fast_pp_eval_if_expr's, of the tokens. A comment that ends in the line is passed, and so is a line splice that a
+// blank keeps from joining two tokens. False, with f's position as it was, where the line holds anything else, which
+// the reader's line decides: a function-like macro or one of another body, a builtin's name, a character constant,
+// any other backslash, a comment that goes on, a punctuator that is no condition's, more tokens than
+// BUSTER_FIF_TOKENS, a line in the file's last 24 bytes. True where the direct path left meanwhile.
 static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
 {
-    const uint8_t* const limit = f->base + f->tail_at;
+    // (The line's bytes are read a name's sixteen at most at a time: any place but the file's last 24 bytes, its
+    // tail's too, whose lines no window reads.)
+    const uint8_t* const limit = f->end - f->base > 24 ? f->end - 24 : f->base;
     const uint8_t* p = f->ptr;
+    uint32_t spliced = 0;
     FastTok toks[BUSTER_FIF_TOKENS + 2u];
     uint32_t count = 0;
     bool plain = true;
@@ -8083,6 +8087,15 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
                 }
             }
         }
+        else if (c == '\\')
+        {
+            // A line splice between two tokens, a blank on one of its sides (with none, the bytes before and after it
+            // may be one token's): the line goes on.
+            const uint32_t skip = p[1] == '\n' ? 2u : p[1] == '\r' && p[2] == '\n' ? 3u : 0u;
+            plain = skip != 0 && (p[-1] == ' ' || p[-1] == '\t' || p[skip] == ' ' || p[skip] == '\t');
+            p += skip;
+            spliced += 1u;
+        }
         else if (c >= '0' && c <= '9')
         {
             const FastLexed lexed = fast_lex_number(pp, p, f->end, 0);
@@ -8129,9 +8142,10 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
             const FastIfOperator op = fast_if_operators[c];
             const uint8_t next = p[1];
             const bool other = (c == '<' && (next == ':' || next == '%')) || (c == '%' && (next == ':' || next == '>')) || ((c == ':' || c == '-') && next == '>');
-            const uint8_t kind = next == c ? op.twice : next == '=' ? op.equals : other ? 0u : op.one;
-            const uint32_t length = next == c || next == '=' ? 2u : 1u;
-            plain = kind != 0 && !(length == 2u && p[2] == '=');
+            const bool twice = next == c && op.twice != 0;
+            const uint8_t kind = twice ? op.twice : next == '=' ? op.equals : other ? 0u : op.one;
+            const uint32_t length = twice || next == '=' ? 2u : 1u;
+            plain = kind != 0 && kind != BUSTER_FIF_REFUSED && !(length == 2u && p[2] == '=');
             // The chain's operators: a '!' before an operand, "&&" and "||" after one.
             if (kind == FTOK_BANG && due)
             {
@@ -8167,7 +8181,7 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
     if (read)
     {
         f->ptr = p + 1;
-        f->line += 1u;
+        f->line += 1u + spliced;
         f->at_bol = true;
         *out_value = chain && !due ? (any | all) != 0 : fast_pp_eval_if_expr(pp, toks, count);
     }

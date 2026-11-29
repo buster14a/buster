@@ -2053,7 +2053,27 @@ static bool c_direct_test_directive_lines(void)
         { "", "#define A 1\n#define B A\n#define C B\n#if C == 1\n111\n#endif\n#if true\n112\n#endif\n#if 18446744073709551615U > 4294967296 && 4294967296 > 0\n113\n#endif\n",
           false, false, 2, { FTOK_INT_LIT, FTOK_INT_LIT }, { 111, 113 } },
         { "", "#if true\n121\n#endif\n", true, false, 1, { FTOK_INT_LIT }, { 121 } },
+        // A condition over several lines: a splice that a blank keeps from joining two tokens is passed, and the lines
+        // count (one with no blank about it is the reader's, which may join what stands on its two sides).
+        { "", "#define A 1\n#if defined(A) && \\\n    !defined(B) \\\n && A\n151\n#endif\n#if defined(A) &&\\\n A \\\n== 1\na = __LINE__;\n#endif\n",
+          false, false, 5, { FTOK_INT_LIT, FTOK_IDENT, FTOK_ASSIGN, FTOK_INT_LIT, FTOK_SEMI }, { 151, 0, 0, 10 } },
+        { "", "#if 1 \\\r\n + 1 == 2\r\n161\r\n#endif\r\n", false, false, 1, { FTOK_INT_LIT }, { 161 } },
+        // A one-character operator twice is two tokens: parentheses, '!', '~'; "--" is one, which no condition has.
+        { "", "#define A 1\n#if ((defined(A)) && (!!A)) && !!A && ~~1 == 1 && - -1 == 1 && !(!!0)\n141\n#endif\n#if ((1))\n142\n#endif\n", false, false, 2,
+          { FTOK_INT_LIT, FTOK_INT_LIT }, { 141, 142 } },
+        { "", "#if 2 --1\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        // What the line's reader decides: a name that only starts as `defined` does, a builtin's, a macro of more
+        // tokens than one, a function-like macro's call, a line comment that a splice carries on.
+        { "", "#define defines 1\n#define N 1 + 1\n#define G() 3\n#if defines == 1 && N == 2 && G() == 3 && __LINE__\n131\n#endif\n#if 1 // c \\\n + 1\n132\n#endif\n", false,
+          false, 2, { FTOK_INT_LIT, FTOK_INT_LIT }, { 131, 132 } },
         // What the full pipeline diagnoses in a condition leaves.
+        { "", "#define defines 1\n#define ZERO 0\n#if defines ZERO\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#define A 1\n#if defined(A x\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1.0 + 1\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 4 /\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 &&\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if !\n#endif\n", false, true, 0, { 0 }, { 0 } },
+        { "", "#if 1 0\n#endif\n", false, true, 0, { 0 }, { 0 } },
         { "", "#if\n#endif\n", false, true, 0, { 0 }, { 0 } },
         { "", "#if 1 +\n#endif\n", false, true, 0, { 0 }, { 0 } },
         { "", "#if (1\n#endif\n", false, true, 0, { 0 }, { 0 } },
