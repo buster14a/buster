@@ -1473,6 +1473,63 @@ static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_
     return check_literal_strings_decode(parts, count, c23, true, true, output);
 }
 
+// Clang retains an unevaluated literal after a plain \x without digits, with a zero byte in its value. The spelling
+// still supplies the error. Repair a private view only on this cold decoding path; an evaluated literal keeps the
+// ordinary refusal. Replacing the x by 0 cannot consume another octal digit: the following byte was not hexadecimal.
+static __attribute__((noinline, cold)) CheckStringLiteral check_literal_strings_unevaluated(const CheckStringPart* parts, uint32_t count, bool c23, Arena* scratch, Arena* output, bool* recovered)
+{
+    CheckStringLiteral result = { 0 };
+    CheckStringPart* repaired = count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, CheckStringPart, count) : NULL;
+    bool valid = parts != NULL && repaired != NULL;
+    bool changed = false;
+    result.resource = parts != NULL && count != 0 && repaired == NULL;
+    for (uint32_t part = 0; valid && part < count; part += 1)
+    {
+        repaired[part] = parts[part];
+        check_literal_unevaluated_parts(repaired + part, 1);
+        const CheckStringSpan span = check_literal_string_span(repaired + part);
+        const uint8_t* bytes = repaired[part].bytes;
+        const uint32_t length = repaired[part].length;
+        uint8_t* copy = NULL;
+        valid = span.valid;
+        uint32_t at = span.raw ? span.end : span.begin;
+        while (valid && at < span.end)
+        {
+            const uint8_t* slash = memchr(bytes + at, '\\', span.end - at);
+            const uint32_t escape = slash != NULL ? (uint32_t)(slash - bytes) : span.end;
+            const uint32_t remaining = span.end - escape;
+            const bool empty = remaining >= 2 && bytes[escape + 1] == 'x' &&
+                               (remaining == 2 || (bytes[escape + 2] != '{' && check_literal_digit(bytes[escape + 2]) >= 16));
+            if (empty && copy == NULL)
+            {
+                copy = arena_push(scratch, length, 1);
+                valid = copy != NULL;
+                result.resource |= !valid;
+                if (valid)
+                {
+                    memcpy(copy, bytes, length);
+                    repaired[part].bytes = copy;
+                }
+            }
+            if (valid && empty)
+            {
+                copy[escape + 1] = '0';
+                changed = true;
+            }
+            at = remaining >= 2 ? escape + 2 : span.end;
+        }
+    }
+    if (valid)
+    {
+        result = check_literal_strings_extended(repaired, count, c23, output);
+    }
+    if (recovered != NULL)
+    {
+        *recovered = changed;
+    }
+    return result;
+}
+
 // check_literal_strings_by with the host's decoder: its blocks on a vector host (#1388).
 static CheckStringLiteral check_literal_strings(const CheckStringPart* parts, uint32_t count, bool c23, Arena* output)
 {

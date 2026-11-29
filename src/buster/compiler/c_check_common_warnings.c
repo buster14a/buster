@@ -1760,18 +1760,27 @@ typedef struct CheckCommonEmission
 
 // Whether `token` is in the subtree of `root`, whose node depth is `depth`: its parent chain reaches `root` before a token
 // shallower than `root`, which a parent is never deeper than, so that the chain's tokens past it can't be `root` either.
-static bool check_common_token_below(const Parser* parser, uint32_t token, uint32_t root, uint32_t depth)
+static bool check_common_token_below_counted(const Parser* parser, uint32_t token, uint32_t root, uint32_t depth, uint64_t* counted)
 {
     const uint32_t count = parser->tokens.count;
     uint32_t node = token;
     bool result = false;
     for (uint32_t steps = 0; node < count && steps < count && parser->tree.depths[node] >= depth; steps += 1)
     {
+        if (counted != NULL)
+        {
+            *counted += 1;
+        }
         const uint32_t parent = parser->tree.parents[node];
         result = node == root;
         node = result || parent == node ? BUSTER_CHECK_NONE : parent;
     }
     return result;
+}
+
+static bool check_common_token_below(const Parser* parser, uint32_t token, uint32_t root, uint32_t depth)
+{
+    return check_common_token_below_counted(parser, token, root, depth, NULL);
 }
 
 // check_common_subtree_start for the emission's queries (a comma's operands'): a subtree is a run of tokens, so the tokens
@@ -9857,19 +9866,59 @@ struct CheckCommonRootOrder
 // is marked BUSTER_CHECK_EMITTED_DISPLACED, which the roots' order skips, and its statement expression and the nodes up to its
 // enclosing root reach the arithmetic scan. Their count, as keys of the statement expression's node and the root (a displaced
 // one's operand, the place check_common_displaced_roots gives it, so that its order among the statements is the same),
-// sorted, in `*sorted`. The reader's list of statement expressions finds them, and each one's walk back over its own nodes,
-// a parse-tree climb each, is scalar: it visits no node outside a statement expression but the one it stops at, so that a
-// unit with few pays for their nodes alone.
+// sorted, in `*sorted`. The two existing sort buffers first hold memoized enclosing roots and consumed runs. A run is
+// skipped only after its owning region's brace is proved below the current brace; a sibling or a discontiguous graph
+// token therefore cannot hide the first outside node. Once a region has proved its complete run, its links are compressed
+// to that boundary. The original assigning value is kept separately, so an outer region never steals an inner root.
+typedef struct CheckCommonInnerWork CheckCommonInnerWork;
+struct CheckCommonInnerWork
+{
+    uint64_t parents;
+    uint64_t tokens;
+    uint64_t nodes;
+    uint64_t skips;
+    uint64_t compressions;
+};
+
+// Low half: the enclosing graph root, or NONE until visited. High half: the next node in a consumed run, encoded as
+// node + 1 (zero at the graph's beginning). The graph's validated parents always follow their children.
+static uint32_t check_common_inner_enclosing(const uint32_t* parents, uint32_t nodes, uint32_t value, uint64_t* temporary, CheckCommonInnerWork* work)
+{
+    uint32_t root = value;
+    while ((uint32_t)temporary[root] == BUSTER_CHECK_NONE && parents[root] < nodes)
+    {
+        root = parents[root];
+        if (work != NULL)
+        {
+            work->parents += 1;
+        }
+    }
+    root = (uint32_t)temporary[root] != BUSTER_CHECK_NONE ? (uint32_t)temporary[root] : root;
+    for (uint32_t at = value; at < nodes && (uint32_t)temporary[at] == BUSTER_CHECK_NONE;)
+    {
+        temporary[at] = (temporary[at] & UINT64_C(0xffffffff00000000)) | root;
+        at = parents[at];
+        if (work != NULL)
+        {
+            work->parents += 1;
+        }
+    }
+    return root;
+}
+
 static uint32_t check_common_inner_roots(const Parser* parser, const CheckInput* input, const CheckStream* stream, const uint32_t* parents,
                                          const uint8_t* evaluated, uint8_t* reach, uint8_t* emitted, uint64_t* items, uint64_t* temporary,
-                                         uint64_t** sorted)
+                                         uint64_t** sorted, CheckCommonInnerWork* work)
 {
     const CheckGraph* graph = &input->graph;
     const uint32_t tokens = parser->tokens.count;
+    const uint32_t nodes = graph->count;
+    const uint32_t regions = parser->tree.depths != NULL && input->token_nodes != NULL ? input->region_count : 0;
     uint32_t count = 0;
+    bool prepared = false;
     // The reader's statement expressions (CheckInput.regions), each opened before those it holds: backwards, inner ones come
     // first, so that a root is its innermost one's. A unit without one reads nothing.
-    for (uint32_t region = parser->tree.depths != NULL && input->token_nodes != NULL ? input->region_count : 0; region-- > 0;)
+    for (uint32_t region = regions; region-- > 0;)
     {
         // The statement expression's node, its `)`'s, and its block's `}`, which that `)` closes right after.
         const uint32_t close = input->regions[region].closing;
@@ -9877,24 +9926,62 @@ static uint32_t check_common_inner_roots(const Parser* parser, const CheckInput*
         const uint32_t brace = close != 0 && close < tokens ? close - 1 : BUSTER_CHECK_NONE;
         const bool statement = value < graph->count && graph->ops[value] == CHECK_OP_STATEMENT_VALUE && brace < tokens &&
                                parser->tree.roles[brace] == PARSE_ROLE_CLOSE_BLOCK && evaluated[value] != 0;
-        uint32_t enclosing = value;
-        for (uint32_t steps = 0; statement && parents[enclosing] < graph->count && steps < graph->count; steps += 1)
+        if (statement && !prepared)
         {
-            enclosing = parents[enclosing];
+            // items[node]: original assigning statement value in the low half (NONE for no assigned root), and the owner
+            // of its current skip run in the high half (NONE for none). Both buffers are free until the final sort.
+            // A unit with only unevaluated statement expressions touches neither buffer.
+            memset(items, 0xff, (uint64_t)nodes * sizeof(uint64_t));
+            memset(temporary, 0xff, (uint64_t)nodes * sizeof(uint64_t));
+            prepared = true;
         }
+        const uint32_t enclosing = statement ? check_common_inner_enclosing(parents, nodes, value, temporary, work) : value;
         if (statement && evaluated[enclosing] != 0 &&
             stream->diagnostics[enclosing] == CHECK_DIAG_NONE)
         {
             // Its statements' nodes come just before its own, their tokens under its `}`: the walk back from it stops at the
             // first node outside, so that it visits its own nodes alone, and a unit's statement expressions their own.
             const uint32_t depth = parser->tree.depths[brace];
-            for (uint32_t node = value; node-- > 0 && check_common_token_below(parser, graph->tokens[node], brace, depth);)
+            uint32_t next = value;
+            while (next != 0)
             {
+                const uint32_t node = next - 1;
+                const uint32_t owner = (uint32_t)(items[node] >> 32);
+                const uint32_t owned_brace = owner < regions ? input->regions[owner].closing - 1 : BUSTER_CHECK_NONE;
+                uint64_t* const token_steps = work != NULL ? &work->tokens : NULL;
+                const bool skip = owner < regions && check_common_token_below_counted(parser, owned_brace, brace, depth, token_steps);
+                const bool inside = skip || check_common_token_below_counted(parser, graph->tokens[node], brace, depth, token_steps);
+                if (work != NULL)
+                {
+                    work->nodes += 1;
+                    work->skips += skip;
+                }
+                if (!inside)
+                {
+                    break;
+                }
+                const uint32_t predecessor = skip ? (uint32_t)(temporary[node] >> 32) : node;
                 if (parents[node] == BUSTER_CHECK_NONE && (emitted[node] & BUSTER_CHECK_EMITTED_DISPLACED) == 0)
                 {
-                    const uint32_t place = check_common_displaced_root(parser, graph, parents, node) ? graph->operand0[node] : node;
                     emitted[node] |= BUSTER_CHECK_EMITTED_DISPLACED;
-                    items[count++] = (uint64_t)value << 32 | place;
+                    items[node] = (items[node] & UINT64_C(0xffffffff00000000)) | value;
+                }
+                // Only this proved-inside segment joins the new run. The predecessor itself remains untested, even if
+                // another region consumed it, until the next iteration checks its owner or its actual source token.
+                items[node] = ((uint64_t)region << 32) | (uint32_t)items[node];
+                temporary[node] = ((uint64_t)predecessor << 32) | (uint32_t)temporary[node];
+                next = predecessor;
+            }
+            const uint32_t boundary = next;
+            for (uint32_t at = value; at != boundary;)
+            {
+                const uint32_t node = at - 1;
+                const uint32_t predecessor = (uint32_t)(temporary[node] >> 32);
+                temporary[node] = ((uint64_t)boundary << 32) | (uint32_t)temporary[node];
+                at = predecessor;
+                if (work != NULL)
+                {
+                    work->compressions += 1;
                 }
             }
             for (uint32_t at = value; at < graph->count && (reach[at] & BUSTER_CHECK_REACH_ARITHMETIC) == 0; at = parents[at])
@@ -9903,8 +9990,19 @@ static uint32_t check_common_inner_roots(const Parser* parser, const CheckInput*
             }
         }
     }
+    // Each region originally appended its roots in descending node order. A stable sort by assigning value preserves
+    // exactly that order when the assigned roots are compacted in descending order too. No graph-token order is assumed.
+    for (uint32_t node = prepared ? nodes : 0; node-- > 0;)
+    {
+        const uint32_t owner = (uint32_t)items[node];
+        if (owner != BUSTER_CHECK_NONE)
+        {
+            const uint32_t place = check_common_displaced_root(parser, graph, parents, node) ? graph->operand0[node] : node;
+            temporary[count++] = (uint64_t)owner << 32 | place;
+        }
+    }
     const uint32_t varying = graph->count != 0 ? UINT32_MAX >> __builtin_clz(graph->count) : 0;
-    *sorted = count != 0 ? c_bindings_sort(items, temporary, count, varying) : items;
+    *sorted = count != 0 ? c_bindings_sort(temporary, items, count, varying) : items;
     return count;
 }
 
@@ -10329,7 +10427,7 @@ static void check_common_graph_warnings(const Parser* parser, Preprocessor* pp, 
         }
         uint64_t* inner_sorted = inner;
         emission.inner_count = inner_temporary != NULL ? check_common_inner_roots(parser, input, stream, facts->parents, facts->evaluated, facts->reach, emitted,
-                                                                                   inner, inner_temporary, &inner_sorted) : 0;
+                                                                                   inner, inner_temporary, &inner_sorted, NULL) : 0;
         emission.inner = inner_sorted;
         const uint32_t displaced_count = displaced_temporary != NULL ?
                                          check_common_displaced_roots(parser, input, parents, emitted, displaced, displaced_temporary, &displaced_sorted) : 0;

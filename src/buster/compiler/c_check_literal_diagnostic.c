@@ -692,8 +692,9 @@ static uint32_t check_literal_unevaluated_escape(const uint8_t* bytes, uint32_t 
 
 // The diagnostics of the escape sequences of the string literal `bytes` (its spelling after translation phases 1 and 2,
 // with its prefix and quotes), into `output` (room for BUSTER_CHECK_ESCAPE_DIAGNOSTICS(length) of them, or null to count
-// them alone), as an unevaluated string literal's: their count, 0 where clang takes the literal there. `*had_error` is
-// the literal's error state (check_literal_unevaluated_escape), false before its first token, carried from token to
+// them alone), as an unevaluated string literal's. A plain \x without digits reports an error without refusing the
+// literal; use `*had_error`, not the diagnostic count, to decide refusal. It is the literal's error state
+// (check_literal_unevaluated_escape), false before its first token, carried from token to
 // token. Its backslashes are found with memchr (libc's vector search); only an escape sequence's own bytes are read one
 // at a time. Its callers' strings are an attribute's arguments', a static assertion's message and a #line directive's
 // file name: short and few, a cold path of no vector twin. `c23`: whether the unit's standard is C23's, which takes a universal
@@ -703,7 +704,8 @@ static uint32_t check_literal_unevaluated_escape(const uint8_t* bytes, uint32_t 
 static uint32_t check_literal_unevaluated_escapes(const uint8_t* bytes, uint32_t length, bool c23, bool pedantic, CheckEscapeDiagnostic* output, bool* had_error)
 {
     const uint8_t* quote = length != 0 ? memchr(bytes, '"', length) : NULL;
-    const uint32_t begin = quote != NULL ? (uint32_t)(quote - bytes) + 1 : length;
+    const bool raw = quote != NULL && quote > bytes && quote[-1] == 'R';
+    const uint32_t begin = quote != NULL && !raw ? (uint32_t)(quote - bytes) + 1 : length;
     const uint32_t end = length > begin && bytes[length - 1] == '"' ? length - 1 : length;
     uint32_t count = 0;
     uint32_t at = begin;

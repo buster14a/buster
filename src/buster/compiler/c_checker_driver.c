@@ -225,7 +225,8 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_PRAGMA_SEMANTICS: result = "unsupported semantic pragma"; break;
         case CHECK_INPUT_FP_EVAL_USE: result = "'__FLT_EVAL_METHOD__' cannot be expanded inside a scope containing '#pragma clang fp eval_method'"; break;
         case CHECK_INPUT_FP_EVAL_TYPE: result = "type is set according to the default eval method for the translation unit"; break;
-        case CHECK_INPUT_UNEVALUATED_ESCAPE: result = "invalid escape sequence in an unevaluated string literal"; break;
+        case CHECK_INPUT_UNEVALUATED_ESCAPE:
+        case CHECK_INPUT_UNEVALUATED_KEPT: result = "invalid escape sequence in an unevaluated string literal"; break;
         case CHECK_INPUT_MUSTTAIL_ARGUMENTS: result = "'musttail' attribute takes no arguments"; break;
         case CHECK_INPUT_MUSTTAIL_DECLARATION: result = "'musttail' attribute cannot be applied to a declaration"; break;
         case CHECK_INPUT_MUSTTAIL_STATEMENT: result = "'musttail' attribute only applies to return statements"; break;
@@ -1502,7 +1503,8 @@ static void check_driver_unevaluated_prefixes(const Parser* parser, Preprocessor
 // The escape sequences' diagnostics of an unevaluated string literal's tokens from `first` to `end` (#147), each at its
 // escape's backslash, in clang's order, published where `publication` puts them: an unknown escape's
 // -Wunknown-escape-sequence warning as the warning options and `input`'s pragmas map it, then the errors
-// (check_literal_unevaluated_escapes). The tokens before `first` have no escape clang refuses: none set its error state.
+// (check_literal_unevaluated_escapes). Replay preceding concatenated tokens too: they can have extension warnings even
+// though none set the literal's error state.
 static void check_driver_escapes(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t first, uint32_t end, uint32_t publication, Arena* scratch)
 {
     // Clang's unevaluated string literal warns of each token's encoding prefix first (#1447), its tokens before `first`
@@ -1514,7 +1516,7 @@ static void check_driver_escapes(const Parser* parser, Preprocessor* pp, const C
     }
     check_driver_unevaluated_prefixes(parser, pp, input, begin, end, publication, scratch);
     bool had_error = false;
-    for (uint32_t token = first; token < end && token < parser->tokens.count && !pp->fatal; token += 1)
+    for (uint32_t token = begin; token < end && token < parser->tokens.count && !pp->fatal; token += 1)
     {
         const uint64_t mark = scratch->length;
         const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
@@ -1664,24 +1666,26 @@ static bool check_driver_unparsed_escapes(const Parser* parser, Preprocessor* pp
     {
         strings = kinds[token] == PARSE_KIND_STRING;
     }
-    uint32_t refused = end;
-    for (uint32_t token = first; strings && refused == end && token < end; token += 1)
+    uint32_t diagnosed = end;
+    bool refused = false;
+    for (uint32_t token = first; strings && !refused && token < end; token += 1)
     {
         const uint64_t mark = scratch->length;
         const String8 spelling = check_warning_string_spelling(parser, pp, token, scratch);
-        bool had_error = false;
-        refused = spelling.length != 0 && check_literal_unevaluated_escapes((const uint8_t*)spelling.pointer, (uint32_t)spelling.length, pp->options.language.standard >= 2023, false, NULL, &had_error) != 0 ? token : end;
+        const uint32_t diagnostics = spelling.length != 0 ? check_literal_unevaluated_escapes((const uint8_t*)spelling.pointer, (uint32_t)spelling.length,
+                                                                                              pp->options.language.standard >= 2023, false, NULL, &refused) : 0;
+        diagnosed = diagnosed == end && diagnostics != 0 ? token : diagnosed;
         arena_pop_to(scratch, mark);
     }
-    if (refused != end)
+    if (diagnosed != end)
     {
-        check_driver_escapes(parser, pp, input, refused, end, parse_source_index(&parser->tokens, refused), scratch);
+        check_driver_escapes(parser, pp, input, diagnosed, end, parse_source_index(&parser->tokens, diagnosed), scratch);
     }
     else if (strings)
     {
         check_driver_unevaluated_prefixes(parser, pp, input, first, end, parse_source_index(&parser->tokens, first), scratch);
     }
-    return refused != end;
+    return refused;
 }
 
 // An attribute's arguments in parentheses, from the `(` at `k`, split at their top-level commas, as
@@ -3188,9 +3192,9 @@ static bool check_driver_in_body(const Parser* parser, uint32_t token)
 
 // Whether a recovered report is one whose declaration stays valid (#1835): a dropped attribute's
 // (check_input_attribute_recoverable, and an undeclared name's in its argument, CheckInputReport.attribute_name), a
-// dropped specifier's (check_input_specifiers_recover) or a misplaced attribute list's that the tag's declaration reads
-// past (#2468: `struct U [[gnu::aligned(8)]] { … }`), whose declaration a later constant may read. A rejected unit's
-// rounds read past it (check_driver_rejected_common).
+// dropped specifier's (check_input_specifiers_recover), a kept unevaluated literal's escape, or a misplaced attribute
+// list's that the tag's declaration reads past (#2468: `struct U [[gnu::aligned(8)]] { … }`), whose declaration a later
+// constant may read. A rejected unit's rounds read past it (check_driver_rejected_common).
 static bool check_driver_report_keeps_valid(const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3198,7 +3202,8 @@ static bool check_driver_report_keeps_valid(const CheckInputReport* report)
                            message == CHECK_INPUT_SPECIFIER_COMPLEX;
     const bool list = message == CHECK_INPUT_ATTRIBUTE_LIST_PLACE;
     const bool name = message == CHECK_INPUT_UNDECLARED && report->attribute_name;
-    return report->recovered && (specifier || list || name || check_input_attribute_recoverable(report));
+    const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT;
+    return report->recovered && (specifier || list || name || literal || check_input_attribute_recoverable(report));
 }
 
 // Whether `token` is inside a declarator's parameter list: an enclosing `(`, matched backward over the tokens, is one the
@@ -3224,7 +3229,8 @@ static bool check_driver_in_parameters(const Parser* parser, uint32_t token)
 // body's scope before it handles the definition's declarator (ActOnStartOfFunctionDef: its own attributes, its
 // redeclaration), whose errors then keep the body's unused variables quiet; but what it gives as it parses, before that
 // (#1835), doesn't count: a specifier's (DeclSpec::Finish), a parameter's attributes' (ActOnParamDeclarator), and an
-// attribute's argument that must be a string literal (the parser's err_expected_string_literal). Nor does a jump's
+// attribute's argument that must be a string literal (the parser's err_expected_string_literal), or an unevaluated
+// literal's escape diagnostic. Such a parser error inside the body still counts in that body's scope. Nor does a jump's
 // (#1942): clang's JumpScopeChecker runs in ActOnFinishFunctionBody, once the body's scopes have closed.
 static bool check_driver_error_scoped(const Parser* parser, const CheckInput* input, const CheckInputReport* report)
 {
@@ -3232,9 +3238,10 @@ static bool check_driver_error_scoped(const Parser* parser, const CheckInput* in
     const bool specifier = message == CHECK_INPUT_SPECIFIER_COMBINE || message == CHECK_INPUT_SPECIFIER_SIGN || message == CHECK_INPUT_SPECIFIER_WIDTH ||
                            message == CHECK_INPUT_SPECIFIER_COMPLEX;
     const bool attribute = check_input_attribute_recoverable(report);
+    const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT || message == CHECK_INPUT_UNEVALUATED_ESCAPE;
     const bool parsed = message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT ||
                         (message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_STRING_LITERAL);
-    const bool early = report->recovered && (specifier || (attribute && (parsed || check_driver_in_parameters(parser, report->token))));
+    const bool early = report->recovered && (specifier || literal || (attribute && (parsed || check_driver_in_parameters(parser, report->token))));
     const bool jump = message == CHECK_INPUT_JUMP_GOTO || message == CHECK_INPUT_JUMP_SWITCH || message == CHECK_INPUT_JUMP_INDIRECT ||
                       message == CHECK_INPUT_JUMP_ASM;
     return !jump && (!early || check_driver_in_body(parser, report->token));
@@ -6115,7 +6122,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // joined, with its note at the attribute ("from 'diagnose_if' attribute on 'f':") or at the
                             // function's declaration ("candidate disabled: M"); the function named by its declaration's name.
                             const CheckInputReport* report = input->reports + index;
-                            const String8 message = report->detail != 0 ? check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            const String8 value = report->detail != 0 ? check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            const String8 message = check_warning_message_nuls(value, scratch);
                             const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && report->value < count ? (uint32_t)report->value : token;
                             const uint32_t function = parser->tokens.names[named];
                             const String8 function_name = { .pointer = (char*)intern_bytes(pp->table, function), .length = intern_length(pp->table, function) };
@@ -6156,7 +6164,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // A use of what an unavailable attribute marks (#147, check_input_deprecated_uses): its name, the
                             // attribute's message, and the note at it.
                             const CheckInputReport* report = input->reports + index;
-                            const String8 message = report->detail != 0 ? check_warning_string_text(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            const String8 message = report->detail != 0 ? check_warning_attribute_message(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
                             // The names are the tokens' (the note's its declaration's: an enumerator's enum's where the enum
                             // marks it), or at an anonymous tag's keyword its type's spelling, with its quotes.
                             const bool typed = input->declared_types != NULL;
@@ -7000,7 +7008,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                         label == CHECK_INPUT_LABEL_REDEFINITION ? "redefinition of label '%.*s'" : "reference to '%.*s' is ambiguous",
                                                         (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
                         }
-                        else if (phase == 0 && input->reports[index].message == CHECK_INPUT_UNEVALUATED_ESCAPE && token < count)
+                        else if (phase == 0 && (input->reports[index].message == CHECK_INPUT_UNEVALUATED_ESCAPE ||
+                                               input->reports[index].message == CHECK_INPUT_UNEVALUATED_KEPT) && token < count)
                         {
                             // An unevaluated string literal's escape sequences (#147): each one's diagnostics, at its backslash.
                             check_driver_unevaluated_escapes(parser, pp, input, input->reports + index, publication, scratch);
@@ -13117,8 +13126,10 @@ static void check_driver_suppress_argument(const Parser* view, ParseDiagnostic* 
             uint8_t* buffer = arena_push(scratch, capacity, 1);
             const uint8_t* bytes = NULL;
             const uint32_t length = buffer != NULL ? pp_spelling(pp, pp->output.kinds[source], pp->output.values[source], pp->output.locations[source], buffer, &bytes) : 0;
-            bool had_error = false;
-            refused = length != 0 && check_literal_unevaluated_escapes(bytes, length, view->language.standard >= 2023, false, NULL, &had_error) != 0;
+            if (length != 0)
+            {
+                (void)check_literal_unevaluated_escapes(bytes, length, view->language.standard >= 2023, false, NULL, &refused);
+            }
             arena_pop_to(scratch, mark);
         }
     }
@@ -14182,17 +14193,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     // failure, and the warning buffer outlives it for rendering.
                     CheckWarningBuffer initializer_warnings = { .arena = arena };
                     CheckWarningSet initializer_warning_keys = { .arena = arena };
-                    bool initializer_warning_storage = true;
-                    for (uint32_t i = 0; initializer_warning_storage && i < input.warning_events.count; i += 1)
-                    {
-                        const CheckWarningEvent* event = input.warning_events.events + i;
-                        const bool selected = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_UNDEFINED_INTERNAL && event->payload.first_type != 0;
-                        if (event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL || event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || selected)
-                        {
-                            const uint64_t key = (uint64_t)(selected ? CHECK_WARNING_EVENT_KIND_COUNT : event->kind) << 32 | ((uint64_t)event->token + 1);
-                            initializer_warning_storage = check_warning_set_add(&initializer_warning_keys, key);
-                        }
-                    }
+                    const bool initializer_warning_storage = check_initializers_warning_seed(&initializer_warning_keys, &input.warning_events);
                     if (!initializer_warning_storage)
                     {
                         initializers.status = CHECK_INIT_RESOURCE;

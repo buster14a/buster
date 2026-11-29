@@ -20,10 +20,21 @@
 #include <string.h>
 #include "host_isa.h"
 
-#define BUSTER_TIER1_ALLOCATE_MAX_INTERVALS (1u << 20)
+#define BUSTER_TIER1_ALLOCATE_MAX_INPUTS (1u << 20)
 #define BUSTER_TIER1_ALLOCATE_MAX_POSITIONS (1u << 24)
 #define BUSTER_TIER1_ALLOCATE_MAX_USES (1u << 24)
 #define BUSTER_TIER1_ALLOCATE_USE_EVENT 0x80000000u
+// A CFG value can have many disjoint live intervals (#2995), independently of the input rows above. Each
+// interval has two events and at most two fragments; a required use can add two fragments. The independent
+// certificate also gives each fragment and fixed range two events, whose links must fit uint32_t. This is the
+// tighter bound than the allocator's tagged interval ids (bits 1..30; bit 0 opens/closes and bit 31 marks a use).
+// Arena capacity still bounds the storage actually available.
+#define BUSTER_TIER1_ALLOCATE_MAX_INTERVALS ((UINT32_MAX - 4u * BUSTER_TIER1_ALLOCATE_MAX_USES - 2u * BUSTER_TIER1_ALLOCATE_MAX_INPUTS) / 6u)
+_Static_assert(BUSTER_TIER1_ALLOCATE_MAX_INTERVALS <= (BUSTER_TIER1_ALLOCATE_USE_EVENT >> 1), "interval ids fit below the use-event tag");
+_Static_assert(2ull * BUSTER_TIER1_ALLOCATE_MAX_INTERVALS + 2ull * BUSTER_TIER1_ALLOCATE_MAX_USES <= INT32_MAX, "fragment counts fit signed indices");
+_Static_assert(2ull * BUSTER_TIER1_ALLOCATE_MAX_INTERVALS + BUSTER_TIER1_ALLOCATE_MAX_USES + BUSTER_TIER1_ALLOCATE_MAX_INPUTS <= UINT32_MAX, "event counts fit their columns");
+_Static_assert(6ull * BUSTER_TIER1_ALLOCATE_MAX_INTERVALS + 4ull * BUSTER_TIER1_ALLOCATE_MAX_USES + 2ull * BUSTER_TIER1_ALLOCATE_MAX_INPUTS <= UINT32_MAX, "certificate events fit their links");
+_Static_assert(BUSTER_TIER1_ALLOCATE_MAX_USES + BUSTER_TIER1_ALLOCATE_MAX_INPUTS < BUSTER_TIER1_ALLOCATE_USE_EVENT, "use and clobber ids fit below their tag");
 // The register classes: general registers (bits 0 to 15), vector registers (0 to 31) and AVX-512's opmask registers
 // (#179: k0 to k7, bits 0 to 7). A class's registers are its own; nothing moves a value between classes.
 #define BUSTER_TIER1_ALLOCATE_CLASSES 3
@@ -187,13 +198,13 @@ static bool tier1_allocation_input_valid(const Tier1AllocationInput* input)
     bool valid = input != 0;
     if (valid)
     {
-        valid = input->count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && input->value_count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && input->position_count <= BUSTER_TIER1_ALLOCATE_MAX_POSITIONS && input->fixed.count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && input->use_count <= BUSTER_TIER1_ALLOCATE_MAX_USES;
+        valid = input->count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS && input->value_count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS && input->position_count <= BUSTER_TIER1_ALLOCATE_MAX_POSITIONS && input->fixed.count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS && input->use_count <= BUSTER_TIER1_ALLOCATE_MAX_USES;
         valid = valid && (input->registers[BUSTER_TIER1_ALLOCATE_GPR] & 0xffff0000u) == 0 && (input->registers[BUSTER_TIER1_ALLOCATE_MASK] & ~BUSTER_TIER1_ALLOCATE_MASK_REGISTERS) == 0;
         valid = valid && (input->count == 0 || (input->starts != 0 && input->ends != 0 && input->values != 0 && input->allowed_registers != 0 && input->classes != 0));
         valid = valid && (input->fixed.count == 0 || (input->fixed.starts != 0 && input->fixed.ends != 0 && input->fixed.registers != 0 && input->fixed.classes != 0));
         valid = valid && ((input->use_offsets == 0 && input->use_positions == 0 && input->use_count == 0) || (input->use_offsets != 0 && (input->use_count == 0 || input->use_positions != 0)));
         valid = valid && (input->use_required == 0 || input->use_offsets != 0);
-        valid = valid && (input->clobber_count == 0 || (input->clobbers != 0 && input->use_required != 0 && input->clobber_count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS));
+        valid = valid && (input->clobber_count == 0 || (input->clobbers != 0 && input->use_required != 0 && input->clobber_count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS));
         for (uint32_t k = 0; valid && k < input->clobber_count; k += 1)
         {
             valid = input->clobbers[k] < input->position_count && (k == 0 || input->clobbers[k - 1] <= input->clobbers[k]);
@@ -1687,7 +1698,7 @@ struct Tier1ResolvedMoves
 // The checks both forms share before any storage: the columns, the count and the output's room.
 static bool tier1_resolve_moves_accepts(const Tier1ParallelMoves* input, const Arena* arena, const Tier1ResolvedMoves* result)
 {
-    return input != 0 && arena != 0 && result != 0 && input->count <= BUSTER_TIER1_ALLOCATE_MAX_INTERVALS &&
+    return input != 0 && arena != 0 && result != 0 && input->count <= BUSTER_TIER1_ALLOCATE_MAX_INPUTS &&
         (input->count == 0 || (input->sources != 0 && input->destinations != 0));
 }
 
