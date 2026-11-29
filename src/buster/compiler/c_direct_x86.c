@@ -99,9 +99,10 @@ typedef enum FastSecId
 // A lane's sink, the object as written, and what the join between them needs (#3703, step 5)
 //
 // Whoever compiles, a function's body or the file scope between two bodies, writes into a sink (FastObj): code into
-// its text, data into its sections, relocations against its own symbols. What a sink took between two marks is a
-// fragment. The join (fast_cc_join, c_direct_cc.c) places a unit's fragments in the unit's order into the image
-// (FastImage), the object as it is written, and gives each what only that order decides:
+// its text, data into its sections, relocations against its own symbols. What a sink took between two cuts (FastCut)
+// is a fragment: one body, or all that one sink took of a unit in order. The join (fast_join, below; fast_cc_join,
+// c_direct_cc.c) places a unit's fragments in the unit's order into the image (FastImage), the object as it is
+// written, and gives each what only that order decides:
 //
 //   - .text: the image's text is parts of sinks' texts in order (FastTextPart), each at a 16-byte boundary, gathered
 //     when the object is written. No byte of code is copied, and a relocation's place, a jump table's targets and an
@@ -118,9 +119,9 @@ typedef enum FastSecId
 //     places the unit's first and gives the others its place.
 //
 // A sink is attached or its own. An attached sink's sections, relocations and unwind records are the image's own
-// buffers past what is joined: one lane that compiles a unit in order writes each byte where it stays, and the join
-// finds every distance zero. A sink of its own (a lane's among several) has buffers of its own, which the join copies
-// from. Either way it is the one join.
+// buffers past what is joined: one lane that compiles a unit in order writes each byte where it stays, and the join,
+// at the unit's end, finds every distance zero. A sink of its own (a lane's among several) has buffers of its own,
+// which the join copies from. Either way it is the one join.
 
 // A run of instructions under one cursor test is at most BUSTER_FTEXT_BATCH bytes, and .text's buffer has
 // BUSTER_FTEXT_GUARD bytes past its capacity for one that starts at the limit (fast_text_begin).
