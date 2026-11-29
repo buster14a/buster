@@ -386,6 +386,7 @@ struct TapeFront
     uint64_t trial_met;        // the macros a trial has met
     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
     bool trial_failed;
+    bool pragma_operator;      // the pragma being taken is a _Pragma's
     uint32_t* pushed;          // #pragma push_macro's stack: a name's id and the macro it had (0: none), a pair each
     uint32_t pushed_count;
     uint32_t pushed_capacity;
@@ -3439,7 +3440,13 @@ static void front_builtin_function(TapeFront* F, const FrontMacro* macro, const 
     const uint8_t flags = (uint8_t)(name->flags & BUSTER_FRONT_TOK_SPACE);
     uint32_t value = 0;
     bool emits = true;
-    if (macro->body == FRONT_BUILTIN_HAS_INCLUDE || macro->body == FRONT_BUILTIN_HAS_INCLUDE_NEXT)
+    if (F->trial)
+    {
+        // A builtin's value is its use's, and _Pragma acts where it is used: no expansion with one is shared.
+        emits = false;
+        front_bail(F, "a builtin macro in a trial");
+    }
+    else if (macro->body == FRONT_BUILTIN_HAS_INCLUDE || macro->body == FRONT_BUILTIN_HAS_INCLUDE_NEXT)
     {
         // A header's name as the line spells it: a string, or everything between < and > with no blank.
         const uint8_t* name_text = NULL;
@@ -4059,6 +4066,11 @@ static FrontEngineStatus front_engine(TapeFront* F)
                         {
                             const FrontTok* const tok = F->xbuf + start + t;
                             has_macro = front_kind_is_name(tok->kind) && (tok->flags & BUSTER_FRONT_TOK_NOEXPAND) == 0 && front_macro_of(F, tok->data) != 0;
+                            if (F->trial && front_kind_is_name(tok->kind))
+                            {
+                                // The argument is its own expansion while this name is no macro.
+                                front_slot(F, tok->data)->flags |= BUSTER_FRONT_SLOT_CACHED;
+                            }
                         }
                     }
                     F->ranges[frame->ranges + (parameters + i) * 2u] = start;
@@ -4135,6 +4147,12 @@ static FrontEngineStatus front_engine(TapeFront* F)
                     if (F->in_line && tok.data == F->id_defined && frame != NULL && frame->state == BUSTER_FRONT_FRAME_LINE)
                     {
                         F->defined_skip = 2;
+                    }
+                    if (F->trial)
+                    {
+                        // What the trial gives holds while the name is no macro, whether or not the name is among
+                        // its tokens (a ## may take it): its definition ends the epoch.
+                        front_slot(F, tok.data)->flags |= BUSTER_FRONT_SLOT_CACHED;
                     }
                     front_emit(F, &tok);
                 }
@@ -5165,6 +5183,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         {
             front_macro_push(F, id);
         }
+        else if (F->pragma_operator)
+        {
+            // The tokens after the _Pragma are lexed already, with the definitions they were read under.
+            front_bail(F, "a _Pragma that changes a macro's definition");
+        }
         else
         {
             front_macro_pop(F, id);
@@ -5187,7 +5210,9 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
         FrontCursor cursor = { .cur = at, .end = at + length, .start = at, .comment_end = NULL };
         if (front_lex_line(F, &F->paste, &cursor) == FRONT_STOP_LINE && cursor.cur == cursor.end)
         {
+            F->pragma_operator = true;
             front_pragma(F, &F->paste);
+            F->pragma_operator = false;
         }
         else
         {

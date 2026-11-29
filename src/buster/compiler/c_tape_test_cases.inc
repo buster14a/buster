@@ -976,3 +976,34 @@
           "    return r + x;\n"
           "}\n",
     },
+    {
+        .name = "a kept expansion and a later definition",
+        .argument = 3,
+        .expected = INT64_C(1007324),
+        .source =
+          "#define PASTE(a) a ## x\n"
+          "#define THROUGH(a) PASTE(a)\n"
+          "#define KEPT THROUGH(N)\n"
+          "#define LEVEL 1\n"
+          "#define SAVE _Pragma(\"push_macro(\\\"LEVEL\\\")\")\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long Nx = 5;\n"
+          "    long qx = 7;\n"
+          "    long r = KEPT + KEPT;\n"
+          "#define N q\n"
+          "    r = r * 100 + KEPT;\n"
+          "    SAVE\n"
+          "#undef LEVEL\n"
+          "#define LEVEL 2\n"
+          "    SAVE\n"
+          "#undef LEVEL\n"
+          "#define LEVEL 3\n"
+          "    r = r * 10 + LEVEL;\n"
+          "#pragma pop_macro(\"LEVEL\")\n"
+          "    r = r * 10 + LEVEL;\n"
+          "#pragma pop_macro(\"LEVEL\")\n"
+          "    r = r * 10 + LEVEL;\n"
+          "    return r + x;\n"
+          "}\n",
+    },
