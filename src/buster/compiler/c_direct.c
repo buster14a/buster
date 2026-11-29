@@ -1474,8 +1474,8 @@ static bool c_direct_test_window_numbers(void)
 // its opening quote, '#' a directive line's first character, '.' any other byte. The scan takes `step` blocks a step
 // from the text's first byte, and each step's words and directive lines are read as it leaves them, the blocks before
 // them given up. What the scan found that leaves the direct path and its doubts go to *out_leave and *out_doubts.
-static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_t step, bool c23, uint8_t raw_strings, char* marks, uint32_t* out_leave,
-                                     uint32_t* out_doubts)
+static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_t step, bool c23, uint8_t raw_strings, uint32_t start, char* marks,
+                                     uint32_t* out_leave, uint32_t* out_doubts)
 {
     // Two steps' pairs of words and the pair after them, in whole cache lines (aligned_alloc's sizes are its alignment's).
     const size_t masks_size = ((2u * (size_t)BUSTER_FSCAN_STEP_BLOCKS + 2u) * 2u * sizeof(uint64_t) + 63u) & ~(size_t)63u;
@@ -1492,10 +1492,10 @@ static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_
             directives[BUSTER_FSCAN_DIRECTIVES + g] = UINT32_C(0xa5a5a5a5);
         }
         FastScan scan = { .masks = masks, .directives = directives, .step_blocks = step };
-        uint32_t read = 0;
+        uint32_t read = start >> 6;
         uint32_t doubts = 0;
         bool more = size != 0;
-        fast_scan_start(&scan, 0, true);
+        fast_scan_start(&scan, start, true);
         while (ok && more)
         {
             const bool scanned = fast_scan_step(&scan, text, size, (uint64_t)read * 64u, raw_strings, c23);
@@ -1514,7 +1514,7 @@ static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_
                     const uint64_t at = (uint64_t)b * 64u + bit;
                     const bool comment = ((words[0] >> bit) & 1u) != 0;
                     const bool tail = ((words[1] >> bit) & 1u) != 0;
-                    if (at < size) { marks[at] = comment ? 'c' : tail ? 't' : '.'; }
+                    if (at >= start && at < size) { marks[at] = comment ? 'c' : tail ? 't' : '.'; }
                     else { ok = ok && !comment && !tail; }
                 }
             }
@@ -1672,11 +1672,19 @@ static bool c_direct_test_scan(void)
                 uint32_t leave = 0;
                 uint32_t doubts = 0;
                 memset(marks, '?', size);
-                ok = c_direct_test_scan_marks(text, size, steps[s], cases[i].c23, cases[i].raw_strings, marks, &leave, &doubts) && leave == cases[i].leave &&
+                ok = c_direct_test_scan_marks(text, size, steps[s], cases[i].c23, cases[i].raw_strings, 0, marks, &leave, &doubts) && leave == cases[i].leave &&
                      doubts == cases[i].doubts && memcmp(marks + shift, cases[i].marks, length) == 0;
                 for (uint32_t b = 0; ok && b < shift; b += 1)
                 {
                     ok = marks[b] == '.';
+                }
+                // ... and a scan that starts at the text's first byte, a line's start inside a block, reads it the same:
+                // that block's bytes from there on are the kernel's too.
+                if (ok)
+                {
+                    memset(marks, '?', size);
+                    ok = c_direct_test_scan_marks(text, size, steps[s], cases[i].c23, cases[i].raw_strings, shift, marks, &leave, &doubts) &&
+                         leave == cases[i].leave && doubts == cases[i].doubts && memcmp(marks + shift, cases[i].marks, length) == 0;
                 }
                 if (!ok)
                 {
@@ -2574,7 +2582,7 @@ static bool c_direct_test_waiting(void)
         {
             uint32_t leave = 0;
             uint32_t doubts = 0;
-            ok = c_direct_test_scan_marks((const uint8_t*)many, length, scan_steps[s], false, 0, uses, &leave, &doubts) && leave == 0;
+            ok = c_direct_test_scan_marks((const uint8_t*)many, length, scan_steps[s], false, 0, 0, uses, &leave, &doubts) && leave == 0;
             for (uint32_t at = 0; ok && at < length; at += 1)
             {
                 ok = (uses[at] == '#') == (many[at] == '#');

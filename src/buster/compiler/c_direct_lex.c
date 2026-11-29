@@ -2673,8 +2673,9 @@ static __attribute__((noinline, cold)) const uint8_t* fast_skip_line_splices(Fas
 //
 // The vector kernel (fast_scan_blocks) computes a block's words from compares and three adds, as if no construct's
 // opening bytes stood inside another, and checks that; a block that fails a check is read by the byte machine
-// (fast_scan_block_bytes), which is the reading itself, from the state the blocks before left. So is a file's last
-// block or two, whose loads would pass the file's end.
+// (fast_scan_block_bytes), which is the reading itself, from the state the blocks before left. A file's last block or
+// two, whose loads would pass the file's end, and a scan's first block from a byte of its own are the kernel's too, by
+// loads of the bytes that are the scan's.
 
 // Whether the newline at text[at], inside a literal, ends a line splice as the full pipeline reads one
 // (fast_skip_splices): an unescaped backslash, blanks, and the newline, "\r\n" one newline.
@@ -3002,14 +3003,15 @@ static inline __attribute__((always_inline)) FastScanCommon fast_scan_common(__m
 // own bytes, to the scan's list: a line starts after a newline that is no comment's and no splice's (`spliced`), and a
 // carry from each start runs through the blanks, the comments and the splices (their newlines and `splice_slashes`)
 // after it to the line's first character. A '#' that the block's first bytes lead to has its line's start in a block
-// before: the walk back's (fast_scan_line_start). The block's words are written.
+// before: the walk back's (fast_scan_line_start). `own_start` is the bit of the byte a scan starts at inside the block,
+// where a line starts there (FastScan.bol_lower), else 0. The block's words are written.
 static inline __attribute__((always_inline)) void fast_scan_directives(FastScan* scan, const uint8_t* text, uint64_t b, __m512i v, uint64_t hashes, uint64_t comment,
-                                                                      uint64_t newline, uint64_t spliced, uint64_t splice_slashes)
+                                                                      uint64_t newline, uint64_t spliced, uint64_t splice_slashes, uint64_t own_start)
 {
     const __m512i v_blank_base = _mm512_sub_epi8(v, _mm512_set1_epi8('\t'));
     const uint64_t blank = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmple_epu8_mask(v_blank_base, _mm512_set1_epi8(4))) & ~newline;
     const uint64_t passes = blank | comment | spliced | splice_slashes;
-    const uint64_t starts = (newline & ~comment & ~spliced) << 1;
+    const uint64_t starts = ((newline & ~comment & ~spliced) << 1) | own_start;
     const uint64_t firsts = (starts | (passes + (starts & passes))) & ~passes;
     const uint64_t lead = ~passes & (passes + 1u);
     uint64_t found = hashes & firsts;
@@ -3045,7 +3047,10 @@ static inline uint64_t fast_prefix_parity(uint64_t bits)
 
 // The text's blocks from `first` on by the vector kernel, until `last`, a block whose checks fail, or a directive
 // list with less than a block's worth free: the first block it did not take, with what the blocks before it leave it in
-// *state. Every block it takes has 65 readable bytes from its first (the caller's `last`).
+// *state. The blocks before `whole` have 65 readable bytes from their first, and are loaded whole. A file's last block
+// or two have fewer, and a scan's first block may start at a byte of its own (`from`, not 0): such a block is the rare
+// part's, by loads that read only the bytes that are the scan's, the others being 0, which no compare matches. (They
+// were the byte machine's, 64 bytes of it a file's reading: a tenth of a Lua unit's scan, #3703's record.)
 //
 // A block's work is in two parts. Every block: four compares (its '/' and '*', and the same of the bytes one further
 // on), a lookup for the rare bytes, and the block comments' add. Only a block with a quote, an apostrophe, a backslash
@@ -3062,8 +3067,8 @@ static inline uint64_t fast_prefix_parity(uint64_t bits)
 // comment's start inside a line comment or a literal, a newline inside a literal, a line comment's newline after a
 // backslash, a backslash outside literals, a string and a character constant in one block, a "*/" that shares a byte
 // with a "/*". A block that fails a check is the byte machine's.
-static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const uint8_t* text, uint64_t size, uint64_t first, uint64_t last, FastScanState* state,
-                                                           uint8_t raw_strings, bool c23)
+static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const uint8_t* text, uint64_t size, uint64_t first, uint64_t last, uint64_t whole,
+                                                           uint32_t from, FastScanState* state, uint8_t raw_strings, bool c23)
 {
     const __m512i v_rare_lo = _mm512_load_si512((const void*)fast_scan_rare);
     const __m512i v_rare_hi = _mm512_load_si512((const void*)(fast_scan_rare + 64));
@@ -3074,16 +3079,18 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
     uint64_t close_pending = state->close_pending;
     uint64_t rare_state = state->rare;
     uint64_t b = first;
+    uint32_t skip = from;
     bool stopped = false;
+    const uint64_t common_last = last < whole ? last : whole;
 
     while (b < last && !stopped)
     {
         // The common blocks.
-        if (rare_state == 0)
+        if (rare_state == 0 && skip == 0 && b < common_last)
         {
             const uint8_t* p = text + b * 64u;
             uint64_t* m = fast_scan_words(scan, b);
-            uint64_t left = last - b;
+            uint64_t left = common_last - b;
             while (left != 0)
             {
                 const FastScanCommon c = fast_scan_common(_mm512_loadu_si512((const void*)p), _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo,
@@ -3107,15 +3114,25 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                     break;
                 }
             }
-            b = last - left;
+            b = common_last - left;
         }
 
         // The rare part of block b.
         if (b < last)
         {
             const uint8_t* const p = text + b * 64u;
-            const __m512i v = _mm512_loadu_si512((const void*)p);
-            const FastScanCommon c = fast_scan_common(v, _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
+            // The block's bytes that are the scan's (`valid`), and those that have a byte after them in the file.
+            const uint64_t rest = size - b * 64u;
+            const bool part = b >= whole || skip != 0;
+            const uint64_t valid = (rest < 64u ? _bzhi_u64(~UINT64_C(0), (uint32_t)rest) : ~UINT64_C(0)) & (~UINT64_C(0) << skip);
+            const uint64_t followed = rest < 65u ? _bzhi_u64(~UINT64_C(0), (uint32_t)rest - 1u) : ~UINT64_C(0);
+            const __m512i v = part ? _mm512_maskz_loadu_epi8(valid, (const void*)p) : _mm512_loadu_si512((const void*)p);
+            const __m512i v_next = part ? _mm512_maskz_loadu_epi8(followed, (const void*)(p + 1)) : _mm512_loadu_si512((const void*)(p + 1));
+            // The byte before the scan's first, which a quote there may make a raw string literal's (#3600).
+            const uint64_t own_r = (uint64_t)(skip != 0 && p[skip - 1u] == 'R') << skip;
+            const uint64_t own_start = (uint64_t)(skip != 0 && scan->bol_lower) << skip;
+            skip = 0;
+            const FastScanCommon c = fast_scan_common(v, v_next, v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
             const uint64_t quote = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
             const uint64_t apostrophe = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\''));
             const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
@@ -3145,10 +3162,10 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                 {
                     uint64_t* const m = fast_scan_words(scan, b);
                     const uint64_t hashes = hash & ~c.in_block & ~in_string;
-                    m[0] = c.in_block;
-                    m[1] = in_string ^ quotes;
+                    m[0] = c.in_block & valid;
+                    m[1] = (in_string ^ quotes) & valid;
                     // A quote that opens a string after an 'R' may open a raw string literal (#3600).
-                    uint64_t raw_candidates = raw_strings != 0 ? quotes & in_string & ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) << 1) | (uint64_t)(b != 0 && p[-1] == 'R')) : 0u;
+                    uint64_t raw_candidates = raw_strings != 0 ? quotes & in_string & ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) << 1) | (uint64_t)(b != 0 && p[-1] == 'R') | own_r) : 0u;
                     while (__builtin_expect(raw_candidates != 0, 0))
                     {
                         scan->leave |= fast_raw_string_before(text, p + __builtin_ctzll(raw_candidates), raw_strings) ? BUSTER_FSCAN_LEAVE_RAW : 0u;
@@ -3156,7 +3173,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                     }
                     if (hashes != 0)
                     {
-                        fast_scan_directives(scan, text, b, v, hashes, c.in_block, newline, newline & ~c.in_block & (after_backslash | after_spliced_return), 0);
+                        fast_scan_directives(scan, text, b, v, hashes, c.in_block, newline, newline & ~c.in_block & (after_backslash | after_spliced_return), 0, own_start);
                     }
                     in_block_carry = c.block_out;
                     close_pending = c.close_stars >> 63;
@@ -3179,7 +3196,9 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             // ... and after a backslash and blanks, the full pipeline's splice that the direct path leaves at: a carry
             // from the byte after each of a line comment's backslashes runs through the blanks to what ends them. Where
             // the block starts in a line comment and blanks lead to its newline, the backslash may be in the block
-            // before: the byte machine's walk back.
+            // before: the byte machine's walk back. (The splice leaves only where the block passes its checks: one that
+            // fails them may hold no line comment at all, a "//" inside a literal, and is the byte machine's to read.)
+            uint32_t splice_leave = 0;
             if (__builtin_expect(((backslash & in_line) | st_in_line) != 0, 0))
             {
                 const __m512i v_blank_base = _mm512_sub_epi8(v, _mm512_set1_epi8('\t'));
@@ -3187,7 +3206,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                 const uint64_t after = (backslash & in_line) << 1;
                 const uint64_t reached = (after | (blank + (after & blank))) & ~blank;
                 const uint64_t ends = newline & line_flipped & ~(after_backslash | after_spliced_return);
-                scan->leave |= (reached & ends) != 0 ? BUSTER_FSCAN_LEAVE_SPLICE : 0u;
+                splice_leave = (reached & ends) != 0 ? BUSTER_FSCAN_LEAVE_SPLICE : 0u;
                 const uint64_t lead = ~blank & (blank + 1u) & ends;
                 const uint64_t blank_top = (uint64_t)(b != 0 && (fast_char_class[p[-1]] & 8u) != 0);
                 conflict |= st_in_line != 0 && (lead > 1u || (lead & blank_top) != 0) ? lead : 0u;
@@ -3232,8 +3251,9 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             else
             {
                 uint64_t* const m = fast_scan_words(scan, b);
-                m[0] = comment;
-                m[1] = (in_string ^ quotes) | (in_char ^ apostrophes);
+                m[0] = comment & valid;
+                m[1] = ((in_string ^ quotes) | (in_char ^ apostrophes)) & valid;
+                scan->leave |= (uint8_t)splice_leave;
                 // ... and one that starts a universal character name leaves the direct path (#3577).
                 uint64_t stray = strays;
                 while (__builtin_expect(stray != 0, 0))
@@ -3243,7 +3263,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                 }
                 // A quote that opens a string after an 'R' may open a raw string literal (#3600), and C23's apostrophe
                 // that opens a constant after a name's or a number's character may be a digit separator.
-                uint64_t raw_candidates = raw_strings != 0 ? quotes & in_string & ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) << 1) | (uint64_t)(b != 0 && p[-1] == 'R')) : 0u;
+                uint64_t raw_candidates = raw_strings != 0 ? quotes & in_string & ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) << 1) | (uint64_t)(b != 0 && p[-1] == 'R') | own_r) : 0u;
                 while (__builtin_expect(raw_candidates != 0, 0))
                 {
                     scan->leave |= fast_raw_string_before(text, p + __builtin_ctzll(raw_candidates), raw_strings) ? BUSTER_FSCAN_LEAVE_RAW : 0u;
@@ -3263,7 +3283,7 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
                 if (hashes != 0)
                 {
                     const uint64_t spliced = newline & ~comment & (after_backslash | after_spliced_return);
-                    fast_scan_directives(scan, text, b, v, hashes, comment, newline, spliced, strays & ((newline >> 1) | ((carriage >> 1) & (newline >> 2))));
+                    fast_scan_directives(scan, text, b, v, hashes, comment, newline, spliced, strays & ((newline >> 1) | ((carriage >> 1) & (newline >> 2))), own_start);
                 }
                 in_block_carry = c.block_out;
                 close_pending = c.close_stars >> 63;
@@ -3360,18 +3380,15 @@ static __attribute__((noinline)) bool fast_scan_step(FastScan* scan, const uint8
     bool full = scan->directive_count + 64u > BUSTER_FSCAN_DIRECTIVES;
     while (b < last && !full)
     {
-        // A scan's first block may start at a byte of its own: that block is the byte machine's.
+        // A scan's first block may start at a byte of its own.
         const uint32_t from = b * 64u < scan->lower ? (uint32_t)(scan->lower - b * 64u) : 0u;
-        const uint64_t vector_last = last < whole ? last : whole;
-        if (from == 0 && b < vector_last)
-        {
-            b = fast_scan_blocks(scan, text, size, b, vector_last, &state, raw_strings, c23);
-        }
+        b = fast_scan_blocks(scan, text, size, b, last, whole, from, &state, raw_strings, c23);
         full = scan->directive_count + 64u > BUSTER_FSCAN_DIRECTIVES;
         if (b < last && !full)
         {
-            // The block whose checks failed, a scan's first from a byte of its own, or one of the file's last.
-            const FastScanBlock read = fast_scan_block_bytes(text, size, b, from, state, raw_strings, c23);
+            // The block whose checks failed: the byte machine's, from the scan's first byte where the block holds it.
+            const uint32_t failed_from = b * 64u < scan->lower ? (uint32_t)(scan->lower - b * 64u) : 0u;
+            const FastScanBlock read = fast_scan_block_bytes(text, size, b, failed_from, state, raw_strings, c23);
             uint64_t* const m = fast_scan_words(scan, b);
             m[0] = read.comment;
             m[1] = read.tail;
