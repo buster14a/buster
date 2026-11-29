@@ -6252,6 +6252,8 @@ static bool front_expand_fast(TapeFront* F)
         }
         else if (F->macros[m].used == 0)
         {
+            BUSTER_FRONT_COUNT(25, j - at - 2u);
+            BUSTER_FRONT_COUNT(26, 1);
             if (front_macro_isolated(F, m) && front_tape_reserve(F, F->macros[m].cache_count))
             {
                 Tape* const tape = F->tape;
