@@ -7006,18 +7006,23 @@ static bool fast_pp_simple_defines(FastPP* pp, FastIncludeFile* f)
 // The operands of #line or of a line marker, its number's token read (#3577): a simple digit sequence (no suffix, no
 // base, no leading 0 but for 0 itself: the full pipeline's error or warning) under 2^32, and nothing after it. A file
 // name would change __FILE__, which this path doesn't follow, and a marker's flags would change the include stack:
-// both are refused. The next line is the number's.
+// both are refused. The line after the number's own is the number, as clang and the full pipeline number it, and each
+// line the directive goes on past that one counts (#3608: a comment over lines, a splice after the number). A splice
+// right before the number, where clang's token starts a line earlier, at the backslash, is refused too.
 static __attribute__((noinline)) void fast_pp_line_operands(FastPP* pp, FastIncludeFile* f, FastTok number)
 {
-    // The number's spelling ends where its token ended.
+    // The number's spelling ends where its token ended, on the line the readers have counted to.
     const uint8_t* const end = f->ptr;
+    const uint32_t number_line = f->line;
     const uint8_t* s = end;
     while (s > f->base && (fast_char_class[s[-1]] & 1u) != 0)
     {
         s -= 1;
     }
     const uint32_t length = (uint32_t)(end - s);
-    bool valid = number.kind == FTOK_INT_LIT && length != 0 && length <= 10u && (s[0] != '0' || length == 1u);
+    // Within a directive, only a splice puts a line's end right before the number.
+    const bool spliced = s > f->base && (s[-1] == '\n' || s[-1] == '\r');
+    bool valid = number.kind == FTOK_INT_LIT && length != 0 && length <= 10u && (s[0] != '0' || length == 1u) && !spliced;
     uint64_t value = 0;
     for (uint32_t i = 0; valid && i < length; i += 1)
     {
@@ -7029,11 +7034,18 @@ static __attribute__((noinline)) void fast_pp_line_operands(FastPP* pp, FastIncl
     if (!valid || value > UINT32_MAX || rest.kind != FTOK_EOF)
     {
         fast_pp_bail(pp, "#line or line marker the direct path doesn't take");
-        return;
     }
-    fast_pp_finish_directive(pp, f);
-    // finish_directive counted the newline that ends the directive: the next line is the number's.
-    f->line = (uint32_t)value;
+    else
+    {
+        fast_pp_finish_directive(pp, f);
+        // finish_directive counted the newline that ends the directive, and the readers each one before it.
+        uint32_t next = (uint32_t)value;
+        if (f->line != number_line)
+        {
+            next += f->line - number_line - 1u;
+        }
+        f->line = next;
+    }
 }
 
 static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastIncludeFile* f)
