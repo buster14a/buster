@@ -4171,11 +4171,14 @@ static FrontEngineStatus front_engine(TapeFront* F)
                 }
                 if (!started)
                 {
-                    const FrontFrame done = *frame;
-                    front_substitute(F, m, &done.name, &done, done.end_text);
-                    F->range_count = done.ranges;
-                    F->obuf_count = done.out_base;
-                    // The frame is the top one still: a substitution opens none.
+                    // The frame is read where it lies, a field at a time (a copy of the whole of it, 44 bytes whose
+                    // last fields were just written, waited for those stores): a substitution opens no frame and
+                    // moves none, so it is the top one still when the substitution is done.
+                    const uint32_t ranges = frame->ranges;
+                    const uint32_t out_base = frame->out_base;
+                    front_substitute(F, m, &frame->name, frame, frame->end_text);
+                    F->range_count = ranges;
+                    F->obuf_count = out_base;
                     F->frame_count -= 1;
                 }
             }
