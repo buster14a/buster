@@ -2165,6 +2165,50 @@ static bool c_direct_test_directive_lines(void)
         }
     }
 
+    // A stray byte's token is no name's: its data, the byte, is no IdentId, whatever macro has that number. 120 macros
+    // defined and used, so that the names' numbers from the seeds' on pass 255, and each byte from 0xc0 on in the text.
+    if (ok)
+    {
+        enum { macros = 120, strays = 64, stray_capacity = 512, stray_size = 8192 };
+        char* const stray_text = (char*)malloc(stray_size);
+        uint8_t* const stray_kinds = (uint8_t*)malloc(stray_capacity);
+        uint32_t* const stray_data = (uint32_t*)malloc(stray_capacity * sizeof(uint32_t));
+        ok = stray_text != NULL && stray_kinds != NULL && stray_data != NULL;
+        for (uint32_t mode = 0; ok && mode < 2u; mode += 1)
+        {
+            uint32_t length = 0;
+            for (uint32_t i = 0; i < macros; i += 1)
+            {
+                length += (uint32_t)snprintf(stray_text + length, stray_size - length, "#define M%u %u\n", i, 1000u + i);
+            }
+            for (uint32_t i = 0; i < macros; i += 1)
+            {
+                length += (uint32_t)snprintf(stray_text + length, stray_size - length, "M%u ", i);
+            }
+            for (uint32_t i = 0; i < strays; i += 1)
+            {
+                stray_text[length++] = (char)(0xc0u + i);
+                stray_text[length++] = ' ';
+            }
+            memset(stray_text + length, ' ', 200);
+            length += 200u;
+            uint32_t count = 0;
+            ok = c_direct_test_tokens_mode(stray_text, length, stray_kinds, stray_data, stray_capacity, &count, true, (CDirectTestMode){ .main_text = mode != 0 }) &&
+                 count == macros + strays;
+            for (uint32_t i = 0; ok && i < macros + strays; i += 1)
+            {
+                ok = i < macros ? stray_kinds[i] == FTOK_INT_LIT && stray_data[i] == 1000u + i : stray_kinds[i] == FTOK_PP_OTHER && stray_data[i] == 0xc0u + i - macros;
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: directive lines: a stray byte's token among %u, %s\n", count, mode != 0 ? "the main file" : "a file before it");
+            }
+        }
+        free(stray_text);
+        free(stray_kinds);
+        free(stray_data);
+    }
+
     // The directives' names' table against the names the identifier table is seeded with, and the class table of a
     // definition's bytes against the classes it restates.
     FastArena arena = { 0 };
@@ -2249,7 +2293,8 @@ static bool c_direct_test_lexer(void)
                     ok = at < count && (expected == BUSTER_DIRECT_TEST_NUMBER ? c_direct_test_kind_is_number(kinds[at]) : kinds[at] == expected);
                     if (!ok)
                     {
-                        fprintf(stderr, "test-direct: lexer: case \"%s\" token %u, separator %u, shift %u\n", c_direct_lex_cases[i].text, k, s, shift);
+                        fprintf(stderr, "test-direct: lexer: case \"%s\" token %u, separator %u, shift %u, step %u: kind %u, token %u of %u\n", c_direct_lex_cases[i].text, k,
+                                s, shift, step, at < count ? (uint32_t)kinds[at] : 0u, at, count);
                     }
                     at += 1u;
                 }

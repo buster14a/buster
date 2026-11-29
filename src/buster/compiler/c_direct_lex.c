@@ -183,6 +183,12 @@ typedef enum FastTokKind
     FTOK_KIND_COUNT = 128
 } FastTokKind;
 
+// Whether a preprocessing token's kind is a name's, an identifier's or a keyword's: its data is then an IdentId, which
+// a macro or a builtin may be asked about. The kinds past the keywords' are no names: a stray byte's token
+// (FTOK_PP_OTHER) has the byte as its data, which a test of `kind >= 64` took for the IdentId of whatever name had that
+// number, and expanded as its macro.
+#define BUSTER_FTOK_IS_NAME(kind) ((kind) == FTOK_IDENT || (uint32_t)(kind) - 64u < 58u)
+
 // Token flags (uint8_t)
 #define BUSTER_FTOK_BOL         0x01u   // first token on line
 #define BUSTER_FTOK_SPACE       0x02u   // preceded by whitespace or comment
@@ -5245,7 +5251,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_run_calls(FastPP* pp, FastTok* out_replace
                 for (uint32_t k = 0; k < ac && !has_macro; k += 1)
                 {
                     const FastTok rt = raw[k];
-                    has_macro = (rt.kind == FTOK_IDENT || rt.kind >= 64u) && (rt.flags & BUSTER_FTOK_BLUE) == 0 &&
+                    has_macro = BUSTER_FTOK_IS_NAME(rt.kind) && (rt.flags & BUSTER_FTOK_BLUE) == 0 &&
                                 fast_ident_is_macro(&pp->idents, rt.data);
                 }
                 if (has_macro && pp->expand_depth >= BUSTER_FPP_MAX_EXPAND)
@@ -5290,7 +5296,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_run_calls(FastPP* pp, FastTok* out_replace
                     continue;
                 }
                 FastTok at = ef->toks[ef->pos++];
-                if ((at.kind == FTOK_IDENT || at.kind >= 64u) && fast_ident_is_macro(&pp->idents, at.data))
+                if (BUSTER_FTOK_IS_NAME(at.kind) && fast_ident_is_macro(&pp->idents, at.data))
                 {
                     FastTok rep = { 0 };
                     bool child_is_func = false;
@@ -5572,7 +5578,7 @@ static bool fast_pp_expand_buffer(FastPP* pp, const FastTok* in_toks, uint32_t i
             continue;
         }
         FastTok tok = ef->toks[ef->pos++];
-        if (eval_defined && (tok.kind == FTOK_IDENT || tok.kind >= 64u))
+        if (eval_defined && BUSTER_FTOK_IS_NAME(tok.kind))
         {
             const uint8_t pkw = pp->idents.entries[tok.data].pp_kw;
             if (pkw == FPP_KW_DEFINED)
@@ -5701,7 +5707,7 @@ static bool fast_pp_expand_buffer(FastPP* pp, const FastTok* in_toks, uint32_t i
                 continue;
             }
         }
-        if ((tok.kind == FTOK_IDENT || tok.kind >= 64u) && fast_ident_is_macro(&pp->idents, tok.data))
+        if (BUSTER_FTOK_IS_NAME(tok.kind) && fast_ident_is_macro(&pp->idents, tok.data))
         {
             FastTok rep = { 0 };
             if (fast_pp_try_expand_ex(pp, tok, false, base_depth, false, &rep))
@@ -8322,7 +8328,7 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
                 {
                     FastTok pt2 = { 0 };
                     fast_pp_read_tok(pp, f, true, &pt2);
-                    const char* s2 = (pt2.kind == FTOK_IDENT || pt2.kind >= 64u) ?
+                    const char* s2 = BUSTER_FTOK_IS_NAME(pt2.kind) ?
                                      pp->idents.strings + pp->idents.entries[pt2.data].str_offset : "";
                     if (strcmp(s2, "system_header") == 0 && f->serial != pp->main_serial)
                     {
@@ -9793,7 +9799,7 @@ static void fast_pp_single_token(FastPP* pp, FastIncludeFile* f)
         {
             f->guard_state = 3u;
         }
-        if ((tok.kind == FTOK_IDENT || tok.kind >= 64u) && fast_ident_is_macro(&pp->idents, tok.data))
+        if (BUSTER_FTOK_IS_NAME(tok.kind) && fast_ident_is_macro(&pp->idents, tok.data))
         {
             FastTok rep = { 0 };
             if (fast_pp_try_expand(pp, tok, false, &rep))
@@ -10438,7 +10444,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
                 {
                     const FastTok tok = toks[pos];
                     const uint32_t kind = tok.kind;
-                    if ((kind == FTOK_IDENT || kind >= 64u) && (macro_bits[tok.data >> 6] & (UINT64_C(1) << (tok.data & 63u))) != 0)
+                    if (BUSTER_FTOK_IS_NAME(kind) && (macro_bits[tok.data >> 6] & (UINT64_C(1) << (tok.data & 63u))) != 0)
                     {
                         stop = true;
                     }
@@ -10474,7 +10480,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
                 continue;
             }
             const FastTok tok = ef->toks[ef->pos++];
-            if ((tok.kind == FTOK_IDENT || tok.kind >= 64u) && fast_ident_is_macro(&pp->idents, tok.data))
+            if (BUSTER_FTOK_IS_NAME(tok.kind) && fast_ident_is_macro(&pp->idents, tok.data))
             {
                 FastTok rep = { 0 };
                 if (fast_pp_try_expand(pp, tok, false, &rep))
