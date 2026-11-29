@@ -2013,6 +2013,17 @@ static bool c_direct_test_directive_lines(void)
         { "", "#define X a ### b\nint a;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
         { "", "#define F(x) x # y\n", false, true, 0, { 0 }, { 0 } },
         { "", "#define F(x) ( ## x)\nint a;", false, false, 3, { FTOK_KW_INT, FTOK_IDENT, FTOK_SEMI }, { 0 } },
+        // A comment after a definition's text: the line's last thing, one more text follows, one a splice carries on,
+        // two of them, one right after the name, one a string holds, and one the file ends in.
+        { "", "#define A/* c */1\n#define B 2 /* c */ + 1\n#define C 3 // c \\\n + 1\nA B C", false, false, 5,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_INT_LIT }, { 1, 2, 0, 1, 3 } },
+        { "", "#define D 4 /*/ still it */\n#define E 5 /* a */ /* b */\n#define G \"//\" /* c */\n#define I 8 //\nD E G I", false, false, 4,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_STR_LIT, FTOK_INT_LIT }, { 4, 5, 0, 8 } },
+        { "", "#define H(x) x /* c */\n#define J/**/\n#define K /* c */\n#define L(x) /* c */ x // d\nH(7) J K L(9) k", false, false, 3,
+          { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_IDENT }, { 7, 9, 0 } },
+        { "", "#define M 1 /* a comment\n of two lines */ + 2\n#define N 3 /* one that ends its line */\t \nM N", false, false, 4,
+          { FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_INT_LIT }, { 1, 0, 2, 3 } },
+        { "", "#define F 6 /* the file ends in it\nF", false, true, 0, { 0 }, { 0 } },
         // A condition read from its line's bytes: `defined`, names, integers, operators, a comment.
         { "", "#define A 1\n#define Z 0\n#if defined(A) && !defined(B)\n61\n#endif\n#if defined A && defined ( Z ) && !defined B\n62\n#endif\n"
               "#if defined(B) || defined(C)\n63\n#elif defined(A)\n64\n#else\n65\n#endif\n", false, false, 3, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 61, 62, 64 } },
@@ -2426,6 +2437,47 @@ static bool c_direct_test_waiting(void)
             {
                 fprintf(stderr, "test-direct: waiting definitions: %u definitions, %s: %u tokens, %u compared\n", (uint32_t)definitions,
                         mode == 0 ? "the predefines'" : "a file's", count, at);
+            }
+        }
+    }
+
+    // A condition that is a chain of operands, '!', "&&" and "||" has its value as its tokens come, and any other is
+    // the evaluator's: 2,000 chains, each as it is and in parentheses, which make it the evaluator's, give the same
+    // group. Its operands: a macro that is 1, 0 or 2, a name none defines, `defined` of each, integers.
+    if (ok)
+    {
+        static const char* const operands[] = { "ONE", "ZERO", "TWO", "NONE", "defined(ONE)", "defined ZERO", "defined ( NONE )", "defined(WAITS)", "0", "1", "7", "0x0" };
+        uint64_t state = UINT64_C(0x9e3779b97f4a7c15);
+        for (uint32_t i = 0; ok && i < 2000u; i += 1)
+        {
+            char chain[512];
+            uint32_t chain_length = 0;
+            state = state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+            uint64_t bits = state >> 16;
+            const uint32_t terms = 1u + (uint32_t)(bits % 7u);
+            bits /= 7u;
+            for (uint32_t k = 0; k < terms; k += 1)
+            {
+                state = state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+                const uint64_t pick = state >> 20;
+                chain_length += (uint32_t)snprintf(chain + chain_length, sizeof(chain) - chain_length, "%s%s%s%s", k == 0 ? "" : (pick & 1u) != 0 ? " && " : " || ",
+                                                   (pick & 6u) == 0 ? "!" : (pick & 14u) == 2u ? "!!" : (pick & 14u) == 10u ? "! " : "", operands[(pick >> 4) % 12u],
+                                                   (pick & 0x700u) == 0 ? " /* c */" : "");
+            }
+            const uint32_t length = (uint32_t)snprintf(many, many_size,
+                                                       "#define ONE 1\n#define ZERO 0\n#define TWO 2\n#define WAITS (1 + 1)\n#if %s\n1\n#else\n2\n#endif\n#if (%s)\n1\n#else\n2\n"
+                                                       "#endif\n%200s",
+                                                       chain, chain, "");
+            for (uint32_t mode = 0; ok && mode < 2u; mode += 1)
+            {
+                uint32_t count = 0;
+                ok = c_direct_test_tokens_mode(many, length, many_kinds, many_data, many_capacity, &count, true, (CDirectTestMode){ .main_text = mode != 0 }) && count == 2u &&
+                     many_kinds[0] == FTOK_INT_LIT && many_kinds[1] == FTOK_INT_LIT && many_data[0] == many_data[1] && (many_data[0] == 1u || many_data[0] == 2u);
+                if (!ok)
+                {
+                    fprintf(stderr, "test-direct: waiting definitions: the condition \"%s\", %s: %u tokens, %u and %u\n", chain, mode != 0 ? "the main file" : "a file before it",
+                            count, count > 0 ? many_data[0] : 0u, count > 1 ? many_data[1] : 0u);
+                }
             }
         }
     }

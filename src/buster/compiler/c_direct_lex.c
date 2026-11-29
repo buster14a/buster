@@ -730,25 +730,24 @@ static __attribute__((noinline)) FastNameSlot* fast_ident_find(FastIdentTable* t
     return found;
 }
 
-// Whether the table has the name whose key is (k0, k1), the `len` bytes at `text`: fast_ident_find's search, and no
-// new name.
-static bool fast_ident_has(const FastIdentTable* t, uint64_t k0, uint64_t k1, const uint8_t* text, uint32_t len)
+// The slot of the name whose key is (k0, k1), the `len` bytes at `text`, where the table has the name, else NULL:
+// fast_ident_find's search, and no new name. A bucket's two slots are compared at once; a name is in neither where one
+// of them is free, and in a later bucket's where both are others'.
+static inline const FastNameSlot* fast_ident_seek(const FastIdentTable* t, uint64_t k0, uint64_t k1, const uint8_t* text, uint32_t len)
 {
     const FastNameSlot* const slots = t->slots;
     const uint32_t mask = (1u << t->bucket_bits) - 1u;
     const bool is_long = (k1 & BUSTER_FIDENT_LONG_MARK) != 0 && len > 16u;
     uint32_t bucket = (uint32_t)(fast_ident_key_hash(k0, k1) >> t->bucket_shift);
-    bool found = false;
+    const FastNameSlot* found = NULL;
     bool ended = k0 == 0;
-    while (!found && !ended)
+    while (found == NULL && !ended)
     {
         const FastNameSlot* const pair = slots + 2u * (size_t)bucket;
-        for (uint32_t i = 0; i < 2u && !found && !ended; i += 1)
-        {
-            const FastNameSlot* const slot = pair + i;
-            ended = slot->k0 == 0;
-            found = !ended && slot->k0 == k0 && slot->k1 == k1 && (!is_long || fast_ident_long_same(t, slot, text, len));
-        }
+        const bool first = pair[0].k0 == k0 && pair[0].k1 == k1 && (!is_long || fast_ident_long_same(t, pair, text, len));
+        const bool second = pair[1].k0 == k0 && pair[1].k1 == k1 && (!is_long || fast_ident_long_same(t, pair + 1, text, len));
+        found = first ? pair : second ? pair + 1 : NULL;
+        ended = pair[0].k0 == 0 || pair[1].k0 == 0;
         bucket = (bucket + 1u) & mask;
     }
     return found;
@@ -7268,15 +7267,57 @@ static void fast_pp_macro_store(FastPP* pp, uint32_t index, FastMacro macro)
     }
 }
 
+// Whether the comment that starts at byte `opener` of `text` is the last thing of its line, which ends at `line_end`:
+// a block comment that ends in the line with spaces and tabs alone after it, or a line comment with no backslash (a
+// splice would carry it on). Every byte before `line_end` has 66 readable from it.
+static inline bool fast_pp_define_comment_last(const uint8_t* text, uint64_t opener, uint64_t line_end)
+{
+    bool last = true;
+    if (text[opener + 1u] == '/')
+    {
+        for (uint64_t q = opener; q < line_end; q += 64u)
+        {
+            const uint64_t left = line_end - q;
+            const uint64_t range = left < 64u ? _bzhi_u64(~UINT64_C(0), (uint32_t)left) : ~UINT64_C(0);
+            last = last && (_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(text + q)), _mm512_set1_epi8('\\')) & range) == 0;
+        }
+    }
+    else
+    {
+        // Its "*/", whose '/' is before the line's end; then the bytes up to that end.
+        uint64_t close = line_end;
+        for (uint64_t q = opener + 2u; close == line_end && q + 1u < line_end; q += 64u)
+        {
+            const uint64_t left = line_end - 1u - q;
+            const uint64_t range = left < 64u ? _bzhi_u64(~UINT64_C(0), (uint32_t)left) : ~UINT64_C(0);
+            const uint64_t closes = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(text + q)), _mm512_set1_epi8('*')) &
+                                    _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(text + q + 1u)), _mm512_set1_epi8('/')) & range;
+            close = closes != 0 ? q + (uint64_t)_tzcnt_u64(closes) : close;
+        }
+        last = close != line_end;
+        for (uint64_t q = close + 2u; last && q < line_end; q += 64u)
+        {
+            const uint64_t left = line_end - q;
+            const uint64_t range = left < 64u ? _bzhi_u64(~UINT64_C(0), (uint32_t)left) : ~UINT64_C(0);
+            const __m512i v = _mm512_loadu_si512((const void*)(text + q));
+            last = ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t'))) & range) == range;
+        }
+    }
+    return last;
+}
+
 // An unread object-like macro's body read where its text holds nothing or one token in a plain form, and blanks up to
-// its line's end: what fast_pp_define_plain makes of such a line, with no reader and no copy. False where the text is
-// another's, which fast_pp_macro_tokens reads.
+// its line's end or to a comment that is the line's last thing: what fast_pp_define_plain makes of such a line, with no
+// reader and no copy. False where the text is another's, which fast_pp_macro_tokens reads.
 static bool fast_pp_macro_plain(FastPP* pp, uint32_t index)
 {
     const FastMacroText place = pp->macro_texts[index];
     const FastPlainBody body = fast_pp_plain_body(place.text);
+    const bool commented = body.stop < 63u && body.stop + 1u < place.length && place.text[body.stop] == '/' &&
+                           (place.text[body.stop + 1u] == '*' || place.text[body.stop + 1u] == '/');
     bool read = false;
-    if (body.form != 0 && body.stop == place.length && (body.form == 4u || pp->macro_tok_cap - pp->macro_tok_count > 16u))
+    if (body.form != 0 && (body.stop == place.length || (commented && fast_pp_define_comment_last(place.text, body.stop, place.length))) &&
+        (body.form == 4u || pp->macro_tok_cap - pp->macro_tok_count > 16u))
     {
         const bool in_predefines = pp->in_predefines;
         pp->in_predefines = pp->macros[index].predefined != 0;
@@ -7346,14 +7387,16 @@ static inline uint64_t fast_scan_comment_bits(const FastScan* scan, uint64_t at)
 
 // Where the line that holds byte `at` of `text` ends by its bytes alone: its first newline, among the
 // BUSTER_FMACRO_UNREAD_BYTES + 1 bytes from `at` and before `limit` (every byte before which has 66 readable from it),
-// or `limit`. *out_clean: no "/*" and no "//" stands before that newline but after an odd count of the line's quotes,
-// so that, `at` being in code, none of the line's bytes is a comment's and the newline is code's, in a line that has
-// no apostrophe and no backslash (the caller refuses one that has): its quotes pair as they come, a literal ends with
-// its line, and what looks like a comment's start between two of a pair is the string's (a URL's "//").
-static inline uint64_t fast_pp_define_line_end(const uint8_t* text, uint64_t at, uint64_t limit, bool* out_clean)
+// or `limit`. *out_text_end is where the line's own text ends: that newline, or the start of a comment that is the
+// line's last thing (fast_pp_define_comment_last). *out_clean: no other "/*" or "//" stands before the newline after an
+// even count of the line's quotes, so that, `at` being in code, none of the text's bytes is a comment's and the
+// newline is code's, in a text that has no apostrophe and no backslash (the caller refuses one that has): its quotes
+// pair as they come, a literal ends with its line, and what looks like a comment's start between two of a pair is the
+// string's (a URL's "//").
+static inline uint64_t fast_pp_define_line_end(const uint8_t* text, uint64_t at, uint64_t limit, bool* out_clean, uint64_t* out_text_end)
 {
     uint64_t result = limit;
-    uint64_t openers = 0;
+    uint64_t opener = UINT64_MAX;
     uint64_t in_string = 0;
     bool found = false;
     for (uint64_t q = at; !found && q < limit && q - at <= BUSTER_FMACRO_UNREAD_BYTES; q += 64u)
@@ -7367,12 +7410,16 @@ static inline uint64_t fast_pp_define_line_end(const uint8_t* text, uint64_t at,
         const uint64_t strings = fast_prefix_parity(quotes) ^ (UINT64_C(0) - in_string);
         found = newline != 0;
         // (The bits below the first newline: all of them where there is none.)
-        openers |= opens & ~strings & ~newline & (newline - 1u);
+        const uint64_t starts = opens & ~strings & ~newline & (newline - 1u);
+        opener = opener == UINT64_MAX && starts != 0 ? q + (uint64_t)_tzcnt_u64(starts) : opener;
         in_string ^= (uint64_t)__builtin_popcountll(quotes) & 1u;
         result = found ? q + (uint64_t)_tzcnt_u64(newline) : result;
     }
-    *out_clean = openers == 0;
-    return result < limit ? result : limit;
+    const bool ended = result < limit;
+    const bool commented = ended && opener != UINT64_MAX;
+    *out_clean = !commented || fast_pp_define_comment_last(text, opener, result);
+    *out_text_end = commented ? opener : ended ? result : limit;
+    return ended ? result : limit;
 }
 
 // Whether a function-like macro's parameter list, the bytes of `v` from the '(' at its first to the ')' at `close`,
@@ -7533,10 +7580,9 @@ static inline __attribute__((always_inline)) bool fast_pp_define_text_stays(cons
 // False, with nothing defined, where the line is the reader's: one of those, a text of more than
 // BUSTER_FMACRO_UNREAD_BYTES, a line that goes on past the scan's words or into the file's tail.
 //
-// The line's end and its comments' bytes are the scan's words' where the scan holds the line's start. Where it doesn't
-// (the predefines, a file's first lines: fast_pp_drain asks no scan for a directive where the reader stands), they are
-// the bytes' own if no comment starts in the line (fast_pp_define_line_end), and the scan is asked only for a line
-// that has one.
+// The line's end and its text's are the bytes' own where no comment stands in the line but one that is its last thing
+// (fast_pp_define_line_end): most lines, and the scan is asked nothing (the predefines start none). Any other line's
+// end and its comments' bytes are the scan's words'.
 static bool fast_pp_define_unread(FastPP* pp, FastIncludeFile* f, uint32_t name_id, bool is_func, bool language_defined)
 {
     const uint8_t* const text = f->base;
@@ -7544,26 +7590,24 @@ static bool fast_pp_define_unread(FastPP* pp, FastIncludeFile* f, uint32_t name_
     bool recorded = false;
     if (at < f->tail_at)
     {
-        const FastScan* scan = &f->scan;
-        bool by_bytes = !(scan->valid && at >= scan->lower && (at >> 6) >= scan->first_block && (at >> 6) < scan->end_block && fast_scan_code_at(scan, at));
+        const FastScan* scan = NULL;
+        bool by_bytes = false;
         uint64_t limit = f->tail_at;
-        uint64_t line_end = limit;
-        if (by_bytes)
-        {
-            line_end = fast_pp_define_line_end(text, at, limit, &by_bytes);
-        }
+        uint64_t text_end = limit;
+        uint64_t line_end = fast_pp_define_line_end(text, at, limit, &by_bytes, &text_end);
         if (!by_bytes)
         {
             scan = fast_pp_scan_at(pp, f, at, false);
             const uint64_t scanned = (uint64_t)scan->end_block * 64u;
             limit = scanned < f->tail_at ? scanned : f->tail_at;
             line_end = pp->bailout ? limit : fast_scan_line_end(scan, text, at, limit);
+            text_end = line_end;
         }
         const uint64_t length = line_end - at;
-        if (line_end < limit && length - 1u < BUSTER_FMACRO_UNREAD_BYTES)
+        if (line_end < limit && length - 1u < BUSTER_FMACRO_UNREAD_BYTES && text_end > at)
         {
             uint32_t newlines = 0;
-            if (fast_pp_define_text_stays(by_bytes ? NULL : scan, text, at, line_end, is_func, true, &newlines))
+            if (fast_pp_define_text_stays(scan, text, at, text_end, is_func, true, &newlines))
             {
                 fast_pp_bind_macro(pp, name_id, (FastMacro){
                     .is_func = is_func ? 1u : 0u,
@@ -7744,35 +7788,34 @@ static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
             }
             name = named ? q : NULL;
         }
-        const uint32_t length = name != NULL && (uint64_t)(name - text) < tail && (fast_char_class[name[0]] & 2u) != 0 ? fast_scan_ident_len(name, text + tail) : 0u;
+        uint32_t length = name != NULL && (uint64_t)(name - text) < tail && (fast_char_class[name[0]] & 2u) != 0 ? fast_ident_run16(name) : 0u;
+        length = length < 16u ? length : fast_scan_ident_len(name, text + tail);
         const uint64_t at = name != NULL ? (uint64_t)(name - text) + length : tail;
         if (length != 0 && at < tail && pp->macro_count + 1u < BUSTER_FPP_MAX_MACROS && !pp->bailout)
         {
             const bool is_func = text[at] == '(';
-            // The line's end and its comments' bytes, as fast_pp_define_unread has them.
-            const FastScan* scan = &f->scan;
-            bool by_bytes = !(scan->valid && at >= scan->lower && (at >> 6) >= scan->first_block && (at >> 6) < scan->end_block && fast_scan_code_at(scan, at));
+            // The line's end and its text's, as fast_pp_define_unread has them.
+            const FastScan* scan = NULL;
+            bool by_bytes = false;
             uint64_t limit = tail;
-            uint64_t line_end = limit;
-            if (by_bytes)
-            {
-                line_end = fast_pp_define_line_end(text, at, limit, &by_bytes);
-            }
+            uint64_t text_end = limit;
+            uint64_t line_end = fast_pp_define_line_end(text, at, limit, &by_bytes, &text_end);
             if (!by_bytes)
             {
                 scan = fast_pp_scan_at(pp, f, at, false);
                 const uint64_t scanned = (uint64_t)scan->end_block * 64u;
                 limit = scanned < tail ? scanned : tail;
                 line_end = pp->bailout ? limit : fast_scan_line_end(scan, text, at, limit);
+                text_end = line_end;
             }
             uint32_t newlines = 0;
             const bool stays = line_end < limit && line_end - at <= BUSTER_FMACRO_UNREAD_BYTES &&
-                               (line_end == at || (pp->in_predefines ? fast_pp_define_text_stays(by_bytes ? NULL : scan, text, at, line_end, is_func, false, &newlines) :
-                                                                       fast_pp_define_text_stays(by_bytes ? NULL : scan, text, at, line_end, is_func, true, &newlines)));
+                               (text_end == at || (pp->in_predefines ? fast_pp_define_text_stays(scan, text, at, text_end, is_func, false, &newlines) :
+                                                                       fast_pp_define_text_stays(scan, text, at, text_end, is_func, true, &newlines)));
             uint64_t k0 = 0;
             uint64_t k1 = 0;
             fast_ident_key(name, length, &k0, &k1);
-            if (stays && !fast_ident_has(&pp->idents, k0, k1, name, length))
+            if (stays && fast_ident_seek(&pp->idents, k0, k1, name, length) == NULL)
             {
                 const uint32_t tag = (uint32_t)(fast_ident_key_hash(k0, k1) >> 32);
                 uint32_t mask = pp->waiting_slots - 1u;
@@ -7884,19 +7927,41 @@ static const FastIfOperator fast_if_operators[128] = {
     [','] = { FTOK_COMMA, 0, 0 },
 };
 
+// Whether a definition waits for the name of `len` bytes at `text`, which the names' table doesn't have (`hash`: its
+// key's): the index's search, and nothing bound.
+static inline bool fast_pp_definition_waits(const FastPP* pp, uint64_t hash, const uint8_t* text, uint32_t len)
+{
+    bool waits = false;
+    if (pp->idents.waiting != NULL)
+    {
+        const uint64_t* const index = pp->idents.waiting;
+        const uint32_t mask = pp->idents.waiting_mask;
+        const uint32_t tag = (uint32_t)(hash >> 32);
+        uint32_t slot = tag & mask;
+        while (index[slot] != 0 && !waits)
+        {
+            const uint8_t* const other = pp->macro_texts[(uint32_t)index[slot]].text;
+            waits = (uint32_t)(index[slot] >> 32) == tag && memcmp(other - len, text, len) == 0 && (fast_char_class[other[-(ptrdiff_t)len - 1]] & 1u) == 0;
+            slot = (slot + 1u) & mask;
+        }
+    }
+    return waits;
+}
+
 // A #if's or an #elif's condition read from its line's bytes, f's position after the directive's name, and evaluated
 // (#3703): no window, no reader and no expansion's frames for a line of names, `defined NAME` and `defined(NAME)`,
 // integers and operators, which is what most conditions are (958 of sqlite3.c's 1,149 lines, 268 of the 301 of musl's
-// headers). Each token is what the reader's line and fast_pp_expand_buffer give fast_pp_eval_if_expr for it:
-//   - `defined` and its name: an integer, 1 where the name is defined;
-//   - a name that is no macro's: itself (0, or C23's true); an object-like macro's whose body is one integer: that
-//     integer;
-//   - an integer: fast_lex_number's token;
-//   - an operator of one or two characters.
-// A comment that ends in the line is passed. False, with f's position as it was, where the line holds anything else,
-// which the reader's line decides: a function-like macro or one of another body, a builtin's name, a character
-// constant, a line splice, a comment that goes on, a punctuator that is no condition's, more tokens than
-// BUSTER_FIF_TOKENS, a line in the file's tail. True where the direct path left meanwhile.
+// headers). Each operand is the integer the reader's line, fast_pp_expand_buffer and fast_pp_eval_if_expr make of it:
+//   - `defined` and its name: 1 where the name is defined. A name the names' table doesn't have is not interned for the
+//     question: it is defined where a definition waits for it, which stays waiting;
+//   - a name that is no macro's: 0, or 1 for C23's true; an object-like macro's whose body is one integer: that
+//     integer (a macro that waits is bound and read for it);
+//   - an integer: fast_lex_number's token.
+// A condition that is a chain of operands, '!', "&&" and "||" is its value as the tokens come; any other is
+// fast_pp_eval_if_expr's, of the tokens. A comment that ends in the line is passed. False, with f's position as it
+// was, where the line holds anything else, which the reader's line decides: a function-like macro or one of another
+// body, a builtin's name, a character constant, a line splice, a comment that goes on, a punctuator that is no
+// condition's, more tokens than BUSTER_FIF_TOKENS, a line in the file's tail. True where the direct path left meanwhile.
 static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
 {
     const uint8_t* const limit = f->base + f->tail_at;
@@ -7905,6 +7970,13 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
     uint32_t count = 0;
     bool plain = true;
     bool ended = false;
+    // The chain's value so far: the "||" of the groups before, the "&&" of this group's operands, a '!' that waits for
+    // its operand, and whether an operand is due.
+    bool chain = true;
+    bool due = true;
+    uint32_t any = 0;
+    uint32_t all = 1;
+    uint32_t negate = 0;
     while (plain && !ended)
     {
         while (p < limit && (*p == ' ' || *p == '\t'))
@@ -7913,6 +7985,8 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
         }
         const uint8_t c = p < limit ? *p : 0u;
         plain = p < limit && count < BUSTER_FIF_TOKENS && c < 128u && !pp->bailout;
+        // An operand's token, where this byte starts one.
+        FastTok operand = fast_tok_make(FTOK_EOF, 0, 0, 0);
         if (!plain)
         {
         }
@@ -7922,18 +7996,14 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
         }
         else if ((fast_char_class[c] & 2u) != 0)
         {
-            const uint32_t length = fast_scan_ident_len(p, limit);
-            uint8_t kind = FTOK_IDENT;
-            const uint32_t id = fast_ident_lookup(&pp->idents, p, length, &kind);
-            const FastIdentEntry* const entry = pp->idents.entries + id;
-            p += length;
-            if (__builtin_expect(id == 0, 0))
-            {
-                fast_pp_bail(pp, "ident table full");
-            }
-            else if (entry->pp_kw == FPP_KW_DEFINED)
+            uint32_t length = fast_ident_run16(p);
+            length = length < 16u ? length : fast_scan_ident_len(p, limit);
+            uint64_t head = 0;
+            memcpy(&head, p, 8);
+            if (length == 7u && (head & UINT64_C(0x00ffffffffffffff)) == UINT64_C(0x0064656e69666564))
             {
                 // `defined NAME` or `defined ( NAME )`, the name unexpanded.
+                p += 7;
                 while (p < limit && (*p == ' ' || *p == '\t')) { p += 1; }
                 const bool paren = p < limit && *p == '(';
                 p += paren ? 1 : 0;
@@ -7941,48 +8011,72 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
                 plain = p < limit && *p < 128u && (fast_char_class[*p] & 2u) != 0;
                 if (plain)
                 {
-                    const uint32_t name_length = fast_scan_ident_len(p, limit);
-                    uint8_t name_kind = FTOK_IDENT;
-                    const uint32_t name = fast_ident_lookup(&pp->idents, p, name_length, &name_kind);
+                    uint32_t name_length = fast_ident_run16(p);
+                    name_length = name_length < 16u ? name_length : fast_scan_ident_len(p, limit);
+                    uint64_t k0 = 0;
+                    uint64_t k1 = 0;
+                    fast_ident_key(p, name_length, &k0, &k1);
+                    const FastNameSlot* const slot = fast_ident_seek(&pp->idents, k0, k1, p, name_length);
+                    const bool defined = slot != NULL ? fast_pp_defined(pp, slot->id) : fast_pp_definition_waits(pp, fast_ident_key_hash(k0, k1), p, name_length);
                     p += name_length;
                     while (paren && p < limit && (*p == ' ' || *p == '\t')) { p += 1; }
-                    plain = name != 0 && (name_kind == FTOK_IDENT || (name_kind >= 64u && name_kind < 126u)) && (!paren || (p < limit && *p == ')'));
+                    // (A name that is no identifier's and no keyword's, a missing ')': the reader's to refuse.)
+                    plain = (slot == NULL || slot->base_kind == FTOK_IDENT || (slot->base_kind >= 64u && slot->base_kind < 126u)) && (!paren || (p < limit && *p == ')'));
                     p += paren ? 1 : 0;
-                    if (plain)
-                    {
-                        toks[count++] = fast_tok_make(FTOK_INT_LIT, 0, 0, fast_pp_defined(pp, name) ? 1u : 0u);
-                    }
-                }
-            }
-            else if (entry->pp_kw != 0)
-            {
-                plain = false;
-            }
-            else if (entry->macro_idx != 0)
-            {
-                const uint32_t index = entry->macro_idx;
-                if (pp->macros[index].unread != 0)
-                {
-                    fast_pp_macro_read(pp, index);
-                }
-                const FastMacro* const macro = pp->macros + index;
-                const FastTok body = pp->macro_toks[macro->body_start];
-                plain = macro->is_func == 0 && macro->active != 0 && macro->body_count == 1u && body.kind == FTOK_INT_LIT && !pp->bailout;
-                if (plain)
-                {
-                    toks[count++] = body;
+                    operand = fast_tok_make(FTOK_INT_LIT, 0, 0, defined ? 1u : 0u);
                 }
             }
             else
             {
-                toks[count++] = fast_tok_make(kind, 0, 0, id);
+                uint64_t k0 = 0;
+                uint64_t k1 = 0;
+                fast_ident_key(p, length, &k0, &k1);
+                const FastNameSlot* slot = fast_ident_seek(&pp->idents, k0, k1, p, length);
+                if (slot == NULL && fast_pp_definition_waits(pp, fast_ident_key_hash(k0, k1), p, length))
+                {
+                    // A macro that waits: bound here, and read below.
+                    slot = fast_ident_find(&pp->idents, k0, k1, p, length);
+                    plain = slot != NULL;
+                    if (!plain)
+                    {
+                        fast_pp_bail(pp, "ident table full");
+                    }
+                }
+                const FastIdentEntry* const entry = slot != NULL ? pp->idents.entries + slot->id : NULL;
+                // (A name no one has used or defined is no macro's.)
+                const uint32_t truth = pp->c23 && length == 4u && memcmp(p, "true", 4) == 0 ? 1u : 0u;
+                p += length;
+                if (entry == NULL)
+                {
+                    operand = fast_tok_make(FTOK_INT_LIT, 0, 0, truth);
+                }
+                else if (entry->pp_kw != 0 || !(slot->base_kind == FTOK_IDENT || (slot->base_kind >= 64u && slot->base_kind < 126u)))
+                {
+                    plain = false;
+                }
+                else if (entry->macro_idx != 0)
+                {
+                    const uint32_t index = entry->macro_idx;
+                    if (pp->macros[index].unread != 0)
+                    {
+                        fast_pp_macro_read(pp, index);
+                    }
+                    const FastMacro* const macro = pp->macros + index;
+                    const FastTok body = pp->macro_toks[macro->body_start];
+                    plain = macro->is_func == 0 && macro->active != 0 && macro->body_count == 1u && body.kind == FTOK_INT_LIT && !pp->bailout;
+                    operand = plain ? body : operand;
+                }
+                else
+                {
+                    operand = fast_tok_make(FTOK_INT_LIT, 0, 0, truth);
+                }
             }
         }
         else if (c >= '0' && c <= '9')
         {
             const FastLexed lexed = fast_lex_number(pp, p, f->end, 0);
             plain = lexed.tok.kind == FTOK_INT_LIT && lexed.p < limit && *lexed.p != '\'' && *lexed.p != '\\' && *lexed.p != '"';
-            toks[count++] = lexed.tok;
+            operand = plain ? lexed.tok : operand;
             p = lexed.p;
         }
         else if (c == '/')
@@ -8013,6 +8107,7 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
             else
             {
                 plain = next != '=';
+                chain = false;
                 toks[count++] = fast_tok_make(FTOK_SLASH, 0, 0, 0);
                 p += 1;
             }
@@ -8026,8 +8121,35 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
             const uint8_t kind = next == c ? op.twice : next == '=' ? op.equals : other ? 0u : op.one;
             const uint32_t length = next == c || next == '=' ? 2u : 1u;
             plain = kind != 0 && !(length == 2u && p[2] == '=');
+            // The chain's operators: a '!' before an operand, "&&" and "||" after one.
+            if (kind == FTOK_BANG && due)
+            {
+                negate ^= 1u;
+            }
+            else if (kind == FTOK_LAND && !due)
+            {
+                due = true;
+            }
+            else if (kind == FTOK_LOR && !due)
+            {
+                any |= all;
+                all = 1u;
+                due = true;
+            }
+            else
+            {
+                chain = false;
+            }
             toks[count++] = fast_tok_make(kind, 0, 0, 0);
             p += length;
+        }
+        if (operand.kind == FTOK_INT_LIT)
+        {
+            chain = chain && due;
+            all &= (uint32_t)(fast_tok_int_val(pp, operand) != 0) ^ negate;
+            negate = 0;
+            due = false;
+            toks[count++] = operand;
         }
     }
     const bool read = plain && ended && !pp->bailout;
@@ -8036,7 +8158,7 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
         f->ptr = p + 1;
         f->line += 1u;
         f->at_bol = true;
-        *out_value = fast_pp_eval_if_expr(pp, toks, count);
+        *out_value = chain && !due ? (any | all) != 0 : fast_pp_eval_if_expr(pp, toks, count);
     }
     return read || pp->bailout;
 }
