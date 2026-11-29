@@ -1877,6 +1877,11 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
 }
 
 // A function's definition, from its body's `{` to its `}`.
+// The kinds of `( ( void ) ( N ) )` as the eight bytes a load of them gives.
+#define BUSTER_TAPE_SHAPE_VOID_CONSTANT ((uint64_t)TAPE_LPAREN | ((uint64_t)TAPE_LPAREN << 8) | ((uint64_t)TAPE_KW_VOID << 16) | ((uint64_t)TAPE_RPAREN << 24) | \
+                                         ((uint64_t)TAPE_LPAREN << 32) | ((uint64_t)TAPE_INT << 40) | ((uint64_t)TAPE_RPAREN << 48) | ((uint64_t)TAPE_RPAREN << 56))
+_Static_assert(BUSTER_TAPE_WINDOW_PAD >= 9u, "a statement's first nine kinds are read past the window's end");
+
 static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -1946,6 +1951,25 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         bool ended = false;
         switch (kind)
         {
+            case TAPE_LPAREN:
+            {
+                // `( ( void ) ( N ) ) ;`, what assert expands to under NDEBUG (5,422 statements of sqlite3.c, 6.8% of
+                // its tokens): the expression compiler would emit nothing for it. Its first eight kinds are one
+                // 64-bit compare; past the window's end they are the padding's and the general way reads on.
+                uint64_t shape;
+                memcpy(&shape, cc->kinds + cc->pos, 8);
+                if (shape == BUSTER_TAPE_SHAPE_VOID_CONSTANT && cc->kinds[cc->pos + 8u] == TAPE_SEMI)
+                {
+                    cc->pos += 9;
+                }
+                else
+                {
+                    tape_cc_expression_statement(cc);
+                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+                }
+                ended = true;
+                break;
+            }
             case TAPE_LBRACE:
                 (void)tape_cc_control_push(cc, TAPE_CONTROL_BLOCK);
                 cc->scope_depth += 1;
