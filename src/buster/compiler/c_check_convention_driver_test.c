@@ -373,10 +373,11 @@ static void check_test_driver_convention_diagnostics(CheckTest* test, const char
           "typedef R Salted __attribute__((cfi_salt(\"meta\")));\n"
           "typedef Salted Cleared __attribute__((cfi_salt(\"\")));\n"
           "_Static_assert(__builtin_types_compatible_p(R, Cleared), \"salt removal keeps regparm\");\n"
-          "typedef R Aligned __attribute__((aligned(32)));\ntypedef Aligned * const Array[2];\nextern R f;\nArray values = {f, f};\n"
+          "typedef R *Aligned __attribute__((aligned(32)));\ntypedef R * const Array[2];\nextern R f;\nAligned pointer = f;\nArray values = {f, f};\n"
           "typedef R Replaced __attribute__((regparm(2)));\ntypedef int Two(int) __attribute__((regparm(2)));\n"
           "_Static_assert(__builtin_types_compatible_p(Replaced, Two), \"explicit count replaces typedef\");\n"
-          "_Static_assert(_Alignof(Aligned) == 32, \"function typedef alignment\");\n"
+          "_Static_assert(__builtin_types_compatible_p(__typeof__(*pointer), R), \"aligned pointer keeps regparm\");\n"
+          "_Static_assert(_Alignof(Aligned) == 32, \"pointer typedef alignment\");\n"
           "__attribute__((regparm(3))) int oldstyle();\n__attribute__((regparm(3))) int oldstyle(x) int x; {return x;}\n", "-std=gnu17" },
         { "[[gnu::regparm(3)]] typedef int R(int);\n[[gnu::regparm(2)]] int (* const p[2])(int);\n"
           "R f;\nint f(int x) { return x; }\n_Static_assert(__builtin_types_compatible_p(__typeof__(f), R), \"inherited\");\n", "-std=gnu23" },
