@@ -1086,8 +1086,8 @@ scalar/vector comparisons.
 
 | Suite | Cases | Oracle detail |
 | --- | ---: | --- |
-| `constant-expressions` | 190 | Includes the full-width Clang/GCC probe and generated nested expressions |
-| `enum-sources` | 41 | Each case runs as `enum.c` |
+| `constant-expressions` | 193 | Includes the full-width Clang/GCC probe and generated nested expressions |
+| `enum-sources` | 42 | Each case runs as `enum.c` |
 | `vla-sources` | 51 | Includes the generated repeated-size expression |
 | `const-objects` | 63 | The sparse-array probe retains its independent smaller Clang input |
 | `bit-builtins` | 30 | GNU17 Clang oracle per char signedness, with the recorded checker standard |
