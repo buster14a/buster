@@ -5430,6 +5430,23 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
         file->line_anchor = file->cursor.start;
         file->line_number = 1;
         F->file_depth += 1;
+        if (F->request->trigraphs)
+        {
+            // Where trigraphs are replaced, a file that has one isn't this front's: `??` and one of nine characters.
+            const uint8_t* at = file->cursor.start;
+            const uint8_t* const end = file->cursor.end;
+            bool found = false;
+            while (!found && at != NULL && at + 2 < end)
+            {
+                at = (const uint8_t*)memmem(at, (size_t)(end - at), "??", 2);
+                found = at != NULL && at + 2 < end && memchr("=/'()!<>-", at[2], 9) != NULL;
+                at = at != NULL ? at + 1 : NULL;
+            }
+            if (found)
+            {
+                front_bail(F, "a trigraph");
+            }
+        }
     }
 }
 
@@ -6392,12 +6409,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
     struct stat status;
     ok = ok && main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
     const uint64_t main_size = ok ? (uint64_t)status.st_size : 0;
-    // The identifier table starts 2 MB aligned in the arena, so that its slots can be a huge page.
-    if (ok)
-    {
-        const uint64_t misaligned = ((uint64_t)(uintptr_t)arena->base + arena->used) & (BUSTER_FRONT_HUGE - 1u);
-        ok = misaligned == 0 || tape_arena_span(arena, BUSTER_FRONT_HUGE - misaligned) != NULL;
-    }
     uint32_t slots = 8192;
     while ((uint64_t)slots * 320u < main_size)
     {
@@ -6417,7 +6428,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         if (!request->avoid_huge_pages)
         {
             (void)madvise(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, MADV_HUGEPAGE);
-            (void)madvise(tape->idents.slots, (((uint64_t)slots * sizeof(TapeSlot)) + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u), MADV_HUGEPAGE);
         }
         if (main_size != 0)
         {
