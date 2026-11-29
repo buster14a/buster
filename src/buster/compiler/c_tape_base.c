@@ -102,8 +102,9 @@ typedef enum TapeKind
     TAPE_KW_UNSIGNED,
     TAPE_KW_BOOL,
     TAPE_KW_COMPLEX,
-    TAPE_KW_INT128,
-    TAPE_KW_FLOAT128,      // __float128, _Float128 and the other _FloatN spellings the generator refuses alike
+    TAPE_KW_INT128,        // __int128 (__int128_t and __uint128_t are typedef names the generator declares)
+    TAPE_KW_FLOAT128,      // __float128, _Float16 and __bf16, which the generator refuses alike (glibc's headers make
+                           // _Float32, _Float64, _Float128, _Float32x and _Float64x typedef names for clang: identifiers)
     TAPE_KW_STRUCT,
     TAPE_KW_UNION,
     TAPE_KW_ENUM,
@@ -298,15 +299,8 @@ static const TapeKeyword tape_keywords[] = {
     { "_Complex", TAPE_KW_COMPLEX, 0 },
     { "__complex__", TAPE_KW_COMPLEX, 0 },
     { "__int128", TAPE_KW_INT128, 0 },
-    { "__int128_t", TAPE_KW_INT128, 0 },
-    { "__uint128_t", TAPE_KW_INT128, 0 },
     { "__float128", TAPE_KW_FLOAT128, 0 },
-    { "_Float128", TAPE_KW_FLOAT128, 0 },
     { "_Float16", TAPE_KW_FLOAT128, 0 },
-    { "_Float32", TAPE_KW_FLOAT128, 0 },
-    { "_Float64", TAPE_KW_FLOAT128, 0 },
-    { "_Float32x", TAPE_KW_FLOAT128, 0 },
-    { "_Float64x", TAPE_KW_FLOAT128, 0 },
     { "__bf16", TAPE_KW_FLOAT128, 0 },
     { "struct", TAPE_KW_STRUCT, 0 },
     { "union", TAPE_KW_UNION, 0 },
