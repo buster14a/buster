@@ -1526,6 +1526,7 @@ struct FastIncludeFile
     bool at_bol;
     bool owned_mmap;
     bool is_system;          // a system header's inclusion: the file's own level, or its includer's (#3592)
+    struct FastFileRecord* again; // the file's record where the unit read it before, until this reading asks for its scan
     FastScan scan;           // pass A's words and directive lines for the text around ptr
 };
 
@@ -1613,11 +1614,20 @@ struct FastCondFrame
 // opened 155 files 216 times, and mapped and unmapped each time), and its path. In the persistent arena, where only a
 // file the compile opens writes one: the guard table's entries stay 16 bytes, and the table, which FastPP holds and
 // every unit clears, as small as it was.
+// A header read again is scanned once more than its second reading (#3703): that reading scans it whole, from its first
+// byte, and the record keeps the scan (fast_pp_scan_again): the words of its blocks and the pair after them, and its
+// directive lines' places. The scan is the text's alone, so every later reading starts with it. (A unit of musl's reads
+// <bits/alltypes.h> eleven times, half the blocks it scans; a unit of Lua's reads clang's <stddef.h> ten times.)
 typedef struct FastFileRecord FastFileRecord;
 struct FastFileRecord
 {
     const uint8_t* bytes;    // the file's text, or NULL where no mapping is kept
     uint64_t size;           // the mapping's size: 0 for an empty file, which maps nothing
+    uint64_t* scan_words;    // its scan, kept whole: NULL where none is
+    uint32_t* scan_directives;
+    uint32_t scan_directive_count;
+    uint8_t scan_asked;      // its second reading asked for the scan, kept or not: no later one scans it whole again
+    FastScanState scan_state;
     char path[];             // NUL-terminated
 };
 
@@ -3467,26 +3477,90 @@ static __attribute__((cold, noinline)) void fast_pp_scan_leave(FastPP* pp, const
                      (scan->leave & BUSTER_FSCAN_LEAVE_SPLICE) != 0 ? "line comment spliced with blanks" : "unterminated block comment");
 }
 
+// The scan of a file the unit read before (FastIncludeFile.again), for a reading that has none yet (#3703): the whole
+// file's, from its first byte, where the record keeps one, which is copied into f's buffers; and where the record has
+// not been asked, this reading scans the file whole and the record keeps that. Only a file the buffers hold whole (two
+// steps' blocks, which every header a corpus unit reads again is well within), whose scan finds nothing that leaves
+// the direct path or that a skipped group would doubt: for another, f's scan stays as it was, none, and the reading
+// scans from where its reader stands, as a first reading does. A reader that stands where the whole scan reads no
+// code (a quote in an #error's text opens no literal for the directive's reader) starts its own there, as ever.
+static __attribute__((noinline)) void fast_pp_scan_again(FastPP* pp, FastIncludeFile* f)
+{
+    FastScan* const scan = &f->scan;
+    FastFileRecord* const record = f->again;
+    const uint64_t size = (uint64_t)(f->end - f->base);
+    const uint64_t total = (size + 63u) / 64u;
+    const size_t words_size = (size_t)(total + 1u) * 2u * sizeof(uint64_t);
+    f->again = NULL;
+    if (record->scan_words != NULL)
+    {
+        memcpy(scan->masks, record->scan_words, words_size);
+        memcpy(scan->directives, record->scan_directives, (size_t)record->scan_directive_count * sizeof(uint32_t));
+        fast_scan_start(scan, 0, true);
+        scan->end_block = (uint32_t)total;
+        scan->directive_count = record->scan_directive_count;
+        scan->state = record->scan_state;
+        scan->ended = true;
+    }
+    else if (record->scan_asked == 0 && total != 0 && total <= 2u * (uint64_t)scan->step_blocks)
+    {
+        record->scan_asked = 1;
+        fast_scan_start(scan, 0, true);
+        bool more = true;
+        while (more && !scan->ended)
+        {
+            more = fast_scan_step(scan, f->base, size, 0, pp->raw_strings, pp->c23);
+        }
+        if (scan->ended && scan->leave == 0 && scan->doubt_count == 0)
+        {
+            uint64_t* const words = (uint64_t*)fast_arena_alloc(pp->arena, words_size, 64);
+            uint32_t* const directives = (uint32_t*)fast_arena_alloc(pp->arena, ((uint64_t)scan->directive_count + 1u) * sizeof(uint32_t), 4);
+            if (words != NULL && directives != NULL)
+            {
+                memcpy(words, scan->masks, words_size);
+                memcpy(directives, scan->directives, (size_t)scan->directive_count * sizeof(uint32_t));
+                record->scan_words = words;
+                record->scan_directives = directives;
+                record->scan_directive_count = scan->directive_count;
+                record->scan_state = scan->state;
+            }
+        }
+        else
+        {
+            scan->valid = false;
+            scan->leave = 0;
+        }
+    }
+}
+
 // f's scan for a reader that stands at byte `at` of its text, between tokens (outside every comment and literal),
 // where a line starts if `at_bol`: with at's block scanned unless `at` is the file's end, and the words reading `at`
 // as the reader does. The scan goes on where the reader has reached its end, and starts again at `at` where it has no
-// words for it or reads it otherwise.
+// words for it or reads it otherwise. A file read again starts with its whole scan (fast_pp_scan_again).
 static FastScan* fast_pp_scan_at(FastPP* pp, FastIncludeFile* f, uint64_t at, bool at_bol)
 {
     FastScan* const scan = &f->scan;
     const uint64_t block = at >> 6;
-    const bool held = scan->valid && at >= scan->lower && block >= scan->first_block && block < scan->end_block;
+    bool held = scan->valid && at >= scan->lower && block >= scan->first_block && block < scan->end_block;
     if (__builtin_expect(!(held && fast_scan_code_at(scan, at)), 0))
     {
-        const bool goes_on = scan->valid && at >= scan->lower && block == scan->end_block && (at & 63u) == 0 && scan->state.in_block == 0 && scan->state.rare == 0;
-        if (!goes_on)
+        if (!scan->valid && f->again != NULL)
         {
-            fast_scan_start(scan, at, at_bol);
+            fast_pp_scan_again(pp, f);
+            held = scan->valid && block < scan->end_block;
         }
-        (void)fast_scan_step(scan, f->base, (uint64_t)(f->end - f->base), at, pp->raw_strings, pp->c23);
-        if (__builtin_expect(scan->leave != 0, 0))
+        if (!(held && fast_scan_code_at(scan, at)))
         {
-            fast_pp_scan_leave(pp, scan);
+            const bool goes_on = scan->valid && at >= scan->lower && block == scan->end_block && (at & 63u) == 0 && scan->state.in_block == 0 && scan->state.rare == 0;
+            if (!goes_on)
+            {
+                fast_scan_start(scan, at, at_bol);
+            }
+            (void)fast_scan_step(scan, f->base, (uint64_t)(f->end - f->base), at, pp->raw_strings, pp->c23);
+            if (__builtin_expect(scan->leave != 0, 0))
+            {
+                fast_pp_scan_leave(pp, scan);
+            }
         }
     }
     return scan;
@@ -3942,6 +4016,11 @@ static FastGuardEntry* fast_guard_lookup(FastPP* pp, const char* path, uint32_t 
             {
                 record->bytes = NULL;
                 record->size = 0;
+                record->scan_words = NULL;
+                record->scan_directives = NULL;
+                record->scan_directive_count = 0;
+                record->scan_asked = 0;
+                record->scan_state = (FastScanState){ 0 };
                 memcpy(record->path, path, len);
                 record->path[len] = '\0';
                 e->hash = h;
@@ -4205,7 +4284,7 @@ static bool fast_pp_open_and_push(FastPP* pp, const char* path, uint32_t path_le
     bool ok = false;
     // Check include-guard cache BEFORE open()!
     FastGuardEntry* ge = fast_guard_lookup(pp, path, path_len, false);
-    const FastFileRecord* const known = ge != NULL ? fast_guard_record(pp, ge) : NULL;
+    FastFileRecord* const known = ge != NULL ? fast_guard_record(pp, ge) : NULL;
     if (ge != NULL && (ge->once != 0 || (ge->guard_ident != 0 && fast_ident_is_macro(&pp->idents, ge->guard_ident))))
     {
         if (pp->dependency_records != NULL)
@@ -4228,6 +4307,7 @@ static bool fast_pp_open_and_push(FastPP* pp, const char* path, uint32_t path_le
             if (ok)
             {
                 pp->files[pp->file_depth - 1u].dependency = pp->dependency_records != NULL ? pp->dependency_last : 0u;
+                pp->files[pp->file_depth - 1u].again = known;
             }
         }
         else
@@ -4298,6 +4378,10 @@ static void fast_pp_release_files(FastPP* pp)
             }
             record->bytes = NULL;
             record->size = 0;
+            record->scan_words = NULL;
+            record->scan_directives = NULL;
+            record->scan_directive_count = 0;
+            record->scan_asked = 0;
         }
     }
     // A compile that bailed out inside a file: the mappings of its own that the include stack holds.

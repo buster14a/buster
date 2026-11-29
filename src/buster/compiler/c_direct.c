@@ -1545,7 +1545,8 @@ static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_
 // splices, the '#' that start directive lines, what leaves the direct path), each at every offset of a block and the
 // one after it, with the scan in steps of one, two and three blocks and of its own size, so that every carry between
 // blocks (an open comment or literal, an escape's backslash, a "/*" or a "*/" in two halves, a line's start) crosses a
-// block's end and a step's.
+// block's end and a step's. Each text ends its file, whose last block the kernel reads by its bytes alone, and is read
+// again by a scan that starts at its first byte.
 static bool c_direct_test_scan(void)
 {
     static const struct
@@ -3220,6 +3221,100 @@ static bool c_direct_test_include_search(const char* obj_path)
     unlink(other);
     rmdir(second);
     rmdir(first);
+    return ok;
+}
+
+// A header read again (#3703): its second reading scans it whole and its record keeps the scan, which its later readings
+// start with. One with no guard is read five times, with another group of its lines active each time, and holds what a
+// scan decides: a comment with a quote and a '#' line, literals with comments' starts and a '#', a skipped group. It
+// stands after 0 to 3 and 61 to 67 blanks, with a last newline and without, so that its last block ends in every way.
+// One too long for a scan's buffers, which keeps none, is read three times. Each reading adds what its group holds to
+// the initializer, which the object's .data has.
+static bool c_direct_test_read_again(const char* obj_path)
+{
+    static const char header_text[] =
+        "#ifndef PART\n"
+        "#define PART 0\n"
+        "#endif\n"
+        "/* a comment with a \"quote, an 'apostrophe and a line that is no directive's:\n"
+        "# define PART 100\n"
+        "*/\n"
+        "#if PART == 1\n"
+        "+ 1 // one \" and '\n"
+        "#elif PART == 2\n"
+        "+ (int)sizeof(\"//x/*\") /* 6 */ + ('#' == 35)\n"
+        "#else\n"
+        "# if 0\n"
+        "+ 1000 /* skipped */ + (int)sizeof(\"#else\") + '#'\n"
+        "# endif\n"
+        "+ 20\n"
+        "#endif\n"
+        "+ ((int)sizeof \"tail\" - 5)";
+    static const char source[] =
+        "int counted = 0\n"
+        "#define PART 1\n"
+        "#include <again.h>\n"
+        "#undef PART\n"
+        "#define PART 2\n"
+        "#include <again.h>\n"
+        "#undef PART\n"
+        "#define PART 3\n"
+        "#include <again.h>\n"
+        "#undef PART\n"
+        "#define PART 2\n"
+        "#include <again.h>\n"
+        "#undef PART\n"
+        "#define PART 1\n"
+        "#include <again.h>\n"
+        "#include <long.h>\n"
+        "#include <long.h>\n"
+        "#include <long.h>\n"
+        ";\n";
+    static const uint32_t pads[] = { 0, 1, 2, 3, 61, 62, 63, 64, 65, 66, 67 };
+    char directory[256];
+    char header[320];
+    char long_header[320];
+    snprintf(directory, sizeof(directory), "/tmp/buster_direct_test_%d_again", (int)getpid());
+    snprintf(header, sizeof(header), "%s/again.h", directory);
+    snprintf(long_header, sizeof(long_header), "%s/long.h", directory);
+    bool ok = mkdir(directory, 0700) == 0;
+    if (ok)
+    {
+        // More than two steps' text: 40 KB.
+        FILE* const file = fopen(long_header, "wb");
+        ok = file != NULL;
+        for (uint32_t line = 0; ok && line < 800u; line += 1)
+        {
+            ok = fprintf(file, "/* line %4u with a \"quote and an 'apostrophe */\n", line) > 0;
+        }
+        ok = ok && fputs("+ 2\n", file) != EOF;
+        ok = (file == NULL || fclose(file) == 0) && ok;
+    }
+    for (uint32_t p = 0; ok && p < sizeof(pads) / sizeof(pads[0]); p += 1)
+    {
+        for (uint32_t newline = 0; ok && newline < 2u; newline += 1)
+        {
+            FILE* const file = fopen(header, "wb");
+            ok = file != NULL && fprintf(file, "%*s%s%s", (int)pads[p], "", header_text, newline != 0 ? "\n" : "") > 0;
+            ok = (file == NULL || fclose(file) == 0) && ok;
+            const char* directories[1] = { directory };
+            uint32_t text_length = 0;
+            uint32_t symbol_count = 0;
+            ok = ok && c_direct_test_compile_source_keep(source, obj_path, directories, 1, &text_length, &symbol_count, NULL);
+            // 1, 7, 20, 7 and 1, and three times 2.
+            const uint32_t counted = ok ? c_direct_test_data_word(obj_path) : 0u;
+            if (ok && counted != 42u)
+            {
+                fprintf(stderr, "test-direct: a header read again, after %u blanks%s: %u for 42\n", pads[p], newline != 0 ? "" : " and with no last newline", counted);
+                ok = false;
+            }
+            unlink(obj_path);
+        }
+    }
+    unlink(obj_path);
+    unlink(header);
+    unlink(long_header);
+    rmdir(directory);
     return ok;
 }
 
@@ -7854,6 +7949,16 @@ static int c_direct_unit_tests(void)
     else
     {
         fprintf(stderr, "test-direct: FAIL include search past a directory without the header\n");
+        failed += 1u;
+    }
+
+    if (c_direct_test_read_again(obj_path))
+    {
+        passed += 1u;
+    }
+    else
+    {
+        fprintf(stderr, "test-direct: FAIL a header read again\n");
         failed += 1u;
     }
 
