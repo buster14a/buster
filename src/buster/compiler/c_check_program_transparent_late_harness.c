@@ -23,4 +23,22 @@
     "unsigned long external_late_tail_plain(int k,ExternalLatePlain u){return k+external_late_plain(u);}" \
     "unsigned long external_late_tail_own(int k,ExternalLateOwn u){return k+external_late_own(u);}" \
     "unsigned long external_late_zero(ExternalLateNew u){return (unsigned long)(u.q.a*67+u.q.b*71);}" \
-    "unsigned long external_late_zero_own(ExternalLateNewOwn u){return (unsigned long)(u.q.a*73+u.q.b*79);}"
+    "unsigned long external_late_zero_own(ExternalLateNewOwn u){return (unsigned long)(u.q.a*73+u.q.b*79);}" \
+    "static unsigned external_late_dump_sum;" \
+    "void external_late_dump_reset(void){external_late_dump_sum=0;}" \
+    "unsigned external_late_dump_result(void){return external_late_dump_sum;}" \
+    "static int external_late_dump_fold(int a,int b,const char*f){external_late_dump_sum=" \
+    "external_late_dump_sum*16777619u^(unsigned)a*17u^(unsigned)b*31u^(unsigned char)*f;return 0;}" \
+    "int external_late_dump_plain(ExternalLatePlain u,const char*f,...){return external_late_dump_fold(u.q.a,u.q.b,f);}" \
+    "int external_late_dump_own(ExternalLateOwn u,const char*f,...){return external_late_dump_fold(u.q.a,u.q.b,f);}" \
+    "int external_late_dump_new(ExternalLateNew u,const char*f,...){return external_late_dump_fold(u.q.a,u.q.b,f);}" \
+    "int external_late_dump_new_own(ExternalLateNewOwn u,const char*f,...){return external_late_dump_fold(u.q.a,u.q.b,f);}" \
+    "int external_late_dump_tail(ExternalLatePlain u,...){va_list a;va_start(a,u);int bits=va_arg(a,int);" \
+    "const int*p=va_arg(a,const int*);const char*f=va_arg(a,const char*);va_end(a);return external_late_dump_fold(u.q.a+bits,u.q.b+*p,f);}" \
+    "int external_late_dump_many(ExternalLateNewOwn a,ExternalLateNewOwn b,ExternalLateNewOwn c,ExternalLateNewOwn d," \
+    "ExternalLateNewOwn e,ExternalLateNewOwn g,ExternalLateNewOwn h,ExternalLateNewOwn i,ExternalLateNewOwn j,const char*f,...){" \
+    "ExternalLateNewOwn v[]={a,b,c,d,e,g,h,i,j};for(int k=0;k<9;k++)external_late_dump_fold(v[k].q.a,v[k].q.b,f);return 0;}" \
+    "typedef union __attribute__((transparent_union,aligned(32))){int value;unsigned bits;}ExternalDumpScalar;" \
+    "int external_late_dump_scalar(ExternalDumpScalar a,ExternalDumpScalar b,ExternalDumpScalar c,ExternalDumpScalar d," \
+    "ExternalDumpScalar e,ExternalDumpScalar g,ExternalDumpScalar h,const char*f,...){" \
+    "ExternalDumpScalar v[]={a,b,c,d,e,g,h};for(int k=0;k<7;k++)external_late_dump_fold(v[k].value,k,f);return 0;}"

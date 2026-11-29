@@ -94,3 +94,19 @@ ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditi
 embedded-directive-pedantic	embedded-directives.c	-	-E -o /dev/null -pedantic	active directives in macro arguments under -pedantic
 embedded-directive-promoted	embedded-directives.c	-	-E -o /dev/null -Werror=embedded-directive	embedded directives promoted, including pragma push and pop
 embedded-directive-ignored	embedded-directives.c	-	-E -o /dev/null -pedantic -Wno-embedded-directive	suppressed embedded directive diagnostics
+# Invalid identifier UCNs recover only in semantic input (#1447 C8 item 8).
+identifier-ucns	identifier-ucns.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid identifier UCN recovery, complete diagnostics and source ranges
+identifier-ucns-no-carets	identifier-ucns.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	invalid identifier UCN recovery without caret rendering
+identifier-ucns-preprocessed	identifier-ucns.c	-	-std=gnu23 -E -o /dev/null	preprocessing retains raw UCN boundaries and diagnostics
+identifier-ucns-macros	identifier-ucns-macros.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid identifier UCN recovery, complete diagnostics and source ranges
+identifier-ucns-macros-no-carets	identifier-ucns-macros.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	invalid identifier UCN recovery without caret rendering
+identifier-ucns-macros-preprocessed	identifier-ucns-macros.c	-	-std=gnu23 -E -o /dev/null	preprocessing retains raw UCN boundaries and diagnostics
+identifier-ucns-numbers	identifier-ucns-numbers.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid identifier UCN recovery, complete diagnostics and source ranges
+identifier-ucns-numbers-no-carets	identifier-ucns-numbers.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	invalid identifier UCN recovery without caret rendering
+identifier-ucns-numbers-preprocessed	identifier-ucns-numbers.c	-	-std=gnu23 -E -o /dev/null	preprocessing retains raw UCN boundaries and diagnostics
+identifier-ucns-splices	identifier-ucns-splices.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -ftrigraphs -Wno-trigraphs	UCN recovery and source ranges through splices and trigraphs, independent of conversion warnings
+identifier-ucns-splices-no-carets	identifier-ucns-splices.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics -ftrigraphs -Wno-trigraphs	UCN recovery through splices and trigraphs without caret rendering
+identifier-ucns-splices-preprocessed	identifier-ucns-splices.c	-	-std=gnu23 -E -o /dev/null -ftrigraphs -Wno-trigraphs	preprocessing retains raw UCN boundaries through splices and trigraphs
+identifier-ucns-paste	identifier-ucns-paste.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	invalid identifier UCN recovery, complete diagnostics and source ranges
+identifier-ucns-paste-no-carets	identifier-ucns-paste.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0 -fno-caret-diagnostics	invalid identifier UCN recovery without caret rendering
+identifier-ucns-paste-preprocessed	identifier-ucns-paste.c	-	-std=gnu23 -E -o /dev/null	preprocessing retains raw UCN boundaries and diagnostics

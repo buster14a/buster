@@ -8,14 +8,13 @@ requirements. [Command index](README.md).
 
 - Tier 1 selection publishes effective uses for `tier1_liveness.c`; the native
   consumer connects required locations, allocation, frames and spill/remat
-  records. The integer core is covered by bottom-up rewriting over state tables
-  `tier1_select_initialize` compiles from a grammar of the candidates' patterns
-  (`tier1_select_burs.c`, baked), the AVX-512 labeling taking 16 nodes of a depth
-  level. Maximal munch remains the grammar's fallback and a separate test
-  reference. `test-tier1-select` checks every fixture's plan against a frozen
-  digest (#2924) and its records; `test-tier1-pipeline` checks the kernels'
-  definitions and complete plans on every function, and
-  `benchmark-tier1-select-source` checks the kernels before timing.
+  records. The baked BURS grammar covers every supported Tier 1 operation.
+  AVX-512 labeling handles 16 nodes at a depth level. Each winning production
+  names a candidate from the operand walks. `test-tier1-select` checks the
+  ordered candidates and winning indices against a frozen digest and checks
+  the resulting machine plans. `test-tier1-pipeline` checks definitions and
+  complete plans, and `benchmark-tier1-select-source` validates each selected
+  function before timing the corpus.
   `test-checker-driver` requires byte-identical Tier 1 scalar/vector objects for
   the #1395 regressions at the same target, with either rematerialization mode,
   including a parameter-free leaf with volatile loads. Both production
@@ -466,9 +465,9 @@ each removed where it is made:
 - **Stored constants** (`tier1_select.c`, `tier1_select_burs.c`). A store of a
   constant is `mov $imm, mem` at its width, an 8-byte store's where the constant
   fits a sign-extended imm32, rather than the constant's register. The candidates
-  carry it as `compare_immediate` with no stored value. Maximal munch ranks it
-  above the register's form, and the grammar has a store of `IMM` with its own
-  action. A seq_cst store's exchange still takes a register.
+  carry it as `compare_immediate` with no stored value. The grammar selects
+  the store-of-`IMM` production when the constant fits. A seq_cst store's
+  exchange still takes a register.
 - **Identities** (`BUSTER_IR_OPTIMIZE_IDENTITY`, Tier 1's alone). After SCCP, an
   integer operation that returns one of its operands is removed:
   - `x + 0`, `0 + x`, `x - 0`, `x | 0`, `x ^ 0` and a shift by zero (Lua's

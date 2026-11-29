@@ -19,7 +19,7 @@ requirements. [Command index](README.md).
   (found through `-LDIR`, as needed: `runtime_libraries_import`), `--verify`
   checking every function's records with `x86_validate`, `--node-window` consuming the first [reader-time native rows](lowering.md#compiling-with-the-window-2850),
   `--node-window-constants` folding [integer arithmetic inside an ordinary expression](lowering.md#integer-arithmetic-inside-an-ordinary-expression),
-  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--check-transitions`
+  `--node-bodies` taking [the function bodies the node machine's producer takes before the reader's walk](lowering.md#compiling-with-the-bodies-taken-2850), `--no-direct` (and `BUSTER_NO_DIRECT=1`) bypassing the fused direct-to-ELF64 fast path (`c_direct.c`, tested by `./build/compiler test-direct`, #2850), `--tape` (and `BUSTER_TAPE` set to anything but `0`) sending a plain `-c` first to [the tape path](tape.md) (`c_tape.c`, tested by `./build/compiler test-tape`, #3743), which hands a unit it leaves to the direct path, `--check-transitions`
   checking the expressions by #1050's memoized transitions (opt-in, each hit's
   action run too with `--verify`), `--lower-all`
   lowering every definition, referenced or not (#129's test option; `-c` and
@@ -255,6 +255,26 @@ anything the full pipeline diagnoses. Each default warning and error has a
 check that refuses the unit (but one, below), so a compile's standard error and
 exit status are the full pipeline's alone, and the direct path only writes the
 object sooner.
+
+The macro argument collector keeps tokens without their individual source
+lines. If a call crosses lines and an argument's prescan reaches `__LINE__`,
+including through another macro, the direct path leaves the unit to the full
+pipeline (#3718). A macro body's `__LINE__` still uses the closing parenthesis's
+line. Unexpanded arguments, stringization and a same-line prescan remain direct.
+The unused-argument shortcut checks fixed and variadic arity, including an empty
+parameter list (#3601). `tests/direct/macro-arguments/` records both refusals and
+the cases that stay direct; `test-direct` runs them across block placements and
+with both window and file-tail collection.
+
+The remaining parser-strictness cases from #3601 are runtime fixtures under
+`tests/direct/strict-types/` and `tests/direct/strict-semantics/`. They cover
+constant type names and declarators, `main` parameter types, aliases, address
+expressions, pointer casts and bit-field conversions. Member access preserves
+the record's `const` and `volatile` qualifiers, including nested members and
+array decay. `test-direct` requires malformed or diagnosed cases to leave before
+publishing an object, retains positive controls, and executes a program that
+reads qualified members and writes through their stored pointers.
+
 `BUSTER_TEST_DIRECT_BAILS=FILE` appends a line of the refusing rule and the
 input to FILE each time it refuses one (read on that fallback alone). The
 checks are written for [the compile's count](ci.md#the-compiles-count-before-the-merge):
@@ -503,6 +523,23 @@ apostrophe after a name's or a number's character that may be a digit
 separator leaves only where the rest of its line holds what one of the two
 readings hides in a literal (a comment's start, a UCN, a raw string's quote).
 
+Two fronts run in one process on random texts (#3703's step 3) found the
+front before #3715's misreading five texts (#3716); the two-pass front reads
+them as the full pipeline does, or leaves at a `//` comment that a backslash,
+blanks and a newline splice. `test-direct` holds each of them at 140 offsets
+of the blocks. Two that it still read otherwise leave the direct path: a line
+splice in a literal right after an escaped backslash (`\\` and a newline,
+pass A's byte machine), where C's translation phases splice first and the
+escape takes the byte after the splice; and a C23 `u8` string, whose type is
+`char8_t`'s array. `__LINE__` in an argument of a call that spans lines is
+#3718's.
+
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
+
 A list's separators and closers are the full pipeline's (#3601). A sweep that
 deleted or duplicated one token at a time in the 515 C files under `tests/`
 and c-testsuite's that the direct path compiles (up to 400 mutants a file,
@@ -525,6 +562,19 @@ object where the full pipeline writes 12). Run again on this change, the
 sweep found 47 of its 68,122 mutants (8,509 compiled directly) still taken;
 #3601 lists them.
 
+A line's first `#` among a function-like macro call's arguments starts a
+directive there (#3717). C leaves it undefined; the full pipeline acts on it
+before the call ends, or refuses it (`#include`, `#pragma`, `#embed`), so the
+unit leaves. The parentheses' skipper of a body that names no parameter
+(`testcase`, `assert` under `NDEBUG`) gives up at any `#`, and the expansion
+engine's reader of the arguments refuses one that starts a line. A window ends
+at such a `#`, so the window's bulk arguments never hold one, and the identity
+wrapper (`ALWAYS(x)`, whose `(x)` the window gives) is taken only where the
+window holds its `)`. Before, an unused or stringified argument read the
+directive as tokens and a wrapper's acted on it mid-call, each a different
+object from the full pipeline's (#3703's spine census found it; no corpus unit
+has such a call).
+
 `./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
 DIRECTORY...` compiles every C file under the directories with this
 executable twice, each run a child of its own (standard input `/dev/null`,
@@ -537,6 +587,61 @@ than `--direct-floor` fail the run, as the comparison would leave the direct
 path out. CI runs it on `tests/` with a floor of 260 (286 of 4,578 files on
 2026-11-25, 9.2 s on 4 CPUs in a Release build), in the sanitizer rows too,
 where a sanitizer's report in one run is a difference.
+
+## The direct path's sink, image and join (#3703, step 5)
+
+The direct path's generator doesn't write its object as it goes. Whoever
+compiles, a function's body or the file scope between two bodies, writes a
+**sink** (`FastObj`, `c_direct_x86.c`): code into its text, data into its
+sections, relocations against symbols of its own. What a sink took between two
+cuts is a **fragment**, and the **join** (`fast_join`) places a unit's
+fragments in the unit's order into the **image** (`FastImage`), the object as
+written. What only that order decides is the join's:
+
+- `.text` is parts of the sinks' texts, each at a 16-byte boundary after its
+  nops, gathered when the object is written. No byte of code is copied.
+- `.rodata`, `.data`, `.data.rel.ro` and `.bss` are a fragment's allocations
+  placed again one by one, each at its alignment from where its section stands
+  then. A place in one is named by a symbol of its allocation (an anchor),
+  never by its section's symbol and an offset, which the join would not know
+  how to move.
+- A file-scope symbol's place in `.symtab` is its first mention in the unit's
+  order, a static local's number is its turn among the unit's, and a constant
+  the unit keeps one copy of (a sign mask, 2^63) is the unit's first.
+
+A sink is **attached** to the image or **its own**. One sink that takes a unit
+in order is attached: its sections, relocations and unwind records are the
+image's own buffers, each byte written where it stays, and its one fragment,
+the whole file, joins at the unit's end. A sink of its own has buffers the
+join copies from, as each lane's will where a unit's bodies compile on several
+(step 5c); it is what the tests below build.
+
+`test-direct` checks the join three ways:
+
+- Three sinks of their own whose fragments alternate as lanes' would, two of
+  one sink joined out of order: every place the join computes (allocations,
+  the one copy of a constant two sinks made, strings, the text's parts and
+  nops, unwind records, each symbol and relocation) is stated by hand, and the
+  object is written from the parts.
+- A fragment of 300 functions after another sink's one: the loops that move
+  unwind records eight at a time, and relocations, on counts past a vector's
+  and a byte's.
+- A unit with every kind of thing the join places, compiled by the attached
+  sink and by a sink of its own joined body by body, with PIC and without:
+  the two objects are the same bytes.
+
+Each was tried on mutated copies of the join (23 mutants, all caught).
+The corpus's objects (12,824 compiles with PIC and 6,407 with `-fno-pic`,
+buster-performance's `direct-bodies-3703-2026-11-28` scripts) are main's with
+the attached sink and with a sink of its own (`c_direct_test_own_sink`
+initialized true in a throwaway build).
+
+What it costs one lane, on the 9700X's `sqlite3.c`: the generator's stage
++0.73 M cycles of 46.9 M (+1.6%) and +0.96 M instructions of 119.4 M, of which
+the join at the unit's end is 0.97 M instructions in 3 calls and the symbols'
+names, which main makes too, 0.39 M of those. Joined after every body it was
++1.49 M cycles: 807 instructions a body, most of them what a call costs
+however little its fragment holds.
 
 ## Build-system integration (#1113)
 

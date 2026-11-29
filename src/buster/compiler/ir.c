@@ -1536,14 +1536,20 @@ static const uint8_t ir_operand_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUS
 // The operands that are values where they aren't BUSTER_IR_NONE, as ir_operand_table's bits: an address's index (b),
 // a return's value (a), a call's destination for its aggregate result (c) and an atomic compare-exchange's desired
 // value (c, #1059), and an intrinsic's second input (b, absent for splat alone).
-static const uint8_t ir_optional_table[BUSTER_IR_OP_TABLE] = {
-    [IR_ADDRESS] = 2,
-    [IR_RET] = 1,
-    [IR_CALL] = 4,
-    [IR_CALL_INDIRECT] = 4,
-    [IR_ATOMIC_RMW] = 4,
-    [IR_INTRINSIC] = 2,
-};
+// Fixed operands come from the opcode rows. Optional value columns can carry BUSTER_IR_NONE.
+#define BUSTER_IR_OPTIONAL_BITS(op) (((op) == IR_ADDRESS || (op) == IR_INTRINSIC) ? 2 : (op) == IR_RET ? 1 : \
+                                     ((op) == IR_CALL || (op) == IR_CALL_INDIRECT || (op) == IR_ATOMIC_RMW) ? 4 : 0)
+#define BUSTER_IR_OPTIONAL_ROW(op, uses, fields, types, rule, term) [op] = BUSTER_IR_OPTIONAL_BITS(op),
+static const uint8_t ir_optional_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_OPTIONAL_ROW) };
+#undef BUSTER_IR_OPTIONAL_ROW
+// Keep the sign bit for opcodes that can own a separate operand list. A return from the remap
+// can then skip the extra-array pass for a slice containing only fixed operands.
+#define BUSTER_IR_EXTRA_OP(op) ((op) == IR_PHI || (op) == IR_CALL || (op) == IR_CALL_INDIRECT || (op) == IR_INTRINSIC || (op) == IR_SCATTER)
+#define BUSTER_IR_VALUE_ROW(op, uses, fields, types, rule, term) [op] = (uses) | BUSTER_IR_OPTIONAL_BITS(op) | (BUSTER_IR_EXTRA_OP(op) ? 0x80 : 0),
+static const uint8_t ir_value_columns[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_VALUE_ROW) };
+#undef BUSTER_IR_VALUE_ROW
+#undef BUSTER_IR_EXTRA_OP
+#undef BUSTER_IR_OPTIONAL_BITS
 #define BUSTER_IR_FIELD_ROW(op, uses, fields, types, rule, term) [op] = fields,
 static const uint8_t ir_field_table[BUSTER_IR_OP_TABLE] = { BUSTER_IR_ROWS(BUSTER_IR_FIELD_ROW) };
 #undef BUSTER_IR_FIELD_ROW
@@ -2755,7 +2761,7 @@ static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, 
 // A bit for every row needing the scalar semantic check. The common arithmetic, comparison, selection and memory
 // rules are checked here. Operand types are in-register byte permutes (ir_operand_types), whose invalid and unused
 // lanes are zero as the scalar gather's were.
-static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t first, uint32_t count, __mmask16* terminators, __mmask16* fields_checked)
+static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initial_high, uint32_t first, uint32_t count, __mmask16* terminators, __mmask16* fields_checked)
 {
     const __mmask16 active = (__mmask16)((1u << count) - 1u);
     const __m128i op_bytes = _mm_maskz_loadu_epi8(active, f->op + first);
@@ -2804,11 +2810,8 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t firs
     bad |= ~memory & (_mm512_test_epi32_mask(flags, none) | _mm512_test_epi32_mask(align, none));
     // The 128 types that end with the batch's own: all of a function of at most 128 instructions.
     const uint32_t base = first + count > 2 * 64 ? first + count - 2 * 64 : 0;
-    const uint32_t window = f->instruction_count - base;
-    const __mmask64 low_types = window >= 64 ? (__mmask64)-1 : ((__mmask64)1 << window) - 1;
-    const __mmask64 high_types = window >= 2 * 64 ? (__mmask64)-1 : window > 64 ? ((__mmask64)1 << (window - 64)) - 1 : 0;
-    const __m512i types_low = _mm512_maskz_loadu_epi8(low_types, f->type + base);
-    const __m512i types_high = _mm512_maskz_loadu_epi8(high_types, f->type + base + (window < 64 ? window : 64));
+    const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
+    const __m512i types_high = base == 0 ? initial_high : _mm512_loadu_si512(f->type + base + 64);
     const __m512i ta = ir_operand_types(f, types_low, types_high, head, base, a, valid_a);
     const __m512i tb = ir_operand_types(f, types_low, types_high, head, base, b, valid_b);
     const __m512i tc = ir_operand_types(f, types_low, types_high, head, base, c, valid_c);
@@ -2887,11 +2890,20 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
     uint32_t block = 0;
     uint32_t first = 0;
-    // The first 64 types, which only a function of more than 128 instructions looks up apart (ir_operand_types).
+    // The initial window covers the first eight batches and every row of a small function.
+    // Each later sliding window ends at the current batch's end, so both loads are full.
     __m512i head = _mm512_setzero_si512();
-    if (f->instruction_count > 2 * 64)
+    __m512i initial_high = _mm512_setzero_si512();
+    const uint32_t rows = f->instruction_count;
+    if (rows != 0)
     {
-        head = _mm512_loadu_si512(f->type);
+        const __mmask64 low = rows >= 64 ? UINT64_MAX : (UINT64_C(1) << rows) - 1;
+        head = _mm512_maskz_loadu_epi8(low, f->type);
+        if (rows > 64)
+        {
+            const __mmask64 high = rows >= 128 ? UINT64_MAX : (UINT64_C(1) << (rows - 64)) - 1;
+            initial_high = _mm512_maskz_loadu_epi8(high, f->type + 64);
+        }
     }
     while (check.error == IR_OK && first < f->instruction_count)
     {
@@ -2905,7 +2917,7 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
         }
         __mmask16 actual = 0;
         __mmask16 fields_checked = 0;
-        uint32_t pending = ir_check_batch(f, head, first, count, &actual, &fields_checked);
+        uint32_t pending = ir_check_batch(f, head, initial_high, first, count, &actual, &fields_checked);
         const uint32_t bad_terms = actual ^ expected;
         pending |= bad_terms;
         while (check.error == IR_OK && pending != 0)

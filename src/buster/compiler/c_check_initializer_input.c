@@ -1201,6 +1201,25 @@ static bool check_initializers_diagnose(CheckInitDiagnostic* result, const Check
     return check_initializers_diagnose_warnings(result, input, stream, parser, types, before_token, output, scratch, NULL);
 }
 
+// The reader already owns these source facts, including suppressed ones. Seed the initializer publisher with them
+// before either its ordinary or diagnostic walk, so replay does not publish a second record for the same fact.
+// A selected undefined-use witness has its own key space: ordinary message events at that token remain distinct.
+static bool check_initializers_warning_seed(CheckWarningSet* keys, const CheckWarningEvents* events)
+{
+    bool valid = true;
+    for (uint32_t i = 0; valid && i < events->count; i += 1)
+    {
+        const CheckWarningEvent* event = events->events + i;
+        const bool selected = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_UNDEFINED_INTERNAL && event->payload.first_type != 0;
+        if (event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL || event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || selected)
+        {
+            const uint64_t key = (uint64_t)(selected ? CHECK_WARNING_EVENT_KIND_COUNT : event->kind) << 32 | ((uint64_t)event->token + 1);
+            valid = check_warning_set_add(keys, key);
+        }
+    }
+    return valid;
+}
+
 static bool check_initializers_run_events(CheckInitializers* result, const CheckInput* input, const CheckStream* stream,
                                           const Parser* parser, TypeTable* types, Arena* output, Arena* scratch,
                                           CheckWarningBuffer* semantic, CheckWarningSet* semantic_keys)

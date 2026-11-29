@@ -27,6 +27,12 @@ requirements. [Command index](README.md).
   before `'`; the preprocessor sets it in modes before C23, including file
   caches, scratch text and pastes. The standalone lexer's default keeps C23
   separators. `benchmark-lexer --no-digit-separators` measures the flag.
+- `C_TOKENIZER_RECOVER_IDENTIFIER_UCNS` retains decoded non-whitespace UCNs
+  inside rejected identifiers and pp-numbers for semantic recovery (#1447 C8
+  item 8). Directive lines keep raw boundaries, as do ordinary standalone
+  lexer calls without the flag. Token-start UCNs, whitespace, basic characters
+  and surrogates keep their existing behavior. `test-lexer` freezes token
+  boundaries for both paths around 64/512-byte boundaries and a guard page.
 - `src/buster/compiler/c_lexer_test.c` holds the lexer tests. `main.c` includes
   it, and `./build/compiler test-lexer` runs them.
 - `src/buster/compiler/c_lexer_benchmark.c` provides the `benchmark-lexer`
