@@ -138,14 +138,17 @@ struct FrontMacro
 // A token in the expansion's lists. Its spelling is always in the text (the source, or what a paste, a stringification
 // or a builtin wrote), so # and ## work on what was written, not on what the lexer made of it.
 typedef struct FrontTok FrontTok;
-struct FrontTok
+// (Bit fields in two units, so that every read and write of a token is of its first 8 bytes or its last 4, as a
+// copy of one is: a field written as a byte or as 4 bytes and then copied as 8 would wait for the store to retire.)
+struct __attribute__((packed, aligned(4))) FrontTok
 {
-    uint32_t data;
-    uint32_t spell;        // the offset of its spelling from TapeFront.text
-    uint8_t kind;
-    uint8_t flags;         // BUSTER_FRONT_TOK_*
-    uint16_t pad;
+    uint64_t data : 32;
+    uint64_t spell : 32;   // the offset of its spelling from TapeFront.text
+    uint32_t kind : 8;
+    uint32_t flags : 8;    // BUSTER_FRONT_TOK_*
+    uint32_t pad : 16;
 };
+_Static_assert(sizeof(FrontTok) == 12, "a token is 12 bytes");
 
 #define BUSTER_FRONT_TOK_SPACE 1u     // white space before it
 #define BUSTER_FRONT_TOK_NOEXPAND 2u  // painted: its macro was being expanded when it was read
@@ -179,8 +182,7 @@ struct FrontSink
     uint32_t hit_capacity;
 };
 
-// Where a lexer reads, and what it knows of the last block comment: where it ended and whether only white space came
-// before it on its line (so a `#` after it is still a directive's).
+// Where a lexer reads. `comment_end` is the skip scanner's: where the last block comment it passed ended.
 typedef struct FrontCursor FrontCursor;
 struct FrontCursor
 {
@@ -188,7 +190,9 @@ struct FrontCursor
     const uint8_t* end;
     const uint8_t* start;
     const uint8_t* comment_end;
-    bool comment_fresh;
+    // The text lexer's own: whether a token at `fresh_at`, where its last call stopped, would be its line's first.
+    const uint8_t* fresh_at;
+    bool fresh;
 };
 
 typedef enum FrontStop
@@ -746,67 +750,54 @@ static inline bool front_kind_is_name(uint32_t kind)
     return kind == TAPE_IDENT || (kind >= TAPE_KW_FIRST && kind <= TAPE_KW_LAST);
 }
 
-// Whether only white space lies between the start of `at`'s line and `at` (so a `#` there is a directive's): white
-// space back to a newline that no backslash splices, or to the last block comment's end when that comment's line was
-// fresh before it.
-static bool front_fresh_at(const FrontCursor* cursor, const uint8_t* at)
+// The bytes of the line splices that start at `s` (a backslash, a carriage return or none, a newline; any number).
+static inline uint32_t front_splices_at(const uint8_t* s)
 {
-    const uint8_t* r = at;
-    bool fresh = false;
-    bool looking = true;
-    while (looking)
+    uint32_t bytes = 0;
+    bool more = true;
+    while (more)
     {
-        if (r == cursor->start)
-        {
-            fresh = true;
-            looking = false;
-        }
-        else if (r == cursor->comment_end)
-        {
-            fresh = cursor->comment_fresh;
-            looking = false;
-        }
-        else if (front_is_blank(r[-1]))
-        {
-            r -= 1;
-        }
-        else if (r[-1] == '\n')
-        {
-            const uint8_t* s = r - 1;
-            if (s > cursor->start && s[-1] == '\r')
-            {
-                s -= 1;
-            }
-            if (s > cursor->start && s[-1] == '\\')
-            {
-                r = s - 1;
-            }
-            else
-            {
-                fresh = true;
-                looking = false;
-            }
-        }
-        else
-        {
-            looking = false;
-        }
+        const uint8_t* const r = s + bytes;
+        const uint32_t length = r[0] != '\\' ? 0u : r[1] == '\n' ? 2u : r[1] == '\r' && r[2] == '\n' ? 3u : 0u;
+        bytes += length;
+        more = length != 0;
     }
-    return fresh;
+    return bytes;
+}
+
+// Whether the backslash at `q` has white space and then a newline after it: clang's splice still, not this front's.
+static bool front_splice_apart(const uint8_t* q)
+{
+    const uint8_t* r = q + 1;
+    while (front_is_blank(*r))
+    {
+        r += 1;
+    }
+    return r != q + 1 && *r == '\n';
 }
 
 // The first byte past the block comment whose text starts at `r` (after its opening), or NULL when the text ends first.
+// (A `*` and a `/` with line splices between them close it too: looked at where a backslash follows a `*`.)
 static inline const uint8_t* front_comment_close(const uint8_t* r, const uint8_t* end)
 {
     const __m512i star = _mm512_set1_epi8('*');
     const __m512i slash = _mm512_set1_epi8('/');
+    const __m512i backslash = _mm512_set1_epi8('\\');
     const uint8_t* result = NULL;
     while (r < end && result == NULL)
     {
-        const uint64_t closes = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), star) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r + 1), slash);
-        if (closes != 0)
+        const __m512i next = _mm512_loadu_si512(r + 1);
+        const uint64_t stars = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(r), star);
+        uint64_t closes = stars & (_mm512_cmpeq_epi8_mask(next, slash) | _mm512_cmpeq_epi8_mask(next, backslash));
+        while (closes != 0 && result == NULL)
         {
-            result = r + _tzcnt_u64(closes) + 2;
+            const uint8_t* const after = r + _tzcnt_u64(closes) + 1;
+            const uint8_t* const last = after + front_splices_at(after);
+            closes &= closes - 1u;
+            if (*last == '/')
+            {
+                result = last + 1;
+            }
         }
         r += 64;
     }
@@ -818,6 +809,7 @@ static inline const uint8_t* front_line_comment_end(const uint8_t* r, const uint
 {
     const __m512i newline = _mm512_set1_epi8('\n');
     const uint8_t* result = NULL;
+    bool odd = false;
     while (result == NULL)
     {
         if (r >= end)
@@ -835,26 +827,33 @@ static inline const uint8_t* front_line_comment_end(const uint8_t* r, const uint
             {
                 const uint8_t* const at = r + _tzcnt_u64(lines);
                 const uint8_t* before = at;
-                if (before[-1] == '\r')
+                while (front_is_blank(before[-1]))
                 {
                     before -= 1;
                 }
+                const bool plain = before == at || (before + 1 == at && *before == '\r');
                 if (at >= end)
                 {
                     result = end;
                 }
-                else if (before[-1] == '\\')
+                else if (before[-1] != '\\')
+                {
+                    result = at;
+                }
+                else if (plain)
                 {
                     r = at + 1;
                 }
                 else
                 {
+                    // White space between the backslash and its newline: clang's splice still, not this front's.
+                    odd = true;
                     result = at;
                 }
             }
         }
     }
-    return result;
+    return odd ? NULL : result;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1743,6 +1742,17 @@ static inline __attribute__((always_inline)) uint32_t front_places_append(uint32
     return count + n;
 }
 
+// The points in a row right before the one at `q`: every three of them from the first are an ellipsis.
+static uint32_t front_dots_before(const FrontCursor* cursor, const uint8_t* q)
+{
+    uint32_t dots = 0;
+    while (q - dots > cursor->start && q[-(ptrdiff_t)dots - 1] == '.')
+    {
+        dots += 1;
+    }
+    return dots;
+}
+
 // What one block leaves for the next (all zero where a block ends at a token's edge outside every comment).
 typedef struct FrontCarry FrontCarry;
 struct FrontCarry
@@ -1754,6 +1764,7 @@ struct FrontCarry
     uint64_t number;       // ...a number,
     uint64_t letter;       // and its last byte was a letter
     uint32_t cover;        // bytes of the block that the last block's last token covers
+    uint64_t fresh;        // bit 0: only white space and comments lie between a line's start and the block
 };
 
 // The lists a lexer's words go to, with room for `tokens` new tokens' words.
@@ -1814,7 +1825,10 @@ static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, c
     {
         r += carry->cover;
     }
+    // (A line is as fresh after a comment as before it; inside a word or a punctuator it wasn't.)
+    const uint64_t fresh = carry->fresh;
     memset(carry, 0, sizeof(*carry));
+    carry->fresh = fresh;
     return r;
 }
 
@@ -1854,14 +1868,20 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
     const __m512i byte_dot = _mm512_set1_epi8('.');
     const __m512i byte_zero = _mm512_set1_epi8('0');
     const __m512i byte_nine = _mm512_set1_epi8(9);
+    const __m512i byte_newline = _mm512_set1_epi8('\n');
+    const __m512i byte_backslash = _mm512_set1_epi8('\\');
     FrontCarry carry = { 0 };
+    // Where the last call stopped it knew; anywhere else a call starts at a line's first byte or at the newline before it.
+    carry.fresh = line_mode ? 0u : cursor->fresh_at == p ? (uint64_t)cursor->fresh : (uint64_t)(p == cursor->start || p[-1] == '\n');
     bool masked = true;   // comments are a mask; false for the one block after their bits weren't plain
     FrontStop stop = FRONT_STOP_BUDGET;
     bool running = true;
+    BUSTER_FRONT_COUNT(line_mode ? 16 : 15, 1);
     while (running)
     {
         if (count >= budget || F->bailed)
         {
+            BUSTER_FRONT_COUNT(22, 1);
             // The budget: the call ends at a token's edge.
             if ((carry.in_comment | carry.word | carry.cover) != 0 && !F->bailed)
             {
@@ -1879,10 +1899,14 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             const uint64_t next_star = _mm512_cmpeq_epi8_mask(v1, byte_star);
             const uint64_t next_slash = _mm512_cmpeq_epi8_mask(v1, byte_slash);
             const uint64_t opens = slash & next_star;
-            const uint64_t closes_all = _mm512_cmpeq_epi8_mask(v, byte_star) & next_slash & ~carry.comment_edge;
-            if (carry.in_comment != 0 && (closes_all | carry.comment_off) == 0)
+            const uint64_t stars = _mm512_cmpeq_epi8_mask(v, byte_star);
+            const uint64_t closes_all = stars & next_slash & ~carry.comment_edge;
+            // (A `*` before a backslash may close a comment through a line splice: scalar code's.)
+            const uint64_t spliced_stars = stars & _mm512_cmpeq_epi8_mask(v1, byte_backslash);
+            if (carry.in_comment != 0 && (closes_all | carry.comment_off | spliced_stars) == 0)
             {
                 // Inside a comment that doesn't end in this block.
+                BUSTER_FRONT_COUNT(6, 1);
                 carry.comment_edge = 0;
                 p += 64;
                 if (p >= end)
@@ -1903,13 +1927,20 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
                     comment = front_prefix_xor(toggles) ^ carry.in_comment;
                     const uint64_t before = comment ^ toggles;
-                    const uint64_t irregular = (opens & before) | (closes & ~before);
+                    const uint64_t irregular = (opens & before) | (closes & ~before) | (spliced_stars & comment);
                     irregular_at = irregular != 0 ? (uint32_t)_tzcnt_u64(irregular) : 64u;
                 }
                 const uint64_t ident_all = _mm512_test_epi8_mask(code, code_letter) & ~comment;
                 const uint64_t space = _mm512_testn_epi8_mask(code, code) | comment;
                 const uint64_t digit = _mm512_cmpeq_epi8_mask(code, code_digit);
                 const uint64_t letter = _mm512_cmpeq_epi8_mask(code, code_letter) & ~comment;
+                // A line's first token: a carry from each line's start runs through the white space and the comments
+                // after it and stops at the token. A `#` there is a directive's.
+                const uint64_t line_ends = line_mode ? 0 : _mm512_cmpeq_epi8_mask(v, byte_newline) & ~comment;
+                const uint64_t transparent = space & ~line_ends;
+                unsigned long long fresh_sum = 0;
+                const uint64_t fresh_out = _addcarry_u64((unsigned char)carry.fresh, transparent, line_ends << 1, &fresh_sum);
+                const uint64_t firsts = (uint64_t)fresh_sum & ~transparent;
                 // Words: where one starts and where one has just ended, numbers apart (a carry runs from a number's
                 // first digit to the bit after its last byte).
                 const uint64_t before_ident = (ident_all << 1) | carry.word;
@@ -1948,7 +1979,8 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 // its first digit. An event, at the point or the sign.
                 const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, code_plus));
                 const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, byte_zero), byte_nine);
-                const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | carry.letter)))) | (dot & ~ellipsis & ~covered & next_digit);
+                // (Whether an ellipsis before it covers such a point is the event's to say: the masks' pairs may overlap.)
+                const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | carry.letter)))) | (dot & next_digit);
                 // Events: the bytes whose codes say so, bytes past ASCII, a line comment; with the comments not a
                 // mask, a block comment too.
                 const uint64_t coded = ((uint64_t)_mm512_movepi8_mask(code) | (uint64_t)_mm512_movepi8_mask(v) | (slash & next_slash)) & ~comment;
@@ -1960,6 +1992,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     // from a token's edge, each comment an event.
                     FrontCarry settled = carry;
                     const uint8_t* const at = front_lex_settle(F, p, end, &settled, &name_count, &number_count);
+                    BUSTER_FRONT_COUNT(8, 1);
                     carry = settled;
                     p = at != NULL ? at : p;
                     masked = false;
@@ -1991,6 +2024,9 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     records[record_count] = (FrontRecord){ .starts = starts, .text = base, .first = count };
                     record_count += starts != 0;
                     count += (uint32_t)_mm_popcnt_u64(starts);
+                    BUSTER_FRONT_COUNT(line_mode ? 1 : 0, 1);
+                    BUSTER_FRONT_COUNT(line_mode ? 3 : 2, (uint64_t)_mm_popcnt_u64(starts));
+                    BUSTER_FRONT_COUNT(7, limit != 64u);
                     masked = true;
                     if (limit == 64u)
                     {
@@ -2001,6 +2037,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         carry.number = number_out;
                         carry.letter = letter >> 63;
                         carry.cover = over;
+                        carry.fresh = fresh_out | (line_ends >> 63);
                         p += 64;
                     }
                     else
@@ -2008,6 +2045,8 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         // The event at the limit; the next block starts clean after it.
                         const uint8_t* const q = p + limit;
                         const uint8_t byte = *q;
+                        const uint64_t fresh_here = (firsts >> limit) & 1u;
+                        BUSTER_FRONT_COUNT(((number_more >> limit) & 1u) != 0 ? 9 : byte == '/' ? 10 : byte == '"' || byte == '\'' ? 11 : byte == '\\' ? 12 : byte == '#' ? 13 : 14, 1);
                         memset(&carry, 0, sizeof(carry));
                         if (((number_more >> limit) & 1u) != 0)
                         {
@@ -2018,6 +2057,11 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                                 const uint8_t* const whole = front_number_end(F, text + numbers[number_count - 2u]);
                                 numbers[number_count - 1u] = (uint32_t)(whole - text);
                                 p = whole;
+                            }
+                            else if (front_dots_before(cursor, q) % 3u == 2u)
+                            {
+                                // The third point of an ellipsis: the digit after it starts the number.
+                                p = q + 1;
                             }
                             else
                             {
@@ -2037,7 +2081,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         {
                             if (q[1] == '*')
                             {
-                                const bool fresh = front_fresh_at(cursor, q);
                                 const uint8_t* const close = front_comment_close(q + 2, end);
                                 if (close == NULL)
                                 {
@@ -2045,14 +2088,21 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                                 }
                                 else
                                 {
-                                    cursor->comment_end = close;
-                                    cursor->comment_fresh = fresh;
+                                    carry.fresh = fresh_here;
                                     p = close;
                                 }
                             }
                             else
                             {
-                                p = front_line_comment_end(q + 2, end);
+                                const uint8_t* const line_end = front_line_comment_end(q + 2, end);
+                                if (line_end == NULL)
+                                {
+                                    front_bail(F, "a backslash and its newline apart");
+                                }
+                                else
+                                {
+                                    p = line_end;
+                                }
                             }
                         }
                         else if (byte == '"' || byte == '\'')
@@ -2077,8 +2127,9 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         else if (byte == '#')
                         {
                             p = q;
-                            if (front_fresh_at(cursor, q))
+                            if (fresh_here != 0)
                             {
+                                carry.fresh = 1;
                                 stop = FRONT_STOP_DIRECTIVE;
                                 running = false;
                             }
@@ -2096,13 +2147,15 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         }
                         else if (byte == '\\' && (q[1] == '\n' || (q[1] == '\r' && q[2] == '\n')))
                         {
-                            const uint8_t* const after = q[1] == '\n' ? q + 2 : q + 3;
+                            // (All the splices in a row: what they join is the byte before them and the byte after.)
+                            const uint8_t* const after = q + front_splices_at(q);
                             if (q != cursor->start && after < end && front_splice_joins(F, q[-1], *after))
                             {
                                 front_bail(F, "a line splice inside a token");
                             }
                             else
                             {
+                                carry.fresh = fresh_here;
                                 p = after;
                             }
                         }
@@ -2111,6 +2164,10 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                             p = end;
                             stop = line_mode ? FRONT_STOP_LINE : FRONT_STOP_END;
                             running = false;
+                        }
+                        else if (byte == '\\' && front_splice_apart(q))
+                        {
+                            front_bail(F, "a backslash and its newline apart");
                         }
                         else if (byte > ' ' && byte < 0x7fu)
                         {
@@ -2144,6 +2201,8 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
         number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
     }
+    BUSTER_FRONT_COUNT(4, name_tokens);
+    BUSTER_FRONT_COUNT(5, number_tokens);
     if (!F->bailed && name_tokens * 2u == name_count)
     {
         TapeIdents* const idents = &F->tape->idents;
@@ -2171,12 +2230,27 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
             }
             if (__builtin_expect(!found, 0))
             {
-                slot = front_ident_slow(F, q, length);
-                slots = idents->slots;
-                slot_mask = idents->mask;
+                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
+                // free one. A new name, or one longer than a slot's 16 bytes, is the table's to find or add.
+                uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
+                slot = NULL;
+                while (length <= 16u && slot == NULL && slots[near].id != 0)
+                {
+                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length)
+                    {
+                        slot = slots + near;
+                    }
+                    near = (near + 1u) & slot_mask;
+                }
                 if (slot == NULL)
                 {
-                    slot = slots;
+                    slot = front_ident_slow(F, q, length);
+                    slots = idents->slots;
+                    slot_mask = idents->mask;
+                    if (slot == NULL)
+                    {
+                        slot = slots;
+                    }
                 }
             }
             uint32_t slot_kind = slot->kind;
@@ -2238,6 +2312,11 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         sink->hit_count = hit_count;
     }
     cursor->cur = p;
+    if (!line_mode)
+    {
+        cursor->fresh_at = p;
+        cursor->fresh = carry.fresh != 0;
+    }
     sink->count = count;
     sink->record_count = record_count;
     return F->bailed ? FRONT_STOP_BAIL : stop;
@@ -2585,6 +2664,101 @@ static void front_macro_pop(TapeFront* F, uint32_t id)
 }
 
 // #define, from the line's tokens after the directive's name.
+// A name's token as a directive's line has it: the name itself, also where it is a macro's.
+static bool front_line_word(TapeFront* F, const uint8_t* word, uint32_t length, uint8_t* kind, uint32_t* data)
+{
+    const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, word, length);
+    if (slot != NULL)
+    {
+        *data = slot->id;
+        *kind = (slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 ? F->macros[F->macro_of[slot->id]].saved_kind : slot->kind;
+    }
+    return slot != NULL;
+}
+
+// A #define of the commonest shape, read without the block lexer: a name, then nothing or one name or number, then
+// nothing or one comment that ends on the line. The line's tokens as its lexer would make them and the cursor at the
+// line's end, or false with nothing changed (the line's lexer reads every other shape).
+static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
+{
+    const uint8_t* q = cursor->cur;
+    while (*q == ' ' || *q == '\t')
+    {
+        q += 1;
+    }
+    const uint8_t* const name = q;
+    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        q += 1;
+    }
+    const uint32_t name_length = (uint32_t)(q - name);
+    bool ok = name_length != 0 && name != cursor->cur && !front_is_digit(*name) && (*q == ' ' || *q == '\t' || *q == '\n');
+    while (*q == ' ' || *q == '\t')
+    {
+        q += 1;
+    }
+    const uint8_t* const body = q;
+    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+    {
+        q += 1;
+    }
+    const uint32_t body_length = (uint32_t)(q - body);
+    while (*q == ' ' || *q == '\t')
+    {
+        q += 1;
+    }
+    if (ok && q[0] == '/' && q[1] == '*')
+    {
+        // A comment whose end is among its first 64 bytes, with no newline and no backslash before it.
+        const __m512i v = _mm512_loadu_si512(q + 2);
+        const uint64_t closes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(q + 3), _mm512_set1_epi8('/'));
+        const uint64_t stops = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) | _mm512_testn_epi8_mask(v, v);
+        ok = closes != 0 && (_blsmsk_u64(closes) & stops) == 0;
+        q += 4u + (uint32_t)_tzcnt_u64(closes | (UINT64_C(1) << 59));
+        while (*q == ' ' || *q == '\t')
+        {
+            q += 1;
+        }
+    }
+    else if (ok && q[0] == '/' && q[1] == '/')
+    {
+        const uint8_t* const line_end = front_line_comment_end(q + 2, cursor->end);
+        ok = line_end != NULL;
+        q = ok ? line_end : q;
+    }
+    ok = ok && *q == '\n' && q < cursor->end && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 2, sizeof(FrontTok), 0);
+    uint32_t count = 0;
+    if (ok)
+    {
+        const uint8_t flags = BUSTER_FRONT_TOK_SOURCE | BUSTER_FRONT_TOK_SPACE;
+        uint8_t body_kind = 0;
+        uint32_t body_data = 0;
+        if (body_length != 0 && front_is_digit(*body))
+        {
+            ok = front_number(F, body, &body_kind, &body_data) == body + body_length;
+        }
+        else if (body_length != 0)
+        {
+            ok = front_line_word(F, body, body_length, &body_kind, &body_data);
+        }
+        uint8_t name_kind = 0;
+        uint32_t name_data = 0;
+        ok = ok && front_line_word(F, name, name_length, &name_kind, &name_data);
+        if (ok)
+        {
+            F->line_toks[0] = (FrontTok){ .data = name_data, .spell = (uint32_t)(name - F->text), .kind = name_kind, .flags = flags };
+            F->line_toks[1] = (FrontTok){ .data = body_data, .spell = (uint32_t)(body - F->text), .kind = body_kind, .flags = flags };
+            count = body_length != 0 ? 2 : 1;
+        }
+    }
+    if (ok)
+    {
+        F->line_tok_count = count;
+        cursor->cur = q;
+    }
+    return ok;
+}
+
 static void front_define(TapeFront* F)
 {
     const FrontTok* toks = F->line_toks;
@@ -3069,7 +3243,7 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
     {
         memcpy(at, F->text + left->spell, left_length);
         memcpy(at + left_length, F->text + right->spell, right_length);
-        FrontCursor cursor = { .cur = at, .end = at + left_length + right_length, .start = at, .comment_end = NULL, .comment_fresh = false };
+        FrontCursor cursor = { .cur = at, .end = at + left_length + right_length, .start = at, .comment_end = NULL };
         const FrontStop stop = front_lex_line(F, &F->paste, &cursor);
         ok = stop == FRONT_STOP_LINE && F->paste.count == 1 && cursor.cur == cursor.end;
         if (ok)
@@ -4409,15 +4583,41 @@ static void front_guard_closed(TapeFront* F, FrontFile* file)
 }
 
 // Whether `at`, in a skipped group, is outside every string literal, character constant and line comment of its line
-// (so a `/*` there opens a comment). A quote without its pair on the line is a lone character.
+// (so a `/*` there opens a comment), as clang reads a group it skips: a literal ends at its quote, one without its
+// quote takes the rest of its line, and a backslash before a newline joins two lines into one. The line is read from
+// its start, or from the last block comment's end.
 static bool front_skip_plain_at(const FrontCursor* cursor, const uint8_t* at)
 {
     const uint8_t* line = at;
     bool simple = true;   // nothing before it on its line could hold it
-    while (line > cursor->start && line != cursor->comment_end && line[-1] != '\n')
+    bool looking = true;
+    while (looking)
     {
-        line -= 1;
-        simple = simple && *line != '"' && *line != '\'' && *line != '/';
+        if (line <= cursor->start || line == cursor->comment_end)
+        {
+            looking = false;
+        }
+        else if (line[-1] == '\n')
+        {
+            const uint8_t* s = line - 1;
+            if (s > cursor->start && s[-1] == '\r')
+            {
+                s -= 1;
+            }
+            if (s > cursor->start && s[-1] == '\\')
+            {
+                line = s - 1;
+            }
+            else
+            {
+                looking = false;
+            }
+        }
+        else
+        {
+            line -= 1;
+            simple = simple && *line != '"' && *line != '\'' && *line != '/';
+        }
     }
     bool opens = true;
     const uint8_t* r = simple ? at : line;
@@ -4426,20 +4626,25 @@ static bool front_skip_plain_at(const FrontCursor* cursor, const uint8_t* at)
         const uint8_t c = *r;
         if (c == '"' || c == '\'')
         {
-            const uint8_t* s = r + 1;
+            // (Splices go first, as translation's second phase does: in `\\` before a newline the second backslash is
+            // the splice's, and the first escapes the next line's first character.)
+            const uint8_t* s = r + 1 + front_splices_at(r + 1);
             while (*s != c && *s != '\n' && *s != 0)
             {
-                s += *s == '\\' && s[1] != '\n' && s[1] != 0 ? 2 : 1;
+                if (*s == '\\')
+                {
+                    s += 1;
+                    s += front_splices_at(s);
+                    s += *s != '\n' && *s != 0 ? 1 : 0;
+                }
+                else
+                {
+                    s += 1;
+                }
+                s += front_splices_at(s);
             }
-            if (*s == c)
-            {
-                opens = s < at;
-                r = s + 1;
-            }
-            else
-            {
-                r += 1;
-            }
+            opens = *s == c && s < at;
+            r = s + 1;
         }
         else if (c == '/' && r[1] == '/')
         {
@@ -4466,10 +4671,25 @@ static void front_conditional_push(TapeFront* F, uint8_t else_seen)
     }
 }
 
+// What one block of a skipped group leaves for the next.
+typedef struct FrontSkipCarry FrontSkipCarry;
+struct FrontSkipCarry
+{
+    uint64_t in_comment;   // all ones: a block comment is open at the block's start
+    uint64_t comment_off;  // bits 0 and 1: where a comment whose `*/` reached the last block's end stops
+    uint64_t comment_edge; // bit 0: the block's first byte is the `*` of the `/*` that opened the comment
+    uint64_t fresh;        // bit 0: only white space and comments lie between a line's start and the block
+    uint64_t danger;       // bit 0: a quote or a `//` came earlier on the block's first line
+    uint64_t spliced;      // bit 0: the block's first byte is a newline that the last block's backslash splices
+};
+
 // A group that isn't read, from the file's cursor: a scan for the lines that are directives and for the comments that
-// could hide one, nothing else. `taken`: a group of this conditional was read, so the scan goes to its #endif;
-// otherwise it stops at the first #elif that is true or at #else, with the conditional pushed. `else_seen` is the
-// conditional's so far.
+// could hide one, nothing else, 64 bytes a step. The comments are a mask (the prefix XOR of their opens and closes); a
+// line's first token is where a carry from the line's start stops after the white space and comments it runs through;
+// and a `/*` after a quote or a `//` on its line, which a literal or a line comment may hold, is looked at by scalar
+// code, as is everything else that is rare (a splice next to a `/` or `*`, comments' bits that aren't plain).
+// `taken`: a group of this conditional was read, so the scan goes to its #endif; otherwise it stops at the first
+// #elif that is true or at #else, with the conditional pushed. `else_seen` is the conditional's so far.
 static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen)
 {
     FrontCursor* const cursor = &file->cursor;
@@ -4477,6 +4697,13 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     const __m512i byte_hash = _mm512_set1_epi8('#');
     const __m512i byte_slash = _mm512_set1_epi8('/');
     const __m512i byte_star = _mm512_set1_epi8('*');
+    const __m512i byte_newline = _mm512_set1_epi8('\n');
+    const __m512i byte_backslash = _mm512_set1_epi8('\\');
+    const __m512i byte_space = _mm512_set1_epi8(' ');
+    const __m512i byte_tab = _mm512_set1_epi8('\t');
+    const __m512i byte_five = _mm512_set1_epi8(5);
+    const __m512i byte_double = _mm512_set1_epi8('"');
+    const __m512i byte_single = _mm512_set1_epi8('\'');
     const bool raw_strings = F->request->raw_strings != 0;
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
     const uint8_t* q = cursor->cur;
@@ -4484,6 +4711,9 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     uint64_t else_bits = else_seen ? 1u : 0u;   // bit d: the conditional d levels in has had its #else
     uint32_t depth = 0;
     bool skipping = true;
+    FrontSkipCarry carry = { 0 };
+    // The scan starts after a directive's line: at its newline, or at the next line's first byte.
+    carry.fresh = q == cursor->start || q[-1] == '\n';
     while (skipping && !F->bailed)
     {
         if (q >= end)
@@ -4494,70 +4724,82 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
         {
             const __m512i v = _mm512_loadu_si512(q);
             const __m512i v1 = _mm512_loadu_si512(q + 1);
-            // What can matter in text that isn't read: a directive's # (or its digraph), a comment's start, and where
-            // raw strings exist one's start, which could hold a line that looks like a directive.
-            const uint64_t candidates = _mm512_cmpeq_epi8_mask(v, byte_hash) | (_mm512_cmpeq_epi8_mask(v, byte_slash) & _mm512_cmpeq_epi8_mask(v1, byte_star)) |
-                                        (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))) |
-                                        (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('"')) : 0);
+            const uint64_t slash = _mm512_cmpeq_epi8_mask(v, byte_slash);
+            const uint64_t star = _mm512_cmpeq_epi8_mask(v, byte_star);
+            const uint64_t next_slash = _mm512_cmpeq_epi8_mask(v1, byte_slash);
+            const uint64_t opens = slash & _mm512_cmpeq_epi8_mask(v1, byte_star);
+            const uint64_t closes_all = star & next_slash & ~carry.comment_edge;
+            // (A `*` before a backslash may close a comment through a line splice: scalar code's.)
+            const uint64_t spliced_stars = star & _mm512_cmpeq_epi8_mask(v1, byte_backslash);
             BUSTER_FRONT_COUNT(19, 1);
-            if (candidates == 0)
+            if (carry.in_comment != 0 && (closes_all | carry.comment_off | spliced_stars) == 0)
             {
+                // Inside a comment that doesn't end in this block.
+                carry.comment_edge = 0;
                 q += 64;
             }
             else
             {
-                const uint8_t* const at = q + _tzcnt_u64(candidates);
-                BUSTER_FRONT_COUNT(*at == '/' ? 20 : *at == '#' ? 21 : 22, 1);
-                q = at + 1;
-                if (at >= end)
+                const uint64_t closes = closes_all & ~(opens << 1);
+                const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
+                const uint64_t comment = front_prefix_xor(toggles) ^ carry.in_comment;
+                const uint64_t before = comment ^ toggles;
+                // (A comment that opens right where another ends is plain: their toggles at that place cancel.)
+                const uint64_t irregular = (opens & before & ~((closes << 2) | carry.comment_off)) | (closes & ~before);
+                // Lines: a newline outside the comments that no backslash splices ends one.
+                const uint64_t newline = _mm512_cmpeq_epi8_mask(v, byte_newline);
+                const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, byte_backslash) & ~comment;
+                const uint64_t splices = backslash & _mm512_cmpeq_epi8_mask(v1, byte_newline);
+                const uint64_t line_ends = newline & ~comment & ~((splices << 1) | carry.spliced);
+                // A line's first token: where the carry from the line's start stops.
+                const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five);
+                const uint64_t transparent = (blank | comment | splices) & ~line_ends;
+                const uint64_t starts = line_ends << 1;
+                unsigned long long fresh_sum = 0;
+                const uint64_t fresh_out = _addcarry_u64((unsigned char)carry.fresh, transparent, starts, &fresh_sum);
+                const uint64_t fresh = (((uint64_t)fresh_sum ^ transparent ^ starts) | starts);   // a token here would be its line's first
+                const uint64_t directives = _mm512_cmpeq_epi8_mask(v, byte_hash) & fresh & ~transparent;
+                // What a literal or a line comment may hold: the rest of a line after a quote or a `//`.
+                const uint64_t danger = (_mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) | (slash & next_slash)) & ~comment;
+                const uint64_t through = ~line_ends;
+                unsigned long long danger_sum = 0;
+                const uint64_t danger_out = _addcarry_u64((unsigned char)carry.danger, through, danger, &danger_sum);
+                const uint64_t held = (((uint64_t)danger_sum ^ through) | danger) & through;
+                // What scalar code must look at: the first of these ends the block's masks.
+                const uint64_t next_blank = (_mm512_cmpeq_epi8_mask(v1, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v1, byte_tab), byte_five)) & ~_mm512_cmpeq_epi8_mask(v1, byte_newline);
+                const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & ((slash | star) << 1)) | (spliced_stars & comment) |
+                                     (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('%')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
+                                     (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, byte_double) & ~comment : 0);
+                const uint32_t limit = odd != 0 ? (uint32_t)_tzcnt_u64(odd) : 64u;
+                const uint64_t below = _bzhi_u64(~UINT64_C(0), limit);
+                // The last comment that ended before the limit: where a scalar look at a later line starts from.
+                const uint64_t ended = closes & below;
+                if (ended != 0)
                 {
-                    q = end;
+                    cursor->comment_end = q + (63u - (uint32_t)_lzcnt_u64(ended)) + 2u;
                 }
-                else if (*at == '%')
+                uint64_t lines = directives & below;
+                bool moved = false;   // a directive's line was read: the scan goes on from its end
+                while (lines != 0 && skipping && !F->bailed)
                 {
-                    if (front_fresh_at(cursor, at))
+                    const uint8_t* const at = q + _tzcnt_u64(lines);
+                    lines &= lines - 1u;
+                    BUSTER_FRONT_COUNT(21, 1);
+                    // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
+                    // splice): most of a skipped group's directives are #define, passed at their first letter.
+                    const uint8_t* word = at + 1;
+                    while (front_is_blank(*word))
                     {
-                        front_bail(F, "a digraph");
+                        word += 1;
                     }
-                }
-                else if (*at == 'R')
-                {
-                    // R"...", LR"..." and (from C11) u8R, uR, UR: a raw string where a literal may start.
-                    const uint8_t* w = at;
-                    while (w > cursor->start && (F->classes[w[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
-                    {
-                        w -= 1;
-                    }
-                    const uint32_t prefix = (uint32_t)(at - w);
-                    const bool raw = prefix == 0 || (prefix == 1 && w[0] == 'L') || (F->request->raw_strings > 1 && ((prefix == 1 && (w[0] == 'u' || w[0] == 'U')) || (prefix == 2 && w[0] == 'u' && w[1] == '8')));
-                    if (raw && front_skip_plain_at(cursor, w))
-                    {
-                        front_bail(F, "a raw string literal in a skipped group");
-                    }
-                }
-                else if (*at == '/')
-                {
-                    if (front_skip_plain_at(cursor, at))
-                    {
-                        const bool fresh = front_fresh_at(cursor, at);
-                        const uint8_t* const close = front_comment_close(at + 2, end);
-                        if (close == NULL)
-                        {
-                            front_bail(F, "an unterminated comment");
-                        }
-                        else
-                        {
-                            cursor->comment_end = close;
-                            cursor->comment_fresh = fresh;
-                            q = close;
-                        }
-                    }
-                }
-                else if (front_fresh_at(cursor, at))
-                {
                     const uint8_t* after = at;
-                    const FrontDirective directive = front_directive_name(at, &after);
-                    if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
+                    const FrontDirective directive = *word == 'i' || *word == 'e' || *word == '\\' ? front_directive_name(at, &after) : FRONT_DIRECTIVE_NULL;
+                    if (*after == '\\' && (after[1] == '\n' || after[1] == '\r'))
+                    {
+                        // (A name that goes on after a splice is clang's whole name.)
+                        front_bail(F, "a line splice inside a token");
+                    }
+                    else if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
                     {
                         depth += 1;
                         if (depth >= BUSTER_FRONT_SKIP_DEPTH)
@@ -4579,7 +4821,6 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                         {
                             cursor->cur = after;
                             (void)front_line_empty(F, cursor);
-                            q = cursor->cur;
                             front_guard_closed(F, file);
                             skipping = false;
                         }
@@ -4602,17 +4843,134 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                         {
                             cursor->cur = after;
                             const bool active = directive == FRONT_DIRECTIVE_ELSE ? front_line_empty(F, cursor) : front_condition(F, cursor, (uint32_t)(at - F->text));
-                            q = cursor->cur;
                             if (active)
                             {
                                 front_conditional_push(F, directive == FRONT_DIRECTIVE_ELSE);
                                 skipping = false;
+                            }
+                            else if (!F->bailed)
+                            {
+                                // An #elif that is false: the scan goes on from its line's end.
+                                moved = true;
+                                lines = 0;
                             }
                         }
                     }
                     else if (directive == FRONT_DIRECTIVE_OTHER && depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
                     {
                         front_bail(F, "#elifdef or #elifndef");
+                    }
+                }
+                if (!skipping || F->bailed)
+                {
+                    q = cursor->cur;
+                }
+                else if (moved)
+                {
+                    q = cursor->cur;
+                    memset(&carry, 0, sizeof(carry));
+                    carry.fresh = q[-1] == '\n';
+                }
+                else if (limit == 64u)
+                {
+                    carry.in_comment = UINT64_C(0) - (comment >> 63);
+                    carry.comment_off = closes >> 62;
+                    carry.comment_edge = opens >> 63;
+                    carry.fresh = fresh_out | (line_ends >> 63);
+                    carry.danger = danger_out;
+                    carry.spliced = splices >> 63;
+                    q += 64;
+                }
+                else
+                {
+                    // The odd place: scalar code decides, and the masks start again after it. (The rest of its line
+                    // counts as after a quote, so that every later `/*` on it is looked at too.)
+                    const uint8_t* const at = q + limit;
+                    const uint64_t fresh_here = (fresh >> limit) & 1u;
+                    const bool inside = (((irregular & opens) >> limit) & 1u) != 0;
+                    // (A `/*` whose slash ends the comment it seems to be in, as in `*/*`: the comment just ends.)
+                    const bool closing = ((((closes << 1) | (carry.comment_off >> 1)) >> limit) & 1u) != 0;
+                    const bool within = !inside && (((spliced_stars & comment & ~opens) >> limit) & 1u) != 0;
+                    // (The `*` of the comment's own `/*` closes nothing.)
+                    const uint32_t own_star = (uint32_t)((((opens << 1) | carry.comment_edge) >> limit) & 1u);
+                    BUSTER_FRONT_COUNT(20, 1);
+                    memset(&carry, 0, sizeof(carry));
+                    carry.danger = 1;
+                    q = at + 1;
+                    if (at >= end)
+                    {
+                        q = end;
+                    }
+                    else if (inside && closing)
+                    {
+                        cursor->comment_end = at + 1;
+                        carry.fresh = fresh_here;
+                    }
+                    else if (inside || within || (at[0] == '/' && at[1] == '*' && front_skip_plain_at(cursor, at)))
+                    {
+                        // A comment: one that is open here already (a `/*` inside it, a `*` before a splice), or one
+                        // that opens here.
+                        const uint8_t* const close = front_comment_close(within ? at + own_star : inside ? at + 1 : at + 2, end);
+                        if (close == NULL)
+                        {
+                            front_bail(F, "an unterminated comment");
+                        }
+                        else
+                        {
+                            cursor->comment_end = close;
+                            carry.fresh = fresh_here;
+                            q = close;
+                        }
+                    }
+                    else if (at[0] == '\\')
+                    {
+                        // A backslash before white space or after a `/` or `*`: a splice when a newline follows.
+                        const uint8_t* r = at + 1;
+                        while (front_is_blank(*r))
+                        {
+                            r += 1;
+                        }
+                        if (*r == '\n')
+                        {
+                            const bool plain = r == at + 1 || (r == at + 2 && at[1] == '\r');
+                            const uint8_t* const next = r + 1 + front_splices_at(r + 1);
+                            const bool joins = at > cursor->start && (at[-1] == '/' || at[-1] == '*') && (*next == '/' || *next == '*');
+                            if (!plain)
+                            {
+                                front_bail(F, "a backslash and its newline apart");
+                            }
+                            else if (joins)
+                            {
+                                front_bail(F, "a line splice inside a token");
+                            }
+                            else
+                            {
+                                carry.fresh = fresh_here;
+                                q = r + 1;
+                            }
+                        }
+                    }
+                    else if (at[0] == '%')
+                    {
+                        if (fresh_here != 0)
+                        {
+                            front_bail(F, "a digraph");
+                        }
+                    }
+                    else if (at[0] == 'R' && at[1] == '"')
+                    {
+                        // R"...", LR"..." and (from C11) u8R, uR, UR: a raw string where a literal may start.
+                        const uint8_t* w = at;
+                        while (w > cursor->start && (F->classes[w[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
+                        {
+                            w -= 1;
+                        }
+                        const uint32_t prefix = (uint32_t)(at - w);
+                        const bool raw = prefix == 0 || (prefix == 1 && w[0] == 'L') || (F->request->raw_strings > 1 && ((prefix == 1 && (w[0] == 'u' || w[0] == 'U')) || (prefix == 2 && w[0] == 'u' && w[1] == '8')));
+                        if (raw && front_skip_plain_at(cursor, w))
+                        {
+                            front_bail(F, "a raw string literal in a skipped group");
+                        }
                     }
                 }
             }
@@ -4734,7 +5092,7 @@ static void front_pragma_text(TapeFront* F, const uint8_t* bytes, uint32_t lengt
     if (at != NULL)
     {
         memcpy(at, bytes, length);
-        FrontCursor cursor = { .cur = at, .end = at + length, .start = at, .comment_end = NULL, .comment_fresh = false };
+        FrontCursor cursor = { .cur = at, .end = at + length, .start = at, .comment_end = NULL };
         if (front_lex_line(F, &F->paste, &cursor) == FRONT_STOP_LINE && cursor.cur == cursor.end)
         {
             front_pragma(F, &F->paste);
@@ -4865,7 +5223,7 @@ static void front_directive(TapeFront* F, bool inside)
             {
                 front_bail(F, "a #define between a macro's arguments");
             }
-            else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
+            else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
             {
                 front_define(F);
             }
@@ -5461,6 +5819,23 @@ static bool front_segment(TapeFront* F, bool inside)
         {
             F->pending = FRONT_STOP_BUDGET;
             front_directive(F, inside);
+            // Another directive on the next line, the commonest thing after one: found here, not by the lexer.
+            if (!F->bailed && !F->unit_done && F->pending == FRONT_STOP_BUDGET && F->file_depth != 0)
+            {
+                FrontCursor* const cursor = &F->files[F->file_depth - 1u].cursor;
+                const uint8_t* q = cursor->cur;
+                bool fresh = q == cursor->start || q[-1] == '\n';
+                while (front_is_blank(*q) || *q == '\n')
+                {
+                    fresh = fresh || *q == '\n';
+                    q += 1;
+                }
+                if (*q == '#' && fresh && q < cursor->end)
+                {
+                    cursor->cur = q;
+                    F->pending = FRONT_STOP_DIRECTIVE;
+                }
+            }
         }
         else if (F->pending == FRONT_STOP_END)
         {
