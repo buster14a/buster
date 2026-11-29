@@ -9,3 +9,6 @@ buster-fixtures v1 preprocessor-system-levels
 # the invocation starts, before the marker, and its argument where it is read, after it; the runs would have both
 # after it, and the body's own place is the system header. The second F is all after the marker.
 0005	inexact	a line marker among an invocation's arguments
+0006	exact	a cached system header is searched from a user file
+0007	exact	a cached user header is searched in a system directory
+0008	exact	a quoted reinclude resets a previous system_header pragma

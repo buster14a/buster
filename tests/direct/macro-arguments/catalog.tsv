@@ -1,0 +1,26 @@
+line-literal.c	leave	__LINE__ in a multiline macro argument
+line-object.c	leave	__LINE__ in a multiline macro argument
+line-object-chain.c	leave	__LINE__ in a multiline macro argument
+line-object-call.c	leave	__LINE__ in a multiline macro argument
+line-nested-body.c	leave	__LINE__ in a multiline macro argument
+line-nested-argument.c	leave	__LINE__ in a multiline macro argument
+line-comment.c	leave	__LINE__ in a multiline macro argument
+line-spliced.c	leave	__LINE__ in a multiline macro argument
+line-two-arguments.c	leave	__LINE__ in a multiline macro argument
+line-body.c	take	int value = 3 + 1 + 2 ;
+line-same-line.c	take	int value = 3 + 3 ;
+line-unused.c	take	int value = 17 ;
+line-stringized.c	take	const char * value = "__LINE__" ;
+line-paste.c	take	int value = 3 ;
+line-delayed-call.c	take	int value = 4 ;
+ordinary-nested.c	take	int value = ( ( 3 ) + ( 3 ) ) + ( ( 4 ) + ( 4 ) ) ;
+zero-argument.c	leave	macro arg count mismatch
+zero-parenthesized.c	leave	macro arg count mismatch
+zero-empty-body.c	leave	macro arg count mismatch
+zero-empty-expansion.c	leave	macro arg count mismatch
+zero-frame.c	leave	macro arg count mismatch
+zero-valid.c	take	int value = 17 + 17 + 17 ;
+one-empty-valid.c	take	int value = 17 + 17 + 17 ;
+variadic-valid.c	take	int value = 17 + 17 + 17 ;
+variadic-too-few.c	leave	variadic macro too few args
+variadic-named-valid.c	take	int value = 17 + 17 + 17 ;

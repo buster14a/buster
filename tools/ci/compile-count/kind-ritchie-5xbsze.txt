@@ -1,0 +1,1 @@
++5.82 the direct path's front as two passes (#3703's step 3, refuted by its gate): pass A's scan reads every block of the text where the skip of inactive groups read its own, and a window's raw tokens, its names and its flags are three loops where one made them; on the 9700X the front's stage takes 13% more user cycles and the compile 14% more instructions
