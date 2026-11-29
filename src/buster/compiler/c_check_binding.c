@@ -159,7 +159,9 @@ static bool check_input_unused_suppressed(const CheckInput* input, uint32_t toke
 }
 
 // The definition parameters, whose uses alone decide -Wunused-parameter: a prototype's names never warn. It visits the
-// bodies' openings alone (check_sparse_next), a few thousand of sqlite3.c's 716,158 tokens (#1489).
+// bodies' openings alone (check_sparse_next), a few thousand of sqlite3.c's 716,158 tokens (#1489). An invalid function's
+// are 2 (#1447: a parameter's error made it so, `int g(int a[-1], int b)`), never unused, as clang's ActOnFinishFunctionBody
+// gives no -Wunused-parameter of an invalid declaration.
 static bool check_input_parameter_marks(const CheckInput* input, const Parser* parser, uint8_t* marks)
 {
     bool valid = parser != NULL && marks != NULL && check_sparse_present(input->body_declarations) &&
@@ -170,11 +172,12 @@ static bool check_input_parameter_marks(const CheckInput* input, const Parser* p
     {
         const uint32_t declaration = check_sparse_get(input->body_declarations, opening);
         valid = declaration == BUSTER_CHECK_NONE || declaration < parser->tokens.count;
+        const uint8_t mark = valid && declaration != BUSTER_CHECK_NONE && input->invalid_declarations != NULL && input->invalid_declarations[declaration] != 0 ? 2 : 1;
         for (uint32_t parameter = declaration != BUSTER_CHECK_NONE ? check_sparse_get(input->parameters, opening) : BUSTER_CHECK_NONE, steps = 0;
              valid && parameter != BUSTER_CHECK_NONE && steps < parser->tokens.count; steps += 1)
         {
             valid = parameter < parser->tokens.count;
-            marks[parameter] = 1;
+            marks[parameter] = mark;
             parameter = check_sparse_get(input->parameter_next, parameter);
         }
     }
@@ -458,7 +461,7 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
         const bool definition = kind == C_BINDING_FUNCTION && token < count && output->declaration_bits != NULL &&
                                 check_input_bit(output->declaration_bits, token, BUSTER_CHECK_BITS_DEFINED);
         const bool selected = events->operation[event] == C_BINDING_DECLARE && events->key[event] / events->name_capacity == C_BINDING_ORDINARY &&
-                              token < count && !implicit && !inline_function && (!declaration_used || set_only) &&
+                              token < count && !implicit && !inline_function && (!declaration_used || set_only) && (parameters == NULL || parameters[token] != 2) &&
                               !check_input_unused_suppressed(output, token, kind) && chain_marked[event] == 0 && main_file &&
                               (parameter || local_typedef || check_input_linkage(output->declaration_bits, token) == (local ? 0u : 1u)) &&
                               !(definition && check_input_unused_structor(output, events, event));

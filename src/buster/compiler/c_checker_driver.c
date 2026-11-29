@@ -3231,7 +3231,10 @@ static bool check_driver_in_parameters(const Parser* parser, uint32_t token)
 // (#1835), doesn't count: a specifier's (DeclSpec::Finish), a parameter's attributes' (ActOnParamDeclarator), and an
 // attribute's argument that must be a string literal (the parser's err_expected_string_literal), or an unevaluated
 // literal's escape diagnostic. Such a parser error inside the body still counts in that body's scope. Nor does a jump's
-// (#1942): clang's JumpScopeChecker runs in ActOnFinishFunctionBody, once the body's scopes have closed.
+// (#1942): clang's JumpScopeChecker runs in ActOnFinishFunctionBody, once the body's scopes have closed. Nor does a
+// parameter's own declarator's (#1447): its array's or function's type (BuildArrayType, BuildFunctionType) and its name's
+// redefinition, which ActOnParamDeclarator gives as the list is parsed (`int g(int a[-1]) { int unused; }` warns of
+// `unused`), where a `void` parameter's error is the function type's, built once the body's scope is open.
 static bool check_driver_error_scoped(const Parser* parser, const CheckInput* input, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3241,7 +3244,10 @@ static bool check_driver_error_scoped(const Parser* parser, const CheckInput* in
     const bool literal = message == CHECK_INPUT_UNEVALUATED_KEPT || message == CHECK_INPUT_UNEVALUATED_ESCAPE;
     const bool parsed = message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT ||
                         (message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_STRING_LITERAL);
-    const bool early = report->recovered && (specifier || literal || (attribute && (parsed || check_driver_in_parameters(parser, report->token))));
+    const bool declarator = message == CHECK_INPUT_ARRAY_NEGATIVE || message == CHECK_INPUT_ARRAY_NON_INTEGER || message == CHECK_INPUT_ARRAY_FUNCTIONS ||
+                            message == CHECK_INPUT_ARRAY_INCOMPLETE || message == CHECK_INPUT_ARRAY_TOO_LARGE || message == CHECK_INPUT_FUNCTION_RETURN ||
+                            (message == CHECK_INPUT_REDECLARATION && report->detail == CHECK_REDECLARATION_PARAMETER);
+    const bool early = report->recovered && (specifier || literal || ((attribute || declarator) && (parsed || check_driver_in_parameters(parser, report->token))));
     const bool jump = message == CHECK_INPUT_JUMP_GOTO || message == CHECK_INPUT_JUMP_SWITCH || message == CHECK_INPUT_JUMP_INDIRECT ||
                       message == CHECK_INPUT_JUMP_ASM;
     return !jump && (!early || check_driver_in_body(parser, report->token));

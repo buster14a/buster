@@ -9013,10 +9013,14 @@ static bool check_input_attribute_objc(CheckInputReader* reader, CheckInputAttri
 }
 
 // Publish a completed parameter only after its checked type is known. Both declarator readers register
-// the same parameter record and source-order name binding, including duplicate-name recovery.
+// the same parameter record and source-order name binding, including duplicate-name recovery. A recovering run's
+// (`recover`, CheckDeclaratorRun.recover) redefinition of a name its list declared is clang's ActOnParamDeclarator's
+// (#1447): the error, then the parameter goes on without its name, invalid, as does its function, so a definition's body
+// reads the earlier one and its missing name is -Wc23-extensions' (`int f(int a, int a) { ... }`). Not on a lane, whose
+// unit goes to source order to recover there.
 static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclaratorPart* function, CheckDeclaratorParameter* parameters,
                                           uint32_t index, const CheckDeclaratorFrame* frame, TypeId type, uint8_t abi_origin,
-                                          const CheckNoderefType* noderef, uint32_t after)
+                                          const CheckNoderefType* noderef, uint32_t after, bool recover)
 {
     bool valid = true;
     if (function->parameter_last != BUSTER_CHECK_NONE)
@@ -9030,7 +9034,26 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
     function->parameter_last = index;
     function->parameter_count += 1;
     function->invalid_parameter |= frame->invalid_parameter;
-    if (frame->name != BUSTER_CHECK_NONE)
+    // Another parameter's name, or an enumeration constant's that the list declared, which
+    // clang reports at the parameter (`int f(enum E { K } e, int K)`).
+    const uint32_t identifier = frame->name != BUSTER_CHECK_NONE ? reader->parser->tokens.names[frame->name] : 0;
+    const uint32_t visible = frame->name != BUSTER_CHECK_NONE ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, identifier) : 0;
+    const bool redefined = frame->name != BUSTER_CHECK_NONE && (reader->parameter_seen[identifier] == function->token + 1 ||
+                                                                (visible != 0 && reader->bindings.depth[visible - 1] == check_input_declaration_depth(reader)));
+    bool named = frame->name != BUSTER_CHECK_NONE;
+    if (__builtin_expect(redefined, 0))
+    {
+        const uint32_t before = reader->output->report_count;
+        check_input_parameter_redefinition(reader, frame->name, function->names);
+        const bool eligible = recover && reader->output->report_count == before + 1;
+        check_input_lane_refuse(reader, eligible && reader->lane, "an invalid declaration's uses are quiet in source order");
+        const bool recovered = eligible && !reader->lane && check_input_recover_reports(reader, before);
+        function->invalid_parameter |= recovered;
+        parameters[index].missing_name = recovered ? frame->name : parameters[index].missing_name;
+        named = !recovered;
+        valid = recovered;
+    }
+    if (named)
     {
         const uint32_t token = frame->name;
         const uint8_t kind = type_kind(reader->types, type);
@@ -9039,16 +9062,6 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         {
             // Its uses in a definition's body are quiet (#1447).
             check_input_invalid_declare(reader, token);
-        }
-        const uint32_t identifier = reader->parser->tokens.names[token];
-        // Another parameter's name, or an enumeration constant's that the list declared, which
-        // clang reports at the parameter (`int f(enum E { K } e, int K)`).
-        const uint32_t visible = c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, identifier);
-        if (reader->parameter_seen[identifier] == function->token + 1 ||
-            (visible != 0 && reader->bindings.depth[visible - 1] == check_input_declaration_depth(reader)))
-        {
-            check_input_parameter_redefinition(reader, token, function->names);
-            valid = false;
         }
         reader->parameter_previous[token] = reader->parameter_seen[identifier];
         reader->parameter_seen[identifier] = function->token + 1;
@@ -9147,7 +9160,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         .object_size_token = BUSTER_CHECK_NONE,
                         .const_pointer = (qualifiers & BUSTER_TYPE_CONST) != 0,
                     };
-                    valid = check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, 0, NULL, after);
+                    valid = check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, 0, NULL, after, run->recover);
                 }
                 parent->cursor = after;
                 if (after < frame->end)
@@ -10008,7 +10021,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                 .nonnull = nonnull,
                                 .nonnull_type = nonnull_type,
                             };
-                            valid &= check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, abi_origin, noderef, i);
+                            valid &= check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, abi_origin, noderef, i, run->recover);
                         }
                     }
                     parent->cursor = i;

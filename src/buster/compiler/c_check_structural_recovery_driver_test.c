@@ -189,6 +189,20 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "void after(int p, int q) { { int p = 2; } p + s.b; q + s.b; }\n"
         "void names(int p, int q) { { struct p *x; p: q + s.b; goto p; } q + s.b; }\n"
         "void local(int p, int q) { ({ __label__ p; p: q = p + s.b; }); q + s.b; }\n",
+        // A parameter's own declarator's error, which clang's ActOnParamDeclarator gives as it parses the list, before the
+        // body's scope opens (#1447): the body keeps its unused variables and its other warnings. A redefined parameter
+        // goes on without its name (-Wc23-extensions before C23) and its body reads the earlier one. Either makes its
+        // function invalid, none of whose parameters is unused, where a function pointer's parameter's leaves it valid.
+        "int g1(int a[3](void), int b) { int z1; return 0; }\n"
+        "int g2(struct T a[2]) { int z2; return 0; }\n"
+        "int g3(int f(void)[3]) { int z3; return 0; }\n"
+        "int g4(int a[1.5]) { int z4; return 0; }\n"
+        "int g5(int a[0x7fffffffffffffff]) { int z5; return 0; }\n"
+        "int g6(int a[3][-1]) { int z6; return 1 << 40; }\n"
+        "int g7(int (*fp)(int b[-1])) { int z7; return 0; }\n"
+        "int g8(int a, int a) { int z8; return a; }\n"
+        "int g9(int c, int d[-1]) { int z9; if (c = 1) return 2; return 0; }\n"
+        "int uses(void) { int w; return g8(1, 2) + g9(1, 0); }\n",
     };
     static const char* const standards[] = { "-std=gnu17", "-std=gnu23" };
     static const char* const options[][2] = { { "-Wall", NULL }, { "-Wall", "-Wextra" } };
