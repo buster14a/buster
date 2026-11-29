@@ -1723,7 +1723,14 @@ static const uint8_t front_iota[64] = {
 // Bit i of the result: the XOR of the argument's bits 0 to i.
 static inline uint64_t front_prefix_xor(uint64_t bits)
 {
-    return (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_cvtsi64_si128((long long)bits), _mm_set1_epi8((char)0xff), 0));
+    // (By shifts, not a carry-less multiply by all ones: PCLMULQDQ is not in host_isa.h's set.)
+    bits ^= bits << 1;
+    bits ^= bits << 2;
+    bits ^= bits << 4;
+    bits ^= bits << 8;
+    bits ^= bits << 16;
+    bits ^= bits << 32;
+    return bits;
 }
 
 // The places of `mask`'s bits (`base` is the block's place) appended to a list of places: its new count. The list has
