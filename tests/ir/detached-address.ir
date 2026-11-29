@@ -1,0 +1,21 @@
+function (ptr, i64) -> i64 {
+b0:
+  %0 = param.ptr 0
+  %1 = param.i64 1
+  %2 = br.void b2
+b1:
+  %3 = address.ptr %0 + %14 * 8 offset=16
+  %4 = ptrtoint.i64 %3
+  %5 = inttoptr.ptr %4
+  %6 = load.i64 %5 align=8
+  %7 = shl.i64 %6, %1
+  %8 = address.ptr %0 + %14 * 4 offset=8
+  %9 = store.void %8, %14 align=8
+  %10 = address.ptr %0 + %14 * 2 offset=0
+  %11 = store.void %10, %7 align=1
+  %12 = add.i64 %7, %4
+  %13 = ret.void %12
+b2:
+  %14 = const.i64 0x00000000000000000000000000000003
+  %15 = br.void b1
+}

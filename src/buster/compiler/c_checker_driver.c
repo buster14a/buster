@@ -15688,6 +15688,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
     // from its tapes, where the unit is compiled to an object on one lane without -g.
     bool node_bodies = false;
     bool no_direct = false;
+    // The tape path before the direct one (#3743): --tape, or BUSTER_TAPE set to anything but 0.
+    bool tape_path = getenv("BUSTER_TAPE") != NULL && strcmp(getenv("BUSTER_TAPE"), "0") != 0;
     bool dump = false;
     bool dump_static = false;
     bool emit_object = false;
@@ -16012,6 +16014,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         else if (c_option_is(arguments[i], "--no-direct"))
         {
             no_direct = true;
+        }
+        else if (c_option_is(arguments[i], "--tape"))
+        {
+            tape_path = true;
         }
         else if (match.exact == C_OPTION_CHECK_TRANSITIONS)
         {
@@ -16765,7 +16771,28 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .dependencies = options.dependencies.enabled ? check_driver_direct_dependencies : NULL,
                     .dependency_context = &direct_dependencies,
                 };
-                direct_status = c_direct_try_compile(&direct_req);
+                // Where asked, the tape path first (#3743); a unit it leaves goes on to the direct path, which states
+                // its own reason where it leaves too.
+                if (tape_path)
+                {
+                    direct_status = c_tape_try_compile(&direct_req);
+                    // Why the tape path left the unit, where a test asks: a line of the reason and the input in the
+                    // file BUSTER_TEST_TAPE_BAILS names. Read on this fallback alone.
+                    const char* tape_bails = direct_status == 1 ? getenv("BUSTER_TEST_TAPE_BAILS") : NULL;
+                    if (tape_bails != NULL && tape_bails[0] != 0)
+                    {
+                        FILE* file = fopen(tape_bails, "a");
+                        if (file != NULL)
+                        {
+                            fprintf(file, "%s\t%s\n", direct_bail, path);
+                            fclose(file);
+                        }
+                    }
+                }
+                if (direct_status == 1)
+                {
+                    direct_status = c_direct_try_compile(&direct_req);
+                }
                 if (direct_status == 0 && stage_clock != NULL)
                 {
                     stage_clock->tokens = direct_tokens;

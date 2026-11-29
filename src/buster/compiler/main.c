@@ -196,6 +196,7 @@ int run_dataflow_benchmark(int argc, char** argv);
 int run_emission_metadata_tests(int argc, char** argv);
 // Fused AVX-512 direct-to-ELF64 C17 compiler (#2850).
 #include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape.h"
 
 // Entry-rooted dominance, frontiers and natural loops over borrowed CFG columns.
 #if BUSTER_BACKEND_CONSUMER
@@ -2576,6 +2577,12 @@ static __attribute__((noinline)) int main_command(int argc, char** argv, bool* f
     else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-direct") == 0)
     {
         result = run_c_direct_tests(argc - 2, argv + 2);
+    }
+#endif
+#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-tape") == 0)
+    {
+        result = run_c_tape_tests(argc - 2, argv + 2);
     }
 #endif
 #if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)

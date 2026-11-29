@@ -27,8 +27,8 @@ struct IrTestTally
 };
 
 // The verdicts' and the use lists' digests of a default run (seed 1, count 64).
-#define BUSTER_IR_TEST_VERDICTS_DIGEST UINT64_C(0xa439bc396d657bfd)
-#define BUSTER_IR_TEST_USES_DIGEST UINT64_C(0x99c0d102c96e08e2)
+#define BUSTER_IR_TEST_VERDICTS_DIGEST UINT64_C(0xd883c2aaa526a5af)
+#define BUSTER_IR_TEST_USES_DIGEST UINT64_C(0xe90ad4830146c42f)
 
 static void ir_test_fold(uint64_t* digest, uint64_t value)
 {
@@ -1799,8 +1799,11 @@ static void ir_test_guards(IrTestTally* tally, Arena* memory, Arena* scratch)
     if (page_result >= 4096)
     {
         const uint64_t page = (uint64_t)page_result;
-        for (uint32_t count = 0; count <= 33; count += 1)
+        // Exercise the masked halves of the initial type window and the first sliding window.
+        static const uint32_t window_counts[] = {63, 64, 65, 127, 128, 129, 143, 144, 145};
+        for (uint32_t test = 0; test < 34 + BUSTER_ARRAY_LENGTH(window_counts); test += 1)
         {
+            const uint32_t count = test < 34 ? test : window_counts[test - 34];
             const uint64_t mark = memory->length;
             const IrSizes sizes = {
                 .instruction_count = count,

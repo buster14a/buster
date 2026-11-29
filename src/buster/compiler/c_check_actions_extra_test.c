@@ -16,6 +16,46 @@ struct CheckExtraStringFixture
     uint32_t length;
 };
 
+// A closing delimiter and a four-byte UTF-8 character may each straddle a payload packet.
+static void check_test_raw_string_packets(CheckTest* test, uint8_t* limit, Arena* arena)
+{
+    static const uint8_t prefix[] = "u8R\"abcdefghijklmnop(";
+    static const uint8_t suffix[] = ")abcdefghijklmnop\"";
+    static const uint8_t text[] = ")abcdefghijklmnoP\"\xf0\x9f\x98\x80";
+    static const uint8_t preceding[] = "\"a\"";
+    for (uint32_t offset = 0; offset <= 65; offset += 1)
+    {
+        const uint32_t payload_length = offset + sizeof(text) - 1;
+        const uint32_t length = sizeof(prefix) - 1 + payload_length + sizeof(suffix) - 1;
+        uint8_t* spelling = limit - length;
+        uint8_t* payload = spelling + sizeof(prefix) - 1;
+        memcpy(spelling, prefix, sizeof(prefix) - 1);
+        memset(payload, 'x', offset);
+        memcpy(payload + offset, text, sizeof(text) - 1);
+        memcpy(payload + payload_length, suffix, sizeof(suffix) - 1);
+        const CheckStringPart parts[] = {
+            { .bytes = preceding, .length = sizeof(preceding) - 1 },
+            { .bytes = spelling, .length = length },
+        };
+        const uint64_t mark = arena->length;
+        const CheckStringLiteral literal = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, arena);
+        check_test_expect(test, literal.valid && literal.element_type == BUSTER_TYPE_UCHAR && literal.utf8 && literal.byte_count == payload_length + 2 &&
+                                literal.bytes[0] == 'a' && memcmp(literal.bytes + 1, payload, payload_length) == 0 && literal.bytes[payload_length + 1] == 0,
+                          "raw UTF-8 literal retains an almost-matching delimiter and a complete character across each packet boundary");
+        arena_pop_to(arena, mark);
+        // Completing the delimiter ends the raw token before its final quote.
+        payload[offset + sizeof(suffix) - 3] = 'p';
+        const CheckStringLiteral closed = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, arena);
+        check_test_expect(test, !closed.valid && !closed.resource && closed.failed_part == 1 && arena->length == mark, "raw literal rejects a matching internal closing sequence");
+        arena_pop_to(arena, mark);
+        payload[offset + sizeof(suffix) - 3] = 'P';
+        payload[payload_length - 1] = 0x7f;
+        const CheckStringLiteral broken = check_literal_strings(parts, BUSTER_ARRAY_LENGTH(parts), true, arena);
+        check_test_expect(test, !broken.valid && !broken.resource && broken.failed_part == 1 && arena->length == mark, "raw literal rejects an incomplete UTF-8 character in the second string part");
+        arena_pop_to(arena, mark);
+    }
+}
+
 static void check_test_string_literals(CheckTest* test, const char* clang)
 {
     const CheckExtraStringFixture fixtures[] = {
@@ -179,6 +219,10 @@ static void check_test_string_literals(CheckTest* test, const char* clang)
     uint8_t* mapping = mmap(NULL, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     const bool guarded = mapping != MAP_FAILED && mprotect(mapping + page, page, PROT_NONE) == 0;
     check_test_expect(test, guarded, "string guarded-tail allocation");
+    if (guarded)
+    {
+        check_test_raw_string_packets(test, mapping + page, &arena);
+    }
     for (uint32_t length = 0; guarded && length <= 33; length += 1)
     {
         uint8_t* bytes = mapping + page - length;
