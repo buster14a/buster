@@ -1817,20 +1817,28 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 if (front_fresh_at(cursor, q))
                 {
                     stop = FRONT_STOP_DIRECTIVE;
+                    running = false;
                 }
                 else
                 {
-                    front_bail(F, "a # in the text");
-                    stop = FRONT_STOP_BAIL;
+                    // A # or ## in the text: a token only a macro's # can take (as an argument's).
+                    const uint32_t length = q[1] == '#' ? 2 : 1;
+                    hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(q - text) };
+                    hit_count += 1;
+                    kinds[count] = length == 2 ? TAPE_FRONT_PASTE : TAPE_FRONT_HASH;
+                    data[count] = (uint32_t)(q - text);
+                    records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
+                    record_count += 1;
+                    count += 1;
+                    p = q + length;
                 }
-                running = false;
             }
-            else if (byte == '\\')
+            else if (byte == '\\' && (q[1] == '\n' || (q[1] == '\r' && q[2] == '\n')))
             {
-                const uint8_t* const after = q[1] == '\n' ? q + 2 : q[1] == '\r' && q[2] == '\n' ? q + 3 : NULL;
-                if (after == NULL || (q != cursor->start && after < end && front_splice_joins(F, q[-1], *after)))
+                const uint8_t* const after = q[1] == '\n' ? q + 2 : q + 3;
+                if (q != cursor->start && after < end && front_splice_joins(F, q[-1], *after))
                 {
-                    front_bail(F, after == NULL ? "a backslash in the text" : "a line splice inside a token");
+                    front_bail(F, "a line splice inside a token");
                     stop = FRONT_STOP_BAIL;
                     running = false;
                 }
@@ -1844,6 +1852,21 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 p = end;
                 stop = line_mode ? FRONT_STOP_LINE : FRONT_STOP_END;
                 running = false;
+            }
+            else if (byte > ' ' && byte < 0x7fu)
+            {
+                // A character that starts no token of C (@, `, a backslash): a token only # can take.
+                if (!line_mode)
+                {
+                    hits[hit_count] = (FrontHit){ .index = count, .text = (uint32_t)(q - text) };
+                    hit_count += 1;
+                }
+                kinds[count] = TAPE_FRONT_UNTAKEN;
+                data[count] = (uint32_t)(q - text);
+                records[record_count] = (FrontRecord){ .starts = 1, .text = (uint32_t)(q - text), .first = count };
+                record_count += 1;
+                count += 1;
+                p = q + 1;
             }
             else
             {
@@ -2570,56 +2593,99 @@ static void front_string_token(TapeFront* F, const uint8_t* bytes, uint32_t leng
     *tok = (FrontTok){ .data = index, .spell = offset, .kind = TAPE_STRING, .flags = flags };
 }
 
-// An argument's tokens stringified (C17 6.10.3.2): their spellings, one space where white space separated two, a
-// backslash before each quote and backslash of a string literal's or character constant's spelling. The new string's
-// bytes are those spellings as they stand: the backslashes added are the ones its own spelling needs.
+// An argument's tokens stringified (C17 6.10.3.2): the new literal's spelling is their spellings, one space where
+// white space separated two, a backslash before each quote and backslash of a string literal's or character
+// constant's spelling; its bytes are that spelling decoded as any literal's is (so a backslash that was no part of
+// a literal starts an escape, or leaves the unit when it starts none).
 static void front_stringify(TapeFront* F, uint32_t start, uint32_t count, uint8_t flags, FrontTok* tok)
 {
-    uint64_t bound = 2;
+    uint64_t bound = 4;
     for (uint32_t i = 0; i < count; i += 1)
     {
-        bound += front_spelling_length(F, F->xbuf[start + i].spell) + 1u;
+        bound += (uint64_t)front_spelling_length(F, F->xbuf[start + i].spell) * 2u + 1u;
     }
-    uint8_t stack_bytes[512];
-    uint8_t* bytes = stack_bytes;
-    if (bound > sizeof(stack_bytes))
-    {
-        bytes = bound < (UINT64_C(1) << 28) ? (uint8_t*)front_heap(F, bound, 1) : NULL;
-    }
+    uint8_t* const spelled = bound < (UINT64_C(1) << 27) ? front_scratch(F, (uint32_t)bound) : NULL;
+    bool ok = spelled != NULL;
     uint32_t n = 0;
-    if (bytes == NULL)
+    if (ok)
     {
-        front_bail(F, "a stringification the front doesn't take");
-    }
-    else
-    {
+        spelled[n] = '"';
+        n += 1;
         for (uint32_t i = 0; i < count; i += 1)
         {
             const FrontTok* const item = F->xbuf + start + i;
             const uint32_t length = front_spelling_length(F, item->spell);
+            const uint8_t* const text = F->text + item->spell;
+            // A literal: its spelling starts at a quote, or at u8 before one.
+            const bool literal = text[0] == '"' || text[0] == '\'' || (length > 3 && text[0] == 'u' && text[1] == '8' && text[2] == '"');
             if (i != 0 && (item->flags & BUSTER_FRONT_TOK_SPACE) != 0)
             {
-                bytes[n] = ' ';
+                spelled[n] = ' ';
                 n += 1;
             }
-            // A spelling as written, but for a line's end spliced inside a literal.
-            const uint8_t* const spelled = F->text + item->spell;
             for (uint32_t b = 0; b < length; b += 1)
             {
-                if (spelled[b] == '\\' && (spelled[b + 1u] == '\n' || (spelled[b + 1u] == '\r' && spelled[b + 2u] == '\n')))
+                if (text[b] == '\\' && (text[b + 1u] == '\n' || (text[b + 1u] == '\r' && text[b + 2u] == '\n')))
                 {
-                    b += spelled[b + 1u] == '\n' ? 1u : 2u;
+                    // A line's end spliced inside a literal isn't in its spelling.
+                    b += text[b + 1u] == '\n' ? 1u : 2u;
                 }
                 else
                 {
-                    bytes[n] = spelled[b];
+                    if (literal && (text[b] == '"' || text[b] == '\\'))
+                    {
+                        spelled[n] = '\\';
+                        n += 1;
+                    }
+                    spelled[n] = text[b];
                     n += 1;
                 }
             }
         }
-        // A literal's spelling is escaped by front_string_token only where it has quotes and backslashes of its own;
-        // a quote or a backslash elsewhere can't be in a token.
-        front_string_token(F, bytes, n, flags, tok);
+        spelled[n] = '"';
+        n += 1;
+    }
+    // The value: the body decoded; a quote in it that no backslash escapes ends the literal early (clang's error).
+    uint32_t index = 0;
+    if (ok)
+    {
+        index = front_string_add(F, NULL, n);
+        ok = !F->bailed;
+    }
+    if (ok)
+    {
+        uint8_t* const out = F->tape->string_bytes + F->tape->strings[index].offset;
+        const uint8_t* body = spelled + 1;
+        const uint8_t* const close = spelled + n - 1u;
+        uint32_t length = 0;
+        while (ok && body < close)
+        {
+            if (*body == '\\')
+            {
+                body += 1;
+                const int32_t value = body < close ? front_escape(&body, close) : -1;
+                ok = value >= 0;
+                out[length] = (uint8_t)value;
+            }
+            else
+            {
+                ok = *body != '"';
+                out[length] = *body;
+                body += 1;
+            }
+            length += 1;
+        }
+        if (ok)
+        {
+            out[length] = 0;
+            F->tape->strings[index].length = length;
+            F->tape->string_bytes_used = F->tape->strings[index].offset + length + 1u;
+            *tok = (FrontTok){ .data = index, .spell = (uint32_t)(spelled - F->text), .kind = TAPE_STRING, .flags = flags };
+        }
+    }
+    if (!ok)
+    {
+        front_bail(F, "a stringification that makes no string literal");
     }
 }
 
@@ -2710,7 +2776,7 @@ static void front_builtin_object(TapeFront* F, const FrontMacro* macro, const Fr
         case FRONT_BUILTIN_LINE:
         {
             // Written in the text being read: its own line. From a macro's body: the line its expansion ends on.
-            front_int_token(F, front_line_of(F, (name->flags & BUSTER_FRONT_TOK_SOURCE) != 0 ? front_line_place(F, name->spell) : F->current_end), flags, &tok);
+            front_int_token(F, front_line_of(F, (name->flags & BUSTER_FRONT_TOK_SOURCE) != 0 ? name->spell : F->current_end), flags, &tok);
             break;
         }
         case FRONT_BUILTIN_COUNTER:
