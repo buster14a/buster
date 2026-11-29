@@ -115,7 +115,7 @@ typedef enum Tier1BursOperator
     TIER1_BURS_OP_ZEXT_PLAIN,
     TIER1_BURS_OP_FCMP_ORD,
     // A floating comparison by == or != (#2922), whose truth value reads the parity flag too, but one that a select whose
-    // values recur through it reads (tier1_burs_equality).
+    // values recur through it reads (tier1_burs_recurrent_equalities).
     TIER1_BURS_OP_FCMP_EQ,
     TIER1_BURS_OP_CBR_ADJ,
     // An integer select, which reads its condition (#2676): the select's values are its own root's registers.
@@ -1087,18 +1087,55 @@ _Static_assert(sizeof(IrAddress) == 16 && offsetof(IrAddress, offset) == 0 && of
 _Static_assert(sizeof(IrSlot) == 16 && offsetof(IrSlot, size) == 0 && offsetof(IrSlot, alignment) == 8 && offsetof(IrSlot, type) == 12 && offsetof(IrSlot, flags) == 13,
     "IrSlot's layout, which tier1_burs_classify_vector gathers");
 
-// A floating equality directly feeding a select, or feeding it through an I1 copy, can fold
-// into conditional moves. A select whose values recur through itself must read the materialized
-// comparison (#2791). Candidate generation uses the same bounded recurrence check.
-static __attribute__((noinline)) uint32_t tier1_burs_equality(const Tier1SelectForest* forest, const uint32_t* users, uint32_t node)
+// Floating comparisons may feed a select directly or through the following I1 copy (#2922).
+// Check all single-user links in the group before walking the value operands of genuine selects.
+static __attribute__((noinline)) __mmask16 tier1_burs_recurrent_equalities(const IrFunction* function, const uint32_t* words, const uint32_t* users, __mmask16 equal, __m512i node, __m512i user)
 {
-    const IrFunction* function = forest->function;
-    const uint32_t count = function->instruction_count;
-    const uint32_t first = users[node];
-    const bool copied = first < count && function->op[first] == IR_COPY && function->type[first] == IR_I1 && function->a[first] == node && node + 1 == first;
-    const uint32_t user = copied ? users[first] : first;
-    const bool select = user < count && function->op[user] == IR_SELECT && function->a[user] == (copied ? first : node);
-    return select && tier1_select_recurrent(function, user) ? TIER1_BURS_OP_DIRECT : TIER1_BURS_OP_FCMP_EQ;
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i count = _mm512_set1_epi32((int)function->instruction_count);
+    const __mmask16 valid = _mm512_mask_cmplt_epu32_mask(equal, user, count);
+    const __m512i word = _mm512_mask_i32gather_epi32(zero, valid, user, words, 4);
+    const __m512i input = _mm512_mask_i32gather_epi32(zero, valid, user, function->a, 4);
+    const __mmask16 reads = _mm512_mask_cmpeq_epi32_mask(valid, input, node);
+    const __mmask16 adjacent = _mm512_mask_cmpeq_epi32_mask(reads, user, _mm512_add_epi32(node, _mm512_set1_epi32(1)));
+    const __mmask16 copied = _mm512_mask_cmpeq_epi32_mask(adjacent, _mm512_and_si512(word, _mm512_set1_epi32(0xffff)), _mm512_set1_epi32(IR_COPY | (IR_I1 << 8)));
+    __mmask16 selects = _mm512_mask_cmpeq_epi32_mask(reads, _mm512_and_si512(word, _mm512_set1_epi32(0xff)), _mm512_set1_epi32(IR_SELECT));
+    __m512i roots = user;
+    if (copied != 0)
+    {
+        roots = _mm512_mask_i32gather_epi32(roots, copied, user, users, 4);
+        const __mmask16 linked = _mm512_mask_cmplt_epu32_mask(copied, roots, count);
+        const __m512i next_word = _mm512_mask_i32gather_epi32(zero, linked, roots, words, 4);
+        const __m512i next_input = _mm512_mask_i32gather_epi32(zero, linked, roots, function->a, 4);
+        selects |= _mm512_mask_cmpeq_epi32_mask(linked, next_input, user) & _mm512_cmpeq_epi32_mask(_mm512_and_si512(next_word, _mm512_set1_epi32(0xff)), _mm512_set1_epi32(IR_SELECT));
+    }
+    uint32_t selected[16];
+    _mm512_mask_compressstoreu_epi32(selected, selects, roots);
+    const uint32_t count_selects = (uint32_t)__builtin_popcount(selects);
+    uint32_t recurrent = 0;
+    for (uint32_t i = 0; i < count_selects; i += 1)
+    {
+        recurrent |= (uint32_t)tier1_select_recurrent(function, selected[i]) << i;
+    }
+    return (__mmask16)_pdep_u32(recurrent, selects);
+}
+
+// A single-use comparison and its directly linked select were classified together. Candidate
+// generation can reuse that result, including a recurrent select's register class. The
+// independent maximal-munch reference has no BURS classes and checks the operands itself.
+static bool tier1_select_equality_select(const Tier1SelectForest* forest, uint32_t select, uint32_t tested)
+{
+    const IrFunction* f = forest->function;
+    const uint32_t condition = f->a[select];
+    const bool direct = tested == condition;
+    const bool copied = f->op[condition] == IR_COPY && f->a[condition] == tested;
+    bool result = direct || copied;
+    if (result && tier1_select_may_recur(f))
+    {
+        const bool classified = forest->burs_classes != 0 && (direct || (condition == tested + 1 && f->type[condition] == IR_I1 && forest->uses[condition] == 1));
+        result = classified ? forest->burs_classes[tested] == TIER1_BURS_OP_FCMP_EQ : !tier1_select_recurrent(f, select);
+    }
+    return result;
 }
 
 // Initial class by IR opcode. The low values encode ALU indices plus one; zero leaves an operation
@@ -1202,6 +1239,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
 {
     const IrFunction* function = forest->function;
     const uint32_t count = function->instruction_count;
+    __mmask16 select_lanes = 0;
     for (uint32_t first = 0; first < count; first += 16)
     {
         const uint32_t remaining = count - first;
@@ -1210,6 +1248,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         const __m512i type = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, function->type + first));
         const __m512i flags = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, function->flags + first));
         const __m512i word = _mm512_or_si512(op, _mm512_or_si512(_mm512_slli_epi32(type, 8), _mm512_slli_epi32(flags, 16)));
+        select_lanes |= _mm512_mask_cmpeq_epi32_mask(active, op, _mm512_set1_epi32(IR_SELECT));
         _mm512_mask_storeu_epi32(words + first, active, word);
     }
     const __m512i class_low = _mm512_loadu_si512(tier1_burs_opcode_class);
@@ -1541,7 +1580,7 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         const __mmask16 ordered = b_valid & tier1_burs_types(a_valid, a_type, floats) & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_FCMP)) &
                                   _mm512_cmpge_epu32_mask(c, _mm512_set1_epi32(IR_LT)) & _mm512_cmple_epu32_mask(c, _mm512_set1_epi32(IR_GE));
         result = _mm512_mask_mov_epi32(result, ordered, _mm512_set1_epi32(TIER1_BURS_OP_FCMP_ORD));
-        // Floating == and != (#2922): the scalar classifier's, which looks for the select that reads one.
+        // Floating == and != (#2922): the user links below identify the selects that read them.
         const __mmask16 equal = b_valid & tier1_burs_types(a_valid, a_type, floats) & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_FCMP)) &
                                 _mm512_cmple_epu32_mask(c, _mm512_set1_epi32(IR_NE));
         const __mmask16 conditional_branches = _mm512_mask_cmpeq_epi32_mask(active, op, _mm512_set1_epi32(IR_CBR));
@@ -1700,10 +1739,8 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
         result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(same | qwords, op, _mm512_set1_epi32(IR_BITCAST)), _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
         result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(tier1_burs_types(active, type, memory), op, _mm512_set1_epi32(IR_ATOMIC_RMW)), _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
         result = _mm512_mask_mov_epi32(result, _mm512_mask_cmpeq_epi32_mask(floating, op, _mm512_set1_epi32(IR_FMA)), _mm512_set1_epi32(TIER1_BURS_OP_FMA));
+        result = _mm512_mask_set1_epi32(result, equal, TIER1_BURS_OP_FCMP_EQ);
         _mm512_mask_storeu_epi32(classes + first, active, result);
-        // A floating == or != (#2922): tier1_burs_equality's, whose select's recurrence is tier1_select_recurrent's
-        // bounded walk, which candidate generation shares (#3450's record has its census).
-        uint32_t equalities = equal;
         uint32_t calls = _mm512_mask_cmpeq_epi32_mask(active, op, _mm512_set1_epi32(IR_CALL)) |
                          _mm512_mask_cmpeq_epi32_mask(active, op, _mm512_set1_epi32(IR_CALL_INDIRECT));
         while (calls != 0)
@@ -1716,11 +1753,12 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
             }
             calls &= calls - 1;
         }
-        while (equalities != 0)
+        // Only a select can make its floating equality read its truth value. The word-packing pass
+        // already saw all opcodes, including forward uses in differently ordered blocks.
+        if (equal != 0 && select_lanes != 0 && tier1_select_may_recur(function))
         {
-            const uint32_t lane = (uint32_t)__builtin_ctz(equalities);
-            classes[first + lane] = tier1_burs_equality(forest, users, first + lane);
-            equalities &= equalities - 1;
+            const __mmask16 recurrent = tier1_burs_recurrent_equalities(function, words, users, equal, node, user);
+            _mm512_mask_storeu_epi32(classes + first, recurrent, _mm512_set1_epi32(TIER1_BURS_OP_DIRECT));
         }
     }
     // Classification has consumed the packed IR words. Reuse that column for
