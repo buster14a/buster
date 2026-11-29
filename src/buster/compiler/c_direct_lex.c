@@ -731,9 +731,9 @@ static __attribute__((noinline)) FastNameSlot* fast_ident_find(FastIdentTable* t
 }
 
 // The slot of the name whose key is (k0, k1), the `len` bytes at `text`, where the table has the name, else NULL:
-// fast_ident_find's search, and no new name. A bucket's two slots are compared at once; a name is in neither where one
-// of them is free, and in a later bucket's where both are others'.
-static inline const FastNameSlot* fast_ident_seek(const FastIdentTable* t, uint64_t k0, uint64_t k1, const uint8_t* text, uint32_t len)
+// fast_ident_find's search, and no new name. This is the walk from the key's bucket on, for a name its bucket's two
+// slots don't answer.
+static __attribute__((noinline)) const FastNameSlot* fast_ident_seek_far(const FastIdentTable* t, uint64_t k0, uint64_t k1, const uint8_t* text, uint32_t len)
 {
     const FastNameSlot* const slots = t->slots;
     const uint32_t mask = (1u << t->bucket_bits) - 1u;
@@ -751,6 +751,46 @@ static inline const FastNameSlot* fast_ident_seek(const FastIdentTable* t, uint6
         bucket = (bucket + 1u) & mask;
     }
     return found;
+}
+
+// ... and the search itself: the bucket's two slots at once, as fast_ident_lookup compares them. The name is one of
+// them, or in neither and nowhere where one of the two is free; any other case is the walk's.
+static inline __attribute__((always_inline)) const FastNameSlot* fast_ident_seek(const FastIdentTable* t, uint64_t k0, uint64_t k1, const uint8_t* text, uint32_t len)
+{
+    const FastNameSlot* const pair = t->slots + 2u * (size_t)(fast_ident_key_hash(k0, k1) >> t->bucket_shift);
+    const uint64_t miss0 = (pair[0].k0 ^ k0) | (pair[0].k1 ^ k1);
+    const uint64_t miss1 = (pair[1].k0 ^ k0) | (pair[1].k1 ^ k1);
+    const FastNameSlot* slot = pair + (miss0 != 0);
+    const bool hit = ((uint32_t)(miss0 == 0) | (uint32_t)(miss1 == 0)) != 0 && k0 != 0 && len <= 16u;
+    const bool none = ((uint32_t)(miss0 != 0) & (uint32_t)(miss1 != 0)) != 0 && ((uint32_t)(pair[0].k0 == 0) | (uint32_t)(pair[1].k0 == 0)) != 0;
+    if (__builtin_expect(!hit, 0))
+    {
+        slot = none ? NULL : fast_ident_seek_far(t, k0, k1, text, len);
+    }
+    return slot;
+}
+
+// A name's two words where eight bytes are readable at `p`, as a text's name has: fast_ident_key's words, by two loads.
+static inline void fast_ident_key_text(const uint8_t* p, uint32_t len, uint64_t* k0, uint64_t* k1)
+{
+    if (__builtin_expect(len <= 16u, 1))
+    {
+        uint64_t first;
+        memcpy(&first, p, sizeof(first));
+        *k0 = _bzhi_u64(first, len * 8u);
+        *k1 = 0;
+        if (len > 8u)
+        {
+            // The bytes from the ninth on are the top ones of the name's last eight.
+            uint64_t last;
+            memcpy(&last, p + len - 8u, sizeof(last));
+            *k1 = last >> ((16u - len) * 8u);
+        }
+    }
+    else
+    {
+        fast_ident_long_key(p, len, k0, k1);
+    }
 }
 
 // A name's two words: its bytes where it has 16 at most, else its hash (fast_ident_long_key). Reads those bytes alone.
@@ -2899,14 +2939,10 @@ static __attribute__((noinline)) FastScanBlock fast_scan_block_bytes(const uint8
     };
 }
 
-// The bytes a block's common part is not enough for, by a lookup of each byte's low seven bits: a literal's quote and a
-// backslash (BUSTER_FSCAN_RARE_LITERAL), which send the block to the rare part, and '#', whose block stays in the
-// common loop and has its directive lines listed there (fast_scan_hash_block). A byte of 128 or more may pass for one
-// of them: that only sends its block where every mask is a compare's.
-#define BUSTER_FSCAN_RARE_LITERAL 1
-#define BUSTER_FSCAN_RARE_HASH    2
+// The bytes a block's rare part is for, by a lookup of each byte's low seven bits: a byte of 128 or more may pass for
+// one of them, which only sends its block to the rare part, where every mask is a compare's.
 _Alignas(64) static const uint8_t fast_scan_rare[128] = {
-    ['"'] = BUSTER_FSCAN_RARE_LITERAL, ['\''] = BUSTER_FSCAN_RARE_LITERAL, ['\\'] = BUSTER_FSCAN_RARE_LITERAL, ['#'] = BUSTER_FSCAN_RARE_HASH,
+    ['"'] = 1, ['\''] = 1, ['\\'] = 1, ['#'] = 1,
 };
 
 // A block's common masks: its block comments, and what sends it to the rare part.
@@ -2918,9 +2954,8 @@ struct FastScanCommon
     uint64_t close_stars;    // the '*' of each "*/"
     uint64_t line_opens;     // the first '/' of each "//" outside block comments
     uint64_t block_out;      // a block comment goes on after the block
-    uint64_t unusual;        // not 0: the block has a '#' outside its block comments, or is the rare part's
+    uint64_t unusual;        // not 0: the block is the rare part's
     uint64_t conflict;       // a "*/" shares its '/' or its '*' with a "/*" of this block
-    __m512i rare_bytes;      // each byte's class (fast_scan_rare)
 };
 
 // A block comment is set by the '/' of "/*" and reset by the '/' of "*/", whatever came before: an add of the opens to
@@ -2954,7 +2989,6 @@ static inline __attribute__((always_inline)) FastScanCommon fast_scan_common(__m
         .block_out = (uint64_t)(partial < opens) | ((uint64_t)(partial == ~UINT64_C(0)) & in_block_carry),
         .unusual = (rare & ~in_block) | line_opens | conflict,
         .conflict = conflict,
-        .rare_bytes = rare_bytes,
     };
 }
 
@@ -2990,26 +3024,6 @@ static inline __attribute__((always_inline)) void fast_scan_directives(FastScan*
         _mm512_storeu_si512((void*)(scan->directives + count + 16u), _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(places, 1)), v_base));
     }
     scan->directive_count = count + more;
-}
-
-// The directive lines of block `b`, a block of the common loop whose bytes `v` hold a '#' outside its block comments
-// (`comment`), to the scan's list. The block's words are written. A line's start is no newline that follows a
-// backslash: in a block that has none outside its comments, that is one at the block's first bytes, after the block
-// before's last.
-static __attribute__((noinline)) void fast_scan_hash_block(FastScan* scan, const uint8_t* text, uint64_t b, __m512i v, uint64_t comment)
-{
-    const uint8_t* const p = text + b * 64u;
-    // (A byte past ASCII may have passed for a '#'.)
-    const uint64_t hashes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('#')) & ~comment;
-    if (hashes != 0)
-    {
-        const uint64_t newline = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
-        const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-        const uint64_t carriage = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r'));
-        const uint64_t after_backslash = (backslash << 1) | (uint64_t)(b != 0 && p[-1] == '\\');
-        const uint64_t after_spliced_return = ((carriage & after_backslash) << 1) | (uint64_t)(b != 0 && p[-1] == '\r' && (b * 64u > 1u) && p[-2] == '\\');
-        fast_scan_directives(scan, text, b, v, hashes, comment, newline, newline & ~comment & (after_backslash | after_spliced_return), 0);
-    }
 }
 
 // The prefix parity of a word's set bits: bit i is set where an odd count of them is at or below i, so from each
@@ -3066,34 +3080,24 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             uint64_t left = last - b;
             while (left != 0)
             {
-                const __m512i v = _mm512_loadu_si512((const void*)p);
-                const FastScanCommon c = fast_scan_common(v, _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo, v_rare_hi, in_block_carry, close_pending);
+                const FastScanCommon c = fast_scan_common(_mm512_loadu_si512((const void*)p), _mm512_loadu_si512((const void*)(p + 1)), v_slash, v_star, v_rare_lo,
+                                                          v_rare_hi, in_block_carry, close_pending);
                 const uint64_t open_top = c.real_opens >> 63;
-                uint64_t full = 0;
-                m[0] = c.in_block;
-                m[1] = 0;
                 if (__builtin_expect(c.unusual != 0, 0))
                 {
-                    // A block whose rare bytes are '#' alone stays here: its directive lines go to the list.
-                    const uint64_t literal = _mm512_test_epi8_mask(c.rare_bytes, _mm512_set1_epi8(BUSTER_FSCAN_RARE_LITERAL));
-                    if (((literal & ~c.in_block) | c.line_opens | c.conflict) != 0)
-                    {
-                        break;
-                    }
-                    fast_scan_hash_block(scan, text, last - left, v, c.in_block);
-                    full = (uint64_t)(scan->directive_count + 64u > BUSTER_FSCAN_DIRECTIVES);
+                    break;
                 }
+                m[0] = c.in_block;
+                m[1] = 0;
                 in_block_carry = c.block_out;
                 close_pending = c.close_stars >> 63;
                 p += 64;
                 m += 2;
                 left -= 1u;
-                if (__builtin_expect((open_top | full) != 0, 0))
+                if (__builtin_expect(open_top != 0, 0))
                 {
-                    // A comment opened by the block's last byte: the next block is the rare part's. A list with less
-                    // than a block's worth free ends the step.
-                    rare_state = open_top * BUSTER_FSCAN_OPEN_TOP;
-                    stopped = full != 0;
+                    // A comment opened by the block's last byte: the next block is the rare part's.
+                    rare_state = BUSTER_FSCAN_OPEN_TOP;
                     break;
                 }
             }
@@ -3303,14 +3307,6 @@ static __attribute__((noinline)) bool fast_scan_step(FastScan* scan, const uint8
             scan->lower = kept_from;
         }
         memmove(scan->masks, scan->masks + 2u * (size_t)dropped, (size_t)(used - dropped) * 2u * sizeof(uint64_t));
-        uint32_t gone = 0;
-        while (gone < scan->directive_count && scan->directives[gone] < kept_from)
-        {
-            gone += 1u;
-        }
-        memmove(scan->directives, scan->directives + gone, (size_t)(scan->directive_count - gone) * sizeof(uint32_t));
-        scan->directive_count -= gone;
-        scan->directive_next = scan->directive_next > gone ? scan->directive_next - gone : 0u;
         uint32_t doubts = 0;
         for (uint32_t i = 0; i < scan->doubt_count && i < BUSTER_FSCAN_DOUBTS; i += 1)
         {
@@ -3321,12 +3317,27 @@ static __attribute__((noinline)) bool fast_scan_step(FastScan* scan, const uint8
         scan->first_block = (uint32_t)keep_block;
         used -= dropped;
     }
+    // The directive lines before `keep` are behind every reader, whether their blocks' words are given up or not: the
+    // list gives them up at each step, so that the lines of the blocks it keeps don't fill it. (A step ends where the
+    // list has less than a block's worth free, and takes no block where it starts with as little: 4,096 lines in the
+    // two steps' text the buffer holds, with a reader that has passed none of them.)
+    uint32_t gone = 0;
+    while (gone < scan->directive_count && scan->directives[gone] < keep)
+    {
+        gone += 1u;
+    }
+    if (gone != 0)
+    {
+        memmove(scan->directives, scan->directives + gone, (size_t)(scan->directive_count - gone) * sizeof(uint32_t));
+        scan->directive_count -= gone;
+        scan->directive_next = scan->directive_next > gone ? scan->directive_next - gone : 0u;
+    }
     const uint64_t room = capacity - used < step ? capacity - used : step;
     const uint64_t first = scan->end_block;
     const uint64_t last = total - first < room ? total : first + room;
     FastScanState state = scan->state;
     uint64_t b = first;
-    bool full = false;
+    bool full = scan->directive_count + 64u > BUSTER_FSCAN_DIRECTIVES;
     while (b < last && !full)
     {
         // A scan's first block may start at a byte of its own: that block is the byte machine's.
@@ -7814,7 +7825,7 @@ static bool fast_pp_definitions_wait(FastPP* pp, FastIncludeFile* f)
                                                                        fast_pp_define_text_stays(scan, text, at, text_end, is_func, true, &newlines)));
             uint64_t k0 = 0;
             uint64_t k1 = 0;
-            fast_ident_key(name, length, &k0, &k1);
+            fast_ident_key_text(name, length, &k0, &k1);
             if (stays && fast_ident_seek(&pp->idents, k0, k1, name, length) == NULL)
             {
                 const uint32_t tag = (uint32_t)(fast_ident_key_hash(k0, k1) >> 32);
@@ -8015,7 +8026,7 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
                     name_length = name_length < 16u ? name_length : fast_scan_ident_len(p, limit);
                     uint64_t k0 = 0;
                     uint64_t k1 = 0;
-                    fast_ident_key(p, name_length, &k0, &k1);
+                    fast_ident_key_text(p, name_length, &k0, &k1);
                     const FastNameSlot* const slot = fast_ident_seek(&pp->idents, k0, k1, p, name_length);
                     const bool defined = slot != NULL ? fast_pp_defined(pp, slot->id) : fast_pp_definition_waits(pp, fast_ident_key_hash(k0, k1), p, name_length);
                     p += name_length;
@@ -8030,7 +8041,7 @@ static bool fast_pp_if_plain(FastPP* pp, FastIncludeFile* f, bool* out_value)
             {
                 uint64_t k0 = 0;
                 uint64_t k1 = 0;
-                fast_ident_key(p, length, &k0, &k1);
+                fast_ident_key_text(p, length, &k0, &k1);
                 const FastNameSlot* slot = fast_ident_seek(&pp->idents, k0, k1, p, length);
                 if (slot == NULL && fast_pp_definition_waits(pp, fast_ident_key_hash(k0, k1), p, length))
                 {

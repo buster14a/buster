@@ -1480,10 +1480,17 @@ static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_
     // Two steps' pairs of words and the pair after them, in whole cache lines (aligned_alloc's sizes are its alignment's).
     const size_t masks_size = ((2u * (size_t)BUSTER_FSCAN_STEP_BLOCKS + 2u) * 2u * sizeof(uint64_t) + 63u) & ~(size_t)63u;
     uint64_t* const masks = (uint64_t*)aligned_alloc(64, masks_size);
-    uint32_t* const directives = (uint32_t*)malloc((size_t)BUSTER_FSCAN_DIRECTIVES * sizeof(uint32_t));
+    // (The list, and 64 words after it that no step may write: a step ends where the list has less than a block's
+    // worth free.)
+    enum { guard_words = 64 };
+    uint32_t* const directives = (uint32_t*)malloc(((size_t)BUSTER_FSCAN_DIRECTIVES + guard_words) * sizeof(uint32_t));
     bool ok = masks != NULL && directives != NULL && step != 0 && step <= BUSTER_FSCAN_STEP_BLOCKS;
     if (ok)
     {
+        for (uint32_t g = 0; g < guard_words; g += 1)
+        {
+            directives[BUSTER_FSCAN_DIRECTIVES + g] = UINT32_C(0xa5a5a5a5);
+        }
         FastScan scan = { .masks = masks, .directives = directives, .step_blocks = step };
         uint32_t read = 0;
         uint32_t doubts = 0;
@@ -1492,7 +1499,11 @@ static bool c_direct_test_scan_marks(const uint8_t* text, uint32_t size, uint32_
         while (ok && more)
         {
             const bool scanned = fast_scan_step(&scan, text, size, (uint64_t)read * 64u, raw_strings, c23);
-            ok = scanned && scan.end_block > read && scan.first_block <= read;
+            ok = scanned && scan.end_block > read && scan.first_block <= read && scan.directive_count <= BUSTER_FSCAN_DIRECTIVES;
+            for (uint32_t g = 0; ok && g < guard_words; g += 1)
+            {
+                ok = directives[BUSTER_FSCAN_DIRECTIVES + g] == UINT32_C(0xa5a5a5a5);
+            }
             for (uint32_t b = read; ok && b < scan.end_block; b += 1)
             {
                 const uint64_t* const words = fast_scan_words(&scan, b);
@@ -2024,6 +2035,9 @@ static bool c_direct_test_directive_lines(void)
         { "", "#define M 1 /* a comment\n of two lines */ + 2\n#define N 3 /* one that ends its line */\t \nM N", false, false, 4,
           { FTOK_INT_LIT, FTOK_PLUS, FTOK_INT_LIT, FTOK_INT_LIT }, { 1, 0, 2, 3 } },
         { "", "#define F 6 /* the file ends in it\nF", false, true, 0, { 0 }, { 0 } },
+        // A '#' the reader stands on in a line, after a macro's call or its name, starts no directive.
+        { "", "#define M() 1\n#define K (2)\nM()#\nK#define Z 3\nZ", false, false, 10,
+          { FTOK_INT_LIT, FTOK_HASH, FTOK_LPAREN, FTOK_INT_LIT, FTOK_RPAREN, FTOK_HASH, FTOK_IDENT, FTOK_IDENT, FTOK_INT_LIT, FTOK_IDENT }, { 1, 0, 1, 2, 0, 0, 0, 0, 3 } },
         // A condition read from its line's bytes: `defined`, names, integers, operators, a comment.
         { "", "#define A 1\n#define Z 0\n#if defined(A) && !defined(B)\n61\n#endif\n#if defined A && defined ( Z ) && !defined B\n62\n#endif\n"
               "#if defined(B) || defined(C)\n63\n#elif defined(A)\n64\n#else\n65\n#endif\n", false, false, 3, { FTOK_INT_LIT, FTOK_INT_LIT, FTOK_INT_LIT }, { 61, 62, 64 } },
@@ -2482,15 +2496,33 @@ static bool c_direct_test_waiting(void)
         }
     }
 
-    // Directive lines closer than a block's sixteenth: 32 null directives a block, a list's worth and more of them in a
-    // step, and a definition among them.
+    // Directive lines closer than a block's sixteenth: null directives of two to six bytes, 11 to 32 of them a block, a
+    // list's worth and more of them in a step, and a definition among them. The scan lists each (its marks), and its
+    // step ends before its list is full (c_direct_test_scan_marks checks the words after the list).
     if (ok)
     {
         enum { nulls = 6000 };
         uint32_t length = 0;
+        uint64_t state = UINT64_C(0x2545f4914f6cdd1d);
         for (uint32_t i = 0; i < nulls; i += 1)
         {
-            length += (uint32_t)snprintf(many + length, many_size - length, i == nulls / 2u ? "#define DENSE 9\n" : "#\n");
+            state = state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+            length += (uint32_t)snprintf(many + length, many_size - length, i == nulls / 2u ? "#define DENSE 9\n" : "#%*s\n", (int)((state >> 33) % 5u), "");
+        }
+        static const uint32_t scan_steps[] = { BUSTER_FSCAN_STEP_BLOCKS, 1, 7 };
+        for (uint32_t s = 0; ok && s < sizeof(scan_steps) / sizeof(scan_steps[0]); s += 1)
+        {
+            uint32_t leave = 0;
+            uint32_t doubts = 0;
+            ok = c_direct_test_scan_marks((const uint8_t*)many, length, scan_steps[s], false, 0, uses, &leave, &doubts) && leave == 0;
+            for (uint32_t at = 0; ok && at < length; at += 1)
+            {
+                ok = (uses[at] == '#') == (many[at] == '#');
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "test-direct: waiting definitions: the scan of %u directive lines, %u blocks a step\n", (uint32_t)nulls, scan_steps[s]);
+            }
         }
         length += (uint32_t)snprintf(many + length, many_size - length, "DENSE __LINE__%200s", "");
         static const uint32_t steps[] = { 0, 1, 3 };
