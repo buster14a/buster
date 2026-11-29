@@ -196,6 +196,7 @@ int run_dataflow_benchmark(int argc, char** argv);
 int run_emission_metadata_tests(int argc, char** argv);
 // Fused AVX-512 direct-to-ELF64 C17 compiler (#2850).
 #include "buster/compiler/c_direct.h"
+#include "buster/compiler/c_tape.h"
 
 // Entry-rooted dominance, frontiers and natural loops over borrowed CFG columns.
 #if BUSTER_BACKEND_CONSUMER
