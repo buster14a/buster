@@ -1517,6 +1517,12 @@ alignment fault. VEX and EVEX use their unaligned memory operands directly.
 `test-tier1-emit` checks these plans and target records, and compares their
 native results and MXCSR flags with the ordered register forms across rounding
 modes, destination aliases, unaligned inputs and guard-page boundaries.
+In the BURS grammar the folded packed candidates are alternates of their roots'
+rules (`TIER1_BURS_ACTION_SIMD_ROOT`), which take the candidate of the rule's
+kind with the most folds. A precision change of a foldable load is classified
+`TIER1_BURS_OP_FLOAT_CONVERT_LOAD`, as the integer conversions are. The FMA's
+store back to its addend is found by a walk to its one use, which stops at the
+block's end, since the vectorized loop puts other nodes between the two.
 
 A paired local copy's marked load (`BUSTER_IR_COPY_PIECE`) reads two 8-byte
 halves so each can forward from a field store that built the local. The second
