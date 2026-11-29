@@ -24,7 +24,7 @@
 #define BUSTER_TIER1_SELECT_SOURCE_BACKEND 1
 #endif
 
-// The corpus: each function's optimized IR and its dominance, in the kept arena, which both selections took.
+// The corpus keeps the optimized IR and dominance information of every function the selector accepts.
 typedef struct Tier1SelectSourceCorpus Tier1SelectSourceCorpus;
 struct Tier1SelectSourceCorpus
 {
@@ -117,7 +117,7 @@ static bool tier1_select_source_corpus_file(Tier1SelectSourceCorpus* corpus, con
             .block_count = dominators.block_count,
         };
         bool selected = prepared;
-        for (uint32_t path = 0; selected && path < 2; path += 1)
+        if (selected)
         {
             Tier1SelectPlan plan;
             uint32_t node = BUSTER_IR_NONE;
@@ -264,9 +264,9 @@ static __attribute__((unused)) int run_tier1_select_source_benchmark(int count, 
                corpus.unprepared, corpus.refused, corpus.entries, corpus.instructions);
         printf("benchmark-tier1-select-source: bottom-up rewrite functions=%" PRIu64 " nodes=%" PRIu64 " mismatches=%" PRIu64 " uncovered=%" PRIu64 " matched=%" PRIu64 " missing-rules=%" PRIu64 "\n", corpus.burs.functions,
                corpus.burs.nodes, corpus.burs.mismatches, corpus.burs.uncovered, corpus.burs.matched, corpus.burs.missing_rules);
-        // A broken definition, or a class the grammar covers without a candidate, fails the run.
-        const bool twins = corpus.burs.functions == corpus.count && corpus.burs.mismatches == 0 && corpus.burs.uncovered == 0 && corpus.burs.missing_rules == 0;
-        measured = twins && corpus.count != 0 && corpus.instructions != 0 && tier1_select_source_measure(&corpus, &output, &scratch);
+        // Every selected function must have consistent definitions and a matching rule at each covered node.
+        const bool grammar_valid = corpus.burs.functions == corpus.count && corpus.burs.mismatches == 0 && corpus.burs.uncovered == 0 && corpus.burs.missing_rules == 0;
+        measured = grammar_valid && corpus.count != 0 && corpus.instructions != 0 && tier1_select_source_measure(&corpus, &output, &scratch);
     }
     else if (!valid)
     {
