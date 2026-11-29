@@ -3134,7 +3134,7 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* 
 // Read only the exceptional errors in this consumed file-token range. Macro definitions diagnose once when read,
 // never each time expanded. A skipped range takes only hard errors of a decoded UCN's character: its malformed-name
 // diagnostics and extension warnings stay suppressed. Header queries defer this until their opaque spans are known.
-static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, bool skipped)
+static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, bool skipped, bool argument_poison)
 {
     const PPFileData* data = &pp->datas[context->data];
     uint32_t low = 0;
@@ -3146,9 +3146,17 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
         low = before ? middle + 1 : low;
         high = before ? high : middle;
     }
+    uint32_t unchecked = begin;
     for (uint32_t i = low; i < data->raw_error_count && data->raw_errors[i].token < end; i += 1)
     {
         const PPRawError error = data->raw_errors[i];
+        // A poisoned name before this token diagnoses first. All raw errors on the token
+        // precede checking whether the token itself is a poisoned name.
+        if (argument_poison && unchecked < error.token)
+        {
+            pp_check_poison_range(pp, data, pp->ranges[context->range].base, 0, unchecked, error.token, BUSTER_PP_NONE, false);
+            unchecked = error.token;
+        }
         const uint32_t start = data->starts[error.token];
         bool opaque = false;
         for (const PPOpaqueSpan* span = context->opaque_spans; !opaque && span != 0; span = span->next)
@@ -3230,13 +3238,17 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
             pp->diagnostic_position = saved_position;
         }
     }
+    if (argument_poison)
+    {
+        pp_check_poison_range(pp, data, pp->ranges[context->range].base, 0, unchecked, end, BUSTER_PP_NONE, false);
+    }
 }
 
 BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end)
 {
     if (pp->datas[context->data].raw_error_count != 0)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, false);
+        pp_read_raw_errors_slow(pp, context, begin, end, false, false);
     }
 }
 
@@ -3246,7 +3258,7 @@ BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* conte
 {
     if (pp->datas[context->data].raw_error_count != 0 && begin < end)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, true);
+        pp_read_raw_errors_slow(pp, context, begin, end, true, false);
     }
 }
 
@@ -5112,13 +5124,16 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
         if (file)
         {
             const uint32_t base = pp->ranges[context->range].base;
-            pp_read_raw_errors(pp, context, open + 1, close);
-            pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
-            invocation->expansion_end = base + data->starts[close];
-            if (pp->poison_count != 0)
+            if (data->raw_error_count != 0)
+            {
+                pp_read_raw_errors_slow(pp, context, open + 1, close, false, pp->poison_count != 0);
+            }
+            else if (pp->poison_count != 0)
             {
                 pp_check_poison_range(pp, data, base, 0, open + 1, close, BUSTER_PP_NONE, false);
             }
+            pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
+            invocation->expansion_end = base + data->starts[close];
         }
         else
         {
