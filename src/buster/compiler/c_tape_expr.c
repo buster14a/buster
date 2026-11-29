@@ -34,6 +34,7 @@
 #define BUSTER_TAPE_OP_NULL_ARM 0x10u  // and zero: a null pointer constant
 #define BUSTER_TAPE_OP_GENERIC_CONTROL 0x20u // _Generic's frame while its controlling expression is read
 #define BUSTER_TAPE_OP_GENERIC_DEAD 0x40u    // ... while an association that isn't the chosen one is read
+#define BUSTER_TAPE_OP_HIGH_ARM 0x80u  // a conditional's constant first arm whose upper 32 bits aren't zero (a negative one)
 
 typedef enum TapeBuiltin
 {
@@ -1576,6 +1577,12 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     {
                         tape_cc_flags_to_reg(cc, y);
                     }
+                    // A result of 32 bits keeps what an arm leaves in the register's upper half: the second arm's
+                    // narrowed value where it is already in that register (the load moves nothing), the first arm's
+                    // negative constant (all 64 bits). The result is dirty then, as after a narrowing: a use that
+                    // widens it extends it.
+                    const bool kept = y->kind == TAPE_VALUE_REG && y->reg == xr && (y->flags & BUSTER_TAPE_VALUE_DIRTY) != 0 && !tape_class_in(cy, BUSTER_TAPE_CLASSES_NARROW);
+                    const bool dirty = !tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE) && (kept || (op.flags & BUSTER_TAPE_OP_HIGH_ARM) != 0);
                     tape_cc_load_into(cc, y, cy, cls, xr);
                     cc->gp_free &= ~(1u << xr);
                     // The first arm's value where it is narrower than the result and signed: extended on its own path.
@@ -1590,7 +1597,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     {
                         tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     }
-                    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_REG, .reg = (uint8_t)xr };
+                    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_REG, .reg = (uint8_t)xr, .flags = (uint8_t)(dirty ? BUSTER_TAPE_VALUE_DIRTY : 0) };
                 }
                 else if (tape_class_in(cx, BUSTER_TAPE_CLASSES_SCALAR) && tape_class_in(cy, BUSTER_TAPE_CLASSES_SCALAR))
                 {
@@ -1905,7 +1912,7 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
                     x->kind = TAPE_VALUE_REG;
                     x->reg = (uint8_t)reg;
                     x->flags = 0;
-                    op->flags |= (uint8_t)(BUSTER_TAPE_OP_IMM_ARM | (x->imm == 0 ? BUSTER_TAPE_OP_NULL_ARM : 0));
+                    op->flags |= (uint8_t)(BUSTER_TAPE_OP_IMM_ARM | (x->imm == 0 ? BUSTER_TAPE_OP_NULL_ARM : 0) | (x->imm != (int64_t)(uint32_t)x->imm ? BUSTER_TAPE_OP_HIGH_ARM : 0));
                 }
                 else
                 {

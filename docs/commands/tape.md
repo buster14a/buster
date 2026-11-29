@@ -52,7 +52,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 45 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 46 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -63,6 +63,10 @@ some programs the full pipeline rejects; it is not a default for that reason.
   the front's macro plans and kept expansions (nested invocations that paste,
   arguments that are macros, a name defined after an expansion was kept): each
   check a plan's use makes was taken out in turn, and the program failed.
+  One is 32-bit conditionals whose register keeps an upper half (a second
+  arm's narrowed `long` already in the result's register, a negative constant
+  first arm), widened by a store, a cast or a compare: each of the join's two
+  marks taken out in turn, the program failed.
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where

@@ -33,7 +33,7 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 44 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 46 programs compiled by it against
 clang's results.
 
 That is a compiler that works and has 33% more throughput than the one it stands beside. **It is not the one that
