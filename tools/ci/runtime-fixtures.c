@@ -448,7 +448,7 @@ static void fixture_ir_controls(FixtureTest* test)
     {
         const char* oracle[] = { test->compiler, "test-preprocessor", "--named-ucns-only", "--clang", "--fixtures", root, NULL };
         const char* command[] = { test->compiler, "test-preprocessor", "--named-ucns-only", "--fixtures", root, NULL };
-        fixture_run(test, "UCN absolute root outside checkout", oracle, 0, "named UCNs: 0 of 15 cases fail");
+        fixture_run(test, "UCN absolute root outside checkout", oracle, 0, "named UCNs: 0 of 16 cases fail");
         char catalog[PATH_MAX];
         char input[PATH_MAX];
         char expected[PATH_MAX];
@@ -546,12 +546,12 @@ static void fixture_ir_controls(FixtureTest* test)
                 fixture_write(test, added_input, input_bytes, input_length);
                 fixture_write(test, added_expected, expected_bytes, expected_length);
                 fixture_append(test, catalog, catalog_bytes, catalog_length, "runtime-added\tgnu17\t-\t-\truntime fixture addition\n");
-                fixture_run(test, "UCN data-only added case executes with Clang", oracle, 0, "named UCNs: 0 of 16 cases fail");
+                fixture_run(test, "UCN data-only added case executes with Clang", oracle, 0, "named UCNs: 0 of 17 cases fail");
                 fixture_write(test, catalog, catalog_bytes, catalog_length);
                 fixture_remove(test, added_input);
                 fixture_remove(test, added_expected);
             }
-            fixture_run(test, "UCN restored data passes", command, 0, "named UCNs: 0 of 15 cases fail");
+            fixture_run(test, "UCN restored data passes", command, 0, "named UCNs: 0 of 16 cases fail");
         }
         free(catalog_bytes);
         free(input_bytes);

@@ -1,0 +1,1 @@
++2.04 the direct path's emitter builds an instruction as words, from small helpers and selects the count charges at each instruction, where the 9700X's user cycles fall 1.6 M and its instructions stay (#3703)

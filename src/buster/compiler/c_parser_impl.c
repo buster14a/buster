@@ -4351,14 +4351,16 @@ static void parse_scalar_paren(ParseScalar* parser, uint32_t i, ParseFrame* fram
     }
     else if (kind != PARSE_KIND_L_PAREN)
     {
-        // The keyword clang names: the one before, or for asm the one before its qualifiers. __builtin_available's
-        // balanced delimiters name none, just after the keyword (#148, ExpectAndConsume).
+        // asm can have qualifiers between its keyword and the expected parenthesis.
         uint32_t keyword = i - 1;
         while (mode == PARSE_MODE_ASM_PAREN && keyword > 0 && parser->kinds[keyword] != PARSE_KIND_ASM)
         {
             keyword -= 1;
         }
-        if (parser->names[keyword] == C_NAME_BUILTIN_AVAILABLE && parser->kinds[keyword] == PARSE_KIND_TYPE_ARGUMENT)
+        // Clang points just past these keywords, even when the following token is on another line.
+        const IdentId name = parser->names[keyword];
+        if ((parser->kinds[keyword] == PARSE_KIND_TYPE_ARGUMENT && name == C_NAME_BUILTIN_AVAILABLE) ||
+            (parser->kinds[keyword] == PARSE_KIND_TYPEOF && (name == C_NAME_BITINT || name == C_NAME_EXTINT)))
         {
             parse_scalar_error(parser, i, PARSE_MESSAGE_EXPECTED_L_PAREN, BUSTER_PARSE_AFTER_PREVIOUS);
         }
@@ -5848,11 +5850,59 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     return end;
 }
 
+static bool parse_completed_body_reserve(Parser* unit);
+
+// The parser has classified the last declaration before reporting the missing brace. Finish its
+// outer body in separate columns so the original diagnostic and partial tree remain available.
+static void parse_keep_completed_body(Parser* unit, const ParseScalar* parser, Arena* scratch)
+{
+    if (unit == NULL || unit->tokens.pragma_count != 0 || parser->errors != 0 || parser->diagnostic_count != 0 ||
+        parser->error_message != PARSE_MESSAGE_EXPECTED_R_BRACE || parser->error_token != parser->count ||
+        parser->frame_count != 2 || parser->frames[1].role != PARSE_ROLE_OPEN_BODY ||
+        parser->frames[1].mode != PARSE_MODE_ITEM || parser->frames[1].continuation != PARSE_MODE_ITEM ||
+        parser->statement_count != 1 || parser->statements[0].state != PARSE_STATEMENT_BLOCK ||
+        parser->statements[0].owner != BUSTER_PARSE_NONE || parser->undecided)
+    {
+        return;
+    }
+    // The ordinary result records any shadowing of a typedef that survives the body's scope.
+    // A repair with such a binding must retain the grammar's retyped verdict.
+    for (uint32_t i = 0; i < parser->log_count; i += 1)
+    {
+        if (parser->log_meanings[i] == PARSE_MEANING_TYPEDEF)
+        {
+            return;
+        }
+    }
+    const uint32_t count = parser->count;
+    const uint64_t mark = scratch->length;
+    ParseScalar closing = *parser;
+    closing.candidates = BUSTER_ARENA_PUSH_ARRAY(scratch, ParseCandidate, (uint64_t)parser->candidate_count + 1);
+    closing.waiting = BUSTER_ARENA_PUSH_ARRAY(scratch, ParseWaiting, (uint64_t)parser->waiting_count + 1);
+    if (closing.candidates != NULL && closing.waiting != NULL &&
+        (unit->completed_body.roles != NULL || parse_completed_body_reserve(unit)))
+    {
+        memcpy(closing.candidates, parser->candidates, (uint64_t)parser->candidate_count * sizeof(ParseCandidate));
+        memcpy(closing.waiting, parser->waiting, (uint64_t)parser->waiting_count * sizeof(ParseWaiting));
+        closing.roles = unit->completed_body.roles;
+        closing.parents = unit->completed_body.parents;
+        closing.depths = unit->completed_body.depths;
+        memcpy(closing.roles, parser->roles, count);
+        memcpy(closing.parents, parser->parents, (uint64_t)count * sizeof(uint32_t));
+        memcpy(closing.depths, parser->depths, (uint64_t)count * sizeof(uint32_t));
+        closing.parents[parser->frames[1].opener] = count;
+        parse_scalar_emit(&closing, count, PARSE_ROLE_CLOSE_BODY, 0);
+        parse_scalar_finish(&closing);
+        unit->completed_body_owner = unit;
+    }
+    arena_pop_to(scratch, mark);
+}
+
 // Parses tokens [0, count) into `tree`, whose arrays have `count` entries, with the scratch arena's memory for its
 // stacks. `kinds` and `names` have the padding of ParseTokens around them. The diagnostics go to `diagnostics`, which has
 // room for `capacity`, and their number to `*diagnostic_count`.
-BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
-                                             ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace)
+static ParseScalarResult parse_scalar_unit(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
+                                             ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace, Parser* unit)
 {
     ParseScalarResult result = { .errors = 0, .out_of_memory = false, .retyped = false, .undecided = false };
     const uint64_t mark = scratch->length;
@@ -5941,6 +5991,7 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
             {
                 parse_scalar_error(&parser, count, PARSE_MESSAGE_UNEXPECTED_TOKEN, BUSTER_PARSE_AT_TOKEN);
             }
+            parse_keep_completed_body(unit, &parser, scratch);
             parse_scalar_recover(&parser, count);
         }
         parse_scalar_finish(&parser);
@@ -5960,6 +6011,29 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
     }
     arena_pop_to(scratch, mark);
     return result;
+}
+
+// A resumed parser's tree columns contain room for later rounds. Once the present round
+// ends at an open body, its unused entries can hold the tree with that body closed.
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_resumed_tree(Parser* view, uint32_t tree_capacity, Arena* scratch)
+{
+    const uint32_t count = view->tokens.count;
+    const bool room = 2 * (uint64_t)count + 1 <= tree_capacity;
+    view->completed_body_owner = NULL;
+    if (room)
+    {
+        const uint64_t start = (uint64_t)count + BUSTER_PARSE_TOKEN_PADDING;
+        view->completed_body = (ParseTree){ .roles = view->tree.roles + start, .depths = view->tree.depths + start,
+                                           .parents = view->tree.parents + start };
+    }
+    return parse_scalar_unit(view->tokens.kinds, view->tokens.names, view->tokens.flags, count, view->language, &view->meanings,
+                             &view->tree, scratch, view->diagnostics, view->diagnostic_capacity, &view->diagnostic_count, NULL, room ? view : NULL);
+}
+
+BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
+                                             ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace)
+{
+    return parse_scalar_unit(kinds, names, flags, count, language, meanings, tree, scratch, diagnostics, capacity, diagnostic_count, trace, NULL);
 }
 
 BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
@@ -7922,7 +7996,9 @@ __attribute__((noinline)) static void parse_check_range(ParseKernels* kernels, c
                                                                              (c == PARSE_ROLE_CLOSE_BLOCK && kernels->roles[i + 1] != PARSE_ROLE_CLOSE_GROUP)) ?
                                               BUSTER_PARSE_CHECK_CLAUSES : 0) |
                                          (role == PARSE_ROLE_ERROR || (closer && kernels->vkinds[i] != parse_check_closer_kind(role)) ? BUSTER_PARSE_CHECK_ERROR : 0) |
-                                         // Only an array declarator's brackets may be empty.
+                                         // Subscripts and array bounds take expressions. A declarator's brackets may be empty.
+                                         (kernels->vkinds[i] == PARSE_KIND_ELLIPSIS &&
+                                          (group == PARSE_GROUP_ARRAY || group == PARSE_GROUP_SUBSCRIPT) ? BUSTER_PARSE_CHECK_PAIR : 0) |
                                          (empty && (inner_group == PARSE_GROUP_SUBSCRIPT || inner_group == PARSE_GROUP_DESIGNATOR) ? BUSTER_PARSE_CHECK_CLAUSES : 0) |
                                          // After a tag's body (past its attributes), or a tag and a line break, what may
                                          // follow a type; and nothing postfix after `&&label`.
@@ -7986,24 +8062,70 @@ static void parse_check_end(ParseKernels* kernels, uint32_t count, const ParseCh
     }
 }
 
-// A function's body follows a declaration's only declarator, and only one that its first derivation makes a
-// function's (parse_scalar_complete_declarator). The tables can't tell `int (*p)(int) {` from `int (*f(void))[3] {`,
-// nor see a comma before the declarator, so a body whose declaration has a declarator group or a comma at the body's
-// depth is flagged, for the scalar parser to decide. Bodies are few: each one's declaration is read back from it, to
-// the end of the item before it.
+// A top-level group before a parameter list can still derive a function first. In (name) the
+// outside list applies to the name. In (*name(parameters)) the inner list already makes
+// name a function, and the outer list describes the pointed-to function. K6 checks both lists.
+static uint32_t parse_body_function_group(const ParseKernels* kernels, uint32_t close, uint32_t body)
+{
+    if (close < 2 || body - close < 3 || kernels->check_groups[body - 1] != PARSE_GROUP_PARAMETERS ||
+        kernels->enclosing[body - 1] != close + 1 || kernels->roles[close + 1] != PARSE_ROLE_OPEN_CALL ||
+        kernels->check_groups[close] != PARSE_GROUP_DECLARATOR)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    const uint32_t open = kernels->enclosing[close];
+    if (open >= close || kernels->roles[open] != PARSE_ROLE_OPEN_GROUP)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    const bool pointer = close - open >= 5 && kernels->vkinds[open + 1] == PARSE_KIND_STAR && kernels->roles[open + 1] == PARSE_ROLE_PREFIX &&
+                         kernels->check_groups[close - 1] == PARSE_GROUP_PARAMETERS && kernels->enclosing[close - 1] == open + 3 &&
+                         kernels->roles[open + 3] == PARSE_ROLE_OPEN_CALL;
+    const uint32_t name = open + 1 + pointer;
+    return (close - open == 2 || pointer) && kernels->vkinds[name] == PARSE_KIND_IDENTIFIER &&
+           kernels->roles[name] == PARSE_ROLE_OPERAND ? open : BUSTER_PARSE_NONE;
+}
+
+// A function body follows just one declarator. Read back to the previous item boundary or the first
+// same-depth token that requires full declarator parsing. Both sides of a simple name group are one declarator.
 static void parse_check_body(ParseKernels* kernels, uint32_t body, uint8_t* reasons)
 {
     const uint32_t depth = kernels->node_depths[body];
-    bool done = false;
+    const __m512i wanted = _mm512_set1_epi32((int32_t)depth);
     bool fails = false;
-    for (uint32_t j = body; j-- > 0 && !done;)
+    for (uint32_t end = body; end != 0;)
     {
-        const uint32_t at = kernels->node_depths[j];
-        const uint8_t role = kernels->roles[j];
-        done = at < depth || (at == depth && (role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_CLOSE_BODY));
-        fails = !done && at == depth && (role == PARSE_ROLE_OPEN_GROUP || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_COMMA ||
-                                         (role == PARSE_ROLE_SPECIFIER && kernels->vkinds[j] == PARSE_KIND_TYPEDEF));
-        done |= fails;
+        const uint32_t first = end >= 16 ? end - 16 : 0;
+        const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, end - first);
+        const __m512i depths = _mm512_maskz_loadu_epi32(live, kernels->node_depths + first);
+        const __m128i roles = _mm_maskz_loadu_epi8(live, kernels->roles + first);
+        const __m128i kinds = _mm_maskz_loadu_epi8(live, kernels->vkinds + first);
+        const __mmask16 same = _mm512_mask_cmpeq_epi32_mask(live, depths, wanted);
+        const __mmask16 stops = _mm512_mask_cmplt_epu32_mask(live, depths, wanted) |
+            (same & (_mm_cmpeq_epi8_mask(roles, _mm_set1_epi8(PARSE_ROLE_TERMINATOR)) |
+                     _mm_cmpeq_epi8_mask(roles, _mm_set1_epi8(PARSE_ROLE_CLOSE_BODY))));
+        const __mmask16 closes = _mm_cmpeq_epi8_mask(roles, _mm_set1_epi8(PARSE_ROLE_CLOSE_GROUP));
+        const __mmask16 flagged = same & (closes | _mm_cmpeq_epi8_mask(roles, _mm_set1_epi8(PARSE_ROLE_OPEN_GROUP)) |
+            _mm_cmpeq_epi8_mask(roles, _mm_set1_epi8(PARSE_ROLE_COMMA)) |
+            (_mm_cmpeq_epi8_mask(roles, _mm_set1_epi8(PARSE_ROLE_SPECIFIER)) & _mm_cmpeq_epi8_mask(kinds, _mm_set1_epi8(PARSE_KIND_TYPEDEF))));
+        const uint32_t events = stops | flagged;
+        end = first;
+        if (events != 0)
+        {
+            const uint32_t lane = 31u - (uint32_t)__builtin_clz(events);
+            const uint32_t bit = 1u << lane;
+            const uint32_t token = first + lane;
+            const uint32_t group = (flagged & closes & bit) != 0 ? parse_body_function_group(kernels, token, body) : BUSTER_PARSE_NONE;
+            if (group != BUSTER_PARSE_NONE)
+            {
+                end = group;
+            }
+            else
+            {
+                fails = (flagged & bit) != 0;
+                break;
+            }
+        }
     }
     kernels->flags[body] |= fails;
     if (reasons != 0)
@@ -8038,11 +8160,508 @@ static void parse_fallback_item(ParseKernels* kernels, const ParseInput* input, 
     result->tokens += end + 1 - begin;
 }
 
-// Parses every top-level declaration that has a flagged token with the scalar parser, in place: roles, depths and
-// parents of its tokens. The scalar parser sees the file-scope typedef names declared before each one. With
-// `everything`, the whole unit is one range (unbalanced brackets, a typedef the pass can't read, or what K5 can't
-// settle). The declarations end where a terminator or a function body's closer is at node depth 0, found 64 tokens at a
-// time.
+// K2 and K6 have already written the roles, depths and parents of a file-scope
+// asm declaration with a string template. No token in it can bind a name.
+static bool parse_basic_asm_item(const ParseInput* input, uint32_t begin, uint32_t end)
+{
+    const uint8_t* kinds = input->kinds;
+    if (end - begin < 4 || kinds[begin] != PARSE_KIND_ASM || kinds[begin + 1] != PARSE_KIND_L_PAREN ||
+        kinds[end - 1] != PARSE_KIND_R_PAREN || kinds[end] != PARSE_KIND_SEMI)
+    {
+        return false;
+    }
+    const __m512i string = _mm512_set1_epi8(PARSE_KIND_STRING);
+    const uint32_t close = end - 1;
+    for (uint32_t first = begin + 2; first < close;)
+    {
+        const uint32_t remaining = close - first;
+        const uint32_t width = remaining < 64 ? remaining : 64;
+        const __mmask64 active = _bzhi_u64(UINT64_MAX, width);
+        if (_mm512_mask_cmpneq_epi8_mask(active, _mm512_maskz_loadu_epi8(active, kinds + first), string) != 0)
+        {
+            return false;
+        }
+        first += width;
+    }
+    return true;
+}
+
+BUSTER_INLINE __mmask64 parse_equal8(__m512i x, uint8_t value)
+{
+    return _mm512_cmpeq_epi8_mask(x, _mm512_set1_epi8((char)value));
+}
+
+// Validate complete constraint operands across packet boundaries. The three tokens before a
+// lane distinguish the outer dereference from a star inside a pointer cast. Every accepted
+// token must have an allowed predecessor, including the comma separating two operands.
+static bool parse_asm_operands(const uint8_t* kinds, uint32_t begin, uint32_t end)
+{
+    if (begin == end)
+    {
+        return true;
+    }
+    if (end - begin < 4 || kinds[begin] != PARSE_KIND_STRING || kinds[end - 2] != PARSE_KIND_IDENTIFIER || kinds[end - 1] != PARSE_KIND_R_PAREN)
+    {
+        return false;
+    }
+    for (uint32_t first = begin; first < end;)
+    {
+        const uint32_t width = end - first < 64 ? end - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i now = _mm512_maskz_loadu_epi8(live, kinds + first);
+        const __m512i one = _mm512_maskz_loadu_epi8(live, kinds + first - 1);
+        const __m512i two = _mm512_maskz_loadu_epi8(live, kinds + first - 2);
+        const __m512i three = _mm512_maskz_loadu_epi8(live, kinds + first - 3);
+        const uint64_t after_string = parse_equal8(one, PARSE_KIND_STRING);
+        const uint64_t after_open = parse_equal8(one, PARSE_KIND_L_PAREN);
+        const uint64_t after_star = parse_equal8(one, PARSE_KIND_STAR);
+        const uint64_t after_qualifier = parse_equal8(one, PARSE_KIND_QUALIFIER);
+        const uint64_t after_close = parse_equal8(one, PARSE_KIND_R_PAREN);
+        const uint64_t after_operand_open = after_open & parse_equal8(two, PARSE_KIND_STRING);
+        const uint64_t after_deref = after_star & parse_equal8(two, PARSE_KIND_L_PAREN) & parse_equal8(three, PARSE_KIND_STRING);
+        const uint64_t after_pointer = (after_star & ~after_deref) | after_qualifier;
+        const uint64_t after_cast_open = after_open & parse_equal8(two, PARSE_KIND_STAR);
+        const uint64_t after_cast = after_close & (parse_equal8(two, PARSE_KIND_STAR) | parse_equal8(two, PARSE_KIND_QUALIFIER));
+        const uint64_t after_operand = after_close & parse_equal8(two, PARSE_KIND_IDENTIFIER);
+        const uint64_t valid = (parse_equal8(now, PARSE_KIND_STRING) & (parse_equal8(one, PARSE_KIND_COMMA) | (uint64_t)(first == begin))) |
+                               (parse_equal8(now, PARSE_KIND_L_PAREN) & (after_string | after_deref)) |
+                               (parse_equal8(now, PARSE_KIND_STAR) & (after_operand_open | parse_equal8(one, PARSE_KIND_TYPE) | after_pointer)) |
+                               (parse_equal8(now, PARSE_KIND_IDENTIFIER) & (after_operand_open | after_deref | after_cast)) |
+                               (parse_equal8(now, PARSE_KIND_TYPE) & after_cast_open) |
+                               (parse_equal8(now, PARSE_KIND_QUALIFIER) & after_pointer) |
+                               (parse_equal8(now, PARSE_KIND_R_PAREN) & (parse_equal8(one, PARSE_KIND_IDENTIFIER) | after_pointer)) |
+                               (parse_equal8(now, PARSE_KIND_COMMA) & after_operand);
+        if ((valid & live) != live)
+        {
+            return false;
+        }
+        first += width;
+    }
+    return true;
+}
+
+// The end of an inline assembly statement whose fields and tree the kernels resolved.
+static uint32_t parse_inline_asm_close(const ParseKernels* kernels, const ParseInput* input, uint32_t keyword, uint32_t end)
+{
+    const uint32_t body = kernels->enclosing[keyword];
+    if (keyword == 0 || keyword >= end || input->kinds[keyword] != PARSE_KIND_ASM || body >= keyword ||
+        kernels->roles[body] != PARSE_ROLE_OPEN_BODY || (kernels->roles[keyword - 1] != PARSE_ROLE_TERMINATOR && keyword - 1 != body))
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    uint32_t open = keyword + 1;
+    if (input->kinds[open] == PARSE_KIND_QUALIFIER)
+    {
+        const IdentId name = input->names[open];
+        if (name != C_NAME_VOLATILE && name != C_NAME_GNU_VOLATILE && name != C_NAME_GNU_VOLATILE2)
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        open += 1;
+    }
+    if (open >= end || input->kinds[open] != PARSE_KIND_L_PAREN || kernels->roles[open] != PARSE_ROLE_OPEN_ASM)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    const uint32_t close = kernels->parents[open];
+    if (close <= open + 1 || close >= end || input->kinds[close] != PARSE_KIND_R_PAREN ||
+        kernels->enclosing[close] != open || kernels->roles[close] != PARSE_ROLE_CLOSE_ASM ||
+        kernels->roles[close + 1] != PARSE_ROLE_TERMINATOR || input->kinds[close + 1] != PARSE_KIND_SEMI || input->kinds[open + 1] != PARSE_KIND_STRING)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    // The first field is the string template. The next two are outputs and inputs, and the
+    // last holds clobbers. A fourth colon introduces asm-goto labels.
+    uint32_t starts[4] = { open + 1 };
+    uint32_t fields = 1;
+    for (uint32_t first = open + 1; first < close;)
+    {
+        const uint32_t width = close - first < 64 ? close - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+        uint64_t colons = parse_equal8(kinds, PARSE_KIND_COLON) & live;
+        while (colons != 0)
+        {
+            if (fields == BUSTER_ARRAY_LENGTH(starts))
+            {
+                return BUSTER_PARSE_NONE;
+            }
+            starts[fields++] = first + (uint32_t)__builtin_ctzll(colons) + 1;
+            colons &= colons - 1;
+        }
+        first += width;
+    }
+    for (uint32_t field = 0; field < fields; field += 1)
+    {
+        const uint32_t begin = starts[field];
+        const uint32_t stop = field + 1 < fields ? starts[field + 1] - 1 : close;
+        if (field == 1 || field == 2)
+        {
+            if (!parse_asm_operands(kernels->vkinds, begin, stop))
+            {
+                return BUSTER_PARSE_NONE;
+            }
+            continue;
+        }
+        if (field == 3 && stop != begin && (stop - begin) % 2 == 0)
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        for (uint32_t first = begin; first < stop;)
+        {
+            const uint32_t width = stop - first < 64 ? stop - first : 64;
+            const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+            const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+            const uint64_t strings = field == 0 ? live : live & UINT64_C(0x5555555555555555);
+            if ((parse_equal8(kinds, PARSE_KIND_STRING) & live) != strings || (parse_equal8(kinds, PARSE_KIND_COMMA) & live) != (live ^ strings))
+            {
+                return BUSTER_PARSE_NONE;
+            }
+            first += width;
+        }
+    }
+    return close;
+}
+
+// K6 reads a parameter's array bound as an expression. It flags the leading storage or
+// qualifier token even for a valid minimum bound or an otherwise empty qualified array.
+static bool parse_resolved_parameter_bound(const ParseKernels* kernels, const ParseInput* input, uint32_t token, uint32_t end)
+{
+    if (token < 3 || token >= end || kernels->roles[token] != PARSE_ROLE_SPECIFIER ||
+        kernels->roles[token - 1] != PARSE_ROLE_OPEN_SUBSCRIPT || kernels->roles[token - 2] != PARSE_ROLE_OPERAND ||
+        input->kinds[token - 2] != PARSE_KIND_IDENTIFIER)
+    {
+        return false;
+    }
+    const uint32_t name = input->names[token];
+    const bool minimum = name == C_NAME_STATIC && input->kinds[token] == PARSE_KIND_STORAGE;
+    const bool qualified = input->kinds[token] == PARSE_KIND_QUALIFIER &&
+        (name == C_NAME_RESTRICT || name == C_NAME_GNU_RESTRICT || name == C_NAME_GNU_RESTRICT2 ||
+         name == C_NAME_CONST || name == C_NAME_GNU_CONST || name == C_NAME_GNU_CONST2 ||
+         name == C_NAME_VOLATILE || name == C_NAME_GNU_VOLATILE || name == C_NAME_GNU_VOLATILE2);
+    if (!minimum && !qualified)
+    {
+        return false;
+    }
+    const uint32_t open = token - 1;
+    const uint32_t parameters = kernels->enclosing[open];
+    const uint32_t close = kernels->parents[open];
+    if (parameters >= open || kernels->roles[parameters] != PARSE_ROLE_OPEN_FUNCTION || kernels->enclosing[token - 2] != parameters ||
+        kernels->enclosing[token] != open || close <= token || close > end ||
+        input->kinds[close] != PARSE_KIND_R_SQUARE || kernels->roles[close] != PARSE_ROLE_CLOSE_SUBSCRIPT || kernels->enclosing[close] != open)
+    {
+        return false;
+    }
+    if (qualified || close == token + 1)
+    {
+        return qualified && close == token + 1;
+    }
+    if (kernels->vkinds[token + 1] != PARSE_KIND_NUMBER)
+    {
+        return false;
+    }
+    bool after_sizeof = false;
+    bool after_open = false;
+    bool after_type = false;
+    bool after_value = false;
+    bool expect_operand = true;
+    for (uint32_t first = token + 1; first < close;)
+    {
+        const uint32_t width = close - first < 64 ? close - first : 64;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+        const __m512i roles = _mm512_maskz_loadu_epi8(live, kernels->roles + first);
+        const uint64_t numbers = parse_equal8(kinds, PARSE_KIND_NUMBER) & parse_equal8(roles, PARSE_ROLE_OPERAND);
+        const uint64_t sizes = parse_equal8(kinds, PARSE_KIND_SIZEOF) & parse_equal8(roles, PARSE_ROLE_PREFIX);
+        const uint64_t opens = parse_equal8(roles, PARSE_ROLE_OPEN_SIZEOF) & parse_equal8(kinds, PARSE_KIND_L_PAREN);
+        const uint64_t types = parse_equal8(kinds, PARSE_KIND_TYPE) & parse_equal8(roles, PARSE_ROLE_SPECIFIER);
+        const uint64_t closes = parse_equal8(roles, PARSE_ROLE_CLOSE_SIZEOF) & parse_equal8(kinds, PARSE_KIND_R_PAREN);
+        const uint64_t binary = _mm512_cmpge_epu8_mask(roles, _mm512_set1_epi8(PARSE_ROLE_MULTIPLICATIVE)) &
+                                _mm512_cmple_epu8_mask(roles, _mm512_set1_epi8(PARSE_ROLE_LOGICAL_OR));
+        if ((numbers | sizes | opens | types | closes | binary) != live ||
+            opens != (((sizes << 1) | after_sizeof) & live) || types != (((opens << 1) | after_open) & live) ||
+            closes != (((types << 1) | after_type) & live) || binary != ((((numbers | closes) << 1) | after_value) & live) ||
+            (numbers | sizes) != (((binary << 1) | expect_operand) & live))
+        {
+            return false;
+        }
+        const uint32_t last = width - 1;
+        after_sizeof = (sizes >> last) & 1;
+        after_open = (opens >> last) & 1;
+        after_type = (types >> last) & 1;
+        after_value = ((numbers | closes) >> last) & 1;
+        expect_operand = (binary >> last) & 1;
+        first += width;
+    }
+    return after_value;
+}
+
+// K6 flags the closing parenthesis when a pointer compound literal is the operand of '&'.
+// Check its complete type and initializer inside the paired delimiters. The initializer
+// consists of operands separated by binary operators. Adjacent strings form one operand.
+static bool parse_addressed_pointer_literal(const ParseKernels* kernels, const ParseInput* input, uint32_t token, uint32_t end)
+{
+    if (input->kinds[token] != PARSE_KIND_R_PAREN || kernels->roles[token] != PARSE_ROLE_CLOSE_COMPOUND || end - token < 3 ||
+        kernels->roles[token + 1] != PARSE_ROLE_OPEN_COMPOUND_BODY)
+    {
+        return false;
+    }
+    const uint32_t open = kernels->enclosing[token];
+    const uint32_t body = token + 1;
+    const uint32_t close = kernels->parents[body];
+    if (open == 0 || open >= token || kernels->roles[open] != PARSE_ROLE_OPEN_COMPOUND || kernels->parents[open] != token ||
+        input->kinds[open - 1] != PARSE_KIND_AMP || kernels->roles[open - 1] != PARSE_ROLE_PREFIX ||
+        kernels->parents[token] != close || close <= body + 1 || close > end ||
+        input->kinds[close] != PARSE_KIND_R_BRACE || kernels->roles[close] != PARSE_ROLE_CLOSE_COMPOUND_BODY || kernels->enclosing[close] != body)
+    {
+        return false;
+    }
+    const uint32_t type = open + 1 + (input->kinds[open + 1] == PARSE_KIND_QUALIFIER &&
+        (input->names[open + 1] == C_NAME_CONST || input->names[open + 1] == C_NAME_VOLATILE));
+    if (token - type != 2 || (kernels->vkinds[type] != PARSE_KIND_TYPE && kernels->vkinds[type] != PARSE_VKIND_TYPE_NAME) ||
+        kernels->roles[type] != PARSE_ROLE_SPECIFIER || input->kinds[type + 1] != PARSE_KIND_STAR || kernels->roles[type + 1] != PARSE_ROLE_PREFIX)
+    {
+        return false;
+    }
+    bool previous_string = false;
+    bool expect_operand = true;
+    for (uint32_t first = body + 1; first < close;)
+    {
+        const uint32_t width = close - first < 64 ? close - first : 64;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+        const __m512i roles = _mm512_maskz_loadu_epi8(live, kernels->roles + first);
+        const uint64_t strings = parse_equal8(kinds, PARSE_KIND_STRING) & live;
+        const uint64_t operands = parse_equal8(roles, PARSE_ROLE_OPERAND) & (strings | parse_equal8(kinds, PARSE_KIND_IDENTIFIER) |
+                                  parse_equal8(kinds, PARSE_KIND_NUMBER) | parse_equal8(kinds, PARSE_KIND_CHARACTER));
+        const uint64_t joined = parse_equal8(roles, PARSE_ROLE_STRING_NEXT) & strings & ((strings << 1) | previous_string);
+        const uint64_t operators = _mm512_cmpge_epu8_mask(roles, _mm512_set1_epi8(PARSE_ROLE_MULTIPLICATIVE)) &
+                                   _mm512_cmple_epu8_mask(roles, _mm512_set1_epi8(PARSE_ROLE_LOGICAL_OR));
+        if ((operands | joined | operators) != live || operands != (((operators << 1) | expect_operand) & live) ||
+            operators != ((((operands | joined) << 1) | !expect_operand) & live & ~joined))
+        {
+            return false;
+        }
+        previous_string = (strings >> (width - 1)) & 1;
+        expect_operand = (operators >> (width - 1)) & 1;
+        first += width;
+    }
+    return !expect_operand;
+}
+
+// A builtin type, visible typedef or tagged type with an optional qualifier and pointer.
+static uint32_t parse_generic_type_end(const ParseKernels* kernels, const ParseInput* input, uint32_t at, uint32_t limit)
+{
+    if (at < limit && kernels->vkinds[at] == PARSE_KIND_QUALIFIER &&
+        (input->names[at] == C_NAME_CONST || input->names[at] == C_NAME_VOLATILE))
+    {
+        at += 1;
+    }
+    if (at >= limit)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    const uint8_t kind = kernels->vkinds[at];
+    if (kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM)
+    {
+        if (limit - at < 2 || kernels->roles[at] != PARSE_ROLE_LEAF_RIGHT || input->kinds[at + 1] != PARSE_KIND_IDENTIFIER ||
+            kernels->roles[at + 1] != PARSE_ROLE_TAG)
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        at += 2;
+    }
+    else
+    {
+        if ((kind != PARSE_KIND_TYPE && kind != PARSE_VKIND_TYPE_NAME) || kernels->roles[at] != PARSE_ROLE_SPECIFIER)
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        at += 1;
+    }
+    return at + (at < limit && kernels->vkinds[at] == PARSE_KIND_STAR && kernels->roles[at] == PARSE_ROLE_PREFIX);
+}
+
+// Validate generic selections in packets. A cast or association can span two packets, so remember
+// the end of its type and whether the previous retained token finished an operand. An operand or
+// closer must precede each infix operator, postfix opener and closing delimiter.
+static uint32_t parse_generic_close(const ParseKernels* kernels, const ParseInput* input, uint32_t token, uint32_t end)
+{
+    if (input->kinds[token] != PARSE_KIND_GENERIC || token == 0 || token >= end ||
+        (kernels->roles[token - 1] != PARSE_ROLE_ASSIGN && kernels->roles[token - 1] != PARSE_ROLE_RETURN &&
+         kernels->roles[token - 1] != PARSE_ROLE_OPEN_CONDITION) || kernels->roles[token + 1] != PARSE_ROLE_OPEN_KEYWORD)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    const uint32_t open = token + 1;
+    const uint32_t start = open + 1;
+    const uint32_t close = kernels->parents[open];
+    if (close <= start || close >= end || kernels->enclosing[close] != open ||
+        kernels->roles[close] != PARSE_ROLE_CLOSE_KEYWORD || input->kinds[close] != PARSE_KIND_R_PAREN)
+    {
+        return BUSTER_PARSE_NONE;
+    }
+    bool association = false;
+    bool seen_default = false;
+    uint32_t discard_to = start;
+    bool previous_value = false;
+    for (uint32_t first = start; first < close;)
+    {
+        const uint32_t length = close - first < 64 ? close - first : 64;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, length);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, kernels->vkinds + first);
+        const __m512i roles = _mm512_maskz_loadu_epi8(live, kernels->roles + first);
+        const uint64_t casts = parse_equal8(roles, PARSE_ROLE_OPEN_CAST);
+        const uint64_t round_closers = parse_equal8(roles, PARSE_ROLE_CLOSE_CAST) | parse_equal8(roles, PARSE_ROLE_CLOSE_CALL) | parse_equal8(roles, PARSE_ROLE_CLOSE_GROUP);
+        if (parse_equal8(kinds, PARSE_KIND_R_PAREN) != round_closers ||
+            parse_equal8(kinds, PARSE_KIND_R_SQUARE) != parse_equal8(roles, PARSE_ROLE_CLOSE_SUBSCRIPT) || parse_equal8(kinds, PARSE_KIND_R_BRACE) != 0)
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        const uint64_t commas = parse_equal8(kinds, PARSE_KIND_COMMA);
+        uint64_t keep = live & ~_bzhi_u64(UINT64_MAX, discard_to > first ? discard_to - first : 0);
+        for (uint64_t events = casts | commas; events != 0; events &= events - 1)
+        {
+            const uint32_t lane = (uint32_t)__builtin_ctzll(events);
+            const uint32_t i = first + lane;
+            uint32_t delimiter;
+            if (kernels->roles[i] == PARSE_ROLE_OPEN_CAST)
+            {
+                delimiter = parse_generic_type_end(kernels, input, i + 1, close);
+                if (delimiter >= close || kernels->parents[i] != delimiter || kernels->roles[delimiter] != PARSE_ROLE_CLOSE_CAST)
+                {
+                    return BUSTER_PARSE_NONE;
+                }
+            }
+            else if (kernels->enclosing[i] == open)
+            {
+                if (kernels->roles[i] != PARSE_ROLE_SEPARATOR || i + 1 >= close)
+                {
+                    return BUSTER_PARSE_NONE;
+                }
+                association = true;
+                if (kernels->vkinds[i + 1] == PARSE_KIND_DEFAULT)
+                {
+                    if (seen_default || kernels->roles[i + 1] != PARSE_ROLE_OPERAND)
+                    {
+                        return BUSTER_PARSE_NONE;
+                    }
+                    seen_default = true;
+                    delimiter = i + 2;
+                }
+                else
+                {
+                    delimiter = parse_generic_type_end(kernels, input, i + 1, close);
+                }
+                if (delimiter >= close || kernels->roles[delimiter] != PARSE_ROLE_ASSOCIATION || kernels->enclosing[delimiter] != open)
+                {
+                    return BUSTER_PARSE_NONE;
+                }
+            }
+            else
+            {
+                const uint32_t call = kernels->enclosing[i];
+                if (call <= open || call >= i || kernels->roles[call] != PARSE_ROLE_OPEN_CALL || kernels->roles[i] != PARSE_ROLE_SEPARATOR)
+                {
+                    return BUSTER_PARSE_NONE;
+                }
+                continue;
+            }
+            discard_to = delimiter + 1;
+            keep &= ~(_bzhi_u64(UINT64_MAX, discard_to - first) & ~_bzhi_u64(UINT64_MAX, lane + 1));
+        }
+        const uint64_t atoms = parse_equal8(roles, PARSE_ROLE_OPERAND) & (parse_equal8(kinds, PARSE_KIND_IDENTIFIER) | parse_equal8(kinds, PARSE_KIND_NUMBER) |
+                               parse_equal8(kinds, PARSE_KIND_STRING) | parse_equal8(kinds, PARSE_KIND_CHARACTER));
+        const uint64_t unary = parse_equal8(roles, PARSE_ROLE_PREFIX) & (parse_equal8(kinds, PARSE_KIND_AMP) | parse_equal8(kinds, PARSE_KIND_STAR) |
+                               parse_equal8(kinds, PARSE_KIND_PLUS) | parse_equal8(kinds, PARSE_KIND_MINUS) | parse_equal8(kinds, PARSE_KIND_TILDE) | parse_equal8(kinds, PARSE_KIND_EXCLAIM));
+        const uint64_t binary = _mm512_cmpge_epu8_mask(roles, _mm512_set1_epi8(PARSE_ROLE_MULTIPLICATIVE)) &
+                                _mm512_cmple_epu8_mask(roles, _mm512_set1_epi8(PARSE_ROLE_LOGICAL_OR));
+        const uint64_t closers = parse_equal8(roles, PARSE_ROLE_CLOSE_GROUP) | parse_equal8(roles, PARSE_ROLE_CLOSE_CALL) | parse_equal8(roles, PARSE_ROLE_CLOSE_SUBSCRIPT);
+        const uint64_t left = binary | commas | closers | parse_equal8(roles, PARSE_ROLE_OPEN_CALL) | parse_equal8(roles, PARSE_ROLE_OPEN_SUBSCRIPT) |
+                              parse_equal8(roles, PARSE_ROLE_OPEN_TERNARY) | parse_equal8(roles, PARSE_ROLE_CLOSE_TERNARY);
+        const uint64_t all = atoms | unary | left | casts | parse_equal8(roles, PARSE_ROLE_OPEN_GROUP);
+        const uint64_t values = _pext_u64(atoms | closers, keep);
+        const uint64_t sequence = _pext_u64(keep, keep);
+        if ((all & keep) != keep || _pext_u64(left, keep) != (((values << 1) | previous_value) & sequence))
+        {
+            return BUSTER_PARSE_NONE;
+        }
+        if (sequence != 0)
+        {
+            previous_value = (values & (sequence ^ (sequence >> 1))) != 0;
+        }
+        first += length;
+    }
+    return association && previous_value ? close : BUSTER_PARSE_NONE;
+}
+
+// Each skipped flag belongs to a complete syntax form checked against the vector tree.
+static bool parse_resolved_item(const ParseKernels* kernels, const ParseInput* input, uint32_t begin, uint32_t end, uint32_t first)
+{
+    if (parse_basic_asm_item(input, begin, end))
+    {
+        return true;
+    }
+    while (first <= end)
+    {
+        const uint32_t width = end - first >= 63 ? 64 : end - first + 1;
+        const uint64_t live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i flags = _mm512_maskz_loadu_epi8(live, kernels->flags + first);
+        const uint64_t marked = _mm512_test_epi8_mask(flags, flags);
+        if (marked == 0)
+        {
+            if (width > end - first)
+            {
+                break;
+            }
+            first += width;
+        }
+        else
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(marked);
+            if (parse_addressed_pointer_literal(kernels, input, token, end))
+            {
+                first = token + 1;
+                continue;
+            }
+            if (parse_resolved_parameter_bound(kernels, input, token, end))
+            {
+                first = token + 2;
+                continue;
+            }
+            const uint32_t close = input->kinds[token] == PARSE_KIND_GENERIC ? parse_generic_close(kernels, input, token, end) :
+                                   parse_inline_asm_close(kernels, input, token, end);
+            if (close == BUSTER_PARSE_NONE)
+            {
+                return false;
+            }
+            first = close + 1;
+        }
+    }
+    return true;
+}
+
+
+// The first token after the packet may belong to the next parser tile. Restrict both
+// the roles and the depth comparisons to the interval requested by the caller.
+static uint64_t parse_item_ends(const ParseKernels* kernels, uint32_t block, uint32_t width)
+{
+    const __m512i roles = _mm512_loadu_si512(kernels->roles + block);
+    const uint64_t possible = _bzhi_u64(parse_equal8(roles, PARSE_ROLE_TERMINATOR) | parse_equal8(roles, PARSE_ROLE_CLOSE_BODY), width);
+    if (possible == 0)
+    {
+        return 0;
+    }
+    uint64_t top = 0;
+    for (uint32_t q = 0; q < 4; q += 1)
+    {
+        top |= (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(kernels->node_depths + block + 16 * q), _mm512_setzero_si512()) << (16 * q);
+    }
+    return possible & top;
+}
+
+// Search flags first. Only a marked declaration needs the depth and role columns
+// to find its bounds. File-scope typedef visibility still advances in source order.
 static ParseFallback parse_fallback(ParseKernels* kernels, const ParseInput* input, bool everything, bool earlier)
 {
     ParseFallback result = { .items = 0, .tokens = 0, .errors = false };
@@ -8054,47 +8673,53 @@ static ParseFallback parse_fallback(ParseKernels* kernels, const ParseInput* inp
     }
     else
     {
-        uint32_t begin = 0;
-        bool flagged = false;
-        for (uint32_t block = 0; block < count; block += 64)
+        uint32_t searched = 0;
+        uint32_t next_item = 0;
+        while (searched < count)
         {
-            const __mmask64 live = count - block < 64 ? (((__mmask64)1 << (count - block)) - 1) : ~(__mmask64)0;
-            const __m512i flag_bytes = _mm512_maskz_loadu_epi8(live, kernels->flags + block);
-            uint64_t flags = _mm512_test_epi8_mask(flag_bytes, flag_bytes);
-            const __m512i role = _mm512_loadu_si512(kernels->roles + block);
-            __mmask64 top = 0;
-            for (uint32_t q = 0; q < 4; q += 1)
+            const __m512i flags = _mm512_loadu_si512(kernels->flags + searched);
+            const uint64_t marked = _bzhi_u64(_mm512_test_epi8_mask(flags, flags), count - searched < 64 ? count - searched : 64);
+            if (marked == 0)
             {
-                top |= (__mmask64)_mm512_cmpeq_epi32_mask(_mm512_loadu_si512(kernels->node_depths + block + 16 * q), _mm512_setzero_si512()) << (16 * q);
+                searched += 64;
+                continue;
             }
-            uint64_t ends = top & live & (_mm512_cmpeq_epi8_mask(role, _mm512_set1_epi8(PARSE_ROLE_TERMINATOR)) | _mm512_cmpeq_epi8_mask(role, _mm512_set1_epi8(PARSE_ROLE_CLOSE_BODY)));
-            if (!flagged && flags == 0)
+            const uint32_t token = searched + (uint32_t)__builtin_ctzll(marked);
+            uint32_t begin = token;
+            while (begin > next_item)
             {
-                begin = ends != 0 ? block + 64 - (uint32_t)__builtin_clzll(ends) : begin;
-            }
-            else
-            {
-                while (ends != 0)
+                const uint32_t length = begin - next_item < 64 ? begin - next_item : 64;
+                begin -= length;
+                const uint64_t ends = parse_item_ends(kernels, begin, length);
+                if (ends != 0)
                 {
-                    const uint32_t lane = (uint32_t)__builtin_ctzll(ends);
-                    ends &= ends - 1;
-                    const uint64_t through = lane == 63 ? ~(uint64_t)0 : (((uint64_t)1 << (lane + 1)) - 1);
-                    flagged |= (flags & through) != 0;
-                    flags &= ~through;
-                    if (flagged)
-                    {
-                        parse_fallback_item(kernels, input, begin, block + lane, earlier, &visible, &result);
-                    }
-                    begin = block + lane + 1;
-                    flagged = false;
+                    begin += 64 - (uint32_t)__builtin_clzll(ends);
+                    break;
                 }
-                flagged |= flags != 0;
             }
-        }
-        // A flagged declaration the input ends in.
-        if (flagged && begin < count)
-        {
-            parse_fallback_item(kernels, input, begin, count - 1, earlier, &visible, &result);
+            uint32_t end = token;
+            while (end < count)
+            {
+                const uint32_t length = count - end < 64 ? count - end : 64;
+                const uint64_t ends = parse_item_ends(kernels, end, length);
+                if (ends != 0)
+                {
+                    end += (uint32_t)__builtin_ctzll(ends);
+                    break;
+                }
+                end += length;
+            }
+            if (end == count)
+            {
+                parse_fallback_item(kernels, input, begin, count - 1, earlier, &visible, &result);
+                break;
+            }
+            if (!parse_resolved_item(kernels, input, begin, end, token))
+            {
+                parse_fallback_item(kernels, input, begin, end, earlier, &visible, &result);
+            }
+            searched = end + 1;
+            next_item = searched;
         }
     }
     for (uint32_t i = 0; i < visible; i += 1)
@@ -8765,11 +9390,6 @@ static ParseGroupWindows parse_group_windows_load(const ParseRoleCarry* carry, u
 BUSTER_INLINE __m512i parse_table8(const uint8_t* table, __m512i index)
 {
     return _mm512_permutex2var_epi8(_mm512_loadu_si512(table), index, _mm512_loadu_si512(table + 64));
-}
-
-BUSTER_INLINE __mmask64 parse_equal8(__m512i x, uint8_t value)
-{
-    return _mm512_cmpeq_epi8_mask(x, _mm512_set1_epi8((char)value));
 }
 
 // What a round reads of each lane's role: its features, with the pred class fixed by the lane's kind, as parse_pred_of
@@ -9452,7 +10072,15 @@ static void parse_secondary_avx512(ParseKernels* kernels, uint32_t count, uint32
         {
             const uint32_t i = block + (uint32_t)__builtin_ctzll(lanes);
             lanes &= lanes - 1;
-            if (kernels->roles[i] == PARSE_ROLE_OPEN_TERNARY || kernels->roles[i] == PARSE_ROLE_OPEN_CASE)
+            const uint32_t group = kernels->enclosing[i];
+            const bool association_list = group > 0 && group < i && kernels->vkinds[group - 1] == PARSE_KIND_GENERIC &&
+                                          kernels->roles[group] == PARSE_ROLE_OPEN_KEYWORD;
+            if (kernels->roles[i] == PARSE_ROLE_OPEN_CASE && association_list && kernels->vkinds[i] == PARSE_KIND_DEFAULT &&
+                i + 1 < count && kernels->vkinds[i + 1] == PARSE_KIND_COLON)
+            {
+                kernels->roles[i] = PARSE_ROLE_OPERAND;
+            }
+            else if (kernels->roles[i] == PARSE_ROLE_OPEN_TERNARY || kernels->roles[i] == PARSE_ROLE_OPEN_CASE)
             {
                 secondary[open] = i;
                 open += 1;
@@ -9471,6 +10099,10 @@ static void parse_secondary_avx512(ParseKernels* kernels, uint32_t count, uint32
                     const uint32_t opener = secondary[open - 1];
                     open -= 1;
                     kernels->roles[i] = kernels->roles[opener] == PARSE_ROLE_OPEN_CASE ? PARSE_ROLE_CLOSE_CASE : PARSE_ROLE_CLOSE_TERNARY;
+                }
+                else if (association_list)
+                {
+                    kernels->roles[i] = PARSE_ROLE_ASSOCIATION;
                 }
                 else
                 {
@@ -10899,7 +11531,7 @@ static bool parse_check_after_body_walk(const ParseKernels* kernels, uint32_t bl
 // K6 on the block of tokens [block, block + live), from the frames and the carry, which it leaves as the twin would.
 // Returns false, leaving them and the flags alone, if it can't take the block.
 static bool parse_check_block_avx512(ParseKernels* kernels, const uint32_t* names, const uint8_t* line_flags, const uint8_t* typed, uint32_t block, uint32_t live,
-                                     const ParseCheckFrames* frames, ParseCheckCarry* carry)
+                                     const ParseCheckFrames* frames, ParseCheckCarry* carry, uint64_t* bodies)
 {
     const ParseCheckVectorTables* v = &parse_check_vector;
     const __mmask64 live_mask = live == 64 ? ~(__mmask64)0 : (((__mmask64)1 << live) - 1);
@@ -11041,6 +11673,7 @@ static bool parse_check_block_avx512(ParseKernels* kernels, const uint32_t* name
         result = settled;
         if (result)
         {
+            *bodies = live_mask & parse_equal8(role, PARSE_ROLE_OPEN_BODY);
             _mm512_store_si512(state.groups, group);
             _mm512_store_si512(state.kinds, kind);
             _mm512_store_si512(state.parts, part);
@@ -11096,6 +11729,9 @@ static bool parse_check_block_avx512(ParseKernels* kernels, const uint32_t* name
             failed |= parse_equal8(role, PARSE_ROLE_CLOSE_FOR) & ((terminator_before & ~parse_equal8(inner_items, 2)) | (~terminator_before & ~parse_equal8(inner_items, 3)));
             failed |= parse_equal8(role, PARSE_ROLE_CLOSE_KEYWORD) & ~parse_equal8(inner_items, 2) &
                       ~(parse_equal8(inner_group, PARSE_GROUP_ASSERT) & parse_equal8(inner_items, 1));
+            // GNU initializer designators have their own group. An array bound or an
+            // ordinary subscript accepts an expression, where a range is invalid.
+            failed |= parse_equal8(vkind, PARSE_KIND_ELLIPSIS) & (parse_equal8(group, PARSE_GROUP_ARRAY) | parse_equal8(group, PARSE_GROUP_SUBSCRIPT));
             failed |= empty & (parse_equal8(inner_group, PARSE_GROUP_SUBSCRIPT) | parse_equal8(inner_group, PARSE_GROUP_DESIGNATOR));
             failed |= parse_equal8(role, PARSE_ROLE_ERROR) | (closers & _mm512_cmpneq_epi8_mask(vkind, parse_table8(v->closer_kind, role)));
             failed |= parse_equal8(c_before2, PARSE_CLASS_LABEL_ADDRESS) & _mm512_test_epi8_mask(bits, _mm512_set1_epi8((char)BUSTER_PARSE_CHECK_POSTFIX));
@@ -11218,24 +11854,22 @@ static void parse_check_avx512_period(ParseKernels* kernels, const uint32_t* nam
     {
         const uint32_t live = count - block < 64 ? count - block : 64;
         const bool twin = twin_period != 0 && (block / 64) % twin_period == 1;
-        if (twin || !parse_check_block_avx512(kernels, names, line_flags, typed, block, live, &frames, &carry))
+        uint64_t bodies = 0;
+        if (twin || !parse_check_block_avx512(kernels, names, line_flags, typed, block, live, &frames, &carry, &bodies))
         {
             parse_check_range(kernels, names, line_flags, typed, block, block + live, &frames, &carry, kernels->check_classes, 0, 0);
+            const __mmask64 mask = _bzhi_u64(UINT64_MAX, live);
+            bodies = _mm512_mask_cmpeq_epi8_mask(mask, _mm512_maskz_loadu_epi8(mask, kernels->roles + block), _mm512_set1_epi8(PARSE_ROLE_OPEN_BODY));
             twins += 1;
         }
-    }
-    parse_check_end(kernels, count, &carry, 0);
-    // The bodies, found 64 roles at a time.
-    for (uint32_t block = 0; block < count; block += 64)
-    {
-        const __mmask64 live = count - block < 64 ? (((__mmask64)1 << (count - block)) - 1) : ~(__mmask64)0;
-        uint64_t bodies = _mm512_mask_cmpeq_epi8_mask(live, _mm512_maskz_loadu_epi8(live, kernels->roles + block), _mm512_set1_epi8(PARSE_ROLE_OPEN_BODY));
+        // Checking a function body's declarator reads only the group columns through its opener.
         while (bodies != 0)
         {
             parse_check_body(kernels, block + (uint32_t)__builtin_ctzll(bodies), 0);
             bodies &= bodies - 1;
         }
     }
+    parse_check_end(kernels, count, &carry, 0);
     if (twin_blocks != 0)
     {
         *twin_blocks += twins;
@@ -11252,8 +11886,12 @@ static void parse_check_avx512(ParseKernels* kernels, const uint32_t* names, con
 // tell them apart (both follow an operand); K6's group can (PARSE_GROUP_PARAMETERS, from the declaration's mode).
 BUSTER_INLINE void parse_function_roles_block_avx512(ParseKernels* kernels, uint32_t block, __mmask64 live_mask)
 {
-    const __m512i role = _mm512_maskz_loadu_epi8(live_mask, kernels->roles + block);
     const __mmask64 parameters = parse_equal8(_mm512_maskz_loadu_epi8(live_mask, kernels->check_groups + block), PARSE_GROUP_PARAMETERS) & live_mask;
+    if (parameters == 0)
+    {
+        return;
+    }
+    const __m512i role = _mm512_maskz_loadu_epi8(live_mask, kernels->roles + block);
     const __mmask64 opens = parameters & parse_equal8(role, PARSE_ROLE_OPEN_CALL);
     const __mmask64 closes = parameters & parse_equal8(role, PARSE_ROLE_CLOSE_CALL);
     const __m512i function = _mm512_mask_mov_epi8(_mm512_set1_epi8(PARSE_ROLE_CLOSE_FUNCTION), opens, _mm512_set1_epi8(PARSE_ROLE_OPEN_FUNCTION));
@@ -11477,7 +12115,7 @@ static ParseKernelResult parse_vector_run(ParseKernels* kernels, const ParseInpu
             parse_function_roles_block_avx512(kernels, block, live);
         }
     }
-    if (!(tile && result.everything))
+    if (result.everything ? !tile : result.flagged_tokens != 0)
     {
         result.fallback = parse_fallback(kernels, input, result.everything, earlier);
     }
@@ -11930,7 +12568,7 @@ static void* parse_column(Parser* parser, uint32_t column, uint64_t count, uint6
 // finite RLIMIT_AS or compact reservations (arena_reservation_limit), each takes its own bytes, so that the columns map
 // no more than arenas of their own did (#1203's review). Sets *columns[i] to each, or every one to null if they can't be
 // reserved.
-static bool parse_columns(Parser* parser, uint32_t column, uint32_t count, const uint64_t* entries, const uint64_t* sizes, void** columns[])
+static bool parse_columns_with_extent(Parser* parser, uint32_t column, uint32_t count, const uint64_t* entries, const uint64_t* sizes, void** columns[], uint64_t* extent)
 {
     ArenaTable tables[8];
     const bool rounded = arena_reservation_limit() == BUSTER_ARENA_MAX_CAPACITY;
@@ -11948,7 +12586,21 @@ static bool parse_columns(Parser* parser, uint32_t column, uint32_t count, const
     {
         *columns[i] = tables[i].base != 0 ? (uint8_t*)tables[i].base + BUSTER_PARSE_TOKEN_PADDING * sizes[i] : 0;
     }
+    if (extent != NULL)
+    {
+        *extent = UINT64_MAX;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const uint64_t slots = tables[i].bytes / sizes[i];
+            *extent = slots < *extent ? slots : *extent;
+        }
+    }
     return parser->columns[column].base != 0;
+}
+
+static bool parse_columns(Parser* parser, uint32_t column, uint32_t count, const uint64_t* entries, const uint64_t* sizes, void** columns[])
+{
+    return parse_columns_with_extent(parser, column, count, entries, sizes, columns, NULL);
 }
 
 // The tree's columns for the unit's tokens, in arena 5 (parse_columns).
@@ -11958,7 +12610,37 @@ static bool parse_tree_columns_reserve(Parser* parser, ParseTree* tree)
     const uint64_t entries[] = { count, count, count };
     const uint64_t sizes[] = { 1, 4, 4 };
     void** columns[] = { (void**)&tree->roles, (void**)&tree->parents, (void**)&tree->depths };
-    return parse_columns(parser, 5, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns);
+    if (tree != &parser->tree)
+    {
+        return parse_columns(parser, 5, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns);
+    }
+    uint64_t extent = 0;
+    const bool reserved = parse_columns_with_extent(parser, 5, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns, &extent);
+    // Leave both ends of the original columns padded. The table size class may have
+    // room past them for the completed declaration, including its synthetic closing brace.
+    const uint64_t start = count + BUSTER_PARSE_TOKEN_PADDING;
+    if (reserved && BUSTER_PARSE_TOKEN_PADDING + start + count + 1 <= extent)
+    {
+        parser->completed_body = (ParseTree){ .roles = tree->roles + start, .parents = tree->parents + start, .depths = tree->depths + start };
+    }
+    return reserved;
+}
+
+// A full translation unit owns its saved columns. Reserve these only after the parser has
+// proved it can finish the original declaration by closing the outer body.
+static bool parse_completed_body_reserve(Parser* unit)
+{
+    // Preserve the original parser's address-space budget when it has no spare entries.
+    if (arena_reservation_limit() != BUSTER_ARENA_MAX_CAPACITY)
+    {
+        return false;
+    }
+    const uint64_t count = (uint64_t)unit->tokens.count + 1;
+    const uint64_t entries[] = { count, count, count };
+    const uint64_t sizes[] = { 1, 4, 4 };
+    ParseTree* tree = &unit->completed_body;
+    void** columns[] = { (void**)&tree->roles, (void**)&tree->parents, (void**)&tree->depths };
+    return parse_columns(unit, 6, BUSTER_ARRAY_LENGTH(columns), entries, sizes, columns);
 }
 
 // The postorder and the tree's columns for the unit's tokens (and with ParseOptions.sizes the subtree sizes), in arena
@@ -12066,6 +12748,16 @@ static bool parse_clang_scope_numbers(Parser* parser, Preprocessor* pp)
     return result;
 }
 
+// Restore the name meanings at the beginning of a translation unit or of a structure repair.
+static void parse_reset_meanings(Parser* parser)
+{
+    memset(parser->meanings.meanings, PARSE_MEANING_ORDINARY, parser->meanings.capacity);
+    for (uint32_t i = 0; i < BUSTER_PARSE_PREDECLARED_TYPEDEFS; i += 1)
+    {
+        parser->meanings.meanings[parser->predeclared[i]] = PARSE_MEANING_TYPEDEF;
+    }
+}
+
 // The meaning of every name the unit may use, ordinary but for clang's predeclared typedef names.
 static bool parse_prepare_meanings(Parser* parser, InternTable* table)
 {
@@ -12093,13 +12785,183 @@ static bool parse_prepare_meanings(Parser* parser, InternTable* table)
     result = result && parser->meanings.meanings != 0;
     if (result)
     {
-        memset(parser->meanings.meanings, PARSE_MEANING_ORDINARY, capacity);
-        for (uint32_t i = 0; i < BUSTER_PARSE_PREDECLARED_TYPEDEFS; i += 1)
-        {
-            parser->meanings.meanings[predeclared[i]] = PARSE_MEANING_TYPEDEF;
-        }
+        parse_reset_meanings(parser);
     }
     return result;
+}
+
+// Recovered function bodies often contain only completed declarations and expression statements.
+// Build their tree directly when the parameter list, enclosing braces and all statement ends agree.
+static bool parse_repair_flat_items(Parser* view, uint32_t begin, uint32_t end, uint32_t depth, bool members)
+{
+    const uint8_t* kinds = view->tokens.kinds;
+    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint32_t i = begin; i < end;)
+    {
+        const uint32_t width = end - i < 16 ? end - i : 16;
+        const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, width);
+        const __m128i k = _mm_maskz_loadu_epi8(live, kinds + i);
+        const __m128i prev = _mm_maskz_loadu_epi8(live, kinds + i - 1);
+        const __m128i next = _mm_maskz_loadu_epi8(live, kinds + i + 1);
+        const __mmask16 first = _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_SEMI)) | (__mmask16)(i == begin);
+        const __mmask16 id = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_IDENTIFIER));
+        const __mmask16 semi = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_SEMI));
+        const __mmask16 type = _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_TYPE));
+        const __mmask16 number = members ? 0 : _mm_cmpeq_epi8_mask(k, _mm_set1_epi8(PARSE_KIND_NUMBER));
+        const __mmask16 after_name = _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_IDENTIFIER));
+        const __mmask16 after_value = members ? 0 : _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_NUMBER));
+        const __mmask16 followed_by_semi = _mm_cmpeq_epi8_mask(next, _mm_set1_epi8(PARSE_KIND_SEMI));
+        const __mmask16 valid = (type & first & _mm_cmpeq_epi8_mask(next, _mm_set1_epi8(PARSE_KIND_IDENTIFIER))) |
+                                (id & _mm_cmpeq_epi8_mask(prev, _mm_set1_epi8(PARSE_KIND_TYPE)) & followed_by_semi) |
+                                (number & first & followed_by_semi) | (semi & (after_name | after_value));
+        const __m512i names = _mm512_maskz_loadu_epi32(live, view->tokens.names + i);
+        if ((live & valid) != live || (live & type & _mm512_cmpneq_epi32_mask(names, _mm512_set1_epi32(C_NAME_INT))) != 0)
+        {
+            return false;
+        }
+        for (uint32_t ids = id & live; ids; ids &= ids - 1)
+        {
+            if (view->meanings.meanings[view->tokens.names[i + (uint32_t)__builtin_ctz(ids)]] != PARSE_MEANING_ORDINARY)
+            {
+                return false;
+            }
+        }
+        const __m512i position = _mm512_add_epi32(lanes, _mm512_set1_epi32((int)i));
+        __m512i parent = _mm512_add_epi32(position, _mm512_set1_epi32(1));
+        parent = _mm512_mask_add_epi32(parent, type, position, _mm512_set1_epi32(2));
+        parent = _mm512_mask_sub_epi32(parent, id, position, _mm512_set1_epi32(1));
+        parent = _mm512_mask_mov_epi32(parent, semi, _mm512_set1_epi32((int)end));
+        __m128i role = _mm_mask_set1_epi8(_mm_set1_epi8(PARSE_ROLE_OPERAND), type, PARSE_ROLE_SPECIFIER);
+        role = _mm_mask_set1_epi8(role, semi, PARSE_ROLE_TERMINATOR);
+        _mm_mask_storeu_epi8(view->tree.roles + i, live, role);
+        _mm512_mask_storeu_epi32(view->tree.parents + i, live, parent);
+        _mm512_mask_storeu_epi32(view->tree.depths + i, live, _mm512_set1_epi32((int)depth));
+        i += width;
+    }
+    return true;
+}
+
+static bool parse_repair_simple_declaration(Parser* view)
+{
+    const uint32_t count = view->tokens.count;
+    const uint8_t* kinds = view->tokens.kinds;
+    if (count < 7 || view->tokens.pragma_count != 0)
+    {
+        return false;
+    }
+    static const uint8_t signature[] = { PARSE_KIND_TYPE, PARSE_KIND_IDENTIFIER, PARSE_KIND_L_PAREN, PARSE_KIND_TYPE, PARSE_KIND_R_PAREN, PARSE_KIND_L_BRACE };
+    static const uint8_t record[] = { PARSE_KIND_STRUCT, PARSE_KIND_IDENTIFIER, PARSE_KIND_L_BRACE };
+    const bool members = kinds[0] == PARSE_KIND_STRUCT;
+    const uint32_t open = members ? 2 : 5;
+    const uint32_t close = members ? count - 2 : count - 1;
+    if (kinds[close] != PARSE_KIND_R_BRACE || (members && (kinds[count - 1] != PARSE_KIND_SEMI || memcmp(kinds, record, sizeof(record)) != 0)) ||
+        (!members && (memcmp(kinds, signature, sizeof(signature)) != 0 || (view->tokens.names[0] != C_NAME_INT && view->tokens.names[0] != C_NAME_VOID) ||
+                      view->tokens.names[3] != C_NAME_VOID)) || view->meanings.meanings[view->tokens.names[1]] != PARSE_MEANING_ORDINARY)
+    {
+        return false;
+    }
+    uint32_t depth = 0;
+    while (!members && open + 1 + depth < close)
+    {
+        const uint32_t remaining = close - (open + 1 + depth);
+        const uint32_t width = remaining < 64 ? remaining : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i block = _mm512_maskz_loadu_epi8(live, kinds + open + 1 + depth);
+        const uint64_t other = live & ~_mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8(PARSE_KIND_L_BRACE));
+        const uint32_t n = other ? (uint32_t)__builtin_ctzll(other) : width;
+        depth += n;
+        if (n != width)
+        {
+            break;
+        }
+    }
+    if (depth > (close - open - 1) / 2)
+    {
+        return false;
+    }
+    const uint32_t first = open + depth + 1;
+    const uint32_t last = close - depth;
+    if (!parse_repair_flat_items(view, first, last, 1 + depth, members))
+    {
+        return false;
+    }
+    const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for (uint32_t i = 0; i < depth;)
+    {
+        const uint32_t width = depth - i < 16 ? depth - i : 16;
+        const __mmask16 live = (__mmask16)_bzhi_u32(UINT16_MAX, width);
+        const uint32_t opening = open + 1 + i;
+        const uint32_t closing = last + i;
+        const __m128i tokens = _mm_maskz_loadu_epi8(live, kinds + closing);
+        if (_mm_mask_cmpneq_epi8_mask(live, tokens, _mm_set1_epi8(PARSE_KIND_R_BRACE)) != 0)
+        {
+            return false;
+        }
+        const __m512i opening_depth = _mm512_add_epi32(lane, _mm512_set1_epi32((int)i + 1));
+        const __m512i closing_depth = _mm512_sub_epi32(_mm512_set1_epi32((int)(depth - i)), lane);
+        _mm_mask_storeu_epi8(view->tree.roles + opening, live, _mm_set1_epi8(PARSE_ROLE_OPEN_BLOCK));
+        _mm_mask_storeu_epi8(view->tree.roles + closing, live, _mm_set1_epi8(PARSE_ROLE_CLOSE_BLOCK));
+        _mm512_mask_storeu_epi32(view->tree.depths + opening, live, opening_depth);
+        _mm512_mask_storeu_epi32(view->tree.depths + closing, live, closing_depth);
+        _mm512_mask_storeu_epi32(view->tree.parents + opening, live, _mm512_sub_epi32(_mm512_set1_epi32((int)close), opening_depth));
+        _mm512_mask_storeu_epi32(view->tree.parents + closing, live, _mm512_add_epi32(_mm512_set1_epi32((int)closing + 1), lane));
+        i += width;
+    }
+    uint8_t* roles = view->tree.roles;
+    uint32_t* parents = view->tree.parents;
+    memset(view->tree.depths, 0, (open + 1) * sizeof(uint32_t));
+    view->tree.depths[close] = 0;
+    parents[open] = close;
+    parents[0] = close;
+    if (members)
+    {
+        roles[0] = PARSE_ROLE_LEAF_RIGHT;
+        roles[1] = PARSE_ROLE_LEAF_RIGHT;
+        roles[2] = PARSE_ROLE_OPEN_STRUCT;
+        roles[close] = PARSE_ROLE_CLOSE_STRUCT;
+        roles[count - 1] = PARSE_ROLE_TERMINATOR;
+        parents[1] = close;
+        parents[close] = count - 1;
+        parents[count - 1] = BUSTER_PARSE_ROOT;
+        view->tree.depths[count - 1] = 0;
+    }
+    else
+    {
+        static const uint8_t prefix_roles[] = { PARSE_ROLE_SPECIFIER, PARSE_ROLE_OPERAND, PARSE_ROLE_OPEN_FUNCTION, PARSE_ROLE_SPECIFIER, PARSE_ROLE_CLOSE_FUNCTION, PARSE_ROLE_OPEN_BODY };
+        static const uint32_t declarator_parents[] = { 4, 4, 4, 0 };
+        memcpy(roles, prefix_roles, sizeof(prefix_roles));
+        memcpy(parents + 1, declarator_parents, sizeof(declarator_parents));
+        view->tree.depths[3] = 1;
+        roles[close] = PARSE_ROLE_CLOSE_BODY;
+        parents[close] = BUSTER_PARSE_ROOT;
+    }
+    return true;
+}
+
+// Repair views contain original tokens and synthetic closers. A recognized declaration has no
+// diagnostics or name changes. Other shapes use the same whole-tree parser as before.
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch, const ParseTree* completed)
+{
+    parse_reset_meanings(view);
+    ParseScalarResult parsed = {0};
+    if (completed != NULL)
+    {
+        const uint64_t count = view->tokens.count;
+        memcpy(view->tree.roles, completed->roles, count);
+        memcpy(view->tree.parents, completed->parents, count * sizeof(uint32_t));
+        memcpy(view->tree.depths, completed->depths, count * sizeof(uint32_t));
+        view->diagnostic_count = 0;
+    }
+    else if (parse_repair_simple_declaration(view))
+    {
+        view->diagnostic_count = 0;
+    }
+    else
+    {
+        parsed = parse_scalar(view->tokens.kinds, view->tokens.names, view->tokens.flags, view->tokens.count, view->language,
+                              &view->meanings, &view->tree, scratch, view->diagnostics, view->diagnostic_capacity, &view->diagnostic_count);
+    }
+    return parsed;
 }
 
 // Parses the unit the preprocessor `pp` produced (pp_run's output). Returns false if it has errors or the parser ran out
@@ -12108,6 +12970,12 @@ BUSTER_PARSER_ENTRY bool parse_translation_unit(Parser* parser, Preprocessor* pp
 {
     const PPTokens* output = &pp->output;
     parser->preprocessor = pp;
+    if (parser->columns[6].base != NULL)
+    {
+        arena_release(&parser->columns[6]);
+    }
+    parser->completed_body_owner = NULL;
+    parser->completed_body = (ParseTree){ 0 };
     bool result = output->count <= BUSTER_PARSE_MAX_TOKENS / 2;
     const uint64_t capacity = 2 * (uint64_t)output->count + 64;
     parser->diagnostic_count = 0;
@@ -12228,8 +13096,8 @@ BUSTER_PARSER_ENTRY bool parse_translation_unit(Parser* parser, Preprocessor* pp
     if (result && scalar)
     {
         const ParseScalarResult parsed = parse_tree_columns_reserve(parser, &parser->tree) ?
-            parse_scalar(parser->tokens.kinds, parser->tokens.names, parser->tokens.flags, parser->tokens.count, parser->language, &parser->meanings, &parser->tree,
-                         temporary, parser->diagnostics, parser->diagnostic_capacity, &parser->diagnostic_count) :
+            parse_scalar_unit(parser->tokens.kinds, parser->tokens.names, parser->tokens.flags, parser->tokens.count, parser->language, &parser->meanings, &parser->tree,
+                         temporary, parser->diagnostics, parser->diagnostic_capacity, &parser->diagnostic_count, NULL, parser) :
             (ParseScalarResult){ .errors = 0, .out_of_memory = true, .retyped = false, .undecided = false };
         parser->errors = parsed.errors + parsed.out_of_memory;
         parser->fatal = parsed.out_of_memory ? PARSE_MESSAGE_OUT_OF_MEMORY : PARSE_MESSAGE_NONE;

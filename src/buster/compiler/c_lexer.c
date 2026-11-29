@@ -433,6 +433,10 @@ typedef enum CTokenizerFlags
     // line bit, so a `#` after it on the line starts no directive. The scalar lexer's alone, as C_TOKENIZER_NO_DOLLARS is:
     // c_tokenize gives such a source to it.
     C_TOKENIZER_KEEP_COMMENTS = 256,
+    // A semantic file reader keeps a disallowed, non-whitespace UCN inside an identifier or pp-number for recovery.
+    // Raw lexing, preprocessing output and directive lines keep their ordinary token boundaries. Diagnostics are
+    // collected separately by the preprocessor, after it knows whether the token's group is active.
+    C_TOKENIZER_RECOVER_IDENTIFIER_UCNS = 512,
 } CTokenizerFlags;
 
 typedef enum CTokenizerError
@@ -930,6 +934,7 @@ struct ScalarLexer
     bool no_line_comments; // C_TOKENIZER_NO_LINE_COMMENTS
     bool no_digit_separators; // C_TOKENIZER_NO_DIGIT_SEPARATORS
     bool keep_comments; // C_TOKENIZER_KEEP_COMMENTS
+    bool recover_identifier_ucns;
 };
 
 typedef struct TokenOutput TokenOutput;
@@ -1173,14 +1178,10 @@ static uint64_t decode_utf8(const ScalarLexer* lexer, uint64_t position, uint32_
 // its bytes after translation phases 1 and 2 up to its '}' (or a line break, the file's end or a NUL, which end none)
 // into `name` (its first `capacity`), their count in `*length`. Returns false if there is none: no '{', no '}' or no
 // byte. Otherwise `*start` is the position after its '{' (where clang words a bad name) and `*end` the one past its '}'.
-static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
+static bool read_ucn_name_body(const ScalarLexer* lexer, uint64_t p, bool named, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
 {
     uint64_t size;
-    peek_char(lexer, position, &size);
-    uint64_t p = position + size;
-    const int32_t kind = peek_char(lexer, p, &size);
-    p += size;
-    const bool braced = kind == 'N' && peek_char(lexer, p, &size) == '{';
+    const bool braced = named && peek_char(lexer, p, &size) == '{';
     p += braced ? size : 0;
     *start = p;
     uint64_t count = 0;
@@ -1188,6 +1189,37 @@ static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* 
     bool reading = braced;
     while (reading)
     {
+        // Bytes through an ordinary run translate to themselves. The next
+        // delimiter or translated character is consumed with the same source
+        // positions as an isolated occurrence, including splices before it.
+        if (p < lexer->length)
+        {
+            const uint32_t width = lexer->length - p < 64 ? (uint32_t)(lexer->length - p) : 64;
+            const uint64_t live = _bzhi_u64(~0ull, width);
+            const __m512i bytes = _mm512_maskz_loadu_epi8(live, lexer->source + p);
+            uint64_t special = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('}')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\\')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r')) |
+                               _mm512_cmpeq_epi8_mask(bytes, _mm512_setzero_si512());
+            if (lexer->trigraphs)
+            {
+                special |= _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('?'));
+            }
+            special &= live;
+            const uint32_t plain = special == 0 ? width : (uint32_t)__builtin_ctzll(special);
+            if (count < capacity)
+            {
+                const uint32_t stored = capacity - count < plain ? (uint32_t)(capacity - count) : plain;
+                _mm512_mask_storeu_epi8(name + count, _bzhi_u64(~0ull, stored), bytes);
+            }
+            p += plain;
+            count += plain;
+            if (special == 0)
+            {
+                continue;
+            }
+        }
         const int32_t c = peek_char(lexer, p, &size);
         reading = c != BUSTER_LEX_END_OF_FILE && c != '\n' && c != '\r';
         p += c != BUSTER_LEX_END_OF_FILE ? size : 0;
@@ -1205,16 +1237,19 @@ static bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* 
     return found_end && count != 0;
 }
 
-// clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
-// false if there is none. Otherwise `end` is past it and `code_point` is its code point, or 0 if C doesn't allow it
-// outside of literals (clang still treats the whole UCN as one character then). A named one's name is Unicode's exactly
-// (unicode_name_strict) or, with `loose` (a token's first character, which clang reads diagnosing it), loosely; any
-// other is 0.
-static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point, bool loose)
+static inline bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, uint8_t* name, uint64_t capacity, uint64_t* length, uint64_t* start, uint64_t* end)
 {
     uint64_t size;
     peek_char(lexer, position, &size);
     uint64_t p = position + size;
+    const int32_t kind = peek_char(lexer, p, &size);
+    return read_ucn_name_body(lexer, p + size, kind == 'N', name, capacity, length, start, end);
+}
+
+// Read a universal character name after its translated opening backslash.
+static bool read_ucn_after_backslash(const ScalarLexer* lexer, uint64_t p, uint64_t* end, uint32_t* code_point, bool loose)
+{
+    uint64_t size;
     int32_t kind = peek_char(lexer, p, &size);
     p += size;
 
@@ -1268,7 +1303,7 @@ static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* e
         uint64_t name_length = 0;
         uint64_t name_start = 0;
         uint64_t name_end = 0;
-        if (read_ucn_name(lexer, position, name, sizeof(name), &name_length, &name_start, &name_end))
+        if (read_ucn_name_body(lexer, p, true, name, sizeof(name), &name_length, &name_start, &name_end))
         {
             *end = name_end;
             // (A name longer than any of Unicode's is none.)
@@ -1282,9 +1317,30 @@ static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* e
     return result;
 }
 
+// clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
+// false if there is none. Otherwise `end` is past it and `code_point` is its code point, or 0 if C doesn't allow it
+// outside of literals (clang still treats the whole UCN as one character then). A named one's name is Unicode's exactly
+// (unicode_name_strict) or, with `loose` (a token's first character, which clang reads diagnosing it), loosely; any
+// other is 0.
+static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point, bool loose)
+{
+    uint64_t size;
+    peek_char(lexer, position, &size);
+    return read_ucn_after_backslash(lexer, position + size, end, code_point, loose);
+}
+
 static bool read_ucn(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point)
 {
     return read_ucn_by(lexer, position, end, code_point, false);
+}
+
+// The decoded non-ASCII, non-whitespace values a semantic lexer can retain inside a rejected identifier. Clang's
+// Unicode whitespace includes U+180E; whitespace, basic characters and surrogates keep their boundaries.
+static bool identifier_ucn_recovery_value(uint32_t value)
+{
+    const bool whitespace = value == 0xA0 || value == 0x1680 || value == 0x180E || (value >= 0x2000 && value <= 0x200A) ||
+                            value == 0x2028 || value == 0x2029 || value == 0x202F || value == 0x205F || value == 0x3000;
+    return value >= 0xA0 && !(value >= 0xD800 && value <= 0xDFFF) && !whitespace;
 }
 
 // clang's tryConsumeIdentifierUCN: `get_char` returns a backslash at `position`.
@@ -1292,7 +1348,8 @@ static bool try_consume_identifier_ucn(const ScalarLexer* lexer, uint64_t positi
 {
     uint64_t ucn_end;
     uint32_t code_point;
-    bool result = read_ucn(lexer, position, &ucn_end, &code_point) && code_point != 0 && is_identifier_continue_code_point(code_point);
+    bool result = read_ucn(lexer, position, &ucn_end, &code_point) && code_point != 0 &&
+                  (is_identifier_continue_code_point(code_point) || (lexer->recover_identifier_ucns && identifier_ucn_recovery_value(code_point)));
     if (result)
     {
         *end = ucn_end;
@@ -1705,6 +1762,7 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
         .no_line_comments = (flags & C_TOKENIZER_NO_LINE_COMMENTS) != 0,
         .no_digit_separators = (flags & C_TOKENIZER_NO_DIGIT_SEPARATORS) != 0,
         .keep_comments = (flags & C_TOKENIZER_KEEP_COMMENTS) != 0,
+        .recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0,
     };
     const ScalarLexer* lexer = &lexer_value;
     TokenOutput output = { .kinds = kinds, .starts = starts, .ends = ends, .count = count, .start_of_line = start_of_line };
@@ -1731,6 +1789,7 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                 continue;
             case '\n': case '\r':
                 output.start_of_line = true;
+                lexer_value.recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0;
                 if (start >= stop_at)
                 {
                     *resume = p;
@@ -2022,6 +2081,10 @@ BUSTER_LEXER_ENTRY uint64_t c_tokenize_scalar_range(const uint8_t* source, uint6
                     }
                 }
                 break;
+        }
+        if (output.start_of_line && kind == C_TOKEN_HASH)
+        {
+            lexer_value.recover_identifier_ucns = false;
         }
         emit(&output, kind, start, p);
     }

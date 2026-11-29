@@ -1,0 +1,1 @@
+-2.92 the direct path's front reads a directive's line where it stands, keeps a definition unread until its name's first use and reads a condition from its line's bytes (#3703, step 3b)

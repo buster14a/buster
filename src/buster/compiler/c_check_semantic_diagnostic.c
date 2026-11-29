@@ -1723,12 +1723,14 @@ static const char* check_semantic_assert(const Parser* parser, Preprocessor* pp,
         // character name, an unknown one), read as clang reads them.
         if (valid && message && !decoded.valid)
         {
-            decoded = check_literal_strings_extended(parts, close - strings, parser->language.standard >= 2023, scratch);
+            decoded = check_literal_strings_unevaluated(parts, close - strings, parser->language.standard >= 2023, scratch, scratch, NULL);
         }
         valid &= !message || (decoded.valid && decoded.byte_count != 0 && decoded.byte_count - 1 <= INT_MAX);
+        const String8 displayed = valid && message ? check_warning_message_nuls((String8){ (char*)decoded.bytes, decoded.byte_count - 1 }, scratch) : (String8){ 0 };
+        valid &= !message || (displayed.pointer != NULL && displayed.length <= INT_MAX);
         result = valid ? check_warning_text(scratch, "static assertion failed%s%s%s%s%.*s",
                                             literal ? "" : " due to requirement '", literal ? "" : requirement, literal ? "" : "'",
-                                            message ? ": " : "", message ? (int)(decoded.byte_count - 1) : 0, message ? (const char*)decoded.bytes : "") : NULL;
+                                            message ? ": " : "", message ? (int)displayed.length : 0, message ? displayed.pointer : "") : NULL;
     }
     (void)input;
     return check_semantic_text(pp, result);

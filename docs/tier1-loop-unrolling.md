@@ -2,9 +2,8 @@
 
 Status: implemented as an option, `--tier1-passes=+unroll`, off by default.
 The pass accepts the loop vectorizer's main loops as well as scalar loops.
-The historical measurements below cover the original scalar unroller; the
-post-vectorization extension still needs its own hardware qualification before
-any default change.
+The measurements below cover both the original scalar unroller and its
+post-vectorization extension.
 `src/buster/compiler/ir_optimize_unroll.c` is the pass; `test-ir-unroll`
 ([the IR optimization guide](commands/ir-optimization.md)) is its test. The
 measurements are the 9700X's, recorded in buster-performance (MEASUREMENTS
@@ -30,6 +29,11 @@ scalar twins). On the 9700X at `-march=x86-64`,
 component, and its six controls 1.05 times, at each of four placements, with no
 kernel slower anywhere. The pass is off by default (`--tier1-passes=+unroll`)
 until the owner decides on this record.
+
+For an unsigned induction starting at zero, the entry can compare the bound
+directly with the whole-chunk threshold. The subtraction of the start cannot
+wrap, and a zero bound fails the same comparison. Small inputs enter the
+original loop directly. A full chunk computes its back-edge bound once.
 
 ## What it unrolls
 
@@ -299,10 +303,14 @@ vectorized parts are the ones that run over every instruction of a function
 
 ## Measurements
 
-These are the original scalar unroller's measurements, not measurements of
-the post-vectorization extension. New per-kernel timings and counters at all
-four placements, control-program results, code growth and compiler/sqlite
-compile throughput are still required for that extension. It remains opt-in.
+For the guarded vector extension in #3633, all 25 kernels matched their
+expected outputs at four placements on each target. The geometric mean time
+per element across the 19 vectorizable loops fell 23.2% on Zen 5 and 10.3%
+on baseline x86-64. The Zen 5 integer-to-float kernel used 6.2% more cycles.
+The record also includes compiler and SQLite compile throughput and code size.
+[Guarded-unroll measurements](https://github.com/buster14a/buster-performance/tree/9799f023d1467831095141b0fb5ab3ed4f8d199d/docs/measurements/guarded-unrolling-pr3633-2026-11-26)
+
+The following measurements cover the original scalar unroller.
 
 The record is buster-performance's
 [`tier1-unroll-2755-2026-11-15`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unroll-2755-2026-11-15):
