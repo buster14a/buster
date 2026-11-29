@@ -1425,14 +1425,26 @@ such a hint as none, and the tie names the dying operand's register.
 Lua's `op_arith` increments `pc` (a `TIER1_RULE_ADDRESS`, tied to its base
 since #2592) on its integer and floating paths before their join. Its fetch
 then reads `i` and increments `pc` again for the dispatch. The increments took
-whichever of `i`'s and `pc`'s registers was free first; from main `8e4d3287`
-to `c1d531dc1` that became `i`'s, and every arithmetic handler's dispatch swapped
-`pc` and `i` through `r11`. 126.6 M of `luaV_execute`'s 154.2 M tagged edge moves
-on the five scripts sat right before a handler's indirect jump. Each increment
-now adds in place, in the register the dispatch takes `pc` in.
+whichever of `i`'s and `pc`'s registers was free first. #3656 (frame addresses
+sunk to their one selected use) changed `luaV_execute`'s registers so that it
+became `i`'s, and every arithmetic handler's dispatch swapped `pc` and `i`
+through `r11`: `lvm.c`'s swaps went from 7 to 44, and `arithmetic.lua` from
+866.0 M to 954.5 M instructions. 126.6 M of `luaV_execute`'s 154.2 M tagged
+edge moves on the five scripts sat right before a handler's indirect jump.
+Each increment now adds in place, in the register the dispatch takes `pc` in.
+
+A value a phi passes to a return takes no tie either, as a value a return
+reads takes none (`tier1_select_returned`): the CFG consumer marks the operands
+of a returned phi, walking back over the nodes so that a chain of joins before
+the return is marked too. Without it, `memsys5Malloc`'s `zPool + offset`, its
+exit join's operand, took `zPool`'s `rcx` and was copied into `rax` on every
+call.
+
 `test-tier1-cfg`'s phi-ties fixture is a diamond whose arms each define a value
 tied to a dying operand, joined by a phi after them; an untied control takes
-the free register.
+the free register. `test-tier1-emit`'s joined ties (`tier1_ties_test.c`) run the
+same shape through the CFG consumer natively: each arm's `xor` takes its dying
+operand's register, and with the phi returned, `rax`.
 
 ### Recipes evicted before a read (#2618)
 
