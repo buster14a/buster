@@ -10,6 +10,9 @@
 //             tokens fall in the front's windows and segments. A generated unit of some thousand functions, whose
 //             result the test computes itself, crosses the windows of the usual size too.
 //   refusals  units the path must leave to the paths behind it: it answers 1, names a reason and writes nothing.
+//   orders    two functions of the same statements in another order have the same size: a statement's code does not
+//             depend on the one before it (a temporary's register left taken shows as another register, whose
+//             encoding has another length, in the next).
 
 #include <elf.h>
 #include <fcntl.h>
@@ -48,6 +51,33 @@ struct TapeTestRefusal
 {
     const char* name;
     const char* source;
+};
+
+// A unit whose functions `first` and `second` have the same statements in another order.
+typedef struct TapeTestOrder TapeTestOrder;
+struct TapeTestOrder
+{
+    const char* name;
+    const char* source;
+};
+
+static const TapeTestOrder tape_test_orders[] = {
+    {
+        // The second arm's division wants rax, where the first arm's value is.
+        .name = "a conditional whose arms divide, then a statement",
+        .source = "int first(int *p, int *q, int n) { int x; x = n > 4 ? (n - 4) / 2 : (n - 1) / 3; *p = (*q)++; return x; }\n"
+                  "int second(int *p, int *q, int n) { int x; *p = (*q)++; x = n > 4 ? (n - 4) / 2 : (n - 1) / 3; return x; }\n",
+    },
+    {
+        .name = "a conditional whose second arm takes a remainder under a nested one",
+        .source = "int first(int *p, int *q, int n) { int x; x = n > 4 ? n + 1 : (n > 2 ? n % 3 : (n + 9) % 5); *p = (*q)++; return x; }\n"
+                  "int second(int *p, int *q, int n) { int x; *p = (*q)++; x = n > 4 ? n + 1 : (n > 2 ? n % 3 : (n + 9) % 5); return x; }\n",
+    },
+    {
+        .name = "a conditional whose arms shift by a count",
+        .source = "int first(int *p, int *q, int n) { int x; x = n > 4 ? n << (n & 3) : (n - 1) << (n & 7); *p = (*q)++; return x; }\n"
+                  "int second(int *p, int *q, int n) { int x; *p = (*q)++; x = n > 4 ? n << (n & 3) : (n - 1) << (n & 7); return x; }\n",
+    },
 };
 
 static const TapeTestRefusal tape_test_refusals[] = {
@@ -328,6 +358,41 @@ static void tape_test_unload(TapeTestProgram* program)
     memset(program, 0, sizeof(*program));
 }
 
+// The size the object's symbol table gives the function `name`, or 0 where it has none.
+static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, const char* name)
+{
+    uint64_t result = 0;
+    Elf64_Ehdr header;
+    const uint64_t name_bytes = strlen(name) + 1u;
+    if (size >= sizeof(header))
+    {
+        memcpy(&header, object, sizeof(header));
+        const bool readable = header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= size && (size - header.e_shoff) / sizeof(Elf64_Shdr) >= header.e_shnum;
+        for (uint32_t i = 0; i < header.e_shnum && readable; i += 1)
+        {
+            Elf64_Shdr symbols;
+            memcpy(&symbols, object + header.e_shoff + i * sizeof(Elf64_Shdr), sizeof(symbols));
+            if (symbols.sh_type == SHT_SYMTAB && symbols.sh_link < header.e_shnum && symbols.sh_offset <= size && size - symbols.sh_offset >= symbols.sh_size)
+            {
+                Elf64_Shdr strings;
+                memcpy(&strings, object + header.e_shoff + symbols.sh_link * sizeof(Elf64_Shdr), sizeof(strings));
+                const bool named = strings.sh_offset <= size && size - strings.sh_offset >= strings.sh_size;
+                for (uint64_t k = 0; k < symbols.sh_size / sizeof(Elf64_Sym) && named; k += 1)
+                {
+                    Elf64_Sym symbol;
+                    memcpy(&symbol, object + symbols.sh_offset + k * sizeof(Elf64_Sym), sizeof(symbol));
+                    const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
+                    if (ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
+                    {
+                        result = symbol.st_size;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 typedef struct TapeTestPaths TapeTestPaths;
 struct TapeTestPaths
 {
@@ -527,6 +592,23 @@ int run_c_tape_tests(int argc, char** argv)
         ok = ok && passed;
         refused += passed;
     }
+    uint32_t ordered = 0;
+    for (uint32_t i = 0; i < sizeof(tape_test_orders) / sizeof(tape_test_orders[0]) && started; i += 1)
+    {
+        const TapeTestOrder* const test = &tape_test_orders[i];
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_objects(&paths, test->name, &size) : NULL;
+        const uint64_t first = object != NULL ? tape_test_function_size(object, size, "first") : 0;
+        const uint64_t second = object != NULL ? tape_test_function_size(object, size, "second") : 0;
+        const bool passed = first != 0 && first == second;
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: %s: `first` is %llu bytes and `second` %llu\n", test->name, (unsigned long long)first, (unsigned long long)second);
+        }
+        free(object);
+        ok = ok && passed;
+        ordered += passed;
+    }
     uint32_t generated = 0;
     if (ok)
     {
@@ -569,8 +651,8 @@ int run_c_tape_tests(int argc, char** argv)
     (void)unlink(paths.object);
     if (ok)
     {
-        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u generated units of %u functions ran\n", ran,
-               (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, generated, BUSTER_TAPE_TEST_FUNCTIONS);
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran\n",
+               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS);
     }
     return ok ? 0 : 1;
 }
