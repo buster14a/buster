@@ -523,6 +523,17 @@ apostrophe after a name's or a number's character that may be a digit
 separator leaves only where the rest of its line holds what one of the two
 readings hides in a literal (a comment's start, a UCN, a raw string's quote).
 
+Two fronts run in one process on random texts (#3703's step 3) found the
+front before #3715's misreading five texts (#3716); the two-pass front reads
+them as the full pipeline does, or leaves at a `//` comment that a backslash,
+blanks and a newline splice. `test-direct` holds each of them at 140 offsets
+of the blocks. Two that it still read otherwise leave the direct path: a line
+splice in a literal right after an escaped backslash (`\\` and a newline,
+pass A's byte machine), where C's translation phases splice first and the
+escape takes the byte after the splice; and a C23 `u8` string, whose type is
+`char8_t`'s array. `__LINE__` in an argument of a call that spans lines is
+#3718's.
+
 A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
 and the full pipeline's (#3734): the reader expands the condition before it
 counts the newline that ends it. It keeps no line for each token, so a
