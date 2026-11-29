@@ -1044,7 +1044,9 @@ static void ir_licm_test_screen(IrOptimizeTest* test)
 // place back, the header's phis among them, and so do the values their pairs read in the extra array, while the return
 // after the range reads a phi by its new index. Under every policy that moves it, the result's blocks are as expected,
 // the product sits before the preheader's branch, the phis' pairs read the moved instructions' new indices, and the
-// interpreter's returns are the input's.
+// interpreter's returns are the input's. The input carries a debug sidecar: each instruction's origin follows it, the
+// moved product's is none (it may run before its block is entered), and the bindings and the region name their values'
+// new indices, before the range, in it and after it.
 static void ir_licm_test_shifted(IrOptimizeTest* test)
 {
     static const char text[] = "function (i64) -> i64 {\n"
@@ -1077,13 +1079,30 @@ static void ir_licm_test_shifted(IrOptimizeTest* test)
     const IrParseResult parsed = ready ? ir_parse((String8){ .pointer = (char*)text, .length = sizeof(text) - 1 }, &input, &scratch, &f) : (IrParseResult){ .error = IR_PARSE_END };
     const bool fixture = parsed.error == IR_PARSE_OK && parsed.check.error == IR_OK;
     ir_optimize_test_expect(test, fixture, "LICM's shifted-range fixture parses");
-    for (uint32_t policy = 0; fixture && policy < 2; policy += 1)
+    IrFunction g = f;
+    // Local 0's assignment at entry 10 binds the header's second phi; local 1's at entry 20 the parameter, and its region
+    // (entries 30 to 40) the body's counter.
+    IrDebugBinding bindings[2] = {
+        { .local = 0, .entry = 10, .value = 10, .anchor = 10, .kind = IR_DEBUG_BIND_VALUE, .bytes = 8, .type = IR_I64 },
+        { .local = 1, .entry = 20, .value = 0, .anchor = BUSTER_IR_NONE, .kind = IR_DEBUG_BIND_VALUE, .bytes = 8, .type = IR_I64 },
+    };
+    uint8_t flags[2] = { 0, BUSTER_IR_DEBUG_BIND_REGIONS };
+    IrDebugRegion region = { .local = 1, .block = 1, .begin = 30, .end = 40, .block_end = 50, .value = 7, .next = BUSTER_IR_NONE, .kind = IR_DEBUG_BIND_VALUE, .bytes = 8, .type = IR_I64 };
+    const IrDebugInfo seed = { .entry_count = 200, .local_count = 2, .bindings = bindings, .binding_count = 2, .regions = &region, .region_count = 1, .binding_flags = flags,
+                               .first_block_end = 5 };
+    const bool debugged = fixture && ir_debug_create(&input, &g, &seed);
+    ir_optimize_test_expect(test, !fixture || debugged, "LICM's shifted-range fixture's debug sidecar");
+    for (uint32_t i = 0; debugged && i < g.instruction_count; i += 1)
+    {
+        g.debug->origins[i] = 100 + i;
+    }
+    for (uint32_t policy = 0; debugged && policy < 2; policy += 1)
     {
         IrLicmOptions options = ir_licm_options();
         options.pressure = policy == 1;
         options.validated = policy == 1;
         IrLicmResult result = { 0 };
-        const IrCheck check = ir_optimize_licm(&f, &output, &scratch, options, &result);
+        const IrCheck check = ir_optimize_licm(&g, &output, &scratch, options, &result);
         const IrFunction* out = &result.function;
         static const uint32_t offsets[] = { 0, 5, 8, 12, 14, 15 };
         bool placed = check.error == IR_OK && result.moved == 1 && memcmp(out->block_offsets, offsets, sizeof(offsets)) == 0 && out->op[12] == IR_MUL && out->a[12] == 0 &&
@@ -1092,6 +1111,12 @@ static void ir_licm_test_shifted(IrOptimizeTest* test)
         placed = placed && out->op[8] == IR_PHI && out->op[9] == IR_PHI && out->extra[out->a[8] + 3] == 6 && out->extra[out->a[9] + 3] == 5 &&
                  out->extra[out->a[8] + 1] == 1 && out->extra[out->a[9] + 1] == 1;
         ir_optimize_test_expect(test, placed, "LICM renumbers the instructions and phi pairs between a moved value and a later preheader");
+        const IrDebugInfo* debug = check.error == IR_OK ? out->debug : NULL;
+        const bool followed = debug != NULL && debug != g.debug && debug->origins[12] == BUSTER_IR_NONE && debug->origins[0] == 100 && debug->origins[5] == 106 &&
+                              debug->origins[9] == 110 && debug->origins[11] == 112 && debug->origins[13] == 113 && debug->origins[14] == 114 &&
+                              debug->bindings[0].value == 9 && debug->bindings[0].anchor == 9 && debug->bindings[1].value == 0 && debug->bindings[1].anchor == BUSTER_IR_NONE &&
+                              debug->regions[0].value == 6 && g.debug->origins[5] == 105 && g.debug->bindings[0].value == 10;
+        ir_optimize_test_expect(test, followed, "LICM's debug origins, bindings and regions follow their instructions, and a moved value's origin is none");
         if (check.error == IR_OK)
         {
             ir_licm_test_fold(test, &result, &output, &scratch);
