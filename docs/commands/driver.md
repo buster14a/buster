@@ -523,6 +523,12 @@ apostrophe after a name's or a number's character that may be a digit
 separator leaves only where the rest of its line holds what one of the two
 readings hides in a literal (a comment's start, a UCN, a raw string's quote).
 
+A `#if` or `#elif` condition's `__LINE__` is its directive's line, as clang's
+and the full pipeline's (#3734): the reader expands the condition before it
+counts the newline that ends it. It keeps no line for each token, so a
+condition over several physical lines (a splice, a comment with a newline)
+leaves where it expands a `__LINE__`, and stays where it expands none.
+
 A list's separators and closers are the full pipeline's (#3601). A sweep that
 deleted or duplicated one token at a time in the 515 C files under `tests/`
 and c-testsuite's that the direct path compiles (up to 400 mutants a file,
