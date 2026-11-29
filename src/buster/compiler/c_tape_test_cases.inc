@@ -1080,3 +1080,40 @@
           "    return (long)(r % 1000000007ul);\n"
           "}\n",
     },
+    {
+        .name = "a conditional whose second arm wants the first arm's register",
+        .argument = 5,
+        .expected = INT64_C(711910521),
+        .source =
+          "static long twice(long v) { return v * 2; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = 0;\n"
+          "    for (long n = x; n < x + 12; n += 1)\n"
+          "    {\n"
+          "        /* Second arms that divide, where the first arm's value is in rax; none of them calls. */\n"
+          "        r += n > 6 ? (n - 4) / 2 : (n - 1) / 3;\n"
+          "        r += n > 7 ? (n + 5) / 2 : (n + 2) / 3;\n"
+          "        r += n > 8 ? (n * 3) / 2 : (n * 7) / 3;\n"
+          "        r += n > 9 ? (n - 4) % 5 : (n + 11) % 3;\n"
+          "        r += n > 10 ? n + 1 : (n + 40) / 7;\n"
+          "        r += n > 11 ? n - 1 : (n + 41) % 7;\n"
+          "        r += n > 12 ? n * 2 : (n + 42) / (n + 1);\n"
+          "        r += n > 13 ? n * 3 : (n + 43) % (n + 2);\n"
+          "        r += n > 14 ? n * 4 : (n + 44) / 5;\n"
+          "        r += n > 6 ? (n - 4) / 2 : (n - 1) / 3;\n"
+          "        r += n > 7 ? (n + 5) / 2 : (n + 2) / 3;\n"
+          "        /* A value under the conditional, a shift's count, calls in either arm, a nested one, floating arms. */\n"
+          "        r += (n + 1) * (n > 8 ? n % 7 : n << 2);\n"
+          "        r += (n + 2) * (n > 9 ? n : (n << (n & 3)) / 3);\n"
+          "        r += n > 10 ? n : twice(n) + 1;\n"
+          "        r += n > 11 ? twice(n) : n / 5;\n"
+          "        r += n > 12 ? 2 : (n > 8 ? n / 7 : (n + 60) / 9);\n"
+          "        double d = n > 9 ? (double)n * 1.5 : (double)n / 4;\n"
+          "        float f = n > 10 ? (float)n : (float)(n / 3);\n"
+          "        r += (long)(d * 8) + (long)f;\n"
+          "        r = r * 31 + (n > 13 ? r % 11 : r / (n + 3));\n"
+          "    }\n"
+          "    return r % 1000000007l;\n"
+          "}\n",
+    },

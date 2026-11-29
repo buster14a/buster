@@ -1535,17 +1535,6 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 if (cx == TAPE_CLASS_VOID || cy == TAPE_CLASS_VOID)
                 {
                     tape_cc_discard(cc, y);
-                    if (cx != TAPE_CLASS_VOID)
-                    {
-                        if (tape_class_in(cx, BUSTER_TAPE_CLASSES_FLOAT))
-                        {
-                            cc->xmm_free |= 1u << xr;
-                        }
-                        else
-                        {
-                            cc->gp_free |= (1u << xr) & BUSTER_TAPE_GP_TEMPS;
-                        }
-                    }
                     tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     *x = (TapeValue){ .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
                 }
@@ -1645,7 +1634,6 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                                 tape_cc_bail(cc, "a conditional between an unsigned 64-bit value and a floating one");
                             }
                             tape_x_rr(cc, 0x2a | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_F2 : BUSTER_TAPE_X_F3) | (cx == TAPE_CLASS_I64 || cx == TAPE_CLASS_U32 ? BUSTER_TAPE_X_W : 0u), result, xr);
-                            cc->gp_free |= (1u << xr) & BUSTER_TAPE_GP_TEMPS;
                         }
                         tape_cc_patch_chain(cc, over, tape_cc_here(cc));
                     }
@@ -1941,6 +1929,11 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
             op->c = reg | (result_class << 8);
             op->b = tape_cc_jump(cc, 0);
             tape_cc_patch_chain(cc, op->a, tape_cc_here(cc));
+            // On the second arm's path the register holds nothing: it is free for that arm's code, and the first
+            // arm's value is no value of the expression there (no eviction moves it, no call spills it). The join
+            // puts the second arm's value in the register and takes it back.
+            tape_cc_release(cc, x);
+            x->kind = TAPE_VALUE_VOID;
         }
         op->prec = 3;
         op->flags |= BUSTER_TAPE_OP_ELSE;
