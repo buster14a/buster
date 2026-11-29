@@ -1543,6 +1543,7 @@ struct FastMacroCall
     uint32_t saved_arg_used;
     uint32_t min_expand_depth;
     uint32_t base_expand_depth;
+    uint32_t source_line;    // the root call's source line before argument collection; nested calls keep its guard
     uint32_t scan_body_idx;
     uint32_t active_pidx;
     uint32_t arg_out_start;
@@ -4615,9 +4616,20 @@ static bool fast_pp_try_expand_nonfunc(FastPP* pp, FastTok tok, bool nested, Fas
         const FastIncludeFile* cur = pp->file_depth > 0 ? pp->files + (pp->file_depth - 1u) : NULL;
         if (ie->pp_kw == FPP_KW_LINE_MACRO)
         {
-            pp->line_uses += 1u;
-            *out_replacement = (FastTok){ .kind = FTOK_INT_LIT, .flags = tok.flags, .data = cur != NULL ? cur->line : 1u };
-            return true;
+            // The argument collector retains tokens, but not their individual lines. A prescan must not replace an
+            // argument's __LINE__ with the closing ')''s line, including one reached through another macro (#3718).
+            // A macro body's rescan has nested=false and intentionally uses the closing line, as clang does.
+            const bool lost_line = nested && cur != NULL && pp->call_stack[0].source_line != cur->line;
+            if (lost_line)
+            {
+                fast_pp_bail(pp, "__LINE__ in a multiline macro argument");
+            }
+            else
+            {
+                pp->line_uses += 1u;
+                *out_replacement = (FastTok){ .kind = FTOK_INT_LIT, .flags = tok.flags, .data = cur != NULL ? cur->line : 1u };
+            }
+            return !lost_line;
         }
         if (ie->pp_kw == FPP_KW_FILE_MACRO)
         {
@@ -4749,6 +4761,7 @@ static inline FastMacroCall* fast_pp_call_start(FastPP* pp, FastTok tok, uint32_
     root->saved_exp_used = pp->exp_used;
     root->saved_arg_used = pp->arg_used;
     root->min_expand_depth = min_expand_depth;
+    root->source_line = pp->file_depth > 0 ? pp->files[pp->file_depth - 1u].line : 1u;
     root->tok_flags = tok.flags;
     root->state = 0;
     root->allow_file = allow_file;
@@ -7541,6 +7554,9 @@ static inline const uint8_t* fast_pp_skip_unused_call_args(const uint8_t* p, con
     }
     if (p >= end || *p != '(') { return NULL; }
     p += 1;
+    // A zero-parameter call cannot contain even a token that would expand to nothing (#3601). The comma counter
+    // below cannot prove this. Only its immediate ')' takes this shortcut; spaces and comments use the exact reader.
+    if (!is_variadic && param_count == 0 && (p >= end || *p != ')')) { return NULL; }
     const __m512i v_lp = _mm512_set1_epi8('(');
     const __m512i v_rp = _mm512_set1_epi8(')');
     const __m512i v_cm = _mm512_set1_epi8(',');
@@ -7581,7 +7597,7 @@ static inline const uint8_t* fast_pp_skip_unused_call_args(const uint8_t* p, con
                 depth -= 1;
                 if (depth == 0)
                 {
-                    if (!is_variadic && param_count > 0 && (commas + 1u) != param_count) { return NULL; }
+                    if (param_count > 0 && (is_variadic ? commas + 1u < param_count : commas + 1u != param_count)) { return NULL; }
                     if (!is_variadic && param_count == 0 && commas > 0) { return NULL; }
                     const uint64_t nl_before = m_nl & (b == 0 ? 0u : ((UINT64_C(1) << b) - 1u));
                     *io_line = line + (uint32_t)__builtin_popcountll(nl_before);

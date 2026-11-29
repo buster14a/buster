@@ -821,6 +821,12 @@ static uint32_t pp_lookup_path(Preprocessor* pp, const char* path, uint32_t leng
         else if (pp->files[entry - 1].path_length == length && memcmp(pp->files[entry - 1].path, path, length) == 0)
         {
             result = entry - 1;
+            // A searched inclusion takes this lookup's classification even when its path is cached. Absolute
+            // includes do no directory lookup and retain the known classification, as clang's HeaderSearch does.
+            if (search_length != BUSTER_PP_NONE)
+            {
+                pp->files[result].system = system;
+            }
             done = true;
         }
         else
@@ -11726,8 +11732,8 @@ static void pp_pragma_run(Preprocessor* pp, PPPragmaKind kind, const PPTokens* n
         } break;
         case PP_PRAGMA_SYSTEM_HEADER:
         {
-            // The rest of the file is a system header, as are its later inclusions (clang's MarkFileSystemHeader), and the
-            // files it includes; a line note marks where, after the directive, with the presumed line and name kept.
+            // The rest of this inclusion is a system header, as are files it includes. Keep that classification for
+            // absolute lookups; a later directory lookup sets its own level. A line note marks where the change starts.
             const PPContext* context = pp_current_file_context(pp);
             if (file != BUSTER_PP_NONE && file != pp->main_file && context != 0)
             {
