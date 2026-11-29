@@ -378,7 +378,11 @@ written first. [The design](../node-machine.md)'s
 
 **Warning events outside expression spans (#3017).** The report also inventories
 every retained warning record in the reader's, stream's, initializer path's and
-final undefined-use analysis's event views. The original `event ... expressions=N` rows identify only the first
+final undefined-use analysis's event views. The corpus path uses the driver's
+initializer publication ownership: reader-owned null, noderef and selected-use
+facts seed the publisher before replay. Distinct records at the same token,
+including a single initializer walk's repeated noderef removals, remain distinct.
+The original `event ... expressions=N` rows identify only the first
 event that refuses each expression; `event-inventory` instead counts every record,
 including multiple warnings at one token. Each warning ID reports `kept`,
 `covered`, `outside` and `unlocated`, followed by the totals. `covered` means its

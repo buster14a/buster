@@ -3868,8 +3868,8 @@ static void node_census_cover(uint64_t* covered, uint32_t count, uint32_t low, u
 }
 
 // Audit records, not tokens or refusing expressions: two warnings at one token, and two events of one warning, each
-// count. The reader, stream and initializer views are the disjoint producer buffers the event refusal reads; the
-// final use analysis adds its separate view for this audit. A missing location is outside every span even when the
+// count. The initializer publisher is seeded with reader-owned source facts, as in the driver, so those facts do not
+// replay into its view. The stream and final use analysis retain their own views. A missing location is outside every span even when the
 // event retains a token for its warning policy. Declaration and unlowered-code warnings can be outside legitimately;
 // this inventory does not turn that fact alone into a failed silence test.
 static void node_census_event_inventory(NodeCensus* census, NodeCensusScratch* s, const CheckWarningEvents* views, uint32_t view_count)

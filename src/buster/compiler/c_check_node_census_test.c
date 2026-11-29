@@ -2231,10 +2231,66 @@ static bool node_census_test_fixture(const char* directory, const char* name, co
     return valid;
 }
 
+// Exercise the production publisher, not an inventory-wide deduplication rule. Reader-owned facts must not replay
+// in the initializer view, even when suppressed. Different message facts at that token and a single walk's repeated
+// noderef removals remain separate records; the latter are then owned when a later walk replays them.
+static void node_census_test_event_ownership(CheckTest* test)
+{
+    const CheckWarningEvent source[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 7, .flags = BUSTER_CHECK_WARNING_SUPPRESSED },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 7 },
+        { .id = CHECK_WARNING_ID_UNDEFINED_INTERNAL, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7, .payload = { .first_type = 1 } },
+        { .id = CHECK_WARNING_ID_DEPRECATED_DECLARATIONS, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7 },
+    };
+    const CheckWarningEvents reader = { .events = source, .count = BUSTER_ARRAY_LENGTH(source) };
+    CheckWarningEvent replay[] = {
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 7 },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 7 },
+        { .id = CHECK_WARNING_ID_UNDEFINED_INTERNAL, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7, .payload = { .first_type = 1 } },
+        { .id = CHECK_WARNING_ID_EXCESS_INITIALIZERS, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7 },
+        { .id = CHECK_WARNING_ID_DEPRECATED_DECLARATIONS, .kind = CHECK_WARNING_EVENT_MESSAGE, .token = 7 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 8 },
+        { .id = CHECK_WARNING_ID_NON_LITERAL_NULL, .kind = CHECK_WARNING_EVENT_NON_LITERAL_NULL, .token = 8 },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 9, .suborder = 1 },
+        { .id = CHECK_WARNING_ID_NODEREF, .kind = CHECK_WARNING_EVENT_NODEREF_CONVERSION, .token = 9, .suborder = 2 },
+    };
+    Arena retained = arena_reserve(UINT64_C(1) << 16);
+    Arena output = { 0 };
+    Arena scratch = { 0 };
+    CheckWarningBuffer published = { .arena = &retained };
+    CheckWarningSet keys = { .arena = &retained };
+    CheckInitWarningSink sink = { .events = &published, .event_keys = &keys };
+    CheckInitWarningCollector collector = { .sink = &sink };
+    CheckInitWalker walker = {
+        .warnings = &collector,
+        .warning_events = { .events = replay, .count = BUSTER_ARRAY_LENGTH(replay) },
+        .output = &output,
+        .scratch = &scratch,
+    };
+    bool valid = retained.base != NULL && check_initializers_warning_seed(&keys, &reader) && keys.count == 3;
+    check_test_expect(test, valid, "node-census initializer ownership seeds null, noderef and selected-use facts, including suppressed reader records");
+    static const uint32_t expected[] = { 3, 4, 5, 7, 8, 4 };
+    for (uint32_t pass = 0; pass < 2; pass += 1)
+    {
+        const uint32_t count = BUSTER_ARRAY_LENGTH(expected) - 1 + pass;
+        valid = valid && check_init_semantic_publish(&walker) && published.count == count && keys.count == 6;
+        for (uint32_t i = 0; valid && i < count; i += 1)
+        {
+            const CheckWarningEvent* event = published.events + i;
+            const CheckWarningEvent* wanted = replay + expected[i];
+            valid = event->id == wanted->id && event->kind == wanted->kind && event->token == wanted->token && event->suborder == wanted->suborder;
+        }
+        check_test_expect(test, valid, pass == 0 ? "node-census initializer publication drops reader aliases while retaining distinct same-token messages and noderef repeats" :
+                                                 "node-census initializer replay retains generic records but does not republish owned source facts");
+    }
+    arena_release(&retained);
+}
+
 // Frozen bitsets check inclusive edges, overlap, an interior word and the logical tail independently of the events.
 // The guard words must survive invalid spans too, including an empty input and a token just past its logical end.
 static void node_census_test_event_inventory(CheckTest* test)
 {
+    node_census_test_event_ownership(test);
     const uint64_t guard = UINT64_C(0x7ac35b29e140d68f);
     uint64_t storage[] = { guard, 0, 0, 0, 0, guard };
     uint64_t* const covered = storage + 1;

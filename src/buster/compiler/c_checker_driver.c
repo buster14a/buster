@@ -14193,17 +14193,7 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     // failure, and the warning buffer outlives it for rendering.
                     CheckWarningBuffer initializer_warnings = { .arena = arena };
                     CheckWarningSet initializer_warning_keys = { .arena = arena };
-                    bool initializer_warning_storage = true;
-                    for (uint32_t i = 0; initializer_warning_storage && i < input.warning_events.count; i += 1)
-                    {
-                        const CheckWarningEvent* event = input.warning_events.events + i;
-                        const bool selected = event->kind == CHECK_WARNING_EVENT_MESSAGE && event->id == CHECK_WARNING_ID_UNDEFINED_INTERNAL && event->payload.first_type != 0;
-                        if (event->kind == CHECK_WARNING_EVENT_NON_LITERAL_NULL || event->kind == CHECK_WARNING_EVENT_NODEREF_CONVERSION || selected)
-                        {
-                            const uint64_t key = (uint64_t)(selected ? CHECK_WARNING_EVENT_KIND_COUNT : event->kind) << 32 | ((uint64_t)event->token + 1);
-                            initializer_warning_storage = check_warning_set_add(&initializer_warning_keys, key);
-                        }
-                    }
+                    const bool initializer_warning_storage = check_initializers_warning_seed(&initializer_warning_keys, &input.warning_events);
                     if (!initializer_warning_storage)
                     {
                         initializers.status = CHECK_INIT_RESOURCE;
