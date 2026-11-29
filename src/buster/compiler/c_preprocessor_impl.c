@@ -3131,11 +3131,20 @@ static __attribute__((noinline, cold)) void pp_diagnose_named_ucn(Preprocessor* 
     }
 }
 
+typedef enum PPRawErrorUse
+{
+    PP_RAW_ACTIVE,
+    PP_RAW_SKIPPED,
+    PP_RAW_ARGUMENT,
+} PPRawErrorUse;
+
 // Read only the exceptional errors in this consumed file-token range. Macro definitions diagnose once when read,
 // never each time expanded. A skipped range takes only hard errors of a decoded UCN's character: its malformed-name
 // diagnostics and extension warnings stay suppressed. Header queries defer this until their opaque spans are known.
-static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, bool skipped, bool argument_poison)
+static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor* pp, const PPContext* context, uint32_t begin, uint32_t end, PPRawErrorUse use)
 {
+    const bool skipped = use == PP_RAW_SKIPPED;
+    const bool argument_poison = use == PP_RAW_ARGUMENT && pp->poison_count != 0;
     const PPFileData* data = &pp->datas[context->data];
     uint32_t low = 0;
     uint32_t high = data->raw_error_count;
@@ -3248,7 +3257,7 @@ BUSTER_INLINE void pp_read_raw_errors(Preprocessor* pp, const PPContext* context
 {
     if (pp->datas[context->data].raw_error_count != 0)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, false, false);
+        pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_ACTIVE);
     }
 }
 
@@ -3258,7 +3267,7 @@ BUSTER_INLINE void pp_read_skipped_ucns(Preprocessor* pp, const PPContext* conte
 {
     if (pp->datas[context->data].raw_error_count != 0 && begin < end)
     {
-        pp_read_raw_errors_slow(pp, context, begin, end, true, false);
+        pp_read_raw_errors_slow(pp, context, begin, end, PP_RAW_SKIPPED);
     }
 }
 
@@ -5126,14 +5135,14 @@ static bool pp_collect_arguments(Preprocessor* pp, PPInvocation* invocation, boo
             const uint32_t base = pp->ranges[context->range].base;
             if (data->raw_error_count != 0)
             {
-                pp_read_raw_errors_slow(pp, context, open + 1, close, false, pp->poison_count != 0);
-            }
-            else if (pp->poison_count != 0)
-            {
-                pp_check_poison_range(pp, data, base, 0, open + 1, close, BUSTER_PP_NONE, false);
+                pp_read_raw_errors_slow(pp, context, open + 1, close, PP_RAW_ARGUMENT);
             }
             pp_append_file_tokens(pp, &pp->arguments, data, base, open + 1, close, false);
             invocation->expansion_end = base + data->starts[close];
+            if (pp->poison_count != 0 && data->raw_error_count == 0)
+            {
+                pp_check_poison_range(pp, data, base, 0, open + 1, close, BUSTER_PP_NONE, false);
+            }
         }
         else
         {
