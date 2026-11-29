@@ -24,9 +24,11 @@ terms below. Clang 23.1.4 at LLVM revision
 `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` is the external diagnostic,
 type-identity and generated-program oracle. At that revision,
 `clang/lib/Lex/Lexer.cpp`, `clang/lib/Lex/UnicodeCharSets.h`,
+`clang/lib/Frontend/TextDiagnostic.cpp`, `clang/lib/Frontend/DiagnosticRenderer.cpp`,
+`clang/lib/Edit/EditedSource.cpp`,
 `clang/lib/Sema/SemaChecking.cpp`, `clang/include/clang/CodeGen/CGFunctionInfo.h`
 and `clang/lib/CodeGen/CGCall.cpp` were consulted for recovery contexts,
-synthetic printer arguments and ABI arrangement identity. No upstream
+diagnostic edits, synthetic printer arguments and ABI arrangement identity. No upstream
 implementation, fixture or generated data is imported.
 
 The diagnostic fix-it ownership and insertion-line renderer, generated-spelling

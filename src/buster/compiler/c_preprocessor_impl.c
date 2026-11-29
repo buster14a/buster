@@ -3083,11 +3083,24 @@ static __attribute__((noinline, cold)) void pp_diagnose_identifier_ucn(Preproces
         const uint32_t saved_ranges = pp->diagnostic_range_count;
         const uint32_t saved_fixits = pp->diagnostic_fixit_count;
         const uint32_t length = (uint32_t)(end - offset);
+        // read_ucn returns physical byte offsets, including splices. Spelling-offset ranges skip those bytes again
+        // and would highlight the following identifier character on the last physical line.
+        const PPDiagnosticRange range = { .begin = location, .end = location + length - 1, .end_length = 1 };
         if (saved_ranges < BUSTER_PP_DIAGNOSTIC_RANGES)
         {
-            pp->diagnostic_ranges[pp->diagnostic_range_count++] = pp_diagnostic_offset_range(pp, location, 0, 0, length, false);
+            pp->diagnostic_ranges[pp->diagnostic_range_count++] = range;
         }
-        pp_diagnostic_fixit_characters(pp, location, length, "");
+        if (saved_fixits < BUSTER_PP_DIAGNOSTIC_FIXITS)
+        {
+            // Clang's removal adjustment inserts one space when the remaining physical bytes would join ASCII
+            // identifier characters. A terminal UCN, a following UCN or a UTF-8 byte needs only the deletion.
+            const int32_t before = offset != 0 ? data->bytes[offset - 1] : 0;
+            const int32_t after = end < data->length ? data->bytes[end] : 0;
+            const bool dollars = !pp_dollar_punctuation(&pp->options);
+            const bool separate = (is_ascii_identifier_continue(before) || (dollars && before == '$')) &&
+                                  (is_ascii_identifier_continue(after) || (dollars && after == '$'));
+            pp->diagnostic_fixits[pp->diagnostic_fixit_count++] = (PPDiagnosticFixIt){ .range = range, .text = separate ? " " : "" };
+        }
         pp_diagnose(pp, PP_SEVERITY_ERROR, location, "character <U+%04X> not allowed in an identifier", value);
         pp->diagnostic_range_count = saved_ranges;
         pp->diagnostic_fixit_count = saved_fixits;
