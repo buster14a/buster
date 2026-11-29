@@ -309,9 +309,11 @@ this operation family.
 
 The original SAXPY, matrix and i32-to-f32 kernels already have a
 [9700X digest and timing record from #3421](https://github.com/buster14a/buster-performance/blob/main/docs/measurements/tier1-vectorize-default-2743-2026-11-23/README.md).
-That record does not supply the selector's missing exact-form Zen 5 cost
-observations for packed FMA and numeric conversions. Those stay unknown
-until measured; scalar instruction costs are not substituted for them.
+The selector's exact-form Zen 5 costs for these operations came later, with
+#3643: 40 measured register rows, the ten packed FMA forms at 4 cycles of
+latency and the 30 signed and unsigned conversions at 3, each issued at 0.5
+cycles per instruction on the 9700X ([`x86-zen5.md`](x86-zen5.md) and
+[their record](https://github.com/buster14a/buster-performance/tree/9799f023d1467831095141b0fb5ab3ed4f8d199d/docs/measurements/packed-numeric-costs-2806-2026-11-26)).
 
 `test-ir-vectorize` exercises f32/f64 FMA and signed/unsigned integer-to-float
 loops through the interpreter at every vector width and with overlapping

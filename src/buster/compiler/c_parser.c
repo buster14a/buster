@@ -3001,6 +3001,10 @@ struct Parser
     const uint32_t* origins;
     ParseTokens tokens;
     ParseTree tree;
+    // The completed tree of this unit when its only missing token was a function body's closing brace.
+    // Private views copy Parser by value. Only the parser that owns these columns can supply the tree.
+    const Parser* completed_body_owner;
+    ParseTree completed_body;
     // The tree in postorder, for a unit without errors: the token at each position, and with ParseOptions.sizes its
     // subtree's size (its subtree is the `sizes[k]` positions ending at k).
     uint32_t* postorder;
@@ -3291,6 +3295,8 @@ BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar_traced(const uint8_t* kinds, 
                                              ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count, ParseBindingTrace* trace);
 BUSTER_PARSER_ENTRY ParseScalarResult parse_scalar(const uint8_t* kinds, const uint32_t* names, const uint8_t* flags, uint32_t count, CLanguage language, ParseMeanings* meanings,
                                       ParseTree* tree, Arena* scratch, ParseDiagnostic* diagnostics, uint32_t capacity, uint32_t* diagnostic_count);
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_resumed_tree(Parser* view, uint32_t tree_capacity, Arena* scratch);
+BUSTER_PARSER_ENTRY __attribute__((unused)) ParseScalarResult parse_repair_tree(Parser* view, Arena* scratch, const ParseTree* completed);
 BUSTER_PARSER_ENTRY bool parse_tables_initialize(void);
 BUSTER_PARSER_ENTRY __attribute__((unused)) bool parse_tables_initialized(void);
 BUSTER_PARSER_ENTRY bool parse_initialize(Parser* parser, const ParseOptions* options, CLanguage language);

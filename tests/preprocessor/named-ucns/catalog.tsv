@@ -19,3 +19,4 @@ buster-fixtures v1 preprocessor-named-ucns
 0013	gnu17	warnings	-w -Werror	-w over -Werror
 0014	gnu17	warnings	-	-Wunicode's pragmas
 0015	gnu17	warnings	-pedantic	-pedantic's warning under a pragma
+0016	gnu23	-	-	preprocessed output keeps raw boundaries of invalid identifier UCNs

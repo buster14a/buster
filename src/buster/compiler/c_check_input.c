@@ -290,6 +290,9 @@ typedef enum CheckInputMessage
     // parser's error of the attribute before it too: `value` its `(` plus one (bit 32 where that one takes no arguments),
     // `attribute` its name (check_input_attribute_standard_previous).
     CHECK_INPUT_UNEVALUATED_ESCAPE,
+    // The same literal diagnostics where a plain \x without digits leaves the literal, attribute or assertion valid.
+    // Kept separately from a dropped literal even after both reports have moved into the recovered list.
+    CHECK_INPUT_UNEVALUATED_KEPT,
     // x86's interrupt (#147): a declaration its handler refuses (check_input_interrupt_handler, `detail` which of its four
     // rules, BUSTER_CHECK_INTERRUPT_UNLOCATED where clang gives the error no place), and a direct call of an interrupt
     // service routine, at its callee (check_input_interrupt_calls).
@@ -593,6 +596,7 @@ static const char* const check_input_messages[] =
     [CHECK_INPUT_FP_EVAL_USE] = "'__FLT_EVAL_METHOD__' cannot be expanded inside a scope containing '#pragma clang fp eval_method'",
     [CHECK_INPUT_FP_EVAL_TYPE] = "type is set according to the default eval method for the translation unit",
     [CHECK_INPUT_UNEVALUATED_ESCAPE] = "invalid escape sequence in an unevaluated string literal",
+    [CHECK_INPUT_UNEVALUATED_KEPT] = "invalid escape sequence in an unevaluated string literal",
     [CHECK_INPUT_INTERRUPT_HANDLER] = "x86-64 'interrupt' attribute only applies to functions that have a 'void' return type",
     [CHECK_INPUT_INTERRUPT_CALLED] = "interrupt service routine cannot be called directly",
     [CHECK_INPUT_ASM_CONSTRAINT] = "invalid constraint in asm",
@@ -3608,9 +3612,11 @@ static void check_input_report_subject(CheckInputReader* reader, uint32_t token,
 // 'no_caller_saved_registers' attribute" (err_function_attribute_mismatch), noted at that previous declaration, the one its
 // lookup found (BUSTER_CHECK_CONVENTION_NO_CALLER_SAVED in the report's detail, with BUSTER_CHECK_CONVENTION_STANDARD where the
 // attribute is written `[[gnu::...]]`). One that inherits it is no error; one whose typedef's type carries it, which clang 23
-// crashes on, keeps the type's error.
+// crashes on, keeps the type's error. A changed or newly added regparm similarly names its written count and the earlier
+// count (a written zero is printed as no attribute by clang), with a note at the previous declaration.
 #define BUSTER_CHECK_CONVENTION_NO_CALLER_SAVED (1u << 17)
 #define BUSTER_CHECK_CONVENTION_STANDARD (1u << 18)
+#define BUSTER_CHECK_CONVENTION_REGPARM (1u << 19)
 
 static uint32_t check_input_abi_call(TypeFunctionABI abi);
 
@@ -3635,7 +3641,11 @@ static void check_input_report_redeclaration(CheckInputReader* reader, uint32_t 
                          before != TYPE_FUNCTION_ABI_INVALID && now != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && before != TYPE_FUNCTION_ABI_NO_CALLER_SAVED;
     const bool added = (now == TYPE_FUNCTION_ABI_NO_CALLER_SAVED && before == TYPE_FUNCTION_ABI_SYSV) || (now_keeps && !before_keeps && now_base == before_base);
     const uint32_t saved = message == CHECK_INPUT_CONFLICTING_TYPES && !changed && added ? check_input_no_caller_saved_written(reader->output, token) : 0;
-    if (changed || saved != 0)
+    const uint32_t regparm_now = type_function_regparm(types, reader->declared_types[token]);
+    const uint32_t regparm_before = type_function_regparm(types, reader->declared_types[previous]);
+    const bool regparm = message == CHECK_INPUT_CONFLICTING_TYPES && !changed && saved == 0 && now != TYPE_FUNCTION_ABI_INVALID &&
+                         before != TYPE_FUNCTION_ABI_INVALID && regparm_now != 0 && regparm_now != regparm_before;
+    if (changed || saved != 0 || regparm)
     {
         const uint32_t count = reader->output->report_count;
         check_input_report(reader, token, CHECK_INPUT_CONVENTION_CHANGE);
@@ -3643,8 +3653,9 @@ static void check_input_report_redeclaration(CheckInputReader* reader, uint32_t 
         {
             CheckInputReport* report = reader->output->reports + count;
             report->subject = previous + 1;
-            report->detail = saved != 0 ? saved : check_input_abi_call(now_base) | check_input_abi_call(before_base) << 8 | (explicit_first ? 1u << 16 : 0);
-            report->note_token = saved != 0 ? previous : first;
+            report->detail = saved != 0 ? saved : regparm ? BUSTER_CHECK_CONVENTION_REGPARM | (regparm_now - 1) | (regparm_before > 1 ? regparm_before - 1 : 0) << 8 :
+                             check_input_abi_call(now_base) | check_input_abi_call(before_base) << 8 | (explicit_first ? 1u << 16 : 0);
+            report->note_token = saved != 0 || regparm ? previous : first;
             report->note_kind = CHECK_INPUT_NOTE_PREVIOUS_DECLARATION;
         }
     }
@@ -3894,8 +3905,9 @@ static uint32_t check_input_expression_limit(const CheckInputReader* reader, uin
 // compares a position in or at the end of the token's construct with the limit then finds whether the construct up to
 // that position holds a report. Its subtree's first token is a bounded forest pass up the postorder (the subtree is
 // contiguous in token order: check_input_range_root), and each token's next report a backward scan over the tokens that
-// restarts at each declaration's first token. Only a rejected unit pays for these, so they have no vector twin. Other
-// reader failures retain the conservative whole-unit prefix and never enter this recovery.
+// restarts at each declaration's first token. Only a rejected unit pays for these, so they have no vector twin.
+// A diagnose_if error on a function's name likewise invalidates the containing expression while leaving independent
+// later calls readable. Other reader failures retain the conservative whole-unit prefix and never enter this recovery.
 static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolved)
 {
     CheckInput* input = reader->output;
@@ -3906,7 +3918,7 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
     {
         const CheckInputReport* item = input->reports + report;
         recoverable = (item->message == CHECK_INPUT_UNDECLARED || item->message == CHECK_INPUT_INVALID_USE || item->message == CHECK_INPUT_AMBIGUOUS ||
-                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED) &&
+                       item->message == CHECK_INPUT_BUILTIN_NOT_CALLED || item->message == CHECK_INPUT_DIAGNOSE_IF_ERROR) &&
                       item->pragma == 0 && item->token < count &&
                       ((parser->tree.roles[item->token] == PARSE_ROLE_OPERAND && parser->tokens.kinds[item->token] == PARSE_KIND_IDENTIFIER) ||
                        (item->message == CHECK_INPUT_INVALID_USE && check_input_missing_operand(parser, item->token)));
@@ -4023,8 +4035,9 @@ static TypeId check_input_expression_type(CheckInputReader* reader, uint32_t tok
         (reader->output->function_flags[declaration] & CHECK_INPUT_FUNCTION_KR) != 0)
     {
         const TypeId function = type_strip_aligned(reader->types, type);
-        type = check_input_type_result(reader, type_function_abi(reader->types, type_return(reader->types, function), NULL, 0,
-                                                               reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_NORETURN, type_function_abi_kind(reader->types, function)));
+        type = check_input_type_result(reader, type_function_like(reader->types, type_return(reader->types, function), NULL, 0,
+                                                                reader->types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_NORETURN,
+                                                                type_function_abi_kind(reader->types, function), function));
     }
     return type;
 }
@@ -4443,6 +4456,10 @@ static TypeId check_input_attribute_salt(CheckInputReader* reader, CheckInputAtt
                                               (TypeFunctionABI)abi, function) :
                            type_function_abi(types, type_return(types, function), parameters, count, types->types.flags[type_index(function)] & BUSTER_TYPE_FUNCTION_FLAGS,
                                              (TypeFunctionABI)abi);
+        if (result != 0 && id == 0 && type_function_regparm(types, function) != 0)
+        {
+            result = type_function_set_regparm(types, result, type_function_regparm(types, function));
+        }
         result = check_input_type_result(reader, result);
         // The wrappers again, outermost last, with their qualifiers.
         for (uint32_t level = depth; result != 0 && level != 0; level -= 1)
@@ -6899,7 +6916,7 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
 }
 
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_literal, once per literal.
-static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length)
+static inline __attribute__((always_inline)) bool check_input_spelling_buffer(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length, uint8_t* local, uint32_t room)
 {
     const uint32_t source = parse_source_index(&reader->parser->tokens, token);
     PPTokens* output = &reader->pp->output;
@@ -6911,13 +6928,18 @@ static inline __attribute__((always_inline)) bool check_input_spelling(CheckInpu
         return false;
     }
     const uint64_t capacity = kind == BUSTER_PP_KIND_INTEGER ? 24 : (uint64_t)output->values[source] - output->locations[source] + 1;
-    uint8_t* buffer = arena_push(reader->scratch, capacity, 1);
+    uint8_t* buffer = local != NULL && capacity <= room ? local : arena_push(reader->scratch, capacity, 1);
     if (buffer != 0)
     {
         *length = pp_spelling(reader->pp, kind, output->values[source], output->locations[source], buffer, bytes);
     }
     reader->output->resource |= buffer == 0;
     return buffer != 0;
+}
+
+static inline __attribute__((always_inline)) bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length)
+{
+    return check_input_spelling_buffer(reader, token, bytes, length, NULL, 0);
 }
 
 #include "c_check_function_name_input.c"
@@ -7081,10 +7103,12 @@ static void check_input_gnu_escapes(CheckInputReader* reader, uint32_t token, co
 // it gives. A literal it refuses too is the driver's to word (check_driver_literal).
 static __attribute__((noinline, cold)) CheckStringLiteral check_input_strings_extended(CheckInputReader* reader, uint32_t token, const CheckStringPart* parts, uint32_t count)
 {
-    const CheckStringLiteral literal = check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena);
-    reader->output->resource |= literal.resource;
     uint32_t open = 0;
     const bool pedantic = !check_input_assertion_message(reader, token, token + count, &open);
+    const CheckStringLiteral literal = pedantic ? check_literal_strings_extended(parts, count, reader->parser->language.standard >= 2023, reader->arena) :
+                                                 check_literal_strings_unevaluated(parts, count, reader->parser->language.standard >= 2023,
+                                                                                  reader->scratch, reader->arena, NULL);
+    reader->output->resource |= literal.resource;
     for (uint32_t i = 0; literal.valid && i < count; i += 1)
     {
         check_input_unknown_escapes(reader, token + i, parts[i].bytes, parts[i].length, false, pedantic);
@@ -13585,18 +13609,19 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     }
 }
 
-// An unannotated redeclaration inherits the linked function's calling convention. Explicit sysv_abi shares
+// An unannotated redeclaration inherits the linked function's calling convention and written regparm count. Explicit sysv_abi shares
 // the canonical default TypeId, so its retained spelling origin must prevent this inheritance just as ms_abi does.
 static void check_input_inherit_abi(CheckInputReader* reader, uint32_t token, uint32_t old, bool overload)
 {
-    const TypeId type = reader->declared_types[token];
+    TypeId type = reader->declared_types[token];
     const TypeFunctionABI written = type_function_abi_kind(reader->types, type);
     const bool unannotated = (reader->output->explicit_abis == NULL || reader->output->explicit_abis[token] == 0) && written == TYPE_FUNCTION_ABI_SYSV;
     // A redeclaration of another convention than System V's without no_caller_saved_registers inherits the bit beside it
     // (#1447, clang's MergeFunctionDecl's withNoCallerSavedRegs).
     const bool bare = written != TYPE_FUNCTION_ABI_INVALID && written != TYPE_FUNCTION_ABI_SYSV && written != TYPE_FUNCTION_ABI_NO_CALLER_SAVED &&
                       (written & TYPE_FUNCTION_ABI_KEEPS_REGISTERS) == 0;
-    if (reader->declaration_kinds[token] == C_BINDING_FUNCTION && (unannotated || bare))
+    const bool missing_regparm = type_function_regparm(reader->types, type) == 0;
+    if (reader->declaration_kinds[token] == C_BINDING_FUNCTION && (unannotated || bare || missing_regparm))
     {
         const uint32_t name = reader->parser->tokens.names[token];
         TypeId previous = 0;
@@ -13618,14 +13643,20 @@ static void check_input_inherit_abi(CheckInputReader* reader, uint32_t token, ui
         const TypeFunctionABI abi = !bare ? found :
                                     found != TYPE_FUNCTION_ABI_INVALID && found == (TypeFunctionABI)(written | TYPE_FUNCTION_ABI_KEEPS_REGISTERS) ? found :
                                     TYPE_FUNCTION_ABI_SYSV;
-        if (abi != TYPE_FUNCTION_ABI_SYSV && abi != TYPE_FUNCTION_ABI_INVALID)
+        if ((unannotated || bare) && abi != TYPE_FUNCTION_ABI_SYSV && abi != TYPE_FUNCTION_ABI_INVALID)
         {
             uint32_t count = 0;
             const TypeId* parameters = type_parameters(reader->types, type, &count);
             // (Its cfi_salt kept, #1447.)
             const TypeFunctionABI salted = (TypeFunctionABI)((uint32_t)abi | type_function_salt(reader->types, type) << BUSTER_TYPE_FUNCTION_SALT_SHIFT);
-            reader->declared_types[token] = check_input_type_result(reader, type_function_abi(reader->types, type_return(reader->types, type),
-                                                    parameters, count, reader->types->types.flags[type_index(type)] & BUSTER_TYPE_FUNCTION_FLAGS, salted));
+            type = check_input_type_result(reader, type_function_like(reader->types, type_return(reader->types, type),
+                                           parameters, count, reader->types->types.flags[type_index(type)] & BUSTER_TYPE_FUNCTION_FLAGS, salted, type));
+            reader->declared_types[token] = type;
+        }
+        const uint32_t regparm = previous != 0 && missing_regparm ? type_function_regparm(reader->types, previous) : 0;
+        if (type != 0 && regparm != 0)
+        {
+            reader->declared_types[token] = check_input_type_result(reader, type_function_set_regparm(reader->types, type, regparm));
         }
     }
 }
@@ -19145,6 +19176,12 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             if (input->condition_declaration_count != 0 && complete_translation_unit && !input->resource)
             {
                 check_input_condition_uses(&reader);
+                // diagnose_if's constant conditions are checked after binding recovery. Their rejected callees cut
+                // their own expressions too; a later enable_if call must still reach the graph's independent check.
+                if (input->report_count != input->diagnostic_report_count)
+                {
+                    check_input_diagnostic_recover(&reader, resolved);
+                }
             }
             // A view of a rejected unit too (#2202): its uses are the view's, whose warnings publish as its other warnings do;
             // an unavailable use's error, and a member's use, which the graph reads, a complete unit's alone.

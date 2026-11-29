@@ -2145,11 +2145,21 @@ static bool tier1_code_certificate_aggregate_copy_checked(Tier1EmitTest* test, c
     Tier1CertSource source[16] = { 0 };
     Tier1CertInstruction code[24] = { 0 };
     uint32_t references[8];
+    uint64_t reads[BUSTER_ARRAY_LENGTH(references)];
+    uint64_t writes[BUSTER_ARRAY_LENGTH(references)];
+    uint16_t masks[BUSTER_ARRAY_LENGTH(references)] = { 0 };
+    const bool bounded = emitted->code.count <= BUSTER_ARRAY_LENGTH(references);
+    if (bounded)
+    {
+        x86_instructions_effects_opmasks(emitted->code.records, emitted->code.count, reads, writes, masks);
+    }
     memset(references, 0xff, sizeof(references));
     Tier1CertEmittedStats stats = { 0 };
     Tier1CertEmittedBuild build = {
         .plan = &plan,
         .emitted = emitted,
+        .writes = writes,
+        .opmasks = masks,
         .stats = &stats,
         .locations = locations,
         .location_count = 32,
@@ -2188,7 +2198,7 @@ static bool tier1_code_certificate_aggregate_copy_checked(Tier1EmitTest* test, c
     const Tier1CertFact entry = { .value = 1, .location = owed ? tier1_cert_emitted_frame(&build, 32, 8) : rax };
     const Tier1CertFact exit = { .value = 1, .location = rax };
     uint32_t at = 0;
-    bool valid = copied <= emitted->code.count && tier1_cert_emitted_step(&build, 2, &step, &at, copied) && at == copied;
+    bool valid = bounded && copied <= emitted->code.count && tier1_cert_emitted_step(&build, 2, &step, &at, copied) && at == copied;
     for (uint32_t r = copied; valid && r < emitted->code.count; r += 1)
     {
         valid = tier1_cert_emitted_append_move(&build, r, BUSTER_IR_NONE, rax);
@@ -3265,7 +3275,15 @@ static Tier1CertError tier1_code_certificate_mask_checked(Tier1EmitTest* test, b
     Tier1CertSource source[16] = { 0 };
     Tier1CertInstruction code[16] = { 0 };
     Tier1CertEmittedStats stats = { 0 };
+    uint64_t reads[BUSTER_ARRAY_LENGTH(records)];
+    uint64_t writes[BUSTER_ARRAY_LENGTH(records)];
+    uint16_t masks[BUSTER_ARRAY_LENGTH(records)] = { 0 };
+    x86_instructions_effects_opmasks(records, BUSTER_ARRAY_LENGTH(records), reads, writes, masks);
+    const Tier1EmitResult emitted = { .code = { .records = records } };
     Tier1CertEmittedBuild build = {
+        .emitted = &emitted,
+        .writes = writes,
+        .opmasks = masks,
         .stats = &stats,
         .locations = locations,
         .location_count = location_count,
@@ -3288,7 +3306,7 @@ static Tier1CertError tier1_code_certificate_mask_checked(Tier1EmitTest* test, b
         .body = variant == 9 ? &body : NULL,
         .call = variant == 10,
     };
-    const bool built = tier1_cert_emitted_originals(&build, 0, &kernel, records, BUSTER_ARRAY_LENGTH(records));
+    const bool built = tier1_cert_emitted_originals(&build, 0, &kernel, 0, BUSTER_ARRAY_LENGTH(records));
     const Tier1CertValue value = { .width = (uint16_t)width, .class = TIER1_CERT_MASK };
     const Tier1CertFact facts[2] = {
         { .value = 0, .location = location },

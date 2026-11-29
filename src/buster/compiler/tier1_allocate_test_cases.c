@@ -1422,6 +1422,7 @@ static void tier1_allocation_test_native(Tier1AllocationTestTally* tally, Arena*
 #include "buster/compiler/tier1_allocate_hints_test.c"
 #include "buster/compiler/tier1_allocate_clobbers_test.c"
 #include "buster/compiler/tier1_allocate_avoided_test.c"
+#include "buster/compiler/tier1_allocate_capacity_test.c"
 
 static int run_tier1_allocate_tests(int argc, char** argv)
 {
@@ -1458,6 +1459,7 @@ static int run_tier1_allocate_tests(int argc, char** argv)
         tier1_allocation_test_fixed(&tally, &arena, seed);
         tier1_allocation_test_fixed_sparse(&tally, &arena);
         tier1_allocation_test_failures(&tally, &arena);
+        tier1_allocation_test_capacity(&tally);
         tier1_allocation_test_mask_k0(&tally, &arena);
         tier1_allocation_test_moves(&tally, &arena, seed);
         tier1_allocation_test_move_scaling(&tally);

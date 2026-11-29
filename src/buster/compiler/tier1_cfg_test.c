@@ -4127,6 +4127,8 @@ static void tier1_cfg_test_fixtures(Tier1CfgTestTally* tally, Arena* output, Are
 #include "tier1_cfg_spill_test.c"
 #include "tier1_cfg_edges_test.c"
 
+#include "buster/compiler/tier1_cfg_capacity_test.c"
+
 static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
 {
     uint64_t seed = 140;
@@ -4189,6 +4191,7 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_phi_storage(&tally, &output, &scratch);
             tier1_cfg_test_nonlocal_storage(&tally, &output, &scratch);
             tier1_cfg_test_scoped_loops(&tally, &output, &scratch);
+            tier1_cfg_test_interval_capacity(&tally, &output, &scratch);
             tier1_cfg_test_current_slots(&tally, &output, &scratch);
             tier1_cfg_test_edge_views(&tally, &scratch);
             tier1_cfg_test_wide_edges(&tally, &output, &scratch);
