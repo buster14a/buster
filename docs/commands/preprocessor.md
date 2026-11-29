@@ -224,7 +224,15 @@ or `test-preprocessor --tables path...`:
     incomplete-UCN diagnostics or extension warnings. Literals and comments
     stay quiet. The raw-error
     fixtures check their source order beside nested conditional diagnostics,
-    included files, presumed line numbers, splices and trigraphs;
+    included files, presumed line numbers, splices and trigraphs. Semantic
+    consumers retain decoded non-whitespace UCNs inside rejected identifiers
+    and pp-numbers and report each character with its removal fix-it (#1447
+    C8 item 8). Directive lines, generated pastes and `-E` keep raw boundaries;
+    skipped groups suppress these recovery errors. The sparse raw-error
+    records retain recovered spelling extents after token columns are released.
+    The `identifier-ucns` driver catalog checks continued semantic errors,
+    direct-path fallback, 64-byte preparation windows and preserved outputs;
+    `test-carets` compares complete diagnostics, ranges and fix-its with Clang;
   - `#embed`: its data, parameters, errors and files, and where `-E` prints it;
   - `-E`'s output modes (#1380): `-C`'s comments where clang keeps them and the
     semantics they change, `-CC`'s in replacement lists and arguments, `-dD`'s

@@ -6618,7 +6618,21 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 .token = report->note_token < count ? parse_source_index(&parser->tokens, report->note_token) : 0,
                                 .message = "previous declaration is here",
                             };
-                            if ((report->detail & BUSTER_CHECK_CONVENTION_NO_CALLER_SAVED) != 0)
+                            if ((report->detail & BUSTER_CHECK_CONVENTION_REGPARM) != 0)
+                            {
+                                const uint32_t before = report->detail >> 8 & 0xffu;
+                                if (before != 0)
+                                {
+                                    snprintf(previous_text, sizeof(previous_text), "with the regparm(%u) attribute", before);
+                                }
+                                else
+                                {
+                                    snprintf(previous_text, sizeof(previous_text), "without the regparm attribute");
+                                }
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, report->note_token < count ? 1u : 0u,
+                                                            "function declared with regparm(%u) attribute was previously declared %s", report->detail & 0xffu, previous_text);
+                            }
+                            else if ((report->detail & BUSTER_CHECK_CONVENTION_NO_CALLER_SAVED) != 0)
                             {
                                 // no_caller_saved_registers added by a redeclaration, clang's err_function_attribute_mismatch, the
                                 // attribute named as clang prints it: a C23 one's with its gnu scope.
@@ -16473,6 +16487,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         fprintf(stderr, "warning: --attested-memo keeps no memo: the compiler's build can't be identified\n");
     }
     options.diagnose_fortify = emit_object || link;
+    options.recover_identifier_ucns = !options.assembly;
     options.published_unused_only = (emit_object || link) && !dump && !dump_static && attested_memo == NULL && attested != CHECK_ATTESTED_MODE_VERIFY;
     options.statement_controls = (emit_object || link) && !scalar && !dump && !dump_static &&
                                  !node_window && !node_window_constants && !source_rows;

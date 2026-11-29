@@ -1251,7 +1251,8 @@ static uint32_t pp_relex_end(uint32_t refine_flags, const PPFileData* data, uint
         uint8_t* kinds = arena_push(scratch.arena, capacity, 64);
         uint32_t* starts = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
         uint32_t* ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
-        const int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(data->bytes + from, length, kinds, starts, ends, refine_flags) : 0;
+        const int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(data->bytes + from, length, kinds, starts, ends,
+                                                                                       refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) : 0;
         inside = count > 0 && pp_is_unterminated_comment(data->bytes + from, kinds[count - 1], starts[count - 1]);
         from = inside ? pp_skip_comment(&lexer, from + starts[count - 1]) : from;
         result = inside ? pp_line_end(&lexer, from) : result;
@@ -3076,6 +3077,42 @@ static __attribute__((noinline, cold)) void pp_diagnose_ucn(Preprocessor* pp, co
     }
 }
 
+// A decoded UCN retained inside an identifier or pp-number by semantic recovery (#1447), with its entire spelling
+// removed by Clang's fix-it. File preparation keeps its byte range; skipped groups and raw directives never call it.
+static __attribute__((noinline, cold)) void pp_diagnose_identifier_ucn(Preprocessor* pp, const PPFileData* data, uint32_t offset, uint32_t location)
+{
+    const ScalarLexer lexer = pp_file_lexer(pp->refine_flags, data);
+    uint64_t end = offset;
+    uint32_t value = 0;
+    if (read_ucn(&lexer, offset, &end, &value))
+    {
+        const uint32_t saved_ranges = pp->diagnostic_range_count;
+        const uint32_t saved_fixits = pp->diagnostic_fixit_count;
+        const uint32_t length = (uint32_t)(end - offset);
+        // read_ucn returns physical byte offsets, including splices. Spelling-offset ranges skip those bytes again
+        // and would highlight the following identifier character on the last physical line.
+        const PPDiagnosticRange range = { .begin = location, .end = location + length - 1, .end_length = 1 };
+        if (saved_ranges < BUSTER_PP_DIAGNOSTIC_RANGES)
+        {
+            pp->diagnostic_ranges[pp->diagnostic_range_count++] = range;
+        }
+        if (saved_fixits < BUSTER_PP_DIAGNOSTIC_FIXITS)
+        {
+            // Clang's removal adjustment inserts one space when the remaining physical bytes would join ASCII
+            // identifier characters. A terminal UCN, a following UCN or a UTF-8 byte needs only the deletion.
+            const int32_t before = offset != 0 ? data->bytes[offset - 1] : 0;
+            const int32_t after = end < data->length ? data->bytes[end] : 0;
+            const bool dollars = !pp_dollar_punctuation(&pp->options);
+            const bool separate = (is_ascii_identifier_continue(before) || (dollars && before == '$')) &&
+                                  (is_ascii_identifier_continue(after) || (dollars && after == '$'));
+            pp->diagnostic_fixits[pp->diagnostic_fixit_count++] = (PPDiagnosticFixIt){ .range = range, .text = separate ? " " : "" };
+        }
+        pp_diagnose(pp, PP_SEVERITY_ERROR, location, "character <U+%04X> not allowed in an identifier", value);
+        pp->diagnostic_range_count = saved_ranges;
+        pp->diagnostic_fixit_count = saved_fixits;
+    }
+}
+
 // The diagnostics of a named UCN that starts a token (BUSTER_PP_NAMED_UCN_ERROR), whose backslash is byte `offset` of
 // `data`, at `base`: as clang's tryReadNamedUCN, a name that isn't exactly Unicode's is an error at the name, with a note
 // where it is one loosely, whose character clang reads it as; then as tryReadUCN, that character (or the exact name's)
@@ -3187,7 +3224,7 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
             }
             // A UCN's -Wunicode warning is at its token's start, the first of any line splices before its backslash, where clang's
             // lexer starts the token (#1447).
-            const bool spliced = error.kind >= BUSTER_PP_NAMED_UCN_INCOMPLETE && error.kind <= BUSTER_PP_UCN_ERROR;
+            const bool spliced = error.kind >= BUSTER_PP_NAMED_UCN_INCOMPLETE && error.kind <= BUSTER_PP_IDENTIFIER_UCN_ERROR;
             const uint32_t offset = spliced ? pp_start_with_splices(data->bytes, error.offset, (pp->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0) : error.offset;
             const uint32_t location = pp->ranges[context->range].base + offset;
             switch (error.kind)
@@ -3246,6 +3283,9 @@ static __attribute__((noinline, cold)) void pp_read_raw_errors_slow(Preprocessor
                 }
                 case BUSTER_PP_UCN_ERROR:
                     pp_diagnose_ucn(pp, data, error.offset, location);
+                    break;
+                case BUSTER_PP_IDENTIFIER_UCN_ERROR:
+                    pp_diagnose_identifier_ucn(pp, data, offset, location);
                     break;
                 case C_RAW_STRING_OK:
                     break;
@@ -3909,7 +3949,7 @@ BUSTER_INLINE bool pp_paste_with(Preprocessor* pp, PPToken left, PPToken right, 
             uint32_t* starts = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
             uint32_t* ends = arena_push_array(scratch.arena, capacity, sizeof(uint32_t), 64);
             // Where '$' is punctuation (pp_dollar_punctuation), `$ ## x` gives two tokens.
-            const uint32_t flags = pp->refine_flags | (pp_dollar_punctuation(&pp->options) ? C_TOKENIZER_NO_DOLLARS : 0);
+            const uint32_t flags = (pp->refine_flags & ~C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) | (pp_dollar_punctuation(&pp->options) ? C_TOKENIZER_NO_DOLLARS : 0);
             const int64_t count = kinds != 0 && starts != 0 && ends != 0 ? c_tokenize_scalar(joined, length, kinds, starts, ends, flags) : -1;
             // A prefixed literal the mode doesn't have lexes as two tokens (pp_split_kinds).
             valid = count == 1 && starts[0] == 0 && ends[0] == length && !pp_splits_kind(pp->split_kinds, kinds[0]) &&

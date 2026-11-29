@@ -145,7 +145,8 @@ static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, ui
         uint32_t code_point;
         if (c == '\\' && read_ucn_after_backslash(&lexer, p + size, &ucn_end, &code_point, p == start) && code_point != 0)
         {
-            result += refine_encode_utf8(code_point, out + result);
+            // Semantic recovery retains an out-of-range UCN in the token, but Clang's identifier key omits its value.
+            result += code_point <= 0x10FFFF ? refine_encode_utf8(code_point, out + result) : 0;
             p = ucn_end;
         }
         else
@@ -225,6 +226,7 @@ static __attribute__((unused)) uint32_t refine_identifier_end(const uint8_t* sou
         .length = length,
         .trigraphs = (flags & C_TOKENIZER_TRIGRAPHS) != 0,
         .cplusplus = (flags & C_TOKENIZER_CPLUSPLUS) != 0,
+        .recover_identifier_ucns = (flags & C_TOKENIZER_RECOVER_IDENTIFIER_UCNS) != 0,
     };
     uint64_t size;
     uint64_t char_start;
