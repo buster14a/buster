@@ -991,6 +991,9 @@ static const RefineFixture refine_fixtures[] = {
     { "\xC3\xA9t\xC3\xA9 \\u00e9t\\u00E9 \\U000000e9t\\u{e9}", 0, -1, false, 1, 2 },
     { "caf\\u00\\\ne9 caf\xC3\xA9", 0, -1, false, 0, 1 },
     { "x?" "?/u00e9 x\xC3\xA9", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
+    // A splice can precede the UCN's translated backslash and split its hexadecimal digits.
+    { "a\\\r\n\\u0\\\n0E9z a\xC3\xA9z", 0, -1, false, 0, 1 },
+    { "a?" "?/\n\r?" "?/U0001?" "?/\r\n0400z a\xF0\x90\x90\x80z", C_TOKENIZER_TRIGRAPHS, -1, false, 0, 1 },
     // A named UCN is its character (#1447), its line splices removed: the identifier that another spelling of its character
     // makes (\u, \U or UTF-8), by a name, an alias or a name made by rule; where it starts the identifier, its name spelled
     // loosely too (two spaces), as clang recovers from it after its error.

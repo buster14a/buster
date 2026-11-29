@@ -1240,16 +1240,10 @@ static inline bool read_ucn_name(const ScalarLexer* lexer, uint64_t position, ui
     return read_ucn_name_body(lexer, p + size, kind == 'N', name, capacity, length, start, end);
 }
 
-// clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
-// false if there is none. Otherwise `end` is past it and `code_point` is its code point, or 0 if C doesn't allow it
-// outside of literals (clang still treats the whole UCN as one character then). A named one's name is Unicode's exactly
-// (unicode_name_strict) or, with `loose` (a token's first character, which clang reads diagnosing it), loosely; any
-// other is 0.
-static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point, bool loose)
+// Read a universal character name after its translated opening backslash.
+static bool read_ucn_after_backslash(const ScalarLexer* lexer, uint64_t p, uint64_t* end, uint32_t* code_point, bool loose)
 {
     uint64_t size;
-    peek_char(lexer, position, &size);
-    uint64_t p = position + size;
     int32_t kind = peek_char(lexer, p, &size);
     p += size;
 
@@ -1315,6 +1309,18 @@ static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* e
         }
     }
     return result;
+}
+
+// clang's tryReadUCN: reads the universal character name whose backslash `get_char` returns at `position`. Returns
+// false if there is none. Otherwise `end` is past it and `code_point` is its code point, or 0 if C doesn't allow it
+// outside of literals (clang still treats the whole UCN as one character then). A named one's name is Unicode's exactly
+// (unicode_name_strict) or, with `loose` (a token's first character, which clang reads diagnosing it), loosely; any
+// other is 0.
+static bool read_ucn_by(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point, bool loose)
+{
+    uint64_t size;
+    peek_char(lexer, position, &size);
+    return read_ucn_after_backslash(lexer, position + size, end, code_point, loose);
 }
 
 static bool read_ucn(const ScalarLexer* lexer, uint64_t position, uint64_t* end, uint32_t* code_point)

@@ -143,7 +143,7 @@ static uint32_t refine_identifier_key(const uint8_t* source, uint64_t length, ui
         const int32_t c = get_char(&lexer, p, &size, &char_start);
         uint64_t ucn_end;
         uint32_t code_point;
-        if (c == '\\' && read_ucn_by(&lexer, p, &ucn_end, &code_point, p == start) && code_point != 0)
+        if (c == '\\' && read_ucn_after_backslash(&lexer, p + size, &ucn_end, &code_point, p == start) && code_point != 0)
         {
             result += refine_encode_utf8(code_point, out + result);
             p = ucn_end;
@@ -287,6 +287,25 @@ static IdentId refine_intern_identifier(InternTable* table, const uint8_t* sourc
         const uint64_t special = refine_identifier_specials(bytes, trigraphs);
         if (special != 0)
         {
+            if (span <= 64 && (!trigraphs || _mm512_mask_cmpeq_epi8_mask(special, bytes, _mm512_set1_epi8('\\')) == special))
+            {
+                const uint64_t live = _bzhi_u64(UINT64_MAX, span);
+                const uint64_t lf = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\n'));
+                const uint64_t cr = _mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\r'));
+                const uint64_t paired = (cr & (lf >> 1)) | (lf & (cr >> 1));
+                // Every splice must end before another byte of this token, including CRLF and LFCR.
+                const uint64_t complete = ((lf | cr) & ~paired & (live >> 1)) | (paired & (live >> 2));
+                if ((special & ~(complete >> 1)) == 0)
+                {
+                    const uint64_t line = special << 1;
+                    const uint64_t keep = live & ~(special | line | ((line & paired) << 1));
+                    const __m512i spelling = _mm512_maskz_compress_epi8(keep, bytes);
+                    uint8_t key[64];
+                    _mm512_storeu_si512(key, spelling);
+                    const uint32_t size = (uint32_t)__builtin_popcountll(keep);
+                    return intern_find_or_add_hashed(table, key, size, intern_hash_vector(spelling, size));
+                }
+            }
             prefix += (uint32_t)__builtin_ctzll(special);
             break;
         }
