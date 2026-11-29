@@ -945,6 +945,70 @@ static uint32_t tape_cc_record_tag(TapeCC* cc, uint32_t tag, bool is_union, bool
     return type;
 }
 
+// A specifier list that is one keyword or one typedef's name, with a token after it that continues no list: `int x`,
+// `Vdbe *p`, `void f(`, which most declarations and parameters are. Its type is read from a table or from the name's
+// binding, without the list's loop: the loop's exit is a jump the predictor can't know (one a declaration).
+static const uint32_t tape_spec_single_types[10] = {
+    [TAPE_KW_VOID - TAPE_KW_VOID] = BUSTER_TAPE_T_VOID,
+    [TAPE_KW_CHAR - TAPE_KW_VOID] = BUSTER_TAPE_T_CHAR,
+    [TAPE_KW_SHORT - TAPE_KW_VOID] = BUSTER_TAPE_TYPE(TAPE_BASIC_SHORT),
+    [TAPE_KW_INT - TAPE_KW_VOID] = BUSTER_TAPE_T_INT,
+    [TAPE_KW_LONG - TAPE_KW_VOID] = BUSTER_TAPE_T_LONG,
+    [TAPE_KW_FLOAT - TAPE_KW_VOID] = BUSTER_TAPE_T_FLOAT,
+    [TAPE_KW_DOUBLE - TAPE_KW_VOID] = BUSTER_TAPE_T_DOUBLE,
+    [TAPE_KW_SIGNED - TAPE_KW_VOID] = BUSTER_TAPE_T_INT,
+    [TAPE_KW_UNSIGNED - TAPE_KW_VOID] = BUSTER_TAPE_T_UINT,
+    [TAPE_KW_BOOL - TAPE_KW_VOID] = BUSTER_TAPE_T_BOOL,
+};
+
+static const uint16_t tape_spec_single_bits[10] = {
+    [TAPE_KW_VOID - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_VOID,
+    [TAPE_KW_CHAR - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_CHAR,
+    [TAPE_KW_SHORT - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_SHORT,
+    [TAPE_KW_INT - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_INT,
+    [TAPE_KW_LONG - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_LONG,
+    [TAPE_KW_FLOAT - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_FLOAT,
+    [TAPE_KW_DOUBLE - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_DOUBLE,
+    [TAPE_KW_SIGNED - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_SIGNED,
+    [TAPE_KW_UNSIGNED - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_UNSIGNED,
+    [TAPE_KW_BOOL - TAPE_KW_VOID] = BUSTER_TAPE_SPEC_BOOL,
+};
+
+// The kinds tape_cc_spec_token takes are TAPE_KW_VOID to TAPE_KW_EXTENSION, and the ten above come first.
+_Static_assert(TAPE_KW_BOOL - TAPE_KW_VOID == 9 && TAPE_KW_CHAR == TAPE_KW_VOID + 1 && TAPE_KW_UNSIGNED == TAPE_KW_BOOL - 1, "the single-keyword tables are indexed from TAPE_KW_VOID");
+_Static_assert(TAPE_KW_ATOMIC > TAPE_KW_BOOL && TAPE_KW_ATOMIC < TAPE_KW_EXTENSION && TAPE_KW_STRUCT < TAPE_KW_EXTENSION && TAPE_KW_ATTRIBUTE < TAPE_KW_EXTENSION && TAPE_KW_REGISTER < TAPE_KW_EXTENSION &&
+               TAPE_KW_THREAD_LOCAL < TAPE_KW_EXTENSION && TAPE_KW_ALIGNAS < TAPE_KW_EXTENSION && TAPE_KW_TYPEDEF > TAPE_KW_VOID && TAPE_KW_INT128 > TAPE_KW_VOID && TAPE_KW_STATIC_ASSERT > TAPE_KW_EXTENSION,
+               "a specifier's kind is between TAPE_KW_VOID and TAPE_KW_EXTENSION");
+
+static inline bool tape_cc_specifiers_single(TapeCC* cc, TapeSpec* spec)
+{
+    const uint32_t k0 = tape_cc_peek(cc, 0);
+    const uint32_t k1 = tape_cc_peek(cc, 1);
+    uint32_t type = 0;
+    uint32_t bits = 0;
+    if (k0 == TAPE_IDENT)
+    {
+        const TapeValue* const binding = cc->bindings + cc->data[cc->pos];
+        type = binding->type;
+        bits = binding->kind == TAPE_VALUE_TYPEDEF ? BUSTER_TAPE_SPEC_OTHER : 0u;
+    }
+    else if (k0 - TAPE_KW_VOID <= (uint32_t)(TAPE_KW_BOOL - TAPE_KW_VOID))
+    {
+        type = tape_spec_single_types[k0 - TAPE_KW_VOID];
+        bits = tape_spec_single_bits[k0 - TAPE_KW_VOID];
+    }
+    const bool single = bits != 0 && k1 - TAPE_KW_VOID > (uint32_t)(TAPE_KW_EXTENSION - TAPE_KW_VOID);
+    if (single)
+    {
+        memset(spec, 0, sizeof(*spec));
+        spec->type = type;
+        spec->bits = bits;
+        spec->any = 1;
+        cc->pos += 1;
+    }
+    return single;
+}
+
 // Specifiers that define nothing: keywords, typedef names, and records and enums by their tags. The run stops at
 // their end (false) or at an attribute list (true), which its caller reads before it runs again; `spec->tag_keyword`
 // carries a record's or an enum's keyword across that stop.
@@ -1019,7 +1083,7 @@ static inline bool tape_cc_specifiers_end(TapeCC* cc, TapeSpec* spec)
     return spec->any != 0;
 }
 
-static bool tape_cc_specifiers_basic(TapeCC* cc, TapeSpec* spec)
+static __attribute__((noinline)) bool tape_cc_specifiers_list(TapeCC* cc, TapeSpec* spec)
 {
     memset(spec, 0, sizeof(*spec));
     while (tape_cc_specifiers_run(cc, spec))
@@ -1036,6 +1100,11 @@ static bool tape_cc_specifiers_basic(TapeCC* cc, TapeSpec* spec)
         }
     }
     return tape_cc_specifiers_end(cc, spec);
+}
+
+static inline bool tape_cc_specifiers_basic(TapeCC* cc, TapeSpec* spec)
+{
+    return tape_cc_specifiers_single(cc, spec) || tape_cc_specifiers_list(cc, spec);
 }
 
 // The same inside a type's constant, where an attribute bails: an attribute's own constant would come back here.

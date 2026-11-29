@@ -1002,7 +1002,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         tape_cc_expect(cc, TAPE_SEMI, "expected ; after _Static_assert");
         return true;
     }
-    if (!tape_cc_specifiers(cc, &spec))
+    if (!tape_cc_specifiers_single(cc, &spec) && !tape_cc_specifiers(cc, &spec))
     {
         return false;
     }
