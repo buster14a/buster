@@ -119,9 +119,17 @@ static bool ir_licm_test_chain(Arena* arena, IrFunction* f, IrOptimizeTest* test
 }
 
 // Folds a result of LICM's per-loop walk into test-ir-licm's digest (IrOptimizeTest.licm_digest): the moved function and
-// the counts the motion reports.
-static void ir_licm_test_fold(IrOptimizeTest* test, const IrLicmResult* result)
+// the counts the motion reports. A function where values moved verifies whole, with a CFG and a dominator tree of its
+// own (ir_optimize_verify_result): the motion checks only its moved values' operands (ir_licm_place, #2831). Its
+// scratch comes from `output` and `scratch`, which it leaves as they were.
+static void ir_licm_test_fold(IrOptimizeTest* test, const IrLicmResult* result, Arena* output, Arena* scratch)
 {
+    const uint64_t om = output->length;
+    const uint64_t sm = scratch->length;
+    const IrCheck verified = result->moved != 0 ? ir_optimize_verify_result(&result->function, output, scratch) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
+    ir_optimize_test_expect(test, verified.error == IR_OK, "LICM's moved function verifies whole");
+    arena_pop_to(output, om);
+    arena_pop_to(scratch, sm);
     ir_optimize_test_fold_function(&test->licm_digest, &result->function);
     ir_optimize_test_fold(&test->licm_digest, result->moved);
     ir_optimize_test_fold(&test->licm_digest, result->eligible_loops);
@@ -142,7 +150,7 @@ static void ir_licm_test_fixture(IrOptimizeTest* test, const IrFunction* f, Aren
     if (ac.error == IR_OK)
     {
         ir_optimize_test_expect(test, a.moved == expected_moved, "LICM's per-loop walk moves the expected count");
-        ir_licm_test_fold(test, &a);
+        ir_licm_test_fold(test, &a, output, scratch);
         for (uint32_t trial = 0; trial < 18; trial += 1)
         {
             const uint64_t parameter = trial == 17 ? UINT64_MAX : trial;
@@ -162,7 +170,7 @@ static void ir_licm_test_fixture(IrOptimizeTest* test, const IrFunction* f, Aren
                                 ir_optimize_test_equal(f, &restricted.function), "LICM's vector-only policy skips loops without vector values and writes nothing");
     if (rc.error == IR_OK)
     {
-        ir_licm_test_fold(test, &restricted);
+        ir_licm_test_fold(test, &restricted, output, scratch);
     }
     arena_pop_to(output, om);
 }
@@ -187,7 +195,7 @@ static void ir_licm_test_pressure_chain(IrOptimizeTest* test, const IrFunction* 
                             "LICM's pressure policy returns a loop that moves nothing as it was, unwritten");
     if (check.error == IR_OK)
     {
-        ir_licm_test_fold(test, &result);
+        ir_licm_test_fold(test, &result, output, scratch);
     }
     for (uint32_t trial = 0; check.error == IR_OK && trial < 6; trial += 1)
     {
@@ -298,7 +306,7 @@ static void ir_licm_test_ir(IrOptimizeTest* test)
                     ir_optimize_test_expect(test, check.error == IR_OK && result.function.block_offsets[1] == 7 && result.function.op[4] == IR_MUL && result.function.op[5] == IR_ADD, "LICM appends invariant chain before preheader terminator in dependency order");
                     if (check.error == IR_OK)
                     {
-                        ir_licm_test_fold(test, &result);
+                        ir_licm_test_fold(test, &result, &vector, &scratch);
                     }
                     arena_pop_to(&vector, 0);
                     // No dedicated preheader: the former predecessor also exits directly.
@@ -329,7 +337,7 @@ static void ir_licm_test_ir(IrOptimizeTest* test)
             ir_optimize_test_expect(test, check.error == IR_OK && result.eligible_loops == 2 && result.function.block_offsets[1] == 7, "LICM inner invariants can move again through outer preheader");
             if (check.error == IR_OK)
             {
-                ir_licm_test_fold(test, &result);
+                ir_licm_test_fold(test, &result, &vector, &scratch);
             }
             arena_pop_to(&vector, 0);
             const uint64_t sm = scratch.length;
@@ -374,7 +382,7 @@ static void ir_licm_test_ir(IrOptimizeTest* test)
         ir_optimize_test_expect(test, check.error == IR_OK && result.moved == 0 && result.function.instruction_count == 0, "LICM empty function");
         if (check.error == IR_OK)
         {
-            ir_licm_test_fold(test, &result);
+            ir_licm_test_fold(test, &result, &vector, &scratch);
         }
     }
     arena_release(&scratch);
@@ -427,7 +435,7 @@ static void ir_licm_test_progress(IrOptimizeTest* test)
                                         "LICM's per-loop walk moves a long loop's invariant values and visits each of its instructions once");
                 if (wc.error == IR_OK)
                 {
-                    ir_licm_test_fold(test, &walked);
+                    ir_licm_test_fold(test, &walked, &output, &scratch);
                     for (uint32_t trial = 0; trial < 3; trial += 1)
                     {
                         const uint64_t parameter = trial == 2 ? UINT64_MAX : trial * 7;
@@ -460,7 +468,7 @@ static void ir_licm_test_vectors(IrOptimizeTest* test, const IrFunction* f, Aren
     if (check.error == IR_OK)
     {
         ir_optimize_test_simd_semantics(test, f, &result.function, scratch);
-        ir_licm_test_fold(test, &result);
+        ir_licm_test_fold(test, &result, output, scratch);
     }
 }
 
@@ -752,7 +760,7 @@ static void ir_licm_test_simd(IrOptimizeTest* test)
             }
             ir_optimize_test_expect(test, floating_inside == 2, "LICM keeps both floating environment effects inside the loop");
             ir_optimize_test_simd_semantics(test, &f, out, &scratch);
-            ir_licm_test_fold(test, &moved);
+            ir_licm_test_fold(test, &moved, &vector, &scratch);
         }
         // The restricted policy moves the same five vector values; the scalar addition depends on the loop's phi and stays.
         ir_licm_test_vectors(test, &f, &vector, &scratch, 5);
@@ -764,7 +772,7 @@ static void ir_licm_test_simd(IrOptimizeTest* test)
         ir_optimize_test_expect(test, tainted.error == IR_OK && result.moved == 0, "LICM keeps undef-tainted vector operations in their original blocks");
         if (tainted.error == IR_OK)
         {
-            ir_licm_test_fold(test, &result);
+            ir_licm_test_fold(test, &result, &vector, &scratch);
         }
     }
     arena_release(&input);
@@ -828,7 +836,7 @@ static void ir_licm_test_widths(IrOptimizeTest* test)
         }
         ir_optimize_test_expect(test, inside == 2, "LICM keeps the loop-variant insert and extract inside the loop");
         ir_optimize_test_simd_semantics(test, &f, out, &scratch);
-        ir_licm_test_fold(test, &moved);
+        ir_licm_test_fold(test, &moved, &vector, &scratch);
     }
     if (fixture)
     {
@@ -896,7 +904,7 @@ static void ir_licm_test_permute2(IrOptimizeTest* test)
             }
             if (check.error == IR_OK && path == 0)
             {
-                ir_licm_test_fold(test, &results[path]);
+                ir_licm_test_fold(test, &results[path], output, &scratch);
             }
         }
     }
@@ -1031,6 +1039,78 @@ static void ir_licm_test_screen(IrOptimizeTest* test)
     arena_release(&scratch);
 }
 
+// ir_licm_place's renumbering (#2831) where the loop's body comes before its header and its preheader in the blocks' order:
+// the product moves forward, past the header, so every instruction between it and the preheader's terminator moves one
+// place back, the header's phis among them, and so do the values their pairs read in the extra array, while the return
+// after the range reads a phi by its new index. Under every policy that moves it, the result's blocks are as expected,
+// the product sits before the preheader's branch, the phis' pairs read the moved instructions' new indices, and the
+// interpreter's returns are the input's.
+static void ir_licm_test_shifted(IrOptimizeTest* test)
+{
+    static const char text[] = "function (i64) -> i64 {\n"
+                               "b0:\n"
+                               "  %0 = param.i64 0\n"
+                               "  %1 = const.i64 0x00000000000000000000000000000000\n"
+                               "  %2 = const.i64 0x00000000000000000000000000000001\n"
+                               "  %3 = const.i64 0x00000000000000000000000000000008\n"
+                               "  %4 = br.void b3\n"
+                               "b1:\n"
+                               "  %5 = mul.i64 %0, %0\n"
+                               "  %6 = add.i64 %10, %5\n"
+                               "  %7 = add.i64 %9, %2\n"
+                               "  %8 = br.void b2\n"
+                               "b2:\n"
+                               "  %9 = phi.i64 [%1, b3], [%7, b1]\n"
+                               "  %10 = phi.i64 [%1, b3], [%6, b1]\n"
+                               "  %11 = icmp.i1 %9, %3 lt\n"
+                               "  %12 = cbr.void %11, b1, b4\n"
+                               "b3:\n"
+                               "  %13 = br.void b2\n"
+                               "b4:\n"
+                               "  %14 = ret.void %10\n"
+                               "}\n";
+    Arena input = arena_reserve(UINT64_C(16) << 20);
+    Arena output = arena_reserve(UINT64_C(16) << 20);
+    Arena scratch = arena_reserve(UINT64_C(16) << 20);
+    IrFunction f = { 0 };
+    const bool ready = input.base != NULL && output.base != NULL && scratch.base != NULL;
+    const IrParseResult parsed = ready ? ir_parse((String8){ .pointer = (char*)text, .length = sizeof(text) - 1 }, &input, &scratch, &f) : (IrParseResult){ .error = IR_PARSE_END };
+    const bool fixture = parsed.error == IR_PARSE_OK && parsed.check.error == IR_OK;
+    ir_optimize_test_expect(test, fixture, "LICM's shifted-range fixture parses");
+    for (uint32_t policy = 0; fixture && policy < 2; policy += 1)
+    {
+        IrLicmOptions options = ir_licm_options();
+        options.pressure = policy == 1;
+        options.validated = policy == 1;
+        IrLicmResult result = { 0 };
+        const IrCheck check = ir_optimize_licm(&f, &output, &scratch, options, &result);
+        const IrFunction* out = &result.function;
+        static const uint32_t offsets[] = { 0, 5, 8, 12, 14, 15 };
+        bool placed = check.error == IR_OK && result.moved == 1 && memcmp(out->block_offsets, offsets, sizeof(offsets)) == 0 && out->op[12] == IR_MUL && out->a[12] == 0 &&
+                      out->op[13] == IR_BR && out->op[5] == IR_ADD && out->b[5] == 12 && out->a[5] == 9 && out->a[14] == 9;
+        // The header's phis, now 8 and 9, read the body's additions at 6 and 5 from b1 and the constant 1 from b3.
+        placed = placed && out->op[8] == IR_PHI && out->op[9] == IR_PHI && out->extra[out->a[8] + 3] == 6 && out->extra[out->a[9] + 3] == 5 &&
+                 out->extra[out->a[8] + 1] == 1 && out->extra[out->a[9] + 1] == 1;
+        ir_optimize_test_expect(test, placed, "LICM renumbers the instructions and phi pairs between a moved value and a later preheader");
+        if (check.error == IR_OK)
+        {
+            ir_licm_test_fold(test, &result, &output, &scratch);
+        }
+        for (uint32_t trial = 0; check.error == IR_OK && trial < 6; trial += 1)
+        {
+            const uint64_t parameter = trial == 5 ? UINT64_MAX : trial * 3;
+            const IrOptimizeExecution before = ir_optimize_test_execute(&f, &scratch, parameter, trial & 1);
+            const IrOptimizeExecution after = ir_optimize_test_execute(out, &scratch, parameter, trial & 1);
+            ir_optimize_test_expect(test, before.status != 4 && before.status == after.status && before.value == after.value && before.effects == after.effects,
+                                    "LICM keeps the shifted-range fixture's returns");
+        }
+        arena_pop_to(&output, 0);
+    }
+    arena_release(&input);
+    arena_release(&output);
+    arena_release(&scratch);
+}
+
 static __attribute__((unused)) int run_ir_licm_tests(int argc, char** argv)
 {
     IrOptimizeTest test = {
@@ -1066,6 +1146,7 @@ static __attribute__((unused)) int run_ir_licm_tests(int argc, char** argv)
         ir_licm_test_widths(&test);
         ir_licm_test_permute2(&test);
         ir_licm_test_screen(&test);
+        ir_licm_test_shifted(&test);
         // The digest of the walk's results, with the default seed, which generates the random fixtures.
         if (seed == BUSTER_IR_OPTIMIZE_TEST_SEED)
         {
