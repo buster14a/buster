@@ -3132,25 +3132,39 @@ static __attribute__((noinline)) uint64_t fast_scan_blocks(FastScan* scan, const
             const uint64_t after_spliced_return = ((carriage & after_backslash) << 1) | (uint64_t)(b != 0 && p[-1] == '\r' && (b * 64u > 1u) && p[-2] == '\\');
             // ... or a "*/" that shares its '*' with the "/*" whose '/' is the last byte of the block before.
             uint64_t conflict = c.conflict | (((rare_state / BUSTER_FSCAN_OPEN_TOP) & 1u) & c.close_stars);
-            // A block with no quote, apostrophe or backslash outside its block comments, no "//" and nothing open
-            // from the block before: its rare bytes are '#' (most of the rare blocks are a directive line's), and
-            // neither the escapes nor the literals' parities have anything to say.
-            if (((quote | apostrophe | backslash) & ~c.in_block) == 0 && (c.line_opens | conflict | (rare_state & ~(uint64_t)BUSTER_FSCAN_OPEN_TOP)) == 0)
+            // A block with no apostrophe or backslash outside its block comments, no "//" and nothing open from the
+            // block before: its rare bytes are '#' (most of the rare blocks are a directive line's) and quotes (half
+            // of the others in sqlite3.c). Nothing is escaped and no line comment or character constant stands in
+            // it: the strings are the quotes' parity, and the checks are theirs (a comment's start or a newline
+            // inside one). A block that fails one goes on below, where the same check sends it to the byte machine.
+            if (((apostrophe | backslash) & ~c.in_block) == 0 && (c.line_opens | conflict | (rare_state & ~(uint64_t)BUSTER_FSCAN_OPEN_TOP)) == 0)
             {
-                uint64_t* const m = fast_scan_words(scan, b);
-                const uint64_t hashes = hash & ~c.in_block;
-                m[0] = c.in_block;
-                m[1] = 0;
-                if (hashes != 0)
+                const uint64_t quotes = quote & ~c.in_block;
+                const uint64_t in_string = fast_prefix_parity(quotes);
+                if (((c.real_opens | newline) & in_string) == 0)
                 {
-                    fast_scan_directives(scan, text, b, v, hashes, c.in_block, newline, newline & ~c.in_block & (after_backslash | after_spliced_return), 0);
+                    uint64_t* const m = fast_scan_words(scan, b);
+                    const uint64_t hashes = hash & ~c.in_block & ~in_string;
+                    m[0] = c.in_block;
+                    m[1] = in_string ^ quotes;
+                    // A quote that opens a string after an 'R' may open a raw string literal (#3600).
+                    uint64_t raw_candidates = raw_strings != 0 ? quotes & in_string & ((_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) << 1) | (uint64_t)(b != 0 && p[-1] == 'R')) : 0u;
+                    while (__builtin_expect(raw_candidates != 0, 0))
+                    {
+                        scan->leave |= fast_raw_string_before(text, p + __builtin_ctzll(raw_candidates), raw_strings) ? BUSTER_FSCAN_LEAVE_RAW : 0u;
+                        raw_candidates &= raw_candidates - 1u;
+                    }
+                    if (hashes != 0)
+                    {
+                        fast_scan_directives(scan, text, b, v, hashes, c.in_block, newline, newline & ~c.in_block & (after_backslash | after_spliced_return), 0);
+                    }
+                    in_block_carry = c.block_out;
+                    close_pending = c.close_stars >> 63;
+                    rare_state = ((c.real_opens >> 63) * BUSTER_FSCAN_OPEN_TOP) | ((in_string >> 63) * BUSTER_FSCAN_STRING);
+                    b += 1u;
+                    stopped = scan->directive_count + 64u > BUSTER_FSCAN_DIRECTIVES;
+                    continue;
                 }
-                in_block_carry = c.block_out;
-                close_pending = c.close_stars >> 63;
-                rare_state = (c.real_opens >> 63) * BUSTER_FSCAN_OPEN_TOP;
-                b += 1u;
-                stopped = scan->directive_count + 64u > BUSTER_FSCAN_DIRECTIVES;
-                continue;
             }
 
             // Line comments: set at a "//" outside a block comment, reset at a newline.
