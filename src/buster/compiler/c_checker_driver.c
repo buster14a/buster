@@ -9992,6 +9992,27 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
                 errored_bodies += bodies[ranges[b].begin] != 0;
             }
         }
+        // A body that holds a known error has its fallthrough statements left out too (#1844): clang's analysis of a
+        // function, which gives a misplaced fallthrough's error, doesn't run after an error
+        // (check_input_fallthrough_placements), and a view's reading could find one misplaced where a part the view left
+        // out ended the fallthrough's block, as an erroneous call does (`(0, c)(); __attribute__((fallthrough)); x++;`,
+        // which the first reading takes as the call's own error, as clang does): an error of the view's own, which would
+        // end its round and leave the body's warnings out.
+        for (uint32_t token = 0; ready && edited && token < count; token += 1)
+        {
+            const bool statement = bodies[token] != 0 && mask[token] == 0 && edits[token] == CHECK_DRIVER_EDIT_KEEP &&
+                                   parser->tokens.kinds[token] == PARSE_KIND_SEMI;
+            const CheckInputAttributes* attributes = statement ? check_input_attributes_at(first_input, token) : NULL;
+            bool fallthrough = false;
+            for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+            {
+                fallthrough |= attributes->records[i].kind == CHECK_ATTRIBUTE_FALLTHROUGH;
+            }
+            if (fallthrough)
+            {
+                check_driver_rejected_edit(&editor, token);
+            }
+        }
         ready = ready && check_lazy_mask_valid(parser, mask);
         // The view, where an error's part is left out. Where its reading isn't valid (a statement expression's last
         // statement left out makes its value void) or the view can't be made, every error's body is left out instead, as
