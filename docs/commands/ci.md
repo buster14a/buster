@@ -1044,3 +1044,9 @@ preparation or capture reports incomplete coverage. Ordinary PRs and the merge
 queue use their existing correctness checks. The nightly ledger continues to
 record which jobs ran. Baseline promotion uses the explicit two-reference
 decision in the [paired reader guide](../performance/readers.md#input-identity-and-baseline-promotion).
+
+The [disabled integration-canary study](../performance/integration-canary.md)
+(#2042) adds an offline `paired canary` evaluator for frozen whole-suite
+calibration trials. Its result is informational only; it requests no hardware
+and changes no required check or nightly obligation. Native detection and
+capacity evidence remain outstanding.

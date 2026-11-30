@@ -143,6 +143,13 @@ It consumes a frozen sampling plan and a v1 benchmark manifest. The plan for
 the nightly and requested SQLite checker comparison is
 [`checker-sqlite.json`](../../tools/performance/plans/checker-sqlite.json).
 
+`paired canary EXPERIMENT.json CAMPAIGN.json` evaluates a disabled whole-suite
+feasibility experiment using these same verified comparisons. It binds exact
+integration identities, applies the family correction across sentinels, retains
+all fixed trial slots and costs, and reports false-alert/detection uncertainty.
+It enables no check and establishes no native acceptance. See the
+[integration-canary decision and input contract](integration-canary.md).
+
 ```sh
 build/performance/paired --self-test
 build/performance/paired report PLAN.json manifest.bmf.json > verdict.json
