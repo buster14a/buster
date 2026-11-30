@@ -187,6 +187,148 @@ static void ir_test_constant_lanes(IrTestTally* tally, Arena* memory, Arena* scr
     ir_test_expect(tally, scratch->length == scratch_mark, "constant lane verification retained scratch");
 }
 
+// #1379: the dominance check leaves a phi's incoming values and a call's operands to the exact check
+// (ir_check_operands), which a vector proof of them didn't pay for on sqlite3.c's --tier1 compile. A switch to ten
+// blocks, each defining an integer and a pointer and joining in a block with a phi of the ten integers, a call of
+// `count` arguments (an indirect one, through the entry's pointer, for an even count), and later values: each operand
+// planted with a value of another block, of the call itself or after it must be the error at its operand, with the
+// tree and, for the local rule, without it.
+static void ir_test_dominance_lanes(IrTestTally* tally, Arena* memory, Arena* scratch, uint32_t count)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const bool indirect = count % 2 == 0;
+    const uint32_t arms = 10;
+    const uint32_t join = 4 + 3 * arms;
+    const uint32_t call = join + 1;
+    const uint32_t switch_words = 1 + 2 * (arms - 1);
+    const uint32_t phi_words = 2 * arms;
+    const IrSizes sizes = {
+        .instruction_count = join + 5,
+        .block_count = arms + 2,
+        .extra_count = switch_words + phi_words + count,
+        .constant_count = arms - 1,
+        .call_count = 1,
+        .call_type_count = count,
+        .parameter_count = 2,
+    };
+    IrFunction function;
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    uint32_t* enter = BUSTER_ARENA_PUSH_ARRAY(memory, uint32_t, arms + 2);
+    uint32_t* leave = BUSTER_ARENA_PUSH_ARRAY(memory, uint32_t, arms + 2);
+    ir_test_expect(tally, created && enter != NULL && leave != NULL, "the dominance lanes fixture could not be created");
+    if (created && enter != NULL && leave != NULL)
+    {
+        function.result_type = IR_I64;
+        function.symbol_count = 2;
+        function.parameter_types[0] = IR_I64;
+        function.parameter_types[1] = IR_I64;
+        ir_test_instruction(&function, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 1, IR_PARAM, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 2, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, 3, IR_SWITCH, IR_VOID, 0, 0, arms - 1);
+        function.extra[0] = 1;
+        for (uint32_t k = 1; k < arms; k += 1)
+        {
+            function.constants[k - 1].low = k;
+            function.extra[1 + (k - 1) * 2] = k - 1;
+            function.extra[2 + (k - 1) * 2] = k + 1;
+        }
+        // Each arm's block defines its values and goes to the join; the tree is the entry's and its children's.
+        enter[0] = 0;
+        leave[0] = arms + 2;
+        for (uint32_t arm = 1; arm <= arms; arm += 1)
+        {
+            const uint32_t first = 4 + 3 * (arm - 1);
+            function.block_offsets[arm] = first;
+            ir_test_instruction(&function, first, IR_ADD, IR_I64, 0, 1, BUSTER_IR_NONE);
+            ir_test_instruction(&function, first + 1, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_test_instruction(&function, first + 2, IR_BR, IR_VOID, arms + 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            function.extra[switch_words + (arm - 1) * 2] = arm;
+            function.extra[switch_words + (arm - 1) * 2 + 1] = first;
+            enter[arm] = arm;
+            leave[arm] = arm + 1;
+        }
+        enter[arms + 1] = arms + 1;
+        leave[arms + 1] = arms + 2;
+        function.block_offsets[arms + 1] = join;
+        function.block_offsets[arms + 2] = join + 5;
+        ir_test_instruction(&function, join, IR_PHI, IR_I64, switch_words, arms, BUSTER_IR_NONE);
+        function.calls[0] = (IrCall){
+            .argument_first = switch_words + phi_words,
+            .argument_count = count,
+            .type_first = 0,
+            .parameter_count = count,
+            .result_type = IR_I64,
+        };
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            function.call_types[k] = IR_I64;
+            function.extra[switch_words + phi_words + k] = k % 3 == 2 ? join : k % 3;
+        }
+        if (indirect)
+        {
+            ir_test_instruction(&function, call, IR_CALL_INDIRECT, IR_I64, 2, 0, BUSTER_IR_NONE);
+        }
+        else
+        {
+            ir_test_instruction(&function, call, IR_CALL, IR_I64, 1, 0, BUSTER_IR_NONE);
+        }
+        ir_test_instruction(&function, join + 2, IR_ADD, IR_I64, 0, call, BUSTER_IR_NONE);
+        ir_test_instruction(&function, join + 3, IR_SYMBOL_ADDR, IR_PTR, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_instruction(&function, join + 4, IR_RET, IR_VOID, join + 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        const IrDominance tree = {
+            .enter = enter,
+            .leave = leave,
+            .block_count = arms + 2,
+        };
+        ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK && ir_verify(&function, scratch, NULL).error == IR_OK, "the dominance lanes fixture was refused");
+        // An indirect call's callee is its operand 0, before its arguments.
+        for (uint32_t kind = 0; indirect && kind < 2; kind += 1)
+        {
+            function.a[call] = kind == 0 ? 5 : join + 3;
+            const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+            const IrCheck without = ir_verify(&function, scratch, NULL);
+            ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == call && with_tree.detail == 0, "an indirect callee's dominance error was lost");
+            ir_test_expect(tally, kind == 0 ? without.error == IR_OK : without.error == IR_ERROR_DOMINANCE && without.instruction == call && without.detail == 0, "an indirect callee's local order was misjudged");
+            function.a[call] = 2;
+        }
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            uint32_t* argument = &function.extra[switch_words + phi_words + k];
+            const uint32_t saved = *argument;
+            // Another block's value: the tree's error alone. The call itself, and a value after it: either's.
+            const uint32_t planted[3] = { 4 + 3 * (k % arms), call, join + 2 };
+            for (uint32_t kind = 0; kind < 3; kind += 1)
+            {
+                *argument = planted[kind];
+                const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+                const IrCheck without = ir_verify(&function, scratch, NULL);
+                ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == call && with_tree.detail == 3 + k, "a call argument's dominance error was lost in some lane");
+                ir_test_expect(tally, kind == 0 ? without.error == IR_OK : without.error == IR_ERROR_DOMINANCE && without.instruction == call && without.detail == 3 + k,
+                               "a call argument's local order was misjudged in some lane");
+            }
+            *argument = saved;
+        }
+        for (uint32_t p = 0; p < arms; p += 1)
+        {
+            uint32_t* value = &function.extra[switch_words + p * 2 + 1];
+            const uint32_t saved = *value;
+            // Another arm's value doesn't dominate this arm's edge; the entry's does.
+            *value = 4 + 3 * ((p + 1) % arms);
+            const IrCheck with_tree = ir_verify(&function, scratch, &tree);
+            ir_test_expect(tally, with_tree.error == IR_ERROR_DOMINANCE && with_tree.instruction == join && with_tree.detail == 3 + p, "a phi's incoming dominance error was lost in some pair");
+            ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "a phi without a tree has no dominance rule");
+            *value = 1;
+            ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK, "a phi's incoming value from the entry was refused");
+            *value = saved;
+        }
+        ir_test_expect(tally, ir_verify(&function, scratch, &tree).error == IR_OK, "the dominance lanes fixture was restored");
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "dominance lane verification retained scratch");
+}
+
 // An asm body's result and named-label metadata survive verification (#2351). The malformed forms must fail before
 // a consumer reads absent columns or shifts by an invalid result-register index. These verdicts are outside the
 // original frozen corpus's digest.
@@ -2972,6 +3114,11 @@ static int run_ir_tests(int argc, char** argv)
             ir_test_operand_windows(&tally, &memory, &scratch);
             ir_test_asm_bodies(&tally, &memory, &scratch);
             ir_test_constant_lanes(&tally, &memory, &scratch);
+            const uint32_t argument_counts[] = { 1, 2, 15, 16, 17, 33 };
+            for (uint32_t k = 0; k < sizeof(argument_counts) / sizeof(argument_counts[0]); k += 1)
+            {
+                ir_test_dominance_lanes(&tally, &memory, &scratch, argument_counts[k]);
+            }
             bool preserved = scratch.length == 19;
             for (uint32_t byte = 0; byte < 19; byte += 1)
             {
