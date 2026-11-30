@@ -992,6 +992,9 @@ The fix is one line (every value leaves its registers before the branch, by the 
   **305 of them gave another result than clang's on `main`** (or crashed); none does now.
 - The suite's complete mode passes with all 34 objects and the five libraries the path's, and prints what clang's
   build prints (the random walks' dots apart).
+- SQLite with its own assertions on (`-DSQLITE_DEBUG`: `ALWAYS(X)` is `((X)?1:(assert(0),0))`, an `assert` in a
+  conditional's arm): the shell `main`'s path built crashed in three of the repository's four SQL scripts; now all
+  four print what clang's build of the same prints. One function of `sqlite3.c` changes, `updateAccumulator`.
 - Of the RAD Debugger's five units the fix changes that one function (its jump back lands after the spill now; the
   size is the same); musl's, Lua's and SQLite's objects and the corpus's are byte for byte the ones before.
 

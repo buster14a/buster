@@ -359,6 +359,11 @@ values, branches or calls: the complete mode turns every `lua_assert` on,
 which is glibc's `assert` inside expressions, and found the statement
 expression's branch that `test-tape`'s case is for. Give it a pipe for
 standard input (the script does): `files.lua` expects a seek on it to fail.
+The record's `sqdebug.sh` is the same kind of run on SQLite: `sqlite3.c` and
+its shell by `-c --tape` with `EXTRA=-DSQLITE_DEBUG` (SQLite's assertions,
+`ALWAYS` and `NEVER` among them, which put an `assert` in a conditional's
+arm), and the repository's `tests/sqlite` scripts by that shell against
+clang's build of the same.
 
 ## Measuring
 
