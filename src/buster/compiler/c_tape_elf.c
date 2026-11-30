@@ -91,6 +91,14 @@ struct TapeFunctionRange
 };
 
 #if BUSTER_TAPE_DWARF
+// An address of .debug_addr: a symbol and an offset from it.
+typedef struct TapeDebugAddress TapeDebugAddress;
+struct TapeDebugAddress
+{
+    uint32_t sym;              // TapeObjSym index
+    uint32_t offset;
+};
+
 // The unit's debug information as the file takes it (c_tape_dwarf.c makes it at the unit's end): each section's bytes
 // in the pieces they were written in, and the fields a linker fills.
 typedef struct TapeDebugSections TapeDebugSections;
@@ -107,7 +115,7 @@ struct TapeDebugSections
     uint32_t line_address;         // where the sequence's address is
     const uint8_t* addresses;      // .debug_addr: its header, a zero slot an address
     uint32_t addresses_size;
-    const TapeReloc* address_relocs; // each slot's symbol and offset: a section's own, or an object's (placed by the file's layout)
+    const TapeDebugAddress* address_relocs; // each slot's symbol and offset: a section's own, or an object's (placed by the file's layout)
     uint32_t address_count;
     const TapeReloc* thread_relocs;  // the thread-local objects' offsets: fields of .debug_info's third piece
     uint32_t thread_count;
@@ -752,12 +760,12 @@ static bool tape_object_finish(TapeCompiled* compiled)
             debug_line_relas[0] = (Elf64_Rela){ .r_offset = debug->line_address, .r_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[TAPE_SECTION_TEXT]], R_X86_64_64), .r_addend = 0 };
             for (uint32_t i = 0; i < debug->address_count; i += 1)
             {
-                const TapeReloc* const in = debug->address_relocs + i;
+                const TapeDebugAddress* const in = debug->address_relocs + i;
                 const TapeObjSym* const sym = syms + in->sym;
-                const bool own = (sym->flags & BUSTER_TAPE_SYM_SECTION) != 0 || in->type != R_X86_64_64 || (sym->flags & BUSTER_TAPE_SYM_DEFINED) == 0 || sym->section >= TAPE_SECTION_TDATA;
-                debug_addr_relas[i].r_offset = in->offset;
-                debug_addr_relas[i].r_info = ELF64_R_INFO((uint64_t)number[own ? in->sym : compiled->section_syms[sym->section]], in->type);
-                debug_addr_relas[i].r_addend = own ? in->addend : (int64_t)sym->value + in->addend;
+                const bool own = (sym->flags & BUSTER_TAPE_SYM_SECTION) != 0 || (sym->flags & BUSTER_TAPE_SYM_DEFINED) == 0 || sym->section >= TAPE_SECTION_TDATA;
+                debug_addr_relas[i].r_offset = 8u + (uint64_t)i * 8u;
+                debug_addr_relas[i].r_info = ELF64_R_INFO((uint64_t)number[own ? in->sym : compiled->section_syms[sym->section]], R_X86_64_64);
+                debug_addr_relas[i].r_addend = own ? (int64_t)in->offset : (int64_t)sym->value + in->offset;
             }
         }
     }

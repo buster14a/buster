@@ -344,7 +344,7 @@ static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
             cc->undo[cc->undo_count] = (TapeUndo){ .ident = ident | 0x80000000u, .tag = cc->tags[ident] };
 #if BUSTER_TAPE_DWARF
             // (The enum the tag named before goes with it: a tag's undo record has no value of its own.)
-            cc->undo[cc->undo_count].value.sym = cc->dwarf->tag_enums[ident];
+            cc->undo[cc->undo_count].value.sym = tape_dwarf_tag_enum(cc->dwarf, ident);
 #endif
             cc->undo_count += 1;
         }
@@ -355,7 +355,7 @@ static void tape_cc_bind_tag(TapeCC* cc, uint32_t ident, uint32_t type)
     }
     cc->tags[ident] = type;
 #if BUSTER_TAPE_DWARF
-    cc->dwarf->tag_enums[ident] = 0;
+    tape_dwarf_tag_enum_set(cc->dwarf, ident, 0);
 #endif
 }
 
@@ -370,7 +370,7 @@ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
         {
             cc->tags[undo->ident & 0x7fffffffu] = undo->tag;
 #if BUSTER_TAPE_DWARF
-            cc->dwarf->tag_enums[undo->ident & 0x7fffffffu] = undo->value.sym;
+            tape_dwarf_tag_enum_set(cc->dwarf, undo->ident & 0x7fffffffu, undo->value.sym);
 #endif
         }
         else
@@ -1264,7 +1264,7 @@ static bool tape_cc_specifiers_run(TapeCC* cc, TapeSpec* spec)
                 {
                     spec->type = cc->tags[tag] != 0 ? cc->tags[tag] : BUSTER_TAPE_T_INT;
 #if BUSTER_TAPE_DWARF
-                    spec->sugar = cc->tags[tag] != 0 ? cc->dwarf->tag_enums[tag] : 0u;
+                    spec->sugar = cc->tags[tag] != 0 ? tape_dwarf_tag_enum(cc->dwarf, tag) : 0u;
 #endif
                 }
                 spec->bits |= BUSTER_TAPE_SPEC_OTHER;
@@ -2846,7 +2846,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             }
             uint32_t type = tag != 0 && cc->tags[tag] != 0 ? cc->tags[tag] : BUSTER_TAPE_T_UINT;
 #if BUSTER_TAPE_DWARF
-            spec.sugar = tag != 0 && cc->tags[tag] != 0 ? cc->dwarf->tag_enums[tag] : 0u;
+            spec.sugar = tag != 0 && cc->tags[tag] != 0 ? tape_dwarf_tag_enum(cc->dwarf, tag) : 0u;
 #endif
             if (tape_cc_accept(cc, TAPE_LBRACE))
             {
@@ -2865,7 +2865,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 spec.sugar = (spec.sugar & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? spec.sugar : 0u;
                 if (tag != 0)
                 {
-                    cc->dwarf->tag_enums[tag] = spec.sugar;
+                    tape_dwarf_tag_enum_set(cc->dwarf, tag, spec.sugar);
                 }
 #endif
             }

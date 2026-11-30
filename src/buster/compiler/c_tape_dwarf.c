@@ -274,7 +274,7 @@ struct TapeDwarfFrame
 #define BUSTER_TAPE_DWARF_ENUMERATORS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_DWARF_FRAMES_MAX (UINT32_C(1) << 16)
 #define BUSTER_TAPE_DWARF_WAITING_MAX (UINT32_C(1) << 20)
-#define BUSTER_TAPE_DWARF_ROW_BATCH 4096u // rows held before they are encoded (16 bytes a row at most: far less than the margin)
+#define BUSTER_TAPE_DWARF_ROW_BATCH 1024u // rows held before they are encoded (16 bytes a row at most: far less than the margin)
 #define BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX (UINT32_C(1) << 16)
 #define BUSTER_TAPE_DWARF_SCOPES 1024u
 #define BUSTER_TAPE_DWARF_HEAD_MAX 16384u
@@ -319,7 +319,9 @@ struct TapeDwarf
     uint8_t* entry;
 
     // Types.
-    uint32_t* handle_dies;     // by type handle
+    uint32_t* handle_rows;     // by type: the row of handle_dies its handles' entries are in, or 0 while none is named
+    uint32_t* handle_dies;     // rows of sixteen, one a handle of the row's type (most types' handles are never named:
+    uint32_t handle_row_count; // a row a type would be many times the pages)
     uint32_t* sugar_dies;      // by sugar
     TapeSugar* sugars;         // index 0 is none
     uint32_t sugar_count;
@@ -331,6 +333,7 @@ struct TapeDwarf
     TapeDwarfEnumerator* enumerators;
     uint32_t enumerator_count;
     uint32_t* tag_enums;       // by identifier: the enum its tag names, or 0
+    uint64_t* tag_enum_bits;   // a bit an identifier: its tag has named an enum (the others' tag_enums are not looked at)
     uint32_t* ident_enums;     // by identifier: the enum it is an enumerator of, or 0
     uint32_t* inners;          // by type: an array's element or a function's result as spelled, or 0 for the handle's
     uint32_t* params;          // by parameter (TapeCC.params): the same
@@ -351,7 +354,7 @@ struct TapeDwarf
     uint32_t enum_open;        // the enum whose enumerators are being read
 
     // Addresses. And the thread-local objects' offsets in the thread's block, fields in the entries themselves.
-    TapeReloc* addresses;
+    TapeDebugAddress* addresses;
     uint32_t address_count;
     TapeReloc* thread_offsets;
     uint32_t thread_offset_count;
@@ -451,14 +454,14 @@ static inline uint8_t* tape_dwarf_declared(TapeDwarf* dw, uint8_t* p, uint64_t p
 }
 
 // An address's index in the table: `symbol` and an offset from it.
-static uint32_t tape_dwarf_address(TapeCC* cc, uint32_t symbol, uint32_t offset, uint32_t type)
+static uint32_t tape_dwarf_address(TapeCC* cc, uint32_t symbol, uint32_t offset)
 {
     TapeDwarf* const dw = cc->dwarf;
     uint32_t index = 0;
     if (dw->address_count < BUSTER_TAPE_DWARF_ADDRESSES_MAX)
     {
         index = dw->address_count;
-        dw->addresses[index] = (TapeReloc){ .offset = index * 8u + 8u, .sym = symbol, .addend = (int32_t)offset, .type = type };
+        dw->addresses[index] = (TapeDebugAddress){ .sym = symbol, .offset = offset };
         dw->address_count = index + 1u;
     }
     else
@@ -470,7 +473,7 @@ static uint32_t tape_dwarf_address(TapeCC* cc, uint32_t symbol, uint32_t offset,
 
 static inline uint32_t tape_dwarf_code_address(TapeCC* cc, uint32_t offset)
 {
-    return tape_dwarf_address(cc, cc->compiled->section_syms[TAPE_SECTION_TEXT], offset, R_X86_64_64);
+    return tape_dwarf_address(cc, cc->compiled->section_syms[TAPE_SECTION_TEXT], offset);
 }
 
 // A static object's location, in the entries: its address by index. A thread-local one's is its offset in the
@@ -481,7 +484,7 @@ static uint8_t* tape_dwarf_static_location(TapeCC* cc, uint8_t* p, uint32_t symb
     TapeDwarf* const dw = cc->dwarf;
     if (!thread)
     {
-        uint8_t* const q = tape_dwarf_uleb(p + 2, tape_dwarf_address(cc, symbol, 0, R_X86_64_64));
+        uint8_t* const q = tape_dwarf_uleb(p + 2, tape_dwarf_address(cc, symbol, 0));
         p[0] = (uint8_t)(q - (p + 1));
         p[1] = 0xa1; // DW_OP_addrx
         p = q;
@@ -815,6 +818,22 @@ static uint32_t tape_dwarf_adjusted(TapeCC* cc, uint32_t dtype, uint32_t adjuste
     return result;
 }
 
+// The enum a tag names, where it names one. (Most tags name records: a bit says which identifiers' tags have named
+// an enum, so that binding the others touches nothing of the table.)
+static inline uint32_t tape_dwarf_tag_enum(const TapeDwarf* dw, uint32_t ident)
+{
+    return ((dw->tag_enum_bits[ident >> 6] >> (ident & 63u)) & 1u) != 0 ? dw->tag_enums[ident] : 0u;
+}
+
+static inline void tape_dwarf_tag_enum_set(TapeDwarf* dw, uint32_t ident, uint32_t sugar)
+{
+    if (sugar != 0 || ((dw->tag_enum_bits[ident >> 6] >> (ident & 63u)) & 1u) != 0)
+    {
+        dw->tag_enum_bits[ident >> 6] |= UINT64_C(1) << (ident & 63u);
+        dw->tag_enums[ident] = sugar;
+    }
+}
+
 // An enum's definition begins: its record, which its enumerators join (tape_dwarf_enumerator) until tape_dwarf_enum_end.
 static uint32_t tape_dwarf_enum_begin(TapeCC* cc, uint32_t tag, uint64_t place)
 {
@@ -887,9 +906,42 @@ static inline uint32_t tape_dwarf_spec(TapeCC* cc, uint32_t type, uint32_t sugar
 // ---------------------------------------------------------------------------------------------------------------------
 // Types' entries.
 
+// A dtype's entry's state, to read: 0 where nothing named it yet.
+static inline uint32_t tape_dwarf_die_state(const TapeDwarf* dw, uint32_t dtype)
+{
+    uint32_t state;
+    if ((dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0)
+    {
+        state = dw->sugar_dies[dtype & ~BUSTER_TAPE_DTYPE_SUGAR];
+    }
+    else
+    {
+        // (Row 0 is no type's: its slots stay 0.)
+        state = dw->handle_dies[dw->handle_rows[dtype >> BUSTER_TAPE_TYPE_SHIFT] * 16u + (dtype & 15u)];
+    }
+    return state;
+}
+
+// The state itself, to write: a handle's type gets its row here.
 static inline uint32_t* tape_dwarf_die(TapeDwarf* dw, uint32_t dtype)
 {
-    return (dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? dw->sugar_dies + (dtype & ~BUSTER_TAPE_DTYPE_SUGAR) : dw->handle_dies + dtype;
+    uint32_t* die;
+    if ((dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0)
+    {
+        die = dw->sugar_dies + (dtype & ~BUSTER_TAPE_DTYPE_SUGAR);
+    }
+    else
+    {
+        uint32_t row = dw->handle_rows[dtype >> BUSTER_TAPE_TYPE_SHIFT];
+        if (row == 0)
+        {
+            dw->handle_row_count += 1;
+            row = dw->handle_row_count;
+            dw->handle_rows[dtype >> BUSTER_TAPE_TYPE_SHIFT] = row;
+        }
+        die = dw->handle_dies + row * 16u + (dtype & 15u);
+    }
+    return die;
 }
 
 // Whether a dtype is a record's own: the one kind of entry a reference may wait for.
@@ -1330,7 +1382,7 @@ static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32
         {
             const uint32_t named = tape_dwarf_named(cc, frame->dtype, frame->next);
             frame->next += 1;
-            const uint32_t state = named != BUSTER_TAPE_T_VOID ? *tape_dwarf_die(dw, named) : 1u;
+            const uint32_t state = named != BUSTER_TAPE_T_VOID ? tape_dwarf_die_state(dw, named) : 1u;
             const bool written = state != 0 && (state & BUSTER_TAPE_DIE_WAITS) == 0;
             const bool record = !written && tape_dwarf_is_record(cc, named);
             const bool waits = record && ((state & BUSTER_TAPE_DIE_OPEN) != 0 || (cc->types[named >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) == 0);
@@ -1358,7 +1410,7 @@ static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32
             depth -= 1;
         }
     }
-    return *tape_dwarf_die(dw, dtype);
+    return tape_dwarf_die_state(dw, dtype);
 }
 
 // The offset of `dtype`'s entry in the unit, written now where nothing named it before; 0 for void.
@@ -1367,7 +1419,7 @@ static inline uint32_t tape_dwarf_type(TapeCC* cc, uint32_t dtype)
     uint32_t offset = 0;
     if (dtype != BUSTER_TAPE_T_VOID)
     {
-        offset = *tape_dwarf_die(cc->dwarf, dtype);
+        offset = tape_dwarf_die_state(cc->dwarf, dtype);
         if (__builtin_expect(offset == 0 || (offset & BUSTER_TAPE_DIE_WAITS) != 0, 0))
         {
             offset = tape_dwarf_type_new(cc, dtype);
@@ -1631,7 +1683,8 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->entries = (uint8_t*)tape_arena_span_huge(arena, BUSTER_TAPE_DWARF_ENTRIES_MAX);
         dw->types = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_TYPES_MAX);
         dw->head = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_HEAD_MAX);
-        dw->handle_dies = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->type_capacity * 16u * 4u);
+        dw->handle_rows = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->type_capacity * 4u);
+        dw->handle_dies = (uint32_t*)tape_arena_span(arena, ((uint64_t)cc->type_capacity + 1u) * 16u * 4u);
         dw->sugar_dies = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_SUGARS_MAX * 4u);
         dw->sugars = (TapeSugar*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_SUGARS_MAX * sizeof(TapeSugar));
         dw->sugar_slots = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_SUGARS_MAX * 2u * 4u);
@@ -1639,6 +1692,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->enums = (TapeDwarfEnum*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_ENUMS_MAX * sizeof(TapeDwarfEnum));
         dw->enumerators = (TapeDwarfEnumerator*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_ENUMERATORS_MAX * sizeof(TapeDwarfEnumerator));
         dw->tag_enums = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->ident_capacity * 4u);
+        dw->tag_enum_bits = (uint64_t*)tape_arena_span(arena, ((uint64_t)cc->ident_capacity / 64u + 1u) * 8u);
         dw->ident_enums = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->ident_capacity * 4u);
         dw->inners = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->type_capacity * 4u);
         dw->params = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->param_capacity * 4u);
@@ -1646,7 +1700,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->member_places = (uint64_t*)tape_arena_span(arena, (uint64_t)cc->member_capacity * 8u);
         dw->frames = (TapeDwarfFrame*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_FRAMES_MAX * sizeof(TapeDwarfFrame));
         dw->waiting = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_WAITING_MAX * 4u);
-        dw->addresses = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_ADDRESSES_MAX * sizeof(TapeReloc));
+        dw->addresses = (TapeDebugAddress*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_ADDRESSES_MAX * sizeof(TapeDebugAddress));
         dw->thread_offsets = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX * sizeof(TapeReloc));
         dw->param_places = (uint64_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_PARAM_PLACES * 8u);
         dw->sym_places = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * 8u);
@@ -1657,8 +1711,8 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->file_order = (uint16_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SOURCE_FILES_MAX * 2u);
         cc->replay_lines = (uint32_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 4u);
         cc->replay_files = (uint16_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 2u);
-        ok = dw->rows != NULL && dw->row_places != NULL && dw->row_addresses != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
-             dw->sugar_slots_other != NULL && dw->enums != NULL && dw->enumerators != NULL && dw->tag_enums != NULL && dw->ident_enums != NULL && dw->inners != NULL && dw->params != NULL &&
+        ok = dw->rows != NULL && dw->row_places != NULL && dw->row_addresses != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_rows != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
+             dw->sugar_slots_other != NULL && dw->enums != NULL && dw->enumerators != NULL && dw->tag_enums != NULL && dw->tag_enum_bits != NULL && dw->ident_enums != NULL && dw->inners != NULL && dw->params != NULL &&
              dw->type_places != NULL && dw->member_places != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->thread_offsets != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
              dw->sym_dtypes != NULL && dw->no_lines != NULL && dw->no_files != NULL && dw->file_numbers != NULL && dw->file_order != NULL && cc->replay_lines != NULL &&
              cc->replay_files != NULL;
