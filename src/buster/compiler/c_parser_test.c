@@ -2101,7 +2101,6 @@ typedef struct ParseTestKernelTally ParseTestKernelTally;
 struct ParseTestKernelTally
 {
     uint64_t units;
-    uint64_t random_twins;
     uint64_t wide_blocks;
     uint64_t deep_units;
     uint64_t statement_twins;
@@ -2286,6 +2285,43 @@ static uint32_t parse_test_check_k6_tables(void)
     return failures;
 }
 
+// Both operator runs cross the packet boundary. Start with the opposite prediction to exercise extra K2 rounds.
+static uint32_t parse_test_check_role_chains(void)
+{
+    const uint32_t count = 129;
+    Arena arena = parse_test_guarded_arena(2ull << 20);
+    ParseKernels kernels;
+    ParseVectorBuffers buffers;
+    bool matches = arena.capacity != 0 && parse_kernels_reserve(&kernels, &arena, count, 64) &&
+                   parse_vector_buffers_reserve(&buffers, &arena, count);
+    for (uint32_t postfix = 0; postfix < 2 && matches; postfix += 1)
+    {
+        const uint8_t expected = postfix ? PARSE_ROLE_POSTFIX : PARSE_ROLE_PREFIX;
+        uint8_t starts[192];
+        memset(starts, postfix ? PARSE_ROLE_PREFIX : PARSE_ROLE_POSTFIX, sizeof(starts));
+        kernels.vkinds[0] = postfix ? PARSE_KIND_IDENTIFIER : PARSE_KIND_RETURN;
+        for (uint32_t i = 1; i + 1 < count; i += 1)
+        {
+            kernels.vkinds[i] = (i & 1) != 0 ? PARSE_KIND_PLUSPLUS : PARSE_KIND_MINUSMINUS;
+        }
+        kernels.vkinds[count - 1] = postfix ? PARSE_KIND_SEMI : PARSE_KIND_IDENTIFIER;
+        matches = parse_brackets_avx512(kernels.vkinds, parse_kind_deltas, count, kernels.enclosing, buffers.open_stack, kernels.bracket_blocks);
+        uint64_t rounds[BUSTER_PARSE_ROLE_ROUNDS + 1] = { 0 };
+        parse_roles_starting_avx512(&kernels, count, buffers.typed, &buffers.groups, buffers.contexts, rounds, starts);
+        matches &= rounds[1] < (count + 63) / 64;
+        for (uint32_t i = 1; i + 1 < count; i += 1)
+        {
+            matches &= kernels.roles[i] == expected;
+        }
+    }
+    parse_test_release_guarded(&arena);
+    if (!matches)
+    {
+        parse_test_report("K2 increment and decrement roles differ across packets\n");
+    }
+    return !matches;
+}
+
 // K5 in AVX-512, from K4's parents in kernels->parents and K2's statement contexts, against parse_statements, which the
 // vector path runs on a unit the vector kernel leaves to it: the same verdict, and when it is true, the same parents.
 // kernels->parents then holds parse_statements' (the vector kernel's, where both are true). A unit the vector kernel
@@ -2318,28 +2354,22 @@ static uint32_t parse_test_check_statements(const Parser* parser, Preprocessor* 
     return result;
 }
 
-// K2 from other starts than its kinds' guesses: from random roles, its rounds must end at the roles, flags, typed states
-// and statement contexts the guesses gave (the check that ends them may not stop early), and so must they with every
-// block in its per-block loop, which the vector path runs on a block the rounds leave (and from the guesses, the corpora
-// send it none). `copies` holds the guesses' outputs, and K3's flags; kernels->roles, kernels->flags and the contexts
-// are the guesses' again on return.
+// Random starting roles must settle to the same roles, flags, typed states and statement contexts as the ordinary
+// guesses. Restore the ordinary outputs after the checks so the following kernels see the same inputs.
 static uint32_t parse_test_check_role_starts(const Parser* parser, Preprocessor* pp, const char* name, ParseKernels* kernels, ParseVectorBuffers* buffers,
-                                             ParseTestCopies* copies, uint32_t count, ParseTestKernelTally* tally)
+                                             ParseTestCopies* copies, uint32_t count)
 {
     uint32_t result = 0;
     uint64_t state = 0x9E3779B97F4A7C15ull ^ count;
     for (uint32_t trial = 0; trial < 3; trial += 1)
     {
-        // Two trials from random roles, then every block through the per-block loop.
-        const bool loop_only = trial == 2;
         for (uint32_t i = 0; i < count + 64; i += 1)
         {
             copies->random_roles[i] = (uint8_t)(parse_test_random(&state) % PARSE_ROLE_COUNT);
         }
         memcpy(kernels->flags, copies->classified_flags, count);
         uint64_t rounds[BUSTER_PARSE_ROLE_ROUNDS + 1] = { 0 };
-        parse_roles_starting_avx512(kernels, count, copies->started_typed, &buffers->groups, buffers->contexts, rounds, loop_only ? 0 : copies->random_roles, loop_only);
-        tally->random_twins += loop_only ? 0 : rounds[0];
+        parse_roles_starting_avx512(kernels, count, copies->started_typed, &buffers->groups, buffers->contexts, rounds, copies->random_roles);
         uint32_t first = BUSTER_PARSE_NONE;
         for (uint32_t i = 0; i < count && first == BUSTER_PARSE_NONE; i += 1)
         {
@@ -2353,7 +2383,7 @@ static uint32_t parse_test_check_role_starts(const Parser* parser, Preprocessor*
         {
             first = parse_test_first_byte(copies->started_typed, copies->typed, count);
         }
-        result += parse_test_kernel_differs(parser, pp, name, loop_only ? "K2 with every block in its per-block loop" : "K2 from random roles", first);
+        result += parse_test_kernel_differs(parser, pp, name, "K2 from random roles", first);
     }
     memcpy(kernels->roles, copies->roles, count);
     memcpy(kernels->flags, copies->flags, count);
@@ -2557,7 +2587,7 @@ static uint32_t parse_test_check_kernels(Parser* parser, Preprocessor* pp, const
         const bool balanced = !kernels->unbalanced;
         if (balanced)
         {
-            result += parse_test_check_role_starts(parser, pp, name, kernels, &buffers, &copies, count, tally);
+            result += parse_test_check_role_starts(parser, pp, name, kernels, &buffers, &copies, count);
         }
         // K1's second part and the roles after colons.
         parse_secondary_avx512(kernels, count, buffers.secondary);
@@ -3765,9 +3795,9 @@ static uint32_t parse_test_files(char** files, uint32_t file_count, const PPOpti
     printf("files: %llu (%llu tokens), clang accepted %llu, rejected %llu%s, %llu mismatches\n", (unsigned long long)tally.files, (unsigned long long)tokens,
            (unsigned long long)tally.accepted, (unsigned long long)(tally.parse_issues + tally.other_issues), clang != 0 ? "" : " (without clang: every file must parse)",
            (unsigned long long)tally.mismatches);
-    printf("paths: %llu units, %u where a check fails; the fallback took %llu top-level declarations; K2 left %llu blocks to its per-block loop from "
-           "random roles, K4 had %llu blocks in 16-bit lanes, K5 left %llu units to its stack, K6 %llu blocks to its block fallback\n",
-           (unsigned long long)kernels.units, paths_differ, (unsigned long long)kernels.fallback_items, (unsigned long long)kernels.random_twins,
+    printf("paths: %llu units, %u where a check fails; the fallback took %llu top-level declarations; "
+           "K4 had %llu blocks in 16-bit lanes, K5 left %llu units to its stack, K6 %llu blocks to its block fallback\n",
+           (unsigned long long)kernels.units, paths_differ, (unsigned long long)kernels.fallback_items,
            (unsigned long long)kernels.wide_blocks, (unsigned long long)kernels.statement_twins, (unsigned long long)kernels.check_twins);
     return failures + (uint32_t)(tally.mismatches != 0);
 }
@@ -5297,6 +5327,7 @@ static int run_parser_tests(int argument_count, char** arguments)
             failures += parse_test_clang_places_history();
             failures += parse_test_check_k6_tables();
             failures += parse_test_deep_bracket_clamps();
+            failures += parse_test_check_role_chains();
             failures += parse_test_check_handoff(options.language, seed);
             failures += parse_test_check_snippets(directory, clang);
             failures += clang != 0 ? parse_test_check_oracle(directory, clang) : 0;

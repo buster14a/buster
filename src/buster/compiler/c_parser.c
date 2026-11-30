@@ -2036,11 +2036,11 @@ struct ParseParentTables
 // ---------------------------------------------------------------------------------------------------------------------
 // K2 in AVX-512
 //
-// The rules of parse_role_rule, for 64 tokens at once in byte lanes. A token's role depends on the token before it
+// The role rules for 64 tokens at once in byte lanes. A token's role depends on the token before it
 // (through its pred class), on its group's role and on the typed state of the specifiers before it, so the block is
 // evaluated in rounds: each round computes every lane's role from the previous round's, until nothing changes. Every
-// dependency points backward, so the fixpoint is the sequential twin's result, and a round fixes at least one more lane:
-// a block that hasn't converged after BUSTER_PARSE_ROLE_ROUNDS rounds is done by the twin's loop. What crosses blocks:
+// dependency points backward, so every round settles at least one more lane. A block that needs more rounds continues
+// out of line, with consecutive increments and decrements resolved by an operand-state prefix. What crosses blocks:
 // the features of the two tokens before the block, its typed state, and by depth the role of each open group's opener
 // (with the typed state before an attribute's keyword, and the kind before it).
 //
@@ -2052,6 +2052,7 @@ struct ParseParentTables
 // round needs to confirm them. On sqlite3 and the libc corpus nearly every block converges in one round, so the block
 // loop runs one, and a block that needs more leaves it.
 
+// The last histogram bucket counts packets that need eight or more rounds.
 #define BUSTER_PARSE_ROLE_ROUNDS 8
 // The blocks whose statics (parse_role_statics_avx512) are worked out together, before their rounds: 8 KB of them.
 #define BUSTER_PARSE_ROLE_CHUNK 32
@@ -2627,7 +2628,7 @@ struct ParseVectorBuffers
     uint32_t* first_children;
     uint32_t* next_siblings;
     uint32_t* sizes;
-    // K2's blocks by the rounds they took (index 0: the twin did them), and K4's blocks whose depths span more than
+    // K2's blocks by the rounds they took, and K4's blocks whose depths span more than
     // byte lanes hold, which run as two 16-bit blocks.
     uint64_t rounds[BUSTER_PARSE_ROLE_ROUNDS + 1];
     uint64_t wide_blocks;

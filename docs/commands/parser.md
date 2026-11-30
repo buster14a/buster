@@ -23,9 +23,9 @@ requirements. [Command index](README.md).
   a unit with an error goes to the scalar parser whole, which gives the
   diagnostics, at clang's places with clang's messages. The kernels' scalar
   twins are gone (#2924); what stays scalar is the vector path's fallbacks:
-  K2's per-block loop for a block its rounds don't settle, K4 for nesting
-  deeper than its 16-bit keys, K5 for a unit only its stack decides, and K6
-  for a block its vector kernel can't take. It also holds the driver. `docs/c-parser.md`
+  K4 for nesting deeper than its 16-bit keys, K5 for a unit only its stack
+  decides, and K6 for a block its vector kernel can't take. It also holds
+  the driver. `docs/c-parser.md`
   explains the design and its 9700X measurements. `c_parser_test.c` holds its
   tests (`main.c` includes it; `./build/compiler test-parser` runs them) and
   `c_parser_benchmark.c` provides `benchmark-parser`. Salter's operator
@@ -67,9 +67,9 @@ and those `parse_tree_links` derives: each token's position, subtree end, first
 child and next sibling, and the sentinels. Then the kernels' own checks, as
 `parse_vector` runs them, each from the kernels' outputs before it, on a unit
 whose brackets balance (the vector path keeps nothing of the kernels on another,
-#528): K2 from random roles and with every block in its per-block loop must end
-at the roles, flags, typed states and statement contexts its kinds' guesses
-gave; K4 with windows of 1, 3 and 8 lanes and by its token-at-a-time fallback
+#528): K2 from random roles must end at the roles, flags, typed states and
+statement contexts its kinds' guesses gave; K4 with windows of 1, 3 and 8
+lanes and by its token-at-a-time fallback
 must give the parents of the stack's top in registers; K5 in AVX-512 must give
 `parse_statements`' verdict and parents; and K6 with every second and every
 third block through its block fallback must give the flags and classes of every
