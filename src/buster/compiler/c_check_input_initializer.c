@@ -1000,6 +1000,67 @@ static uint32_t check_input_array_literal(const CheckInputReader* reader, uint32
     return array ? group_close + 1 : BUSTER_CHECK_NONE;
 }
 
+// Binding replay can reject an initializer after its declaration staged the warning. An unresolved name
+// leaves Clang's initializer parser with no expression to attach. Use the retained initializer ranges so
+// a missing name elsewhere, including in another declarator of the same group, does not suppress the warning.
+static void check_input_extern_initializer_warnings(CheckInputReader* reader)
+{
+    CheckInput* input = reader->output;
+    CheckWarningBuffer* warnings = &reader->warning_events;
+    const uint64_t mark = reader->scratch->length;
+    uint64_t* missing = NULL;
+    for (uint32_t w = 0; !input->resource && w < warnings->count; w += 1)
+    {
+        CheckWarningEvent* event = warnings->events + w;
+        if (event->kind == CHECK_WARNING_EVENT_EXTERN_INITIALIZER)
+        {
+            if (missing == NULL)
+            {
+                const uint64_t words = ((uint64_t)input->token_count + 63) / 64;
+                for (uint32_t r = 0; !input->resource && r < input->report_count; r += 1)
+                {
+                    const CheckInputReport* report = input->reports + r;
+                    if (report->message == CHECK_INPUT_UNDECLARED && report->token < input->token_count)
+                    {
+                        if (missing == NULL)
+                        {
+                            missing = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint64_t, words);
+                            input->resource |= missing == NULL;
+                            if (missing != NULL)
+                            {
+                                memset(missing, 0, words * sizeof(*missing));
+                            }
+                        }
+                        if (missing != NULL)
+                        {
+                            missing[report->token / 64] |= UINT64_C(1) << (report->token % 64);
+                        }
+                    }
+                }
+                if (missing == NULL)
+                {
+                    break;
+                }
+            }
+            const uint32_t begin = check_sparse_get(input->initializer_begins, event->token);
+            const uint32_t end = check_sparse_get(input->initializer_ends, event->token);
+            // File-scope initializer ranges are disjoint. Each probe tests up to 64 source tokens.
+            for (uint32_t first = begin; begin < end && end <= input->token_count && first < end;)
+            {
+                const uint32_t bit = first % 64;
+                const uint32_t width = end - first < 64 - bit ? end - first : 64 - bit;
+                if (_bzhi_u64(missing[first / 64] >> bit, width) != 0)
+                {
+                    event->flags |= BUSTER_CHECK_WARNING_SUPPRESSED;
+                    break;
+                }
+                first += width;
+            }
+        }
+    }
+    arena_pop_to(reader->scratch, mark);
+}
+
 static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t declaration)
 {
     const Parser* parser = reader->parser;

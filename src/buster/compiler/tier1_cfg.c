@@ -1378,7 +1378,7 @@ static void tier1_cfg_operand_targets(const Tier1CfgInput* input, const uint32_t
 // increments took whatever register was free, `i`'s, and every dispatch swapped `pc` and `i` through the scratch
 // register, 126.6 M moves over the five scripts. Tied, each increment adds in place, in the register the dispatch takes
 // `pc` in.
-static void tier1_cfg_ties(const Tier1CfgInput* input, const uint32_t* offsets, Tier1CfgPieces* pieces)
+static void tier1_cfg_ties(const Tier1CfgInput* input, const uint8_t* phis, const uint32_t* offsets, Tier1CfgPieces* pieces)
 {
     for (uint32_t v = 0; input->ties != 0 && v < input->value_count; v += 1)
     {
@@ -1386,6 +1386,21 @@ static void tier1_cfg_ties(const Tier1CfgInput* input, const uint32_t* offsets, 
         const uint32_t own = input->ties[2 * (uint64_t)v] != BUSTER_TIER1_CFG_NONE && definition != 0 ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], definition) : BUSTER_TIER1_CFG_NONE;
         const uint32_t hinted = own != BUSTER_TIER1_CFG_NONE ? pieces->hints[own] : BUSTER_TIER1_CFG_NONE;
         const bool placed = hinted != BUSTER_TIER1_CFG_NONE && offsets[hinted] != offsets[hinted + 1] && pieces->starts[offsets[hinted]] < definition;
+        // A placed phi's hint goes back to the tied operand where it dies here, is defined before here and nothing hints
+        // its definition (#2553): the operand is defined in the register the result wants, and the result adds in place.
+        // Lua's `startfunc` loads pc, which its first fetch increments for the dispatch's handlers. A list walk whose
+        // header, laid out after its latch, loads the next element keeps its own register: there the hint named a
+        // register another value of the list's phis still held, the load took a third, and the latch moved it back
+        // (speedtest1's sqlite3CreateIndex).
+        const uint32_t source = placed && phis[hinted] != 0 ? input->ties[2 * (uint64_t)v] : BUSTER_TIER1_CFG_NONE;
+        const uint32_t dying = source != BUSTER_TIER1_CFG_NONE && source != v ? tier1_cfg_piece_at(pieces, offsets[source], offsets[source + 1], definition - 1) : BUSTER_TIER1_CFG_NONE;
+        const uint32_t defining = dying != BUSTER_TIER1_CFG_NONE && pieces->ends[dying] == definition && input->definitions[source] < definition ? tier1_cfg_piece_at(pieces, offsets[source], offsets[source + 1], input->definitions[source]) : BUSTER_TIER1_CFG_NONE;
+        if (defining != BUSTER_TIER1_CFG_NONE && pieces->starts[defining] == input->definitions[source] && pieces->hints[defining] == BUSTER_TIER1_CFG_NONE &&
+            pieces->hint_intervals[defining] == BUSTER_TIER1_CFG_NONE && pieces->classes[defining] == pieces->classes[own] && pieces->starts[offsets[hinted]] < pieces->starts[defining])
+        {
+            pieces->hints[defining] = hinted;
+            pieces->hint_intervals[defining] = offsets[hinted];
+        }
         bool open = own != BUSTER_TIER1_CFG_NONE && pieces->starts[own] == definition && !placed && pieces->hint_intervals[own] == BUSTER_TIER1_CFG_NONE;
         for (uint32_t k = 0; open && k < 2; k += 1)
         {
@@ -3249,7 +3264,7 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 }
                 tier1_cfg_phi_exits(input, chosen, ups, firsts, dispatchers, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_operand_targets(input, phi_hints, ups, phis, candidate.value_interval_offsets, &pieces);
-                tier1_cfg_ties(input, candidate.value_interval_offsets, &pieces);
+                tier1_cfg_ties(input, phis, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_body_hints(input, entries, candidate.value_interval_offsets, &pieces);
                 argument_hints = register_hints;
                 candidate.block_starts = input->block_starts;

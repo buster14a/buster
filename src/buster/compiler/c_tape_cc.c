@@ -26,6 +26,7 @@
 
 #include "buster/compiler/c_tape_expr.c"
 #include "buster/compiler/c_tape_vector.c"
+#include "buster/compiler/c_tape_asm.c"
 
 #define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
@@ -526,6 +527,7 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
     {
         const uint32_t label = (uint32_t)(tape_cc_label(cc, cc->data[cc->pos + 1u]) - cc->labels);
         cc->pos += 2;
+        cc->label_addresses = true;
         const TapeValue address = { .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_ADDR_GLOBAL, .sym = cc->compiled->section_syms[TAPE_SECTION_TEXT] };
         const uint32_t relocs_before = cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + cc->compiled->reloc_counts[target->section];
         tape_cc_init_store(cc, target, type, offset, &address);
@@ -920,6 +922,24 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         symbol->flags |= BUSTER_TAPE_SYM_HIDDEN;
     }
+    if ((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0)
+    {
+        symbol->protected_visibility = 1;
+    }
+    const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
+    if (alias != 0)
+    {
+        // Another name of a symbol the unit defines: the object's writer finds that one by its name, at the unit's end.
+        if (compiled->alias_count >= compiled->alias_capacity)
+        {
+            tape_cc_bail(cc, "more aliases than the path keeps");
+        }
+        else
+        {
+            compiled->aliases[compiled->alias_count] = (TapeReloc){ .offset = sym, .addend = (int32_t)alias };
+            compiled->alias_count += 1;
+        }
+    }
     if (attributes->asm_name != 0)
     {
         symbol->name = attributes->asm_name;
@@ -1090,237 +1110,6 @@ static __attribute__((noinline, cold)) void tape_cc_overaligned_local(TapeCC* cc
         tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_R11, -(int32_t)align, true);
         tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, address_slot);
         tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_IND_SLOT, .sym = (uint32_t)address_slot });
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Inline assembly. The path has no assembler: a statement is recognized whole among the forms the RAD Debugger's
-// sources and the headers they include have (#3743): cpuid, plain or in clang's cpuid.h form that keeps rbx in another
-// register; xgetbv; and an empty template (a compiler barrier, "memory" or "+r"), which needs no code here, where no
-// value stays in a register past its statement. Any other statement, or these with other constraints, leaves the path.
-
-#define BUSTER_TAPE_ASM_OPERANDS 8u
-
-// A template with its dialects' alternatives resolved to the first (AT&T's), `%%` made `%`, and its white space
-// collapsed to single spaces: its length in `out`.
-static uint32_t tape_cc_asm_normalize(const uint8_t* in, uint32_t length, char* out, uint32_t capacity)
-{
-    char first[512];
-    uint32_t used = 0;
-    bool alternative = false;
-    bool skipping = false;
-    for (uint32_t i = 0; i < length && used + 1u < sizeof(first); i += 1)
-    {
-        const char c = (char)in[i];
-        if (c == '{' && !alternative)
-        {
-            alternative = true;
-        }
-        else if (alternative && c == '|')
-        {
-            skipping = true;
-        }
-        else if (alternative && c == '}')
-        {
-            alternative = false;
-            skipping = false;
-        }
-        else if (!skipping)
-        {
-            first[used++] = c;
-        }
-    }
-    uint32_t written = 0;
-    bool space = false;
-    for (uint32_t i = 0; i < used && written + 2u < capacity; i += 1)
-    {
-        const char c = first[i];
-        if (c == ' ' || c == '\t' || c == '\n' || c == ';')
-        {
-            space = written != 0;
-        }
-        else
-        {
-            if (space)
-            {
-                out[written++] = ' ';
-                space = false;
-            }
-            out[written++] = c;
-            i += c == '%' && i + 1u < used && first[i + 1u] == '%';
-        }
-    }
-    out[written] = 0;
-    return written;
-}
-
-// An asm statement at the current token.
-static __attribute__((noinline, cold)) void tape_cc_asm_statement(TapeCC* cc)
-{
-    cc->pos += 1;
-    while (tape_cc_peek(cc, 0) == TAPE_KW_VOLATILE || tape_cc_peek(cc, 0) == TAPE_KW_INLINE)
-    {
-        cc->pos += 1;
-    }
-    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after asm");
-    uint8_t template_bytes[512];
-    uint32_t template_length = 0;
-    while (tape_cc_peek(cc, 0) == TAPE_STRING && cc->bail == NULL)
-    {
-        const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-        if (template_length + string->length > sizeof(template_bytes))
-        {
-            tape_cc_bail(cc, "an asm template too long for the path");
-        }
-        else
-        {
-            memcpy(template_bytes + template_length, cc->tape->string_bytes + string->offset, string->length);
-            template_length += string->length;
-        }
-        cc->pos += 1;
-    }
-    // The operands: each output's address and each input's value set aside in a slot of the frame, in order.
-    char constraints[2][BUSTER_TAPE_ASM_OPERANDS][8];
-    int32_t slots[2][BUSTER_TAPE_ASM_OPERANDS];
-    uint32_t sizes[2][BUSTER_TAPE_ASM_OPERANDS];
-    uint32_t counts[2] = { 0, 0 };
-    for (uint32_t section = 0; section < 3u && cc->bail == NULL && tape_cc_accept(cc, TAPE_COLON); section += 1)
-    {
-        bool more = tape_cc_peek(cc, 0) == TAPE_STRING;
-        while (more && cc->bail == NULL)
-        {
-            const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-            cc->pos += 1;
-            if (section == 2u)
-            {
-                // A clobber: what it names changes nothing the path keeps across a statement.
-            }
-            else if (counts[section] >= BUSTER_TAPE_ASM_OPERANDS || string->length >= 8u)
-            {
-                tape_cc_bail(cc, "an asm statement with operands the path doesn't take");
-            }
-            else
-            {
-                const uint32_t n = counts[section];
-                memcpy(constraints[section][n], cc->tape->string_bytes + string->offset, string->length);
-                constraints[section][n][string->length] = 0;
-                tape_cc_expect(cc, TAPE_LPAREN, "expected ( before an asm operand");
-                tape_cc_expr(cc, 0);
-                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an asm operand");
-                TapeValue* const v = cc->vtop;
-                const int32_t slot = tape_cc_temp_slot(cc, 8, 8);
-                if (section == 0u)
-                {
-                    sizes[0][n] = tape_cc_size(cc, v->type);
-                    tape_cc_address(cc, v);
-                }
-                else
-                {
-                    const uint32_t cls = tape_cc_decay(cc, v);
-                    if (v->kind == TAPE_VALUE_FLAGS)
-                    {
-                        tape_cc_flags_to_reg(cc, v);
-                    }
-                    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
-                    {
-                        tape_cc_bail(cc, "an asm input that isn't an integer");
-                    }
-                    else if (tape_class_sizes[cls] < 8u)
-                    {
-                        tape_cc_convert(cc, v, cls, tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
-                    }
-                    sizes[1][n] = 8;
-                }
-                TapeValue place = { .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
-                if (cc->bail == NULL)
-                {
-                    v->type = section == 0u ? BUSTER_TAPE_T_ULONG : v->type;
-                    tape_cc_store(cc, &place, v);
-                }
-                cc->vtop -= 1;
-                slots[section][n] = slot;
-                counts[section] = n + 1u;
-            }
-            more = tape_cc_accept(cc, TAPE_COMMA);
-        }
-    }
-    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an asm statement");
-    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an asm statement");
-    if (cc->bail != NULL)
-    {
-        return;
-    }
-    char text[512];
-    (void)tape_cc_asm_normalize(template_bytes, template_length, text, sizeof(text));
-    const uint32_t outputs = counts[0];
-    const uint32_t inputs = counts[1];
-    bool every_output_kept = true;
-    for (uint32_t i = 0; i < outputs; i += 1)
-    {
-        every_output_kept = every_output_kept && (constraints[0][i][0] == '+' || constraints[0][i][0] == '=');
-    }
-    const bool cpuid_rbx = strcmp(text, "xchgq %rbx,%q1 cpuid xchgq %rbx,%q1") == 0 && outputs == 4u && strcmp(constraints[0][0], "=a") == 0 && strcmp(constraints[0][1], "=r") == 0 &&
-                           strcmp(constraints[0][2], "=c") == 0 && strcmp(constraints[0][3], "=d") == 0 && inputs >= 1u && inputs <= 2u && strcmp(constraints[1][0], "0") == 0 &&
-                           (inputs == 1u || strcmp(constraints[1][1], "2") == 0);
-    const bool cpuid_plain = strcmp(text, "cpuid") == 0 && outputs == 4u && strcmp(constraints[0][0], "=a") == 0 && strcmp(constraints[0][1], "=b") == 0 &&
-                             strcmp(constraints[0][2], "=c") == 0 && strcmp(constraints[0][3], "=d") == 0 && inputs >= 1u && inputs <= 2u && strcmp(constraints[1][0], "a") == 0 &&
-                             (inputs == 1u || strcmp(constraints[1][1], "c") == 0);
-    const bool xgetbv = strcmp(text, "xgetbv") == 0 && outputs == 2u && inputs == 1u && strcmp(constraints[0][0], "=a") == 0 && strcmp(constraints[0][1], "=d") == 0 &&
-                        strcmp(constraints[1][0], "c") == 0;
-    if (text[0] == 0 && every_output_kept)
-    {
-        // A barrier: no code.
-    }
-    else if (cpuid_rbx || cpuid_plain || xgetbv)
-    {
-        // eax (and ecx) from the inputs; the instruction, rbx kept in r11 around cpuid; each output stored through its
-        // address (r10) at its object's width.
-        tape_x_rb(cc, 0x8b, TAPE_RAX, TAPE_RBP, slots[1][0]);
-        if (xgetbv)
-        {
-            tape_x_rr(cc, 0x8b, TAPE_RCX, TAPE_RAX);
-            tape_x_byte(cc, 0x0f);
-            tape_x_byte(cc, 0x01);
-            tape_x_byte(cc, 0xd0);
-        }
-        else
-        {
-            if (inputs == 2u)
-            {
-                tape_x_rb(cc, 0x8b, TAPE_RCX, TAPE_RBP, slots[1][1]);
-            }
-            else
-            {
-                tape_x_rr(cc, 0x31, TAPE_RCX, TAPE_RCX);
-            }
-            tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBX);
-            tape_x_byte(cc, 0x0f);
-            tape_x_byte(cc, 0xa2);
-            tape_x_rr(cc, 0x87 | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBX);
-        }
-        static const uint8_t cpuid_registers[4] = { TAPE_RAX, TAPE_R11, TAPE_RCX, TAPE_RDX };
-        static const uint8_t xgetbv_registers[2] = { TAPE_RAX, TAPE_RDX };
-        for (uint32_t i = 0; i < outputs; i += 1)
-        {
-            const uint32_t reg = xgetbv ? xgetbv_registers[i] : cpuid_registers[i];
-            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R10, TAPE_RBP, slots[0][i]);
-            if (sizes[0][i] == 8u)
-            {
-                tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, reg, TAPE_R10, 0);
-            }
-            else if (sizes[0][i] == 4u)
-            {
-                tape_x_rb(cc, 0x89, reg, TAPE_R10, 0);
-            }
-            else
-            {
-                tape_cc_bail(cc, "an asm output of a width the path doesn't store");
-            }
-        }
-    }
-    else
-    {
-        tape_cc_bail(cc, "inline assembly the path doesn't know (it recognizes cpuid, xgetbv and empty barriers)");
     }
 }
 
@@ -2412,6 +2201,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                     }
                     const int32_t at = -cc->locals;
                     tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at });
+                    if (declarator.attributes.asm_name != 0)
+                    {
+                        tape_cc_asm_local(cc, name, at, declarator.attributes.asm_name);
+                    }
                     if (initialized)
                     {
                         TapeInitTarget target = { .is_static = false, .base = at };
@@ -3187,6 +2980,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->va_save = 0;
     cc->label_count = 0;
     cc->label_ref_count = 0;
+    cc->computed_gotos = false;
+    cc->label_addresses = false;
+    cc->asm_local_count = 0;
     cc->case_count = 0;
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
@@ -3416,6 +3212,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 {
                     // A computed goto (GNU): the address in a register, and a jump through it.
                     cc->pos += 1;
+                    cc->computed_gotos = true;
                     tape_cc_expr(cc, 0);
                     if (cc->bail == NULL)
                     {
@@ -3515,7 +3312,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 ended = true;
                 break;
             case TAPE_KW_ASM:
-                tape_cc_asm_statement(cc);
+                tape_cc_asm(cc);
+                tape_cc_expect(cc, TAPE_SEMI, "expected ; after an asm statement");
                 ended = true;
                 break;
             case TAPE_PRAGMA_PACK:
@@ -3560,6 +3358,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         {
             tape_cc_bail(cc, "a goto to a label the function doesn't define");
         }
+    }
+    if (cc->computed_gotos && !cc->label_addresses)
+    {
+        // (clang's error: an indirect goto in a function with no address-of-label expression.)
+        tape_cc_bail(cc, "a computed goto in a function that takes no label's address");
     }
     for (uint32_t i = 0; i < cc->label_ref_count && cc->bail == NULL; i += 1)
     {

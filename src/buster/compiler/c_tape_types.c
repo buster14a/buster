@@ -462,6 +462,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_NORETURN  0x0002u
 #define BUSTER_TAPE_ATTR_WEAK      0x0004u
 #define BUSTER_TAPE_ATTR_HIDDEN    0x0008u
+#define BUSTER_TAPE_ATTR_PROTECTED 0x0080u
 #define BUSTER_TAPE_ATTR_USED      0x0010u
 #define BUSTER_TAPE_ATTR_MODE      0x0020u // a mode attribute: fine only on a type the path refuses anyway
 #define BUSTER_TAPE_ATTR_FALLTHROUGH 0x0040u
@@ -483,6 +484,7 @@ struct TapeAttributes
     uint32_t asm_name;         // 0, or an asm label's name (TapeCompiled.names)
     uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for), and
                                // BUSTER_TAPE_MODE_*
+    uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names)
 };
 
 typedef enum TapeAttributeAction
@@ -499,7 +501,8 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_NODEBUG,
     TAPE_ATTRIBUTE_VECTOR_SIZE,
     TAPE_ATTRIBUTE_SECTION,
-    TAPE_ATTRIBUTE_TRANSPARENT_UNION
+    TAPE_ATTRIBUTE_TRANSPARENT_UNION,
+    TAPE_ATTRIBUTE_ALIAS
 } TapeAttributeAction;
 
 typedef struct TapeAttributeName TapeAttributeName;
@@ -566,6 +569,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "vector_size", TAPE_ATTRIBUTE_VECTOR_SIZE },
     { "section", TAPE_ATTRIBUTE_SECTION },
     { "transparent_union", TAPE_ATTRIBUTE_TRANSPARENT_UNION },
+    { "alias", TAPE_ATTRIBUTE_ALIAS },
 };
 
 #define BUSTER_TAPE_ATTRIBUTE_NAMES ((uint32_t)(sizeof(tape_attribute_names) / sizeof(tape_attribute_names[0])))
@@ -765,12 +769,34 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                                 {
                                     attributes->flags |= BUSTER_TAPE_ATTR_HIDDEN;
                                 }
+                                else if (string->length == 9u && memcmp(text, "protected", 9) == 0)
+                                {
+                                    attributes->flags |= BUSTER_TAPE_ATTR_PROTECTED;
+                                }
                                 else if (!(string->length == 7u && memcmp(text, "default", 7) == 0))
                                 {
                                     tape_cc_bail(cc, "a visibility the path doesn't make");
                                 }
                                 cc->pos += 1;
                                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a visibility");
+                            }
+                        }
+                        else if (action == TAPE_ATTRIBUTE_ALIAS)
+                        {
+                            // alias("name"): the declared symbol is another name of one the unit defines.
+                            cc->pos += arguments;
+                            // (A symbol's name, as the object has it: an asm label's where the target has one.)
+                            const TapeString* const string = arguments && tape_cc_peek(cc, 0) == TAPE_STRING ? cc->tape->strings + cc->data[cc->pos] : NULL;
+                            const uint32_t target = string != NULL && string->prefix == 0 && string->length != 0 ? tape_object_name(cc->compiled, (const char*)cc->tape->string_bytes + string->offset, string->length) : 0;
+                            if (target == 0)
+                            {
+                                tape_cc_bail(cc, "an alias attribute the path doesn't read");
+                            }
+                            else
+                            {
+                                attributes->alias = target;
+                                cc->pos += 1;
+                                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an alias's name");
                             }
                         }
                         else if (arguments)
@@ -1017,8 +1043,29 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
             break;
         }
         case TAPE_KW_TYPEOF:
+        {
+            // typeof (GNU, C23) of a name alone: a variable's or a function's type as declared (an array's is the
+            // array's), or a typedef's. That is `extern __typeof(old) new`, musl's weak_alias. An expression or a
+            // type name there would need the expression's or the declarator's reader, which read specifiers
+            // themselves (the style has no recursion): the unit leaves the path.
+            const bool named = tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_IDENT && tape_cc_peek(cc, 3) == TAPE_RPAREN;
+            const TapeValue* const binding = cc->bindings + (named ? cc->data[cc->pos + 2u] : 0u);
+            const bool typed = named && (binding->kind == TAPE_VALUE_LOCAL || binding->kind == TAPE_VALUE_GLOBAL || binding->kind == TAPE_VALUE_GLOBAL_GOT || binding->kind == TAPE_VALUE_TYPEDEF);
+            if (!typed || spec->bits != 0)
+            {
+                tape_cc_bail(cc, "typeof of anything but a declared name");
+                step = TAPE_SPEC_END;
+            }
+            else
+            {
+                spec->bits = BUSTER_TAPE_SPEC_OTHER;
+                spec->type = binding->type;
+                cc->pos += 4;
+            }
+            break;
+        }
         case TAPE_KW_AUTO_TYPE:
-            tape_cc_bail(cc, "typeof or __auto_type");
+            tape_cc_bail(cc, "__auto_type");
             step = TAPE_SPEC_END;
             break;
         case TAPE_KW_ALIGNAS:

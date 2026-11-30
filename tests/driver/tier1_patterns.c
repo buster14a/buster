@@ -33,6 +33,11 @@
 // - #2553's substrFunc loops, SQLite's SQLITE_SKIP_UTF8 `if (*(z++) >= 0xc0)`, whose comparison folds the load of z after
 //   z + 1: the comparison reads z + 1 less one, z + 1 takes z's register, and no register is copied into another right
 //   before a jump back;
+// - #2553's Lua `startfunc` and OP_JMP, a dispatch whose first fetch reads pc loaded from the call's frame and whose
+//   jump moves pc by its instruction's offset, behind a hook's test, before its fetch: no move precedes any indirect
+//   jump, and no increment of 4 comes right before a load through the pointer it increments;
+// - #2553's SQLite sqlite3CreateIndex list walk, which moves its replace-on-conflict entry to the list's end, its header
+//   laid out after its latch: no register is copied into another right before a jump back;
 // - #2784's str_gsub loop, whose body precedes its header: no value stored back where the instruction before loaded
 //   it from, as a range that waits in its slot (#2768) and is evicted after its reload did;
 // - #2843's conditional sums whose arm is a load's extension to 64 bits while the comparison reads the load (#2838's
@@ -232,6 +237,78 @@ __attribute__((noinline)) long patterns_skip(const unsigned char* text, long ski
         }
     }
     return (start - text) * 1000 + (z - start);
+}
+
+// #2553: Lua's `startfunc`, which loads pc and the stack's base from the call's frame before its first fetch, and
+// OP_JMP, which moves pc by its instruction's offset, tests the hook, and fetches. A push's operand is the rest of its
+// word, a jump's offset its rest as a signed number.
+struct patterns_frame
+{
+    const unsigned int* savedpc;
+    long* base;
+    long hook;
+};
+
+void patterns_frame_hook(const struct patterns_frame* frame, const unsigned int* pc);
+
+__attribute__((noinline)) long patterns_frame(const struct patterns_frame* frame)
+{
+    static void* const table[] = { &&frame_add, &&frame_push, &&frame_halt, &&frame_jump };
+    const unsigned int* pc = frame->savedpc;
+    long* base = frame->base;
+    long sp = 0;
+    unsigned int i = *pc++;
+    goto* table[i & 3];
+frame_add:
+    base[sp - 2] += base[sp - 1];
+    sp -= 1;
+    i = *pc++;
+    goto* table[i & 3];
+frame_push:
+    base[sp] = (long)(i >> 2);
+    sp += 1;
+    i = *pc++;
+    goto* table[i & 3];
+frame_jump:
+    pc += (int)i >> 2;
+    if (frame->hook != 0)
+    {
+        patterns_frame_hook(frame, pc);
+    }
+    i = *pc++;
+    goto* table[i & 3];
+frame_halt:
+    return base[sp - 1];
+}
+
+// #2553: SQLite's sqlite3CreateIndex, which moves the first entry that replaces on conflict past the entries after it
+// that don't. The walk's header, which loads the next entry, is laid out after its latch, which takes the entry's link.
+struct patterns_index
+{
+    int on_error;
+    struct patterns_index* next;
+};
+
+__attribute__((noinline)) void patterns_relink(struct patterns_index** list)
+{
+    struct patterns_index** from;
+    struct patterns_index* this;
+    for (from = list; (this = *from) != 0; from = &this->next)
+    {
+        struct patterns_index* next;
+        if (this->on_error != 5)
+        {
+            continue;
+        }
+        while ((next = this->next) != 0 && next->on_error != 5)
+        {
+            *from = next;
+            this->next = next->next;
+            next->next = this;
+            from = &next->next;
+        }
+        break;
+    }
 }
 
 // #2768: Lua's OP_GETTABUP, a lookup that calls in one arm and a miss that calls in the other, and two handlers that use
@@ -870,6 +947,19 @@ char* patterns_scale(char* p, unsigned long n);
 long patterns_dispatch(const unsigned char* code, long* stack);
 long patterns_fetch(const unsigned int* pc, long* stack);
 long patterns_skip(const unsigned char* text, long skipped, long counted);
+struct patterns_frame
+{
+    const unsigned int* savedpc;
+    long* base;
+    long hook;
+};
+long patterns_frame(const struct patterns_frame* frame);
+struct patterns_index
+{
+    int on_error;
+    struct patterns_index* next;
+};
+void patterns_relink(struct patterns_index** list);
 long patterns_max(long a, long b);
 int patterns_clamp(int x);
 long patterns_sum(const int* a, int n);
@@ -1406,6 +1496,149 @@ static bool skip_runs(void)
     return valid;
 }
 
+// patterns_frame's hook, which counts its calls and sums the offsets of the pcs it sees from the program's start.
+static unsigned long frame_hooks;
+static long frame_hooked;
+static const unsigned int* frame_program;
+
+void patterns_frame_hook(const struct patterns_frame* frame, const unsigned int* pc)
+{
+    frame_hooks += frame->hook != 0;
+    frame_hooked += pc - frame_program;
+}
+
+// patterns_frame's semantics, for Clang to compile.
+static long frame_reference(const struct patterns_frame* frame)
+{
+    const unsigned int* pc = frame->savedpc;
+    long* base = frame->base;
+    long sp = 0;
+    for (;;)
+    {
+        const unsigned int i = *pc++;
+        switch (i & 3)
+        {
+        case 0:
+            base[sp - 2] += base[sp - 1];
+            sp -= 1;
+            break;
+        case 1:
+            base[sp] = (long)(i >> 2);
+            sp += 1;
+            break;
+        case 2:
+            return base[sp - 1];
+        default:
+            pc += (int)i >> 2;
+            if (frame->hook != 0)
+            {
+                patterns_frame_hook(frame, pc);
+            }
+            break;
+        }
+    }
+}
+
+// patterns_frame against its reference, with and without the hook, from the program's start and from its sixth word:
+// push 6, jump forward to push 7, jump back to push 4, add, halt. Pc moves forward and backward.
+static bool frame_runs(void)
+{
+    static const unsigned int program[] = {
+        6u << 2 | 1,
+        3u << 2 | 3,
+        4u << 2 | 1,
+        0,
+        2,
+        7u << 2 | 1,
+        (unsigned int)(-5 * 4) | 3,
+    };
+    bool valid = true;
+    frame_program = program;
+    for (long hook = 0; hook < 2; hook += 1)
+    {
+        for (unsigned start = 0; start < 2; start += 1)
+        {
+            long results[2];
+            unsigned long hooks[2];
+            long hooked[2];
+            for (unsigned reference = 0; reference < 2; reference += 1)
+            {
+                long stack[8] = { 0 };
+                const struct patterns_frame frame = { .savedpc = program + start * 5, .base = stack, .hook = hook };
+                frame_hooks = 0;
+                frame_hooked = 0;
+                results[reference] = reference != 0 ? frame_reference(&frame) : patterns_frame(&frame);
+                hooks[reference] = frame_hooks;
+                hooked[reference] = frame_hooked;
+            }
+            valid = results[0] == results[1] && hooks[0] == hooks[1] && hooked[0] == hooked[1] && valid;
+        }
+    }
+    return valid;
+}
+
+// patterns_relink against its reference on lists of up to six entries, every subset of which replaces on conflict: the
+// same order of entries afterwards.
+static void relink_reference(struct patterns_index** list)
+{
+    struct patterns_index** from = list;
+    while (*from != 0 && (*from)->on_error != 5)
+    {
+        from = &(*from)->next;
+    }
+    struct patterns_index* moved = *from;
+    if (moved != 0)
+    {
+        while (moved->next != 0 && moved->next->on_error != 5)
+        {
+            struct patterns_index* next = moved->next;
+            *from = next;
+            moved->next = next->next;
+            next->next = moved;
+            from = &next->next;
+        }
+    }
+}
+
+static bool relink_runs(void)
+{
+    bool valid = true;
+    for (unsigned length = 0; length <= 6; length += 1)
+    {
+        for (unsigned replacing = 0; replacing < 1u << length; replacing += 1)
+        {
+            struct patterns_index entries[2][6];
+            struct patterns_index* lists[2];
+            for (unsigned reference = 0; reference < 2; reference += 1)
+            {
+                for (unsigned e = 0; e < length; e += 1)
+                {
+                    entries[reference][e].on_error = (replacing >> e) & 1 ? 5 : (int)e;
+                    entries[reference][e].next = e + 1 < length ? &entries[reference][e + 1] : 0;
+                }
+                lists[reference] = length != 0 ? &entries[reference][0] : 0;
+                if (reference != 0)
+                {
+                    relink_reference(&lists[reference]);
+                }
+                else
+                {
+                    patterns_relink(&lists[reference]);
+                }
+            }
+            const struct patterns_index* walks[2] = { lists[0], lists[1] };
+            while (walks[0] != 0 && walks[1] != 0)
+            {
+                valid = walks[0] - entries[0] == walks[1] - entries[1] && valid;
+                walks[0] = walks[0]->next;
+                walks[1] = walks[1]->next;
+            }
+            valid = walks[0] == 0 && walks[1] == 0 && valid;
+        }
+    }
+    return valid;
+}
+
 // patterns_gsub against its reference on each source, pattern and limit: the same count, text, buffer and calls.
 static bool gsub_runs(void)
 {
@@ -1807,6 +2040,8 @@ int main(void)
     // Three lookups, two of which hit, and two misses, one of which asks for the hook: six calls.
     valid = spilled_results[0] == spilled_results[1] && memcmp(spilled_registers[0], spilled_registers[1], sizeof(spilled_registers[0])) == 0 && spilled_counts[0] == spilled_counts[1] && spilled_counts[0] == 6 && spilled_hooks[0] == spilled_hooks[1] && spilled_hooks[0] != 0 && valid;
     valid = skip_runs() && valid;
+    valid = frame_runs() && valid;
+    valid = relink_runs() && valid;
     valid = gsub_runs() && valid;
     valid = sector_runs() && valid;
     patterns_vector vector;
@@ -1910,6 +2145,7 @@ typedef enum PatternsKind
     PATTERNS_SHIFT,
     PATTERNS_DISPATCH,
     PATTERNS_FETCH,
+    PATTERNS_FRAME,
     PATTERNS_SPILLED,
     PATTERNS_SELECT,
     PATTERNS_FLOAT_EQUAL,
@@ -1950,6 +2186,8 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_dispatch", PATTERNS_DISPATCH },
     { "patterns_fetch", PATTERNS_FETCH },
     { "patterns_skip", PATTERNS_SKIP },
+    { "patterns_frame", PATTERNS_FRAME },
+    { "patterns_relink", PATTERNS_SKIP },
     { "patterns_spilled", PATTERNS_SPILLED },
     { "patterns_max", PATTERNS_SELECT },
     { "patterns_clamp", PATTERNS_SELECT },
@@ -2442,6 +2680,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     // in place (an add, where a lea into another register would leave the edge a move back).
     unsigned clean = 0;
     unsigned increments = 0;
+    // Increments of 4 into another register right before a load through the pointer they increment (#2553): the load
+    // could have come first and the increment added in place.
+    unsigned early = 0;
     // Indirect jumps right after the load of their target, with nothing between them (#2768).
     unsigned loaded = 0;
     // Stores of a register into the memory the instruction before loaded it from (#2784).
@@ -2495,6 +2736,16 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         const bool jump = strcmp(operation, "jmp") == 0;
         indirect += jump && operands[0] == '*';
         increments += strncmp(operation, "add", 3) == 0 && strncmp(operands, "$0x4,%", 6) == 0;
+        if (strcmp(operation, "lea") == 0 && strncmp(operands, "0x4(%", 5) == 0 && i + 1 < body->count)
+        {
+            // `lea 0x4(%BASE),%OTHER` and then a load through `(%BASE)` with no displacement, or one of 0x0.
+            const char* close = strchr(operands, ')');
+            char through[48];
+            const int length = close != NULL ? (int)(close - (operands + 3)) + 1 : 0;
+            snprintf(through, sizeof(through), "(%.*s", length, operands + 4);
+            const char* next = body->instructions[i + 1].operands;
+            early += length > 0 && (strncmp(next, through, strlen(through)) == 0 || (strncmp(next, "0x0", 3) == 0 && strncmp(next + 3, through, strlen(through)) == 0));
+        }
         scratch += strstr(operands, "%r11") != NULL;
         const PatternsInstruction* before = i != 0 ? &body->instructions[i - 1] : NULL;
         const bool moved = before != NULL && strcmp(before->operation, "mov") == 0 && before->operands[0] == '%' && !patterns_memory(before->operands);
@@ -2536,6 +2787,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         break;
     case PATTERNS_FETCH:
         valid = valid && indirect >= 4 && clean >= 3 && increments >= 3;
+        break;
+    case PATTERNS_FRAME:
+        valid = valid && indirect >= 4 && clean == indirect && early == 0;
         break;
     case PATTERNS_SPILLED:
         valid = valid && indirect >= 4 && loaded + 1 >= indirect;
@@ -2596,8 +2850,8 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     }
     if (!valid)
     {
-        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
-                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
+        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
+                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
 
     }
     return valid;
