@@ -141,6 +141,10 @@ struct CheckCommonView
     uint32_t count;
     uint32_t end;
     uint32_t closed;
+    // A rejected unit's reading's kept operands whose full expressions never complete (#1447, check_driver_rejected_operands),
+    // nonzero at their tokens, else NULL: no warning clang gives as a full expression completes (check_common_completed_id)
+    // is theirs.
+    const uint8_t* incomplete;
 };
 static _Thread_local CheckCommonView check_common_view;
 
@@ -199,6 +203,18 @@ static bool check_common_default_error(uint32_t id)
     return id == CHECK_WARNING_ID_CHAINED_COMPARISON || id == CHECK_WARNING_ID_ATOMIC_ACCESS;
 }
 
+// Whether clang gives the warning `id` as a full expression completes (Sema::CheckCompletedExpr: AnalyzeImplicitConversions'
+// comparisons and conversions, and CheckUnsequencedOperations), not as it builds an expression or queues a runtime one: a full
+// expression with an error gives none of them (#1447, CheckCommonView.incomplete).
+static bool check_common_completed_id(uint32_t id)
+{
+    return id == CHECK_WARNING_ID_SIGN_COMPARE || id == CHECK_WARNING_ID_TAUTOLOGICAL_OUT_OF_RANGE_COMPARE || id == CHECK_WARNING_ID_LITERAL_CONVERSION ||
+           id == CHECK_WARNING_ID_CONSTANT_CONVERSION || id == CHECK_WARNING_ID_BITFIELD_CONSTANT_CONVERSION ||
+           id == CHECK_WARNING_ID_SINGLE_BIT_BITFIELD_CONSTANT_CONVERSION || id == CHECK_WARNING_ID_UNSEQUENCED ||
+           id == CHECK_WARNING_ID_IMPLICIT_FLOAT_CONVERSION || id == CHECK_WARNING_ID_IMPLICIT_INT_FLOAT_CONVERSION ||
+           id == CHECK_WARNING_ID_IMPLICIT_CONST_INT_FLOAT_CONVERSION;
+}
+
 static CheckWarningSeverity check_common_severity(Preprocessor* pp, const Parser* parser, const CheckInput* input, uint32_t token, uint32_t id, bool default_ignored)
 {
     // One that is an error by default stays one under -w unless something demoted it (clang's -w spares errors).
@@ -217,6 +233,9 @@ static CheckWarningSeverity check_common_severity(Preprocessor* pp, const Parser
     severity = input->interrupt_range_count != 0 && !check_driver_interrupt_kept(input, token) ? CHECK_WARNING_IGNORE : severity;
     // None in a repaired view's synthetic or incomplete statements (CheckCommonView).
     severity = !check_common_view_keeps(parser, token) ? CHECK_WARNING_IGNORE : severity;
+    // Nor, of those a full expression's completion gives, in a kept operand whose full expression never completes.
+    severity = check_common_view.incomplete != NULL && token < parser->tokens.count && check_common_view.incomplete[token] != 0 && check_common_completed_id(id) ?
+               CHECK_WARNING_IGNORE : severity;
     return severity;
 }
 

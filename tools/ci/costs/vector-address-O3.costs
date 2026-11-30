@@ -13,350 +13,351 @@
 #: row vector address O3
 #: runner-cpus 4
 #: runner-memory 15982
-#: samples 3 3
-#: revision 7df8ae398e4717507c98a9ae7c28d2815a98af97 4
-#: revision a2f06b5bdef1930b6ee1c974ffdccf14cd3882be 4
-#: revision 8e4d32879e17b7d9548cad54257a2f8461328366 4
-#: cpu 6 0.82 AMD EPYC 9V45 96-Core Processor
-#: cpu 5 1.00 AMD EPYC 9V74 80-Core Processor
-#: cpu 1 0.98 INTEL(R) XEON(R) PLATINUM 8573C
-#: unmeasured Test runtime fixture roots and catalog contracts [1 CPU]
-#: unmeasured Test the tape path [1 CPU]
-#: unmeasured Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
-#: peak 80 Test the early driver feedback corpus
-#: peak 177 Test deterministic work and growth contracts [1 CPU]
-#: peak 34 Check unity fixture ownership without rebuilding
+#: samples 5 5
+#: revision a6b30d274557035f3dcc54c8418dc168fdda487d 4
+#: revision 66bc235a1bdabc72fda116ef40454ec54a2c7596 4
+#: revision 2f4b63524987fb2529c9055123999bcbedc73fe3 4
+#: revision 1361ad60d1f22d55efac69d5c8b2fe16c0d12df9 4
+#: revision 3c81242b768e3f2a17ae180aee1c2600aff2b26b 4
+#: cpu 7 0.74 AMD EPYC 9V45 96-Core Processor
+#: cpu 13 0.93 AMD EPYC 9V74 80-Core Processor
+#: peak 81 Test the early driver feedback corpus
+#: peak 194 Test deterministic work and growth contracts [1 CPU]
+#: peak 126 Test runtime fixture roots and catalog contracts [1 CPU]
+#: peak 35 Check unity fixture ownership without rebuilding
 #: peak 154 Test the foreign inputs [8 CPUs]
-#: peak 1070 Check the no-recursion rule on the call graph [8 CPUs]
+#: peak 1092 Check the no-recursion rule on the call graph [8 CPUs]
 #: peak 181 Test the calling convention [8 CPUs]
-#: peak 632 Test the static executables with libc [8 CPUs]
+#: peak 631 Test the static executables with libc [8 CPUs]
 #: peak 412 Test the functions' lanes [8 CPUs]
-#: peak 623 Test the dynamic PIEs [8 CPUs]
+#: peak 616 Test the dynamic PIEs [8 CPUs]
 #: peak 154 Test the foreign linker against lld and mold [8 CPUs]
-#: peak 528 Test the per-file jobs [8 CPUs]
-#: peak 751 Test the per-file jobs on the frozen C library corpus, flat [8 CPUs]
-#: peak 158 Test the runtime snapshot [8 CPUs]
-#: peak 59 Test the floors' shared-libc input
-#: peak 389 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
-#: peak 415 Test SQLite's shell by both tiers against clang's [4 CPUs]
-#: peak 420 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
-#: peak 366 Test the direct path's executables [8 CPUs]
-#: peak 108 Test the fused direct-to-object compiler [1 CPU]
-#: peak 92 Test the lanes [8 CPUs]
-#: peak 439 Test the per-file jobs on the repository's sources, flat [8 CPUs]
-#: peak 69 Test the link representation [8 CPUs]
-#: peak 182 Compile c-testsuite's programs as the units of one command [8 CPUs]
-#: peak 158 Test the driver's commands of several source files [8 CPUs]
-#: peak 215 Test mixed-tier single- and multi-file determinism [8 CPUs]
-#: peak 99 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
-#: peak 108 Test c-testsuite's programs end to end [4 CPUs]
-#: peak 101 Test c-testsuite's programs with Tier 1's code [4 CPUs]
-#: peak 100 Test -S of c-testsuite's programs against -c and GNU as
-#: peak 88 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
-#: peak 130 Promote and run random C programs of structured and unstructured control flow [4 CPUs]
-#: peak 119 Promote random C programs with their blocks' lifetimes, as --tier1 does [3 CPUs]
-#: peak 1366 Test the preprocessor on the repository's translation units against clang [2 CPUs]
-#: peak 112 Compare c-testsuite's typed streams, SSA and strict Tier 1 programs [4 CPUs]
-#: peak 99 Run typed aggregate, variadic and indirect source calls and linked units [4 CPUs]
-#: peak 82 Test native fixed-frame CFI and generated GDB/perf consumers [2 CPUs]
-#: peak 82 Test the caret display against clang
-#: peak 139 Test the preprocessor's cases against clang (part 1 of 4)
-#: peak 245 Test the preprocessor's cases against clang (part 2 of 4)
-#: peak 433 Test the preprocessor's cases against clang (part 3 of 4)
-#: peak 252 Test the preprocessor's cases against clang (part 4 of 4)
-#: peak 363 Test the parser's snippets against clang
-#: peak 479 Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
-#: peak 342 Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
-#: peak 290 Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
-#: peak 472 Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
-#: peak 263 Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
-#: peak 353 Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
-#: peak 245 Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
-#: peak 204 Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
-#: peak 213 Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
-#: peak 345 Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
-#: peak 329 Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
-#: peak 256 Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
-#: peak 263 Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
-#: peak 358 Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
-#: peak 190 Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
-#: peak 211 Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
-#: peak 97 Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
-#: peak 688 Test the per-file jobs on the frozen musl units
-#: peak 1944 Test the per-file jobs on the repository's translation units
-#: peak 1542 Test the parser on the repository's translation units
-#: peak 152 Test Tier 0
-#: peak 2616 Test Tier 0's inlining of always_inline functions
-#: peak 1337 Check the repository's translation units with the checker
-#: peak 253 Compare -c's functions and objects with clang -O0 -c's on frozen musl sources
-#: peak 79 Test differential harness accounting, subprocesses and failure preservation [2 CPUs]
-#: peak 141 Test deferred function bodies against source order
-#: peak 89 Test integer builtin actions against Clang (part 1 of 4)
-#: peak 79 Test integer builtin actions against Clang (part 2 of 4)
-#: peak 92 Test integer builtin actions against Clang (part 3 of 4)
-#: peak 70 Test integer builtin actions against Clang (part 4 of 4)
-#: peak 309 Test typed postorder checking and source fixtures (part 1 of 8)
+#: peak 530 Test the per-file jobs [8 CPUs]
+#: peak 750 Test the per-file jobs on the frozen C library corpus, flat [8 CPUs]
+#: peak 157 Test the runtime snapshot [8 CPUs]
+#: peak 61 Test the floors' shared-libc input
+#: peak 388 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
+#: peak 434 Test SQLite's shell by both tiers against clang's [4 CPUs]
+#: peak 416 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
+#: peak 359 Test the direct path's executables [8 CPUs]
+#: peak 516 Test the fused direct-to-object compiler [1 CPU]
+#: peak 75 Test the tape path [1 CPU]
+#: peak 198 Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+#: peak 83 Test the lanes [8 CPUs]
+#: peak 460 Test the per-file jobs on the repository's sources, flat [8 CPUs]
+#: peak 77 Test the link representation [8 CPUs]
+#: peak 193 Compile c-testsuite's programs as the units of one command [8 CPUs]
+#: peak 168 Test the driver's commands of several source files [8 CPUs]
+#: peak 227 Test mixed-tier single- and multi-file determinism [8 CPUs]
+#: peak 109 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
+#: peak 109 Test c-testsuite's programs end to end [4 CPUs]
+#: peak 105 Test c-testsuite's programs with Tier 1's code [4 CPUs]
+#: peak 105 Test -S of c-testsuite's programs against -c and GNU as
+#: peak 92 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
+#: peak 120 Promote and run random C programs of structured and unstructured control flow [4 CPUs]
+#: peak 115 Promote random C programs with their blocks' lifetimes, as --tier1 does [3 CPUs]
+#: peak 1391 Test the preprocessor on the repository's translation units against clang [2 CPUs]
+#: peak 114 Compare c-testsuite's typed streams, SSA and strict Tier 1 programs [4 CPUs]
+#: peak 112 Run typed aggregate, variadic and indirect source calls and linked units [4 CPUs]
+#: peak 84 Test native fixed-frame CFI and generated GDB/perf consumers [2 CPUs]
+#: peak 83 Test the caret display against clang
+#: peak 176 Test the preprocessor's cases against clang (part 1 of 4)
+#: peak 230 Test the preprocessor's cases against clang (part 2 of 4)
+#: peak 424 Test the preprocessor's cases against clang (part 3 of 4)
+#: peak 274 Test the preprocessor's cases against clang (part 4 of 4)
+#: peak 364 Test the parser's snippets against clang
+#: peak 308 Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
+#: peak 237 Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
+#: peak 229 Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
+#: peak 287 Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
+#: peak 355 Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
+#: peak 356 Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
+#: peak 353 Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
+#: peak 243 Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
+#: peak 194 Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
+#: peak 257 Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
+#: peak 230 Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
+#: peak 330 Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
+#: peak 535 Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
+#: peak 255 Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
+#: peak 358 Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
+#: peak 248 Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
+#: peak 102 Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
+#: peak 691 Test the per-file jobs on the frozen musl units
+#: peak 1959 Test the per-file jobs on the repository's translation units
+#: peak 1556 Test the parser on the repository's translation units
+#: peak 154 Test Tier 0
+#: peak 2670 Test Tier 0's inlining of always_inline functions
+#: peak 1359 Check the repository's translation units with the checker
+#: peak 256 Compare -c's functions and objects with clang -O0 -c's on frozen musl sources
+#: peak 91 Test differential harness accounting, subprocesses and failure preservation [2 CPUs]
+#: peak 145 Test deferred function bodies against source order
+#: peak 91 Test integer builtin actions against Clang (part 1 of 4)
+#: peak 94 Test integer builtin actions against Clang (part 2 of 4)
+#: peak 96 Test integer builtin actions against Clang (part 3 of 4)
+#: peak 73 Test integer builtin actions against Clang (part 4 of 4)
+#: peak 313 Test typed postorder checking and source fixtures (part 1 of 8)
 #: peak 294 Lower c-testsuite's programs and the frozen SQLite source with node templates as the tasks do
-#: peak 434 Lower every function of c-testsuite's programs and the frozen SQLite and musl sources into the IR
-#: peak 292 Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
-#: peak 65 Test the C lexer as C++
-#: peak 76 Test the C lexer with C11's raw-string prefixes
-#: peak 64 Test the C lexer with the R and LR raw-string prefixes
-#: peak 4937 Compare main.c's checking and its functions and objects with clang's
-#: peak 562 Check semantic mutants of the frozen SQLite and musl sources against Clang
-#: peak 2606 Compile main.c by -c, its referenced definitions and all of them, by both paths
-#: peak 207 Test typed postorder checking and source fixtures (part 2 of 8)
-#: peak 256 Test typed postorder checking and source fixtures (part 3 of 8)
-#: peak 277 Test typed postorder checking and source fixtures (part 4 of 8)
-#: peak 259 Test typed postorder checking and source fixtures (part 5 of 8)
-#: peak 369 Test typed postorder checking and source fixtures (part 6 of 8)
-#: peak 291 Test typed postorder checking and source fixtures (part 7 of 8)
-#: peak 224 Test typed postorder checking and source fixtures (part 8 of 8)
-#: peak 157 Test the semantic driver's diagnostics and emission against clang, with lazy system headers
-#: peak 292 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
-#: peak 94 Test the IR and typed-stream lowering
-#: peak 294 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
-#: peak 297 Test the object writer
-#: peak 261 Test the oracle cache
+#: peak 437 Lower every function of c-testsuite's programs and the frozen SQLite and musl sources into the IR
+#: peak 293 Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
+#: peak 67 Test the C lexer as C++
+#: peak 67 Test the C lexer with C11's raw-string prefixes
+#: peak 68 Test the C lexer with the R and LR raw-string prefixes
+#: peak 5040 Compare main.c's checking and its functions and objects with clang's
+#: peak 561 Check semantic mutants of the frozen SQLite and musl sources against Clang
+#: peak 2660 Compile main.c by -c, its referenced definitions and all of them, by both paths
+#: peak 208 Test typed postorder checking and source fixtures (part 2 of 8)
+#: peak 257 Test typed postorder checking and source fixtures (part 3 of 8)
+#: peak 278 Test typed postorder checking and source fixtures (part 4 of 8)
+#: peak 261 Test typed postorder checking and source fixtures (part 5 of 8)
+#: peak 347 Test typed postorder checking and source fixtures (part 6 of 8)
+#: peak 285 Test typed postorder checking and source fixtures (part 7 of 8)
+#: peak 229 Test typed postorder checking and source fixtures (part 8 of 8)
+#: peak 170 Test the semantic driver's diagnostics and emission against clang, with lazy system headers
+#: peak 293 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
+#: peak 97 Test the IR and typed-stream lowering
+#: peak 306 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
+#: peak 291 Test the object writer
+#: peak 253 Test the oracle cache
 #: peak 180 Test the runner
-#: peak 61 Test the external tools' diagnostics
-#: peak 167 Test GNU inline assembly's semantic fixtures against clang
-#: peak 73 Test c-testsuite's harness
-#: peak 65 Test the C lexer without digraphs and // comments, as c89
-#: peak 77 Test the C lexer without digraphs, as -fno-digraphs
-#: peak 153 Test the C driver's source rows and DWARF
+#: peak 76 Test the external tools' diagnostics
+#: peak 171 Test GNU inline assembly's semantic fixtures against clang
+#: peak 64 Test c-testsuite's harness
+#: peak 68 Test the C lexer without digraphs and // comments, as c89
+#: peak 68 Test the C lexer without digraphs, as -fno-digraphs
+#: peak 150 Test the C driver's source rows and DWARF
 #: peak 401 Test branch sizing
-#: peak 77 Test the C lexer without // comments, as C94
-#: peak 65 Test the C lexer
-#: peak 987 Compare source binding columns on main.c
-#: peak 89 Test the x86-64 encoder
-#: peak 296 Test the backend's baked tables
-#: peak 61 Test zlib decompression of debug sections against gzip's streams
-#: peak 425 Test token refinement
-#: peak 131 Check c-testsuite's programs with their bodies read apart on 8 lanes
-#: peak 232 Compare a frozen preprocessor corpus subset with Clang
-#: peak 84 Test DWARF source lines and late address finalization
+#: peak 68 Test the C lexer without // comments, as C94
+#: peak 68 Test the C lexer
+#: peak 1010 Compare source binding columns on main.c
+#: peak 93 Test the x86-64 encoder
+#: peak 313 Test the backend's baked tables
+#: peak 69 Test zlib decompression of debug sections against gzip's streams
+#: peak 429 Test token refinement
+#: peak 133 Check c-testsuite's programs with their bodies read apart on 8 lanes
+#: peak 237 Compare a frozen preprocessor corpus subset with Clang
+#: peak 87 Test DWARF source lines and late address finalization
 #: peak 84 Test the x86-64 disassembler against GNU tools
 #: peak 683 Check the frozen SQLite source against Clang
 #: peak 400 Test the scalar and AVX-512 assembly frontends
-#: peak 86 Test the assembly sink against GNU as
-#: peak 67 Assemble a .s and a .S file that -c comes before
-#: peak 76 Test generated-code ISA selection and native records
-#: peak 91 Test binding
-#: peak 69 Test the corpus oracle's accounting and process failures
-#: peak 92 Test shared IR local promotion and typed-stream semantics
-#: peak 98 Test Tier 1 selection, liveness and native fragments
-#: peak 93 Test the C type table
-#: peak 170 Compare the headers' x86 intrinsics with clang's code
-#: peak 80 Test generated-code ISA policy
-#: peak 107 Test local SSA construction and its memory interpreter
-#: peak 63 Test the independent preprocessor fuzz harness in C23
-#: peak 66 Test the x86 semantics
-#: peak 78 Test streaming the output against writing it at the end, with GDB, perf and llvm-dwarfdump on the data-first layout
-#: peak 63 Test the independent preprocessor fuzz harness in C17
-#: peak 139 Test the import path
+#: peak 99 Test the assembly sink against GNU as
+#: peak 68 Assemble a .s and a .S file that -c comes before
+#: peak 66 Test generated-code ISA selection and native records
+#: peak 95 Test binding
+#: peak 70 Test the corpus oracle's accounting and process failures
+#: peak 95 Test shared IR local promotion and typed-stream semantics
+#: peak 102 Test Tier 1 selection, liveness and native fragments
+#: peak 96 Test the C type table
+#: peak 162 Compare the headers' x86 intrinsics with clang's code
+#: peak 82 Test generated-code ISA policy
+#: peak 118 Test local SSA construction and its memory interpreter
+#: peak 66 Test the independent preprocessor fuzz harness in C23
+#: peak 80 Test the x86 semantics
+#: peak 95 Test streaming the output against writing it at the end, with GDB, perf and llvm-dwarfdump on the data-first layout
+#: peak 66 Test the independent preprocessor fuzz harness in C17
+#: peak 145 Test the import path
 #: peak 93 Test Make dependency-rule serialization
-#: peak 61 Test selective lowering against its independent oracle and Clang symbols
+#: peak 64 Test selective lowering against its independent oracle and Clang symbols
 #: peak 258 Test RSS accounting across exec from small and large parents
-#: peak 75 Test the preprocessor directive tables
-#: peak 74 Test C-source binding identities and scope semantics
-#: peak 244 Test Tier 1 allocation, reload splitting and rematerialization
+#: peak 74 Test the preprocessor directive tables
+#: peak 78 Test C-source binding identities and scope semantics
+#: peak 322 Test Tier 1 allocation, reload splitting and rematerialization
 #: peak 171 Compare source binding columns on the frozen SQLite input
-#: peak 72 Test GNU syntax metadata against clang
-#: peak 64 Test Tier 1 frame planning and slot coloring
-#: peak 106 Test live compressed identifier tails under every placement mask
-#: peak 87 Test Tier 1 allocation over CFGs, edge moves and the independent checker
-#: peak 65 Test deterministic diagnostic ordering
+#: peak 75 Test GNU syntax metadata against clang
+#: peak 67 Test Tier 1 frame planning and slot coloring
+#: peak 107 Test live compressed identifier tails under every placement mask
+#: peak 199 Test Tier 1 allocation over CFGs, edge moves and the independent checker
+#: peak 67 Test deterministic diagnostic ordering
 #: peak 106 Test compiler-owned resource failure boundaries
-#: peak 61 Test the profiling tools
-#: peak 273 Dispatch Tier 1's program measurement and refuse its incomplete commands
-#: peak 82 Measure the frames and keep the frame pointer on request
-#: peak 152 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
-#: peak 257 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [4 CPUs]
-#: peak 100 Link Tier 1's literal pools with clang's and merge their equal entries
-#: peak 87 Test dominators, frontiers and natural loops
-#: peak 96 Test fences and atomic loads and stores through the IR's lowerings, promotion, text and interpreter against clang
-#: peak 97 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
-#: peak 96 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
-#: peak 66 Test deferred-body source-position environments
-#: peak 63 Test experimental Tier 1 scheduling, model coverage and native execution
-#: peak 91 Test verified Tier 1 optimization passes
-#: peak 61 Test dataflow bitsets
-#: peak 59 Test the emission metadata protocol
-#: peak 81 Test the tier-neutral emitted function and its frame verifier
-#: peak 59 Test scoped name-resolution kernels
-#: peak 68 Test the partial Zen 5 model and instruction harness
-#: peak 90 Test Tier 1 integer truth round trips against native and instruction-shape oracles
-#: peak 115 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
-#: peak 92 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
-#: peak 97 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
-0.6 Test the early driver feedback corpus
-11.6 Test deterministic work and growth contracts [1 CPU]
-16.2 Test runtime fixture roots and catalog contracts [1 CPU]
+#: peak 76 Test the profiling tools
+#: peak 271 Dispatch Tier 1's program measurement and refuse its incomplete commands
+#: peak 84 Measure the frames and keep the frame pointer on request
+#: peak 156 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
+#: peak 264 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [4 CPUs]
+#: peak 103 Link Tier 1's literal pools with clang's and merge their equal entries
+#: peak 89 Test dominators, frontiers and natural loops
+#: peak 99 Test fences and atomic loads and stores through the IR's lowerings, promotion, text and interpreter against clang
+#: peak 101 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
+#: peak 100 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
+#: peak 69 Test deferred-body source-position environments
+#: peak 66 Test experimental Tier 1 scheduling, model coverage and native execution
+#: peak 97 Test verified Tier 1 optimization passes
+#: peak 64 Test dataflow bitsets
+#: peak 61 Test the emission metadata protocol
+#: peak 83 Test the tier-neutral emitted function and its frame verifier
+#: peak 61 Test scoped name-resolution kernels
+#: peak 65 Test the partial Zen 5 model and instruction harness
+#: peak 93 Test Tier 1 integer truth round trips against native and instruction-shape oracles
+#: peak 169 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
+#: peak 96 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
+#: peak 100 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
+1.0 Test the early driver feedback corpus
+23.9 Test deterministic work and growth contracts [1 CPU]
+211.3 Test runtime fixture roots and catalog contracts [1 CPU]
 0.0 Check unity fixture ownership without rebuilding
-206.3 Test the foreign inputs [8 CPUs]
-128.4 Check the no-recursion rule on the call graph [8 CPUs]
-154.4 Test the calling convention [8 CPUs]
-66.9 Test the static executables with libc [8 CPUs]
-312.4 Test the functions' lanes [8 CPUs]
-61.3 Test the dynamic PIEs [8 CPUs]
-62.0 Test the foreign linker against lld and mold [8 CPUs]
-33.6 Test the per-file jobs [8 CPUs]
-23.6 Test the per-file jobs on the frozen C library corpus, flat [8 CPUs]
-22.0 Test the runtime snapshot [8 CPUs]
+247.8 Test the foreign inputs [8 CPUs]
+130.4 Check the no-recursion rule on the call graph [8 CPUs]
+159.9 Test the calling convention [8 CPUs]
+65.8 Test the static executables with libc [8 CPUs]
+347.3 Test the functions' lanes [8 CPUs]
+65.2 Test the dynamic PIEs [8 CPUs]
+31.7 Test the foreign linker against lld and mold [8 CPUs]
+33.0 Test the per-file jobs [8 CPUs]
+27.4 Test the per-file jobs on the frozen C library corpus, flat [8 CPUs]
+20.7 Test the runtime snapshot [8 CPUs]
 0.1 Test the floors' shared-libc input
-16.3 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
-54.0 Test SQLite's shell by both tiers against clang's [4 CPUs]
-232.4 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
-18.0 Test the direct path's executables [8 CPUs]
-2.8 Test the fused direct-to-object compiler [1 CPU]
-16.2 Test the tape path [1 CPU]
-64.8 Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+14.2 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
+49.3 Test SQLite's shell by both tiers against clang's [4 CPUs]
+254.3 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
+21.2 Test the direct path's executables [8 CPUs]
+59.5 Test the fused direct-to-object compiler [1 CPU]
+0.4 Test the tape path [1 CPU]
+1376.1 Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
 9.2 Test the lanes [8 CPUs]
-10.7 Test the per-file jobs on the repository's sources, flat [8 CPUs]
-1.5 Test the link representation [8 CPUs]
-80.3 Compile c-testsuite's programs as the units of one command [8 CPUs]
-198.5 Test the driver's commands of several source files [8 CPUs]
-46.8 Test mixed-tier single- and multi-file determinism [8 CPUs]
-56.0 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
-119.7 Test c-testsuite's programs end to end [4 CPUs]
-196.6 Test c-testsuite's programs with Tier 1's code [4 CPUs]
-190.9 Test -S of c-testsuite's programs against -c and GNU as
-26.3 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
-62.4 Promote and run random C programs of structured and unstructured control flow [4 CPUs]
-24.2 Promote random C programs with their blocks' lifetimes, as --tier1 does [3 CPUs]
-304.2 Test the preprocessor on the repository's translation units against clang [2 CPUs]
-327.8 Compare c-testsuite's typed streams, SSA and strict Tier 1 programs [4 CPUs]
-6.0 Run typed aggregate, variadic and indirect source calls and linked units [4 CPUs]
-9.0 Test native fixed-frame CFI and generated GDB/perf consumers [2 CPUs]
-7.2 Test the caret display against clang
-56.4 Test the preprocessor's cases against clang (part 1 of 4)
-30.2 Test the preprocessor's cases against clang (part 2 of 4)
-96.2 Test the preprocessor's cases against clang (part 3 of 4)
-41.6 Test the preprocessor's cases against clang (part 4 of 4)
-92.9 Test the parser's snippets against clang
-95.2 Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
-89.5 Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
-94.2 Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
-87.3 Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
-145.4 Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
-108.2 Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
-112.5 Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
-255.6 Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
-192.5 Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
-127.1 Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
-103.7 Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
-96.8 Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
-188.0 Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
-88.5 Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
-88.9 Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
-101.0 Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
-20.4 Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
-94.4 Test the per-file jobs on the frozen musl units
-200.0 Test the per-file jobs on the repository's translation units
-50.4 Test the parser on the repository's translation units
-139.7 Test Tier 0
-20.4 Test Tier 0's inlining of always_inline functions
-94.4 Check the repository's translation units with the checker
-87.7 Compare -c's functions and objects with clang -O0 -c's on frozen musl sources
-46.2 Test differential harness accounting, subprocesses and failure preservation [2 CPUs]
-67.4 Test deferred function bodies against source order
-12.4 Test integer builtin actions against Clang (part 1 of 4)
-23.8 Test integer builtin actions against Clang (part 2 of 4)
-57.9 Test integer builtin actions against Clang (part 3 of 4)
-7.5 Test integer builtin actions against Clang (part 4 of 4)
-102.1 Test typed postorder checking and source fixtures (part 1 of 8)
-4.4 Lower c-testsuite's programs and the frozen SQLite source with node templates as the tasks do
-36.4 Lower every function of c-testsuite's programs and the frozen SQLite and musl sources into the IR
-33.7 Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
-45.4 Test the C lexer as C++
-42.1 Test the C lexer with C11's raw-string prefixes
-38.1 Test the C lexer with the R and LR raw-string prefixes
-61.4 Compare main.c's checking and its functions and objects with clang's
-45.8 Check semantic mutants of the frozen SQLite and musl sources against Clang
-74.6 Compile main.c by -c, its referenced definitions and all of them, by both paths
-90.8 Test typed postorder checking and source fixtures (part 2 of 8)
-133.2 Test typed postorder checking and source fixtures (part 3 of 8)
-74.8 Test typed postorder checking and source fixtures (part 4 of 8)
-55.6 Test typed postorder checking and source fixtures (part 5 of 8)
-187.7 Test typed postorder checking and source fixtures (part 6 of 8)
-170.3 Test typed postorder checking and source fixtures (part 7 of 8)
-36.4 Test typed postorder checking and source fixtures (part 8 of 8)
-36.6 Test the semantic driver's diagnostics and emission against clang, with lazy system headers
-34.4 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
-44.6 Test the IR and typed-stream lowering
-27.4 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
-25.1 Test the object writer
-35.8 Test the oracle cache
-29.7 Test the runner
-2.6 Test the external tools' diagnostics
-32.1 Test GNU inline assembly's semantic fixtures against clang
-13.3 Test c-testsuite's harness
-41.9 Test the C lexer without digraphs and // comments, as c89
-60.0 Test the C lexer without digraphs, as -fno-digraphs
-37.3 Test the C driver's source rows and DWARF
-9.1 Test branch sizing
-40.8 Test the C lexer without // comments, as C94
-41.4 Test the C lexer
-10.0 Compare source binding columns on main.c
-7.3 Test the x86-64 encoder
-1.1 Test the backend's baked tables
-9.3 Test zlib decompression of debug sections against gzip's streams
-20.6 Test token refinement
-14.7 Check c-testsuite's programs with their bodies read apart on 8 lanes
-11.0 Compare a frozen preprocessor corpus subset with Clang
-6.9 Test DWARF source lines and late address finalization
-16.2 Test the x86-64 disassembler against GNU tools
-8.9 Check the frozen SQLite source against Clang
-98.7 Test the scalar and AVX-512 assembly frontends
-5.5 Test the assembly sink against GNU as
+12.0 Test the per-file jobs on the repository's sources, flat [8 CPUs]
+1.7 Test the link representation [8 CPUs]
+83.7 Compile c-testsuite's programs as the units of one command [8 CPUs]
+208.7 Test the driver's commands of several source files [8 CPUs]
+48.0 Test mixed-tier single- and multi-file determinism [8 CPUs]
+56.4 Compile the frozen sqlite3.c and c-testsuite's programs with their warm arenas filled, to the same objects
+127.2 Test c-testsuite's programs end to end [4 CPUs]
+227.2 Test c-testsuite's programs with Tier 1's code [4 CPUs]
+248.2 Test -S of c-testsuite's programs against -c and GNU as
+30.4 Reject unfinished SSA-source runs and preserve normal program exits [4 CPUs]
+69.0 Promote and run random C programs of structured and unstructured control flow [4 CPUs]
+29.3 Promote random C programs with their blocks' lifetimes, as --tier1 does [3 CPUs]
+325.7 Test the preprocessor on the repository's translation units against clang [2 CPUs]
+292.4 Compare c-testsuite's typed streams, SSA and strict Tier 1 programs [4 CPUs]
+5.4 Run typed aggregate, variadic and indirect source calls and linked units [4 CPUs]
+10.1 Test native fixed-frame CFI and generated GDB/perf consumers [2 CPUs]
+19.3 Test the caret display against clang
+53.1 Test the preprocessor's cases against clang (part 1 of 4)
+36.4 Test the preprocessor's cases against clang (part 2 of 4)
+96.4 Test the preprocessor's cases against clang (part 3 of 4)
+46.1 Test the preprocessor's cases against clang (part 4 of 4)
+88.1 Test the parser's snippets against clang
+130.4 Test the semantic driver's diagnostics and emission against clang (part 1 of 16)
+232.0 Test the semantic driver's diagnostics and emission against clang (part 2 of 16)
+291.0 Test the semantic driver's diagnostics and emission against clang (part 3 of 16)
+128.7 Test the semantic driver's diagnostics and emission against clang (part 4 of 16)
+119.0 Test the semantic driver's diagnostics and emission against clang (part 5 of 16)
+126.1 Test the semantic driver's diagnostics and emission against clang (part 6 of 16)
+101.0 Test the semantic driver's diagnostics and emission against clang (part 7 of 16)
+168.1 Test the semantic driver's diagnostics and emission against clang (part 8 of 16)
+169.7 Test the semantic driver's diagnostics and emission against clang (part 9 of 16)
+174.6 Test the semantic driver's diagnostics and emission against clang (part 10 of 16)
+151.7 Test the semantic driver's diagnostics and emission against clang (part 11 of 16)
+92.7 Test the semantic driver's diagnostics and emission against clang (part 12 of 16)
+102.4 Test the semantic driver's diagnostics and emission against clang (part 13 of 16)
+129.3 Test the semantic driver's diagnostics and emission against clang (part 14 of 16)
+123.2 Test the semantic driver's diagnostics and emission against clang (part 15 of 16)
+95.9 Test the semantic driver's diagnostics and emission against clang (part 16 of 16)
+23.6 Check narrow-unsigned sign comparisons and admitted deferred diagnostics [2 CPUs]
+100.9 Test the per-file jobs on the frozen musl units
+201.6 Test the per-file jobs on the repository's translation units
+61.1 Test the parser on the repository's translation units
+142.9 Test Tier 0
+26.5 Test Tier 0's inlining of always_inline functions
+129.6 Check the repository's translation units with the checker
+98.0 Compare -c's functions and objects with clang -O0 -c's on frozen musl sources
+43.7 Test differential harness accounting, subprocesses and failure preservation [2 CPUs]
+80.0 Test deferred function bodies against source order
+16.2 Test integer builtin actions against Clang (part 1 of 4)
+25.8 Test integer builtin actions against Clang (part 2 of 4)
+51.3 Test integer builtin actions against Clang (part 3 of 4)
+8.7 Test integer builtin actions against Clang (part 4 of 4)
+106.1 Test typed postorder checking and source fixtures (part 1 of 8)
+4.1 Lower c-testsuite's programs and the frozen SQLite source with node templates as the tasks do
+40.0 Lower every function of c-testsuite's programs and the frozen SQLite and musl sources into the IR
+37.5 Run #139's passes by both versions on every function of c-testsuite's programs and the frozen SQLite and musl sources
+49.8 Test the C lexer as C++
+35.8 Test the C lexer with C11's raw-string prefixes
+40.2 Test the C lexer with the R and LR raw-string prefixes
+68.7 Compare main.c's checking and its functions and objects with clang's
+47.7 Check semantic mutants of the frozen SQLite and musl sources against Clang
+78.3 Compile main.c by -c, its referenced definitions and all of them, by both paths
+87.8 Test typed postorder checking and source fixtures (part 2 of 8)
+130.8 Test typed postorder checking and source fixtures (part 3 of 8)
+79.5 Test typed postorder checking and source fixtures (part 4 of 8)
+57.1 Test typed postorder checking and source fixtures (part 5 of 8)
+208.2 Test typed postorder checking and source fixtures (part 6 of 8)
+145.8 Test typed postorder checking and source fixtures (part 7 of 8)
+41.1 Test typed postorder checking and source fixtures (part 8 of 8)
+35.9 Test the semantic driver's diagnostics and emission against clang, with lazy system headers
+37.9 Allocate every function of c-testsuite's programs and the frozen SQLite and musl sources over its CFG
+49.3 Test the IR and typed-stream lowering
+26.8 Promote every function of the frozen SQLite and musl sources to SSA with the verifier's checks
+21.2 Test the object writer
+31.8 Test the oracle cache
+30.3 Test the runner
+2.9 Test the external tools' diagnostics
+42.7 Test GNU inline assembly's semantic fixtures against clang
+14.3 Test c-testsuite's harness
+46.4 Test the C lexer without digraphs and // comments, as c89
+44.9 Test the C lexer without digraphs, as -fno-digraphs
+46.5 Test the C driver's source rows and DWARF
+11.5 Test branch sizing
+45.2 Test the C lexer without // comments, as C94
+45.1 Test the C lexer
+12.3 Compare source binding columns on main.c
+9.4 Test the x86-64 encoder
+2.8 Test the backend's baked tables
+9.5 Test zlib decompression of debug sections against gzip's streams
+24.4 Test token refinement
+18.7 Check c-testsuite's programs with their bodies read apart on 8 lanes
+13.2 Compare a frozen preprocessor corpus subset with Clang
+6.5 Test DWARF source lines and late address finalization
+16.3 Test the x86-64 disassembler against GNU tools
+10.2 Check the frozen SQLite source against Clang
+113.6 Test the scalar and AVX-512 assembly frontends
+46.6 Test the assembly sink against GNU as
 0.5 Assemble a .s and a .S file that -c comes before
-3.8 Test generated-code ISA selection and native records
-6.4 Test binding
-7.0 Test the corpus oracle's accounting and process failures
-5.4 Test shared IR local promotion and typed-stream semantics
-37.1 Test Tier 1 selection, liveness and native fragments
-97.1 Test the C type table
-5.4 Compare the headers' x86 intrinsics with clang's code
-5.1 Test generated-code ISA policy
-21.2 Test local SSA construction and its memory interpreter
-2.9 Test the independent preprocessor fuzz harness in C23
-2.7 Test the x86 semantics
-2.9 Test streaming the output against writing it at the end, with GDB, perf and llvm-dwarfdump on the data-first layout
+4.2 Test generated-code ISA selection and native records
+8.8 Test binding
+8.6 Test the corpus oracle's accounting and process failures
+7.5 Test shared IR local promotion and typed-stream semantics
+67.0 Test Tier 1 selection, liveness and native fragments
+111.7 Test the C type table
+5.3 Compare the headers' x86 intrinsics with clang's code
+5.4 Test generated-code ISA policy
+17.7 Test local SSA construction and its memory interpreter
+3.3 Test the independent preprocessor fuzz harness in C23
+3.1 Test the x86 semantics
+4.8 Test streaming the output against writing it at the end, with GDB, perf and llvm-dwarfdump on the data-first layout
 1.8 Test the independent preprocessor fuzz harness in C17
-3.8 Test the import path
-0.9 Test Make dependency-rule serialization
-77.1 Test selective lowering against its independent oracle and Clang symbols
-1.7 Test RSS accounting across exec from small and large parents
-1.3 Test the preprocessor directive tables
-1.8 Test C-source binding identities and scope semantics
-5.2 Test Tier 1 allocation, reload splitting and rematerialization
-1.2 Compare source binding columns on the frozen SQLite input
+4.0 Test the import path
+0.8 Test Make dependency-rule serialization
+91.5 Test selective lowering against its independent oracle and Clang symbols
+1.9 Test RSS accounting across exec from small and large parents
+1.6 Test the preprocessor directive tables
+2.2 Test C-source binding identities and scope semantics
+6.6 Test Tier 1 allocation, reload splitting and rematerialization
+1.7 Compare source binding columns on the frozen SQLite input
 1.5 Test GNU syntax metadata against clang
-1.1 Test Tier 1 frame planning and slot coloring
-0.9 Test live compressed identifier tails under every placement mask
-12.8 Test Tier 1 allocation over CFGs, edge moves and the independent checker
-0.3 Test deterministic diagnostic ordering
+1.3 Test Tier 1 frame planning and slot coloring
+1.1 Test live compressed identifier tails under every placement mask
+9.2 Test Tier 1 allocation over CFGs, edge moves and the independent checker
+0.5 Test deterministic diagnostic ordering
 0.9 Test compiler-owned resource failure boundaries
-0.9 Test the profiling tools
-40.3 Dispatch Tier 1's program measurement and refuse its incomplete commands
-1.2 Measure the frames and keep the frame pointer on request
-1.5 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
-8.3 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [4 CPUs]
-0.7 Link Tier 1's literal pools with clang's and merge their equal entries
-1.5 Test dominators, frontiers and natural loops
+0.8 Test the profiling tools
+40.9 Dispatch Tier 1's program measurement and refuse its incomplete commands
+1.1 Measure the frames and keep the frame pointer on request
+1.6 Dispatch Tier 1's vector code measurement and refuse its incomplete commands
+8.1 Compile the lexer's benchmark unit by Tier 1 on one lane and on four [4 CPUs]
+0.8 Link Tier 1's literal pools with clang's and merge their equal entries
+1.4 Test dominators, frontiers and natural loops
 2.2 Test fences and atomic loads and stores through the IR's lowerings, promotion, text and interpreter against clang
-1.1 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
-10.5 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
+1.2 Test the overflow builtins through the IR's lowerings, promotion, text, interpreters and Tier 1 against clang
+12.5 Test volatile accesses and compiler barriers through the IR and Tier 1's opt-in passes
 0.7 Test deferred-body source-position environments
 1.0 Test experimental Tier 1 scheduling, model coverage and native execution
-18.7 Test verified Tier 1 optimization passes
-1.7 Test dataflow bitsets
+41.4 Test verified Tier 1 optimization passes
+1.8 Test dataflow bitsets
 0.2 Test the emission metadata protocol
-2.5 Test the tier-neutral emitted function and its frame verifier
+2.9 Test the tier-neutral emitted function and its frame verifier
 0.4 Test scoped name-resolution kernels
-3.6 Test the partial Zen 5 model and instruction harness
-1.1 Test Tier 1 integer truth round trips against native and instruction-shape oracles
-3.3 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
-1.1 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
-6.7 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects
+4.4 Test the partial Zen 5 model and instruction harness
+1.2 Test Tier 1 integer truth round trips against native and instruction-shape oracles
+6.7 Test Tier 1's truth values across blocks, stored constants, identities and computed-goto dispatch against native and shape oracles
+1.2 Test Tier 1's rip-relative symbols against a linked native oracle and their instruction shapes
+7.2 Test Tier 1's loop store motion against Clang's output, its report and the unit's distinct objects

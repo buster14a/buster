@@ -52,7 +52,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 47 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 48 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -67,6 +67,11 @@ some programs the full pipeline rejects; it is not a default for that reason.
   arm's narrowed `long` already in the result's register, a negative constant
   first arm), widened by a store, a cast or a compare: each of the join's two
   marks taken out in turn, the program failed.
+  One is nine skipped groups whose long stretches open, hold and end comments
+  before the lines that are their directives or are not (the scan passes such
+  a stretch without following it and reads its state off the bytes before the
+  line): it fails with a `/*` nearest the line taken for no comment, and with
+  a stretch started inside a comment.
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where
@@ -81,11 +86,15 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Eleven units the path must leave (a syntax error, an
+- **Refusals.** Thirteen units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
-  afterwards.
+  afterwards. Two are what a skipped group's scan once missed where a block
+  of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
+  opening, with an `#else` inside the comment that would be read), and an `R`
+  before a quote (a raw string's start; the tests compile with raw strings
+  on, as GNU C does).
 
 Under MemorySanitizer the called program's result is unpoisoned: the generated
 code is not instrumented.

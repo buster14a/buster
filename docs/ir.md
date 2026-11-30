@@ -251,7 +251,12 @@ incoming edge or value is invented by the verifier.
 
 `ir_build_cfg` validates shape, instruction rules and terminator placement, then
 builds CSR successors/predecessors and `instruction_blocks`. Its topology build
-does not substitute for the full verifier's phi or dominance checks. Multiple
+does not substitute for the full verifier's phi or dominance checks. The build
+(`ir_cfg_validated`) takes 16 blocks at a time: their terminators' targets are
+gathered, and a batch's successors are one compressed store of its first and
+second targets, interleaved, unless a switch or an indirect branch ends one of
+its blocks; predecessors are a count, a sum and a placement in edge order, and
+`instruction_blocks` a running sum of marks at blocks' first rows (#1379). Multiple
 targets from the same source to the same destination become **one CFG edge**.
 Successors retain first occurrence order in the terminator (true before false;
 default before switch cases); predecessors are in ascending source-block order.
@@ -323,8 +328,14 @@ own (all of a function of at most 128 instructions), or of one holding the
 function's first 64 (its parameters' and entry constants'); only a value in
 neither is a byte load of its own, so no read is a hardware gather or an
 accidental four-byte read from a byte column (`ir_operand_types`, #786).
-Constants, calls, phis, switches and conversions use exact scalar handling; a
-failing vector batch also uses the scalar rule to produce the diagnostic.
+The rows that end a block are a comparison of the next 16 blocks' ends, and a
+constant's payload is tested against its type's width eight at a time, a gather
+of each half (`ir_constant_fits_batch`, #1379). Reading the payloads from a
+window of 16 loads instead, together with the rows' descriptors by four permutes
+of their table instead of a gather, took sqlite3.c's `--tier1` compile 0.36% more
+cycles over four placements on the 9700X (#1379). Calls, phis, switches and conversions use
+exact scalar handling; a failing vector batch also uses the scalar rule to
+produce the diagnostic.
 
 The verifier's scalar twin, `ir_verify_scalar`, which checked one instruction
 at a time, is deleted (#2924). In #2924's C9 gate on the 9700X, the area of the
@@ -352,8 +363,11 @@ more, and its batch's blocks, at most 16 consecutive ones, give each lane's bloc
 start and interval by a permute of one load. With the view, an earlier block's
 definition has its block and interval gathered. A use at or after its own
 instruction, a phi's and a call's operands, and a failing lane go to the exact
-per-instruction check (`ir_check_operands`), which is the scalar twin, in order,
-so both report the same first error. `dominance_checked` distinguishes complete interval checking from
+per-instruction check (`ir_check_operands`), in order, so the first error is
+reported. Proving phis' and calls' operands by the vector rules over their
+extra-array slices took the dominance check from 215 M to 238 M cycles over five
+sqlite3.c `--tier1` compiles on the 9700X: their gathers cost more than the
+exact check's few loads for a two-input phi or a short call (#1379). `dominance_checked` distinguishes complete interval checking from
 structural verification. The verifier does not construct or prove the supplied
 dominator tree: #174 owns that analysis.
 

@@ -343,6 +343,44 @@ static uint32_t tier1_select_test_float_recurrence_function(IrFunction* function
     return select;
 }
 
+// The recurrence's bounded operand stack (#3450). A phi may skip repeated references to the select
+// across chunks, without using a slot. A call reaches the select only before the last slot is filled.
+static void tier1_select_test_recurrence_operands(Tier1SelectTest* test)
+{
+    Arena arena = arena_reserve(1u << 20);
+    const IrSizes sizes = { .instruction_count = 5, .block_count = 1, .extra_count = 70, .call_count = 1 };
+    IrFunction function;
+    const bool created = ir_create(&arena, &sizes, &function) == IR_OK;
+    tier1_select_test_expect(test, created, "create the wide operand recurrence fixture");
+    if (created)
+    {
+        uint32_t next = 0;
+        const uint32_t leaf = tier1_select_test_append(&function, &next, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        const uint32_t phi = tier1_select_test_append(&function, &next, IR_PHI, IR_I64, 0, 34, BUSTER_IR_NONE);
+        const uint32_t call = tier1_select_test_append(&function, &next, IR_CALL, IR_I64, 0, 0, BUSTER_IR_NONE);
+        const uint32_t select = tier1_select_test_append(&function, &next, IR_SELECT, IR_I64, leaf, leaf, phi);
+        const uint32_t add = tier1_select_test_append(&function, &next, IR_ADD, IR_I64, select, leaf, BUSTER_IR_NONE);
+        function.calls[0].argument_count = 34;
+        for (uint32_t before = 13; before <= 16; before += 1)
+        {
+            function.c[select] = phi;
+            for (uint32_t i = 0; i < 34; i += 1)
+            {
+                function.extra[2 * i] = 0;
+                function.extra[2 * i + 1] = i < 17 ? select : i == 17 + before ? add : leaf;
+            }
+            tier1_select_test_expect(test, tier1_select_recurrent(&function, select) == (before < 15), "ignored phi backedges consume no operand slots");
+            function.c[select] = call;
+            for (uint32_t i = 0; i < 34; i += 1)
+            {
+                function.extra[i] = i == before ? select : leaf;
+            }
+            tier1_select_test_expect(test, tier1_select_recurrent(&function, select) == (before < 15), "a call backedge is seen before the operand stack fills");
+        }
+    }
+    arena_release(&arena);
+}
+
 // tier1_select_recurrent (#2922): a recurrence through the select's value's additions up to the walk's bound of rows (16:
 // the false value, the chain's additions, their constant and the phi, so a chain of 13 is the longest it sees) and not
 // past it, through a phi of phis with an addition, and where the walk reaches the phi through phis alone first; none
@@ -389,6 +427,7 @@ static void tier1_select_test_float_recurrence(Tier1SelectTest* test)
 static void tier1_select_test_float_selects(Tier1SelectTest* test)
 {
     tier1_select_test_float_recurrence(test);
+    tier1_select_test_recurrence_operands(test);
     tier1_select_test_float_select_holes(test);
     Arena input = arena_reserve(1u << 20);
     Arena output = arena_reserve(16u << 20);

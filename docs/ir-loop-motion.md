@@ -3,10 +3,11 @@
 `ir_optimize_licm.c` implements conservative loop-invariant motion for
 [#139](https://github.com/buster14a/buster/issues/139). Include it after
 `ir_optimize.c`, and call `ir_optimize_licm(function, output, scratch,
-ir_licm_options(), result)`. It returns an `IrCheck` and a fresh verified
-`IrFunction` in `IrLicmResult.function`. Input ownership, transactional arena
-rollback and the explicit entry-phi refusal follow the
-[shared optimization contract](ir-optimization.md).
+ir_licm_options(), result)`. It returns an `IrCheck` and the moved
+`IrFunction` in `IrLicmResult.function`: the input itself where nothing moves,
+under every policy, or a function written once that borrows the input's tables
+(below). Input ownership, transactional arena rollback and the explicit
+entry-phi refusal follow the [shared optimization contract](ir-optimization.md).
 
 The pass consumes [natural-loop analysis](dominators.md). It skips irreducible
 loops and requires one reachable outside predecessor whose only successor
@@ -75,15 +76,26 @@ the operations' kinds and free kinds come from 128-entry tables by byte
 permutes, with masked loads of the operation, type, flag and discriminator
 columns and masked stores of the results, so no column needs padding.
 
-The rewrite appends moved computations before each preheader terminator.
-Original reverse postorder and in-block order topologically order all moved
-non-phi dependencies. Ordinary surviving instructions retain their order,
-and phis remain a prefix. Fresh value IDs remap direct operands, incoming phi
-values and call arguments. Every variable side-table slice is rebuilt
-independently, including valid overlapping input slices. CFG and dominance
-are rebuilt for final verification. Unreachable blocks are compacted by the
-shared rewriter. Instructions that can fault or have observable effects keep
-their original relative order and execution condition.
+The placement (`ir_licm_place`, #2831) appends moved computations before each
+preheader terminator. Original reverse postorder and in-block order
+topologically order all moved non-phi dependencies. Ordinary instructions
+retain their blocks and order, and phis remain a prefix. Only the positions
+between the first event (a value moved out of its block, or a preheader's
+terminator that values go before) and the last one change, so the result is
+written once: the columns outside that range as they are, each run of unmoved
+instructions in it at its shifted place, and each moved value at its
+preheader. An operand that is a value in the range (a direct operand, a phi's
+incoming value, a call's argument or an intrinsic's extra operand) is
+renumbered; the others keep their index. The blocks, their edges and the
+dominator tree are the input's. The result borrows the input's constants,
+calls, labels and other tables, as if-conversion's and threading's results do,
+and its extra array keeps the input's layout with its values renumbered.
+Unreachable blocks stay; the optimizer after the pass drops them. Each moved
+value's operands are checked against the input's dominator tree (defined
+earlier in its new block, or in a block that dominates it); every other use
+keeps its dominance, since a preheader dominates its loop. Instructions that
+can fault or have observable effects keep their original relative order and
+execution condition.
 
 `test-ir-licm [--seed N]` calls `run_ir_licm_tests(argc, argv)`, with the
 command in `argv[0]`. Include its file after `ir_optimize_licm.c` and
@@ -91,12 +103,20 @@ command in `argv[0]`. Include its file after `ir_optimize_licm.c` and
 independent bounded interpreter: dependent arithmetic chains, nested
 hoisting, missing dedicated preheaders, zero-iteration faulting division and
 loads, undef dependence, no-loop functions, random arithmetic loops and
-partial allocation rollback. Long-loop fixtures cover independent values, a
+partial allocation rollback, and a loop whose body comes before its header and
+preheader in the blocks' order, where the instructions between the moved value
+and the preheader, phis and their incoming values among them, move back a
+place. Every moved function also verifies whole, with a CFG and a dominator
+tree of its own. Long-loop fixtures cover independent values, a
 chain, a mixed chain and a phi-dependent one at 255/256/257/4096 lengths, with
 one visit of each loop instruction. The classification's columns are checked
 at every tail against an inaccessible page. Every result of the walk, by all
 three policies, folds into an FNV-1a digest that is frozen for the default
 seed; it was recorded where the walk and the whole-function oracle agreed.
+#2831's placement froze it again: with the old motion's final rewrite (the
+optimizer's, which drops unreachable blocks and lays the extra array out in
+instruction order) applied to each moved result and the new fixture left out,
+the results reproduced the earlier digest exactly.
 `test-ir-source --passes` gives LICM's result on every function of its
 corpora back to LICM, which must move nothing: each loop's one walk reaches
 the fixed point. The current motion policy has no profitability model, and its
@@ -194,8 +214,8 @@ its natural loops, the use lists and the motion's own analysis. Tier 1 now
 runs the pass with `IrLicmOptions.validated`: its preparation builds the CFG
 with `ir_cfg_validated`, as if-conversion and threading build theirs, and
 leaves out the dominance check (`IrOptimizeWork.validated`). The optimizer
-after it verifies whatever reaches it, and the pass's own result is verified
-where it rewrites the function, as before. Under the policy the use lists only
+after it verifies whatever reaches it; where values move, the pass writes its
+result once ("Where values move" below). Under the policy the use lists only
 serve to taint what an undef reaches, so a verified function without an undef
 builds none (`IrOptimizeWork.without_uses`). The screen then leaves out the
 functions whose every loop holds a call. Each function's output is unchanged:
@@ -292,6 +312,37 @@ the frozen corpus's `sqlite3.c` and of Lua's sources are byte for byte main's
 and 20 YARPGen programs (seed 2719, both tiers, in a cloud container) passed
 all 30 that clang -O0 built and ran in time, with `hoist` on and again with
 `+numbering`.
+
+## Where values move (#2831)
+
+Until #2831 a function where anything moved paid for all of it: the motion
+built the reordered function in scratch, its CFG again, the optimizer's
+rewrite of it (which also dropped the unreachable blocks) and a full
+verification, though Tier 1's optimizer verifies its own result anyway.
+[#2831's localization](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-vector-width-localization-2831-2026-11-20)
+put 35.8 M instructions on `sqlite3VdbeExec`'s 45,000 instructions for two
+moved splats. The placement (above) writes the result once and checks only
+the moved values' operands, so Tier 1 keeps its `verified` state through the
+pass.
+
+On the 9700X (CPU 2, under the lock;
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-licm-placement-2831-2026-11-29)),
+`benchmark-ir-source --passes` on the frozen `sqlite3.c`'s 2,602 functions (the
+public call, with its verifying preparation) took 24.8 to 11.4 ms for every
+value's motion (597 to 253 instructions per IR instruction) and 2.88 to 2.18 ms
+for the pressure policy (64.6 to 45.2). Tier 1's `-O2 -c` of `sqlite3.c`, 11
+alternating pairs, takes 23.6 M fewer instructions (−0.33%) at znver5 and at
+x86-64, the cycles within one placement's noise, and with `+licm` (84,224 moved
+values) 388.6 M fewer instructions (−3.05%) and 124 M fewer cycles (−2.63%; the
+ranges don't overlap). Builds that count the pass's own instructions per call
+put it at 35.4 M to 8.8 M on the 54 calls that move values by default, 462.3 M
+to 202.4 M on the 772 that do under `+licm`, and, with #2743's call rule taken
+out to reproduce #2831's case, 32.1 M to 11.6 M on `sqlite3VdbeExec` (45,357
+instructions, three moved values), its preparation and walks included. The
+objects are byte for byte main's: `sqlite3.c` under the default, `+licm`,
+`-vectorize` and `+licm,+unroll` at znver5 and x86-64, with and without `-g`;
+the compiler's `main.c`; c-testsuite's subset; and every musl source with and
+without `+licm`.
 
 The implementation is original. LLVM's [loop terminology](
 https://llvm.org/docs/LoopTerminology.html) was consulted for the preheader,

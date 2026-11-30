@@ -122,6 +122,15 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "#define K 1\n#pragma push_macro(\"K\")\n#undef K\n#define K 2\n#define RESTORE _Pragma(\"pop_macro(\\\"K\\\")\")\nlong run(long x)\n{\n    RESTORE\n    return x + K;\n}\n",
     },
     {
+        // (The scan of a skipped group starts at the #if line's newline: the `/` is its first block's last byte.)
+        .name = "a comment opened across a line splice and two of a skipped group's blocks",
+        .source = "#if 0\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx /\\\n* comment\n#else\n#define K 5\n/*\n*/\n#endif\n#ifndef K\n#define K 1\n#endif\nlong run(long x)\n{\n    return x + K;\n}\n",
+    },
+    {
+        .name = "a raw string that starts across two of a skipped group's blocks",
+        .source = "#if 0\n                                                              R\"x(INTEGER\"\n#else\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
         .name = "a complex type",
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
     },
@@ -412,6 +421,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .unwind_tables = true,
         .quiet = true,
         .release = true,
+        .raw_strings = 1,
         .out_bail_reason = bail,
     };
     *bail = NULL;

@@ -1443,6 +1443,63 @@ straight-line consumer's 0.43 M of it, and Lua's five scripts 21.85 M fewer
 `luaV_execute` −3.87 M. Without the returned-value rule, `memsys5Size` lost
 0.48 M; with it, no function loses more than 23 K.
 
+#### A phi operand's tie (#2553)
+
+A phi operand's definition is hinted to its phi (`phi_hints`), so the rule
+above, which ties a definition nothing else hints, skipped every phi operand.
+Where the phi's first range starts after the definition, as a join's does when
+the join is laid out after its arms, and `tier1_cfg_operand_targets` finds no
+phi after it with a range before the definition, that hint names no register
+there: the result took whatever register was free. `tier1_cfg_ties` now counts
+such a hint as none, and the tie names the dying operand's register.
+
+Lua's `op_arith` increments `pc` (a `TIER1_RULE_ADDRESS`, tied to its base
+since #2592) on its integer and floating paths before their join. Its fetch
+then reads `i` and increments `pc` again for the dispatch. The increments took
+whichever of `i`'s and `pc`'s registers was free first. #3656 (frame addresses
+sunk to their one selected use) changed `luaV_execute`'s registers so that it
+became `i`'s, and every arithmetic handler's dispatch swapped `pc` and `i`
+through `r11`: `lvm.c`'s swaps went from 7 to 44, and `arithmetic.lua` from
+866.0 M to 954.5 M instructions. 126.6 M of `luaV_execute`'s 154.2 M tagged
+edge moves on the five scripts sat right before a handler's indirect jump.
+Each increment now adds in place, in the register the dispatch takes `pc` in.
+
+A value a phi passes to a return takes no tie either, as a value a return
+reads takes none (`tier1_select_returned`): the CFG consumer marks the operands
+of a returned phi, walking back over the nodes so that a chain of joins before
+the return is marked too. Without it, `memsys5Malloc`'s `zPool + offset`, its
+exit join's operand, took `zPool`'s `rcx` and was copied into `rax` on every
+call.
+
+`test-tier1-cfg`'s phi-ties fixture is a diamond whose arms each define a value
+tied to a dying operand, joined by a phi after them; an untied control takes
+the free register. `test-tier1-emit`'s joined ties (`tier1_ties_test.c`) run the
+same shape through the CFG consumer natively: each arm's `xor` takes its dying
+operand's register, and with the phi returned, `rax`.
+
+**By callgrind** (#1189's `gap.c` and tags, #2553's inputs and flags), main
+`8941d4a2` against the change:
+
+- Lua's five scripts run 114.71 M fewer instructions (4,128.91 M to 4,014.20 M,
+  −2.78%). Their tagged edge traffic falls from 208.45 M to 94.45 M:
+  `luaV_execute`'s moves through `r11` by 61.91 M and its phis' moves by
+  52.37 M.
+- speedtest1 runs 0.41 M fewer. `codeAllEqualityTerms` stores 13.1 K more
+  spills, and speedtest1 as a whole 14.3 K more against 17.2 K fewer reloads.
+
+**On the 9700X** (#2553's method, two rounds of 1,762 runs):
+
+- Lua retires 2.5% fewer instructions at every one of the 66 link orders and runs
+  0.34% and 0.28% fewer user cycles (95% intervals −0.64 to −0.04 and −0.79 to
+  +0.24), `arithmetic.lua` 0.61% and 0.74% fewer. Zen 5 eliminates most of the
+  moves at rename.
+- speedtest1's cycles don't move over its 24 placements.
+- Compile time is unchanged.
+
+[The record](https://github.com/buster14a/buster-performance/tree/8b0e51397794a8381e85c15b3c9c9834bca747b8/docs/measurements/tier1-phi-ties-2553-2026-11-29)
+has the bisection, the counts by function and tag, the runs and a layout
+control for speedtest1.
+
 ### Recipes evicted before a read (#2618)
 
 A recipe often enters a block in a register its range's hint names and loses
