@@ -10,10 +10,11 @@
 //
 //   .debug_line   One sequence for all of .text: the generator writes code in the order of the tokens, so the
 //                 addresses only rise, and one relocation gives the sequence its start. A row is a line and the
-//                 address where its code begins, written when the next row begins (tape_dwarf_row): at a statement's
-//                 start, at a call written on another line than its statement, at a loop's condition or third
-//                 expression where the code for it is made, at a function's closing brace. A statement that makes no
-//                 code has no row.
+//                 address where its code begins (tape_dwarf_row): at a statement's start, at a call written on
+//                 another line than its statement, at a loop's condition or third expression where the code for it is
+//                 made, at a function's closing brace. A statement that makes no code has no row. The generator only
+//                 notes a row's place and address; the opcodes are made of a few thousand rows at a time, eight
+//                 rows a step without a branch (tape_dwarf_rows_encode).
 //   .debug_info   The unit's entry; then the types, each written the first time something names it, with what it
 //                 names before it, so that a reference is a known offset when it is written; then everything else in
 //                 the order it was compiled: a function's entry when its body starts, its parameters, each local where
@@ -230,7 +231,8 @@ struct TapeSugar
     uint32_t name;
     uint8_t kind;              // TapeSugarKind
     uint8_t qualifiers;
-    uint8_t pad[6];
+    uint8_t pad[2];
+    uint32_t pointer;          // the dtype that is a pointer to this one, once something declared one (0: none yet)
 };
 
 typedef struct TapeDwarfEnum TapeDwarfEnum;
@@ -272,6 +274,7 @@ struct TapeDwarfFrame
 #define BUSTER_TAPE_DWARF_ENUMERATORS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_DWARF_FRAMES_MAX (UINT32_C(1) << 16)
 #define BUSTER_TAPE_DWARF_WAITING_MAX (UINT32_C(1) << 20)
+#define BUSTER_TAPE_DWARF_ROW_BATCH 4096u // rows held before they are encoded (16 bytes a row at most: far less than the margin)
 #define BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX (UINT32_C(1) << 16)
 #define BUSTER_TAPE_DWARF_SCOPES 1024u
 #define BUSTER_TAPE_DWARF_HEAD_MAX 16384u
@@ -287,22 +290,20 @@ struct TapeDwarfFrame
 #define BUSTER_TAPE_DIE_OPEN 0x40000000u
 #define BUSTER_TAPE_DIE_CHAIN 0x3fffffffu
 
-// A function's first row's place has this bit until the row is written: the row after it is the body's first, whatever
-// its line (tape_dwarf_row).
+// A function's first row's place has this bit: the row after it is the body's first, whatever its line.
 #define BUSTER_TAPE_PLACE_PROLOGUE (UINT64_C(1) << 63)
 
 typedef struct TapeDwarf TapeDwarf;
 struct TapeDwarf
 {
-    // The line program: its opcodes, the last row written, and the row the code being written belongs to, which is
-    // written when the next one begins (0: none).
+    // The line program: its opcodes so far, and the rows they don't hold yet (encoded a batch at a time).
     uint8_t* rows;
     uint8_t* row;
-    uint64_t row_place;
-    uint32_t row_address;
-    uint32_t open_address;
-    uint64_t open_place;
-    bool open_body;            // the open row is a function's first after its prologue
+    uint64_t* row_places;      // the rows not yet encoded, after the one they go on from ([0]: the last row encoded,
+    uint32_t* row_addresses;   // or the line program's first state): each row's place and where its code starts
+    uint32_t row_count;        // how many, [0] not counted
+    uint64_t last_place;       // the last row's place as it was asked for: the next row is one that differs
+    bool rows_ended;           // the sequence has its end
     bool silent;               // a body without debug information is being compiled: no rows, no entries
     bool full;                 // a table filled: the unit leaves at its end
 
@@ -513,73 +514,151 @@ static uint8_t* tape_dwarf_static_location(TapeCC* cc, uint8_t* p, uint32_t symb
 #define BUSTER_TAPE_LINE_RANGE 14
 #define BUSTER_TAPE_LINE_OPCODES 13
 
-// The open row written: its line from its address on.
-static void tape_dwarf_row_write(TapeDwarf* dw)
+// One row's opcodes: its line and its address from the row before it (`before`, at `before_address`), which was a
+// function's first if its place says so.
+static uint8_t* tape_dwarf_row_encode(TapeDwarf* dw, uint8_t* p, uint64_t before, uint64_t place, uint32_t before_address, uint32_t address)
 {
-    const uint64_t place = dw->open_place & ~BUSTER_TAPE_PLACE_PROLOGUE;
-    const uint32_t address = dw->open_address;
-    // The same line as the row before says nothing new, but where a body starts.
-    if (place != dw->row_place || dw->open_body)
+    if (((place ^ before) & ~BUSTER_TAPE_PLACE_PROLOGUE) >> 32 != 0)
     {
-        uint8_t* p = dw->row;
-        if ((place >> 32) != (dw->row_place >> 32))
-        {
-            p[0] = 4; // DW_LNS_set_file
-            p = tape_dwarf_uleb(p + 1, tape_dwarf_file(dw, (uint32_t)(place >> 32)));
-        }
-        p[0] = 10; // DW_LNS_set_prologue_end
-        p += dw->open_body;
-        int64_t line = (int64_t)(uint32_t)place - (int64_t)(uint32_t)dw->row_place;
-        uint32_t advance = address - dw->row_address;
-        if (line < BUSTER_TAPE_LINE_BASE || line >= BUSTER_TAPE_LINE_BASE + BUSTER_TAPE_LINE_RANGE)
-        {
-            p[0] = 3; // DW_LNS_advance_line
-            p = tape_dwarf_sleb(p + 1, line);
-            line = 0;
-        }
-        if (advance > (255u - BUSTER_TAPE_LINE_OPCODES - (uint32_t)(line - BUSTER_TAPE_LINE_BASE)) / BUSTER_TAPE_LINE_RANGE)
-        {
-            p[0] = 2; // DW_LNS_advance_pc
-            p = tape_dwarf_uleb(p + 1, advance);
-            advance = 0;
-        }
-        p[0] = (uint8_t)(BUSTER_TAPE_LINE_OPCODES + (uint32_t)(line - BUSTER_TAPE_LINE_BASE) + BUSTER_TAPE_LINE_RANGE * advance);
-        dw->row = p + 1;
-        dw->row_place = place;
-        dw->row_address = address;
-        dw->open_body = false;
+        p[0] = 4; // DW_LNS_set_file
+        p = tape_dwarf_uleb(p + 1, tape_dwarf_file(dw, (uint32_t)((place & ~BUSTER_TAPE_PLACE_PROLOGUE) >> 32)));
     }
+    p[0] = 10; // DW_LNS_set_prologue_end
+    p += before >> 63;
+    int64_t line = (int64_t)(uint32_t)place - (int64_t)(uint32_t)before;
+    uint32_t advance = address - before_address;
+    if (line < BUSTER_TAPE_LINE_BASE || line >= BUSTER_TAPE_LINE_BASE + BUSTER_TAPE_LINE_RANGE)
+    {
+        p[0] = 3; // DW_LNS_advance_line
+        p = tape_dwarf_sleb(p + 1, line);
+        line = 0;
+    }
+    if (advance > (255u - BUSTER_TAPE_LINE_OPCODES - (uint32_t)(line - BUSTER_TAPE_LINE_BASE)) / BUSTER_TAPE_LINE_RANGE)
+    {
+        p[0] = 2; // DW_LNS_advance_pc
+        p = tape_dwarf_uleb(p + 1, advance);
+        advance = 0;
+    }
+    p[0] = (uint8_t)(BUSTER_TAPE_LINE_OPCODES + (uint32_t)(line - BUSTER_TAPE_LINE_BASE) + BUSTER_TAPE_LINE_RANGE * advance);
+    return p + 1;
 }
 
-// The code from here on is `place`'s, which isn't the open row's: that row is written if it has any code, and a new
-// one opens here. A row without code is not written; the new one takes its start (and is the body's first if it was).
-static __attribute__((noinline)) void tape_dwarf_row_change(TapeCC* cc, uint64_t place)
+// The first `count` rows not yet encoded, encoded: eight rows a step, each a lane of eight bytes that holds every
+// piece a row may have (set_prologue_end; advance_line and its one or two bytes; advance_pc and its one or two bytes;
+// the special opcode), and the pieces the rows do have compressed together. A step with a row the lanes don't hold
+// (another file's, or a line or an address further than two bytes say) is encoded row by row. The last of them
+// becomes the row the next ones go on from.
+static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
+{
+    _Static_assert(BUSTER_TAPE_LINE_BASE == -5 && BUSTER_TAPE_LINE_RANGE == 14 && BUSTER_TAPE_LINE_OPCODES == 13, "the lanes' arithmetic is these numbers'");
+    const uint64_t* const places = dw->row_places;
+    const uint32_t* const addresses = dw->row_addresses;
+    uint8_t* p = dw->row;
+    // (The encoded program's span has a batch's room past its limit: tape_dwarf_rows_flush leaves at the limit.)
+    const __m512i low_half = _mm512_set1_epi64(0xffffffffll);
+    const __m512i file_bits = _mm512_set1_epi64(0x7fffffff00000000ll);
+    // What a lane's bytes are picked from: the line's change in bits 0..13, the address's in 16..29, the opcode in 32..39.
+    const __m512i picks = _mm512_set1_epi64(0x2017100007000000ll);
+    const __m512i picked = _mm512_set1_epi64((long long)0xff7f7f007f7f0000ull);
+    const __m512i fixed = _mm512_set1_epi64(0x000000020000030all);
+    for (uint32_t i = 1; i <= count; i += 8)
+    {
+        // (The rows left, eight at most: _bzhi_u32 reads its count's low byte alone.)
+        const uint32_t left = count - i + 1u;
+        const __mmask8 rows = (__mmask8)_bzhi_u32(0xffu, left < 8u ? left : 8u);
+        const __m512i place = _mm512_loadu_si512(places + i);
+        const __m512i before = _mm512_loadu_si512(places + i - 1u);
+        const __m512i advance = _mm512_sub_epi64(_mm512_cvtepu32_epi64(_mm256_loadu_si256((const __m256i*)(addresses + i))), _mm512_cvtepu32_epi64(_mm256_loadu_si256((const __m256i*)(addresses + i - 1u))));
+        const __m512i line = _mm512_sub_epi64(_mm512_and_si512(place, low_half), _mm512_and_si512(before, low_half));
+        // A line within the special opcode's range, and then the opcode's sum: past 255, the address goes before it.
+        const __m512i from_base = _mm512_add_epi64(line, _mm512_set1_epi64(-BUSTER_TAPE_LINE_BASE));
+        const __mmask8 far_line = _mm512_cmpge_epu64_mask(from_base, _mm512_set1_epi64(BUSTER_TAPE_LINE_RANGE));
+        const __m512i kept = _mm512_mask_mov_epi64(from_base, far_line, _mm512_set1_epi64(-BUSTER_TAPE_LINE_BASE));
+        const __m512i sum = _mm512_add_epi64(kept, _mm512_mullo_epi64(advance, _mm512_set1_epi64(BUSTER_TAPE_LINE_RANGE)));
+        const __mmask8 far_address = _mm512_cmpgt_epu64_mask(sum, _mm512_set1_epi64(255 - BUSTER_TAPE_LINE_OPCODES));
+        const __m512i opcode = _mm512_add_epi64(_mm512_mask_mov_epi64(sum, far_address, kept), _mm512_set1_epi64(BUSTER_TAPE_LINE_OPCODES));
+        const __mmask8 two_line = far_line & _mm512_cmpge_epu64_mask(_mm512_add_epi64(line, _mm512_set1_epi64(64)), _mm512_set1_epi64(128));
+        const __mmask8 two_address = far_address & _mm512_cmpge_epu64_mask(advance, _mm512_set1_epi64(128));
+        const __mmask8 beyond = rows & (_mm512_test_epi64_mask(_mm512_xor_si512(place, before), file_bits) | (far_line & _mm512_cmpge_epu64_mask(_mm512_add_epi64(line, _mm512_set1_epi64(8192)), _mm512_set1_epi64(16384))) |
+                                        _mm512_cmpge_epu64_mask(advance, _mm512_set1_epi64(16384)));
+        if (__builtin_expect(beyond != 0, 0))
+        {
+            for (uint32_t k = i; k <= count && k < i + 8u; k += 1)
+            {
+                p = tape_dwarf_row_encode(dw, p, places[k - 1u], places[k], addresses[k - 1u], addresses[k]);
+            }
+        }
+        else
+        {
+            const __m512i fields = _mm512_or_si512(_mm512_or_si512(_mm512_and_si512(line, _mm512_set1_epi64(0x3fff)), _mm512_slli_epi64(_mm512_and_si512(advance, _mm512_set1_epi64(0x3fff)), 16)), _mm512_slli_epi64(opcode, 32));
+            __m512i lanes = _mm512_or_si512(_mm512_and_si512(_mm512_multishift_epi64_epi8(picks, fields), picked), fixed);
+            lanes = _mm512_mask_or_epi64(lanes, two_line, lanes, _mm512_set1_epi64(0x80ll << 16));
+            lanes = _mm512_mask_or_epi64(lanes, two_address, lanes, _mm512_set1_epi64(0x80ll << 40));
+            // Which of a lane's bytes the row has: each one's top bit.
+            __m512i has = _mm512_maskz_set1_epi64(rows, (long long)(0x80ull << 56));
+            has = _mm512_mask_or_epi64(has, rows & _mm512_movepi64_mask(before), has, _mm512_set1_epi64(0x80));
+            has = _mm512_mask_or_epi64(has, rows & far_line, has, _mm512_set1_epi64(0x8080ll << 8));
+            has = _mm512_mask_or_epi64(has, rows & two_line, has, _mm512_set1_epi64(0x80ll << 24));
+            has = _mm512_mask_or_epi64(has, rows & far_address, has, _mm512_set1_epi64(0x8080ll << 32));
+            has = _mm512_mask_or_epi64(has, rows & two_address, has, _mm512_set1_epi64(0x80ll << 48));
+            const __mmask64 bytes = _mm512_movepi8_mask(has);
+            _mm512_storeu_si512(p, _mm512_maskz_compress_epi8(bytes, lanes));
+            p += (uint32_t)_mm_popcnt_u64(bytes);
+        }
+    }
+    dw->row = p;
+    dw->row_places[0] = places[count];
+    dw->row_addresses[0] = addresses[count];
+}
+
+// The batch is full, or the sequence ends (`all`): its rows encoded, but the last one where more may come, which a
+// row without code may still replace.
+static __attribute__((noinline)) void tape_dwarf_rows_flush(TapeDwarf* dw, bool all)
+{
+    const uint32_t count = dw->row_count;
+    const uint32_t encoded = all || count == 0 ? count : count - 1u;
+    if ((uint64_t)(dw->row - dw->rows) > BUSTER_TAPE_DWARF_ROWS_MAX - BUSTER_TAPE_DWARF_MARGIN)
+    {
+        // The program's span is full: the unit leaves the path at its end, and the rows go nowhere.
+        dw->full = true;
+        dw->row = dw->rows;
+    }
+    tape_dwarf_rows_encode(dw, encoded);
+    if (encoded != count)
+    {
+        dw->row_places[1] = dw->row_places[count];
+        dw->row_addresses[1] = dw->row_addresses[count];
+    }
+    dw->row_count = count - encoded;
+}
+
+// A row: the code from here on belongs to the token at `place`. A row that got no code is not kept: this one takes
+// its place (and is a function's first after its prologue if that one was: the row before it says so), unless the
+// row before that one has this place already, which then goes on.
+static inline void tape_dwarf_row_add(TapeCC* cc, uint64_t place)
 {
     TapeDwarf* const dw = cc->dwarf;
-    if (!dw->silent && cc->dead == 0)
+    const uint32_t address = tape_cc_here(cc);
+    uint32_t count = dw->row_count;
+    count -= (uint32_t)((dw->row_addresses[count] == address) & (count != 0));
+    dw->row_addresses[count + 1u] = address;
+    dw->row_places[count + 1u] = place;
+    count += (uint32_t)(dw->row_places[count] != place);
+    dw->row_count = count;
+    dw->last_place = place;
+    if (__builtin_expect(count == BUSTER_TAPE_DWARF_ROW_BATCH, 0))
     {
-        const uint32_t address = tape_cc_here(cc);
-        if (dw->open_place != 0 && dw->open_address != address)
-        {
-            const bool prologue = (dw->open_place & BUSTER_TAPE_PLACE_PROLOGUE) != 0;
-            tape_dwarf_row_write(dw);
-            dw->open_body = prologue;
-        }
-        else if ((dw->open_place & BUSTER_TAPE_PLACE_PROLOGUE) != 0)
-        {
-            dw->open_body = true;
-        }
-        dw->open_place = place;
-        dw->open_address = address;
+        tape_dwarf_rows_flush(dw, false);
     }
 }
 
-// A row's hook: the code written from here on belongs to the token at `place`.
+// A row's hook: the code written from here on belongs to the token at `place`. (A set-aside body's tokens are all at
+// place 0, which tape_dwarf_rows_end leaves as the last row's: they get no rows. Code that isn't kept gets none.)
 static inline void tape_dwarf_row(TapeCC* cc, uint64_t place)
 {
-    if (place != cc->dwarf->open_place)
+    if (place != cc->dwarf->last_place && cc->dead == 0)
     {
-        tape_dwarf_row_change(cc, place);
+        tape_dwarf_row_add(cc, place);
     }
 }
 
@@ -593,21 +672,21 @@ static inline void tape_dwarf_row_here(TapeCC* cc)
 static void tape_dwarf_rows_end(TapeCC* cc)
 {
     TapeDwarf* const dw = cc->dwarf;
-    if (dw->open_place != 0)
+    if (!dw->rows_ended)
     {
-        const uint32_t end = tape_cc_here(cc);
-        if (dw->open_address != end)
+        tape_dwarf_rows_flush(dw, true);
+        if (dw->row != dw->rows)
         {
-            tape_dwarf_row_write(dw);
+            uint8_t* p = dw->row;
+            p[0] = 2; // DW_LNS_advance_pc
+            p = tape_dwarf_uleb(p + 1, tape_cc_here(cc) - dw->row_addresses[0]);
+            p[0] = 0; // DW_LNE_end_sequence
+            p[1] = 1;
+            p[2] = 1;
+            dw->row = p + 3;
         }
-        uint8_t* p = dw->row;
-        p[0] = 2; // DW_LNS_advance_pc
-        p = tape_dwarf_uleb(p + 1, end - dw->row_address);
-        p[0] = 0; // DW_LNE_end_sequence
-        p[1] = 1;
-        p[2] = 1;
-        dw->row = p + 3;
-        dw->open_place = 0;
+        dw->rows_ended = true;
+        dw->last_place = 0;
     }
 }
 
@@ -642,8 +721,8 @@ static __attribute__((noinline)) void tape_dwarf_sugar_grow(TapeDwarf* dw)
     dw->sugar_slot_mask = capacity - 1u;
 }
 
-// The sugar that is this kind of these, made where it is new: its dtype. Where the table is full, the target itself
-// (the entry is then the plainer type's).
+// The sugar that is this kind of these, made where it is new: its dtype. Where the table is full, the target itself,
+// and the unit leaves the path at its end.
 static uint32_t tape_dwarf_sugar(TapeCC* cc, uint32_t kind, uint32_t qualifiers, uint32_t target, uint32_t name, uint64_t place)
 {
     TapeDwarf* const dw = cc->dwarf;
@@ -672,6 +751,10 @@ static uint32_t tape_dwarf_sugar(TapeCC* cc, uint32_t kind, uint32_t qualifiers,
         }
         result = index | BUSTER_TAPE_DTYPE_SUGAR;
     }
+    else
+    {
+        dw->full = true;
+    }
     return result;
 }
 
@@ -695,10 +778,27 @@ static uint32_t tape_dwarf_qualified(TapeCC* cc, uint32_t dtype, uint32_t qualif
 }
 
 // A pointer to `dtype`: a handle's is the handle's next depth; sugar's, or a pointer past the handles' depth, is sugar.
+// (Most pointers a unit declares are to a typedef's name: the sugar remembers its pointer, so that the second one
+// declared is a load.)
 static inline uint32_t tape_dwarf_pointer(TapeCC* cc, uint32_t dtype)
 {
-    const bool plain = (dtype & BUSTER_TAPE_DTYPE_SUGAR) == 0 && (dtype & BUSTER_TAPE_TYPE_DEPTH) != BUSTER_TAPE_TYPE_DEPTH;
-    return plain ? dtype + 1u : tape_dwarf_sugar(cc, TAPE_SUGAR_POINTER, 0, dtype, 0, 0);
+    uint32_t result;
+    if ((dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0)
+    {
+        TapeDwarf* const dw = cc->dwarf;
+        result = dw->sugars[dtype & ~BUSTER_TAPE_DTYPE_SUGAR].pointer;
+        if (__builtin_expect(result == 0, 0))
+        {
+            result = tape_dwarf_sugar(cc, TAPE_SUGAR_POINTER, 0, dtype, 0, 0);
+            // (Where the table is full the result is the target itself: nothing to remember.)
+            dw->sugars[dtype & ~BUSTER_TAPE_DTYPE_SUGAR].pointer = result != dtype ? result : 0u;
+        }
+    }
+    else
+    {
+        result = (dtype & BUSTER_TAPE_TYPE_DEPTH) != BUSTER_TAPE_TYPE_DEPTH ? dtype + 1u : tape_dwarf_sugar(cc, TAPE_SUGAR_POINTER, 0, dtype, 0, 0);
+    }
+    return result;
 }
 
 // What a parameter declared as an array or a function is: a pointer to the element or to the function. `adjusted` is
@@ -1281,12 +1381,11 @@ static inline uint32_t tape_dwarf_type(TapeCC* cc, uint32_t dtype)
 
 static inline bool tape_dwarf_entries_room(TapeDwarf* dw)
 {
-    const bool room = (uint64_t)(dw->entry - dw->entries) <= BUSTER_TAPE_DWARF_ENTRIES_MAX - BUSTER_TAPE_DWARF_MARGIN && (uint64_t)(dw->row - dw->rows) <= BUSTER_TAPE_DWARF_ROWS_MAX - BUSTER_TAPE_DWARF_MARGIN;
+    const bool room = (uint64_t)(dw->entry - dw->entries) <= BUSTER_TAPE_DWARF_ENTRIES_MAX - BUSTER_TAPE_DWARF_MARGIN;
     if (!room)
     {
         dw->full = true;
         dw->entry = dw->entries;
-        dw->row = dw->rows;
     }
     return room;
 }
@@ -1318,7 +1417,7 @@ static void tape_dwarf_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, u
         p[7] = (uint8_t)((function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0);
         dw->entry = p + 8;
         // The prologue's row: the brace's line. The row after it, whatever its line, is where the body starts.
-        tape_dwarf_row_change(cc, tape_dwarf_place(cc, cc->pos) | BUSTER_TAPE_PLACE_PROLOGUE);
+        tape_dwarf_row_add(cc, tape_dwarf_place(cc, cc->pos) | BUSTER_TAPE_PLACE_PROLOGUE);
     }
 }
 
@@ -1527,6 +1626,8 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         cc->dwarf = dw;
         // (Written densely from their starts in a large unit: of huge pages there, as .text is.)
         dw->rows = (uint8_t*)tape_arena_span_huge(arena, BUSTER_TAPE_DWARF_ROWS_MAX);
+        dw->row_places = (uint64_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_DWARF_ROW_BATCH + 16u) * 8u);
+        dw->row_addresses = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_DWARF_ROW_BATCH + 16u) * 4u);
         dw->entries = (uint8_t*)tape_arena_span_huge(arena, BUSTER_TAPE_DWARF_ENTRIES_MAX);
         dw->types = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_TYPES_MAX);
         dw->head = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_HEAD_MAX);
@@ -1556,7 +1657,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->file_order = (uint16_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SOURCE_FILES_MAX * 2u);
         cc->replay_lines = (uint32_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 4u);
         cc->replay_files = (uint16_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 2u);
-        ok = dw->rows != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
+        ok = dw->rows != NULL && dw->row_places != NULL && dw->row_addresses != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
              dw->sugar_slots_other != NULL && dw->enums != NULL && dw->enumerators != NULL && dw->tag_enums != NULL && dw->ident_enums != NULL && dw->inners != NULL && dw->params != NULL &&
              dw->type_places != NULL && dw->member_places != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->thread_offsets != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
              dw->sym_dtypes != NULL && dw->no_lines != NULL && dw->no_files != NULL && dw->file_numbers != NULL && dw->file_order != NULL && cc->replay_lines != NULL &&
@@ -1567,7 +1668,8 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->row = dw->rows;
         dw->type = dw->types;
         dw->entry = dw->entries;
-        dw->row_place = 1; // the unit's own file, line 1: the line program's first state
+        dw->row_places[0] = 1; // the unit's own file, line 1, at .text's start: the line program's first state
+        dw->row_addresses[0] = 0;
         (void)tape_dwarf_file_new(dw, 0);
         dw->sugar_count = 1;
         dw->enum_count = 1;

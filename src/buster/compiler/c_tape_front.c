@@ -268,6 +268,8 @@ struct FrontFile
     // -g's own anchor, which only goes forward with the text the lexer has passed (__LINE__'s may be asked for a place
     // behind it), and the file its tokens are given: the file's own, or a #line's name's.
     const uint8_t* source_anchor;
+    const uint8_t* source_known; // where the newlines of the next 64 bytes are known (source_ends): the anchor, or NULL
+    uint64_t source_ends;
     uint32_t source_line;
     uint32_t source_file;        // in Tape.files, + 1 (0: none yet)
 #endif
@@ -495,6 +497,7 @@ struct TapeFront
     uint32_t raw_lines_capacity;
     uint32_t raw_lined;        // the raw sink's records whose tokens have their lines
     uint32_t tape_lined;
+    uint32_t tape_filed;
     uint32_t source_last_line;
     uint16_t source_last_file;
     uint16_t source_segment_file; // the file the raw segment's tokens came from
@@ -6438,6 +6441,7 @@ static uint32_t front_source_file_of(TapeFront* F, FrontFile* file)
 static void front_source_renamed(TapeFront* F, FrontFile* file, uint32_t name)
 {
     file->source_anchor = file->line_anchor;
+    file->source_known = NULL;
     file->source_line = file->line_number;
     if (name != UINT32_MAX)
     {
@@ -6447,7 +6451,7 @@ static void front_source_renamed(TapeFront* F, FrontFile* file, uint32_t name)
 }
 
 // The tape's tokens that have no line yet take this one.
-static void front_source_fill(TapeFront* F, uint32_t line, uint16_t file)
+static void front_source_fill(TapeFront* F, uint32_t line)
 {
     Tape* const tape = F->tape;
     const uint32_t from = F->tape_lined;
@@ -6456,44 +6460,52 @@ static void front_source_fill(TapeFront* F, uint32_t line, uint16_t file)
     {
         // (Past `to` by less than a store: the arrays have the tape's room after what they hold.)
         const __m512i lines = _mm512_set1_epi32((int)line);
-        const __m512i files = _mm512_set1_epi16((short)file);
         for (uint32_t i = from; i < to; i += 16)
         {
             _mm512_storeu_si512(tape->lines + i, lines);
         }
+        F->source_last_line = line;
+        F->tape_lined = to;
+    }
+}
+
+// The tape's tokens that have no file yet are this one's: a segment's tokens once it is resolved (a macro's
+// expansion is where its name was written), and what a directive put on the tape before it.
+static void front_source_files(TapeFront* F, uint16_t file)
+{
+    Tape* const tape = F->tape;
+    const uint32_t from = F->tape_filed;
+    const uint32_t to = tape->count;
+    if (from < to && tape->line_files != NULL)
+    {
+        const __m512i files = _mm512_set1_epi16((short)file);
         for (uint32_t i = from; i < to; i += 32)
         {
             _mm512_storeu_si512(tape->line_files + i, files);
         }
-        F->source_last_line = line;
         F->source_last_file = file;
+        F->tape_filed = to;
     }
-    F->tape_lined = to > from ? to : from;
 }
 
 // A run of raw tokens was copied to the tape's end (its count not yet raised): their lines with them.
-static void front_source_run(TapeFront* F, uint32_t raw_first, uint32_t run)
+static inline void front_source_run(TapeFront* F, uint32_t raw_first, uint32_t run)
 {
     Tape* const tape = F->tape;
-    front_source_fill(F, F->source_last_line, F->source_last_file);
     const uint32_t at = tape->count;
-    const __m512i files = _mm512_set1_epi16((short)F->source_segment_file);
     for (uint32_t i = 0; i < run; i += 16)
     {
         _mm512_storeu_si512(tape->lines + at + i, _mm512_loadu_si512(F->raw_lines + raw_first + i));
     }
-    for (uint32_t i = 0; i < run; i += 32)
-    {
-        _mm512_storeu_si512(tape->line_files + at + i, files);
-    }
     F->source_last_line = F->raw_lines[raw_first + run - 1u];
-    F->source_last_file = F->source_segment_file;
     F->tape_lined = at + run;
 }
 
 // The lines of the raw segment's tokens that have none yet: the records a lexer call just added, which are of `file`'s
 // text. (The last record lined before is done again: a literal may have taken its prefix's identifier back and stand
-// in its place.)
+// in its place.) A record is a block of 64 bytes and the tokens that start in it. The line at its start is the line at
+// the block before it and that block's newlines up to here, which are kept from when it was the record (so a block's
+// text is looked at once); a block further on, or the first after the file's start or a #line, is counted up to.
 static void front_source_lines(TapeFront* F, FrontFile* file)
 {
     const FrontSink* const raw = &F->raw;
@@ -6506,13 +6518,24 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
         const __m512i eighths = _mm512_set_epi64(0x0707070707070707ll, 0x0606060606060606ll, 0x0505050505050505ll, 0x0404040404040404ll, 0x0303030303030303ll, 0x0202020202020202ll,
                                                  0x0101010101010101ll, 0);
         const uint8_t* anchor = file->source_anchor;
+        // Where the newlines of 64 bytes are known (`anchor_ends`): the anchor, or nowhere yet.
+        const uint8_t* known = file->source_known;
+        uint64_t anchor_ends = file->source_ends;
         uint32_t line = file->source_line;
         for (uint32_t r = F->raw_lined != 0 ? F->raw_lined - 1u : 0; r < raw->record_count; r += 1)
         {
             const FrontRecord* const record = raw->records + r;
             const uint8_t* const at = F->text + record->text;
             uint64_t ends = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(at), newline);
-            if (__builtin_expect(at >= anchor, 1))
+            const uint64_t ahead = (uint64_t)(at - known);
+            if (__builtin_expect(ahead <= 64u, 1))
+            {
+                line += (uint32_t)_mm_popcnt_u64(_bzhi_u64(anchor_ends, (uint32_t)ahead));
+                anchor = at;
+                known = at;
+                anchor_ends = ends;
+            }
+            else if (at >= anchor)
             {
                 while (anchor + 64 <= at)
                 {
@@ -6521,13 +6544,15 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
                 }
                 line += (uint32_t)_mm_popcnt_u64(_bzhi_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(anchor), newline), (uint32_t)(at - anchor)));
                 anchor = at;
+                known = at;
+                anchor_ends = ends;
             }
             else
             {
                 // A #line's anchor is the start of the line after it, and the lexer goes on from the directive's own
                 // end: the block's newlines before the anchor are not among the lines counted from it.
-                const uint64_t ahead = (uint64_t)(anchor - at);
-                ends &= ~_bzhi_u64(~UINT64_C(0), ahead < 64u ? (uint32_t)ahead : 64u);
+                const uint64_t before = (uint64_t)(anchor - at);
+                ends &= ~_bzhi_u64(~UINT64_C(0), before < 64u ? (uint32_t)before : 64u);
             }
             // The newlines up to each byte of the block: within its eighth by one multiplication (a byte of the
             // product is the sum of the bytes at and below it), and the eighths before it from the mask's own bytes'
@@ -6548,6 +6573,8 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
         }
         F->raw_lined = raw->record_count;
         file->source_anchor = anchor;
+        file->source_known = known;
+        file->source_ends = anchor_ends;
         file->source_line = line;
     }
 }
@@ -7247,7 +7274,8 @@ static void front_resolve(TapeFront* F)
     (void)front_context_push(F, BUSTER_FRONT_CONTEXT_RAW, 0, 0, 0, 0);
 #if BUSTER_TAPE_DWARF
     // What a directive put on the tape since the last segment (a pragma's token) is where the token before it was.
-    front_source_fill(F, F->source_last_line, F->source_last_file);
+    front_source_fill(F, F->source_last_line);
+    front_source_files(F, F->source_last_file);
 #endif
     while (!F->bailed && F->raw_pos < F->raw.count)
     {
@@ -7280,11 +7308,12 @@ static void front_resolve(TapeFront* F)
                 front_expand_hit(F);
             }
 #if BUSTER_TAPE_DWARF
-            front_source_fill(F, hit_line, F->source_segment_file);
+            front_source_fill(F, hit_line);
 #endif
         }
     }
 #if BUSTER_TAPE_DWARF
+    front_source_files(F, F->source_segment_file);
     F->raw_lined = 0;
 #endif
     F->raw.count = 0;
@@ -7315,6 +7344,7 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
     tape->count = kept;
 #if BUSTER_TAPE_DWARF
     F->tape_lined = kept;
+    F->tape_filed = kept;
 #endif
     const uint64_t target = (uint64_t)kept + F->window_target;
     while (tape->count < target && !F->unit_done && !F->bailed)
@@ -7331,7 +7361,8 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
         tape->count += 1;
     }
 #if BUSTER_TAPE_DWARF
-    front_source_fill(F, F->source_last_line, F->source_last_file);
+    front_source_fill(F, F->source_last_line);
+    front_source_files(F, F->source_last_file);
 #endif
     memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
     tape->tokens += tape->count - kept;
