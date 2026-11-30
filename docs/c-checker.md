@@ -10180,11 +10180,33 @@ change, it refused such a declaration by name.
   inner statement's before those of an outer one that ends with it. Clang's
   analysis, which reports a misplaced `fallthrough`, runs for no function
   that ends after such an error (`check_input_fallthrough_placements`'
-  `first_error`). Where clang's Sema drops the statement itself (a return of
-  an undeclared name, a parser error in the expression), it gives none of its
-  attributes' errors, which the checker still does. A statement's attribute
-  lists are its children in the parser's tree, before its keyword, each by
-  its closer: the walks find an attributed `while`'s, `for`'s and `switch`'s
+  `first_error`). Where clang's parser drops the statement itself, Sema never
+  processes its attributes and gives none of their errors. The checker drops
+  them for one such statement: a return or an expression statement whose
+  whole expression is a name that names nothing, in parentheses or not
+  (`[[clang::nomerge(1)]] return undeclared;`, `(undeclared);`), which clang
+  23's parser drops for the name's `ExprError`. Each Sema error of such a
+  statement's attributes records the name
+  (`CheckInputReport.dropped_name`); once the unit's missing names are known
+  (`check_input_bindings`), `check_input_statement_dropped` removes those
+  whose name has the undeclared error. A corrected typo's name, a builtin's
+  and a library function's keep theirs, as clang keeps their returns (it drops
+  a builtin's bare expression statement for another error, below), and so do
+  a statement whose own C23 lists have an attribute clang knows without a scope
+  with an argument list (`[[fallthrough(1)]]`, `[[deprecated("x")]]`), which
+  clang's parser checks, and an attribute's undeclared argument. The rest of
+  the family still gives the errors clang doesn't: a statement clang drops for
+  a failed name inside its expression (`return -undeclared;`,
+  `undeclared();`, `return __builtin_va_arg(undeclared, int);`), one that
+  holds such a statement (`[[clang::nomerge(1)]] if (x) return undeclared;`),
+  one dropped for another error (`(struct S)x;`, `__builtin_expect;`), and an
+  attribute clang knows without a scope with arguments on a dropped statement
+  (`[[deprecated("x")]] return undeclared;`); the attributes' warnings on a
+  dropped statement (`[[clang::nomerge]] return undeclared;`'s) are given; and
+  musttail's argument count error, which the reader gives itself and stops at,
+  stays (`[[clang::musttail(1)]] return undeclared;`). A statement's attribute
+  lists are its children in the parser's tree, before its keyword, each by its
+  closer: the walks find an attributed `while`'s, `for`'s and `switch`'s
   keyword past them (`check_input_statement_keyword`), so that its breaks,
   continues, cases and fallthroughs are its own and a switch's condition is
   promoted, and the control writer finds an attributed `break`, `continue` or

@@ -28,10 +28,12 @@
 // targets' vector types, builtins' aliases, the loops' and compound statements' hints, Blocks' byref, and GNU's assume.
 // Then type arguments (parse_scalar_type_argument_attribute, CheckInputAttribute.argument_type): preferred_type's
 // incomplete types with their tags' notes, vec_type_hint's types and its second one of another type, and the others'.
-// Then nomerge on a statement that evaluates no call (check_input_statement_calls), an asm statement's attributes
-// (check_input_asm_statement_attributes, and the parser's error of GNU ones) and an alias after a tentative definition
-// (check_input_alias_tentative); a statement's noinline and always_inline (GNU's and clang's, msvc::noinline, and their
-// callees' conflicting attributes: check_input_statement_inline_calls) and MSVC's forceinline and forceinline_calls.
+// Then nomerge on a statement that evaluates no call (check_input_statement_calls), statement attributes' errors that
+// drop the attribute alone, and none on a return or an expression statement that is a name that names nothing, which
+// clang's parser drops (check_input_statement_dropped), an asm statement's attributes (check_input_asm_statement_attributes,
+// and the parser's error of GNU ones) and an alias after a tentative definition (check_input_alias_tentative); a
+// statement's noinline and always_inline (GNU's and clang's, msvc::noinline, and their callees' conflicting attributes:
+// check_input_statement_inline_calls) and MSVC's forceinline and forceinline_calls.
 // Last, the names that name nothing in an identifier argument that starts with no identifier and in cleanup's function,
 // expressions to clang's parser (check_input_attribute_undeclared), with their controls (handlers' errors in their order
 // as before), and an incomplete type's alignment named by its keyword as clang spells it (#1447); the shapes that reading
@@ -1365,6 +1367,19 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int x; void g(void) { [[clang::nomerge(1)]] while (missing) [[clang::likely(2)]] x = 1; }\n",
         "int x; void g(void) { [[clang::nomerge(1)]] for (;;) [[clang::nomerge(2)]] { [[clang::nomerge(3)]] x = m; } }\n",
         "int x; void g(void) { [[clang::nomerge(1)]] do x = missing; while (0); L: [[clang::nomerge(2)]] x = 2; }\n",
+        // A return or an expression statement whose whole expression is a name that names nothing, in parentheses or not,
+        // which clang's parser drops with its attributes: none of their Sema errors, wherever the statement is (#1844,
+        // check_input_statement_dropped). Not a corrected typo's name, a builtin's, an assignment of one, a cast or a
+        // compound statement, which clang keeps with its attributes' errors.
+        "int f(int x) { [[clang::nomerge(1)]] return undeclared; [[clang::nomerge(2)]] return (undeclared); [[clang::nomerge(3)]] return ((undeclared)); }\n",
+        "void f(int x) { [[clang::nomerge(1)]] undeclared; [[clang::nomerge(2)]] (undeclared); __attribute__((nomerge(3))) undeclared; }\n",
+        "int f(int x) { [[clang::likely(1)]] return missing; [[fallthrough]] return missing; [[gnu::aligned]] missing; [[clang::musttail]] missing;"
+        " [[clang::nomerge(1)]] [[clang::likely(2)]] missing; [[clang::likely, clang::unlikely]] return siezof; }\n",
+        "int f(int x) { if (x) [[clang::nomerge(1)]] return missing; else [[clang::nomerge(2)]] missing; while (x) [[clang::nomerge(3)]] missing;"
+        " L: [[clang::nomerge(4)]] missing; switch (x) { case 1: [[clang::nomerge(5)]] return missing; } do [[clang::nomerge(6)]] missing; while (x); return 0; }\n",
+        "int counter; int f(int x) { [[clang::nomerge(1)]] return countr; [[clang::nomerge(2)]] return (countr); [[clang::nomerge(3)]] x = missing;"
+        " [[clang::nomerge(4)]] return __builtin_expect; [[clang::nomerge(5)]] { return missing; } [[clang::nomerge(6)]] return x; }\n",
+        "typedef void VT; void f(int x) { [[clang::nomerge(1)]] return (VT)__builtin_expect; } int g(int x) { [[deprecated(1)]] [[maybe_unused(missing)]] return x; }\n",
         "void h(void); void g(void) { [[clang::nomerge(1)]] h(); } void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",
         "void h(void); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: [[clang::nomerge(1)]] h(); } }\n",
         "int x __attribute__((aligned(3))); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",

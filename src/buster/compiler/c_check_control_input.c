@@ -987,6 +987,80 @@ static void check_input_asm_statement_attributes(CheckInputReader* reader, uint3
     }
 }
 
+// The name that is the whole expression of the return or the expression statement at `statement` (its first token, after
+// its attributes), in parentheses or not (`return undeclared;`, `(undeclared);`): its token, else BUSTER_CHECK_NONE
+// (#1844, check_input_statement_dropped).
+static uint32_t check_input_statement_name(const Parser* parser, uint32_t statement)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t token = statement < count && parser->tokens.kinds[statement] == PARSE_KIND_RETURN ? statement + 1 : statement;
+    uint32_t depth = 0;
+    while (token < count && parser->tokens.kinds[token] == PARSE_KIND_L_PAREN)
+    {
+        depth += 1;
+        token += 1;
+    }
+    const uint32_t name = token < count && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER ? token : BUSTER_CHECK_NONE;
+    uint32_t close = name < count ? name + 1 : count;
+    while (close < count && depth != 0 && parser->tokens.kinds[close] == PARSE_KIND_R_PAREN)
+    {
+        depth -= 1;
+        close += 1;
+    }
+    return depth == 0 && close < count && parser->tokens.kinds[close] == PARSE_KIND_SEMI ? name : BUSTER_CHECK_NONE;
+}
+
+// clang's parser drops a return or an expression statement whose whole expression is a name that names nothing, in
+// parentheses or not (ParseReturnStatement's and ParseStatementOrDeclaration's StmtError for the name's ExprError), and
+// with it the statement's attributes, which Sema then never processes: `[[clang::nomerge(1)]] return undeclared;` has the
+// name's error alone (#1844). Once the unit's missing names are known (check_input_bindings), this removes the recovered
+// errors check_input_statement_attributes gave such a statement's attributes (CheckInputReport.dropped_name) where its
+// name has CHECK_INPUT_UNDECLARED's error: not a corrected typo's, a builtin's or a library function's, whose statements
+// clang keeps. Rejected units with such errors alone pay for it.
+static void check_input_statement_dropped(CheckInputReader* reader)
+{
+    CheckInput* input = reader->output;
+    const uint32_t count = reader->parser->tokens.count;
+    bool candidates = false;
+    for (uint32_t r = 0; r < input->recovered_count; r += 1)
+    {
+        candidates |= input->recovered_reports[r].dropped_name != 0;
+    }
+    const uint64_t mark = reader->scratch->length;
+    uint8_t* undeclared = candidates ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count) : NULL;
+    input->resource |= candidates && undeclared == NULL;
+    if (undeclared != NULL)
+    {
+        memset(undeclared, 0, count);
+        for (uint32_t list = 0; list < 2; list += 1)
+        {
+            const CheckInputReport* reports = list == 0 ? input->reports : input->recovered_reports;
+            const uint32_t report_count = list == 0 ? input->report_count : input->recovered_count;
+            for (uint32_t r = 0; r < report_count; r += 1)
+            {
+                const CheckInputReport* report = reports + r;
+                if (report->message == CHECK_INPUT_UNDECLARED && report->pragma == 0 && report->token < count)
+                {
+                    undeclared[report->token] = 1;
+                }
+            }
+        }
+        uint32_t kept = 0;
+        uint32_t pending = reader->recovered_pending;
+        for (uint32_t r = 0; r < input->recovered_count; r += 1)
+        {
+            const CheckInputReport report = input->recovered_reports[r];
+            const bool dropped = report.dropped_name != 0 && report.dropped_name <= count && undeclared[report.dropped_name - 1] != 0;
+            pending -= dropped && r < reader->recovered_pending ? 1 : 0;
+            input->recovered_reports[kept] = report;
+            kept += dropped ? 0 : 1;
+        }
+        input->recovered_count = kept;
+        reader->recovered_pending = pending;
+    }
+    arena_pop_to(reader->scratch, mark);
+}
+
 // A block item's attributes before a statement rather than a declaration, read as the statement's (their tokens then
 // ignored, so that check_input's walk takes no declaration for them), with clang's rules
 // (check_input_statement_attribute_kinds): before a null statement, a statement's keyword or brace, or an expression when
@@ -1166,11 +1240,23 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
         if (kept && reader->output->report_count > statement_reports && !reader->output->resource)
         {
             const uint32_t end = after < count ? check_input_loop_statement_end(reader, after) : after;
+            // A return or an expression statement that is a name alone goes, with these errors, where the name names
+            // nothing (check_input_statement_dropped); not where a C23 list of its own has an attribute clang knows without a
+            // scope with an argument list, which clang's parser checks, nor an error at an argument's name.
+            bool standard_arguments = false;
+            for (uint32_t i = 0; attributes != 0 && i < attributes->count; i += 1)
+            {
+                const CheckInputAttribute* attribute = attributes->records + i;
+                standard_arguments |= attribute->standard && !attribute->keyword && attribute->first == attribute->name_token &&
+                                      attribute->name_token + 1 < count && parser->tokens.kinds[attribute->name_token + 1] == PARSE_KIND_L_PAREN;
+            }
+            const uint32_t name = (returns || expression) && !standard_arguments ? check_input_statement_name(parser, after) : BUSTER_CHECK_NONE;
             for (uint32_t r = sema_reports; r < reader->output->report_count; r += 1)
             {
                 CheckInputReport* report = reader->output->reports + r;
                 report->completion = report->completion < end ? end : report->completion;
                 report->suborder = report->suborder == 0 ? (uint64_t)(count - first) : report->suborder;
+                report->dropped_name = name < count && report->message != CHECK_INPUT_UNDECLARED && report->message != CHECK_INPUT_UNSUPPORTED ? name + 1 : 0;
             }
             check_input_recover_reports(reader, statement_reports);
         }

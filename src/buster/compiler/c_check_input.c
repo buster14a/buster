@@ -760,6 +760,11 @@ struct CheckInputReport
     // A token to order this report by instead of `token`, or 0: an alias definition's error is clang's after the
     // multiversioning error at the function's name, though its attribute is earlier.
     uint32_t sort;
+    // A statement attribute's Sema error on a return or an expression statement whose whole expression is one name, in
+    // parentheses or not (check_input_statement_attributes): that name's token plus one, else 0. clang's parser drops the
+    // statement where the name names nothing, and Sema never gives its attributes' errors (#1844,
+    // check_input_statement_dropped).
+    uint32_t dropped_name;
     // Keep this report even when another at its token comes first: clang's multiversioning check repeats the earlier
     // declaration's error when a later declaration makes it a version.
     bool repeated;
@@ -19296,6 +19301,11 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             if (__builtin_expect(parser->invalid_call_count != 0, 0))
             {
                 check_input_invalid_calls(&reader);
+            }
+            // With the missing names known, the attributes' errors of the statements clang's parser drops for them (#1844).
+            if (input->recovered_count != 0 && !input->resource)
+            {
+                check_input_statement_dropped(&reader);
             }
             input->typo_searched = reader.typo != NULL;
             if (reader.fallthrough_count != 0 && !input->resource)
