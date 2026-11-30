@@ -1390,18 +1390,18 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                             }
                             ir_interpreter_test_expect(tally, independent, "argument truncation and both i128 words survive writes to every other column");
                             ir_interpreter_test_expect(tally, frame.values[test.instructions].low == UINT64_C(0x3c3c3c3c3c3c3c3c) && frame.values[test.instructions].high == UINT64_C(0x3c3c3c3c3c3c3c3c) && frame.defined[test.instructions] == 0x69, "phi snapshots do not overlap live values or instruction definedness");
-                            ir_interpreter_test_expect(tally, runtime.memory_count == 1 + test.slots, "packed columns leave each local with its own registration");
+                            ir_interpreter_test_expect(tally, runtime.memory_count == 1 + test.slots, "frame columns leave each local with its own registration");
                             for (uint32_t s = 0; s < test.slots; s += 1)
                             {
                                 const InterpreterMemory* local = &memories[s + 1];
                                 const uint64_t address = frame.slots[s];
                                 ir_interpreter_test_expect(tally, address == (uintptr_t)local->bytes && local->size == (s == 0 ? 3 : 17) && ((uintptr_t)local->bytes & (function.slots[s].alignment - 1)) == 0 && (local->defined != 0) == (checked != 0), "local payloads keep alignment, exact bounds and optional maps after the columns");
-                                ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 1, false) == (checked != 0 ? INTERPRETER_UNDEFINED : INTERPRETER_OK) && local->bytes[0] == 0, "reused local payload and definedness are cleared after packed columns");
+                                ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 1, false) == (checked != 0 ? INTERPRETER_UNDEFINED : INTERPRETER_OK) && local->bytes[0] == 0, "reused local payload and definedness are cleared after frame columns");
                                 const InterpreterStatus writable = interpreter_memory_access(&runtime, address, local->size, true);
-                                ir_interpreter_test_expect(tally, writable == INTERPRETER_OK, "a packed frame's local remains writable");
+                                ir_interpreter_test_expect(tally, writable == INTERPRETER_OK, "a frame's local remains writable");
                                 memset(local->bytes, 0xfe, local->size);
                             }
-                            // The next setup must replace call state and arguments even when its fixed columns can stay.
+                            // The next setup must replace call state and arguments when a repeated call uses the same arena address.
                             memset(frame.arguments, 0xfe, (uint64_t)test.parameters * sizeof(*frame.arguments));
                             frame.arena_mark = UINT64_MAX;
                             frame.instruction = UINT32_MAX;
@@ -1423,7 +1423,7 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                         ir_interpreter_test_expect(tally, guards, "frame-column alignment padding and trailing canaries are untouched");
                         interpreter_memory_remove_owner(&runtime, 1);
                         arena_pop_to(&bounded, frame_mark);
-                        ir_interpreter_test_expect(tally, runtime.memory_count == 1 && memories[0].bytes == global && bounded.length == frame_mark, "packed frame return retains its caller's memory and arena mark");
+                        ir_interpreter_test_expect(tally, runtime.memory_count == 1 && memories[0].bytes == global && bounded.length == frame_mark, "frame return retains its caller's memory and arena mark");
                     }
                     if (offset == 0)
                     {
@@ -1453,7 +1453,7 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                     memset(bytes, 0xa5, sizeof(bytes));
                     bounded.capacity = end - 1;
                     const InterpreterStatus refused = ir_interpreter_frame(&frame, &program, 0, arguments, test.parameters, 0, 0, 1, &options, 0, 0, &runtime, &layout, &bounded);
-                    ir_interpreter_test_expect(tally, refused == INTERPRETER_RESOURCE && bounded.length == frame_mark && runtime.memory_count == 1 && memories[0].bytes == global, "one-byte-short packed frame rolls back columns and partial local registrations");
+                    ir_interpreter_test_expect(tally, refused == INTERPRETER_RESOURCE && bounded.length == frame_mark && runtime.memory_count == 1 && memories[0].bytes == global, "one-byte-short frame rolls back columns and partial local registrations");
                     bool guards = true;
                     for (uint32_t i = 0; i < sizeof(bytes); i += 1)
                     {
