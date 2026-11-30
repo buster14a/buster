@@ -1446,6 +1446,29 @@ the free register. `test-tier1-emit`'s joined ties (`tier1_ties_test.c`) run the
 same shape through the CFG consumer natively: each arm's `xor` takes its dying
 operand's register, and with the phi returned, `rax`.
 
+**By callgrind** (#1189's `gap.c` and tags, #2553's inputs and flags), main
+`8941d4a2` against the change:
+
+- Lua's five scripts run 114.71 M fewer instructions (4,128.91 M to 4,014.20 M,
+  −2.78%). Their tagged edge traffic falls from 208.45 M to 94.45 M:
+  `luaV_execute`'s moves through `r11` by 61.91 M and its phis' moves by
+  52.37 M.
+- speedtest1 runs 0.41 M fewer. `codeAllEqualityTerms` stores 13.1 K more
+  spills, and speedtest1 as a whole 14.3 K more against 17.2 K fewer reloads.
+
+**On the 9700X** (#2553's method, two rounds of 1,762 runs):
+
+- Lua retires 2.5% fewer instructions at every one of the 66 link orders and runs
+  0.34% and 0.28% fewer user cycles (95% intervals −0.64 to −0.04 and −0.79 to
+  +0.24), `arithmetic.lua` 0.61% and 0.74% fewer. Zen 5 eliminates most of the
+  moves at rename.
+- speedtest1's cycles don't move over its 24 placements.
+- Compile time is unchanged.
+
+[The record](https://github.com/buster14a/buster-performance/tree/8b0e51397794a8381e85c15b3c9c9834bca747b8/docs/measurements/tier1-phi-ties-2553-2026-11-29)
+has the bisection, the counts by function and tag, the runs and a layout
+control for speedtest1.
+
 ### Recipes evicted before a read (#2618)
 
 A recipe often enters a block in a register its range's hint names and loses
