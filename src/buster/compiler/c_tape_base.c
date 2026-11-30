@@ -411,8 +411,13 @@ struct TapeArena
 #define BUSTER_TAPE_HUGE_ASK 1u    // MADV_HUGEPAGE
 #define BUSTER_TAPE_HUGE_PLAIN 2u  // a mapping of its own, as the system gives every mapping
 
-// A test's: the way every compile takes whatever the system's mode, or 0 for the system's.
+// A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
+// information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
+#if BUSTER_TAPE_DWARF
+static const uint8_t tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
+#else
 static uint8_t tape_huge_way_forced;
+#endif
 
 static uint8_t tape_huge_way(void)
 {

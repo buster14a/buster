@@ -375,6 +375,9 @@ struct TapeDwarf
     uint32_t* no_lines;
     uint16_t* no_files;
 
+    // What a push on the full stack of open statements writes (tape_cc_control_push), which nothing reads.
+    TapeControl control_overflow;
+
     // The line table's files: the ones a row or an entry names, in the order of their first naming. By the tape's
     // file: its number plus one, or 0 while nothing names it; and by number, the tape's file.
     uint32_t* file_numbers;

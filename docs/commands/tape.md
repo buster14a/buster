@@ -25,7 +25,14 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_types.c`,
   `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-- `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
+- `c_tape_g.c` is the same unit compiled a second time with
+  `BUSTER_TAPE_DWARF` set: the path with `-g`, entered by
+  `c_tape_try_compile_g`. `c_tape_dwarf.c` is its debug information's
+  writer, and every hook that calls it is under that macro, so the unit a
+  compile without `-g` runs has none of it
+  ([Debug information](../tape-path.md#debug-information-3743)).
+- `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
+  `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
 
 ## Compiling with it
 
@@ -44,12 +51,25 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. **The path prints no warnings yet**, and it accepts
 some programs the full pipeline rejects; it is not a default for that reason.
-`-MD` and its kin leave for the direct path; `-g`, and any `-W` option but
-`-w`, send a unit to the full pipeline before this path is tried.
+`-MD` and its kin leave for the direct path; any `-W` option but `-w` sends a
+unit to the full pipeline before this path is tried.
+
+With `-g` (any option that asks for source lines) the path writes DWARF 5:
+
+```sh
+./build/compiler -c -g --tape file.c -o file.o
+llvm-dwarfdump --verify file.o
+```
+
+The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
+`.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
+that file). A unit the path leaves with `-g` goes to the full pipeline (the
+direct path writes no debug information).
+[What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
 The RAD Debugger's five Linux unity units compile by the path
 ([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
-from its `build/` directory with `build.sh`'s options but `-g`:
+from its `build/` directory with `build.sh`'s options (with `-g` or without):
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
@@ -61,6 +81,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 
 ```sh
 ./build/compiler test-tape
+./build/compiler test-tape --cross-check
 ```
 
 - **Programs.** 60 small programs, each a `long run(long)`, are compiled by

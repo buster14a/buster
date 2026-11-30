@@ -2353,8 +2353,14 @@ static uint32_t tape_cc_condition(TapeCC* cc)
 
 static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
 {
+#if BUSTER_TAPE_DWARF
+    // (The unit with debug information keeps the entry a full stack's push writes in its own state: the other
+    // unit's static one is not this unit's too.)
+    TapeControl* control = &cc->dwarf->control_overflow;
+#else
     static TapeControl overflow;
     TapeControl* control = &overflow;
+#endif
     if (cc->control_count >= BUSTER_TAPE_CONTROL_STACK)
     {
         tape_cc_bail(cc, "statements nested too deep for the path");

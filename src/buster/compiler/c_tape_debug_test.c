@@ -907,28 +907,19 @@ static const TapeDebugEntry* tape_debug_plain(const TapeDebugInfo* info, uint32_
 // A type's size in bytes, or 0 where it has none the entries say (void, a function, an incomplete record or array).
 static uint64_t tape_debug_size(const TapeDebugInfo* info, uint32_t type)
 {
-    const TapeDebugEntry* const entry = tape_debug_plain(info, type);
-    uint64_t size = 0;
-    if (entry == NULL)
+    const TapeDebugEntry* entry = tape_debug_plain(info, type);
+    uint64_t elements = 1;
+    // An array of arrays: every bound's count, down to what isn't an array.
+    for (uint32_t steps = 0; entry != NULL && entry->tag == TAPE_DEBUG_ARRAY; steps += 1)
     {
-    }
-    else if (entry->tag == TAPE_DEBUG_POINTER)
-    {
-        size = 8;
-    }
-    else if (entry->tag == TAPE_DEBUG_ARRAY)
-    {
-        size = tape_debug_size(info, entry->type);
         for (uint32_t i = (uint32_t)(entry - info->entries) + 1u; i < entry->after; i += 1)
         {
-            size *= info->entries[i].tag == TAPE_DEBUG_SUBRANGE && info->entries[i].has_value ? (uint64_t)info->entries[i].value : 0u;
+            elements *= info->entries[i].tag == TAPE_DEBUG_SUBRANGE && info->entries[i].has_value ? (uint64_t)info->entries[i].value : 0u;
         }
+        entry = steps < 64 ? tape_debug_plain(info, entry->type) : NULL;
     }
-    else
-    {
-        size = entry->size;
-    }
-    return size;
+    const uint64_t size = entry == NULL ? 0u : (entry->tag == TAPE_DEBUG_POINTER ? 8u : entry->size);
+    return size * elements;
 }
 
 // The source's line `line` (from 1): where it starts and how long it is. False where the source has no such line.
@@ -1176,6 +1167,16 @@ static const char* tape_debug_probe_why;
 static uint64_t tape_debug_stack_top;
 static uint64_t tape_debug_stack_low;
 
+// Bytes of the stopped program's, copied one at a time by code no sanitizer instruments: its frames are between
+// frames whose red zones a checked copy may meet.
+static __attribute__((noinline, no_sanitize("address", "memory", "thread"))) void tape_debug_copy(uint8_t* out, const volatile uint8_t* from, uint64_t size)
+{
+    for (uint64_t i = 0; i < size; i += 1)
+    {
+        out[i] = from[i];
+    }
+}
+
 // Memory of the stopped program, where the address is its image's or its stack's: false elsewhere. (The generated
 // code is not instrumented: what it wrote is unpoisoned for MemorySanitizer once it is copied.)
 static bool tape_debug_peek(void* out, uint64_t address, uint64_t size)
@@ -1186,170 +1187,218 @@ static bool tape_debug_peek(void* out, uint64_t address, uint64_t size)
     memset(out, 0, (size_t)size);
     if (image || stack)
     {
-        memcpy(out, (const void*)(uintptr_t)address, (size_t)size);
+        tape_debug_copy((uint8_t*)out, (const volatile uint8_t*)(uintptr_t)address, size);
         BUSTER_TAPE_TEST_UNPOISON(out, (size_t)size);
     }
     return image || stack;
 }
 
-// A type as C spells it, close enough to tell types apart.
-static void tape_debug_print_type(TapeDebugText* text, const TapeDebugInfo* info, uint32_t type, uint32_t depth)
+// What is still to print of a type or a value: the printers below keep a stack of these, not a call of their own.
+typedef enum TapeDebugItemKind
 {
-    const TapeDebugEntry* const entry = type != 0 ? tape_debug_entry_at(info, type) : NULL;
-    if (entry == NULL || depth > 12)
+    TAPE_DEBUG_ITEM_TEXT,      // text
+    TAPE_DEBUG_ITEM_BOUND,     // an array's bound: text is its format, address the count
+    TAPE_DEBUG_ITEM_TYPE,      // the type at offset `type`, spelled
+    TAPE_DEBUG_ITEM_VALUE,     // the value of that type at `address`
+    TAPE_DEBUG_ITEM_BITS       // a bit-field member's (`member`) of the record at `address`
+} TapeDebugItemKind;
+
+typedef struct TapeDebugItem TapeDebugItem;
+struct TapeDebugItem
+{
+    uint8_t kind;
+    uint8_t depth;
+    uint32_t type;
+    uint64_t address;
+    const char* text;
+    const TapeDebugEntry* member;
+};
+
+#define BUSTER_TAPE_DEBUG_ITEMS 512u
+
+typedef struct TapeDebugItems TapeDebugItems;
+struct TapeDebugItems
+{
+    TapeDebugItem items[BUSTER_TAPE_DEBUG_ITEMS];
+    uint32_t count;
+    bool full;
+};
+
+static void tape_debug_push(TapeDebugItems* stack, TapeDebugItem item)
+{
+    if (stack->count < BUSTER_TAPE_DEBUG_ITEMS)
     {
-        tape_debug_print(text, "void");
+        stack->items[stack->count] = item;
+        stack->count += 1;
     }
     else
     {
-        switch (entry->tag)
+        stack->full = true;
+    }
+}
+
+// A type as C spells it, close enough to tell types apart: its pieces pushed so that they print in order.
+static void tape_debug_type_pieces(TapeDebugText* text, const TapeDebugInfo* info, TapeDebugItems* stack, uint32_t type)
+{
+    const TapeDebugEntry* const entry = type != 0 ? tape_debug_entry_at(info, type) : NULL;
+    const uint32_t first = entry != NULL ? (uint32_t)(entry - info->entries) + 1u : 0u;
+    switch (entry != NULL ? entry->tag : 0u)
+    {
+        case 0:
+            tape_debug_print(text, "void");
+            break;
+        case TAPE_DEBUG_BASE:
+        case TAPE_DEBUG_TYPEDEF:
+        case TAPE_DEBUG_UNSPECIFIED:
+            tape_debug_print(text, "%s", entry->name != NULL ? entry->name : "?");
+            break;
+        case TAPE_DEBUG_STRUCTURE:
+            tape_debug_print(text, "struct %s", entry->name != NULL ? entry->name : "{}");
+            break;
+        case TAPE_DEBUG_UNION:
+            tape_debug_print(text, "union %s", entry->name != NULL ? entry->name : "{}");
+            break;
+        case TAPE_DEBUG_ENUMERATION:
+            tape_debug_print(text, "enum %s", entry->name != NULL ? entry->name : "{}");
+            break;
+        case TAPE_DEBUG_POINTER:
+        case TAPE_DEBUG_CONST:
+        case TAPE_DEBUG_VOLATILE:
+        case TAPE_DEBUG_RESTRICT:
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = entry->tag == TAPE_DEBUG_POINTER ? "*" : entry->tag == TAPE_DEBUG_CONST ? " const" : entry->tag == TAPE_DEBUG_VOLATILE ? " volatile" : " restrict" });
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = entry->type });
+            break;
+        case TAPE_DEBUG_ARRAY:
         {
-            case TAPE_DEBUG_BASE:
-            case TAPE_DEBUG_TYPEDEF:
-            case TAPE_DEBUG_UNSPECIFIED:
-                tape_debug_print(text, "%s", entry->name != NULL ? entry->name : "?");
-                break;
-            case TAPE_DEBUG_STRUCTURE:
-                tape_debug_print(text, "struct %s", entry->name != NULL ? entry->name : "{}");
-                break;
-            case TAPE_DEBUG_UNION:
-                tape_debug_print(text, "union %s", entry->name != NULL ? entry->name : "{}");
-                break;
-            case TAPE_DEBUG_ENUMERATION:
-                tape_debug_print(text, "enum %s", entry->name != NULL ? entry->name : "{}");
-                break;
-            case TAPE_DEBUG_POINTER:
-                tape_debug_print_type(text, info, entry->type, depth + 1u);
-                tape_debug_print(text, "*");
-                break;
-            case TAPE_DEBUG_CONST:
-            case TAPE_DEBUG_VOLATILE:
-            case TAPE_DEBUG_RESTRICT:
-                tape_debug_print_type(text, info, entry->type, depth + 1u);
-                tape_debug_print(text, entry->tag == TAPE_DEBUG_CONST ? " const" : entry->tag == TAPE_DEBUG_VOLATILE ? " volatile" : " restrict");
-                break;
-            case TAPE_DEBUG_ARRAY:
+            // The element under every array of arrays, then each one's bounds from the outermost: pushed from the
+            // innermost.
+            const TapeDebugEntry* levels[16];
+            uint32_t level_count = 0;
+            const TapeDebugEntry* array = entry;
+            while (array != NULL && array->tag == TAPE_DEBUG_ARRAY && level_count < 16)
             {
-                // The element under every array of arrays, then each one's bounds from the outermost.
-                const TapeDebugEntry* element = entry;
-                for (uint32_t steps = 0; element != NULL && element->tag == TAPE_DEBUG_ARRAY && steps < 12; steps += 1)
-                {
-                    element = element->type != 0 ? tape_debug_entry_at(info, element->type) : NULL;
-                }
-                tape_debug_print_type(text, info, element != NULL ? element->offset : 0u, depth + 1u);
-                const TapeDebugEntry* array = entry;
-                for (uint32_t steps = 0; array != NULL && array->tag == TAPE_DEBUG_ARRAY && steps < 12; steps += 1)
-                {
-                    for (uint32_t i = (uint32_t)(array - info->entries) + 1u; i < array->after; i += 1)
-                    {
-                        if (info->entries[i].has_value)
-                        {
-                            tape_debug_print(text, array->vector ? "<%lld>" : "[%lld]", (long long)info->entries[i].value);
-                        }
-                        else
-                        {
-                            tape_debug_print(text, "[]");
-                        }
-                    }
-                    array = array->type != 0 ? tape_debug_entry_at(info, array->type) : NULL;
-                }
-                break;
+                levels[level_count] = array;
+                level_count += 1;
+                array = array->type != 0 ? tape_debug_entry_at(info, array->type) : NULL;
             }
-            case TAPE_DEBUG_SUBROUTINE:
+            for (uint32_t level = level_count; level != 0; level -= 1)
             {
-                tape_debug_print_type(text, info, entry->type, depth + 1u);
-                tape_debug_print(text, " (");
-                for (uint32_t i = (uint32_t)(entry - info->entries) + 1u; i < entry->after; i += 1)
+                const TapeDebugEntry* const one = levels[level - 1u];
+                for (uint32_t i = one->after; i > (uint32_t)(one - info->entries) + 1u; i -= 1)
                 {
-                    tape_debug_print(text, i != (uint32_t)(entry - info->entries) + 1u ? ", " : "");
-                    if (info->entries[i].tag == TAPE_DEBUG_REST)
-                    {
-                        tape_debug_print(text, "...");
-                    }
-                    else
-                    {
-                        tape_debug_print_type(text, info, info->entries[i].type, depth + 1u);
-                    }
+                    const TapeDebugEntry* const bound = &info->entries[i - 1u];
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_BOUND, .text = !bound->has_value ? "[]" : one->vector ? "<n>" : "[n]", .address = (uint64_t)bound->value });
                 }
-                tape_debug_print(text, ")");
-                break;
             }
-            default:
-                tape_debug_print(text, "?");
-                break;
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = array != NULL ? array->offset : 0u });
+            break;
+        }
+        case TAPE_DEBUG_SUBROUTINE:
+        {
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = ")" });
+            for (uint32_t i = entry->after; i > first; i -= 1)
+            {
+                const TapeDebugEntry* const parameter = &info->entries[i - 1u];
+                if (parameter->tag == TAPE_DEBUG_REST)
+                {
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = "..." });
+                }
+                else
+                {
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = parameter->type });
+                }
+                if (i - 1u != first)
+                {
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = ", " });
+                }
+            }
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = " (" });
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = entry->type });
+            break;
+        }
+        default:
+            tape_debug_print(text, "?");
+            break;
+    }
+}
+
+// A number of a base type or an enum, read from the stopped program.
+static void tape_debug_print_number(TapeDebugText* text, const TapeDebugInfo* info, const TapeDebugEntry* entry, uint64_t address)
+{
+    uint8_t bytes[8] = { 0 };
+    const uint64_t size = entry->size;
+    if (size == 0 || size > 8 || !tape_debug_peek(bytes, address, size))
+    {
+        tape_debug_print(text, "<unread>");
+    }
+    else
+    {
+        uint64_t raw = 0;
+        memcpy(&raw, bytes, 8);
+        const int64_t wide = size == 8 ? (int64_t)raw : (int64_t)(raw << (64u - 8u * size)) >> (64u - 8u * size);
+        if (entry->tag == TAPE_DEBUG_ENUMERATION)
+        {
+            const char* name = NULL;
+            for (uint32_t i = (uint32_t)(entry - info->entries) + 1u; i < entry->after && name == NULL; i += 1)
+            {
+                name = info->entries[i].value == wide || (uint64_t)info->entries[i].value == raw ? info->entries[i].name : NULL;
+            }
+            if (name != NULL)
+            {
+                tape_debug_print(text, "%s", name);
+            }
+            else
+            {
+                tape_debug_print(text, "%lld", (long long)wide);
+            }
+        }
+        else if (entry->encoding == 0x04 && size == 4)
+        {
+            float value;
+            memcpy(&value, bytes, 4);
+            tape_debug_print(text, "%g", (double)value);
+        }
+        else if (entry->encoding == 0x04)
+        {
+            double value;
+            memcpy(&value, bytes, 8);
+            tape_debug_print(text, "%g", value);
+        }
+        else if (entry->encoding == 0x02)
+        {
+            tape_debug_print(text, raw != 0 ? "true" : "false");
+        }
+        else if (entry->encoding == 0x05 || entry->encoding == 0x06)
+        {
+            tape_debug_print(text, "%lld", (long long)wide);
+        }
+        else
+        {
+            tape_debug_print(text, "%llu", (unsigned long long)raw);
         }
     }
 }
 
-// The value at `address` as its type says, read from the stopped program.
-static void tape_debug_print_value(TapeDebugText* text, const TapeDebugInfo* info, uint32_t type, uint64_t address, uint32_t depth)
+// The value at `address` as its type says, read from the stopped program: a number is printed; a pointer, an array
+// or a record prints what it can and pushes its parts.
+static void tape_debug_value_pieces(TapeDebugText* text, const TapeDebugInfo* info, TapeDebugItems* stack, uint32_t type, uint64_t address, uint32_t depth)
 {
     const TapeDebugEntry* const entry = tape_debug_plain(info, type);
-    uint8_t bytes[16] = { 0 };
-    const uint64_t size = tape_debug_size(info, type);
+    const uint32_t first = entry != NULL ? (uint32_t)(entry - info->entries) + 1u : 0u;
     if (entry == NULL || depth > 8)
     {
         tape_debug_print(text, "?");
     }
     else if (entry->tag == TAPE_DEBUG_BASE || entry->tag == TAPE_DEBUG_ENUMERATION)
     {
-        if (size == 0 || size > 8 || !tape_debug_peek(bytes, address, size))
-        {
-            tape_debug_print(text, "<unread>");
-        }
-        else
-        {
-            uint64_t raw = 0;
-            memcpy(&raw, bytes, 8);
-            const int64_t wide = size == 8 ? (int64_t)raw : (int64_t)(raw << (64u - 8u * size)) >> (64u - 8u * size);
-            if (entry->tag == TAPE_DEBUG_ENUMERATION)
-            {
-                const char* name = NULL;
-                for (uint32_t i = (uint32_t)(entry - info->entries) + 1u; i < entry->after && name == NULL; i += 1)
-                {
-                    name = info->entries[i].value == wide || (uint64_t)info->entries[i].value == raw ? info->entries[i].name : NULL;
-                }
-                if (name != NULL)
-                {
-                    tape_debug_print(text, "%s", name);
-                }
-                else
-                {
-                    tape_debug_print(text, "%lld", (long long)wide);
-                }
-            }
-            else if (entry->encoding == 0x04 && size == 4)
-            {
-                float value;
-                memcpy(&value, bytes, 4);
-                tape_debug_print(text, "%g", (double)value);
-            }
-            else if (entry->encoding == 0x04)
-            {
-                double value;
-                memcpy(&value, bytes, 8);
-                tape_debug_print(text, "%g", value);
-            }
-            else if (entry->encoding == 0x02)
-            {
-                tape_debug_print(text, raw != 0 ? "true" : "false");
-            }
-            else if (entry->encoding == 0x05 || entry->encoding == 0x06)
-            {
-                tape_debug_print(text, "%lld", (long long)wide);
-            }
-            else
-            {
-                tape_debug_print(text, "%llu", (unsigned long long)raw);
-            }
-        }
+        tape_debug_print_number(text, info, entry, address);
     }
     else if (entry->tag == TAPE_DEBUG_POINTER)
     {
         uint64_t target = 0;
         const TapeDebugEntry* const pointee = tape_debug_plain(info, entry->type);
         const TapeDebugEntry* const function = tape_debug_peek(&target, address, 8) ? tape_debug_function_of(info, target) : NULL;
-        uint8_t first = 0;
+        uint8_t byte = 0;
         if (target == 0)
         {
             tape_debug_print(text, "null");
@@ -1358,103 +1407,140 @@ static void tape_debug_print_value(TapeDebugText* text, const TapeDebugInfo* inf
         {
             tape_debug_print(text, "&%s", function->name);
         }
-        else if (pointee != NULL && pointee->tag == TAPE_DEBUG_BASE && pointee->size == 1 && tape_debug_peek(&first, target, 1))
+        else if (pointee != NULL && pointee->tag == TAPE_DEBUG_BASE && pointee->size == 1 && tape_debug_peek(&byte, target, 1))
         {
             // A string, to its end or sixty characters.
             tape_debug_print(text, "\"");
-            for (uint32_t i = 0; i < 60 && tape_debug_peek(&first, target + i, 1) && first >= 0x20 && first < 0x7f; i += 1)
+            for (uint32_t i = 0; i < 60 && tape_debug_peek(&byte, target + i, 1) && byte >= 0x20 && byte < 0x7f; i += 1)
             {
-                tape_debug_print(text, "%c", first);
+                tape_debug_print(text, "%c", byte);
             }
             tape_debug_print(text, "\"");
         }
-        else if (pointee != NULL && pointee->tag != TAPE_DEBUG_SUBROUTINE && tape_debug_peek(&first, target, 1) && depth < 2)
+        else if (pointee != NULL && pointee->tag != TAPE_DEBUG_SUBROUTINE && tape_debug_peek(&byte, target, 1) && depth < 2)
         {
             tape_debug_print(text, "&");
-            tape_debug_print_value(text, info, entry->type, target, depth + 1u);
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_VALUE, .depth = (uint8_t)(depth + 1u), .type = entry->type, .address = target });
         }
         else
         {
-            tape_debug_print(text, tape_debug_peek(&first, target, 1) ? "<inside>" : "<outside>");
+            tape_debug_print(text, tape_debug_peek(&byte, target, 1) ? "<inside>" : "<outside>");
         }
     }
     else if (entry->tag == TAPE_DEBUG_ARRAY)
     {
-        // The first bound's elements, each of what is left.
-        const TapeDebugEntry* const bound = &info->entries[(uint32_t)(entry - info->entries) + 1u];
-        const uint64_t count = bound->has_value ? (uint64_t)bound->value : 0u;
-        const bool nested = entry->after > (uint32_t)(entry - info->entries) + 2u;
-        uint64_t element = tape_debug_size(info, entry->type);
-        for (uint32_t i = (uint32_t)(entry - info->entries) + 2u; i < entry->after; i += 1)
-        {
-            element *= info->entries[i].has_value ? (uint64_t)info->entries[i].value : 0u;
-        }
+        // Its first bound's elements, eight at most, each of the type under it.
+        const TapeDebugEntry* const bound = &info->entries[first];
+        const uint64_t count = first < entry->after && bound->has_value ? (uint64_t)bound->value : 0u;
+        const uint64_t shown = count < 8 ? count : 8;
+        const uint64_t element = tape_debug_size(info, entry->type);
         tape_debug_print(text, "[");
-        for (uint64_t i = 0; i < count && i < 8; i += 1)
+        tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = count > 8 ? ", ...]" : "]" });
+        for (uint64_t i = shown; i != 0; i -= 1)
         {
-            tape_debug_print(text, i != 0 ? ", " : "");
-            if (nested)
+            tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_VALUE, .depth = (uint8_t)(depth + 1u), .type = entry->type, .address = address + (i - 1u) * element });
+            if (i != 1)
             {
-                // (A row of an array of arrays: its own elements, one bound down.)
-                tape_debug_print(text, "[");
-                const uint64_t inner = tape_debug_size(info, entry->type);
-                for (uint64_t k = 0; k < element / (inner != 0 ? inner : 1u) && k < 8; k += 1)
-                {
-                    tape_debug_print(text, k != 0 ? ", " : "");
-                    tape_debug_print_value(text, info, entry->type, address + i * element + k * inner, depth + 1u);
-                }
-                tape_debug_print(text, "]");
-            }
-            else
-            {
-                tape_debug_print_value(text, info, entry->type, address + i * element, depth + 1u);
+                tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = ", " });
             }
         }
-        tape_debug_print(text, count > 8 ? ", ...]" : "]");
     }
     else if (entry->tag == TAPE_DEBUG_STRUCTURE || entry->tag == TAPE_DEBUG_UNION)
     {
+        // Its members (each is an entry without children), the last one pushed first.
         tape_debug_print(text, "{");
-        bool first = true;
-        for (uint32_t i = (uint32_t)(entry - info->entries) + 1u; i < entry->after; i = info->entries[i].after)
+        tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = "}" });
+        for (uint32_t i = entry->after; i > first; i -= 1)
         {
-            const TapeDebugEntry* const member = &info->entries[i];
-            if (member->tag == TAPE_DEBUG_MEMBER)
+            const TapeDebugEntry* const member = &info->entries[i - 1u];
+            if (member->tag == TAPE_DEBUG_MEMBER && member->parent == first - 1u)
             {
-                tape_debug_print(text, "%s", first ? "" : ", ");
-                first = false;
-                if (member->name != NULL)
-                {
-                    tape_debug_print(text, "%s = ", member->name);
-                }
                 if (member->bits != 0)
                 {
-                    // A bit-field: its bits from the record's, extended as its type says.
-                    uint64_t raw = 0;
-                    const TapeDebugEntry* const base = tape_debug_plain(info, member->type);
-                    (void)tape_debug_peek(&raw, address + member->at / 8u, (member->at % 8u + member->bits + 7u) / 8u);
-                    raw >>= member->at % 8u;
-                    raw &= member->bits < 64 ? (UINT64_C(1) << member->bits) - 1u : ~UINT64_C(0);
-                    if (base != NULL && (base->encoding == 0x05 || base->encoding == 0x06))
-                    {
-                        tape_debug_print(text, "%lld", (long long)((int64_t)(raw << (64u - member->bits)) >> (64u - member->bits)));
-                    }
-                    else
-                    {
-                        tape_debug_print(text, "%llu", (unsigned long long)raw);
-                    }
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_BITS, .address = address, .member = member });
                 }
                 else
                 {
-                    tape_debug_print_value(text, info, member->type, address + member->at, depth + 1u);
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_VALUE, .depth = (uint8_t)(depth + 1u), .type = member->type, .address = address + member->at });
+                }
+                if (member->name != NULL)
+                {
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = " = " });
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = member->name });
+                }
+                if (i - 1u != first)
+                {
+                    tape_debug_push(stack, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TEXT, .text = ", " });
                 }
             }
         }
-        tape_debug_print(text, "}");
     }
     else
     {
         tape_debug_print(text, "?");
+    }
+}
+
+// What the stack holds, printed until it is empty: `first` is a type to spell or a value to read.
+static void tape_debug_print_items(TapeDebugText* text, const TapeDebugInfo* info, TapeDebugItem first)
+{
+    static TapeDebugItems stack;
+    stack.count = 0;
+    stack.full = false;
+    tape_debug_push(&stack, first);
+    while (stack.count != 0)
+    {
+        stack.count -= 1;
+        const TapeDebugItem item = stack.items[stack.count];
+        switch (item.kind)
+        {
+            case TAPE_DEBUG_ITEM_TEXT:
+                tape_debug_print(text, "%s", item.text);
+                break;
+            case TAPE_DEBUG_ITEM_BOUND:
+                if (item.text[1] == ']')
+                {
+                    tape_debug_print(text, "[]");
+                }
+                else if (item.text[0] == '<')
+                {
+                    tape_debug_print(text, "<%llu>", (unsigned long long)item.address);
+                }
+                else
+                {
+                    tape_debug_print(text, "[%llu]", (unsigned long long)item.address);
+                }
+                break;
+            case TAPE_DEBUG_ITEM_TYPE:
+                tape_debug_type_pieces(text, info, &stack, item.type);
+                break;
+            case TAPE_DEBUG_ITEM_VALUE:
+                tape_debug_value_pieces(text, info, &stack, item.type, item.address, item.depth);
+                break;
+            default:
+            {
+                // A bit-field: its bits from the record's, extended as its type says.
+                const TapeDebugEntry* const member = item.member;
+                const TapeDebugEntry* const base = tape_debug_plain(info, member->type);
+                uint64_t raw = 0;
+                (void)tape_debug_peek(&raw, item.address + member->at / 8u, (member->at % 8u + member->bits + 7u) / 8u);
+                raw >>= member->at % 8u;
+                raw &= member->bits < 64 ? (UINT64_C(1) << member->bits) - 1u : ~UINT64_C(0);
+                if (base != NULL && (base->encoding == 0x05 || base->encoding == 0x06))
+                {
+                    tape_debug_print(text, "%lld", (long long)((int64_t)(raw << (64u - member->bits)) >> (64u - member->bits)));
+                }
+                else
+                {
+                    tape_debug_print(text, "%llu", (unsigned long long)raw);
+                }
+                break;
+            }
+        }
+    }
+    if (stack.full)
+    {
+        tape_debug_print(text, "<more than the test prints>");
     }
 }
 
@@ -1478,11 +1564,11 @@ static void tape_debug_print_object(TapeDebugText* text, const TapeDebugInfo* in
         placed = true;
     }
     tape_debug_print(text, "    %s: ", entry->name != NULL ? entry->name : "(unnamed)");
-    tape_debug_print_type(text, info, entry->type, 0);
+    tape_debug_print_items(text, info, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = entry->type });
     tape_debug_print(text, " = ");
     if (placed)
     {
-        tape_debug_print_value(text, info, entry->type, address, 0);
+        tape_debug_print_items(text, info, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_VALUE, .type = entry->type, .address = address });
     }
     else
     {
