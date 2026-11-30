@@ -4335,6 +4335,102 @@ static void tier1_cfg_test_phi_ties(Tier1CfgTestTally* tally, Arena* output, Are
     arena_pop_to(output, saved);
 }
 
+// A tied operand defined where nothing hints it takes its result's phi's register (#2553), as Lua's `startfunc` loads pc
+// from the call's frame, and its first fetch's pc + 4, sunk past the load of i, adds in place. Block 0 defines z, bound to
+// r0, so that the scan allocates, and jumps to block 2, laid out after the loop's block 1, which it enters. Block 1 has
+// phis pb (r0 alone) and p (r1 alone), of their own values along its back edge and of block 2's b and q, reads both and
+// leaves to block 3, which reads them. Block 2 defines s, which nothing hints, then b, then q, a two-address result tied to
+// s, whose last use is there. s takes p's register, b pb's and q s's, so that block 2's edge moves nothing. Without
+// `tied`, s takes the free r0 first, and the edge moves (the fixture's control).
+static void tier1_cfg_test_tie_sources(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool tied)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 4;
+    builder.instructions[0] = 1;
+    builder.instructions[1] = 1;
+    builder.instructions[2] = 3;
+    builder.instructions[3] = 1;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = 0x003f;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    tier1_cfg_test_edge(&builder, 0, 2);
+    tier1_cfg_test_edge(&builder, 1, 1);
+    tier1_cfg_test_edge(&builder, 1, 3);
+    tier1_cfg_test_edge(&builder, 2, 1);
+    const uint32_t all = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    const uint32_t z = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, 1u << 0);
+    const uint32_t s = tier1_cfg_test_value(&builder, 2, 0, BUSTER_TIER1_ALLOCATE_GPR, all);
+    const uint32_t b = tier1_cfg_test_value(&builder, 2, 1, BUSTER_TIER1_ALLOCATE_GPR, all);
+    const uint32_t q = tier1_cfg_test_value(&builder, 2, 2, BUSTER_TIER1_ALLOCATE_GPR, all);
+    tier1_cfg_test_definition_use(&builder, z);
+    tier1_cfg_test_definition_use(&builder, s);
+    tier1_cfg_test_use(&builder, s, 2, 2, true);
+    tier1_cfg_test_definition_use(&builder, b);
+    tier1_cfg_test_definition_use(&builder, q);
+    // Phi operands by block 1's predecessors in edge order: block 1 itself, then block 2.
+    const uint32_t pb = builder.value_count;
+    const uint32_t pb_operands[] = {
+        pb,
+        b,
+    };
+    tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, pb_operands);
+    builder.allowed[pb] = 1u << 0;
+    const uint32_t p = builder.value_count;
+    const uint32_t p_operands[] = {
+        p,
+        q,
+    };
+    tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, p_operands);
+    builder.allowed[p] = 1u << 1;
+    tier1_cfg_test_use(&builder, pb, 1, 0, true);
+    tier1_cfg_test_use(&builder, p, 1, 0, true);
+    tier1_cfg_test_use(&builder, pb, 3, 0, true);
+    tier1_cfg_test_use(&builder, p, 3, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    bool built = tier1_cfg_test_build(&builder, output, &input);
+    uint32_t* ties = built && tied ? arena_push_array(output, 2 * (uint64_t)input.value_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    built = built && (!tied || ties != 0);
+    for (uint32_t k = 0; ties != 0 && k < 2 * input.value_count; k += 1)
+    {
+        ties[k] = k == 2 * q ? s : BUSTER_TIER1_CFG_NONE;
+    }
+    input.ties = ties;
+    tier1_cfg_test_expect(tally, built, "tie sources: built");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        Tier1CfgCheck check;
+        const bool allocated = error == TIER1_CFG_OK && tier1_cfg_verify(&input, &result, scratch, &check);
+        tier1_cfg_test_expect(tally, allocated, "tie sources: allocated");
+        uint32_t locations[3] = { 0 };
+        uint8_t kinds[3] = { 0 };
+        const bool found = allocated && tier1_cfg_location(&result, s, input.definitions[s], &locations[0], &kinds[0]) &&
+                           tier1_cfg_location(&result, b, input.definitions[b], &locations[1], &kinds[1]) &&
+                           tier1_cfg_location(&result, q, input.definitions[q], &locations[2], &kinds[2]);
+        const bool registers = found && kinds[0] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[1] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[2] == BUSTER_TIER1_ALLOCATE_REGISTER;
+        uint32_t moves = 0;
+        for (uint32_t e = input.successor_offsets[2]; allocated && e < input.successor_offsets[3]; e += 1)
+        {
+            moves += result.edge_move_offsets[e + 1] - result.edge_move_offsets[e];
+        }
+        if (tied)
+        {
+            tier1_cfg_test_expect(tally, registers && locations[0] == 1 && locations[1] == 0 && locations[2] == 1, "tie sources: s takes its result's phi's register, b its own phi's");
+            tier1_cfg_test_expect(tally, allocated && moves == 0, "tie sources: block 2's edge moves nothing");
+        }
+        else
+        {
+            tier1_cfg_test_expect(tally, registers && locations[0] == 0 && moves != 0, "tie sources, untied: s takes the free r0 and the edge moves");
+        }
+        arena_pop_to(output, mark);
+        tier1_cfg_test_case(tally, &input, output, scratch, tied ? "tie sources" : "tie sources, untied", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
 static void tier1_cfg_test_fixtures(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     static Tier1CfgTestBuilder builders[11];
@@ -4811,6 +4907,8 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_argument_exclusions(&tally, &output, &scratch, true);
             tier1_cfg_test_phi_ties(&tally, &output, &scratch, false);
             tier1_cfg_test_phi_ties(&tally, &output, &scratch, true);
+            tier1_cfg_test_tie_sources(&tally, &output, &scratch, false);
+            tier1_cfg_test_tie_sources(&tally, &output, &scratch, true);
             tier1_cfg_test_phi_storage(&tally, &output, &scratch);
             tier1_cfg_test_nonlocal_storage(&tally, &output, &scratch);
             tier1_cfg_test_scoped_loops(&tally, &output, &scratch);
