@@ -45,6 +45,35 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 // And for a constant's conversion into a bit-field: unary - or ~ made the value (through parentheses), whose significant
 // bits then count (tape_cc_conversion_check).
 #define BUSTER_TAPE_LAST_SIGN_BITS 0x08u
+// The operator's shape, for clang's warnings of a precedence the source may not mean (#3820): a comparison, a bitwise
+// operator, a relational one among them, + or -, a plain assignment, and `!x` of a value not known to be a truth (each
+// without parentheses around it); a value known to be one, 0 or 1 (a comparison's, a logical operator's, a `!`'s, and
+// unary + and an assignment of one, through parentheses too); an ==
+// whose left operand is an object, and that == in parentheses (BUSTER_TAPE_LAST_PAREN_EQ, as tape_expr_close_paren
+// makes it).
+#define BUSTER_TAPE_LAST_COMPARE 0x10u
+#define BUSTER_TAPE_LAST_BITWISE 0x20u
+#define BUSTER_TAPE_LAST_NOT 0x40u
+#define BUSTER_TAPE_LAST_TRUTH 0x80u
+#define BUSTER_TAPE_LAST_ASSIGN 0x100u
+#define BUSTER_TAPE_LAST_ADDITIVE 0x200u
+#define BUSTER_TAPE_LAST_EQ_OBJECT 0x400u
+#define BUSTER_TAPE_LAST_PAREN_EQ 0x800u
+#define BUSTER_TAPE_LAST_RELATIONAL 0x1000u
+#define BUSTER_TAPE_LAST_CAST 0x2000u    // a cast's value, which no == compares as an object
+// A statement's condition (an if's, a while's, a do's, a for's) that is a plain assignment, or an == in parentheses
+// whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
+static inline void tape_cc_condition_shape(TapeCC* cc)
+{
+    if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0, 0))
+    {
+        tape_cc_bail(cc, "a condition that is an assignment, or an == in parentheses (-Wparentheses, -Wparentheses-equality)");
+    }
+}
+
+// What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
+#define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
+                                         BUSTER_TAPE_LAST_CAST)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves

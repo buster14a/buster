@@ -36,6 +36,7 @@
 #define BUSTER_TAPE_OP_GENERIC_DEAD 0x40u    // ... while an association that isn't the chosen one is read
 #define BUSTER_TAPE_OP_HIGH_ARM 0x80u  // a conditional's constant first arm whose upper 32 bits aren't zero (a negative one)
 #define BUSTER_TAPE_OP_COMMA 0x01u     // a parenthesis's frame or an expression's bottom: a comma operator at its level (#3820)
+#define BUSTER_TAPE_OP_MACRO 0x02u     // a parenthesis's frame: a macro's body wrote it (#3820)
 
 typedef enum TapeBuiltin
 {
@@ -355,7 +356,7 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
 // is what made the value (TapeCC.last), for its conversion's check.
 static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before)
 {
-    cc->last = BUSTER_TAPE_LAST_EFFECT;
+    cc->last = BUSTER_TAPE_LAST_EFFECT | (token == TAPE_ASSIGN ? BUSTER_TAPE_LAST_ASSIGN | (before & BUSTER_TAPE_LAST_TRUTH) : 0u);
     if (token != TAPE_ASSIGN)
     {
         tape_cc_compound(cc, token - TAPE_STAR_ASSIGN + TAPE_STAR);
@@ -2088,6 +2089,43 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
 }
 
 // The top operator applied to the values on top.
+// Each binary operator's rules of the precedence clang questions (#3820), from TAPE_STAR: &, ^ and | with exactly one
+// operand a comparison and neither a bitwise operator (-Wparentheses), << and >> with + or - an operand
+// (-Wshift-op-parentheses), a comparison or & whose left operand is `!x` of a value not known to be a truth and whose
+// right one isn't one either (-Wlogical-not-parentheses), and a relational comparison whose left operand is one, a
+// chain (clang 23's error under -Wparentheses).
+#define BUSTER_TAPE_RULE_BITWISE 1u
+#define BUSTER_TAPE_RULE_SHIFT 2u
+#define BUSTER_TAPE_RULE_NOT 4u
+#define BUSTER_TAPE_RULE_CHAIN 8u
+static const uint8_t tape_binary_rules[16] = {
+    [TAPE_SHL - TAPE_STAR] = BUSTER_TAPE_RULE_SHIFT, [TAPE_SHR - TAPE_STAR] = BUSTER_TAPE_RULE_SHIFT,
+    [TAPE_AMP - TAPE_STAR] = BUSTER_TAPE_RULE_BITWISE | BUSTER_TAPE_RULE_NOT, [TAPE_CARET - TAPE_STAR] = BUSTER_TAPE_RULE_BITWISE,
+    [TAPE_PIPE - TAPE_STAR] = BUSTER_TAPE_RULE_BITWISE, [TAPE_LT - TAPE_STAR] = BUSTER_TAPE_RULE_NOT | BUSTER_TAPE_RULE_CHAIN,
+    [TAPE_GT - TAPE_STAR] = BUSTER_TAPE_RULE_NOT | BUSTER_TAPE_RULE_CHAIN, [TAPE_LE - TAPE_STAR] = BUSTER_TAPE_RULE_NOT | BUSTER_TAPE_RULE_CHAIN,
+    [TAPE_GE - TAPE_STAR] = BUSTER_TAPE_RULE_NOT | BUSTER_TAPE_RULE_CHAIN, [TAPE_EQ - TAPE_STAR] = BUSTER_TAPE_RULE_NOT, [TAPE_NE - TAPE_STAR] = BUSTER_TAPE_RULE_NOT,
+};
+// And the shape each makes (TapeCC.last).
+static const uint16_t tape_binary_shapes[16] = {
+    [TAPE_PLUS - TAPE_STAR] = BUSTER_TAPE_LAST_ADDITIVE, [TAPE_MINUS - TAPE_STAR] = BUSTER_TAPE_LAST_ADDITIVE,
+    [TAPE_AMP - TAPE_STAR] = BUSTER_TAPE_LAST_BITWISE, [TAPE_CARET - TAPE_STAR] = BUSTER_TAPE_LAST_BITWISE, [TAPE_PIPE - TAPE_STAR] = BUSTER_TAPE_LAST_BITWISE,
+    [TAPE_LT - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_RELATIONAL | BUSTER_TAPE_LAST_TRUTH,
+    [TAPE_GT - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_RELATIONAL | BUSTER_TAPE_LAST_TRUTH,
+    [TAPE_LE - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_RELATIONAL | BUSTER_TAPE_LAST_TRUTH,
+    [TAPE_GE - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_RELATIONAL | BUSTER_TAPE_LAST_TRUTH,
+    [TAPE_EQ - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_TRUTH, [TAPE_NE - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_TRUTH,
+};
+_Static_assert(TAPE_NE - TAPE_STAR < 16, "the binary operators' tables hold them");
+
+// A precedence clang questions: the unit leaves, unless (`negated` alone) the right operand is a _Bool, a truth.
+static __attribute__((noinline, cold)) void tape_cc_precedence_questioned(TapeCC* cc, bool negated)
+{
+    if (!negated || tape_cc_class(cc, cc->vtop->type) != TAPE_CLASS_BOOL)
+    {
+        tape_cc_bail(cc, "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -2099,9 +2137,27 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     switch (op.kind)
     {
         case TAPE_OP_BINARY:
+        {
+            // The precedence clang questions (#3820): the left operand's shape and the right one's, then the result's.
+            const uint32_t at = op.token - TAPE_STAR;
+            const uint32_t rules = tape_binary_rules[at];
+            const uint32_t either = op.a | before;
+            const uint32_t questioned = ((rules & BUSTER_TAPE_RULE_BITWISE) != 0) & (((op.a ^ before) & BUSTER_TAPE_LAST_COMPARE) != 0) & ((either & BUSTER_TAPE_LAST_BITWISE) == 0);
+            const uint32_t shifted = ((rules & BUSTER_TAPE_RULE_SHIFT) != 0) & ((either & BUSTER_TAPE_LAST_ADDITIVE) != 0);
+            const uint32_t negated = ((rules & BUSTER_TAPE_RULE_NOT) != 0) & ((op.a & BUSTER_TAPE_LAST_NOT) != 0) & ((before & BUSTER_TAPE_LAST_TRUTH) == 0);
+            const uint32_t chained = ((rules & BUSTER_TAPE_RULE_CHAIN) != 0) & ((op.a & BUSTER_TAPE_LAST_RELATIONAL) != 0);
+            if (__builtin_expect(questioned | shifted | negated | chained, 0))
+            {
+                tape_cc_precedence_questioned(cc, negated != 0 && (questioned | shifted | chained) == 0);
+            }
+            // (An == compares an object, a modifiable one: no cast's value, nothing const.)
+            const uint32_t object = (op.token == TAPE_EQ) & (((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop[-1].kind) & 1u) != 0) & ((op.a & BUSTER_TAPE_LAST_CAST) == 0) &
+                                    ((cc->vtop[-1].type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) != BUSTER_TAPE_TYPE_CONST);
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
+            cc->last = tape_binary_shapes[at] | (object * BUSTER_TAPE_LAST_EQ_OBJECT);
             break;
+        }
         case TAPE_OP_ASSIGN:
             tape_cc_assign(cc, op.token, before);
             break;
@@ -2113,10 +2169,16 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 case TAPE_INC:
                 case TAPE_DEC: tape_cc_incdec(cc, op.token, false, true); break;
                 default:
+                {
+                    // `!x` of a value not known to be a truth is a shape of its own (#3820).
+                    const uint32_t truth = ((before & BUSTER_TAPE_LAST_TRUTH) != 0) | (tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_BOOL);
+                    const uint32_t bang = op.token == TAPE_BANG;
                     tape_cc_unary(cc, op.token, cc->vtop);
-                    // (A comma's parenthesis around it takes the mark away: tape_expr_close_paren.)
-                    cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS;
+                    // (A comma's parenthesis around it takes the sign bits' mark away: tape_expr_close_paren.)
+                    cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS |
+                               bang * (BUSTER_TAPE_LAST_TRUTH | (truth ^ 1u) * BUSTER_TAPE_LAST_NOT) | (op.token == TAPE_PLUS) * truth * BUSTER_TAPE_LAST_TRUTH;
                     break;
+                }
             }
             break;
         case TAPE_OP_CAST:
@@ -2143,6 +2205,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 {
                     tape_cc_convert(cc, v, from, op.a);
                 }
+                cc->last = BUSTER_TAPE_LAST_CAST;
             }
             break;
         }
@@ -2152,7 +2215,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             TapeValue* const b = cc->vtop;
             const uint32_t cls = tape_cc_decay(cc, b);
             const bool is_and = op.kind == TAPE_OP_ANDAND;
-            cc->last = (before | op.b) & BUSTER_TAPE_LAST_EFFECT;
+            cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH;
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
                 // 0 && b, 1 || b: the right operand's code isn't kept.
@@ -2433,8 +2496,13 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
         }
         else
         {
-            // A comma at this parenthesis's level makes it the value: no unary operator's (#3820).
-            cc->last &= ~((uint32_t)(cc->otop->flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS);
+            // Parentheses keep a value's effects and truth, and make an == in them one in parentheses; a comma at
+            // their level makes it the value, no unary operator's (#3820).
+            // A parenthesis a macro wrote makes no == one in parentheses, as clang's.
+            const uint32_t last = cc->last;
+            const uint32_t flags = cc->otop->flags;
+            const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
+            cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;
         }
@@ -2472,6 +2540,8 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     const uint32_t kind = cc->otop->kind;
     if (kind == TAPE_OP_CALL)
     {
+        // The next argument starts without an operation of its own (#3820).
+        cc->last = 0;
         // The argument's condition can't wait under the next one's code.
         if (cc->vtop->kind == TAPE_VALUE_FLAGS)
         {
@@ -2555,7 +2625,8 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         {
             tape_cc_flags_to_reg(cc, cc->vtop);
         }
-        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BINARY, .prec = (uint8_t)prec, .token = (uint8_t)token });
+        // (The left operand's shape waits in the operator for its right one's, #3820.)
+        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_BINARY, .prec = (uint8_t)prec, .token = (uint8_t)token, .a = cc->last });
     }
 }
 
@@ -2729,6 +2800,8 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_index
         cc->otop -= 1;
         tape_cc_index(cc, cc->vtop - 1, cc->vtop);
         cc->vtop -= 1;
+        // The element is an operand of no operation of its own (#3820).
+        cc->last = 0;
         state = TAPE_EXPR_OPERATOR;
     }
     return state;
@@ -3095,8 +3168,8 @@ static TapeExprState tape_cc_stmt_expr_next(TapeCC* cc, bool semicolon);
 static TapeExprState tape_cc_stmt_expr_close(TapeCC* cc, uint32_t frame);
 
 // `(` in the operand state, taken: a cast (its type and `)` are read here), a parenthesis, a compound literal or a
-// statement expression (whose frames expect an expression next: c_tape_cc.c).
-static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc)
+// statement expression (whose frames expect an expression next: c_tape_cc.c). `macro`: a macro's body wrote it.
+static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
 {
     const uint32_t next = tape_cc_peek(cc, 0);
     // (`__extension__` after a parenthesis starts an expression: a type name has none.)
@@ -3122,7 +3195,7 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc)
     }
     else
     {
-        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0 });
+        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .flags = (uint8_t)(macro ? BUSTER_TAPE_OP_MACRO : 0u) });
     }
 }
 
@@ -3661,6 +3734,8 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
         {
             cc->pos = pos;
             state = tape_cc_special(cc, state == TAPE_EXPR_SPECIAL_CLOSE);
+            // What a frame's close or comma made has its effects, no operator's shape (#3820).
+            cc->last &= BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE;
             kinds = cc->kinds;
             pairs = cc->pairs;
             data = cc->data;
@@ -3898,8 +3973,9 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                     break;
                 case BUSTER_TAPE_LEAD_SINGLE + 1:
                     // `(`: the token after it says cast or parenthesis; at the window's end it is fetched first.
+                    // (Whether a macro's body wrote the parenthesis is its data, read before that fetch, #3820.)
                     cc->pos = pos + 1u;
-                    tape_cc_open_paren(cc);
+                    tape_cc_open_paren(cc, data[pos] != 0);
                     kinds = cc->kinds;
                     pairs = cc->pairs;
                     data = cc->data;

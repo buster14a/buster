@@ -1868,6 +1868,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     }
     else
     {
+        tape_cc_condition_shape(cc);
         const uint32_t cls = tape_cc_decay(cc, v);
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
         {
@@ -2502,6 +2503,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
 {
     tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
     tape_cc_expr(cc, 0);
+    tape_cc_condition_shape(cc);
     TapeValue* const v = cc->vtop;
     const uint32_t cls = tape_cc_decay(cc, v);
     uint32_t chain = 0;
@@ -2787,6 +2789,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_patch_chain(cc, control->continue_list, tape_cc_here(cc));
                 tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
                 tape_cc_expr(cc, 0);
+                tape_cc_condition_shape(cc);
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay(cc, v);
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
@@ -3080,6 +3083,7 @@ static void tape_cc_for_head(TapeCC* cc)
     if (tape_cc_peek(cc, 0) != TAPE_SEMI)
     {
         tape_cc_expr(cc, 0);
+        tape_cc_condition_shape(cc);
         TapeValue* const v = cc->vtop;
         const uint32_t cls = tape_cc_decay(cc, v);
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))

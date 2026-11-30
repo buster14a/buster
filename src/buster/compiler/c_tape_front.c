@@ -2962,7 +2962,9 @@ static void front_define(TapeFront* F)
         }
         F->body_kinds[body + count] = tok.kind;
         F->body_flags[body + count] = tok.flags & BUSTER_FRONT_TOK_SPACE;
-        F->body_data[body + count] = tok.data;
+        // A parenthesis a macro's body writes says so in its data, which a parenthesis in the text has as 0: clang
+        // keeps quiet of an == such a parenthesis encloses as a condition (-Wparentheses-equality, #3820).
+        F->body_data[body + count] = tok.kind == TAPE_LPAREN ? 1u : tok.data;
         F->body_spell[body + count] = tok.spell;
         count += 1;
     }
