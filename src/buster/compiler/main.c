@@ -2657,9 +2657,13 @@ static ArenaPool main_source_pool;
 int main_source_command_pooled(int argc, char** argv)
 {
     ArenaPool* const caller_pool = arena_pool;
+    const uint64_t clock = main_source_pool.clock;
     arena_pool = &main_source_pool;
     const int result = main_source_command_reusable(argc, argv);
     arena_pool = caller_pool;
+    // What the run released stays for the next; what it left unused goes, so that the pool holds one run's address
+    // space at most (arena_pool_trim: under TSan a process has room for about 200 reservations of 64 GiB).
+    arena_pool_trim(&main_source_pool, clock);
     return result;
 }
 

@@ -285,6 +285,9 @@ static _Thread_local ArenaPool* arena_pool;
 #endif
 // Unmaps the arenas `pool` holds, and leaves it empty.
 static __attribute__((unused)) void arena_pool_release(ArenaPool* pool);
+// Unmaps the arenas `pool` holds that it took in at or before its release clock (ArenaPool.clock) read `clock`, and keeps
+// the later ones (#2658).
+static __attribute__((unused)) void arena_pool_trim(ArenaPool* pool, uint64_t clock);
 // The process's pages (#1109), set once at its start, before any arena is reserved: on a virtual machine (CPUID's
 // hypervisor bit), transparent huge pages off for the whole process (PR_SET_THP_DISABLE, which MADV_HUGEPAGE doesn't
 // override, and which the processes it starts inherit), so that the arenas take base pages. `setting`,
@@ -862,6 +865,31 @@ static uint32_t arena_pool_choose(ArenaPool* pool, uint64_t capacity, uint64_t s
         slot = match && better ? i : slot;
     }
     return slot;
+}
+
+// For an owner that runs one command line after another with the pool (main_source_command_pooled, #2658): each run's
+// end keeps the arenas that run released and unmaps those it left in the pool unused, so that the pool holds no more
+// address space than one run's arenas. Most reserve 64 GiB; under TSan a process maps about 200 such reservations
+// (12.75 TiB) before the address space refuses one, and a pool that kept every size it had seen, up to its 256 slots,
+// left a run's type table no room (merge-queue candidate 46327855035's driver part 6 of 16).
+static void arena_pool_trim(ArenaPool* pool, uint64_t clock)
+{
+    arena_pool_flush(pool);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < pool->count; i += 1)
+    {
+        if (pool->released[i] > clock)
+        {
+            pool->arenas[kept] = pool->arenas[i];
+            pool->released[kept] = pool->released[i];
+            kept += 1;
+        }
+        else
+        {
+            munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
+        }
+    }
+    pool->count = kept;
 }
 
 // PROCMAP_QUERY (Linux 6.11), which the C library's headers may not name: the ioctl of /proc/PID/maps that answers the
