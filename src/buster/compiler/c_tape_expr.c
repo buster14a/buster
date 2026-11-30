@@ -2117,13 +2117,40 @@ static const uint16_t tape_binary_shapes[16] = {
 };
 _Static_assert(TAPE_NE - TAPE_STAR < 16, "the binary operators' tables hold them");
 
-// A precedence clang questions: the unit leaves, unless (`negated` alone) the right operand is a _Bool, a truth.
-static __attribute__((noinline, cold)) void tape_cc_precedence_questioned(TapeCC* cc, bool negated)
+// The shapes each operator's rules read in an operand: the reduction looks further only where one has them.
+static const uint16_t tape_binary_triggers[16] = {
+    [TAPE_SHL - TAPE_STAR] = BUSTER_TAPE_LAST_ADDITIVE, [TAPE_SHR - TAPE_STAR] = BUSTER_TAPE_LAST_ADDITIVE,
+    [TAPE_AMP - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_NOT, [TAPE_CARET - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE,
+    [TAPE_PIPE - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE, [TAPE_LT - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL,
+    [TAPE_GT - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL, [TAPE_LE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL,
+    [TAPE_GE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL, [TAPE_EQ - TAPE_STAR] = BUSTER_TAPE_LAST_NOT, [TAPE_NE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT,
+};
+
+// The rules themselves, for operands `left` and `right` of `token`'s shapes: the unit leaves where one holds.
+static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc, uint32_t token, uint32_t left, uint32_t right)
 {
-    if (!negated || tape_cc_class(cc, cc->vtop->type) != TAPE_CLASS_BOOL)
+    const uint32_t rules = tape_binary_rules[token - TAPE_STAR];
+    const uint32_t either = left | right;
+    const bool questioned = (rules & BUSTER_TAPE_RULE_BITWISE) != 0 && ((left ^ right) & BUSTER_TAPE_LAST_COMPARE) != 0 && (either & BUSTER_TAPE_LAST_BITWISE) == 0;
+    const bool shifted = (rules & BUSTER_TAPE_RULE_SHIFT) != 0 && (either & BUSTER_TAPE_LAST_ADDITIVE) != 0;
+    // (The right operand known to be a truth by its _Bool type too.)
+    const bool negated = (rules & BUSTER_TAPE_RULE_NOT) != 0 && (left & BUSTER_TAPE_LAST_NOT) != 0 && (right & BUSTER_TAPE_LAST_TRUTH) == 0 &&
+                         tape_cc_class(cc, cc->vtop->type) != TAPE_CLASS_BOOL;
+    const bool chained = (rules & BUSTER_TAPE_RULE_CHAIN) != 0 && (left & BUSTER_TAPE_LAST_RELATIONAL) != 0;
+    if (questioned || shifted || negated || chained)
     {
         tape_cc_bail(cc, "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
     }
+}
+
+// An == whose left operand (below the right one on the stack, `left` its shape) is a modifiable object: no cast's value,
+// nothing const. Its shape's bit, for -Wparentheses-equality (tape_expr_close_paren).
+static inline uint32_t tape_cc_eq_object(const TapeCC* cc, uint32_t left)
+{
+    const TapeValue* const v = cc->vtop - 1;
+    const uint32_t object = (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0) & ((left & BUSTER_TAPE_LAST_CAST) == 0) &
+                            ((v->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) != BUSTER_TAPE_TYPE_CONST);
+    return object * BUSTER_TAPE_LAST_EQ_OBJECT;
 }
 
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
@@ -2138,24 +2165,17 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
     {
         case TAPE_OP_BINARY:
         {
-            // The precedence clang questions (#3820): the left operand's shape and the right one's, then the result's.
+            // The precedence clang questions (#3820): only an operand of a shape the operator's rules read is looked at
+            // further (tape_cc_precedence_check); then the result's shape, an == of an object's being found there too.
             const uint32_t at = op.token - TAPE_STAR;
-            const uint32_t rules = tape_binary_rules[at];
-            const uint32_t either = op.a | before;
-            const uint32_t questioned = ((rules & BUSTER_TAPE_RULE_BITWISE) != 0) & (((op.a ^ before) & BUSTER_TAPE_LAST_COMPARE) != 0) & ((either & BUSTER_TAPE_LAST_BITWISE) == 0);
-            const uint32_t shifted = ((rules & BUSTER_TAPE_RULE_SHIFT) != 0) & ((either & BUSTER_TAPE_LAST_ADDITIVE) != 0);
-            const uint32_t negated = ((rules & BUSTER_TAPE_RULE_NOT) != 0) & ((op.a & BUSTER_TAPE_LAST_NOT) != 0) & ((before & BUSTER_TAPE_LAST_TRUTH) == 0);
-            const uint32_t chained = ((rules & BUSTER_TAPE_RULE_CHAIN) != 0) & ((op.a & BUSTER_TAPE_LAST_RELATIONAL) != 0);
-            if (__builtin_expect(questioned | shifted | negated | chained, 0))
+            if (__builtin_expect(((op.a | before) & tape_binary_triggers[at]) != 0, 0))
             {
-                tape_cc_precedence_questioned(cc, negated != 0 && (questioned | shifted | chained) == 0);
+                tape_cc_precedence_check(cc, op.token, op.a, before);
             }
-            // (An == compares an object, a modifiable one: no cast's value, nothing const.)
-            const uint32_t object = (op.token == TAPE_EQ) & (((BUSTER_TAPE_KINDS_MEMORY >> cc->vtop[-1].kind) & 1u) != 0) & ((op.a & BUSTER_TAPE_LAST_CAST) == 0) &
-                                    ((cc->vtop[-1].type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) != BUSTER_TAPE_TYPE_CONST);
+            const uint32_t shape = tape_binary_shapes[at] | (op.token == TAPE_EQ ? tape_cc_eq_object(cc, op.a) : 0u);
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
-            cc->last = tape_binary_shapes[at] | (object * BUSTER_TAPE_LAST_EQ_OBJECT);
+            cc->last = shape;
             break;
         }
         case TAPE_OP_ASSIGN:

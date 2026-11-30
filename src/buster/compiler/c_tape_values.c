@@ -2560,7 +2560,7 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         {
             const TapeConst x = { .value = a->imm, .is_unsigned = (uint8_t)!tape_class_in(pa, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pa, BUSTER_TAPE_CLASSES_WIDE) };
             const TapeConst y = { .value = b->imm, .is_unsigned = (uint8_t)!tape_class_in(pb, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pb, BUSTER_TAPE_CLASSES_WIDE) };
-            const uint32_t questioned = tape_const_questioned(token, x, y);
+            const uint32_t questioned = BUSTER_TAPE_QUESTIONABLE(token) ? tape_const_questioned(token, x, y) : BUSTER_TAPE_QUESTION_NONE;
             if (__builtin_expect(questioned != BUSTER_TAPE_QUESTION_NONE, 0) &&
                 (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_evaluated(cc))))
             {

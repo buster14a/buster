@@ -1549,6 +1549,10 @@ static TapeConst tape_const_binary(uint32_t token, TapeConst a, TapeConst b)
 #define BUSTER_TAPE_QUESTION_EVALUATED 2u
 #define BUSTER_TAPE_QUESTION_ALWAYS 3u
 
+// The operators a constant's operation can be questioned for: the rest skip the call.
+#define BUSTER_TAPE_QUESTIONABLE(token) ((((1u << (TAPE_SHL - TAPE_STAR)) | (1u << (TAPE_SHR - TAPE_STAR)) | (1u << (TAPE_SLASH - TAPE_STAR)) | (1u << (TAPE_PERCENT - TAPE_STAR)) | \
+                                           (1u << (TAPE_PLUS - TAPE_STAR)) | (1u << (TAPE_MINUS - TAPE_STAR)) | (1u << 0u)) >> (((token) - TAPE_STAR) & 31u)) & ((token) >= TAPE_STAR) & ((token) <= TAPE_NE))
+
 static uint32_t tape_const_questioned(uint32_t token, TapeConst a, TapeConst b)
 {
     const uint32_t width = a.is_wide != 0 ? 64u : 32u;
@@ -2105,7 +2109,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                     else
                     {
                         // What is said always leaves at once; the rest where the expression's value evaluates it.
-                        const uint32_t questioned = tape_const_questioned(top.token, values[vcount - 2u], values[vcount - 1u]);
+                        const uint32_t questioned = BUSTER_TAPE_QUESTIONABLE(top.token) ? tape_const_questioned(top.token, values[vcount - 2u], values[vcount - 1u]) : BUSTER_TAPE_QUESTION_NONE;
                         if (__builtin_expect(questioned == BUSTER_TAPE_QUESTION_ALWAYS, 0))
                         {
                             tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
