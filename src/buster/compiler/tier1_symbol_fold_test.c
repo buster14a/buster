@@ -581,7 +581,7 @@ static void tier1_symbol_fold_tests(Tier1EmitTest* test)
         const Tier1EmitError mismatch = every ? tier1_emit_function(&all, &options, test->allowed, &test->output, &test->scratch, &refused, &node) : TIER1_EMIT_OK;
         tier1_emit_test_expect(test, mismatch == TIER1_EMIT_INVALID, "the consumer refuses a folded symbol its column reaches indirectly");
         Tier1SelectPlan plan;
-        const bool planned = dominated && tier1_select_plan_access(&function, &dominance, tier1_symbol_fold_access, BUSTER_ARRAY_LENGTH(tier1_symbol_fold_access), &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
+        const bool planned = dominated && tier1_select_plan_access(&function, &dominance, tier1_symbol_fold_access, BUSTER_ARRAY_LENGTH(tier1_symbol_fold_access), 0, &test->output, &test->scratch, &plan, &node) == TIER1_SELECT_OK;
         const bool shaped = planned && tier1_symbol_fold_shape(&plan) && plan.symbol_access == tier1_symbol_fold_access;
         tier1_emit_test_expect(test, shaped, "a direct symbol folds into its accesses and comparison from another block; GOT and thread-local ones don't");
         if (planned && !shaped && test->failures < 20)
