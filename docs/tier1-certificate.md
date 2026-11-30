@@ -711,17 +711,15 @@ The decoding:
   from its slot) is the instruction that reads those bytes and defines the
   parameter, so an extension left out, or made a wider move or load, leaves the
   parameter undefined and its uses fail.
-- **Carried call-save rows (#1270, #2610).** `tier1_emit_cfg_records` starts
-  each block with the rows `tier1_emit_cfg_row_solution` finds every path into
-  it leaves: a join's and a loop header's too, after a loop's entering blocks'
-  hoisted saves. No load is owed at entry. The private rows are disjoint from
-  allocation spill/edge-move slots; fixed-register sequences still invalidate
-  rows they overwrite. A row keeps only a value not defined in the block, so a
-  loop carries no earlier incarnation of a name past its definition. Once the
-  records are written the emitter checks every edge against the solution, and
-  where one breaks writes them again with #1270's carry (a single predecessor
-  earlier in layout, or a join of predecessors all earlier); the certificate
-  proves each row on every incoming edge either way.
+- **Carried call-save rows (#1270, #2610).** `tier1_emit_cfg_records` carries
+  rows from a block's single predecessor earlier in layout (`only < b`), and
+  at a join whose predecessors all come earlier the owner each leaves in every
+  row (`tier1_emit_cfg_join_rows`); a backward-layout edge resets them. No load
+  is owed at entry. The private rows are disjoint from allocation
+  spill/edge-move slots; fixed-register sequences still invalidate rows they
+  overwrite. A row's SSA name dominates the predecessor and cannot be
+  redefined in its sole successor; a join drops the rows of the values it
+  defines.
 
   With `Tier1EmitOptions.certify` and a nonempty general call-save mask,
   `Tier1EmitResult.entry_rows` retains `cfg_input.block_count * 16` contiguous

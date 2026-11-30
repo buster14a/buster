@@ -80,8 +80,6 @@ struct Tier1CallFixture
     uint32_t callee_values;
     // A function that returns its parameter truncated to this narrow type (I8 or I16, else none), without calls.
     IrType return_type;
-    // How many times each helper runs, one after the other, where more than once (a loop's, tier1_call_loop_fixture).
-    uint32_t repeats;
     // Divisions, remainders and shifts by a register of the four parameters, without calls, whose operands that live on
     // arrive in rdx and rcx, the registers they take (tier1_call_fixed_fixture).
     bool fixed;
@@ -583,20 +581,18 @@ static bool tier1_call_run_fixture(Tier1EmitTest* test, Tier1CallFixture* fixtur
 #define TIER1_CALL_CARRY 1
 #define TIER1_CALL_CARRY_JOIN 2
 #define TIER1_CALL_CARRY_LATER 3
-#define TIER1_CALL_CARRY_LOOP 4
 
 // Two calls through the first two parameters in two blocks (#1116): the first, of the third parameter, in block P, and
 // the second, of the first's result, in block B; then the second's result plus the fourth parameter, which lives past
 // both in its incoming register, a caller-saved one, as the second, P's callee, does past the first. So the first call
-// stores both and P's jump takes them back. B's call stores the fourth parameter again in none of them: every path into
-// B leaves P's row holding it (#2610, tier1_emit_cfg_row_solution), and B's certificate proves both register and
-// carried row (#1270):
-// - TIER1_CALL_CARRY: B is P's one successor and P is B's one predecessor, before it in layout.
+// stores both and P's jump takes them back. Whether B's call stores the fourth parameter again depends on its entry:
+// - TIER1_CALL_CARRY: B is P's one successor and P is B's one predecessor, before it in layout. P's row still holds the
+//   fourth parameter, so B's call stores nothing. Its certificate proves both register and carried row (#1270).
 // - TIER1_CALL_CARRY_JOIN: P branches on the first result to B or to an empty block C that jumps to B, so B has two
-//   predecessors, which leave the same row.
+//   predecessors, both before it, which leave the same row: B's call stores nothing either (#2610), and its
+//   certificate proves the row on both edges.
 // - TIER1_CALL_CARRY_LATER: the entry, with the first call, jumps to P, the last block, which jumps back to B, between
-//   them. B's one predecessor comes after it in layout.
-// TIER1_CALL_CARRY_LOOP is tier1_call_loop_fixture's.
+//   them. B's one predecessor comes after it in layout, unwritten where B is: B's call stores again.
 static bool tier1_call_carry_fixture(Tier1EmitTest* test, Tier1CallFixture* fixture, uint32_t carry)
 {
     const uint32_t count = carry == TIER1_CALL_CARRY ? 9 : carry == TIER1_CALL_CARRY_JOIN ? 12 : 10;
@@ -671,72 +667,6 @@ static bool tier1_call_carry_fixture(Tier1EmitTest* test, Tier1CallFixture* fixt
         fixture->helper_count = 2;
         fixture->indirect = true;
         fixture->carry = carry;
-    }
-    return ready;
-}
-
-// A loop whose header calls (#2610): the entry jumps to the header, which calls the first parameter on the third, counts
-// i from 0 and loops back to itself while i + 1 isn't 2, then returns the last call's result plus the fourth parameter.
-// The entry calls nothing, so the parameters that live past the call in their incoming caller-saved registers have no
-// rows filled where the loop starts; every entry into the loop takes the header's call, so the entry stores them before
-// it jumps (tier1_emit_cfg_rows_hoist), and the call, on every iteration, stores none.
-static bool tier1_call_loop_fixture(Tier1EmitTest* test, Tier1CallFixture* fixture)
-{
-    const IrSizes sizes = {
-        .instruction_count = 15,
-        .block_count = 3,
-        .extra_count = 5,
-        .constant_count = 3,
-        .call_count = 1,
-        .call_type_count = 1,
-        .parameter_count = 4,
-    };
-    IrFunction* function = &fixture->function;
-    bool ready = ir_create(&test->input, &sizes, function) == IR_OK;
-    if (ready)
-    {
-        function->result_type = IR_I64;
-        function->symbol_count = 1;
-        for (uint32_t parameter = 0; parameter < 4; parameter += 1)
-        {
-            const IrType type = parameter < 2 ? IR_PTR : IR_I64;
-            function->parameter_types[parameter] = (uint8_t)type;
-            tier1_emit_test_node(function, parameter, IR_PARAM, type, parameter, BUSTER_IR_NONE);
-        }
-        const uint32_t offsets[] = { 0, 6, 13, 15 };
-        // The call's argument, then the phi's operands: i from the entry's 0 and from the header's i + 1.
-        const uint32_t extra[] = { 2, 0, 4, 1, 9 };
-        memcpy(function->block_offsets, offsets, sizeof(offsets));
-        memcpy(function->extra, extra, sizeof(extra));
-        function->constants[0].low = 0;
-        function->constants[1].low = 1;
-        function->constants[2].low = 2;
-        tier1_call_descriptor(function, 0, 0, 1, IR_I64);
-        tier1_emit_test_node(function, 4, IR_CONST, IR_I64, 0, BUSTER_IR_NONE);
-        tier1_emit_test_node(function, 5, IR_BR, IR_VOID, 1, BUSTER_IR_NONE);
-        tier1_emit_test_node(function, 6, IR_PHI, IR_I64, 1, 2);
-        tier1_emit_test_node(function, 7, IR_CALL_INDIRECT, IR_I64, 0, 0);
-        tier1_emit_test_node(function, 8, IR_CONST, IR_I64, 1, BUSTER_IR_NONE);
-        tier1_emit_test_node(function, 9, IR_ADD, IR_I64, 6, 8);
-        tier1_emit_test_node(function, 10, IR_CONST, IR_I64, 2, BUSTER_IR_NONE);
-        tier1_emit_test_node(function, 11, IR_ICMP, IR_I1, 9, 10);
-        function->c[11] = IR_NE;
-        tier1_emit_test_node(function, 12, IR_CBR, IR_VOID, 11, 1);
-        function->c[12] = 2;
-        tier1_emit_test_node(function, 13, IR_ADD, IR_I64, 7, 3);
-        tier1_emit_test_node(function, 14, IR_RET, IR_VOID, 13, BUSTER_IR_NONE);
-        // The dominator tree: the entry over the header over the exit.
-        static const uint32_t enter[3] = { 0, 1, 2 };
-        static const uint32_t leave[3] = { 3, 3, 3 };
-        memcpy(fixture->dominance_enter, enter, sizeof(fixture->dominance_enter));
-        memcpy(fixture->dominance_leave, leave, sizeof(fixture->dominance_leave));
-        fixture->dominated = true;
-        fixture->width = 8;
-        fixture->arguments = 1;
-        fixture->helper_count = 1;
-        fixture->repeats = 2;
-        fixture->indirect = true;
-        fixture->carry = TIER1_CALL_CARRY_LOOP;
     }
     return ready;
 }
@@ -1075,13 +1005,6 @@ static void tier1_call_execute(Tier1EmitTest* test, const Tier1CallFixture* fixt
                 expected = (uint32_t)((uint32_t)((int32_t)q0 / (int32_t)q1) + q2 % q1 + (q0 << q3) + (uint32_t)((int32_t)q2 >> q3) + (q0 >> q1) + q0);
             }
         }
-        else if (fixture->carry == TIER1_CALL_CARRY_LOOP)
-        {
-            arguments[0] = addresses[0];
-            passed[0][0] = arguments[2];
-            counts[0] = 1;
-            expected = tier1_call_mix(passed[0], 1, 8) + arguments[3];
-        }
         else if (fixture->carry != 0)
         {
             arguments[0] = addresses[0];
@@ -1186,14 +1109,10 @@ static void tier1_call_execute(Tier1EmitTest* test, const Tier1CallFixture* fixt
             tier1_emit_test_expect(test, actual == expected, "hostile direct calls preserve independent arithmetic and return oracle");
         }
         uint64_t trace = 0;
-        const uint32_t repeats = fixture->repeats > 1 ? fixture->repeats : 1;
         for (uint32_t helper = 0; helper < fixture->helper_count; helper += 1)
         {
-            for (uint32_t run = 0; run < repeats; run += 1)
-            {
-                trace = (trace << 4) + helper + 1;
-            }
-            tier1_emit_test_expect(test, observed.count[helper] == repeats && observed.alignment[helper] == 8, "each direct callee executes as often as its calls with SysV entry alignment");
+            trace = (trace << 4) + helper + 1;
+            tier1_emit_test_expect(test, observed.count[helper] == 1 && observed.alignment[helper] == 8, "each direct callee executes once with SysV entry alignment");
             for (uint32_t argument = 0; argument < counts[helper]; argument += 1)
             {
                 const bool narrow = fixture->width == 4 || (fixture->mixed && argument == 0) || (fixture->memory && ((helper == 0 && argument == 1) || (helper == 1 && argument == 2) || helper == 2));
@@ -1362,33 +1281,20 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
                 tier1_emit_test_expect(test, emitted.general && emitted.call_stores != 0 && emitted.call_stores == emitted.call_loads,
                                        "values live past a division and a shift in their fixed registers are saved around them");
             }
-            else if (fixture->carry == TIER1_CALL_CARRY_LOOP)
-            {
-                // The entry stores the values that live past the header's call in caller-saved registers before it jumps,
-                // and the call, which every iteration takes, stores none (#2610). Each is loaded back after it.
-                const uint32_t header = emitted.code.node_first[fixture->function.block_offsets[1]];
-                const uint32_t call = tier1_call_record(&emitted, 0);
-                const uint32_t before = tier1_emit_test_save_stores(&emitted, 0, header);
-                const uint32_t inside = tier1_emit_test_save_stores(&emitted, header, call);
-                const bool hoisted = emitted.general && call < emitted.code.count && before != 0 && inside == 0 && emitted.call_loads != 0;
-                tier1_emit_test_expect(test, hoisted, "a loop's entry stores the rows its header's call would, and the call stores none");
-                if (test->failures < 20 && !hoisted)
-                {
-                    fprintf(stderr, "  loop: stores in the entry %u, in the header before its call %u, loads %u\n", before, inside, emitted.call_loads);
-                }
-            }
             else if (fixture->run || fixture->carry != 0)
             {
                 // The values that live past both calls are stored at the first (some are, in their incoming caller-saved
-                // registers), and the second stores none of them: the run's one block, and the carries' blocks, which
-                // every path enters with the first's rows (#1116, #1270, #2610). Each store is loaded back.
+                // registers), and the second stores none of them where its code has the first's rows: the run's one
+                // block, a block whose predecessors all come first (#1270, #2610). Past a later predecessor the second
+                // call stores again (#1116, #939). Each store is loaded back.
                 const uint32_t first = tier1_call_record(&emitted, 0);
                 const uint32_t second = tier1_call_record(&emitted, 1);
                 const uint32_t before = tier1_emit_test_save_stores(&emitted, 0, first);
                 const uint32_t between = tier1_emit_test_save_stores(&emitted, first, second);
-                tier1_emit_test_expect(test, emitted.general && second < emitted.code.count && before != 0 && between == 0,
-                                       "a call doesn't store again a row every path into its block stored its value into");
-                if (test->failures < 20 && !(second < emitted.code.count && before != 0 && between == 0))
+                const bool carried = fixture->run || fixture->carry == TIER1_CALL_CARRY || fixture->carry == TIER1_CALL_CARRY_JOIN;
+                tier1_emit_test_expect(test, emitted.general && second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0),
+                                       "a call doesn't store again a row every path into its block stored its value into, and stores past a later block");
+                if (test->failures < 20 && !(second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0)))
                 {
                     fprintf(stderr, "  run=%u carry=%u: stores before the first call %u, between the calls %u\n", fixture->run, fixture->carry, before, between);
                 }
@@ -1647,9 +1553,9 @@ static void tier1_call_cases(Tier1EmitTest* test)
         arena_pop_to(&test->input, 0);
     }
     // The mixed cycles, the dirty I32, I8 and I16 call results, the I8 and I16 parameters, the indirect call, the I8
-    // and I16 returns, the 64- and 32-bit divisions and shifts, a run of calls, the three carries, six and five values
-    // in callee-saved registers, and a loop whose header calls.
-    for (uint32_t shape = 0; shape < 19; shape += 1)
+    // and I16 returns, the 64- and 32-bit divisions and shifts, a run of calls, the three carries, and six and five values
+    // in callee-saved registers.
+    for (uint32_t shape = 0; shape < 18; shape += 1)
     {
         Tier1CallFixture fixture = {
             .narrow_type = shape == 3 ? IR_I8 : shape == 4 ? IR_I16 : 0,
@@ -1660,8 +1566,7 @@ static void tier1_call_cases(Tier1EmitTest* test)
         const bool ready = shape < 2 ? tier1_call_mixed_fixture(test, &fixture, shape != 0) : shape < 5 ? tier1_call_narrow_fixture(test, &fixture) :
                            shape < 7 ? tier1_call_parameter_fixture(test, &fixture) : shape == 7 ? tier1_call_indirect_fixture(test, &fixture) :
                            shape < 10 ? tier1_call_return_fixture(test, &fixture) : shape < 12 ? tier1_call_fixed_fixture(test, &fixture) :
-                           shape == 12 ? tier1_call_run_fixture(test, &fixture) : shape < 16 ? tier1_call_carry_fixture(test, &fixture, shape - 12) :
-                           shape < 18 ? tier1_call_callee_fixture(test, &fixture, shape == 16 ? 6 : 5) : tier1_call_loop_fixture(test, &fixture);
+                           shape == 12 ? tier1_call_run_fixture(test, &fixture) : shape < 16 ? tier1_call_carry_fixture(test, &fixture, shape - 12) : tier1_call_callee_fixture(test, &fixture, shape == 16 ? 6 : 5);
         tier1_emit_test_expect(test, ready, "construct genuine mixed-width cycle, dirty narrow return or narrow parameter fixture");
         for (uint32_t frame = 0; ready && frame < 2; frame += 1)
         {

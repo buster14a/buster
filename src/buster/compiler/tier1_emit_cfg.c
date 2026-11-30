@@ -55,8 +55,6 @@
 
 // A pending jump's goal: a block, or with this bit an edge's stub.
 #define BUSTER_TIER1_EMIT_CFG_STUB 0x80000000u
-// How far tier1_emit_cfg_rows_hoist follows a loop header's one successor at a time for a call that saves its value.
-#define BUSTER_TIER1_EMIT_CFG_HOIST_CHAIN 8
 // The longest chain of copies and constant displacements a recipe is found through (tier1_emit_cfg_recipes).
 #define BUSTER_TIER1_EMIT_CFG_RECIPE_DEPTH 8
 // The most records tier1_emit_cfg_x87 appends for one long double node (#141): an unsigned 64-bit conversion's 20, its
@@ -1208,7 +1206,7 @@ static uint32_t tier1_emit_cfg_asm_masks(const Tier1SelectPlan* plan, uint32_t n
 // fragment's first at or past its start, by halving. And the opmask registers whose masks a machine row of opmask
 // registers (#141, tier1_emit_cfg_row) may borrow where too few are free: those whose fragments cover such a row's
 // definition phase, the masks' alone (a row borrows no other class's), in a list of their own.
-static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* scratch, const Tier1EmitSavePositions* positions, Tier1EmitResult* emitted)
+static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* scratch, Tier1EmitResult* emitted)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgAllocation* cfg = &emitted->cfg;
@@ -1217,8 +1215,8 @@ static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* s
     const uint32_t count = function->instruction_count;
     const uint32_t columns = emitted->prepared.call_save_columns;
     const uint64_t mark = scratch->length;
-    const Tier1EmitSavePositions saves = *positions;
-    bool ok = true;
+    Tier1EmitSavePositions saves;
+    bool ok = tier1_emit_save_positions(plan, columns, base, emitted->prepared.call_count, emitted->fixed_count, scratch, &saves);
     const uint32_t* calls = saves.positions;
     const uint32_t call_count = saves.call_count;
     uint32_t row_count = 0;
@@ -4017,28 +4015,12 @@ static void tier1_emit_cfg_x87_transfers(const Tier1SelectPlan* plan, Tier1EmitR
     arena_pop_to(scratch, mark);
 }
 
-// A row of block `b`'s entry keeps only a value not defined in the block: a phi of its own, or a definition a loop
-// reaches again, is a new incarnation of its name, which no row holds yet. Every path into a definition's block passes
-// its entry, so a row a loop carries past the definition is dropped there. A value dead in the block may keep its row:
-// no register holds it again without that definition. `rows` are 16 owners, BUSTER_IR_NONE unknown.
-static void tier1_emit_cfg_rows_current(const Tier1EmitResult* emitted, uint32_t b, uint32_t* rows)
-{
-    const Tier1CfgInput* input = &emitted->cfg_input;
-    const uint32_t start = input->block_starts[b];
-    const uint32_t end = input->block_starts[b + 1];
-    for (uint32_t left = _mm512_cmpneq_epi32_mask(_mm512_loadu_si512(rows), _mm512_set1_epi32((int)BUSTER_IR_NONE)); left != 0; left &= left - 1)
-    {
-        const uint32_t reg = (uint32_t)__builtin_ctz(left);
-        const uint32_t v = emitted->node_values[rows[reg]];
-        const uint32_t defined = v != BUSTER_TIER1_CFG_NONE ? input->definitions[v] : start;
-        rows[reg] = v != BUSTER_TIER1_CFG_NONE && (defined < start || defined >= end) ? rows[reg] : BUSTER_IR_NONE;
-    }
-}
-
-// A join's call-save rows where the records can't take tier1_emit_cfg_row_solution's: the owner every predecessor, all
-// earlier in layout and so emitted, leaves in each row, a vector of 16 lanes each compared lane by lane, unknown where
-// two differ; every row unknown where a predecessor comes later (a loop's back edge), so that a loop cannot carry an
-// earlier incarnation of a name.
+// A join's call-save rows (#2610, tier1_emit_cfg_records): the owner every predecessor, all earlier in layout and so
+// emitted, leaves in each row, a vector of 16 lanes each compared lane by lane, unknown where two differ; every row
+// unknown where a predecessor comes later (a loop's back edge), whose exit isn't written yet. A row keeps only a value
+// not defined in the block: a phi of its own, or a definition a loop reaches again, is a new incarnation of its name,
+// which no row holds yet, and every path to a definition passes its block's entry. A value dead in the block may keep
+// its row: no register holds it again without that definition.
 static void tier1_emit_cfg_join_rows(const Tier1EmitResult* emitted, uint32_t b, const uint32_t* exit_rows, uint32_t* rows)
 {
     const Tier1CfgInput* input = &emitted->cfg_input;
@@ -4057,407 +4039,18 @@ static void tier1_emit_cfg_join_rows(const Tier1EmitResult* emitted, uint32_t b,
         meet = _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, other), meet);
     }
     _mm512_storeu_si512(rows, meet);
-    tier1_emit_cfg_rows_current(emitted, b, rows);
-}
-
-// The call-save rows a function's blocks start with, and the saves at blocks' ends that fill them (#2610), from
-// tier1_emit_cfg_row_solution: `entries` 16 owners a block, BUSTER_IR_NONE unknown; `hoists` a lane mask a block, the
-// rows its last node stores its `hoist_owners`' registers into before it jumps.
-typedef struct Tier1EmitCfgRows Tier1EmitCfgRows;
-struct Tier1EmitCfgRows
-{
-    uint32_t* entries;
-    uint16_t* hoists;
-    uint32_t* hoist_owners;
-};
-
-// Whether value `v` is in general register `reg` at `position`, by the allocation.
-static bool tier1_emit_cfg_value_in(const Tier1CfgAllocation* cfg, uint32_t v, uint32_t position, uint32_t reg)
-{
-    const uint32_t interval = tier1_cfg_interval_at(cfg, v, position);
-    uint32_t location = 0;
-    uint8_t kind = 0;
-    const bool found = interval != BUSTER_TIER1_CFG_NONE && tier1_cfg_interval_location(cfg, v, interval, position, &location, &kind);
-    return found && kind == BUSTER_TIER1_ALLOCATE_REGISTER && location == BUSTER_TIER1_ALLOCATE_GPR * 32 + reg;
-}
-
-// The meet to a fixed point (tier1_emit_cfg_row_solution): each block's entry the meet, lane by lane, of its reached
-// predecessors' exits, and its exit its entry under its effect, `written` lanes taking `generated`'s owners; from the
-// entry block's unknown rows, by a worklist of the blocks whose predecessors' exits changed, each queued once at a time
-// (`queue` a ring of `blocks` and `queued` its flags). A lane only goes from unreached to an owner to unknown: a block's
-// first entry keeps what isn't defined in it (tier1_emit_cfg_rows_current), and a later one only the lanes its meet still agrees
-// with, so the filter runs once a block. A block never reached starts unknown.
-static void tier1_emit_cfg_rows_solve(const Tier1EmitResult* emitted, const uint16_t* written, const uint32_t* generated, uint8_t* reached, uint32_t* queue, uint8_t* queued, uint32_t* exits, uint32_t* entries)
-{
-    const Tier1CfgInput* input = &emitted->cfg_input;
-    const uint32_t blocks = input->block_count;
-    const __m512i unknown = _mm512_set1_epi32((int)BUSTER_IR_NONE);
-    memset(reached, 0, blocks);
-    memset(queued, 0, blocks);
-    memset(entries, 0xff, (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS * 4);
-    _mm512_storeu_si512(exits, _mm512_mask_mov_epi32(unknown, (__mmask16)written[0], _mm512_loadu_si512(generated)));
-    reached[0] = 1;
-    uint32_t head = 0;
-    uint32_t count = 0;
-    for (uint32_t e = input->successor_offsets[0]; e < input->successor_offsets[1]; e += 1)
-    {
-        const uint32_t successor = input->successors[e];
-        queue[(head + count) % blocks] = successor;
-        count += successor != 0 && queued[successor] == 0;
-        queued[successor] |= successor != 0;
-    }
-    while (count != 0)
-    {
-        const uint32_t b = queue[head];
-        head = head + 1 == blocks ? 0 : head + 1;
-        count -= 1;
-        queued[b] = 0;
-        bool any = false;
-        __m512i meet = unknown;
-        for (uint32_t p = input->predecessor_offsets[b]; p < input->predecessor_offsets[b + 1]; p += 1)
-        {
-            const uint32_t predecessor = input->predecessors[p];
-            const __m512i other = _mm512_loadu_si512(exits + (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-            meet = reached[predecessor] == 0 ? meet : !any ? other : _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, other), meet);
-            any |= reached[predecessor] != 0;
-        }
-        uint32_t* entry = entries + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        const __m512i before = _mm512_loadu_si512(entry);
-        _mm512_storeu_si512(entry, reached[b] != 0 ? _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, before), before) : meet);
-        if (reached[b] == 0)
-        {
-            tier1_emit_cfg_rows_current(emitted, b, entry);
-        }
-        const __m512i exit = _mm512_mask_mov_epi32(_mm512_loadu_si512(entry), (__mmask16)written[b], _mm512_loadu_si512(generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS));
-        uint32_t* previous = exits + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        const bool moved = reached[b] == 0 || _mm512_cmpneq_epi32_mask(exit, _mm512_loadu_si512(previous)) != 0;
-        _mm512_storeu_si512(previous, exit);
-        reached[b] = 1;
-        for (uint32_t e = input->successor_offsets[b]; moved && e < input->successor_offsets[b + 1]; e += 1)
-        {
-            const uint32_t successor = input->successors[e];
-            const bool add = successor != 0 && queued[successor] == 0;
-            queue[(head + count) % blocks] = add ? successor : queue[(head + count) % blocks];
-            count += add;
-            queued[successor] |= add;
-        }
-    }
-}
-
-// The saves a loop's entering edges take for its calls (#2610): where a block entered from later in layout (a loop's
-// header, by its back edges) has a row its later predecessors leave holding one value, X, and nothing else, a call
-// saves X in that row on every way from the header before the loop can leave (`forced`), X lives into the block in that
-// row's register and isn't defined there, and the earlier predecessors leave the row holding something else, each of
-// those, a block whose one successor is the header and which holds X in the register at its last node, stores it there
-// before it jumps: then the row holds X around the loop, and the loop's calls store it no more. Each loop entry stored
-// the row at least once before, so the save never runs more often than the stores it takes away. The value an earlier
-// predecessor's row would hold on two headers' accounts must agree. Returns whether any was added; `headers` names each
-// one's header, for tier1_emit_cfg_row_solution's check.
-static bool tier1_emit_cfg_rows_hoist(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, const uint32_t* exits, const uint32_t* entries, Tier1EmitCfgRows* rows, uint16_t* written, uint32_t* generated, uint32_t* headers)
-{
-    const Tier1CfgInput* input = &emitted->cfg_input;
-    const IrFunction* function = plan->function;
-    const uint32_t blocks = input->block_count;
-    const uint32_t added = blocks - function->block_count;
-    const uint32_t base = 2 * added;
-    bool found = false;
-    for (uint32_t b = 1; b < blocks; b += 1)
-    {
-        const uint32_t first = input->predecessor_offsets[b];
-        const uint32_t past = input->predecessor_offsets[b + 1];
-        // A header: a block with a predecessor at or past it.
-        bool header = false;
-        for (uint32_t p = first; p < past; p += 1)
-        {
-            header |= input->predecessors[p] >= b;
-        }
-        // Each lane's one owner the later predecessors leave, and the lanes where two differ.
-        __m512i owners = _mm512_set1_epi32((int)BUSTER_IR_NONE);
-        __mmask16 conflicting = 0;
-        __mmask16 later = 0;
-        for (uint32_t p = first; header && p < past; p += 1)
-        {
-            const uint32_t predecessor = input->predecessors[p];
-            const __m512i left = _mm512_loadu_si512(exits + (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-            const __mmask16 known = predecessor >= b ? _mm512_cmpneq_epi32_mask(left, _mm512_set1_epi32((int)BUSTER_IR_NONE)) : 0;
-            conflicting |= known & later & _mm512_cmpneq_epi32_mask(left, owners);
-            owners = _mm512_mask_mov_epi32(owners, known & ~later, left);
-            later |= known;
-        }
-        // The rows a call saves on every way out of the header before the loop can leave: in the header, or in the block
-        // its one successor leads to, and so on, each the one successor of the last. A loop entry then stores each such
-        // row at least once anyway, so the entering edge's save never runs more often than the stores it takes away.
-        __mmask16 forced = 0;
-        uint32_t step = later != 0 ? b : blocks;
-        for (uint32_t k = 0; k < BUSTER_TIER1_EMIT_CFG_HOIST_CHAIN && step < blocks; k += 1)
-        {
-            const __m512i saved = _mm512_loadu_si512(generated + (uint64_t)step * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-            forced |= (__mmask16)written[step] & _mm512_cmpeq_epi32_mask(saved, owners);
-            const bool single = input->successor_offsets[step + 1] - input->successor_offsets[step] == 1;
-            step = single ? input->successors[input->successor_offsets[step]] : blocks;
-            step = step == b ? blocks : step;
-        }
-        later &= forced;
-        uint32_t lanes[BUSTER_TIER1_EMIT_GENERAL_REGISTERS];
-        _mm512_storeu_si512(lanes, owners);
-        const uint32_t* entry = entries + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        for (uint32_t left = (uint32_t)(later & ~conflicting); left != 0; left &= left - 1)
-        {
-            const uint32_t reg = (uint32_t)__builtin_ctz(left);
-            const uint32_t x = lanes[reg];
-            const uint32_t v = emitted->node_values[x];
-            uint32_t one[BUSTER_TIER1_EMIT_GENERAL_REGISTERS];
-            for (uint32_t k = 0; k < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; k += 1)
-            {
-                one[k] = k == reg ? x : BUSTER_IR_NONE;
-            }
-            tier1_emit_cfg_rows_current(emitted, b, one);
-            bool fits = entry[reg] != x && one[reg] == x && tier1_emit_cfg_value_in(&emitted->cfg, v, input->block_starts[b], reg);
-            // Every earlier predecessor that doesn't leave X in the row: a block of the function's own, whose last node
-            // holds X in the register, with no other header's value for the row.
-            for (uint32_t p = first; fits && p < past; p += 1)
-            {
-                const uint32_t predecessor = input->predecessors[p];
-                const uint64_t lane = (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg;
-                const bool needs = predecessor < b && exits[lane] != x;
-                const uint32_t last = predecessor >= added ? function->block_offsets[predecessor - added + 1] - 1 : 0;
-                const bool only = input->successor_offsets[predecessor + 1] - input->successor_offsets[predecessor] == 1;
-                fits = !needs || (predecessor >= added && only && tier1_emit_cfg_value_in(&emitted->cfg, v, base + 2 * last, reg) && ((rows->hoists[predecessor] >> reg) & 1) == 0);
-            }
-            for (uint32_t p = first; fits && p < past; p += 1)
-            {
-                const uint32_t predecessor = input->predecessors[p];
-                const uint64_t lane = (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg;
-                if (predecessor < b && exits[lane] != x)
-                {
-                    rows->hoists[predecessor] |= (uint16_t)(1u << reg);
-                    rows->hoist_owners[lane] = x;
-                    headers[lane] = b;
-                    written[predecessor] |= (uint16_t)(1u << reg);
-                    generated[lane] = x;
-                    found = true;
-                }
-            }
-        }
-    }
-    return found;
-}
-
-// Each block's effect on the call-save rows (tier1_emit_cfg_row_solution), by `saves`' positions (each list in position
-// order, so each block's in a run): its calls in order, each call's `owners` (16 a call) taking their lanes; then its
-// fixed registers' sequences and asm bodies, each leaving its register's lane unknown wherever it is in the block, which
-// can only leave a lane unknown that a later call wrote: the solution knows less there, never more; then the saves
-// `rows` hoists into its end. `written` the lanes it writes, `generated` what they hold after it.
-static void tier1_emit_cfg_rows_effects(const Tier1EmitResult* emitted, const Tier1EmitSavePositions* saves, const uint32_t* owners, const Tier1EmitCfgRows* rows, uint16_t* written, uint32_t* generated)
-{
-    const Tier1CfgInput* input = &emitted->cfg_input;
-    const uint32_t blocks = input->block_count;
-    const __m512i unknown = _mm512_set1_epi32((int)BUSTER_IR_NONE);
-    memset(generated, 0xff, (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS * 4);
-    memset(written, 0, (uint64_t)blocks * 2);
-    uint32_t block = 0;
-    for (uint32_t k = 0; k < saves->call_count; k += 1)
-    {
-        while (saves->positions[k] >= input->block_starts[block + 1])
-        {
-            block += 1;
-        }
-        uint32_t* lanes = generated + (uint64_t)block * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        const __m512i saved = _mm512_loadu_si512(owners + (uint64_t)k * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-        const __mmask16 held = _mm512_cmpneq_epi32_mask(saved, unknown);
-        _mm512_storeu_si512(lanes, _mm512_mask_mov_epi32(_mm512_loadu_si512(lanes), held, saved));
-        written[block] |= held;
-    }
-    for (uint32_t reg = 0; reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
-    {
-        block = 0;
-        for (uint32_t k = saves->offsets[reg]; k < saves->offsets[reg + 1]; k += 1)
-        {
-            while (saves->positions[k] >= input->block_starts[block + 1])
-            {
-                block += 1;
-            }
-            generated[(uint64_t)block * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg] = BUSTER_IR_NONE;
-            written[block] |= (uint16_t)(1u << reg);
-        }
-    }
-    for (uint32_t b = 0; b < blocks; b += 1)
-    {
-        uint32_t* lanes = generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        _mm512_storeu_si512(lanes, _mm512_mask_mov_epi32(_mm512_loadu_si512(lanes), (__mmask16)rows->hoists[b], _mm512_loadu_si512(rows->hoist_owners + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS)));
-        written[b] |= rows->hoists[b];
-    }
-}
-
-static void tier1_emit_cfg_calls_before_vector(const uint32_t* calls, uint32_t call_count, uint32_t positions, uint32_t* before);
-
-// The call-save rows at each block's entry (#2610), and the saves at blocks' ends that fill them, from the allocation
-// before any record is written, where a call, or a fixed registers' sequence of a row's register, lies at or past the
-// first block a backward edge enters (`*used`); elsewhere the records' own carry is the solution. A block's rows change
-// only where tier1_emit_cfg_records' nodes write them: a call leaves each caller-saved row whose register's fragment
-// covers its definition phase holding that fragment's value's node, but its own result's (tier1_emit_saved), and a fixed
-// registers' sequence or an asm body leaves its registers' rows unknown (tier1_emit_fixed_rows), whatever the rows held
-// before; so each block's effect is a lane mask and 16 owners (tier1_emit_cfg_rows_effects, from `saves`, the positions
-// tier1_emit_cfg_saves took: no pass over the nodes). The meet solves the entries (tier1_emit_cfg_rows_solve); then the
-// loops' entering edges take saves where that fills a header's row (tier1_emit_cfg_rows_hoist, twice, for nested loops),
-// and a save whose header's row the solution with them all doesn't fill is taken back. The records check every edge
-// against the result (tier1_emit_cfg_rows_hold), so a block this misjudges costs a writing, not a wrong row. False where
-// the arena is short.
-static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, const Tier1EmitSavePositions* saves, Arena* scratch, Tier1EmitCfgRows* rows, bool* used)
-{
-    const Tier1CfgInput* input = &emitted->cfg_input;
-    const Tier1CfgAllocation* cfg = &emitted->cfg;
-    const Tier1Allocation* allocation = &cfg->allocation;
-    const uint32_t blocks = input->block_count;
-    const uint32_t columns = emitted->prepared.call_save_mask & ~emitted->callee_registers & 0xffffu;
-    const uint64_t lanes_count = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-    const uint32_t* positions = saves->positions;
-    const uint32_t call_count = saves->call_count;
-    const uint32_t total = saves->offsets[BUSTER_TIER1_EMIT_GENERAL_REGISTERS];
-    // The first block a backward edge in layout enters: every block on a cycle is at or past it, and every block before
-    // it has its predecessors before it, where the records' own carry is the solution.
-    uint32_t first = blocks;
-    for (uint32_t b = 0; b < blocks; b += 1)
-    {
-        for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
-        {
-            const uint32_t successor = input->successors[e];
-            first = successor <= b && successor < first ? successor : first;
-        }
-    }
-    // A call, or a fixed registers' sequence of a row's register (tier1_emit_save_positions' lists), at or past that
-    // block: where none is, no row a cycle carries reaches a call, and the carry stands.
-    uint32_t last = 0;
-    for (uint32_t k = 0; k < total; k += 1)
-    {
-        last = positions[k] > last ? positions[k] : last;
-    }
-    const bool run = first < blocks && call_count != 0 && last >= input->block_starts[first];
-    *used = run;
-    bool ok = true;
-    rows->entries = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
-    rows->hoists = run ? ir_allocate(scratch, blocks, 2, &ok) : 0;
-    rows->hoist_owners = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
-    const uint64_t mark = scratch->length;
-    uint32_t* owners = run ? ir_allocate(scratch, (uint64_t)call_count * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + 1, 4, &ok) : 0;
-    uint32_t* before = run ? ir_allocate(scratch, (uint64_t)input->position_count + 1, 4, &ok) : 0;
-    uint32_t* exits = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
-    uint32_t* generated = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
-    uint32_t* headers = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
-    uint16_t* written = run ? ir_allocate(scratch, blocks, 2, &ok) : 0;
-    uint8_t* reached = run ? ir_allocate(scratch, blocks, 1, &ok) : 0;
-    uint8_t* queued = run ? ir_allocate(scratch, blocks, 1, &ok) : 0;
-    uint32_t* queue = run ? ir_allocate(scratch, blocks, 4, &ok) : 0;
-    ok = ok && run;
-    if (ok)
-    {
-        memset(owners, 0xff, (uint64_t)call_count * BUSTER_TIER1_EMIT_GENERAL_REGISTERS * 4);
-        tier1_emit_cfg_calls_before_vector(positions, call_count, input->position_count, before);
-    }
-    // Each general register fragment of a row's register names its value's node at the calls it covers, in an interval
-    // that crosses one (`before`, the calls below each position): one value holds a register at a position, so these
-    // writes are at most 16 a call.
-    for (uint32_t i = 0; ok && call_count != 0 && i < cfg->intervals.count; i += 1)
-    {
-        const uint32_t v = cfg->intervals.values[i];
-        const uint32_t own = input->definitions[v];
-        const bool crosses = cfg->intervals.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && before[cfg->intervals.ends[i]] != before[cfg->intervals.starts[i]];
-        for (uint32_t f = allocation->fragment_offsets[i]; crosses && f < allocation->fragment_offsets[i + 1]; f += 1)
-        {
-            const uint32_t reg = allocation->registers[f];
-            const bool row = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS && ((columns >> reg) & 1) != 0;
-            for (uint32_t k = row ? before[allocation->starts[f]] : call_count; k < call_count && positions[k] < allocation->ends[f]; k += 1)
-            {
-                owners[(uint64_t)k * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg] = positions[k] != own ? emitted->value_nodes[v] : owners[(uint64_t)k * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg];
-            }
-        }
-    }
-    if (ok)
-    {
-        memset(rows->hoists, 0, (uint64_t)blocks * 2);
-        tier1_emit_cfg_rows_effects(emitted, saves, owners, rows, written, generated);
-    }
-    if (ok)
-    {
-        tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
-        bool more = true;
-        for (uint32_t round = 0; more && round < 2; round += 1)
-        {
-            more = tier1_emit_cfg_rows_hoist(plan, emitted, exits, rows->entries, rows, written, generated, headers);
-            if (more)
-            {
-                tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
-            }
-        }
-        // The saves whose header's row the solution with them all doesn't fill are taken back, and the rows solved again
-        // without them: what the records take is that solution, whatever saves it keeps.
-        bool dropped = false;
-        for (uint32_t b = 0; b < blocks; b += 1)
-        {
-            for (uint32_t left = rows->hoists[b]; left != 0; left &= left - 1)
-            {
-                const uint32_t reg = (uint32_t)__builtin_ctz(left);
-                const uint64_t lane = (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg;
-                if (rows->entries[(uint64_t)headers[lane] * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg] != rows->hoist_owners[lane])
-                {
-                    rows->hoists[b] &= (uint16_t)~(1u << reg);
-                    dropped = true;
-                }
-            }
-        }
-        if (dropped)
-        {
-            tier1_emit_cfg_rows_effects(emitted, saves, owners, rows, written, generated);
-            tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
-        }
-    }
-    arena_pop_to(scratch, mark);
-    return ok || !run;
-}
-
-// Whether every edge leaves each row its successor's entry assumed (tier1_emit_cfg_row_solution) holding that owner: then
-// every block's entry rows hold on every path into it, and the stores the calls left out stand.
-static bool tier1_emit_cfg_rows_hold(const Tier1CfgInput* input, const uint32_t* entry_rows, const uint32_t* exit_rows)
-{
-    const __m512i unknown = _mm512_set1_epi32((int)BUSTER_IR_NONE);
-    __mmask16 broken = 0;
-    for (uint32_t b = 0; b < input->block_count; b += 1)
-    {
-        const __m512i entry = _mm512_loadu_si512(entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-        const __mmask16 known = _mm512_cmpneq_epi32_mask(entry, unknown);
-        for (uint32_t p = input->predecessor_offsets[b]; known != 0 && p < input->predecessor_offsets[b + 1]; p += 1)
-        {
-            const __m512i left = _mm512_loadu_si512(exit_rows + (uint64_t)input->predecessors[p] * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-            broken |= _mm512_mask_cmpneq_epi32_mask(known, entry, left);
-        }
-    }
-    return broken == 0;
-}
-
-// A block's hoisted saves (#2610, tier1_emit_cfg_records): of each lane of `hoists`, its owner from its register into
-// the register's row, where the register holds that owner and the row doesn't, the store a call would make
-// (tier1_emit_call_save), a move at the last node's use phase `use`; the row then holds the owner.
-static Tier1EmitError tier1_emit_cfg_hoisted(Tier1EmitResult* emitted, const Tier1EmitTransitions* transitions, Tier1EmitSaves* saves, uint32_t hoists, const uint32_t* owners, uint32_t use, Tier1EmitBuffer* buffer)
-{
-    bool appended = true;
-    for (uint32_t left = hoists; appended && left != 0; left &= left - 1)
+    const uint32_t start = input->block_starts[b];
+    const uint32_t end = input->block_starts[b + 1];
+    for (uint32_t left = _mm512_cmpneq_epi32_mask(meet, unknown); left != 0; left &= left - 1)
     {
         const uint32_t reg = (uint32_t)__builtin_ctz(left);
-        const uint32_t owner = owners[reg];
-        const bool held = transitions->owners[reg] == owner && transitions->registers[owner] == reg && (saves->owed & (1u << reg)) == 0;
-        if (held && saves->rows[reg] != owner)
-        {
-            appended = tier1_emit_append(buffer, tier1_emit_call_save(emitted, reg, false));
-            tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, use), BUSTER_IR_NONE);
-            emitted->call_stores += 1;
-            saves->rows[reg] = owner;
-        }
+        const uint32_t v = emitted->node_values[rows[reg]];
+        const uint32_t defined = v != BUSTER_TIER1_CFG_NONE ? input->definitions[v] : start;
+        rows[reg] = v != BUSTER_TIER1_CFG_NONE && (defined < start || defined >= end) ? rows[reg] : BUSTER_IR_NONE;
     }
-    return appended ? TIER1_EMIT_OK : TIER1_EMIT_MEMORY;
 }
 
-static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, const Tier1EmitCfgRows* solved, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
-                                             uint32_t* error_node, bool* rows_hold)
+static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted, uint32_t* error_node)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
@@ -4547,9 +4140,6 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
     const uint64_t row_count = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
     emitted->entry_rows = ok && certify && call_rows ? ir_allocate(output, row_count, 4, &ok) : 0;
     uint32_t* exit_rows = ok && call_rows ? ir_allocate(scratch, row_count, 4, &ok) : 0;
-    // The rows each block took at its entry, which tier1_emit_cfg_rows_hold checks against its predecessors' exits.
-    uint32_t* entry_rows = emitted->entry_rows != 0 ? emitted->entry_rows : ok && call_rows && solved != 0 ? ir_allocate(scratch, row_count, 4, &ok) : 0;
-    *rows_hold = true;
     emitted->dropped = ok && certify ? ir_allocate(output, (uint64_t)count + 1, 1, &ok) : 0;
     emitted->row_placements = ok && certify && function->row_count != 0 ? ir_allocate(output, (uint64_t)count + 1, sizeof(Tier1RowPlacement), &ok) : 0;
     transitions.offsets = ok ? ir_allocate(scratch, (uint64_t)input->position_count + 2, 4, &ok) : 0;
@@ -4778,19 +4368,16 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         }
         const uint32_t first = b < added ? 0 : function->block_offsets[b - added];
         const uint32_t end = b < added ? 0 : function->block_offsets[b - added + 1];
-        // No load is owed at entry. The private call-save rows hold what every path into the block leaves in them
-        // (#2610): `solved`, tier1_emit_cfg_row_solution's, which tier1_emit_cfg_rows_hold checks on every edge once
-        // every block is written; or without, the sole predecessor's where it is already emitted (#1270), or at a join the
-        // meet of the predecessors' where all are (tier1_emit_cfg_join_rows). A carried-in name cannot be defined here.
-        // Edge moves use allocation slots, not call-save rows. With certify, publish these untrusted extra homes; each is
-        // proved from every predecessor's actual records, not from this carry.
+        // No load is owed at entry. Carry private call-save rows from the predecessors already emitted: the sole
+        // predecessor's (#1270), or at a join whose predecessors all come earlier in layout the owner every one leaves
+        // in each row (#2610, tier1_emit_cfg_join_rows). A block with a predecessor later in layout (a loop's back edge)
+        // starts unknown, so a loop cannot carry an earlier incarnation of a name. A carried-in name cannot be defined in
+        // a sole predecessor's successor: that block would then dominate its own predecessor; a join drops the rows of
+        // the values it defines. Edge moves use allocation slots, not call-save rows. With certify, publish these
+        // untrusted extra homes; each is proved from every predecessor's actual records, not from this carry.
         Tier1EmitSaves saves;
         tier1_emit_saves_reset(&saves);
-        if (exit_rows != 0 && solved != 0)
-        {
-            memcpy(saves.rows, solved->entries + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, sizeof(saves.rows));
-        }
-        else if (exit_rows != 0 && only < b)
+        if (exit_rows != 0 && only < b)
         {
             memcpy(saves.rows, exit_rows + (uint64_t)only * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, sizeof(saves.rows));
         }
@@ -4798,9 +4385,9 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         {
             tier1_emit_cfg_join_rows(emitted, b, exit_rows, saves.rows);
         }
-        if (entry_rows != 0)
+        if (emitted->entry_rows != 0)
         {
-            memcpy(entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
+            memcpy(emitted->entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
         }
         for (uint32_t node = first; error == TIER1_EMIT_OK && node < end; node += 1)
         {
@@ -4824,14 +4411,6 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
                 error = repaid != 0 ? tier1_emit_repay(emitted, &saves, repaid, use, &buffer) : error;
             }
             error = error == TIER1_EMIT_OK ? tier1_emit_phase(&emitted->prepared, &view, &emitted->frame, &transitions, use, &buffer, emitted) : error;
-            // The saves the solution hoisted into the block's end (#2610, tier1_emit_cfg_rows_hoist), each into its
-            // register's row where the row doesn't hold its value already, as a call's (tier1_emit_call_save), after the
-            // last node's use phase, before its records: the value is in its register there, any owed load of it taken
-            // back above. One whose value isn't there stores nothing, and the edge check finds its row.
-            if (solved != 0 && node + 1 == end && !leaves && solved->hoists[b] != 0)
-            {
-                error = error == TIER1_EMIT_OK ? tier1_emit_cfg_hoisted(emitted, &transitions, &saves, solved->hoists[b], solved->hoist_owners + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, use, &buffer) : error;
-            }
             // A definition writes its interval's first register; a parameter and a phi are where the entry state put
             // them.
             if (error == TIER1_EMIT_OK && v != BUSTER_TIER1_CFG_NONE && selected)
@@ -5237,8 +4816,6 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
             memcpy(exit_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
         }
     }
-    // The rows the blocks assumed at their entries, checked against what their predecessors left (#2610).
-    *rows_hold = error != TIER1_EMIT_OK || solved == 0 || exit_rows == 0 || tier1_emit_cfg_rows_hold(input, entry_rows, exit_rows);
     // The pending jumps' targets, now that every block and stub has its first record, and the labels'.
     for (uint32_t k = 0; error == TIER1_EMIT_OK && k < pending; k += 1)
     {
@@ -5953,7 +5530,6 @@ static void tier1_emit_cfg_vector_constraints(const Tier1SelectPlan* plan, const
 // straight-line path compiles as it did without it.
 static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* emitted, uint32_t* error_node)
 {
-    Tier1EmitSavePositions positions = { 0 };
     emitted->general = true;
     // A target without AVX512VL (#1281) has no EVEX form of a 16- or 32-byte vector: its moves, spills and kernels take
     // VEX ones, and machine rows their roles below xmm16.
@@ -5998,11 +5574,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     }
     if (error == TIER1_EMIT_OK)
     {
-        // The calls' definition phases and each fixed register's sequences' (tier1_emit_save_positions), which the rows'
-        // solution reads too (#2610): kept past the saves.
-        const uint32_t base = 2 * (emitted->cfg_input.block_count - plan->function->block_count);
-        error = tier1_emit_save_positions(plan, emitted->prepared.call_save_columns, base, emitted->prepared.call_count, emitted->fixed_count, scratch, &positions) ? TIER1_EMIT_OK : TIER1_EMIT_MEMORY;
-        error = error == TIER1_EMIT_OK ? tier1_emit_cfg_saves(plan, scratch, &positions, emitted) : error;
+        error = tier1_emit_cfg_saves(plan, scratch, emitted);
     }
     if (error == TIER1_EMIT_OK)
     {
@@ -6011,29 +5583,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     }
     if (error == TIER1_EMIT_OK)
     {
-        // The call-save rows each block starts with, and the saves loops' entering edges take (#2610), solved before the
-        // records are written. Where an edge leaves a row other than its successor assumed, which the solution's model of
-        // the calls' saves can't rule out, the records are written again without them, from the same state, as the arenas
-        // and the result held it.
-        bool ok = true;
-        const bool candidate = emitted->prepared.call_save_mask != 0;
-        Tier1EmitCfgRows solved = { 0 };
-        // A CFG without a call on or past a cycle takes the records' own carry (tier1_emit_cfg_row_solution's `rows`).
-        bool rows = false;
-        ok = ok && (!candidate || tier1_emit_cfg_row_solution(plan, emitted, &positions, scratch, &solved, &rows));
-        error = ok ? error : TIER1_EMIT_MEMORY;
-        const Tier1EmitResult before = *emitted;
-        const uint64_t output_mark = output->length;
-        const uint64_t scratch_mark = scratch->length;
-        bool rows_hold = true;
-        error = error == TIER1_EMIT_OK ? tier1_emit_cfg_records(plan, allowed_forms, options->certify || options->sources, options->sources, rows ? &solved : 0, output, scratch, emitted, error_node, &rows_hold) : error;
-        if (error == TIER1_EMIT_OK && !rows_hold)
-        {
-            arena_pop_to(output, output_mark);
-            arena_pop_to(scratch, scratch_mark);
-            *emitted = before;
-            error = tier1_emit_cfg_records(plan, allowed_forms, options->certify || options->sources, options->sources, 0, output, scratch, emitted, error_node, &rows_hold);
-        }
+        error = tier1_emit_cfg_records(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node);
     }
     return error;
 }
