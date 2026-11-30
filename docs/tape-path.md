@@ -192,6 +192,19 @@ the first build showed for the identifier table on the 9700X. With these the tab
 235 became two, a compile has about 920 page faults, and the kernel's share is 5.1 M cycles where the direct path's
 is 7.2 M.
 
+**When there is no huge page to give.** A span that asks for huge pages (`MADV_HUGEPAGE`) makes its fault wait
+while the kernel tries to free one, and on a machine whose memory is in pieces that fails after the wait. The 9700X
+at one hour of 2026-11-30 had 51 GB of its 64 in the page cache and one free 2 MB block: the compile spent 10.6 M
+cycles in the kernel, with 1,312 faults and the kernel's compaction at the top of its profile, 13.7 ms in all; twenty
+minutes later it was at 5.1 M again. Where the system gives every mapping huge pages (`always`), a span that asks
+for nothing takes one when one is at hand and a base page at once when none is. So there a huge span is mapped
+afresh, without the reservation's `MADV_NOHUGEPAGE`, and asks for nothing (`tape_huge_way`: one read of the
+system's mode a compile); elsewhere it asks, since it would get none otherwise. With huge pages at hand the two
+ways read alike (926 faults, 5.0 M). With none at all and no wait, which is the worst the new way can meet, a
+compile is 13.0 ms: 2,729 faults, 7.4 M in the kernel, and 1.4 M more in user mode for the addresses that now miss
+the TLB. (That is a bound, taken with huge pages off for the process: the machine was not found with its memory in
+pieces again while the change waited, three tries, so the new way itself has no reading in that state.)
+
 **The headers.** 158 files, 712,197 bytes: open, read and close 124.2 µs (0.79 µs a file); open, fstat, mmap, munmap
 and close 320.1 µs. A header is read, not mapped.
 

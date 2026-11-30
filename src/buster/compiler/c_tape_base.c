@@ -20,12 +20,14 @@
 #ifndef BUSTER_C_TAPE_BASE_C
 #define BUSTER_C_TAPE_BASE_C
 
+#include <fcntl.h>
 #include <immintrin.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
@@ -384,7 +386,55 @@ struct TapeArena
     uint64_t size;
     uint64_t used;
     bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
+    uint8_t huge_way;      // how a span of huge pages is asked for (tape_huge_way)
 };
+
+// How a span is given huge pages. A span that asks (MADV_HUGEPAGE) makes each of its faults wait while the kernel
+// tries to free a huge page when it has none at hand, and on a machine whose memory is in pieces that fails after
+// the wait: the 9700X on 2026-11-30, 51 GB of its 64 in the page cache and one free 2 MB block, spent 10.6 M cycles
+// in the kernel on a compile of sqlite3.c that has 5.1 M, and faulted the spans in as base pages after all. Where
+// the system gives every mapping huge pages (`always`), a span that asks for nothing gets one when one is at hand
+// and base pages at once when none is, so there the span is mapped afresh, without the reservation's
+// MADV_NOHUGEPAGE, and asks for nothing. Elsewhere it asks: without that it would get none.
+#define BUSTER_TAPE_HUGE_NONE 0u   // no huge pages
+#define BUSTER_TAPE_HUGE_ASK 1u    // MADV_HUGEPAGE
+#define BUSTER_TAPE_HUGE_PLAIN 2u  // a mapping of its own, as the system gives every mapping
+
+// A test's: the way every compile takes whatever the system's mode, or 0 for the system's.
+static uint8_t tape_huge_way_forced;
+
+static uint8_t tape_huge_way(void)
+{
+    uint8_t way = tape_huge_way_forced;
+    if (way == BUSTER_TAPE_HUGE_NONE)
+    {
+        char text[16] = { 0 };
+        const int fd = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC);
+        const ssize_t got = fd >= 0 ? read(fd, text, sizeof(text) - 1u) : -1;
+        if (fd >= 0)
+        {
+            (void)close(fd);
+        }
+        way = got >= 8 && memcmp(text, "[always]", 8) == 0 ? BUSTER_TAPE_HUGE_PLAIN : BUSTER_TAPE_HUGE_ASK;
+    }
+    return way;
+}
+
+// The span at `start` (in a mapping the path made, not yet written) given huge pages the given way. False when the
+// kernel refuses the span's own mapping: the span is not to be used then.
+static bool tape_huge_span(void* start, uint64_t bytes, uint8_t way)
+{
+    bool ok = true;
+    if (way == BUSTER_TAPE_HUGE_ASK)
+    {
+        (void)madvise(start, bytes, MADV_HUGEPAGE);
+    }
+    else if (way == BUSTER_TAPE_HUGE_PLAIN)
+    {
+        ok = mmap(start, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == start;
+    }
+    return ok;
+}
 
 #define BUSTER_TAPE_HUGE_PAGE (UINT64_C(1) << 21)
 
@@ -398,6 +448,7 @@ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
     arena->size = ok ? bytes : 0;
     arena->used = 0;
     arena->huge = false;
+    arena->huge_way = BUSTER_TAPE_HUGE_NONE;
     if (ok)
     {
         (void)madvise(base, bytes, MADV_NOHUGEPAGE);
@@ -442,9 +493,9 @@ static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
     {
         result = arena->base + arena->used + padding;
         arena->used += padding + rounded;
-        if (arena->huge)
+        if (arena->huge && !tape_huge_span(result, rounded, arena->huge_way))
         {
-            (void)madvise(result, rounded, MADV_HUGEPAGE);
+            result = NULL;
         }
     }
     return result;
