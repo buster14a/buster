@@ -2639,6 +2639,8 @@ struct CheckInputReader
     uint8_t constant_names;
     uint32_t constant_named;
     uint32_t constant_missing;
+    // Uncorrected name reports, indexed by token on the first failed constant lookup.
+    uint32_t* undeclared_report_counts;
     // Where the next constant reading records its failure's evidence (#1447, CheckConstantFailure), which that reading
     // takes and clears as it does constant_names: a declarator's constant reports its error in clang's words
     // (check_input_constant_failure_report).
@@ -3593,11 +3595,42 @@ static void check_input_report(CheckInputReader* reader, uint32_t token, CheckIn
                           reader->parser->tokens.kinds != NULL && reader->parser->tree.roles != NULL &&
                           reader->parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND ? token + 1u : 0,
         };
+        if (message == CHECK_INPUT_UNDECLARED && reader->undeclared_report_counts != NULL && token < input->token_count)
+        {
+            reader->undeclared_report_counts[token] += 1;
+        }
     }
     else
     {
         input->resource = true;
     }
+}
+
+static void check_input_forget_report(CheckInputReader* reader, const CheckInputReport* report)
+{
+    if (reader->undeclared_report_counts != NULL && report->message == CHECK_INPUT_UNDECLARED && report->token < reader->output->token_count)
+    {
+        reader->undeclared_report_counts[report->token] -= 1;
+    }
+}
+
+// Speculative reads discard only their own suffixes. Moving a report between the lists does not change its count.
+static void check_input_discard_reports(CheckInputReader* reader, uint32_t reports, uint32_t recovered)
+{
+    CheckInput* input = reader->output;
+    if (reader->undeclared_report_counts != NULL)
+    {
+        for (uint32_t r = reports; r < input->report_count; r += 1)
+        {
+            check_input_forget_report(reader, input->reports + r);
+        }
+        for (uint32_t r = recovered; r < input->recovered_count; r += 1)
+        {
+            check_input_forget_report(reader, input->recovered_reports + r);
+        }
+    }
+    input->report_count = reports;
+    input->recovered_count = recovered;
 }
 
 // check_input_report of a message that reads `detail` (CheckInputReport.detail), at an attribute's first token. It is

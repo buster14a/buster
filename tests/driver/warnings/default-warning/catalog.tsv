@@ -253,6 +253,11 @@ incomplete-call-arguments-gnu23	incomplete-call-arguments.c	0	12	11	-	-std=gnu23
 incomplete-fixed-argument-admission	incomplete-call-admission.c	0	1	1	-	-	incomplete fixed argument through object compilation
 incomplete-variadic-argument-admission	incomplete-variadic-admission.c	0	1	1	-	-std=gnu23	incomplete variadic argument through object compilation in GNU23
 complete-function-types	complete-function-types.c	0	0	0	-	-	complete by-value types and pointers to incomplete types
+# Unbound direct callees use ordinary lookup in C23 and implicit declarations in earlier modes (#1447).
+typeof-missing-callees-gnu23	typeof-missing-callees.c	0	9	0	-	-std=gnu23	undeclared callees in file and block type queries
+typeof-missing-callees-gnu17	typeof-missing-callees.c	0	8	0	-	-	implicit function declarations and undeclared values in GNU17 queries
+typeof-missing-candidate-gnu23	typeof-callee-recovery.c	0	3	1	-	-std=gnu23	typo correction and later errors in GNU23
+typeof-declared-callees	typeof-declared-callees.c	0	0	0	-	-std=gnu23	declared calls in unevaluated type queries
 # An object left an array of unknown bound by its tentative definitions (#2238): clang's
 # -Wtentative-definition-array once per object, at its last tentative definition, in the order of its first one,
 # before the unit's unused warnings; none for a defined or completed one, an extern one, or under the pragma.

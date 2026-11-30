@@ -1317,6 +1317,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "constant_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_named", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_missing", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "undeclared_report_counts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "constant_failure", CHECK_ATTESTED_FIELD_TRANSIENT },
 };
 

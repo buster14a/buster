@@ -5891,6 +5891,11 @@ before conversion, or the value type for default-promoted arguments. Type
 spelling retains the applicable typedef and qualifiers. Forward-declaration
 notes use the diagnostic pass's shared tag table.
 
+An unbound direct callee in a declaration's `typeof` operand goes through
+ordinary name lookup in C23. Earlier modes still use the implicit-function
+path. Where name lookup invalidates a type query, the existing declaration
+recovery retains the binding so later uses do not issue follow-on errors.
+
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
 the source, where the common warnings publish it at the `=`. So does a

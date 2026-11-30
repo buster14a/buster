@@ -1051,6 +1051,10 @@ static void check_input_statement_dropped(CheckInputReader* reader)
         {
             const CheckInputReport report = input->recovered_reports[r];
             const bool dropped = report.dropped_name != 0 && report.dropped_name <= count && undeclared[report.dropped_name - 1] != 0;
+            if (dropped)
+            {
+                check_input_forget_report(reader, &report);
+            }
             pending -= dropped && r < reader->recovered_pending ? 1 : 0;
             input->recovered_reports[kept] = report;
             kept += dropped ? 0 : 1;
@@ -3235,8 +3239,7 @@ static bool check_input_fallthrough_read(CheckInputReader* reader, uint32_t firs
     TypeId unused = 0;
     const bool valid = bytes != NULL && check_input_constant_read_nodes(reader, first, end, false, true, false, value, &unused, NULL, failure, nodes);
     reader->source_warning_keys = keys;
-    input->report_count = reports;
-    input->recovered_count = recovered;
+    check_input_discard_reports(reader, reports, recovered);
     input->kr_diagnostic_count = kr_diagnostics;
     reader->warning_events.count = events;
     reader->warning_events.note_count = notes;
