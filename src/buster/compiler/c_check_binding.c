@@ -570,7 +570,8 @@ static void check_input_binding_undeclared(CheckInputReader* reader, uint32_t to
 {
     CheckInput* output = reader->output;
     // A bound read only by the constant evaluator has already reported the failed lookup.
-    const bool reported = reader->ignored[token] && reader->undeclared_report_counts != NULL && reader->undeclared_report_counts[token] != 0;
+    const bool reported = reader->undeclared_report_counts != NULL && reader->ignored != NULL &&
+                          reader->undeclared_report_counts[token] != 0 && reader->ignored[token];
     if (!reported)
     {
         const uint32_t before = output->report_count;

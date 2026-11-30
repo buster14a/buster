@@ -4160,7 +4160,7 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             else
             {
                 input->values[index] = check_constant_void_statement(input, first);
-                for (uint32_t child = array_bound && declaration ? first : BUSTER_CHECK_NONE;
+                for (uint32_t child = array_bound && declaration && reader->initializers != NULL ? first : BUSTER_CHECK_NONE;
                      child != BUSTER_CHECK_NONE; child = input->next_value[child - input->first])
                 {
                     if (reader->initializers[child] == 1 && !check_action_discard_evaluable(reader->types, &input->values[child - input->first]))
@@ -4189,7 +4189,8 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 {
                     // In an array bound, retaining the last statement's value still requires evaluating the preceding
                     // statements. A local initialized from a runtime value makes the bound variable.
-                    if (array_bound && !check_action_discard_evaluable(reader->types, &selected))
+                    if (array_bound && ((selected.flags & BUSTER_CHECK_DISCARDED_UNEVALUABLE) != 0 ||
+                                        !check_action_discard_evaluable(reader->types, &selected)))
                     {
                         effects |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
                     }
