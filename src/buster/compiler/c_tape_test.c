@@ -429,12 +429,18 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
     return c_tape_compile(&request, window_tokens, segment_tokens);
 }
 
-// The window sizes every case is compiled at beside the path's own: {new tokens a refill, raw tokens a segment}.
+// The window sizes every case is compiled at beside the path's own: {new tokens a refill, raw tokens a segment},
+// and the way each of those compiles takes its huge pages (the first two whatever the system's mode: a span that
+// asks, a span mapped afresh that asks for nothing).
 static const uint32_t tape_test_windows[][2] = {
     { 1, 1 },
     { 7, 3 },
     { 64, 5 },
 };
+
+static const uint8_t tape_test_huge_ways[] = { BUSTER_TAPE_HUGE_ASK, BUSTER_TAPE_HUGE_PLAIN, BUSTER_TAPE_HUGE_NONE };
+
+_Static_assert(sizeof(tape_test_huge_ways) == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]), "a way for each window size");
 
 // A source compiled at each window size: every object the same bytes as the first's, which is returned (the caller
 // frees it), or NULL with a message printed.
@@ -458,7 +464,9 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name, 
     for (uint32_t w = 0; w < sizeof(tape_test_windows) / sizeof(tape_test_windows[0]) && object != NULL; w += 1)
     {
         uint64_t other_size = 0;
+        tape_huge_way_forced = tape_test_huge_ways[w];
         const int other_status = tape_test_compile(paths, tape_test_windows[w][0], tape_test_windows[w][1], &bail);
+        tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
         uint8_t* const other = other_status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
         if (other == NULL || other_size != *size || memcmp(other, object, (size_t)other_size) != 0)
         {
@@ -630,19 +638,23 @@ int run_c_tape_tests(int argc, char** argv)
             int64_t expected = 0;
             const uint64_t length = tape_test_generate(text, capacity, arguments[a], &expected);
             uint64_t size = 0;
-            // (The windows of one token would take a minute for this unit; the cases above cover them.)
+            // (The windows of one token would take a minute for this unit; the cases above cover them. The unit is
+            // large enough for its tables' spans to be of huge pages: once the way that asks, once the other.)
             const char* bail = NULL;
             uint8_t* object = NULL;
+            tape_huge_way_forced = BUSTER_TAPE_HUGE_ASK;
             if (tape_test_write(paths.source, text, length) && tape_test_compile(&paths, 0, 0, &bail) == 0)
             {
                 object = tape_test_read(paths.object, &size);
             }
             uint64_t other_size = 0;
+            tape_huge_way_forced = BUSTER_TAPE_HUGE_PLAIN;
             uint8_t* const other = object != NULL && tape_test_compile(&paths, 333, 47, &bail) == 0 ? tape_test_read(paths.object, &other_size) : NULL;
+            tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
             const bool same = other != NULL && other_size == size && memcmp(other, object, (size_t)size) == 0;
             if (!same)
             {
-                fprintf(stderr, "test-tape: the generated unit: %s\n", object == NULL ? (bail != NULL ? bail : "it did not compile") : "its object depends on the windows' size");
+                fprintf(stderr, "test-tape: the generated unit: %s\n", object == NULL ? (bail != NULL ? bail : "it did not compile") : "its object depends on the windows' size or on how its spans get their pages");
             }
             const bool passed = same && tape_test_call(object, size, "the generated unit", arguments[a], expected);
             free(other);

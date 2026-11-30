@@ -74,6 +74,66 @@
           "}\n",
     },
     {
+        .name = "32-bit conditionals whose register keeps an upper half, widened",
+        .argument = 1000003,
+        .expected = INT64_C(884553818),
+        .source =
+          "static long wide(long u, long v)\n"
+          "{\n"
+          "    return u * 3 - v;\n"
+          "}\n"
+          "/* The second arm a long narrowed, already in the result's register. */\n"
+          "static long stored(long a, long b, int k)\n"
+          "{\n"
+          "    long y = (k == 12345 ? (unsigned)-46 : (unsigned)wide(a, b));\n"
+          "    return y;\n"
+          "}\n"
+          "/* The first arm a negative constant, the result 32 bits. */\n"
+          "static long negative_first(int k, unsigned u)\n"
+          "{\n"
+          "    long y = k == -9 ? -46 : u;\n"
+          "    return y;\n"
+          "}\n"
+          "static unsigned long int_result(int k, int i)\n"
+          "{\n"
+          "    return (unsigned long)(unsigned)(k == -9 ? -1 : i);\n"
+          "}\n"
+          "static long int_second(long a, long b, int k)\n"
+          "{\n"
+          "    return (long)(unsigned long)(unsigned)(k == -9 ? 5 : (int)wide(a, b));\n"
+          "}\n"
+          "static long narrowed_sum(long a, long b, int k, unsigned u)\n"
+          "{\n"
+          "    long y = k == -9 ? u : (unsigned)(a + b);\n"
+          "    return y;\n"
+          "}\n"
+          "static long compared(int k, unsigned u)\n"
+          "{\n"
+          "    return (k == -9 ? -46 : u) > 4000000000L;\n"
+          "}\n"
+          "static long both_calls(long a, long b, int k)\n"
+          "{\n"
+          "    long y = 0;\n"
+          "    y = k == -9 ? (unsigned)wide(a, b) : (unsigned)wide(b, a);\n"
+          "    return y * 2;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long r = 0;\n"
+          "    r = r * 31 + (unsigned long)stored(-x, -13, -9);\n"
+          "    r = r * 31 + (unsigned long)stored(x, 5, 12345);\n"
+          "    r = r * 31 + (unsigned long)negative_first(-9, (unsigned)x);\n"
+          "    r = r * 31 + (unsigned long)negative_first(4, 3000000000u + (unsigned)x);\n"
+          "    r = r * 31 + int_result(-9, (int)x);\n"
+          "    r = r * 31 + int_result(3, (int)-x);\n"
+          "    r = r * 31 + (unsigned long)int_second(-x, x, 3);\n"
+          "    r = r * 31 + (unsigned long)narrowed_sum(-2 * x, x / 2, 4, 0);\n"
+          "    r = r * 31 + (unsigned long)compared(-9, 1);\n"
+          "    r = r * 31 + (unsigned long)both_calls(x, -x, 3);\n"
+          "    return (long)(r % 1000000007ul);\n"
+          "}\n",
+    },
+    {
         .name = "while loop",
         .argument = 27,
         .expected = INT64_C(111),

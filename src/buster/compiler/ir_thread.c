@@ -137,8 +137,10 @@ struct IrThreadWork
     uint32_t* targets;
     // Per threaded block: how many predecessors still reach it.
     uint32_t* remaining;
-    // After reachability, reuse the CFG successor slots for the first phi's pair positions on indexed edges.
+    // After reachability, reuse the CFG successor slots for the first phi's pair positions on indexed edges: a copy of
+    // them where the graph is borrowed (`borrowed`, ir_thread_graph's), which its owner reads again.
     uint32_t* input_positions;
+    bool borrowed;
     // Only joins with several indexed phis need values in addition to those positions.
     uint32_t** other_inputs;
     uint32_t block_count;
@@ -475,13 +477,21 @@ static bool ir_thread_index(IrThreadWork* work, uint32_t block, Arena* scratch)
             work->other_inputs[block] = ir_allocate(scratch, (uint64_t)(phis - 1) * width, sizeof(uint32_t), &ok);
         }
     }
+    if (ok && work->input_positions == NULL && work->borrowed)
+    {
+        work->input_positions = ir_allocate_written(scratch, work->cfg.edge_count, 4, &ok);
+        if (ok && work->cfg.edge_count != 0)
+        {
+            memcpy(work->input_positions, work->cfg.successors, (uint64_t)work->cfg.edge_count * 4);
+        }
+    }
     if (ok)
     {
         if (work->input_positions == NULL)
         {
             work->input_positions = work->cfg.successors;
-            work->cfg.successors = NULL;
         }
+        work->cfg.successors = NULL;
         for (uint32_t i = 0; i < phis; i += 1)
         {
             const uint32_t* pairs = f->extra + f->a[first + i];
@@ -1421,7 +1431,8 @@ static IrError ir_thread_rewrite(const IrThreadWork* work, Arena* output, Arena*
 
 // One round over `function`: its candidates threaded where their predecessors allow it. `changed` says whether anything
 // was; `result` is the rewritten function then, else `function` itself.
-static IrCheck ir_thread_round(const IrFunction* function, Arena* output, Arena* scratch, IrThreadResult* totals, IrFunction* result, bool* changed, uint32_t* deferred)
+// With `graph`, the function's verified CFG (ir_verify_retained's), which the round borrows rather than builds.
+static IrCheck ir_thread_round(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrThreadResult* totals, IrFunction* result, bool* changed, uint32_t* deferred)
 {
     const uint64_t sm = scratch->length;
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
@@ -1455,7 +1466,15 @@ static IrCheck ir_thread_round(const IrFunction* function, Arena* output, Arena*
     }
     if (candidate)
     {
-        check.error = ir_cfg_validated(function, scratch, scratch, &work.cfg);
+        work.borrowed = graph != 0;
+        if (graph != 0)
+        {
+            work.cfg = *graph;
+        }
+        else
+        {
+            check.error = ir_cfg_validated(function, scratch, scratch, &work.cfg);
+        }
         bool ok = check.error == IR_OK;
         work.reachable = ir_allocate(scratch, blocks, 1, &ok);
         work.labeled = ir_allocate(scratch, blocks, 1, &ok);
@@ -1559,7 +1578,8 @@ static IrCheck ir_thread_round(const IrFunction* function, Arena* output, Arena*
 // The function's truth values' blocks threaded (#2554), in up to BUSTER_IR_THREAD_ROUNDS rounds. The caller supplies
 // verified SSA before use lists or a verified-analysis revision exist, and runs the optimizer afterwards, which verifies
 // the result. `result->function` borrows the input's tables where nothing was threaded.
-static IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scratch, IrThreadResult* result)
+// ir_thread's, with the function's verified CFG (`graph`, or null), which the first round borrows (#1379).
+static IrCheck ir_thread_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrThreadResult* result)
 {
     const uint64_t om = output->length;
     IrCheck check = ir_check(output != scratch ? IR_OK : IR_ERROR_STRUCTURE, BUSTER_IR_NONE, 0);
@@ -1570,7 +1590,7 @@ static IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scrat
     for (uint32_t round = 0; check.error == IR_OK && changed && deferred != 0 && round < BUSTER_IR_THREAD_ROUNDS; round += 1)
     {
         IrFunction next = { 0 };
-        check = ir_thread_round(&totals.function, output, scratch, &totals, &next, &changed, &deferred);
+        check = ir_thread_round(&totals.function, round == 0 ? graph : 0, output, scratch, &totals, &next, &changed, &deferred);
         totals.attempts += 1;
         if (check.error == IR_OK && changed)
         {
@@ -1587,6 +1607,11 @@ static IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scrat
         arena_pop_to(output, om);
     }
     return check;
+}
+
+static __attribute__((unused)) IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scratch, IrThreadResult* result)
+{
+    return ir_thread_graph(function, 0, output, scratch, result);
 }
 
 #endif

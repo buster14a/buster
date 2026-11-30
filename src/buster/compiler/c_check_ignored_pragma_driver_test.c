@@ -100,9 +100,11 @@ static void check_test_driver_pragma_execution(CheckTest* test, const char* exec
         char* run[] = { binary, NULL };
         check_test_expect(test, compiled && check_test_driver_spawn(run, &text) == 0, "ignored pragmas preserve native serial execution");
         free(text);
-        text = NULL;
-        unlink(preprocessed);
-        char* preprocess[] = { (char*)executable, "-E", "-P", "-Werror=unknown-pragmas", source, "-o", preprocessed, scalar != 0 ? "--scalar" : NULL, NULL };
+    }
+    if (written)
+    {
+        char* text = NULL;
+        char* preprocess[] = { (char*)executable, "-E", "-P", "-Werror=unknown-pragmas", source, "-o", preprocessed, NULL };
         const int status = check_test_driver_spawn(preprocess, &text);
         free(text);
         char captured[4096] = { 0 };

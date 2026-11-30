@@ -34,7 +34,8 @@
 //    that a phi takes, to the first register of the phi, or of the next phi along, that has one before it. A range of a
 //    loop's body laid out before its header, with no anchor, takes the hint of its phi's at the header, back to the first
 //    range of another value before it (tier1_cfg_body_hints, #2784), and a phi's first range there that the chain leaves
-//    unhinted takes an operand's register at the loop's entry (#2834). Each value then stays where control from its
+//    unhinted takes an operand's register at the loop's entry (#2834), from the block that dominates the loop where that
+//    is a predecessor (#3479). Each value then stays where control from its
 //    definition brings it, and an edge moves what its own source block changed. A range live out of its block names the
 //    range whose opening is the value's place at its first successor's entry, where that one comes first (#2774): a
 //    value whose place there is its slot is the first the allocator evicts.
@@ -1188,7 +1189,7 @@ static bool tier1_cfg_dominates(const Dominators* tree, uint32_t shift, uint32_t
 }
 
 // Each block's anchor and chosen predecessor (#2553), from dominators.c's tree, which `scratch` holds until they are read,
-// with its temporaries on `output`; both arenas end as they began, but for the caller's two columns. False where the
+// with its temporaries on `output`; both arenas end as they began, but for the caller's columns. False where the
 // analysis fails.
 // - The chosen predecessor, by its index among the block's, is the one whose exit its phis take their operands' places
 //   from: one laid out before the block that the block dominates (a loop's latch, whose back edge runs every
@@ -1201,7 +1202,9 @@ static bool tier1_cfg_dominates(const Dominators* tree, uint32_t shift, uint32_t
 //   loop's handlers' join does, whose own conventions (`siblings`, `firsts`) take them. A value live into a block is live
 //   out of each of its predecessors, and out of its immediate dominator, unless the block is its definition's: the values
 //   a block takes from its anchor's exit are there at once, each in its own place.
-static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* scratch, uint32_t* anchors, uint32_t* chosen)
+// - With `entries`, the index of the predecessor that is the block's immediate dominator, where it is laid out before the
+//   block, or none: a loop's entry from the block that dominates it, whatever the chosen predecessor (#3479).
+static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* scratch, uint32_t* anchors, uint32_t* chosen, uint32_t* entries)
 {
     const uint64_t mark = scratch->length;
     const DominatorCfg graph = {
@@ -1240,6 +1243,10 @@ static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* 
             nearest = earlier && closer ? j : nearest;
         }
         chosen[b] = latch != BUSTER_TIER1_CFG_NONE ? latch : anchored != BUSTER_TIER1_CFG_NONE ? anchored : nearest;
+        if (entries != 0)
+        {
+            entries[b] = anchored;
+        }
         anchors[b] = latch != BUSTER_TIER1_CFG_NONE ? input->predecessors[input->predecessor_offsets[b] + latch] : anchors[b];
     }
     arena_pop_to(scratch, mark);
@@ -1487,14 +1494,21 @@ static void tier1_cfg_definition_hints(const Tier1CfgInput* input, const uint8_t
 // in its own (tier1_allocate_scan_uses).
 //
 // Where the chain reaches no such range (#2834), a phi's first range in layout takes an operand's register at the exit
-// of a predecessor of the phi's block, the nearest in layout that ends before the range: the loop's entry, where the
-// value comes in. patterns_gsub's latch, whose join's ranges are their values' first, is laid out between the body and
-// the header, so that the chain led back to the body's own range, which then took the lowest free register and swapped
-// two values with the header's on every iteration. The value's later ranges keep its own last place: a phi of
-// sqlite3VdbeExec's opcode loop that rested in its slot through the handlers took its entry's register in each of them
-// instead, and the dispatch, short of one, stored the step counter on every opcode. A recipe's exit without a register
-// names no place (tier1_allocation_valued_hint).
-static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* offsets, Tier1CfgPieces* pieces)
+// of a predecessor of the phi's block that ends before the range: the loop's entry, where the value comes in.
+// patterns_gsub's latch, whose join's ranges are their values' first, is laid out between the body and the header, so
+// that the chain led back to the body's own range, which then took the lowest free register and swapped two values
+// with the header's on every iteration. The value's later ranges keep its own last place: a phi of sqlite3VdbeExec's
+// opcode loop that rested in its slot through the handlers took its entry's register in each of them instead, and the
+// dispatch, short of one, stored the step counter on every opcode. A recipe's exit without a register names no place
+// (tier1_allocation_valued_hint).
+//
+// The predecessor is the block's immediate dominator where that is one (`entries`, #3479), else the nearest in layout.
+// A vectorized loop's scalar remainder is entered both from the trip test, which dominates it and which a short call
+// takes straight to the header, and from the vector loop's exit, laid out nearer. The nearest gave the header the
+// vector exit's registers, and the short call's edge, critical from a block with two successors, moved its values in
+// a block of its own: `jb header` became `jae vector; mov ...; jmp header`, a cycle at n = 1 to 3. The vector exit has
+// one successor, so that its moves, where it needs them, run at its end, once a call, after the vector loop.
+static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* entries, const uint32_t* offsets, Tier1CfgPieces* pieces)
 {
     for (uint32_t v = 0; v < input->value_count; v += 1)
     {
@@ -1526,6 +1540,7 @@ static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* off
             const uint32_t first = offsets[v];
             const bool open = first != offsets[v + 1] && pieces->starts[first] < input->definitions[v] && pieces->hint_intervals[first] == BUSTER_TIER1_CFG_NONE && pieces->hints[first] == v;
             uint32_t nearest = BUSTER_TIER1_CFG_NONE;
+            uint32_t dominating = BUSTER_TIER1_CFG_NONE;
             for (uint32_t j = 0; open && j < degree; j += 1)
             {
                 const uint32_t predecessor = input->predecessors[input->predecessor_offsets[b] + j];
@@ -1534,10 +1549,12 @@ static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* off
                 const uint32_t taken = operand != BUSTER_TIER1_CFG_NONE && operand != v ? tier1_cfg_piece_at(pieces, offsets[operand], offsets[operand + 1], exit) : BUSTER_TIER1_CFG_NONE;
                 const bool fits = taken != BUSTER_TIER1_CFG_NONE && pieces->ends[taken] <= pieces->starts[first] && pieces->classes[taken] == pieces->classes[first];
                 nearest = fits && (nearest == BUSTER_TIER1_CFG_NONE || pieces->ends[taken] > pieces->ends[nearest]) ? taken : nearest;
+                dominating = fits && j == entries[b] ? taken : dominating;
             }
-            if (nearest != BUSTER_TIER1_CFG_NONE)
+            const uint32_t entered = dominating != BUSTER_TIER1_CFG_NONE ? dominating : nearest;
+            if (entered != BUSTER_TIER1_CFG_NONE)
             {
-                pieces->hint_intervals[first] = nearest | BUSTER_TIER1_ALLOCATE_HINT_EXIT;
+                pieces->hint_intervals[first] = entered | BUSTER_TIER1_ALLOCATE_HINT_EXIT;
             }
         }
     }
@@ -2821,10 +2838,11 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         }
         uint32_t* edge_ordinals = 0;
         ready = ready && (input->phi_count == 0 || tier1_cfg_edge_ordinals(input, scratch, &edge_ordinals));
-        // Each block's anchor and chosen predecessor (#2553, tier1_cfg_anchors).
+        // Each block's anchor, chosen predecessor and dominating predecessor (#2553, #3479, tier1_cfg_anchors).
         uint32_t* anchors = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         uint32_t* chosen = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
-        ready = ready && anchors != 0 && chosen != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen);
+        uint32_t* entries = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+        ready = ready && anchors != 0 && chosen != 0 && entries != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, entries);
         // Each phi's hint: its operand from its block's chosen predecessor, or else from its first predecessor.
         uint32_t* phi_hints = ready ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         ready = ready && phi_hints != 0;
@@ -3247,7 +3265,7 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 tier1_cfg_phi_exits(input, chosen, ups, firsts, dispatchers, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_operand_targets(input, phi_hints, ups, phis, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_ties(input, phis, candidate.value_interval_offsets, &pieces);
-                tier1_cfg_body_hints(input, candidate.value_interval_offsets, &pieces);
+                tier1_cfg_body_hints(input, entries, candidate.value_interval_offsets, &pieces);
                 argument_hints = register_hints;
                 candidate.block_starts = input->block_starts;
                 candidate.block_count = input->block_count;

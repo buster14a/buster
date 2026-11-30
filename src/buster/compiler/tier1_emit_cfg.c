@@ -5550,7 +5550,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     // VEX ones, and machine rows their roles below xmm16.
     emitted->prepared.vex = !x86_target_form_allowed(allowed_forms, X86_FORM_VMOVDQA64_X_XM128);
     emitted->prepared.unsigned_dword_memory_forms = tier1_emit_unsigned_dword_memory_forms(allowed_forms);
-    emitted->prepared.unsigned_i64_float_forms = tier1_emit_unsigned_i64_float_forms(allowed_forms);
+    emitted->prepared.unsigned_i64_float_forms = tier1_select_unsigned_qword_forms(allowed_forms);
     emitted->prepared.avx2 = x86_target_form_allowed(allowed_forms, X86_FORM_VPCMPEQD_Y_Y_YM256);
     // A target without AVX (#141's SSE targets) allows no VEX move of an xmm register.
     emitted->prepared.sse = !x86_target_form_allowed(allowed_forms, X86_FORM_VMOVDQU_X_XM128);

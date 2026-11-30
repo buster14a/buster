@@ -7123,11 +7123,8 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* 
         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
         const uint64_t main_offset = BUSTER_TAPE_PAGE;
         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
-        if (!request->avoid_huge_pages)
-        {
-            (void)madvise(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, MADV_HUGEPAGE);
-        }
-        if (main_size != 0)
+        ok = tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, arena->huge_way);
+        if (ok && main_size != 0)
         {
             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
         }

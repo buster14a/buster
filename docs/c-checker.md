@@ -81,9 +81,56 @@ Uninitialized variable declarations warn under `-Wprivate-extern` with the sugge
 `visibility("hidden")` attribute as an attached note; initialized variables
 and functions retain hidden visibility without that warning. The
 warning group, `-Werror`, source pragmas and suppression apply to the note
-with its primary. Later declarations preserve the linked entity's visibility.
-The visibility driver fixtures compare the resulting defined and undefined
-symbols against Clang's ELF output.
+with its primary. The first declaration that applies a visibility, whether an
+attribute, a pragma or `__private_extern__`, gives the linked entity its symbol's
+visibility for later declarations, with one exception (#1447): a definition
+whose declarations disagree about `__private_extern__` follows clang, which reads
+it as each declaration's storage class rather than as an attribute
+(`check_input_visibility_private`, the `BUSTER_CHECK_PRIVATE_*` bits of
+`CheckInput.private_visibility`, which the unit's first `__private_extern__`
+declaration makes, read by `check_program_visibility`). Such a definition is
+hidden when its defining declaration (a function's body, an object's
+initialized declaration, else its last tentative definition) says
+`__private_extern__`, or, for a variable, says no storage class after an earlier
+declaration, a block's too, that did (`__private_extern__ int x; int x = 1;`,
+also with an `extern` declaration between them); hidden then wins over a default
+or protected attribute or pragma and over `-fvisibility=`. Otherwise it takes
+the attributes' and pragmas' visibility alone, else `-fvisibility=`'s: a
+function's plain definition after a `__private_extern__` declaration
+(`__private_extern__ int f(void); int f(void) {...}` defines a default `f`),
+`extern int x = 1;`, and a definition or tentative definition before the
+`__private_extern__` declaration (`int x; __private_extern__ int x;`).
+
+Still unlike clang (the first four exactly as before this exception):
+
+- A symbol the unit only references is hidden when any of its declarations says
+  `__private_extern__`, where clang takes the storage class of the declaration
+  its first emitted reference names: `extern int x; int f(void) { return x; }
+  __private_extern__ int x;` leaves `x` default in clang and hidden here, and so
+  does `__private_extern__ int k; extern int k;` with `k` referenced.
+- Where every declaration says `__private_extern__`, the first-wins rule
+  stays, which lets a visibility attribute win over it: `__private_extern__ int a
+  __attribute__((visibility("default"))) = 1;` is hidden in clang, default here.
+- A default or protected visibility attribute after a `__private_extern__`
+  declaration is a conflicting redeclaration here, an error clang doesn't give
+  (`__private_extern__ int x; int x __attribute__((visibility("protected"))) = 1;`).
+- Code reaches a hidden undefined object through its GOT (`R_X86_64_REX_GOTPCRELX`),
+  with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
+- A `#pragma GCC visibility push` around a redeclaration after the definition
+  still sets the definition's visibility, as it does without
+  `__private_extern__`; clang ignores it (`__private_extern__ int f(void); int
+  f(void) { return 2; }` then a pragma'd `int f(void);` is default in clang,
+  protected here, hidden before this exception).
+- A function whose file-scope declarations are all inline, some saying
+  `__private_extern__`, has an external definition here (`__private_extern__
+  inline int f(void) {...}`), where clang's C99 inline rule counts only `extern`
+  and defines nothing; with a plain inline declaration too, the definition's
+  visibility follows the rule above.
+
+Units with `__private_extern__` leave the direct path, which doesn't know the
+keyword. The visibility driver fixtures (`c_check_visibility_driver_test.c`,
+`test-checker-driver --visibility-only`) compare the resulting defined and
+undefined symbols, and `-fPIC`'s accesses, against Clang's ELF output.
 
 Before C23, a direct call of an undeclared identifier creates the compatibility
 declaration `extern int name()` in that block's source scope (#623). Repeated
@@ -5314,7 +5361,10 @@ take clang's words and places:
   "member reference base type 'int' is not a structure or union" at the
   operator, "arithmetic on a pointer to an incomplete type 'struct T'" and
   "invalid application of 'sizeof' to an incomplete type 'struct T'" with
-  the tag's note, a call's "too many arguments" (at the first extra
+  the tag's note ('alignof' for `_Alignof` and `alignof`, '__alignof' for
+  GNU's, as clang names the keyword of a type's operand in parentheses,
+  #1447; an expression's, which clang reports at the operand, keeps 'sizeof'
+  at the keyword), a call's "too many arguments" (at the first extra
   argument) or "too few", with the function's note, and "invalid operands to
   binary expression". Other failures keep the generic error. A bound's
   failure before its first undeclared name is reported with it, in source
@@ -5485,6 +5535,44 @@ A parser error from an item's reading keeps its place. Sema's errors complete
 at their declarator's last token (`CheckInputReader.recovered_pending`): after
 the parser's errors in the declarator, before a missing `;`'s at the next
 token, which is clang's order.
+
+clang runs a declaration's handlers in the list's order, so a handler's
+warning in `check_input_attribute_function` after such a waiting error of an
+earlier attribute of the same declarator waits with it
+(`BUSTER_CHECK_WARNING_HELD`, `CheckInputReader.warning_pending`, #1447).
+Only `check_input_declaration`'s declarators hold one: a function, a pointer to
+one through any number of pointers, or a typedef at file or block scope. The error is the declarator's own
+(`check_input_error_waits_before`): one its handlers give there, a shared
+specifier list's included, or one in an attribute list of its own that no
+parameter list, type name or other bracket holds
+(`check_input_declarator_listed`: a dropped attribute's reading's, another
+list's). The warnings are format's unknown kind, alloc_size's, alloc_align's
+and assume_aligned's function that returns no pointer, nonnull's, and format's
+-Wgcc-compat at the name. The subject check that completes the error completes
+the warning too, ordered at its attribute's first token among the errors, so it
+still comes before its own attribute's error. A warning that no completed error
+comes before keeps its own place, as do the warnings ahead of every waiting
+error.
+
+Differences left: a parameter's attributes, in a declaration or a type name,
+keep their order. Its handler's warning comes before its own earlier
+attribute's error (`void h(int (*p)(int, ...) __attribute__((format(printf, 1,
+2), alloc_size(1))));`), and its errors hold none of its function's warnings
+(`int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n)
+__attribute__((alloc_size(2)));`). The subject checks' errors (`format(printf,
+1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
+attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
+every waiting error and the warnings held with them, wherever their attributes
+are. Some handlers' errors complete before every waiting error and held
+warning, as before this hold: weakref's internal linkage, no_builtin's
+definitions only, sentinel's argument count and diagnose_if's diagnostic type
+(`int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2),
+weakref("x")));` gives weakref's error first, where clang gives it last). A shared specifier list's aligned error, given again for a later
+declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
+that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
+g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that
+clang gives with the declarator's type (`format(printf, 1, 2), regparm(9)`)
+waits after the earlier attributes' errors, where clang's comes first.
 
 Once the reader has run, `check_input_recovered_publish` appends the recovered
 reports to `reports`, each marked `recovered`. The unit is rejected. If they are
@@ -10092,11 +10180,33 @@ change, it refused such a declaration by name.
   inner statement's before those of an outer one that ends with it. Clang's
   analysis, which reports a misplaced `fallthrough`, runs for no function
   that ends after such an error (`check_input_fallthrough_placements`'
-  `first_error`). Where clang's Sema drops the statement itself (a return of
-  an undeclared name, a parser error in the expression), it gives none of its
-  attributes' errors, which the checker still does. A statement's attribute
-  lists are its children in the parser's tree, before its keyword, each by
-  its closer: the walks find an attributed `while`'s, `for`'s and `switch`'s
+  `first_error`). Where clang's parser drops the statement itself, Sema never
+  processes its attributes and gives none of their errors. The checker drops
+  them for one such statement: a return or an expression statement whose
+  whole expression is a name that names nothing, in parentheses or not
+  (`[[clang::nomerge(1)]] return undeclared;`, `(undeclared);`), which clang
+  23's parser drops for the name's `ExprError`. Each Sema error of such a
+  statement's attributes records the name
+  (`CheckInputReport.dropped_name`); once the unit's missing names are known
+  (`check_input_bindings`), `check_input_statement_dropped` removes those
+  whose name has the undeclared error. A corrected typo's name, a builtin's
+  and a library function's keep theirs, as clang keeps their returns (it drops
+  a builtin's bare expression statement for another error, below), and so do
+  a statement whose own C23 lists have an attribute clang knows without a scope
+  with an argument list (`[[fallthrough(1)]]`, `[[deprecated("x")]]`), which
+  clang's parser checks, and an attribute's undeclared argument. The rest of
+  the family still gives the errors clang doesn't: a statement clang drops for
+  a failed name inside its expression (`return -undeclared;`,
+  `undeclared();`, `return __builtin_va_arg(undeclared, int);`), one that
+  holds such a statement (`[[clang::nomerge(1)]] if (x) return undeclared;`),
+  one dropped for another error (`(struct S)x;`, `__builtin_expect;`), and an
+  attribute clang knows without a scope with arguments on a dropped statement
+  (`[[deprecated("x")]] return undeclared;`); the attributes' warnings on a
+  dropped statement (`[[clang::nomerge]] return undeclared;`'s) are given; and
+  musttail's argument count error, which the reader gives itself and stops at,
+  stays (`[[clang::musttail(1)]] return undeclared;`). A statement's attribute
+  lists are its children in the parser's tree, before its keyword, each by its
+  closer: the walks find an attributed `while`'s, `for`'s and `switch`'s
   keyword past them (`check_input_statement_keyword`), so that its breaks,
   continues, cases and fallthroughs are its own and a switch's condition is
   promoted, and the control writer finds an attributed `break`, `continue` or
@@ -11762,7 +11872,75 @@ arguments against the function. The checker now gives these as clang does.
     handler's "'visibility' attribute requires a string"; "'mode' attribute
     requires an identifier" and format's "requires parameter 1 to be an
     identifier" at the attribute; tls_model's other string is its
-    "tls_model must be ..." at the argument.
+    "tls_model must be ..." at the argument. In a GNU attribute, an
+    identifier argument that starts with no identifier (mode's, format's and
+    format_matches' kind, malloc's, enum_extensibility's, cpu_specific's and
+    cpu_dispatch's) and cleanup's function other than a name or a literal are
+    expressions to clang's parser, which no evaluator reads here: a name in
+    one that names nothing to clang's lookup, after a sizeof or a cast's type
+    too
+    (`mode(sizeof y)`, `cleanup((int)y)`, `format((const T)y, 1, 2)`,
+    `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
+    place of the handler's error (#1447, `check_input_attribute_undeclared`;
+    a member's name is none). After mode's, format's, format_matches',
+    cpu_specific's and cpu_dispatch's the attribute is dropped and its list
+    and declaration go on, as clang's parser does; after cleanup's,
+    enum_extensibility's and malloc's the rest is read as after their
+    generic error, which stopped the reader. The reading gives up,
+    keeping main's error, at what it doesn't follow, one example each:
+    - an argument that starts with an identifier: `mode(y + 1)` (clang's
+      "expected ')'"); malloc's, which clang reads as an expression all the
+      same, keeps the generic error (`malloc(y + 1)`) or none (`malloc(y)`);
+    - a tag, a brace, `_Generic` or `_Atomic`:
+      `mode(sizeof(struct S *) + y)`;
+    - a call's or a function declarator's parentheses, or other grouping
+      parentheses of an abstract declarator: `mode(sizeof(int (*const)[y]))`;
+    - a declarator's name or a label's address: `mode(&&lab + y)`;
+    - a builtin's or a library function's name that no declaration hides,
+      which clang refuses uncalled or declares with its own diagnostic:
+      `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
+    - an undeclared name that clang's typo correction may correct (another
+      of the unit's names or a keyword within a third of its length):
+      `int counter; ... mode(sizeof countr)`, `mode(sizeof sizeog)`; and,
+      after the unit's first 50 searches for one (clang's limit on its
+      corrections), every undeclared name of 3 bytes or more, which bounds
+      the searches' cost (with `--deferred-bodies`, a body whose argument
+      needs a search is read in source order, so that the count is source
+      order's);
+    - a later argument of the declaration's attributes after one it gave up
+      on, whose error clang gives first, or after one that starts with an
+      identifier but is more, whose "expected ')'" skips clang's list:
+      `cpu_dispatch(ivybridge, (int)countr, (int)y)`,
+      `mode(a + 1), mode((int)y)`;
+    - a C23 attribute's argument, whose syntax the checker's parser doesn't
+      check, so clang's syntax errors may come instead
+      (`[[gnu::mode(-1 y)]]`): `[[gnu::mode(sizeof y)]]` keeps main's error
+      too;
+    - a name where clang's lookup may find a record's member, which the
+      bindings don't hold: in a struct's or a union's braces, or in the GNU
+      lists right after its `}`, which clang reads in the record's scope
+      (`struct S { int N; int v __attribute__((mode(-N))); }`,
+      `struct S { int N; } __attribute__((mode(-N))) s`), so an undeclared
+      one there keeps main's error too
+      (`struct T { int a __attribute__((mode(sizeof y))); }`);
+    - a C23 attribute's `[[`, whose names aren't uses and whose own errors
+      clang may give first, or `__auto_type`, which clang refuses in a type
+      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`;
+    - a name where the checker's place for the error may not be clang's: one
+      a paste spelled (clang numbers its scratch space's lines from its own
+      earlier spellings) or one after a line splice (clang places it at the
+      backslash), or after more than 256 bytes of white space, which bounds
+      the search for one: `mode(sizeof CAT(y, z))`, `mode(sizeof \` then `y`
+      on the next line.
+
+    Remaining differences where it reports: only the argument's first error
+    is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
+    main's `-Wunevaluated-expression` warning, which clang drops, and after
+    cleanup's, enum_extensibility's or malloc's error the errors main didn't
+    give after the generic one are still not given
+    (`cleanup((int)y), aligned(3)` lacks aligned's). An attribute in a type
+    name is not read
+    (`sizeof(int __attribute__((mode(sizeof y))))`).
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of
@@ -11819,7 +11997,10 @@ arguments against the function. The checker now gives these as clang does.
   name. A cleanup's name that names nothing is clang's parser's error alone:
   the attribute is dropped, its subject unchecked. Target warnings name the
   decoded string fragment, including permitted escapes, rather than the
-  source literal's escape spelling.
+  source literal's escape spelling. A declaration's warning after an
+  earlier attribute's error of its own lists comes after that error, in the
+  list's order (#1447, `BUSTER_CHECK_WARNING_HELD`, "Semantic error
+  recovery"), compared with clang by `check_test_driver_attribute_order`.
 - **Subject before arguments** (`CheckInputAttribute.deferred`). The
   handlers clang runs once an attribute's subject takes it give their
   arguments' errors only then: tls_model's model, constructor's, destructor's,
