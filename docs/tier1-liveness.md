@@ -132,6 +132,17 @@ four matrices are discarded. Only intervals and exact selected-use CSR survive
 for allocation. Dense grouping, transpose construction, validation and envelope
 publication belong in any measurement of this producer-to-consumer path.
 
+The plan's own validation (`tier1_liveness_validate_plan`) proves 16 nodes at a
+time (`tier1_liveness_batch`, #1379): a node that is no call, asm result,
+unreachable or parameter (or, for the straight-line consumer, phi), with at most
+one cover, an ordered and bounded use slice, a type its consumer takes and a
+pattern of a rule its operation may have, and whose effective uses are each of
+an uncovered, typed value before it in its block or, for the CFG consumer, in a
+later block. A use's node is found by a search of the batch's slice starts in a
+register, and a bit per value marks the usable ones. The other nodes take their
+own checks in order (`tier1_liveness_validate_node`), so the first error is the
+plan's; on sqlite3.c's `--tier1` compile 97.7% of nodes are proven in batches.
+
 ## Validation and remaining evidence
 
 `test-tier1-liveness [--seed N]` constructs actual `IrFunction` values,
