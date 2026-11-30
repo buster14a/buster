@@ -601,8 +601,11 @@ fallback. The script and action come from the triggering commit through a
 sparse git checkout. The collector waits until as many candidates qualified as items are
 missing, or every candidate has published its verdict or ended, at most 25
 minutes. Only when the artifacts cannot decide does it read one optional jobs
-snapshot, within the page allowance below. Then it assigns: the qualifying candidates, by their numbers, get the
-missing items, the costliest first (`BUSTER_VECTOR_ITEMS`). One
+snapshot, within the page allowance below. Then it assigns: the qualifying candidates, the fastest CPUs first and then
+by their numbers, get the missing items, the costliest first (`BUSTER_VECTOR_ITEMS`). A candidate's verdict carries its
+CPU's speed class (`-yesK`, `vector_speed`, #2658): 1 for an EPYC 9V45 or a Xeon 6973P-C, 2 for an EPYC 9V74, 3 for any
+other. In candidate 46311997032's sanitizer pool 30 of 48 candidates qualified (7 9V45s, 14 9V74s, 8 8573Cs and an
+8370C), and by number alone the 16 items took 4 8573Cs and the 8370C while 2 9V45s and 8 9V74s went unused. One
 job decides, and it uploads the decision once, as an artifact whose name holds
 it: `-assign-LEVEL-ITEMxCANDIDATE...`. Nothing can take an item twice. It never
 waits for an item's tests. The next draw starts candidates for the items still

@@ -7,7 +7,8 @@
 # names carry every fact, so that a job reads them all with one listing of the run's artifacts, and nothing needs write
 # access but the run's own artifacts:
 #
-#   PREFIX-ATTEMPT-probe-LEVEL-CANDIDATE-yes|no    a candidate's probe verdict, which it publishes first
+#   PREFIX-ATTEMPT-probe-LEVEL-CANDIDATE-yesK|no   a candidate's probe verdict, which it publishes first, K its CPU's
+#                                                  speed class (vector_speed), or none
 #   PREFIX-ATTEMPT-assign-LEVEL[-ITEMxCANDIDATE]... the collector's assignment of the draw's items, the only one
 #   PREFIX-ATTEMPT-draw-LEVEL-CANDIDATE            a candidate's record: its CPU, probe verdict and decision
 #   PREFIX-ATTEMPT-evidence-ITEM                   an item's passing execution: the record, and its build's and run's
@@ -416,8 +417,10 @@ assign()
                 missing+=("$item")
             fi
         done
-        mapfile -t qualified < <(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-yes\$/\1/p" <<< "$names" | sort -n -u)
-        decided=$(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes\|no\)\$/\1/p" <<< "$names" | sort -n -u | grep -c . || true)
+        # The qualifying candidates by speed class (vector_speed; a verdict without one last), then by number.
+        mapfile -t qualified < <(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-yes\([1-9]\{0,1\}\)\$/\2 \1/p" <<< "$names" |
+            awk 'NF == 1 { print 9, $1; next } { print $1, $2 }' | sort -k1,1n -k2,2n | awk '!seen[$2]++ { print $2 }')
+        decided=$(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes[1-9]\{0,1\}\|no\)\$/\1/p" <<< "$names" | sort -n -u | grep -c . || true)
         if [ "${#qualified[@]}" -ge "${#missing[@]}" ] || [ "$decided" -ge "$candidates" ]; then
             break
         fi
@@ -427,7 +430,7 @@ assign()
             ended=$(ended_candidates "$level") || ended=''
             jobs_read=1
         fi
-        decided=$( { sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes\|no\)\$/\1/p" <<< "$names"
+        decided=$( { sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes[1-9]\{0,1\}\|no\)\$/\1/p" <<< "$names"
             printf '%s\n' "$ended"; } | sort -n -u | grep -c . || true)
         if [ "$decided" -ge "$candidates" ]; then break; fi
         if [ $((SECONDS - start)) -ge "$collect_limit" ]; then
@@ -437,7 +440,7 @@ assign()
         fi
         sleep "$pause"
     done
-    # By rank: the i-th qualifying candidate gets the i-th missing item.
+    # By rank: the i-th qualifying candidate, the fastest class first, gets the i-th missing item, the costliest first.
     pairs=()
     name="$prefix-$attempt-assign-$level"
     for ((i = 0; i < ${#missing[@]} && i < ${#qualified[@]}; i += 1)); do
@@ -552,6 +555,19 @@ take()
     summary "draw $level, candidate $candidate: $decision"
 }
 
+# The speed class of a CPU by its model name, for the collector's rank (#2658): 1 for the models that ran the hosted
+# suites fastest, 2 for the next, 3 for any other. The cost tables' scales (tools/ci/costs/, 29 November 2026) put an
+# EPYC 9V45 and a Xeon 6973P-C at 0.74 of a Xeon 8573C's time, an EPYC 9V74 at 0.93; an MSan product built in 348 s on a
+# 9V45 took 488 s on a 9V74, and TSan's longest shard ran 1,239 s on a Xeon 8370C.
+vector_speed()
+{
+    case "$1" in
+        *"EPYC 9V45"* | *"Xeon(R) 6973P"*) echo 1 ;;
+        *"EPYC 9V74"*) echo 2 ;;
+        *) echo 3 ;;
+    esac
+}
+
 # A candidate's first step, before any checkout but its draw's own (the script and the probe): builds
 # tools/ci/vector-probe.c, beside this script, with the explicit vector target's flags (cmake/BusterSettings.cmake's,
 # which tools/ci/changes.c's self-test keeps in step) by the image's cc, the hosted toolchain not yet installed, and runs
@@ -561,7 +577,7 @@ take()
 # BUSTER_VECTOR_PROBE, which a shared product's install runs again (tools/ci/hosted-product.sh).
 probe()
 {
-    local level=$1 candidate=$2 draw="${RUNNER_TEMP:?}/vector-draw" source status=0 verdict=qualified missing cpu
+    local level=$1 candidate=$2 draw="${RUNNER_TEMP:?}/vector-draw" source status=0 verdict=qualified missing cpu speed
     [[ "$level" =~ ^[1-9]$ && "$candidate" =~ ^[1-9][0-9]*$ ]] || die "probe: bad arguments: $*"
     : "${GITHUB_OUTPUT:?}" "${GITHUB_ENV:?}"
     source="$(dirname -- "${BASH_SOURCE[0]}")/vector-probe.c"
@@ -575,6 +591,7 @@ probe()
         missing=${missing:-unknown: the probe stopped}
     fi
     cpu=$(sed -n '/^model name[[:space:]]*:[[:space:]]*/{s///p;q}' "${VECTOR_DRAW_CPUINFO:-/proc/cpuinfo}")
+    speed=$(vector_speed "$cpu")
     {
         printf 'level\t%s\n' "$level"
         printf 'candidate\t%s\n' "$candidate"
@@ -583,10 +600,12 @@ probe()
         printf 'cpus\t%s\n' "$(nproc)"
         printf 'probe\t%s\n' "$verdict"
         printf 'missing\t%s\n' "${missing:-none}"
+        printf 'speed\t%s\n' "$speed"
     } > "$draw/record"
     summary "draw $level, candidate $candidate: $cpu, $verdict"
     {
         printf 'verdict=%s\n' "${verdict%% *}"
+        printf 'speed=%s\n' "$speed"
         printf 'prefix=%s-%s\n' "$prefix" "$attempt"
         printf 'product=%s-%s\n' "$product_prefix" "$attempt"
     } >> "$GITHUB_OUTPUT"
