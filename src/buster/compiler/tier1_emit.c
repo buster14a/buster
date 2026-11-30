@@ -209,8 +209,18 @@ struct Tier1EmitPrepared
     uint32_t* asm_result_heads;
     uint32_t* asm_result_next;
     // The widest vector a value of the function is (#141), 16, 32 or 64 bytes, or 0 without one: the vector class's
-    // call-save rows and temporary slot take that width, and its moves of them that width's forms.
+    // call-save rows and temporary slot take that width.
     uint32_t vector_bytes;
+    // The CFG consumer's wide scratch (#3826, tier1_select_wide_scratch): where the function's vectors are 32 or 64
+    // bytes and may take xmm16 to xmm31, the highest of those it may (xmm31 unless the options leave fewer), which no
+    // value then takes; or 0. Its kernels and its moves of such a vector through the class's scratch name it in xmm15's
+    // place, so that only a vector allocated below xmm16 leaves the upper state dirty (#2830).
+    uint8_t wide_scratch;
+    // The CFG consumer's function passes a part of 32 or 64 bytes in a vector register (#3826): a parameter's
+    // (tier1_select_parameters_wide), a call's argument's (tier1_select_call_wide) or its result's
+    // (tier1_select_result_wide), which its moves and stores name there whatever register the allocation gives the value;
+    // or has an asm body, whose records may name one.
+    bool upper_named;
     // The CFG consumer's target has no AVX512VL (#1281): its 16- and 32-byte vectors move, spill and compute by VEX forms
     // (tier1_select_class_forms, Tier1SelectHoles.vex), and machine rows place their roles below xmm16
     // (tier1_emit_cfg_row).
@@ -346,9 +356,12 @@ struct Tier1EmitResult
     uint64_t transition_scratch_bytes;
     // #2830: the code names ymm0 to ymm15 or zmm0 to zmm15 (x86_upper_dirty), so a vzeroupper precedes each call
     // and each return's epilogue, but a call's whose arguments or a return's whose result are live in such a register
-    // (tier1_select_call_wide, tier1_select_result_wide). tier1_emit_function predicts it from the values' types and emits
-    // the function again where its code says otherwise; the certificate regenerates the same records from it.
+    // (tier1_select_call_wide, tier1_select_result_wide). tier1_emit_function predicts it and emits the function again
+    // where its code says otherwise; the certificate regenerates the same records from it.
     bool zero_upper;
+    // #3826: the prediction is the CFG consumer's to make from its allocation (tier1_emit_cfg_upper_allocated), before
+    // its records, in place of `zero_upper`'s, which the straight-line consumer keeps: the values' types'.
+    bool predict_upper;
     // A function the straight-line consumer doesn't take goes through tier1_emit_cfg.c, which leaves `liveness` and
     // `prepared.allocation` empty: its CFG's allocation problem (values numbered densely, value_nodes[v] their nodes,
     // node_values the inverse, BUSTER_TIER1_CFG_NONE for a node without one), tier1_cfg's result, whose allocation
@@ -2059,13 +2072,13 @@ static void tier1_emit_vex(const Tier1SelectPlan* plan, const uint8_t* allowed_f
 #include "tier1_debug_straight.c"
 
 static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node,
-                                               bool zero_upper)
+                                               bool zero_upper, bool predict_upper)
 {
     const bool arguments = plan && plan->function && options && allowed_forms && output && scratch && output != scratch && output->base != scratch->base && result;
     Tier1EmitError error = arguments ? TIER1_EMIT_OK : TIER1_EMIT_INVALID;
     const uint64_t output_mark = arguments ? output->length : 0;
     const uint64_t scratch_mark = arguments ? scratch->length : 0;
-    Tier1EmitResult emitted = { .zero_upper = zero_upper };
+    Tier1EmitResult emitted = { .zero_upper = zero_upper, .predict_upper = predict_upper };
     if (options != NULL && options->diagnostic != NULL)
     {
         *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
@@ -2117,7 +2130,7 @@ static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, cons
     {
         arena_pop_to(output, output_mark);
         arena_pop_to(scratch, scratch_mark);
-        emitted = (Tier1EmitResult){ .zero_upper = zero_upper };
+        emitted = (Tier1EmitResult){ .zero_upper = zero_upper, .predict_upper = predict_upper };
         if (options->diagnostic != NULL)
         {
             *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
@@ -2266,22 +2279,26 @@ static bool tier1_emit_upper_likely(const IrFunction* function)
 }
 
 // Emits a function (#140) with a vzeroupper before each call and each return's epilogue where its code names a ymm or
-// zmm register below 16 (Tier1EmitResult.zero_upper, #2830), as clang's code has. Whether it will is predicted from its
-// values' types (tier1_emit_upper_likely) and checked on its code (x86_upper_dirty): a wrong prediction emits the
-// function again, as the code says, so that only a mispredicted function pays a second emission (one emission of every
-// function that names such a register cost main.c's compile 5.7% at -march=znver5 on the 9700X). Each pass, at a target
-// with AVX, makes its legacy SSE records their VEX twins (tier1_emit_vex) before certifying them.
+// zmm register below 16 (Tier1EmitResult.zero_upper, #2830), as clang's code has. Whether it will is predicted and
+// checked on its code (x86_upper_dirty): a wrong prediction emits the function again, as the code says, so that only a
+// mispredicted function pays a second emission (one emission of every function that names such a register cost main.c's
+// compile 5.7% at -march=znver5 on the 9700X). A function none of whose values is a 32- or 64-byte vector
+// (tier1_emit_upper_likely) is predicted clean; the CFG consumer predicts any other from its allocation, which keeps such
+// vectors above xmm15 where it can (#3826, tier1_emit_cfg_upper_allocated), and the straight-line consumer predicts it
+// dirty. Each pass, at a target with AVX, makes its legacy SSE records their VEX twins (tier1_emit_vex) before certifying
+// them.
 static __attribute__((unused)) Tier1EmitError tier1_emit_function_cfg(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* result, uint32_t* error_node)
 {
     const uint64_t output_mark = output != 0 ? output->length : 0;
     const bool clears = allowed_forms != 0 && x86_target_form_allowed(allowed_forms, X86_FORM_VZEROUPPER);
-    const bool predicted = clears && plan != 0 && plan->function != 0 && tier1_emit_upper_likely(plan->function);
-    Tier1EmitError error = tier1_emit_function_pass(plan, verified_cfg, options, allowed_forms, output, scratch, result, error_node, predicted);
+    const bool likely = clears && plan != 0 && plan->function != 0 && tier1_emit_upper_likely(plan->function);
+    Tier1EmitError error = tier1_emit_function_pass(plan, verified_cfg, options, allowed_forms, output, scratch, result, error_node, likely, likely);
+    const bool predicted = error == TIER1_EMIT_OK && result->zero_upper;
     const bool dirty = error == TIER1_EMIT_OK && clears && x86_upper_dirty(result->code.records, result->code.count);
     if (error == TIER1_EMIT_OK && dirty != predicted)
     {
         arena_pop_to(output, output_mark);
-        error = tier1_emit_function_pass(plan, verified_cfg, options, allowed_forms, output, scratch, result, error_node, dirty);
+        error = tier1_emit_function_pass(plan, verified_cfg, options, allowed_forms, output, scratch, result, error_node, dirty, false);
     }
     return error;
 }
