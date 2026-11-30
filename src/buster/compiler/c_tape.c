@@ -56,8 +56,16 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
         ready = c_tape_default_output_path(request->input_path, default_output, sizeof(default_output));
         output = default_output;
     }
-    // What the path doesn't do yet leaves at once: a dependency rule's records.
-    ready = ready && request->dependencies == NULL;
+    // What the path doesn't do yet leaves at once: a dependency rule's records. (The driver then gives the unit to
+    // the direct path, which writes them; a unit this path read and left it gives to the full pipeline.)
+    if (ready && request->dependencies != NULL)
+    {
+        ready = false;
+        if (request->out_bail_reason != NULL)
+        {
+            *request->out_bail_reason = "a dependency rule's records, which the path doesn't write";
+        }
+    }
     TapeArena arena = { 0 };
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
