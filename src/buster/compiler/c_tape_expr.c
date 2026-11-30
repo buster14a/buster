@@ -531,6 +531,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         tape_cc_builtin(cc, callee, args, argc);
         return;
     }
+#if BUSTER_TAPE_DWARF
+    // The call's row: where its callee was named, if that is another line than the code before it.
+    tape_dwarf_row(cc, ((uint64_t)op->c << 32) | op->b);
+#endif
     uint32_t function_type = callee->type;
     const uint32_t callee_class = tape_cc_class(cc, function_type);
     bool through_pointer = false;
@@ -3386,6 +3390,13 @@ static inline __attribute__((always_inline)) void tape_expr_push_ident(TapeCC* c
     const uint32_t kind = binding->kind;
     _mm_storeu_si128((__m128i*)v, raw);
     cc->vtop = v;
+#if BUSTER_TAPE_DWARF
+    // An enumerator named: its enum is one the debug information has, whoever names the type.
+    if (kind == TAPE_VALUE_IMM)
+    {
+        tape_dwarf_enumerator_used(cc, ident);
+    }
+#endif
     if (__builtin_expect(((BUSTER_TAPE_KINDS_PUSHABLE >> kind) & 1u) == 0, 0))
     {
         tape_cc_operand_ident_slow(cc, v, ident);
@@ -3583,7 +3594,12 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
+#if BUSTER_TAPE_DWARF
+                    // (A call's frame keeps where its callee was named: the call's row, tape_cc_call.)
+                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values), .b = cc->lines[pos], .c = cc->line_files[pos] });
+#else
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values) });
+#endif
                     pos += 2;
                     goto *next;
                 }
@@ -3836,7 +3852,11 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operator_lparen:
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
+#if BUSTER_TAPE_DWARF
+                    tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values), .b = cc->lines[pos], .c = cc->line_files[pos] });
+#else
                     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CALL, .prec = 0, .a = (uint32_t)(cc->vtop - cc->values) });
+#endif
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
                     goto *next;

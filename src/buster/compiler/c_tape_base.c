@@ -29,6 +29,14 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+// The path is compiled twice (#3743): c_tape.c's unit, which every compile without -g runs, and c_tape_g.c's, with
+// BUSTER_TAPE_DWARF set, which writes the unit's debug information as it compiles. What only -g needs is under that
+// macro in the path's files, so that the first unit's code is what it was before the second existed: a hook that is
+// compiled away costs nothing, where a test of a flag at every statement would cost every compile.
+#ifndef BUSTER_TAPE_DWARF
+#define BUSTER_TAPE_DWARF 0
+#endif
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Token kinds. A kind is a byte; the generator's tables are indexed by it, so the order below is part of the contract:
 // the binary operators are contiguous, the compound assignments follow TAPE_ASSIGN in the binary operators' order
@@ -403,8 +411,13 @@ struct TapeArena
 #define BUSTER_TAPE_HUGE_ASK 1u    // MADV_HUGEPAGE
 #define BUSTER_TAPE_HUGE_PLAIN 2u  // a mapping of its own, as the system gives every mapping
 
-// A test's: the way every compile takes whatever the system's mode, or 0 for the system's.
+// A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
+// information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
+#if BUSTER_TAPE_DWARF
+static const uint8_t tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
+#else
 static uint8_t tape_huge_way_forced;
+#endif
 
 static uint8_t tape_huge_way(void)
 {
@@ -801,6 +814,20 @@ struct TapeString
 
 #define BUSTER_TAPE_WINDOW_PAD 64u
 
+#if BUSTER_TAPE_DWARF
+// A file some token of the unit came from: its name as the unit spelled it (a #line's name where one renamed it).
+typedef struct TapeSourceFile TapeSourceFile;
+struct TapeSourceFile
+{
+    uint32_t name;         // in Tape.file_names
+    uint32_t length;
+    uint8_t system;        // a system header's
+};
+
+#define BUSTER_TAPE_SOURCE_FILES_MAX (UINT32_C(1) << 16)
+#define BUSTER_TAPE_SOURCE_NAMES_MAX (UINT32_C(1) << 26)
+#endif
+
 typedef struct Tape Tape;
 struct Tape
 {
@@ -827,6 +854,19 @@ struct Tape
 
     TapeArena* arena;
     void* front;           // the front's own state
+#if BUSTER_TAPE_DWARF
+    // -g's: where each token of the window was written, beside kinds and data. A token's line is its presumed one (a
+    // #line counts); a macro's expansion's tokens all have the line of the name that was expanded, as clang's debug
+    // lines have. Its file is an index into `files`, the names the unit's tokens came from, in the order of first sight.
+    uint32_t* lines;
+    uint16_t* line_files;
+    TapeSourceFile* files;
+    uint32_t file_count;
+    uint32_t file_capacity;
+    uint8_t* file_names;   // the files' names, each followed by a NUL
+    uint32_t file_names_used;
+    uint32_t file_names_capacity;
+#endif
 };
 
 // The front's: more tokens (see above). Defined by the front the unit is built with.

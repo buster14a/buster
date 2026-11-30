@@ -16,6 +16,7 @@
 
 #include <elf.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,9 +351,11 @@ struct TapeTestProgram
     uint8_t* base;
     uint64_t size;
     int64_t (*run)(int64_t);
+    uint64_t address[64];      // where each of the object's sections is, from base (the ones that are loaded)
 };
 
 #define BUSTER_TAPE_TEST_SECTIONS 64u
+_Static_assert(sizeof(((TapeTestProgram*)0)->address) / sizeof(uint64_t) == BUSTER_TAPE_TEST_SECTIONS, "a place for each section");
 
 // The object's allocated sections laid out (those with code, then the others from the next page), its relocations
 // applied and the code's pages made executable. `why` names what the loader doesn't take.
@@ -421,6 +424,7 @@ static bool tape_test_load(const uint8_t* object, uint64_t size, TapeTestProgram
     {
         program->base = base;
         program->size = total;
+        memcpy(program->address, address, sizeof(address));
         for (uint32_t i = 1; i < header.e_shnum; i += 1)
         {
             if ((sections[i].sh_flags & SHF_ALLOC) != 0 && sections[i].sh_type != SHT_NOBITS)
@@ -745,11 +749,24 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
     return length;
 }
 
+#include "buster/compiler/c_tape_debug_test.c"
+
 int run_c_tape_tests(int argc, char** argv)
 {
-    (void)argc;
-    (void)argv;
     bool ok = true;
+    bool cross_check = false;
+    for (int i = 0; i < argc; i += 1)
+    {
+        if (strcmp(argv[i], "--cross-check") == 0)
+        {
+            cross_check = true;
+        }
+        else
+        {
+            fprintf(stderr, "test-tape: unknown option %s\n", argv[i]);
+            ok = false;
+        }
+    }
     const char* directory = getenv("TMPDIR");
     directory = directory != NULL && directory[0] != '\0' ? directory : "/tmp";
     TapeTestPaths paths;
@@ -919,12 +936,21 @@ int run_c_tape_tests(int argc, char** argv)
         }
         free(text);
     }
+    // -g: the same programs with debug information, and the programs that stop at lines they mark.
+    uint32_t debugged = 0;
+    if (ok)
+    {
+        debugged = tape_debug_tests(&paths, cross_check);
+        ok = debugged != UINT32_MAX;
+    }
     (void)unlink(paths.source);
     (void)unlink(paths.object);
     if (ok)
     {
         printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran\n",
                ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS);
+        printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
+               cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }
     return ok ? 0 : 1;
 }

@@ -17168,7 +17168,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
             input_count == 1 && !mixed_inputs && input_kinds[0].kind == CHECK_DRIVER_INPUT_C &&
             !input_kinds[0].preprocessed && !options.stdin_ready &&
             (output == NULL || strcmp(output, "-") != 0) &&
-            !scalar && !verify && !check_transitions && !dump && !dump_static && !source_rows &&
+            !scalar && !verify && !check_transitions && !dump && !dump_static && (!source_rows || tape_path) &&
             !lanes->tier1 && !lazy_system_headers && !deferred_bodies && !node_bodies &&
             !node_window && !node_window_constants && !node_window_assignments && !default_path_checked &&
             attested_memo == NULL && command_attested != CHECK_ATTESTED_MODE_VERIFY &&
@@ -17266,7 +17266,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                 // its own reason where it leaves too.
                 if (tape_path)
                 {
-                    direct_status = c_tape_try_compile(&direct_req);
+                    // With -g, the path compiled with its debug information (c_tape_g.c), and nothing else of this
+                    // block: the direct path writes none, so a unit the tape path leaves goes to the full pipeline.
+                    direct_status = source_rows ? c_tape_try_compile_g(&direct_req) : c_tape_try_compile(&direct_req);
                     // Why the tape path left the unit, where a test asks: a line of the reason and the input in the
                     // file BUSTER_TEST_TAPE_BAILS names. Read on this fallback alone.
                     const char* tape_bails = direct_status == 1 ? getenv("BUSTER_TEST_TAPE_BAILS") : NULL;
@@ -17280,7 +17282,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                         }
                     }
                 }
-                if (direct_status == 1)
+                if (direct_status == 1 && !source_rows)
                 {
                     direct_status = c_direct_try_compile(&direct_req);
                 }

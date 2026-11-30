@@ -15,6 +15,14 @@
 // or -1 on a fatal output-file error (reported on stderr).
 int c_tape_try_compile(const CDirectRequest* request);
 
+// The same with the unit's debug information (-g): DWARF 5 sections in the object, whose code and data are what
+// c_tape_try_compile writes. It is the path compiled a second time (c_tape_g.c), so that a compile without -g runs
+// no code of it. docs/tape-path.md, "Debug information".
+int c_tape_try_compile_g(const CDirectRequest* request);
+
+// The tests' entry to that unit: a compile at the windows' sizes given (0: the front's own).
+int c_tape_compile_g(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens);
+
 // The path's tests (`build/compiler test-tape`).
 int run_c_tape_tests(int argc, char** argv);
 
