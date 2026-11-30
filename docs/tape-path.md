@@ -335,8 +335,8 @@ has the scripts and every reading below.
 **Not slower: the unit is compiled twice.** `c_tape_g.c` is `c_tape.c` with `BUSTER_TAPE_DWARF` set, and every
 field, array and hook of `-g` is under that macro. A compile without `-g` runs the unit it ran before: of its 220
 functions each has the instructions and relocations main's has (`scripts/plain-unchanged.sh` compares the two
-objects' disassembly), and on the 9700X the frozen `sqlite3.c` takes 157,672,222 instructions where main's takes 157,672,206, and 63.3 M user cycles and 12.33 ms where main's takes 63.6 M and 12.38 (the medians of twenty rounds of ten runs each, the two in turn; the two objects are the same file). What it costs is seven seconds of the
-build and 435 KB of the executable. A test in a hot loop for "is this a `-g` compile" would have been one compare a
+objects' disassembly), and on the 9700X the frozen `sqlite3.c` takes 157,672,222 instructions where main's takes 157,672,206, and 63.3 M user cycles and 12.33 ms where main's takes 63.6 M and 12.38 (the medians of twenty rounds of ten runs each, the two in turn; the two objects are the same file). What it costs is one more unit to
+build (eight seconds, beside the others) and 478 KB of the executable's code, the tests of `-g` included. A test in a hot loop for "is this a `-g` compile" would have been one compare a
 statement and a token's line carried through the front for nothing; the generator's hot functions are also at the
 size where clang stops inlining them into their one caller, so a hook's call in the shared code would have moved
 them.
