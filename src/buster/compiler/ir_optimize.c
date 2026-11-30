@@ -83,6 +83,9 @@ struct IrOptimizeWork
     // CFG without the structural verifier's shape, row and graph checks and doesn't check its operands' dominance. A
     // pass's own result is still verified where it rewrites the function.
     bool validated;
+    // With `validated`, the function's verified CFG (ir_verify_retained's), which the preparation takes in place of
+    // building its own (#1379: promotion's output's, borrowed while the function is unchanged); null otherwise.
+    const IrCfg* graph;
     // Set before ir_optimize_prepare by a pass that reads no use list (#2719: LICM's pressure policy in a function
     // without an undef, whose taint is all it reads them for): the preparation builds none, and `uses` stays empty.
     bool without_uses;
@@ -1490,7 +1493,13 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* 
     // Retain the CFG built by the structural verifier. No input changes before the optimizer consumes it, so
     // rebuilding the same graph here would repeat its edge enumeration, deduplication and instruction map. A verified
     // function (`validated`) has its CFG built alone.
-    IrCheck check = work->validated ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) : ir_prepare_cfg(function, scratch, output, &work->cfg, false);
+    if (work->validated && work->graph != 0)
+    {
+        work->cfg = *work->graph;
+    }
+    IrCheck check = work->validated && work->graph != 0 ? ir_check(IR_OK, BUSTER_IR_NONE, 0) :
+                    work->validated                     ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) :
+                                                          ir_prepare_cfg(function, scratch, output, &work->cfg, false);
     const bool needs_order = !work->validated && check.error == IR_OK;
     if (check.error == IR_OK && !simd && ir_function_has_simd(function))
     {

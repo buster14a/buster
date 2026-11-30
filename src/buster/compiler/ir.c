@@ -3979,6 +3979,69 @@ static IrCheck ir_verify(const IrFunction* f, Arena* scratch, const IrDominance*
     return ir_verify_path(f, scratch, dominance, false);
 }
 
+// ir_verify's checks, in its order, with its CFG built in `arena` and published in `result` where they pass, so that the
+// passes that take the same function unchanged borrow it rather than build it again (#1379: promotion's output's, which
+// threading, if-conversion, LICM and the optimizer then read). The arenas are distinct; scratch is restored, and arena too
+// on failure. The graph is the function's as it is now: any change to its blocks' bounds, its terminators or its labels
+// retires it, and its owner must not lend it past one.
+static __attribute__((unused)) IrCheck ir_verify_retained(const IrFunction* f, Arena* arena, Arena* scratch, const IrDominance* dominance, IrCfg* result)
+{
+    const uint64_t arena_mark = arena->length;
+    const uint64_t mark = scratch->length;
+    IrCheck check = ir_check(arena == scratch ? IR_ERROR_METADATA : IR_OK, BUSTER_IR_NONE, 0);
+    if (check.error == IR_OK)
+    {
+        check = ir_check_shape(f);
+    }
+    if (check.error == IR_OK)
+    {
+        check = ir_check_rows(f);
+    }
+    IrCfg cfg = { 0 };
+    if (check.error == IR_OK)
+    {
+        check.error = ir_cfg_validated(f, arena, scratch, &cfg);
+    }
+    if (check.error == IR_OK)
+    {
+        check = ir_check_graph(f, &cfg, scratch, dominance);
+    }
+    if (check.error == IR_OK)
+    {
+        *result = cfg;
+    }
+    else
+    {
+        arena_pop_to(arena, arena_mark);
+    }
+    arena_pop_to(scratch, mark);
+    return check;
+}
+
+// Whether `graph` is the CFG ir_cfg_validated builds of f now, array for array: --verify's audit of a borrowed graph
+// (ir_verify_retained) before each pass that reads it. Scratch is restored.
+static __attribute__((unused)) bool ir_cfg_current(const IrFunction* f, const IrCfg* graph, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    IrCfg fresh = { 0 };
+    bool same = ir_cfg_validated(f, scratch, scratch, &fresh) == IR_OK && fresh.block_count == graph->block_count && fresh.edge_count == graph->edge_count;
+    if (same && fresh.block_count != 0)
+    {
+        const uint64_t offsets = ((uint64_t)fresh.block_count + 1) * 4;
+        same = memcmp(fresh.successor_offsets, graph->successor_offsets, offsets) == 0 && memcmp(fresh.predecessor_offsets, graph->predecessor_offsets, offsets) == 0;
+    }
+    if (same && fresh.edge_count != 0)
+    {
+        same = memcmp(fresh.successors, graph->successors, (uint64_t)fresh.edge_count * 4) == 0 && memcmp(fresh.predecessors, graph->predecessors, (uint64_t)fresh.edge_count * 4) == 0;
+    }
+    if (same && f->instruction_count != 0)
+    {
+        same = memcmp(fresh.instruction_blocks, graph->instruction_blocks, (uint64_t)f->instruction_count * 4) == 0;
+    }
+    arena_pop_to(scratch, mark);
+    return same;
+}
+
 
 // #1634: the builder's place for each of a batch's 48 fixed operands: bit k of the batch's operand mask is column
 // k % 3 (a, b, c) of lane k / 3, so ascending bits run in ir_operand's order. Each entry is lane << 2 | column.

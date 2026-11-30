@@ -547,9 +547,28 @@ The current inline-summary pipeline passes its verified lowering or expansion
 result through the existing verified-input promotion API. Candidate transforms
 can build additional CFGs; optional passes add their own validity boundaries.
 
-There is no cross-mutation cache. New descriptors, in-place rewrites, shared
-side-table edits and arena retirement still follow the existing revision and
-ownership rules. Failed CFG validation publishes nothing and restores both
+The C driver's passes after promotion borrow the promoted function's CFG, which
+promotion's output check built (`ir_verify_retained`, kept in the promotion's
+arena with `ssa_ir_promote_graph`): threading's and if-conversion's first
+rounds, LICM's preparation and the optimizer's, where they would build the same
+graph of the same function again. `check_tier1_passes` lends it only while the
+function is the promoted one as it was: a pass that changes its blocks,
+terminators or labels, or may, or returns a function with other columns,
+retires it. A borrower reads it alone; threading, which reused its CFG's
+successors for its phi inputs' positions, writes a copy of them. With
+`--verify`, each borrow is first compared with a freshly built graph
+(`ir_cfg_current`), and a stale or written one fails the function as an
+internal error; `test-ir` checks that the kept graph's verdicts are the
+verifier's and that the audit refuses a graph with any array written. Lending
+saved 13.5 M of sqlite3.c's 6,638 M instructions and a fifth of
+`ir_cfg_validated`'s cycles. Against the same compiler keeping the graph without
+lending it, the compile's cycles read +0.02% on sqlite3.c and +0.25% on lvm.c,
+whose instructions were the same; keeping it alone had read -0.24% and -0.61%:
+the 9700X's spread between such builds, not the lending's cost (#1379).
+
+There is no other cross-mutation cache. New descriptors, in-place rewrites,
+shared side-table edits and arena retirement still follow the existing revision
+and ownership rules. Failed CFG validation publishes nothing and restores both
 arena marks. Retained-final counters distinguish one structural `graph_checks`
 from one `dominance_checks`; the latter is a separate operand walk. `--verify`
 continues to enable the driver's allocation/code certificates and scheduler
