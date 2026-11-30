@@ -90,6 +90,28 @@ struct TapeFunctionRange
     uint32_t length;
 };
 
+#if BUSTER_TAPE_DWARF
+// The unit's debug information as the file takes it (c_tape_dwarf.c makes it at the unit's end): each section's bytes
+// in the pieces they were written in, and the fields a linker fills.
+typedef struct TapeDebugSections TapeDebugSections;
+struct TapeDebugSections
+{
+    const uint8_t* abbreviations;
+    uint32_t abbreviations_size;
+    const uint8_t* info[4];        // the unit's header and entry, the types, everything else, the unit's end
+    uint32_t info_sizes[4];
+    uint32_t info_statements;      // where .debug_info's offsets into .debug_line and .debug_addr are
+    uint32_t info_addresses;
+    const uint8_t* line[2];        // the line program's header, with the sequence's start; its opcodes
+    uint32_t line_sizes[2];
+    uint32_t line_address;         // where the sequence's address is
+    const uint8_t* addresses;      // .debug_addr: its header, a zero slot an address
+    uint32_t addresses_size;
+    const TapeReloc* address_relocs; // each slot's symbol and offset: a section's own, or an object's (placed by the file's layout)
+    uint32_t address_count;
+};
+#endif
+
 typedef struct TapeCompiled TapeCompiled;
 struct TapeCompiled
 {
@@ -129,6 +151,9 @@ struct TapeCompiled
     struct TapeElfImage* image; // the file, laid out by tape_object_finish
     bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
                                // .tdata and .tbss after the sections every object has
+#if BUSTER_TAPE_DWARF
+    const TapeDebugSections* debug; // -g's sections, or NULL
+#endif
 };
 
 #define BUSTER_TAPE_TEXT_MAX (UINT64_C(1) << 30)
@@ -308,6 +333,16 @@ enum
     TAPE_ELF_SYMTAB,
     TAPE_ELF_STRTAB,
     TAPE_ELF_SHSTRTAB,
+#if BUSTER_TAPE_DWARF
+    // -g's, after everything a compile without it writes, so that those sections keep their numbers.
+    TAPE_ELF_DEBUG_ABBREV,
+    TAPE_ELF_DEBUG_INFO,
+    TAPE_ELF_RELA_DEBUG_INFO,
+    TAPE_ELF_DEBUG_LINE,
+    TAPE_ELF_RELA_DEBUG_LINE,
+    TAPE_ELF_DEBUG_ADDR,
+    TAPE_ELF_RELA_DEBUG_ADDR,
+#endif
     TAPE_ELF_SECTIONS,         // the sections every object has; a unit with thread-local objects has two more
     TAPE_ELF_TDATA = TAPE_ELF_SECTIONS,
     TAPE_ELF_TBSS,
@@ -335,6 +370,15 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_TLS] = {
     [TAPE_ELF_SYMTAB] = { ".symtab", SHT_SYMTAB, 0, 8, 24 },
     [TAPE_ELF_STRTAB] = { ".strtab", SHT_STRTAB, 0, 1, 0 },
     [TAPE_ELF_SHSTRTAB] = { ".shstrtab", SHT_STRTAB, 0, 1, 0 },
+#if BUSTER_TAPE_DWARF
+    [TAPE_ELF_DEBUG_ABBREV] = { ".debug_abbrev", SHT_PROGBITS, 0, 1, 0 },
+    [TAPE_ELF_DEBUG_INFO] = { ".debug_info", SHT_PROGBITS, 0, 1, 0 },
+    [TAPE_ELF_RELA_DEBUG_INFO] = { ".rela.debug_info", SHT_RELA, SHF_INFO_LINK, 8, 24 },
+    [TAPE_ELF_DEBUG_LINE] = { ".debug_line", SHT_PROGBITS, 0, 1, 0 },
+    [TAPE_ELF_RELA_DEBUG_LINE] = { ".rela.debug_line", SHT_RELA, SHF_INFO_LINK, 8, 24 },
+    [TAPE_ELF_DEBUG_ADDR] = { ".debug_addr", SHT_PROGBITS, 0, 1, 0 },
+    [TAPE_ELF_RELA_DEBUG_ADDR] = { ".rela.debug_addr", SHT_RELA, SHF_INFO_LINK, 8, 24 },
+#endif
     [TAPE_ELF_TDATA] = { ".tdata", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
     [TAPE_ELF_TBSS] = { ".tbss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
 };
@@ -372,6 +416,14 @@ static const uint8_t tape_elf_fde_tail[15] = {
 
 #define BUSTER_TAPE_FDE_BYTES 32u
 
+// The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
+// padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
+#if BUSTER_TAPE_DWARF
+#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_TLS * 2 + 4)
+#else
+#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_TLS * 2)
+#endif
+
 // The file as tape_object_finish lays it out: its header, its section headers and the vectors that name every byte
 // of it in order.
 typedef struct TapeElfImage TapeElfImage;
@@ -379,8 +431,12 @@ struct TapeElfImage
 {
     Elf64_Ehdr header;
     Elf64_Shdr headers[TAPE_ELF_SECTIONS_TLS];
+#if BUSTER_TAPE_DWARF
+    char shstrtab[512];
+#else
     char shstrtab[256];
-    struct iovec vectors[2 + TAPE_ELF_SECTIONS_TLS * 2];
+#endif
+    struct iovec vectors[BUSTER_TAPE_ELF_VECTORS];
     uint32_t vector_count;
     uint64_t file_size;
 };
@@ -495,7 +551,13 @@ static bool tape_object_finish(TapeCompiled* compiled)
     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
     // defines or uses. `number` is each symbol's place in the file.
     uint32_t* const number = (uint32_t*)tape_arena_span(arena, (uint64_t)sym_count * 4u);
+#if BUSTER_TAPE_DWARF
+    // (Three more: the symbols of the debug sections a relocation names.)
+    Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym));
+    uint32_t debug_symbols[3] = { 0, 0, 0 };
+#else
     Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym));
+#endif
     uint64_t names_bound = 1;
     for (uint32_t i = 1; i < sym_count; i += 1)
     {
@@ -559,6 +621,19 @@ static bool tape_object_finish(TapeCompiled* compiled)
             }
             if (pass == 0)
             {
+#if BUSTER_TAPE_DWARF
+                // The last local symbols: .debug_abbrev's, .debug_line's and .debug_addr's.
+                static const uint16_t named[3] = { TAPE_ELF_DEBUG_ABBREV, TAPE_ELF_DEBUG_LINE, TAPE_ELF_DEBUG_ADDR };
+                for (uint32_t k = 0; k < 3 && compiled->debug != NULL; k += 1)
+                {
+                    Elf64_Sym* const out = elf_syms + elf_sym_count;
+                    memset(out, 0, sizeof(*out));
+                    out->st_info = (uint8_t)((STB_LOCAL << 4) | STT_SECTION);
+                    out->st_shndx = named[k];
+                    debug_symbols[k] = elf_sym_count;
+                    elf_sym_count += 1;
+                }
+#endif
                 first_global = elf_sym_count;
             }
         }
@@ -644,6 +719,43 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
 
+#if BUSTER_TAPE_DWARF
+    // -g's relocations: .debug_info's three offsets into other sections, the line sequence's start, and each address.
+    // An object's address is its section's symbol and its place there (a tentative one was placed above), so that it
+    // is this unit's definition wherever a linker finds the name's; a thread-local one's is its own symbol's offset
+    // in the thread's block.
+    const TapeDebugSections* const debug = compiled->bail == NULL ? compiled->debug : NULL;
+    Elf64_Rela* debug_info_relas = NULL;
+    Elf64_Rela* debug_line_relas = NULL;
+    Elf64_Rela* debug_addr_relas = NULL;
+    if (debug != NULL)
+    {
+        debug_info_relas = (Elf64_Rela*)tape_arena_span(arena, 3u * sizeof(Elf64_Rela));
+        debug_line_relas = (Elf64_Rela*)tape_arena_span(arena, sizeof(Elf64_Rela));
+        debug_addr_relas = (Elf64_Rela*)tape_arena_span(arena, ((uint64_t)debug->address_count + 1u) * sizeof(Elf64_Rela));
+        if (debug_info_relas == NULL || debug_line_relas == NULL || debug_addr_relas == NULL || number == NULL)
+        {
+            compiled->bail = "the object's tables don't fit";
+        }
+        else
+        {
+            debug_info_relas[0] = (Elf64_Rela){ .r_offset = 8, .r_info = ELF64_R_INFO((uint64_t)debug_symbols[0], R_X86_64_32), .r_addend = 0 };
+            debug_info_relas[1] = (Elf64_Rela){ .r_offset = debug->info_statements, .r_info = ELF64_R_INFO((uint64_t)debug_symbols[1], R_X86_64_32), .r_addend = 0 };
+            debug_info_relas[2] = (Elf64_Rela){ .r_offset = debug->info_addresses, .r_info = ELF64_R_INFO((uint64_t)debug_symbols[2], R_X86_64_32), .r_addend = 8 };
+            debug_line_relas[0] = (Elf64_Rela){ .r_offset = debug->line_address, .r_info = ELF64_R_INFO((uint64_t)number[compiled->section_syms[TAPE_SECTION_TEXT]], R_X86_64_64), .r_addend = 0 };
+            for (uint32_t i = 0; i < debug->address_count; i += 1)
+            {
+                const TapeReloc* const in = debug->address_relocs + i;
+                const TapeObjSym* const sym = syms + in->sym;
+                const bool own = (sym->flags & BUSTER_TAPE_SYM_SECTION) != 0 || in->type != R_X86_64_64 || (sym->flags & BUSTER_TAPE_SYM_DEFINED) == 0 || sym->section >= TAPE_SECTION_TDATA;
+                debug_addr_relas[i].r_offset = in->offset;
+                debug_addr_relas[i].r_info = ELF64_R_INFO((uint64_t)number[own ? in->sym : compiled->section_syms[sym->section]], in->type);
+                debug_addr_relas[i].r_addend = own ? in->addend : (int64_t)sym->value + in->addend;
+            }
+        }
+    }
+#endif
+
     TapeElfImage* const image = compiled->bail == NULL ? (TapeElfImage*)tape_arena_span(arena, sizeof(TapeElfImage)) : NULL;
     if (image == NULL && compiled->bail == NULL)
     {
@@ -681,6 +793,26 @@ static bool tape_object_finish(TapeCompiled* compiled)
         sizes[TAPE_ELF_SYMTAB] = (uint64_t)elf_sym_count * sizeof(Elf64_Sym);
         contents[TAPE_ELF_STRTAB] = strtab;
         sizes[TAPE_ELF_STRTAB] = strtab_used;
+#if BUSTER_TAPE_DWARF
+        if (debug != NULL)
+        {
+            contents[TAPE_ELF_DEBUG_ABBREV] = debug->abbreviations;
+            sizes[TAPE_ELF_DEBUG_ABBREV] = debug->abbreviations_size;
+            // (.debug_info's and .debug_line's bytes are in pieces: the layout below names each.)
+            contents[TAPE_ELF_DEBUG_INFO] = debug->info[0];
+            sizes[TAPE_ELF_DEBUG_INFO] = (uint64_t)debug->info_sizes[0] + debug->info_sizes[1] + debug->info_sizes[2] + debug->info_sizes[3];
+            contents[TAPE_ELF_RELA_DEBUG_INFO] = debug_info_relas;
+            sizes[TAPE_ELF_RELA_DEBUG_INFO] = 3u * sizeof(Elf64_Rela);
+            contents[TAPE_ELF_DEBUG_LINE] = debug->line[0];
+            sizes[TAPE_ELF_DEBUG_LINE] = (uint64_t)debug->line_sizes[0] + debug->line_sizes[1];
+            contents[TAPE_ELF_RELA_DEBUG_LINE] = debug_line_relas;
+            sizes[TAPE_ELF_RELA_DEBUG_LINE] = sizeof(Elf64_Rela);
+            contents[TAPE_ELF_DEBUG_ADDR] = debug->addresses;
+            sizes[TAPE_ELF_DEBUG_ADDR] = debug->addresses_size;
+            contents[TAPE_ELF_RELA_DEBUG_ADDR] = debug_addr_relas;
+            sizes[TAPE_ELF_RELA_DEBUG_ADDR] = (uint64_t)debug->address_count * sizeof(Elf64_Rela);
+        }
+#endif
         for (uint32_t e = 0; e < section_count; e += 1)
         {
             const uint32_t length = (uint32_t)strlen(tape_elf_sections[e].name);
@@ -742,6 +874,22 @@ static bool tape_object_finish(TapeCompiled* compiled)
                 headers[e].sh_link = TAPE_ELF_STRTAB;
                 headers[e].sh_info = first_global;
             }
+#if BUSTER_TAPE_DWARF
+            if (debug != NULL && (e == TAPE_ELF_DEBUG_INFO || e == TAPE_ELF_DEBUG_LINE))
+            {
+                const uint32_t pieces = e == TAPE_ELF_DEBUG_INFO ? 4u : 2u;
+                for (uint32_t k = 0; k < pieces; k += 1)
+                {
+                    const uint32_t piece = e == TAPE_ELF_DEBUG_INFO ? debug->info_sizes[k] : debug->line_sizes[k];
+                    if (piece != 0)
+                    {
+                        vectors[vector_count++] = (struct iovec){ .iov_base = (void*)(e == TAPE_ELF_DEBUG_INFO ? debug->info[k] : debug->line[k]), .iov_len = piece };
+                    }
+                }
+                offset += sizes[e];
+            }
+            else
+#endif
             if (section->type != SHT_NOBITS && sizes[e] != 0)
             {
                 vectors[vector_count++] = (struct iovec){ .iov_base = (void*)contents[e], .iov_len = (size_t)sizes[e] };
@@ -771,7 +919,7 @@ static int tape_object_write(const TapeCompiled* compiled, const char* path)
     const TapeElfImage* const image = compiled->image;
     if (image != NULL)
     {
-        struct iovec vectors[2 + TAPE_ELF_SECTIONS_TLS * 2];
+        struct iovec vectors[BUSTER_TAPE_ELF_VECTORS];
         memcpy(vectors, image->vectors, (size_t)image->vector_count * sizeof(struct iovec));
         const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
         if (fd >= 0)

@@ -421,6 +421,9 @@ struct TapeControl
     uint32_t undo_mark;        // the scope's first undo record
     uint32_t locals_mark;      // the frame's depth at the scope's start
     uint32_t pad2;
+#if BUSTER_TAPE_DWARF
+    uint64_t place;            // -g's: a switch's keyword's place, the row of the dispatch made at its end
+#endif
 };
 
 typedef struct TapeLabel TapeLabel;
@@ -636,6 +639,14 @@ struct TapeCC
     uint32_t compound_frame_count;
     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
     uint32_t stmt_expr_count;
+#if BUSTER_TAPE_DWARF
+    // -g's (c_tape_dwarf.c). Beside kinds and data: each token's line and file, the window's or a set-aside run's.
+    const uint32_t* lines;
+    const uint16_t* line_files;
+    uint32_t* replay_lines;
+    uint16_t* replay_files;
+    struct TapeDwarf* dwarf;
+#endif
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL

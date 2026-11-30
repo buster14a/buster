@@ -94,6 +94,11 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
+#if BUSTER_TAPE_DWARF
+    _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
+    _Static_assert(BUSTER_TAPE_DWARF_NO_LINES >= (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD, "a line for each token of a set-aside body");
+    ok = ok && tape_dwarf_init(cc, arena);
+#endif
     if (ok)
     {
         cc->tape = tape;
@@ -1015,6 +1020,9 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
                 if (flexible)
                 {
                     final_type = tape_cc_array_of(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner, count, false);
+#if BUSTER_TAPE_DWARF
+                    tape_dwarf_array_sized(cc, final_type, type);
+#endif
                     (void)tape_cc_static_bytes(cc, &target, tape_cc_size(cc, final_type));
                 }
                 TapeObjSym* const symbol = compiled->syms + sym;
@@ -1485,7 +1493,11 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             }
             else if (s->typedef_names != 0)
             {
+#if BUSTER_TAPE_DWARF
+                tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .sym = tape_dwarf_typedef(cc, d.name, d.dtype, d.place) });
+#else
                 tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
+#endif
             }
             else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
                      (tape_cc_align(cc, type) > 16u && !tape_cc_is_vector(cc, type)))
@@ -1497,6 +1509,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 const int32_t at = tape_cc_block_slot(cc, tape_cc_size(cc, type), tape_cc_align(cc, type));
                 const TapeValue object = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
                 tape_cc_bind(cc, d.name, object);
+#if BUSTER_TAPE_DWARF
+                tape_dwarf_local(cc, d.name, d.dtype, d.place, &object);
+#endif
                 if (tape_cc_accept(cc, TAPE_ASSIGN))
                 {
                     if (tape_cc_peek(cc, 0) == TAPE_LBRACE)
@@ -1563,6 +1578,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             {
                 cc->pos += 1;
                 tape_cc_scope_close(cc, c->undo_mark);
+#if BUSTER_TAPE_DWARF
+                tape_dwarf_scope_end(cc);
+#endif
                 cc->scope_depth -= 1;
                 s->control_count -= 1;
                 completed = true;
@@ -1574,6 +1592,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             cc->pos += 1;
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a statement expression");
             tape_cc_scope_close(cc, s->undo_mark);
+#if BUSTER_TAPE_DWARF
+            tape_dwarf_scope_end(cc);
+#endif
             cc->scope_depth -= 1;
             cc->stmt_expr_count -= 1;
             cc->otop -= 1;
@@ -1706,6 +1727,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             // The last statement: its value is the expression's.
             cc->pos += 2;
             tape_cc_scope_close(cc, s->undo_mark);
+#if BUSTER_TAPE_DWARF
+            tape_dwarf_scope_end(cc);
+#endif
             cc->scope_depth -= 1;
             cc->stmt_expr_count -= 1;
             cc->otop -= 1;
@@ -1899,6 +1923,16 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
                 {
                     tape_cc_define_thread(cc, sym, type, initialized, wanted_align);
                     cc->bindings[name].type = cc->compiled->syms[sym].type;
+#if BUSTER_TAPE_DWARF
+                    if (local_static)
+                    {
+                        tape_dwarf_local(cc, name, declarator.dtype, declarator.place, &cc->bindings[name]);
+                    }
+                    else if (!local)
+                    {
+                        tape_dwarf_object(cc, sym, declarator.dtype, declarator.place, initialized);
+                    }
+#endif
                 }
             }
         }
@@ -2096,7 +2130,12 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_bail(cc, "a typedef with an alignment of its own");
             }
+#if BUSTER_TAPE_DWARF
+            // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle.)
+            tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .sym = tape_dwarf_typedef(cc, name, type == declarator.type ? declarator.dtype : type, declarator.place) });
+#else
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
+#endif
         }
         else if (cls == TAPE_CLASS_FUNCTION)
         {
@@ -2126,6 +2165,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                         cc->pending_sym = sym;
                         cc->pending_type = type;
                         cc->pending_name = name;
+#if BUSTER_TAPE_DWARF
+                        cc->dwarf->function_place = declarator.place;
+#endif
                     }
                     was_function = true;
                     more = false;
@@ -2160,7 +2202,15 @@ static bool tape_cc_declaration(TapeCC* cc)
                 {
                     tape_cc_bail(cc, "an array without a size initialized by an expression");
                 }
+#if BUSTER_TAPE_DWARF
+                {
+                    const uint32_t sized = tape_cc_array_of(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner, elements, false);
+                    tape_dwarf_array_sized(cc, sized, type);
+                    type = sized;
+                }
+#else
                 type = tape_cc_array_of(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner, elements, false);
+#endif
             }
             if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type))
             {
@@ -2184,6 +2234,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                     else
                     {
                         tape_cc_overaligned_local(cc, name, type, align, initialized);
+#if BUSTER_TAPE_DWARF
+                        tape_dwarf_local(cc, name, declarator.dtype, declarator.place, &cc->bindings[name]);
+#endif
                         align = 0;
                     }
                 }
@@ -2201,6 +2254,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                     }
                     const int32_t at = -cc->locals;
                     tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at });
+#if BUSTER_TAPE_DWARF
+                    // (An array its initializer sized is spelled by its handle, which has the size.)
+                    tape_dwarf_local(cc, name, type == declarator.type || (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : type, declarator.place, &cc->bindings[name]);
+#endif
                     if (declarator.attributes.asm_name != 0)
                     {
                         tape_cc_asm_local(cc, name, at, declarator.attributes.asm_name);
@@ -2223,6 +2280,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
                 tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
+#if BUSTER_TAPE_DWARF
+                tape_dwarf_local(cc, name, (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : cc->bindings[name].type, declarator.place, &cc->bindings[name]);
+#endif
             }
         }
         else
@@ -2247,6 +2307,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                             tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                         }
                         cc->bindings[name].type = cc->compiled->syms[sym].type;
+#if BUSTER_TAPE_DWARF
+                        tape_dwarf_object(cc, sym, declarator.dtype, declarator.place, initialized);
+#endif
                     }
                 }
             }
@@ -2326,6 +2389,10 @@ static void tape_cc_switch_end(TapeCC* cc, TapeControl* control)
     const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
     control->break_list = tape_cc_jump(cc, control->break_list);
     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
+#if BUSTER_TAPE_DWARF
+    // The dispatch is the switch's own line's code, though it is made after the body.
+    tape_dwarf_row(cc, control->place);
+#endif
     int64_t low = INT64_MAX;
     int64_t high = INT64_MIN;
     for (uint32_t i = 0; i < count; i += 1)
@@ -2447,11 +2514,21 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
     const uint8_t* const pairs = cc->pairs;
     const uint32_t pos = cc->pos;
     const uint32_t hold = cc->hold;
+#if BUSTER_TAPE_DWARF
+    const uint32_t* const lines = cc->lines;
+    const uint16_t* const line_files = cc->line_files;
+    cc->lines = cc->replay_lines + first;
+    cc->line_files = cc->replay_files + first;
+#endif
     cc->kinds = cc->replay_kinds + first;
     cc->data = cc->replay_data + first;
     cc->pairs = cc->replay_pairs + first;
     cc->pos = 0;
     cc->hold = UINT32_MAX;
+#if BUSTER_TAPE_DWARF
+    // The expression's code is made here, after the body's: its row is where it was written, in the statement's head.
+    tape_dwarf_row_here(cc);
+#endif
     tape_cc_expression_statement(cc);
     if (cc->kinds[cc->pos] != TAPE_RPAREN)
     {
@@ -2462,6 +2539,10 @@ static void tape_cc_replay(TapeCC* cc, uint32_t first)
     cc->pairs = pairs;
     cc->pos = pos;
     cc->hold = hold;
+#if BUSTER_TAPE_DWARF
+    cc->lines = lines;
+    cc->line_files = line_files;
+#endif
 }
 
 // A statement ended: every control whose body it was ends too, or goes on to its next part.
@@ -2500,6 +2581,11 @@ static void tape_cc_statement_end(TapeCC* cc)
                 break;
             case TAPE_CONTROL_DO:
             {
+#if BUSTER_TAPE_DWARF
+                // The condition's row: its `while`.
+                (void)tape_cc_peek(cc, 0);
+                tape_dwarf_row_here(cc);
+#endif
                 tape_cc_expect(cc, TAPE_KW_WHILE, "expected while after a do statement's body");
                 tape_cc_patch_chain(cc, control->continue_list, tape_cc_here(cc));
                 tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
@@ -2542,6 +2628,9 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
                 tape_cc_scope_close(cc, control->undo_mark);
                 cc->locals = (int32_t)control->locals_mark;
+#if BUSTER_TAPE_DWARF
+                tape_dwarf_scope_end(cc);
+#endif
                 cc->scope_depth -= 1;
                 cc->control_count -= 1;
                 break;
@@ -2781,10 +2870,23 @@ static void tape_cc_for_head(TapeCC* cc)
             depth -= kind == TAPE_RPAREN;
             cc->replay_kinds[cc->replay_used] = (uint8_t)kind;
             cc->replay_data[cc->replay_used] = cc->data[cc->pos];
+#if BUSTER_TAPE_DWARF
+            cc->replay_lines[cc->replay_used] = cc->lines[cc->pos];
+            cc->replay_files[cc->replay_used] = cc->line_files[cc->pos];
+#endif
             cc->replay_used += 1;
             cc->pos += 1;
         }
     }
+#if BUSTER_TAPE_DWARF
+    // (The closing parenthesis and the end after it, which a reader may look at, are where the parenthesis is.)
+    (void)tape_cc_peek(cc, 0);
+    for (uint32_t i = 0; i < 2u + BUSTER_TAPE_WINDOW_PAD && cc->replay_used + i < cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD; i += 1)
+    {
+        cc->replay_lines[cc->replay_used + i] = cc->lines[cc->pos];
+        cc->replay_files[cc->replay_used + i] = cc->line_files[cc->pos];
+    }
+#endif
     cc->pos += 1;
     cc->replay_kinds[cc->replay_used] = TAPE_RPAREN;
     cc->replay_kinds[cc->replay_used + 1u] = TAPE_EOF;
@@ -2912,7 +3014,16 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         {
             tape_cc_bind(cc, name, binding);
         }
+#if BUSTER_TAPE_DWARF
+        if (cc->bail == NULL)
+        {
+            tape_dwarf_parameter(cc, function, i, name, &binding);
+        }
+#endif
     }
+#if BUSTER_TAPE_DWARF
+    tape_dwarf_parameters_end(cc, function);
+#endif
     if ((function->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0)
     {
         // The register save area: the six general registers, then the eight vector ones where al says any came.
@@ -2987,6 +3098,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
+#if BUSTER_TAPE_DWARF
+    tape_dwarf_function_begin(cc, sym, type, name);
+#endif
     // push rbp; mov rbp, rsp; sub rsp, frame (patched at the end).
     uint8_t* const p = cc->cp;
     p[0] = 0x55;
@@ -3016,6 +3130,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         }
         const uint32_t kind = tape_cc_peek(cc, 0);
         bool ended = false;
+#if BUSTER_TAPE_DWARF
+        // A statement's row: its first token's line, from the code made so far. A block's closing brace has none (the
+        // jump a loop's end makes there stays the row of the statement before it); the function's own has, below.
+        if (kind != TAPE_RBRACE)
+        {
+            tape_dwarf_row_here(cc);
+        }
+#endif
         switch (kind)
         {
             case TAPE_LPAREN:
@@ -3051,6 +3173,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 }
                 else
                 {
+#if BUSTER_TAPE_DWARF
+                    if (control->kind == TAPE_CONTROL_FUNCTION)
+                    {
+                        // The function's end is its closing brace's row.
+                        tape_dwarf_row_here(cc);
+                    }
+                    tape_dwarf_scope_end(cc);
+#endif
                     tape_cc_scope_close(cc, control->undo_mark);
                     cc->locals = (int32_t)control->locals_mark;
                     cc->scope_depth -= 1;
@@ -3091,12 +3221,18 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             case TAPE_KW_SWITCH:
             {
+#if BUSTER_TAPE_DWARF
+                const uint64_t place = tape_dwarf_place(cc, cc->pos);
+#endif
                 cc->pos += 1;
                 tape_cc_expect(cc, TAPE_LPAREN, "expected ( after switch");
                 tape_cc_expr(cc, 0);
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay(cc, v);
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_SWITCH);
+#if BUSTER_TAPE_DWARF
+                control->place = place;
+#endif
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
                 {
                     tape_cc_bail(cc, "a switch on a value that isn't an integer");
@@ -3265,6 +3401,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     label->offset = tape_cc_here(cc);
                     tape_cc_patch_chain(cc, label->fixups, label->offset);
                     label->fixups = 0;
+#if BUSTER_TAPE_DWARF
+                    tape_dwarf_label(cc, cc->data[cc->pos], tape_dwarf_place(cc, cc->pos));
+#endif
                     cc->pos += 2;
                 }
                 else if (cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
@@ -3374,6 +3513,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->control_count = 0;
     const uint32_t end = tape_cc_here(cc);
     compiled->syms[sym].size = end - start;
+#if BUSTER_TAPE_DWARF
+    tape_dwarf_function_end(cc);
+#endif
     if (compiled->function_count < compiled->function_capacity)
     {
         compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start };
@@ -3415,6 +3557,15 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     cc->pairs = cc->deferred_body_pairs;
     cc->pos = 0;
     cc->hold = UINT32_MAX;
+#if BUSTER_TAPE_DWARF
+    // The body is a nodebug function's (clang's intrinsic headers'): no rows and no entries, as clang writes none,
+    // and its tokens have no places.
+    const uint32_t* const window_lines = cc->lines;
+    const uint16_t* const window_files = cc->line_files;
+    cc->lines = cc->dwarf->no_lines;
+    cc->line_files = cc->dwarf->no_files;
+    cc->dwarf->silent = true;
+#endif
     memcpy(cc->param_names, cc->deferred_names + deferred->names_first, (size_t)deferred->name_count * 4u);
     cc->param_name_count = deferred->name_count;
     cc->pending_name = deferred->name;
@@ -3428,11 +3579,20 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     cc->pairs = window_pairs;
     cc->pos = pos;
     cc->hold = hold;
+#if BUSTER_TAPE_DWARF
+    cc->lines = window_lines;
+    cc->line_files = window_files;
+    cc->dwarf->silent = false;
+#endif
 }
 
 // The unit's end: every deferred body whose symbol something referred to, until the ones compiled refer to no more.
 static __attribute__((noinline, cold)) void tape_cc_deferred_run(TapeCC* cc)
 {
+#if BUSTER_TAPE_DWARF
+    // The line sequence ends where the bodies without debug information begin.
+    tape_dwarf_rows_end(cc);
+#endif
     bool more = true;
     while (more && cc->bail == NULL)
     {
@@ -3506,6 +3666,12 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
             }
         }
         compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
+#if BUSTER_TAPE_DWARF
+        if (cc->bail == NULL && tape->bail == NULL && compiled->bail == NULL && !tape_dwarf_finish(cc))
+        {
+            cc->bail = "debug information larger than the path's tables";
+        }
+#endif
 #ifdef BUSTER_TAPE_DEBUG_STATS
         tape_cc_debug_last = cc;
 #endif
