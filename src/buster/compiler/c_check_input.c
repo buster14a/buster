@@ -8315,8 +8315,9 @@ struct CheckDeclaratorPart
     uint32_t lifetimebound;
     // An array bound's index in recovered_reports, or NONE; completed from the inner dimension out.
     uint32_t bound_report;
-    // Its newly retained folding warning, or NONE, ordered before the dimension's zero-size warning or error.
+    // Its newly retained folding warning, or NONE. A bound-local warning precedes its zero-size warning or error.
     uint32_t fold_warning;
+    bool misplaced_bound;
     bool object_size;
     bool nonnull_parameters;
     const CheckInputAttribute* nonnull_type;
@@ -9586,6 +9587,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     part.kind = BUSTER_TYPE_KIND_ARRAY;
                     part.extent = 0;
                     part.invalid = true;
+                    part.misplaced_bound = placement;
                     part.bound_report = bound_invalid ? reader->output->recovered_count - 1 : BUSTER_CHECK_NONE;
                     memset(reader->ignored + i, 1, close - i + 1);
                 }
@@ -9746,10 +9748,12 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 uint32_t reverse = BUSTER_CHECK_NONE;
                 bool array_errors = false;
                 bool array_zeros = false;
+                bool variable_bounds = false;
                 for (uint32_t part = frame->first; part != BUSTER_CHECK_NONE;)
                 {
                     array_errors |= type_kind_is_array(parts[part].kind) && parts[part].bound_report != BUSTER_CHECK_NONE;
                     array_zeros |= parts[part].zero_length;
+                    variable_bounds |= parts[part].misplaced_bound || parts[part].kind == BUSTER_TYPE_KIND_VARIABLE_ARRAY;
                     const uint32_t next = parts[part].next;
                     parts[part].next = reverse;
                     reverse = part;
@@ -9879,12 +9883,23 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                             report->completion = i;
                             report->suborder = dimension_order + 1;
                         }
-                        if (array_errors && part->fold_warning != BUSTER_CHECK_NONE)
+                        if (part->fold_warning != BUSTER_CHECK_NONE)
                         {
                             CheckWarningEvent* fold = reader->warning_events.events + part->fold_warning;
-                            fold->completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN;
-                            fold->completion = i;
-                            fold->suborder = dimension_order;
+                            if (fold->token == frame->name)
+                            {
+                                // Clang's whole-declarator fold succeeds only when every dimension folds (#2252).
+                                // Keep bound-local diagnostics even if the declarator still has a variable dimension.
+                                fold->flags |= variable_bounds ? BUSTER_CHECK_WARNING_SUPPRESSED : 0;
+                                fold->completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN;
+                                fold->completion = i;
+                            }
+                            else if (array_errors)
+                            {
+                                fold->completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN;
+                                fold->completion = i;
+                                fold->suborder = dimension_order;
+                            }
                         }
                         // An element of function or incomplete type (#1447): clang's errors at the array's `[`.
                         const TypeId element = type_strip_aligned(reader->types, type);

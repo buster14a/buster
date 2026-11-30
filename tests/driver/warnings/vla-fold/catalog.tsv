@@ -71,9 +71,7 @@ an-x86-builtin-s-range-error-after-a-constant-s-comma-in-its-arg	vla-body-builti
 # fold warning and among the body's queued diagnostics (#2252).
 a-body-s-members-and-bit-fields-comparisons-as-commas-left-opera	vla-body-member-comparisons-source.c	8	0	2	-	-	a body's members' and bit-fields' comparisons as commas' left operands at once
 # A rejected static assertion's comma in a body, which clang queues as it reads the assertion (#2252): in source order
-# among the body's queued diagnostics, as a constant's comma is, after the assertion's error. One assertion a unit: after
-# a unit's second rejected assertion a later constant's comma still comes after the body's later queued warnings
-# (docs/c-checker.md's "Left").
+# among the body's queued diagnostics, as a constant's comma is, after the assertion's error.
 a-body-s-rejected-static-assertion-s-condition-s-comma-among-its	vla-body-assertion-condition-source.c	7	1	3	-	-	a body's rejected static assertion's condition's comma among its queued diagnostics in source order
 a-body-s-rejected-static-assertion-s-arm-s-comma-among-its-queue	vla-body-assertion-arm-source.c	7	1	3	-	-	a body's rejected static assertion's arm's comma among its queued diagnostics in source order
 # The comma operators of constant bounds, bit-field widths and enumerators, which no graph walk reads (#2202): each

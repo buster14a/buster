@@ -3358,6 +3358,12 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
                 pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, keyword + 2), parse_source_index(&parser->tokens, end - 1));
             }
         }
+        else if ((asserted.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0)
+        {
+            const uint32_t keyword = check_semantic_assertion_keyword(parser, token);
+            result = "static assertion expression is not an integral constant expression";
+            *location = keyword < parser->tokens.count ? keyword + 2 : check_semantic_first_token(parser, token);
+        }
         else if (first < parser->tokens.count)
         {
             if (!check_program_switch_type(types, value.type))

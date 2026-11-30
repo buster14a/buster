@@ -1095,9 +1095,9 @@ static void check_common_queue(const Parser* parser, Preprocessor* pp, const PPD
         const uint32_t token = root < graph->count ? graph->tokens[root] : BUSTER_CHECK_NONE;
         const bool clause = token < parser->tokens.count && parser->tree.roles[token] == PARSE_ROLE_CLOSE_FOR;
         const uint32_t end = clause ? token + 1 : root < graph->count ? graph->source_positions[root] : BUSTER_CHECK_NONE;
-        if (end <= parser->tokens.count)
+        if (end != 0 && end <= parser->tokens.count)
         {
-            pp_diagnostic_queued(pp, previous, end);
+            pp_diagnostic_queued(pp, previous, parse_source_index(&parser->tokens, end - 1) + 1);
         }
     }
 }
@@ -1326,6 +1326,7 @@ struct CheckCommonShiftWarning
     uint32_t token;
     uint32_t source;
     uint32_t publication;
+    uint32_t queue;
     uint8_t severity;
     uint8_t phase;
     // In an unselected static-selection arm or controlling expression, which check_common_shift_span leaves to the
@@ -1366,8 +1367,13 @@ static void check_common_shift_report(Preprocessor* pp, CheckCommonShiftWarning*
 {
     if (warning->message != NULL)
     {
+        const PPDiagnosticRecord* previous = pp->diagnostic_last;
         pp_diagnose_output_phase(pp, (PPSeverity)warning->severity, warning->source, warning->publication, (PPDiagnosticPhase)warning->phase, "%s",
                                  warning->message);
+        if (warning->queue != 0)
+        {
+            pp_diagnostic_queued(pp, previous, warning->queue);
+        }
         warning->message = NULL;
     }
 }
@@ -5064,6 +5070,27 @@ static bool check_common_brace_element(const CheckCommonEmission* emission, uint
     return element;
 }
 
+// A brace element's comma is checked before its operand's array access. Other expressions queue both warnings
+// in their expression walk, which preserves the order of separate comma operands.
+static bool check_common_brace_comma(const Parser* parser, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    bool comma = false;
+    bool brace = false;
+    for (uint32_t steps = 0; token < count && steps < count; steps += 1)
+    {
+        const uint8_t role = parser->tree.roles[token];
+        brace = role == PARSE_ROLE_CLOSE_INITIALIZER || role == PARSE_ROLE_CLOSE_COMPOUND_BODY;
+        if (brace || role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_CLOSE_BODY || role == PARSE_ROLE_CLOSE_BLOCK)
+        {
+            break;
+        }
+        comma |= check_input_attribute_comma(parser, token);
+        token = parser->tree.parents[token];
+    }
+    return brace && comma;
+}
+
 // A runtime warning at a node's own root: a constant subscript past its bound.
 // A conditional has no warning of its own — its arms report at its slot instead.
 static void check_common_own(CheckCommonEmission* emission, uint32_t node)
@@ -5185,6 +5212,10 @@ static void check_common_own(CheckCommonEmission* emission, uint32_t node)
                                                        note.message != NULL ? 1u : 0u, scratch);
                             pp_diagnostic_ranges_clear(pp);
                             check_common_queue(parser, pp, previous, graph, emission->parents, node, true);
+                            if (pp->diagnostic_last != previous && check_common_brace_comma(parser, graph->tokens[node]))
+                            {
+                                pp_diagnostic_source_order(pp, previous);
+                            }
                         }
                     }
                 }

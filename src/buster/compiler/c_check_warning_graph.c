@@ -854,6 +854,7 @@ static bool check_warning_graph_void_specifiers(uint8_t role)
 static bool check_warning_graph_void_declarator(const Parser* parser, uint32_t close)
 {
     const uint32_t count = parser->tokens.count;
+    uint32_t child = close;
     uint32_t up = parser->tree.parents[close];
     bool chain = true;
     for (uint32_t steps = 0; chain && up < count && steps < count; steps += 1)
@@ -861,7 +862,9 @@ static bool check_warning_graph_void_declarator(const Parser* parser, uint32_t c
         const uint8_t role = parser->tree.roles[up];
         chain = role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_QUALIFIER_LEFT || role == PARSE_ROLE_COMMA ||
                 role == PARSE_ROLE_CLOSE_CALL || role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_CLOSE_ATTRIBUTE ||
+                (role == PARSE_ROLE_ASSIGN && parser->tokens.kinds[up] == PARSE_KIND_EQUAL && child < up) ||
                 (role == PARSE_ROLE_PREFIX && parser->tokens.kinds[up] == PARSE_KIND_STAR);
+        child = up;
         up = chain ? parser->tree.parents[up] : up;
     }
     return !chain && up < count && check_warning_graph_void_specifiers(parser->tree.roles[up]);

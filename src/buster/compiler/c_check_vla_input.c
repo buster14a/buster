@@ -375,7 +375,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
                 const uint32_t warnings = reader->warning_events.count;
                 const uint32_t compound = name < parser->tokens.count ? BUSTER_CHECK_NONE : check_input_vla_compound(reader, open);
                 check_input_constant_bound_warning(reader, first, end, &value, name < parser->tokens.count ? name : compound < parser->tokens.count ? compound : open, true);
-                *fold_warning = reader->warning_events.count > warnings && check_input_integer_ice(reader, &value) ? warnings : BUSTER_CHECK_NONE;
+                *fold_warning = reader->warning_events.count > warnings ? warnings : BUSTER_CHECK_NONE;
             }
         }
         else if (valid && evaluated)
@@ -393,7 +393,7 @@ static bool check_input_vla_bound(CheckInputReader* reader, uint32_t open, uint3
             // Clang reads a bound constant-evaluated, where its runtime warnings are dropped (DiagRuntimeBehavior), and a
             // variable one's fold failed, which checks no overflow (#2264: `(1 << 44, 3)`, `(2147483647 + 1, 3)`,
             // `(2147483647 + 1) * n`).
-            check_input_constant_warning_clear(reader, first, end, check_constant_unevaluated_warnings());
+            check_input_warning_range(reader, first, end, check_constant_unevaluated_warnings(), CHECK_WARNING_INTEGER_OVERFLOW);
         }
         // A failure before the first undeclared name the reading reported is clang's error too, which its parser gives first
         // (#1447): `sizeof(struct Missing) - sizeof(missing)`'s.

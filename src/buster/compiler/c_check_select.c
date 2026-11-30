@@ -19,7 +19,8 @@ static bool check_input_builtin_constant_prepare(CheckInputReader* reader, uint3
     const bool shaped = (name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P || name == C_NAME_BUILTIN_OFFSETOF || check_input_source_builtin(name)) &&
                         open < close && close < parser->tokens.count && parser->tree.roles[open] == PARSE_ROLE_OPEN_KEYWORD;
     const bool valid = shaped && (!named || check_input_source_string(reader, keyword) != 0) && check_input_evaluate(reader, keyword, close + 1, &value) &&
-                       (named ? value.constant_kind == CHECK_CONSTANT_ADDRESS : check_input_integer_constant(reader, &value));
+                       (named ? value.constant_kind == CHECK_CONSTANT_ADDRESS : check_input_integer_constant(reader, &value) ||
+                        (name == C_NAME_BUILTIN_OFFSETOF && (value.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0));
     if (valid)
     {
         const uint32_t index = reader->cached_constant_count++;
