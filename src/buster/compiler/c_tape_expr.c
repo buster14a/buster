@@ -578,8 +578,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         // No path goes on past __builtin_unreachable or __builtin_trap.
         calls |= BUSTER_TAPE_CALL_NORETURN;
     }
-    cc->last = ((calls & BUSTER_TAPE_CALL_PURE) != 0 ? 0u : BUSTER_TAPE_LAST_EFFECT) | ((calls & BUSTER_TAPE_CALL_NORETURN) != 0 ? BUSTER_TAPE_LAST_NORETURN : 0u) |
-               ((calls & BUSTER_TAPE_CALL_MUST_USE) != 0 ? BUSTER_TAPE_LAST_MUST_USE : 0u);
+    _Static_assert(BUSTER_TAPE_CALL_PURE == BUSTER_TAPE_LAST_EFFECT && BUSTER_TAPE_CALL_NORETURN == BUSTER_TAPE_LAST_NORETURN &&
+                   BUSTER_TAPE_CALL_MUST_USE == BUSTER_TAPE_LAST_MUST_USE, "a call's marks are its shape's bits, a pure one's the effect's");
+    cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
     tape_cc_dead_check(cc);
@@ -2255,7 +2256,8 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
         const TapeValue* const constant = a->kind == TAPE_VALUE_IMM ? a : b;
         const TapeValue* const other = a->kind == TAPE_VALUE_IMM ? b : a;
         const uint32_t cls = tape_cc_class(cc, other->type);
-        if (__builtin_expect((constant->imm < tape_class_low[cls]) | (constant->imm > tape_class_high[cls]) | (cls == TAPE_CLASS_BITFIELD) |
+        // (Outside [low, high] in one unsigned compare: past high - low once low is taken away.)
+        if (__builtin_expect(((uint64_t)constant->imm - (uint64_t)tape_class_low[cls] > (uint64_t)tape_class_high[cls] - (uint64_t)tape_class_low[cls]) | (cls == TAPE_CLASS_BITFIELD) |
                              (((BUSTER_TAPE_CLASSES_UNREAD >> tape_cc_class(cc, constant->type)) & 1u) != 0) | ((cls >= TAPE_CLASS_ARRAY) & (constant->imm == 0)), 0))
         {
             tape_cc_compare_questioned(cc, token, other, constant);
@@ -2669,10 +2671,15 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
             // Parentheses keep a value's effects and truth, and make an == in them one in parentheses; a comma at
             // their level makes it the value, no unary operator's (#3820).
             // A parenthesis a macro wrote makes no == one in parentheses, as clang's.
+            // (The marks the frame's flags change are rare: one test, then the frame's flags.)
             const uint32_t last = cc->last;
-            const uint32_t flags = cc->otop->flags;
-            const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
-            cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+            cc->last = last & BUSTER_TAPE_LAST_THROUGH_PARENS;
+            if (__builtin_expect((last & (BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_EQ_OBJECT | BUSTER_TAPE_LAST_PAREN_EQ)) != 0, 0))
+            {
+                const uint32_t flags = cc->otop->flags;
+                const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
+                cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+            }
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;
         }

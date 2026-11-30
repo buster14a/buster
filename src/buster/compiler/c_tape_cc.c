@@ -835,7 +835,8 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // A table's entry, most of them: an integer constant for an integer, written as it is read.
                         const bool negative = token == TAPE_MINUS;
                         const int64_t value = negative ? -(int64_t)cc->data[cc->pos + 1u] : (int64_t)cc->data[cc->pos];
-                        if (__builtin_expect((value < tape_conversion_low[sub_class]) | (value > tape_conversion_high[sub_class]), 0))
+                        // (One unsigned compare: outside [low, high] is past high - low once low is taken away.)
+                        if (__builtin_expect((uint64_t)value - (uint64_t)tape_conversion_low[sub_class] > (uint64_t)tape_conversion_high[sub_class] - (uint64_t)tape_conversion_low[sub_class], 0))
                         {
                             // An int that may not fit the element (#3820).
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
@@ -2589,7 +2590,10 @@ static void tape_cc_expression_statement(TapeCC* cc)
         tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
     }
     // A call of a noreturn function as the whole statement: no path goes on (#3820).
-    cc->unreachable |= (uint32_t)((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0);
+    if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0, 0))
+    {
+        cc->unreachable |= 1u;
+    }
     tape_cc_discard(cc, cc->vtop);
     cc->vtop -= 1;
 }

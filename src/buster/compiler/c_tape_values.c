@@ -80,7 +80,7 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
 // the unit to the full pipeline: one test at each, without a branch inside. (A volatile object's read, which is quiet,
 // and an expression a macro's body wrote, which is too, leave the unit as well: the path keeps neither.)
-#define BUSTER_TAPE_DISCARDED(cc) ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) & BUSTER_TAPE_EVALUATED(cc))
+#define BUSTER_TAPE_DISCARDED(cc) ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) && BUSTER_TAPE_EVALUATED(cc))
 
 // The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
 static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);
