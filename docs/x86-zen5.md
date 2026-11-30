@@ -411,6 +411,17 @@ one macro-op at half a cycle's throughput, a chain through VEX.vvvv of 2 cycles.
 rows share 219 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier0-upper-state-3335-2026-11-23)
 has the process's output.
 
+[#3767](https://github.com/buster14a/buster/issues/3767) added four rows: the memory and indexed
+memory kinds of `vcvtusi2ss` and `vcvtusi2sd` from a qword (`VCVTUSI2SS_X_X_RM64`,
+`VCVTUSI2SD_X_X_RM64`), into which Tier 1 folds an unsigned 64-bit load. One `--missing --table`
+process on the 9700X (CPU 2, under the lock, built `BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0`
+at the change) measured them: the same values as the signed `vcvtsi2ss` and `vcvtsi2sd` memory
+rows, one macro-op at half a cycle's throughput and a latency of 7.5 cycles (8.5 indexed), 4.5
+(5.5) of them the load's, where the register form's is 5.5 cycles and two macro-ops. The same
+process printed every other row as committed.
+The 2,135 rows share 221 IDs. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unsigned-qword-load-3767-2026-11-30)
+has the process's output.
+
 ## Consumers
 
 - **Tier 0** asks the form choice for `inc` and `dec` where they cost no more

@@ -541,7 +541,15 @@ patterns are:
   64-bit integer's conversions use the fixed-register path
   (`TIER1_RULE_FLOAT_CONVERT_WIDE`). For integer to floating, an output target
   admitting the unsigned qword register form uses `xorps` followed by
-  `vcvtusi2ss` or `vcvtusi2sd` with MXCSR rounding. On other targets the
+  `vcvtusi2ss` or `vcvtusi2sd` with MXCSR rounding. There, a single-use load of
+  the integer folds into that instruction's memory form after the same zero
+  (#3767, `TIER1_RULE_FLOAT_CONVERT_LOAD` with an 8-byte `source_width`), by
+  the ordinary load-ordering proof. The plan decides that fold, from the output
+  target's two bits (`tier1_select_unsigned_qword_forms`, which the C driver
+  passes to `tier1_select_plan_verified`): the other targets' sequence below
+  reads its source five times, so a plan without the bits keeps the load in a
+  register, and a consumer whose target lacks the form refuses a plan that
+  folded it. On other targets the
   source converts as a signed value where its sign bit is
   clear. Otherwise it is halved with its last bit kept as a sticky bit, so
   rounding the half rounds the source, then converted, and `paddq` or `paddd`
