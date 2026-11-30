@@ -1846,7 +1846,8 @@ static __attribute__((noinline)) bool node_machine_cast(NodeMachine* machine, ui
             const TypeId from = source_pointer ? type_unqualified(type_strip_aligned(types, type_element(types, source.type))) : 0;
             const TypeId to = target_pointer ? type_unqualified(type_strip_aligned(types, type_element(types, target))) : 0;
             const bool restricted = (source_pointer || target_pointer) && !(source_pointer && target_pointer && from == to);
-            const bool null = void_pointer && (source.flags & BUSTER_CHECK_NULL_POINTER) != 0;
+            // (Of an integer operand to unqualified void alone, as check_action_cast's, #1844.)
+            const bool null = void_pointer && source_integer && type_element(types, target) == BUSTER_TYPE_VOID && (source.flags & BUSTER_CHECK_NULL_POINTER) != 0;
             uint32_t flags = source.flags | (restricted ? BUSTER_CHECK_CONST_READ_RESTRICTED : 0);
             flags &= ~(BUSTER_CHECK_BIT_FIELD | BUSTER_CHECK_REGISTER | BUSTER_CHECK_REGISTER_NAME | BUSTER_CHECK_NULL_POINTER | BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM |
                        BUSTER_CHECK_FLOAT_LITERAL | BUSTER_CHECK_ICE_UNEVALUATED);

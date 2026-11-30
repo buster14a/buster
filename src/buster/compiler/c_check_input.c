@@ -2202,6 +2202,10 @@ struct CheckInputReader
     uint32_t* fallthrough_block_next;
     uint32_t* fallthrough_block_last;
     uint8_t* fallthrough_block_state;
+    // The plain labels whose statements control can enter, as clang's CFG has it (#1844): by the label's token, 1 where a
+    // goto names it, or a label's address where its function has an indirect goto (check_input_fallthrough_targets). For
+    // the placement pass alone, like the scans above; null outside it, where each query scans.
+    uint8_t* fallthrough_targets;
     uint32_t fallthrough_capacity;
     // The statement attributes' checks of a statement with a _Generic or __builtin_choose_expr in it (#147: nomerge's, and
     // clang's statement noinline's and always_inline's), whose calls are its selections' selected arms' alone: recorded

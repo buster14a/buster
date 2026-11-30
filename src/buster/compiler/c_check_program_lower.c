@@ -2226,8 +2226,8 @@ static uint8_t check_lower_transparent_class(const CheckLowerWriter* writer, Typ
 // Why a struct or a union can't pass as a transparent union's first member (check_lower_passed_as), or NULL (another's
 // passes as itself). A transparent union passes so where it has that member's size and alignment; one that an aligned
 // or packed attribute of its own sizes or aligns otherwise passes as clang's code passes it, its registers the member's
-// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors and atomic
-// members supported by the target. A signature arranged before the attribute keeps the ordinary union's ABI row.
+// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors, atomic
+// members supported by the target and members of no size. A signature arranged before the attribute keeps the ordinary union's ABI row.
 // Out of line: only aggregates ask.
 static __attribute__((noinline)) const char* check_lower_transparent_passed(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
