@@ -383,3 +383,50 @@
           "rows of reduce: grammar.y:701 grammar.y:702^ grammar.y:703 grammar.y:704 grammar.y:705\n"
           "rows of run: lines.c:54 lines.c:55^ lines.c:56 lines.c:57 lines.c:58\n",
     },
+    {
+        .name = "long double: a parameter on the stack, a local, a record's member, the unit's own",
+        .own_lines = true,
+        .expected = 7,
+        .source =
+          "static void (*hook)(long);\n"
+          "struct Mixed { int tag; long double wide; };\n"
+          "long double shared = 2.5L;\n"
+          "static long double scale(long double value, int by)\n"
+          "{\n"
+          "    long double result = value * by;\n"
+          "    hook(7);\n"
+          "    return result;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    hook = (void (*)(long))x; x = 0;\n"
+          "    struct Mixed mixed = { 3, 1.25L };\n"
+          "    long double total = 0.5L;\n"
+          "    total = scale(mixed.wide, 4) + shared;\n"
+          "    hook(16);\n"
+          "    return (long)total;\n"
+          "}\n",
+        .seen =
+          "at line 7\n"
+          "  #0 scale (line 7)\n"
+          "    value: long double = 1.25\n"
+          "    by: int = 4\n"
+          "    result: long double = 5\n"
+          "  #1 run (line 15)\n"
+          "    x: long = 0\n"
+          "    mixed: struct Mixed = {tag = 3, wide = 1.25}\n"
+          "    total: long double = 0.5\n"
+          "  the unit's\n"
+          "    hook: void (long)* = <outside>\n"
+          "    shared: long double = 2.5\n"
+          "at line 16\n"
+          "  #0 run (line 16)\n"
+          "    x: long = 0\n"
+          "    mixed: struct Mixed = {tag = 3, wide = 1.25}\n"
+          "    total: long double = 7.5\n"
+          "  the unit's\n"
+          "    hook: void (long)* = <outside>\n"
+          "    shared: long double = 2.5\n"
+          "rows of scale: 5 6^ 7 8 9\n"
+          "rows of run: 11 12^ 13 14 15 16 17 18\n",
+    },

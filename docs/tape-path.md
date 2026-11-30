@@ -409,10 +409,10 @@ macro table, whose code is the same and whose data shares the caches with six mo
 share is 245 more page faults and 760 KB more of object to write.
 
 **What reads it** (`test-tape`, [the guide](commands/tape.md#test-tape)): the test's own reader, which checks
-every form, reference and range of every program's object and stops four programs at lines they mark to read
+every form, reference and range of every program's object and stops five programs at lines they mark to read
 their frames as a debugger would; `llvm-dwarfdump --verify` on those, on `sqlite3.c`'s object, on c-testsuite's
 213 units the path takes and on the 1,180 of `tests/`'s C files it takes, each also compared with its plain
-object; and gdb 15 on the four programs linked (breakpoints after prologues, `bt`, `finish`, `info locals` in
+object; and gdb 15 on those programs linked (breakpoints after prologues, `bt`, `finish`, `info locals` in
 nested blocks, bit-fields, enums, thread-locals, a `#line`'s file), whose readings are the frozen texts'. Twenty-two
 faults planted in the writer one at a time (a frame offset, a line, a block's end, a file's number, a row left out
 at a call, at a loop's third expression, at a switch's dispatch, a typedef's name dropped, and so on) each fail the
@@ -421,8 +421,8 @@ test.
 **What it does not have.** Macro information (`-g3`'s `.debug_macro`); columns (every row is column 0);
 locations that change (none is needed: every object lives in its frame slot from the function's start, and a
 block's entry starts at its first declaration, so an object reads as garbage before its initializer runs, as at
-clang's `-O0`); an entry for a function the unit only declares; a `long double`'s base type, which arrives with
-the type; split DWARF, type units and compressed sections. A unit the path leaves with `-g` is the full
+clang's `-O0`); an entry for a function the unit only declares; split DWARF, type units and compressed
+sections. A unit the path leaves with `-g` is the full
 pipeline's (the direct path writes no debug information), so it is compiled twice.
 
 ## Where the cycles go

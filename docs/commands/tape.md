@@ -257,7 +257,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   and the line program's rows rise, have a token on their line, give each
   function a row at its start and one where its body starts, and end where
   `.text` does (or where the bodies without debug information begin).
-- **Probes.** Four programs (`c_tape_debug_test_cases.inc`) take the address
+- **Probes.** Five programs (`c_tape_debug_test_cases.inc`) take the address
   of the test's probe as `run`'s argument and call it from lines they mark.
   The test is then a debugger stopped there: from the return address and the
   frame pointer alone it finds the line (which must be the marked one), the
@@ -267,9 +267,10 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   pointers followed once), and walks out through the callers' frames. What
   it reads, with each function's rows' lines, is compared with a frozen
   text: scopes and shadowing; types; parameters in registers, on the stack,
-  by value in memory, a variable list and a function's static object; and
-  lines (a call over two lines, a macro's lines, a loop's parts, a switch, a
-  label, `#line` with a file's name). Each text was checked against gdb's
+  by value in memory, a variable list and a function's static object; lines
+  (a call over two lines, a macro's lines, a loop's parts, a switch, a
+  label, `#line` with a file's name); and `long double` (a parameter on the
+  stack, a local, a record's member, the unit's own). Each text was checked against gdb's
   reading of the same object linked into a program (break in the probe,
   `up`, `info args`, `info locals`, `bt`). To freeze one again after a
   change to what a line's code is, `BUSTER_TEST_TAPE_DEBUG_PRINT=1

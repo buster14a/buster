@@ -149,7 +149,7 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # With -g (its second unit, c_tape_g.c) each program's object is the plain one with debug sections added, the same
 # bytes at every window size, and its DWARF is read by the test's own reader (forms, references, nesting, each
 # function's range against its symbol, names on their lines, rows that rise) and, with --cross-check, by
-# llvm-dwarfdump --verify; four programs call back into the test from lines they mark, where it reads their frames as
+# llvm-dwarfdump --verify; five programs call back into the test from lines they mark, where it reads their frames as
 # a debugger would, against frozen texts.
 "$BUSTER_COMPILER" test-tape --cross-check
 == Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]

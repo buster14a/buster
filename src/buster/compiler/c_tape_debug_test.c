@@ -1325,9 +1325,16 @@ static void tape_debug_type_pieces(TapeDebugText* text, const TapeDebugInfo* inf
 // A number of a base type or an enum, read from the stopped program.
 static void tape_debug_print_number(TapeDebugText* text, const TapeDebugInfo* info, const TapeDebugEntry* entry, uint64_t address)
 {
-    uint8_t bytes[8] = { 0 };
+    uint8_t bytes[16] = { 0 };
     const uint64_t size = entry->size;
-    if (size == 0 || size > 8 || !tape_debug_peek(bytes, address, size))
+    if (entry->tag == TAPE_DEBUG_BASE && entry->encoding == 0x04 && size == 16 && tape_debug_peek(bytes, address, 10))
+    {
+        // A long double: the x87's ten bytes, which the host's own long double is.
+        long double value = 0;
+        memcpy(&value, bytes, 10);
+        tape_debug_print(text, "%Lg", value);
+    }
+    else if (size == 0 || size > 8 || !tape_debug_peek(bytes, address, size))
     {
         tape_debug_print(text, "<unread>");
     }
