@@ -600,7 +600,7 @@ loop is written with; and the identifiers' first table is populated by one `MADV
 | user cycles | 267 M | 211 M | 299 M | 158 M |
 | the kernel's cycles | 67 M | 88 to 98 M | 111 to 116 M | 55 to 57 M |
 | the 409 musl units the path takes | 218.5 to 222.3 ms | 164.0 to 176.1 ms | 177.2 to 179.3 ms | **160.8 to 161.9 ms** |
-| all of musl's 1,355 | 0.957 s | 1.303 s | 1.777 s | 1.730 s |
+| all of musl's 1,355 | 0.920 to 0.925 s | 1.215 to 1.227 s | 1.777 s (in a hold where tcc read 0.957 s) | 1.561 to 1.566 s |
 | an empty unit | 0.379 ms, 169 faults | 0.225 ms, 104 | 0.316 ms, 209 | 0.293 ms, 85 |
 
 The interpreter linked from the path's 33 objects gives clang's output on the comparison's five scripts. musl as a
