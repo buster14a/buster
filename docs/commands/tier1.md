@@ -508,7 +508,12 @@ copied into another right before a jump back. In #2553's `patterns_skip`, SQLite
 another right before a jump back: the comparison reads `z + 1` less one, and
 `z + 1` takes `z`'s register. The oracle runs it on ASCII, two- to four-byte
 characters, stray continuation bytes and an empty text, at counts before, at
-and past the text's end. In #2745's objects that a 64-byte vector's value initializes whole (a struct's,
+and past the text's end. In #2553's `patterns_counted`, Lua's `rehash` (an
+array's live slots counted per power-of-two slice, with outer values the count
+doesn't read, then a loop of calls), the shortest loop that loads a byte must
+store nothing to the stack: its values take the callee-saved registers the
+calls already need. The oracle runs it on arrays of 0 to 300 slots, every third
+or fifth slot live, with up to nine keys. In #2745's objects that a 64-byte vector's value initializes whole (a struct's,
 a union's, a compound literal's, and a union's other member read back), no
 store of a zero immediate may be left; a volatile object and a union whose
 designator moves to another member after the vector's keep their eight. In

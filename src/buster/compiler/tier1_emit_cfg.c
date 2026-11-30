@@ -5835,6 +5835,152 @@ static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const T
     return count;
 }
 
+// The pairs of a call and a general fragment in a caller-saved register that it lies across, which the consumer saves
+// and restores around the call (#1116): a fragment from before the call's definition phase to after it; with `looped`
+// (a block column, nonzero for a block a backward edge in layout spans), only the calls in such blocks. Counted per
+// fragment by two binary searches of the calls, in position order. UINT64_MAX where the scratch arena is short.
+static uint64_t tier1_emit_cfg_call_saves(const Tier1SelectPlan* plan, const Tier1CfgInput* input, const Tier1CfgAllocation* cfg, uint32_t callee, const uint32_t* looped, Arena* scratch)
+{
+    const IrFunction* function = plan->function;
+    const uint32_t base = 2 * (input->block_count - function->block_count);
+    const uint64_t mark = scratch->length;
+    bool ok = true;
+    uint32_t* calls = ir_allocate(scratch, (uint64_t)function->instruction_count + 1, 4, &ok);
+    uint32_t call_count = 0;
+    for (uint32_t node = 0; ok && node < function->instruction_count; node += 1)
+    {
+        const uint32_t position = base + 2 * node + 1;
+        calls[call_count] = position;
+        call_count += tier1_select_function_call(function, node) && (looped == 0 || looped[tier1_cfg_block_of(input, position)] != 0);
+    }
+    uint64_t saves = ok ? 0 : UINT64_MAX;
+    const Tier1Allocation* allocation = &cfg->allocation;
+    for (uint32_t i = 0; ok && i < cfg->intervals.count; i += 1)
+    {
+        for (uint32_t f = allocation->fragment_offsets[i]; cfg->intervals.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && f < allocation->fragment_offsets[i + 1]; f += 1)
+        {
+            const uint8_t reg = allocation->registers[f];
+            const bool caller = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && reg < 16 && ((callee >> reg) & 1) == 0;
+            // The calls whose definition phase lies in (start, end): the first past start, and the first at or past end.
+            uint32_t bounds[2] = { 0, 0 };
+            const uint32_t keys[2] = { allocation->starts[f] + 1, allocation->ends[f] };
+            for (uint32_t k = 0; caller && k < 2; k += 1)
+            {
+                uint32_t low = 0;
+                uint32_t high = call_count;
+                while (low < high)
+                {
+                    const uint32_t middle = low + (high - low) / 2;
+                    low = calls[middle] < keys[k] ? middle + 1 : low;
+                    high = calls[middle] < keys[k] ? high : middle;
+                }
+                bounds[k] = low;
+            }
+            saves += caller && bounds[1] > bounds[0] ? bounds[1] - bounds[0] : 0;
+        }
+    }
+    arena_pop_to(scratch, mark);
+    return saves;
+}
+
+// Per block, nonzero where a backward edge in layout spans it (as tier1_emit_cfg_looped_spills reads loops), in
+// `scratch`; null where it is short.
+static uint32_t* tier1_emit_cfg_looped_blocks(const Tier1CfgInput* input, Arena* scratch)
+{
+    bool ok = true;
+    uint32_t* covered = ir_allocate(scratch, (uint64_t)input->block_count + 2, 4, &ok);
+    if (ok)
+    {
+        memset(covered, 0, ((uint64_t)input->block_count + 2) * 4);
+        for (uint32_t b = 0; b < input->block_count; b += 1)
+        {
+            for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+            {
+                if (input->successors[e] <= b)
+                {
+                    covered[input->successors[e]] += 1;
+                    covered[b + 1] -= 1;
+                }
+            }
+        }
+        uint32_t depth = 0;
+        for (uint32_t b = 0; b <= input->block_count; b += 1)
+        {
+            depth += covered[b];
+            covered[b] = depth != 0 && b < input->block_count;
+        }
+    }
+    return ok ? covered : 0;
+}
+
+// A function's saved registers for its loops (#2553). A function that calls saves the callee-saved registers its
+// values live across those calls take, and its other values take the caller-saved ones alone (tier1_emit_cfg_problem):
+// where more of those are live in a loop than the caller-saved registers hold, some spill on every iteration, while a
+// callee-saved register the frame saves anyway stays free there. Lua's rehash counts an array's live slots in a loop
+// whose two outer values the body's temporaries evicted, a store of each at the loop's start and a reload on its back
+// edge, 1.18 M iterations over the five scripts, with rbx, rbp and r12 to r14 saved for its later calls and idle.
+// Where the allocation that stands (`cfg`, of `input`) moves spilled values inside a loop (tier1_emit_cfg_looped_spills),
+// every general value may also take the callee-saved registers it already uses, and the problem is allocated again; that
+// allocation stands where it takes no other callee-saved register, so that the frame saves no more, moves fewer spilled
+// values inside loops, by more than the saves around calls it adds (tier1_emit_cfg_call_saves), each save around a call
+// in a loop counted twice: such a save costs a store and a reload each time the call runs, as a spilled value moved in
+// a loop does each iteration, and one outside the loops at most once on each path. sqlite3Prepare otherwise traded a
+// parameter's spill for saves around each of its memset calls (+119 K instructions on speedtest1), and
+// sqlite3VdbeExec three values its opcode loop moves for five saves around calls in it; Lua's rehash takes one save
+// around a call in its hash part's loop, luaO_ceillog2, which runs for integer keys alone. A leaf function has its own
+// rule (tier1_emit_cfg_leaf), whose saves are the cost.
+static Tier1EmitError tier1_emit_cfg_saved(const Tier1SelectPlan* plan, const Tier1EmitOptions* options, const Tier1EmitResult* emitted, Arena* output, Arena* scratch, Tier1CfgInput* input, Tier1CfgAllocation* cfg, Tier1EmitError error)
+{
+    const uint32_t callee = emitted->callee_registers;
+    const uint32_t saved = error == TIER1_EMIT_OK && emitted->leaf_registers == 0 && callee != 0 && cfg->allocation.spill_count != 0 && tier1_emit_cfg_cyclic(input) ? tier1_emit_cfg_callee_used(cfg, callee) : 0;
+    const uint32_t looped = saved != 0 ? tier1_emit_cfg_looped_spills(input, cfg, scratch) : 0;
+    if (looped != 0 && looped != UINT32_MAX)
+    {
+        const uint64_t output_mark = output->length;
+        bool ok = true;
+        uint32_t* allowed = ir_allocate(output, (uint64_t)input->value_count + 1, 4, &ok);
+        for (uint32_t v = 0; ok && v < input->value_count; v += 1)
+        {
+            allowed[v] = input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR ? input->allowed_registers[v] | saved : input->allowed_registers[v];
+        }
+        Tier1CfgInput problem = *input;
+        problem.allowed_registers = allowed;
+        problem.registers[BUSTER_TIER1_ALLOCATE_GPR] = input->registers[BUSTER_TIER1_ALLOCATE_GPR] | saved;
+        Tier1CfgAllocation second = { 0 };
+        const Tier1CfgError opened = ok ? tier1_cfg_allocate(&problem, output, scratch, &second) : TIER1_CFG_CAPACITY;
+        // As the callee-saved preference's: a constraint or an exhausted arena keeps the allocation that stands.
+        if (tier1_emit_cfg_preference_fatal(opened))
+        {
+            tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_CFG_ALLOCATION, opened);
+            error = TIER1_EMIT_INVALID;
+        }
+        const bool taken = error == TIER1_EMIT_OK && tier1_cfg_taken(opened, &second) && (tier1_emit_cfg_callee_used(&second, callee) & ~saved) == 0;
+        const uint32_t after = taken ? tier1_emit_cfg_looped_spills(&problem, &second, scratch) : UINT32_MAX;
+        const bool fewer = taken && after < looped && second.allocation.spill_count <= cfg->allocation.spill_count;
+        const uint64_t scratch_mark = scratch->length;
+        const uint32_t* loops = fewer ? tier1_emit_cfg_looped_blocks(input, scratch) : 0;
+        const uint64_t inside = loops != 0 ? tier1_emit_cfg_call_saves(plan, &problem, &second, callee, loops, scratch) : UINT64_MAX;
+        const uint64_t inside_before = loops != 0 ? tier1_emit_cfg_call_saves(plan, input, cfg, callee, loops, scratch) : UINT64_MAX;
+        const uint64_t all = loops != 0 ? tier1_emit_cfg_call_saves(plan, &problem, &second, callee, 0, scratch) : UINT64_MAX;
+        const uint64_t all_before = loops != 0 ? tier1_emit_cfg_call_saves(plan, input, cfg, callee, 0, scratch) : UINT64_MAX;
+        arena_pop_to(scratch, scratch_mark);
+        const bool counted = inside != UINT64_MAX && inside_before != UINT64_MAX && all != UINT64_MAX && all_before != UINT64_MAX;
+        // Each save a call in a loop adds counts twice, once as one of all the saves; fewer than the spilled values the
+        // loops no longer move.
+        const int64_t added = counted ? (int64_t)all - (int64_t)all_before + (int64_t)inside - (int64_t)inside_before : INT64_MAX;
+        if (fewer && counted && added < (int64_t)(looped - after))
+        {
+            *cfg = second;
+            *input = problem;
+        }
+        else
+        {
+            arena_pop_to(output, output_mark);
+        }
+    }
+    return error;
+}
+
 // A leaf's callee-saved registers (#2819). A function with no call and no asm body prefers no register to another: every
 // value takes the caller-saved ones, which cost it nothing, and where more are live than they hold, some spill, inside a
 // loop on every iteration, while the callee-saved ones stay free. Where the allocation that stands (`cfg`, of `input`)
@@ -5851,7 +5997,7 @@ static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const T
 // and blend_u8 five more than its scalar loop needs. The plain allocation keeps its red zone and its early returns free
 // of saves. Both orders end with it, so that --verify compares them as they are. `error` is the order's outcome; the
 // result is the function's.
-static Tier1EmitError tier1_emit_cfg_leaf(const Tier1EmitOptions* options, const Tier1EmitResult* emitted, Arena* output, Arena* scratch, Tier1CfgInput* input, Tier1CfgAllocation* cfg, Tier1EmitError error)
+static Tier1EmitError tier1_emit_cfg_leaf(const Tier1SelectPlan* plan, const Tier1EmitOptions* options, const Tier1EmitResult* emitted, Arena* output, Arena* scratch, Tier1CfgInput* input, Tier1CfgAllocation* cfg, Tier1EmitError error)
 {
     const uint32_t leaf = emitted->leaf_registers;
     const uint32_t looped = error == TIER1_EMIT_OK && leaf != 0 && cfg->allocation.spill_count != 0 && tier1_emit_cfg_cyclic(input) ? tier1_emit_cfg_looped_spills(input, cfg, scratch) : 0;
@@ -5913,7 +6059,7 @@ static Tier1EmitError tier1_emit_cfg_leaf(const Tier1EmitOptions* options, const
             arena_pop_to(output, output_mark);
         }
     }
-    return error;
+    return tier1_emit_cfg_saved(plan, options, emitted, output, scratch, input, cfg, error);
 }
 
 // The order the CFG consumer allocated in before #2538, kept as the one-call order's reference (--verify) and for a
@@ -5976,7 +6122,7 @@ static Tier1EmitError tier1_emit_cfg_two_calls(const Tier1SelectPlan* plan, cons
             *crossing = moved;
         }
     }
-    return tier1_emit_cfg_leaf(options, emitted, output, scratch, input, cfg, error);
+    return tier1_emit_cfg_leaf(plan, options, emitted, output, scratch, input, cfg, error);
 }
 
 // The CFG consumer's allocation (#2538): the intervals prepared once for both problems, which have the same ones without
@@ -6044,7 +6190,7 @@ static Tier1EmitError tier1_emit_cfg_one_call(const Tier1SelectPlan* plan, const
     {
         tier1_cfg_release(&order.prepared, scratch);
     }
-    return tier1_emit_cfg_leaf(options, emitted, output, scratch, input, cfg, error);
+    return tier1_emit_cfg_leaf(plan, options, emitted, output, scratch, input, cfg, error);
 }
 
 // --verify's check of the one-call order (#2538): today's order, tier1_emit_cfg_two_calls, run after it on the problem as

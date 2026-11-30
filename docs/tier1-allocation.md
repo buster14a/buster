@@ -1070,7 +1070,9 @@ plain allocation moves a spilled value inside a loop, and first only to ranges
 in loops, after which the registers those took are open to every range ("A
 loop's room, and a leaf's saves outside its loops" below). A vectorized
 `clamp_i32` had saved six registers on every call for spills in its vector
-loop's guard block, which short calls never run.
+loop's guard block, which short calls never run. A function that calls may
+give the callee-saved registers it already saves to values spilled in its
+loops ("A caller's saved registers in its loops" below, #2553).
 
 ### Recomputable values read on every iteration (#2574)
 
@@ -2977,6 +2979,80 @@ keeps resting in its slot. `test-checker-driver`'s leaf fixture adds
 `tier1_leaf_guarded`, the vectorized shape in C: a guarded block holds more
 values than the caller-saved registers, the loop has room, and the function
 saves nothing where it saved five.
+
+### A caller's saved registers in its loops (#2553)
+
+A function that calls gives the callee-saved registers to the values that live
+across its calls, and its other values take only the caller-saved ones
+(`tier1_emit_cfg_problem`). Where more of those are live in a loop than the
+caller-saved registers hold, some spill on every iteration, while a
+callee-saved register the frame saves anyway sits idle there. Lua's `rehash`
+counts an array's live slots per power-of-two slice in a loop whose body's
+temporaries evicted its two outer values. It stored each at the loop's start
+and reloaded it on the back edge, over 1.18 M iterations of the five scripts,
+while `rbx`, `rbp` and `r12` to `r14` were saved for its later calls.
+
+`tier1_emit_cfg_saved` does for a function that calls what #3479's leaf rule
+does for a leaf. Where the allocation that stands moves spilled values inside a
+loop (`tier1_emit_cfg_looped_spills`), every general value may also take the
+callee-saved registers the function already uses, and the problem is allocated
+again. That allocation stands where:
+
+- it takes no other callee-saved register, so the frame saves no more;
+- it spills no more values, and moves fewer of them inside loops;
+- the saves around calls it adds are fewer than the spilled values the loops no
+  longer move. A value in a caller-saved register across a call is stored
+  before the call and reloaded after it (#1116).
+  `tier1_emit_cfg_call_saves` counts the pairs of a call and a fragment that
+  lies across it, with two binary searches of the calls per fragment. A save
+  around a call in a loop counts twice: it costs a store and a reload each time
+  the call runs, as a spilled value the loop moves does on each iteration. One
+  outside the loops costs that at most once on each path.
+
+Two looser forms lost:
+
+- Without the call-save test, `sqlite3Prepare` traded a parameter's spill for
+  saves around each of its `memset` calls: +119 K instructions on speedtest1.
+- With each save counted once, `sqlite3VdbeExec` traded three values its
+  opcode loop moves for five saves around calls in it.
+
+`rehash` takes one save around a call in its hash part's loop,
+`luaO_ceillog2`, which runs for integer keys alone.
+
+The rule is tried only for a function that calls, saves a register, spills and
+moves a spilled value inside a loop. That is 227 of speedtest1's functions, of
+which 62 take the second allocation, and 28 of Lua's, of which 5 take it. It
+stays scalar: it is a second allocation of those functions' problems, as #3479's
+leaf rule is, plus a count of calls per fragment.
+
+**By callgrind** (#1189's `gap.c` and tags, #2553's inputs and flags), main
+`7764f117` against this change:
+
+| | main | this change |
+| --- | ---: | ---: |
+| speedtest1, all instructions | 2,226.24 M | 2,225.36 M |
+| speedtest1, edge traffic | 113.59 M | 113.08 M |
+| speedtest1, spill stores and reloads | 40.58 M | 40.38 M |
+| Lua's five scripts, all instructions | 3,975.56 M | 3,968.86 M |
+| Lua, edge traffic | 58.43 M | 55.67 M |
+| Lua, spill stores and reloads | 42.22 M | 38.28 M |
+
+Saves around calls are unchanged in both programs.
+
+- **Lua:** `rehash` runs 5.90 M fewer instructions and `luaD_poscall` 0.80 M
+  fewer. No Lua function runs more.
+- **speedtest1:** 31 functions run fewer instructions, 0.89 M in all. Three run
+  more, 2,805 in all, all but 31 of them in `resolveOrderGroupBy`'s added edge
+  moves. `sqlite3SrcListAppend`'s 42,280 moves only change tags, from plain to
+  edge moves, and it stores and reloads 1,577 fewer spilled values.
+
+Lua's objects other than `ldo`, `lmathlib`, `lstring` and `ltable` are the same
+bytes.
+
+`tests/driver/tier1_patterns.c`'s `patterns_counted` is `rehash` in small: a
+counting loop with three outer values it doesn't read, then a loop that calls.
+Its counting loop must store nothing to the stack. On main it stores to the
+stack, and with the rule switched off the check fails.
 
 ### Call arguments in their registers (#2646)
 

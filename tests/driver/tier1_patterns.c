@@ -38,6 +38,9 @@
 //   jump, and no increment of 4 comes right before a load through the pointer it increments;
 // - #2553's SQLite sqlite3CreateIndex list walk, which moves its replace-on-conflict entry to the list's end, its header
 //   laid out after its latch: no register is copied into another right before a jump back;
+// - #2553's Lua rehash, an array's live slots counted per power-of-two slice in a loop with more values than the
+//   caller-saved registers hold, then a loop that calls with values in callee-saved registers the counting loop leaves
+//   idle: the counting loop stores nothing to the stack;
 // - #2784's str_gsub loop, whose body precedes its header: no value stored back where the instruction before loaded
 //   it from, as a range that waits in its slot (#2768) and is evicted after its reload did;
 // - #2843's conditional sums whose arm is a load's extension to 64 bits while the comparison reads the load (#2838's
@@ -309,6 +312,50 @@ __attribute__((noinline)) void patterns_relink(struct patterns_index** list)
         }
         break;
     }
+}
+
+// #2553: Lua's rehash, which counts an array's live slots per power-of-two slice, with outer values the count doesn't
+// read, then calls for each key with values kept across the calls, in callee-saved registers the count leaves idle.
+long patterns_slice_of(unsigned key);
+
+__attribute__((noinline)) long patterns_counted(const unsigned char* tags, unsigned* nums, unsigned asize, const unsigned* keys, unsigned key_count)
+{
+    unsigned ause = 0;
+    unsigned i = 1;
+    unsigned ttlg = 1;
+    unsigned odd = 0;
+    unsigned mixed = 7;
+    unsigned slices = 0;
+    for (unsigned lg = 0; lg <= 30; lg++, ttlg *= 2)
+    {
+        unsigned lc = 0;
+        unsigned lim = ttlg;
+        if (lim > asize)
+        {
+            lim = asize;
+            if (i > lim)
+            {
+                break;
+            }
+        }
+        for (; i <= lim; i++)
+        {
+            lc += (tags[i - 1] & 0xf) != 0;
+        }
+        nums[lg] += lc;
+        ause += lc;
+        odd ^= lc & 1;
+        mixed = mixed * 3 + lc;
+        slices += lc != 0;
+    }
+    long total = (long)ause + odd + mixed + slices;
+    unsigned k = key_count;
+    while (k != 0)
+    {
+        k -= 1;
+        total += patterns_slice_of(keys[k]);
+    }
+    return total;
 }
 
 // #2768: Lua's OP_GETTABUP, a lookup that calls in one arm and a miss that calls in the other, and two handlers that use
@@ -960,6 +1007,7 @@ struct patterns_index
     struct patterns_index* next;
 };
 void patterns_relink(struct patterns_index** list);
+long patterns_counted(const unsigned char* tags, unsigned* nums, unsigned asize, const unsigned* keys, unsigned key_count);
 long patterns_max(long a, long b);
 int patterns_clamp(int x);
 long patterns_sum(const int* a, int n);
@@ -1639,6 +1687,87 @@ static bool relink_runs(void)
     return valid;
 }
 
+// patterns_counted's callee, a key's power-of-two slice as Lua's luaO_ceillog2 gives it, counting its calls.
+static unsigned long counted_calls;
+
+long patterns_slice_of(unsigned key)
+{
+    counted_calls += 1;
+    long slice = 0;
+    while (key > 1)
+    {
+        key = (key + 1) / 2;
+        slice += 1;
+    }
+    return slice;
+}
+
+// patterns_counted's semantics, for Clang to compile.
+static long counted_reference(const unsigned char* tags, unsigned* nums, unsigned asize, const unsigned* keys, unsigned key_count)
+{
+    unsigned ause = 0;
+    unsigned odd = 0;
+    unsigned mixed = 7;
+    unsigned slices = 0;
+    unsigned i = 1;
+    for (unsigned lg = 0; lg <= 30; lg++)
+    {
+        const unsigned ttlg = 1u << lg;
+        const unsigned lim = ttlg > asize ? asize : ttlg;
+        if (ttlg > asize && i > lim)
+        {
+            break;
+        }
+        unsigned lc = 0;
+        for (; i <= lim; i++)
+        {
+            lc += (tags[i - 1] & 0xf) != 0;
+        }
+        nums[lg] += lc;
+        ause += lc;
+        odd ^= lc & 1;
+        mixed = mixed * 3 + lc;
+        slices += lc != 0;
+    }
+    long total = (long)ause + odd + mixed + slices;
+    for (unsigned k = key_count; k != 0; k -= 1)
+    {
+        total += patterns_slice_of(keys[k - 1]);
+    }
+    return total;
+}
+
+// patterns_counted against its reference on arrays of 0 to 300 slots, every third or fifth live, and up to 9 keys: the
+// same total, slice counts and calls.
+static bool counted_runs(void)
+{
+    static unsigned char tags[300];
+    static const unsigned keys[] = { 1, 2, 3, 7, 8, 9, 1000, 65537, 4000000000u };
+    bool valid = true;
+    for (unsigned size = 0; size <= 300; size += size < 40 ? 1 : 37)
+    {
+        for (unsigned step = 3; step <= 5; step += 2)
+        {
+            for (unsigned t = 0; t < size; t += 1)
+            {
+                tags[t] = (unsigned char)(t % step == 0 ? 0x13 : 0x20);
+            }
+            const unsigned key_count = size % 10;
+            unsigned nums[2][32] = { { 0 } };
+            long totals[2];
+            unsigned long calls[2];
+            for (unsigned reference = 0; reference < 2; reference += 1)
+            {
+                counted_calls = 0;
+                totals[reference] = reference != 0 ? counted_reference(tags, nums[1], size, keys, key_count) : patterns_counted(tags, nums[0], size, keys, key_count);
+                calls[reference] = counted_calls;
+            }
+            valid = totals[0] == totals[1] && calls[0] == calls[1] && memcmp(nums[0], nums[1], sizeof(nums[0])) == 0 && valid;
+        }
+    }
+    return valid;
+}
+
 // patterns_gsub against its reference on each source, pattern and limit: the same count, text, buffer and calls.
 static bool gsub_runs(void)
 {
@@ -2042,6 +2171,7 @@ int main(void)
     valid = skip_runs() && valid;
     valid = frame_runs() && valid;
     valid = relink_runs() && valid;
+    valid = counted_runs() && valid;
     valid = gsub_runs() && valid;
     valid = sector_runs() && valid;
     patterns_vector vector;
@@ -2146,6 +2276,7 @@ typedef enum PatternsKind
     PATTERNS_DISPATCH,
     PATTERNS_FETCH,
     PATTERNS_FRAME,
+    PATTERNS_COUNTED,
     PATTERNS_SPILLED,
     PATTERNS_SELECT,
     PATTERNS_FLOAT_EQUAL,
@@ -2188,6 +2319,7 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_skip", PATTERNS_SKIP },
     { "patterns_frame", PATTERNS_FRAME },
     { "patterns_relink", PATTERNS_SKIP },
+    { "patterns_counted", PATTERNS_COUNTED },
     { "patterns_spilled", PATTERNS_SPILLED },
     { "patterns_max", PATTERNS_SELECT },
     { "patterns_clamp", PATTERNS_SELECT },
@@ -2664,6 +2796,36 @@ static bool patterns_short_loop(const PatternsBody* body)
     return valid;
 }
 
+// The stores to the stack in the shortest loop that loads a byte and calls nothing, a backward conditional jump's span
+// (#2553: patterns_counted's count); ~0u where no loop does.
+static unsigned patterns_looped_stores(const PatternsBody* body)
+{
+    unsigned shortest = ~0u;
+    unsigned stores = ~0u;
+    for (unsigned i = 0; i < body->count; i += 1)
+    {
+        const PatternsInstruction* instruction = &body->instructions[i];
+        const unsigned target = strcmp(instruction->operation, "jmp") != 0 ? patterns_branch_target(body, instruction) : body->count;
+        bool bytes = false;
+        bool calls = false;
+        unsigned stored = 0;
+        for (unsigned k = target; target < i && k <= i; k += 1)
+        {
+            const PatternsInstruction* inner = &body->instructions[k];
+            const char* comma = strrchr(inner->operands, ',');
+            bytes |= strncmp(inner->operation, "movzb", 5) == 0 && strstr(inner->operands, "(%rsp") == NULL;
+            calls |= strncmp(inner->operation, "call", 4) == 0;
+            stored += strncmp(inner->operation, "mov", 3) == 0 && comma != NULL && strstr(comma, "(%rsp") != NULL;
+        }
+        if (target < i && bytes && !calls && i - target < shortest)
+        {
+            shortest = i - target;
+            stores = stored;
+        }
+    }
+    return stores;
+}
+
 static bool patterns_shape(const PatternsFunction* function, const PatternsBody* body, bool expanded)
 {
     unsigned sets = 0;
@@ -2683,6 +2845,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     // Increments of 4 into another register right before a load through the pointer they increment (#2553): the load
     // could have come first and the increment added in place.
     unsigned early = 0;
+    // Stores to the stack in the shortest loop (a backward conditional jump's span) that loads a byte and calls nothing
+    // (#2553); ~0u where there is no such loop.
+    unsigned looped_stores = patterns_looped_stores(body);
     // Indirect jumps right after the load of their target, with nothing between them (#2768).
     unsigned loaded = 0;
     // Stores of a register into the memory the instruction before loaded it from (#2784).
@@ -2791,6 +2956,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     case PATTERNS_FRAME:
         valid = valid && indirect >= 4 && clean == indirect && early == 0;
         break;
+    case PATTERNS_COUNTED:
+        valid = valid && looped_stores == 0;
+        break;
     case PATTERNS_SPILLED:
         valid = valid && indirect >= 4 && loaded + 1 >= indirect;
         break;
@@ -2850,8 +3018,8 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     }
     if (!valid)
     {
-        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
-                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
+        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u early-increments=%u looped-stores=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
+                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, early, looped_stores, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
 
     }
     return valid;

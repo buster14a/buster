@@ -55,7 +55,11 @@ requirements. [Command index](README.md).
   its plain allocation moves a spilled value inside a loop and first only inside loops
   (#3479: `tier1_emit_cfg_looped_spills`, `Tier1CfgInput.looped_general`), have
   `test-checker-driver`'s leaf fixture (`tier1_leaf_guarded` among them) and `test-tier1-pipeline`'s loop past five
-  registers; `test-tier1-emit` checks
+  registers; a calling function's values spilled in its loops, which may take the
+  callee-saved registers it already saves where that adds fewer saves around calls
+  than it removes spilled values from loops (#2553: `tier1_emit_cfg_saved`,
+  `tier1_emit_cfg_call_saves`), have `tests/driver/tier1_patterns.c`'s
+  `patterns_counted`; `test-tier1-emit` checks
   which values the CFG consumer finds read on every iteration of their loops
   (`tier1_hot_recipes_test.c`). Use the shared 9700X lock per build/test/measurement and
   CPU 2 for timing.
