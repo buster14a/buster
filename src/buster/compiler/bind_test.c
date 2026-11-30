@@ -272,20 +272,6 @@ static uint64_t bind_test_dirty_bytes(uint64_t used)
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-// Whether the dirty arena's pattern reached Bind.symbols: an entry of a piece that didn't join keeps it, since binding
-// writes only the entries of the pieces that join.
-static bool bind_test_kept_pattern(const Bind* bind, const Runtime* runtime)
-{
-    const SymbolId pattern = 0x01010101u * BUSTER_BIND_TEST_DIRTY_BYTE;
-    bool kept = false;
-    for (SymbolId symbol = 1; !kept && symbol < runtime->link.symbols.count; symbol += 1)
-    {
-        kept = bind->symbols[symbol] == pattern;
-    }
-    return kept;
-}
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether two bindings ended alike: the error and its name, the imports, the exports, the libraries needed and the
 // members that joined.
 static bool bind_test_same_binds(const Bind* a, const Bind* b)
@@ -649,15 +635,13 @@ static void bind_test_structure(BindTestTally* tally, const BindTestProgram* tes
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // Binds the program again by the clean binding's path, over binding's arena dirtied as far as bind_test_dirty_bytes
 // says, which must give the clean binding's link and binding: binding reads no entry of the arrays it pushes before
-// writing it, Bind.symbols's among them, which it doesn't clear (each piece's join writes its symbols' entries before
-// that piece's fixups read them, #490's review).
+// writing it. The piece-local symbol maps are separately exercised over reused scratch in bind_test_piece_symbols.
 static void bind_test_dirty(BindTestTally* tally, const BindTestProgram* clean, const Runtime* runtime, LinkProgramOptions options)
 {
     BindTestProgram dirty;
     const bool bound = bind_test_program_dirtied(&dirty, runtime, options, bind_test_dirty_bytes(clean->arena.length));
     bind_test_expect(tally, bound == clean->bound && bind_test_same_links(&clean->program.link, &dirty.program.link) && bind_test_same_binds(&clean->bind, &dirty.bind),
                      "the binding over a dirty arena as over a clean one", 0);
-    bind_test_expect(tally, !bound || bind_test_kept_pattern(&dirty.bind, runtime), "the dirty arena's pattern in Bind.symbols", 0);
     bind_test_release(&dirty);
 }
 
@@ -1368,24 +1352,26 @@ static bool bind_test_strong_after_weak(void)
         .bound = false,
     };
     result = from_symbol != 0 && symbol != 0;
+    RuntimePieceView view;
+    runtime_piece_view(&runtime, 0, &view);
     // Before binding begins, the references join without an error; after, the strong one is an error.
-    bind_merge(&bind, &link, from_symbol, symbol, 0, false);
+    bind_merge(&bind, &link, &view, from_symbol, symbol, 0, false);
     result = result && bind.error == BIND_ERROR_NONE && (link.symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL;
     link.symbols.flags[symbol] = BUSTER_LINK_SYMBOL_WEAK;
     bind.resolving = true;
     bind.bound = true;
     bind.resolved = symbol + 1;
-    bind_merge(&bind, &link, from_symbol, symbol, 0, false);
+    bind_merge(&bind, &link, &view, from_symbol, symbol, 0, false);
     result = result && bind.error == BIND_ERROR_UNDEFINED && bind.name == name;
     bind.error = BIND_ERROR_NONE;
     link.symbols.flags[symbol] = BUSTER_LINK_SYMBOL_WEAK;
     link.symbols.source[symbol] = BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE;
-    bind_merge(&bind, &link, from_symbol, symbol, 0, false);
+    bind_merge(&bind, &link, &view, from_symbol, symbol, 0, false);
     result = result && bind.error == BIND_ERROR_NONE;
     link.symbols.flags[symbol] = BUSTER_LINK_SYMBOL_WEAK;
     link.symbols.source[symbol] = BUSTER_LINK_SOURCE_NONE;
     bind.resolved = symbol;
-    bind_merge(&bind, &link, from_symbol, symbol, 0, false);
+    bind_merge(&bind, &link, &view, from_symbol, symbol, 0, false);
     result = result && bind.error == BIND_ERROR_NONE && (link.symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL;
     arena_release(&tables);
     arena_release(&names);
@@ -1429,6 +1415,138 @@ static bool bind_test_steps(const Runtime* runtime)
     return result;
 }
 
+// Three objects reuse the same scratch, with each object's old global referring to the preceding object's new one.
+// The other symbols are local, and every public fixup has an addend outside int32. With groups, the middle object's
+// local COMDAT atom is discarded; a reference to it from the kept atom must be refused instead of using an old map.
+static bool bind_test_piece_symbols(uint32_t count, bool groups, bool invalid)
+{
+    const LinkCapacity capacity = {
+        .names = 16,
+        .atoms = 16,
+        .symbols = 96,
+        .fixups = 96,
+        .wide_addends = 96,
+        .priorities = 1,
+    };
+    const char* const names[] = { "owner", "first", "second", "third" };
+    RuntimePiece pieces[RUNTIME_OBJECTS] = { 0 };
+    RuntimeGroup grouped[3] = { 0 };
+    uint32_t group_begin[RUNTIME_OBJECTS + 1] = { 0 };
+    AtomId group_atoms[3] = { 0 };
+    uint32_t symbol_names[96] = { 0 };
+    uint64_t data[3][17] = { 0 };
+    uint64_t group_data[3] = { 0 };
+    Runtime runtime = {
+        .kind = RUNTIME_KIND_STATIC,
+        .pieces = pieces,
+        .symbol_names = symbol_names,
+        .group_begin = group_begin,
+        .groups = grouped,
+        .group_atoms = group_atoms,
+        .group_signatures = 2,
+        .global_names = { .count = 4 },
+    };
+    runtime.tables = arena_reserve(link_capacity_bytes(capacity));
+    runtime.names = arena_reserve(4096);
+    bool result = runtime.names.base != 0 && link_initialize(&runtime.link, &runtime.tables, &runtime.names, capacity);
+    for (uint32_t p = 0; result && p < 3; p += 1)
+    {
+        pieces[p].begin = import_mark(&runtime.link, &runtime.files);
+        const AtomId atom = link_add_atom(&runtime.link, BUSTER_LINK_CLASS_DATA, 3, 8 * (count != 0 ? count : 1), (uint8_t*)data[p], p);
+        result = atom != 0;
+        SymbolId targets[17] = { 0 };
+        for (uint32_t i = 0; result && i < count; i += 1)
+        {
+            const uint32_t entry = i == 0 ? (count > 1 ? p : 0) : p + 1;
+            const NameId name = i < 2 ? link_add_name(&runtime.link, (const uint8_t*)names[entry], (uint32_t)strlen(names[entry])) : 0;
+            const SymbolId symbol = link_add_symbol(&runtime.link, name, i != 0 ? atom : 0, i != 0 ? 8 * i : 0, i != 0 ? 8 : 0,
+                                                    (i < 2 ? BUSTER_LINK_SYMBOL_GLOBAL : BUSTER_LINK_SYMBOL_LOCAL) | BUSTER_LINK_SYMBOL_OBJECT,
+                                                    i != 0 ? BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE : BUSTER_LINK_SOURCE_NONE);
+            result = symbol != 0 && (i >= 2 || name != 0);
+            targets[i] = symbol;
+            symbol_names[symbol] = i < 2 ? entry + 1 : 0;
+        }
+        const AtomId grouped_atom = result && groups ? link_add_atom(&runtime.link, BUSTER_LINK_CLASS_DATA, 3, 8, (uint8_t*)(group_data + p), p) : 0;
+        const SymbolId local = grouped_atom != 0 ? link_add_symbol(&runtime.link, 0, grouped_atom, 0, 8, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_OBJECT,
+                                                                 BUSTER_LINK_SOURCE_RUNTIME_ARCHIVE) : 0;
+        result = result && (!groups || local != 0);
+        for (uint32_t i = 0; result && i < count; i += 1)
+        {
+            const int64_t addend = (i & 1) != 0 ? -(INT64_C(1) << 40) - i : (INT64_C(1) << 40) + i;
+            const SymbolId target = invalid && p == 1 && i + 1 == count ? local : targets[i];
+            result = link_add_fixup(&runtime.link, atom, 8 * i, BUSTER_LINK_FIXUP_ABS64, target, addend) != 0;
+        }
+        if (result && groups)
+        {
+            result = link_add_fixup(&runtime.link, grouped_atom, 0, BUSTER_LINK_FIXUP_ABS64, local, 0) != 0;
+            group_begin[p + 1] = p + 1;
+            grouped[p] = (RuntimeGroup){
+                .signature = p == 2 ? 1 : 0,
+                .first = p,
+                .count = 1,
+            };
+            group_atoms[p] = grouped_atom;
+        }
+        pieces[p].end = import_mark(&runtime.link, &runtime.files);
+    }
+    BindTestLink test = { 0 };
+    result = result && bind_test_link_begin(&test, &runtime, bind_test_room(&runtime));
+    uint8_t* own_bytes = result ? arena_push(&test.bytes, 8, 8) : 0;
+    if (own_bytes != 0)
+    {
+        memset(own_bytes, 0, 8);
+    }
+    const AtomId own_atom = own_bytes != 0 ? link_add_atom(&test.link, BUSTER_LINK_CLASS_DATA, 3, 8, own_bytes, 0) : 0;
+    const NameId own_name = own_atom != 0 ? link_add_name(&test.link, (const uint8_t*)names[0], (uint32_t)strlen(names[0])) : 0;
+    const SymbolId owner = own_name != 0 ? link_add_symbol(&test.link, own_name, own_atom, 0, 8, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_OBJECT,
+                                                         BUSTER_LINK_SOURCE_PROGRAM) : 0;
+    SymbolId name_symbols[4] = { owner };
+    uint32_t named[4] = { 0 };
+    uint64_t signatures[1] = { 0 };
+    test.bind = (Bind){
+        .runtime = &runtime,
+        .bytes = &test.bytes,
+        .unit_base = 1,
+        .name_symbols = name_symbols,
+        .named = named,
+        .named_count = 1,
+        .signatures = signatures,
+        .resolving = true,
+    };
+    result = result && owner != 0;
+    Scratch scratch = scratch_begin(&test.bytes);
+    for (uint32_t p = 0; result && p < 3 && (!invalid || p < 2); p += 1)
+    {
+        result = bind_test_dirty_arena(scratch.arena, 4096);
+        const AtomId atom = test.link.atoms.count;
+        const FixupId first = test.link.fixups.count;
+        const bool refused = invalid && p == 1;
+        const bool joined = result && bind_join(&test.bind, &test.link, p);
+        result = result && scratch.arena->length == scratch.length && joined != refused &&
+                 test.bind.error == (refused ? BIND_ERROR_DISCARDED : BIND_ERROR_NONE);
+        // Poison the map immediately after the join: the output retains ids, not pointers into it.
+        result = result && bind_test_dirty_arena(scratch.arena, 4096);
+        for (uint32_t i = 0; result && !refused && i < count; i += 1)
+        {
+            const FixupId fixup = first + i;
+            const SymbolId target = test.link.fixups.target[fixup];
+            const int64_t addend = (i & 1) != 0 ? -(INT64_C(1) << 40) - i : (INT64_C(1) << 40) + i;
+            const bool global = i < 2 && target == name_symbols[i == 0 ? (count > 1 ? p : 0) : p + 1];
+            const bool local = i >= 2 && target < test.link.symbols.count && test.link.symbols.name[target] == 0 &&
+                               test.link.symbols.atom[target] == atom && test.link.symbols.value[target] == 8 * i;
+            result = target != 0 && (global || local) && test.link.fixups.offset[fixup] == 8 * i && link_fixup_addend(&test.link, fixup) == addend;
+        }
+        const bool dropped = groups && p == 1;
+        result = result && (refused || test.link.atoms.count == atom + 1 + (groups && !dropped ? 1 : 0));
+    }
+    result = result && (invalid || link_check(&test.link) == LINK_ERROR_NONE);
+    scratch_end(scratch);
+    bind_test_link_end(&test);
+    arena_release(&runtime.tables);
+    arena_release(&runtime.names);
+    return result;
+}
+
 // Every rule against `runtime`; then, if it has libgcc_s.so.1, the split-stack rules against the runtime without it
 // (bind_test_without_gcc_s), which must refuse them.
 static bool bind_test_rules(const Runtime* runtime)
@@ -1459,6 +1577,13 @@ static bool bind_test_rules(const Runtime* runtime)
     scratch_end(scratch);
     bind_test_expect(&tally, bind_test_strong_after_weak(), "a strong reference joining a weak one left to nothing", 0);
     bind_test_expect(&tally, bind_test_steps(runtime), "a name left to crtendS.o, and an import a member defined", 0);
+    const uint32_t counts[] = { 0, 1, 7, 8, 9, 16, 17 };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(counts); i += 1)
+    {
+        bind_test_expect(&tally, bind_test_piece_symbols(counts[i], false, false), "consecutive objects' symbols and wide addends over reused scratch", counts[i]);
+    }
+    bind_test_expect(&tally, bind_test_piece_symbols(17, true, false), "a discarded COMDAT's local symbol between two complete joins", 0);
+    bind_test_expect(&tally, bind_test_piece_symbols(17, true, true), "a kept atom's reference to a discarded COMDAT local is refused", 0);
     return bind_test_report(&tally);
 }
 #endif
@@ -2189,7 +2314,6 @@ static bool bind_test_atexit_program(const Runtime* runtime)
     bind_test_expect(&tally, dirty.bound == vector.bound && bind_test_same_links(&vector.test.link, &dirty.test.link) &&
                                  bind_test_same_binds(&vector.test.bind, &dirty.test.bind),
                      "binding over a dirty arena as over a clean one", 0);
-    bind_test_expect(&tally, !dirty.bound || bind_test_kept_pattern(&dirty.test.bind, runtime), "the dirty arena's pattern in Bind.symbols", 0);
     bind_test_link_end(&dirty.test);
     bind_test_link_end(&vector.test);
     return bind_test_report(&tally);
@@ -2420,7 +2544,6 @@ static bool bind_test_libgcc_program(const Runtime* runtime)
     bind_test_expect(&tally, dirty.bound == vector.bound && bind_test_same_links(&vector.test.link, &dirty.test.link) &&
                                  bind_test_same_binds(&vector.test.bind, &dirty.test.bind),
                      "binding over a dirty arena as over a clean one", 0);
-    bind_test_expect(&tally, !dirty.bound || bind_test_kept_pattern(&dirty.test.bind, runtime), "the dirty arena's pattern in Bind.symbols", 0);
     bind_test_link_end(&dirty.test);
     bind_test_link_end(&vector.test);
     return bind_test_report(&tally);

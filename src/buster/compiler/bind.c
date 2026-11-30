@@ -214,10 +214,6 @@ struct Bind
     // pages that the caller's arena starts with, and made every link of the C driver fault and clear a huge page.
     BindOverride* overrides;
     uint32_t override_count;
-    // By symbol of the runtime's link: the link's symbol it became, written as its object joins, before anything reads
-    // it (the object's fixups' targets are its own symbols). Nothing clears it: a link that joins the crt objects alone
-    // would otherwise touch an entry for every member's symbol (#490).
-    SymbolId* symbols;
     // The runtime's members that the link needs, and those that joined it, a bit each.
     uint64_t* members_needed;
     uint64_t* members_joined;
@@ -417,9 +413,8 @@ static uint8_t bind_visibility(uint8_t a, uint8_t b)
 // The link's `symbol` takes the runtime's definition `from_symbol`, whose atom became the link's `atom` (0 for an
 // absolute one), over the definition it has: its atom, value, size, type, binding and source, with the more
 // constraining visibility. The atom of the definition it had stays in the link, without the name.
-static void bind_install(Bind* bind, Link* link, SymbolId symbol, SymbolId from_symbol, AtomId atom)
+static void bind_install(Link* link, const LinkSymbols* from, SymbolId symbol, SymbolId from_symbol, AtomId atom)
 {
-    const LinkSymbols* from = &runtime_symbol_link(bind->runtime, from_symbol)->symbols;
     LinkSymbols* symbols = &link->symbols;
     const uint8_t from_flags = from->flags[from_symbol];
     symbols->atom[symbol] = atom;
@@ -432,9 +427,9 @@ static void bind_install(Bind* bind, Link* link, SymbolId symbol, SymbolId from_
 // Joins the runtime's symbol `from_symbol`, of an object that has just joined, to the link's `symbol` of the same name
 // (see the orientation comment): `atom` is the link's atom of its definition (0 for an absolute one), and a definition
 // in a COMDAT group that was `discarded` joins as a reference.
-static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId symbol, AtomId atom, bool discarded)
+static void bind_merge(Bind* bind, Link* link, const RuntimePieceView* view, SymbolId from_symbol, SymbolId symbol, AtomId atom, bool discarded)
 {
-    const LinkSymbols* from = &runtime_symbol_link(bind->runtime, from_symbol)->symbols;
+    const LinkSymbols* from = &view->link.symbols;
     LinkSymbols* symbols = &link->symbols;
     const uint8_t from_flags = from->flags[from_symbol];
     const uint8_t flags = symbols->flags[symbol];
@@ -446,14 +441,20 @@ static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId sy
     const uint8_t source = symbols->source[symbol];
     const bool program = source == BUSTER_LINK_SOURCE_PROGRAM || (source == BUSTER_LINK_SOURCE_ABSOLUTE && symbol < bind->program_symbols);
     const bool waiting = program && !bind->resolving;
-    const uint32_t entry = waiting ? runtime_symbol_names(bind->runtime, from_symbol)[from_symbol] - 1 : 0;
+    const uint32_t entry = waiting ? view->symbol_names[from_symbol] - 1 : 0;
     uint32_t found = bind->override_count;
     for (uint32_t i = 0; waiting && i < bind->override_count; i += 1)
     {
         found = bind->overrides[i].entry == entry ? i : found;
     }
     const SymbolId pending = found < bind->override_count ? bind->overrides[found].symbol : 0;
-    const uint8_t defining_flags = pending != 0 ? runtime_symbol_link(bind->runtime, pending)->symbols.flags[pending] : flags;
+    uint8_t defining_flags = flags;
+    if (pending != 0)
+    {
+        RuntimePieceView previous;
+        runtime_piece_view(bind->runtime, runtime_symbol_piece(bind->runtime, pending), &previous);
+        defining_flags = previous.link.symbols.flags[pending];
+    }
     const bool defined = symbols->atom[symbol] != 0 || program || source == BUSTER_LINK_SOURCE_ABSOLUTE;
     const bool from_weak = (from_flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
     const bool link_weak = (defining_flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_WEAK;
@@ -481,7 +482,7 @@ static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId sy
     }
     else if (replaces)
     {
-        bind_install(bind, link, symbol, from_symbol, atom);
+        bind_install(link, from, symbol, from_symbol, atom);
     }
     else if (from_defined && !defined)
     {
@@ -520,9 +521,9 @@ static void bind_merge(Bind* bind, Link* link, SymbolId from_symbol, SymbolId sy
 
 // Whether the link has room for piece `piece` of the runtime: its records, its names' bytes, and its atoms' bytes with
 // their alignments (a piece that discards a group needs less).
-static bool bind_piece_fits(const Bind* bind, const Link* link, uint32_t piece)
+static bool bind_piece_fits(const Bind* bind, const Link* link, const RuntimePieceView* view, uint32_t piece)
 {
-    const Link* from = runtime_piece_link(bind->runtime, piece);
+    const Link* from = &view->link;
     const ImportMark begin = bind->runtime->pieces[piece].begin;
     const ImportMark end = bind->runtime->pieces[piece].end;
     uint64_t atom_bytes = 0;
@@ -558,11 +559,11 @@ static void bind_clear(void* to, uint64_t bytes)
 }
 
 // An object's join: each table's columns copied as a block (see the orientation comment).
-static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
+static void bind_join_block(Bind* bind, Link* link, const RuntimePieceView* view, uint32_t piece)
 {
     const Runtime* runtime = bind->runtime;
-    const Link* from = runtime_piece_link(runtime, piece);
-    const uint32_t* symbol_names = runtime_piece_symbol_names(runtime, piece);
+    const Link* from = &view->link;
+    const uint32_t* symbol_names = view->symbol_names;
     const ImportMark begin = runtime->pieces[piece].begin;
     const ImportMark end = runtime->pieces[piece].end;
     const uint32_t name_count = end.names - begin.names;
@@ -582,7 +583,7 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     // Names: the piece's bytes are one run in the runtime's name arena, copied at once, and the pointers moved with them
     // (a loaded runtime's offsets by its delta too: Runtime.byte_delta).
     const uint64_t name_bytes = end.name_bytes - begin.name_bytes;
-    const uint8_t* source = runtime_piece_names(runtime, piece) + begin.name_bytes;
+    const uint8_t* source = view->names + begin.name_bytes;
     uint8_t* copy = arena_push(link->name_arena, name_bytes, 1);
     bind_copy(copy, source, name_bytes);
     const __m512i moved = _mm512_set1_epi64((long long)((uintptr_t)copy - (uintptr_t)source + runtime->byte_delta));
@@ -619,7 +620,7 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     for (uint32_t i = 0; i < atom_count; i += 1)
     {
         const AtomId atom = begin.atoms + i;
-        const uint8_t* bytes = runtime_atom_bytes(runtime, atom);
+        const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
         const bool copied = bytes != 0 && !bind->borrow;
         uint8_t* placed = copied ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) : (uint8_t*)(uintptr_t)bytes;
         if (copied)
@@ -631,9 +632,12 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     atoms->count += atom_count;
 
     // Symbols: each one's link symbol, if its name has one, by scalar loads in a pass of their own; then eight at a time,
-    // those without one compressed into place with their name and atom ids moved, and every one's link symbol stored.
+    // those without one compressed into place with their name and atom ids moved. The temporary becomes the piece's
+    // complete symbol map: old owners are below symbol_first and newly placed symbols start there. Every fixup targets
+    // a symbol of its own imported object, so this map lives only through the piece's fixups and is reused by the next
+    // join instead of touching a sparse runtime-wide map.
     Scratch scratch = scratch_begin(bind->bytes);
-    SymbolId* taken = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, symbol_count + BUSTER_BIND_BATCH);
+    SymbolId* taken = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, (uint64_t)symbol_count + BUSTER_BIND_BATCH);
     for (uint32_t i = 0; taken != 0 && i < symbol_count; i += 1)
     {
         const uint32_t entry = symbol_names[begin.symbols + i];
@@ -666,7 +670,7 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
         _mm_mask_storeu_epi8(symbols->source + to, placed, _mm512_cvtepi64_epi8(_mm512_maskz_compress_epi64(fresh, sources)));
         // A fresh symbol's id is the next of the block's, by its rank among the fresh ones: an expand of consecutive ids.
         const __m512i fresh_ids = _mm512_maskz_expand_epi64(fresh, _mm512_add_epi64(lane_index, _mm512_set1_epi64(to)));
-        _mm256_mask_storeu_epi32(bind->symbols + first, lanes, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(fresh, owner, fresh_ids)));
+        _mm256_mask_storeu_epi32(taken + i, lanes, _mm512_cvtepi64_epi32(_mm512_mask_blend_epi64(fresh, owner, fresh_ids)));
         added += fresh_count;
     }
     bind_clear(symbols->got_slot + symbol_first, added * sizeof(uint32_t));
@@ -679,21 +683,21 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     {
         const SymbolId from_symbol = begin.symbols + i;
         const uint32_t entry = symbol_names[from_symbol];
-        if (taken[i] == 0 && entry != 0)
+        const bool fresh = taken[i] >= symbol_first;
+        if (fresh && entry != 0)
         {
-            bind_name_symbol(bind, entry - 1, bind->symbols[from_symbol]);
+            bind_name_symbol(bind, entry - 1, taken[i]);
         }
-        else if (taken[i] != 0)
+        else if (!fresh)
         {
             const AtomId from_atom = from->symbols.atom[from_symbol];
-            bind_merge(bind, link, from_symbol, taken[i], from_atom != 0 ? from_atom + atom_delta : 0, false);
+            bind_merge(bind, link, view, from_symbol, taken[i], from_atom != 0 ? from_atom + atom_delta : 0, false);
         }
     }
     if (taken == 0)
     {
         bind_fail(bind, BIND_ERROR_FULL, 0);
     }
-    scratch_end(scratch);
 
     // Priorities: the piece's entries, after the link's, their atoms moved sixteen at a time.
     LinkPriorities* priorities = &link->priorities;
@@ -723,38 +727,40 @@ static void bind_join_block(Bind* bind, Link* link, uint32_t piece)
     // The piece's symbols have their link symbols unless the scratch above had no room (BIND_ERROR_FULL).
     for (uint32_t i = 0; taken != 0 && i < fixup_count; i += 1)
     {
-        fixups->target[fixup_first + i] = bind->symbols[from->fixups.target[begin.fixups + i]];
+        fixups->target[fixup_first + i] = taken[from->fixups.target[begin.fixups + i] - begin.symbols];
     }
     bind_copy(fixups->wide_addends + fixups->wide_count, from->fixups.wide_addends + begin.wide_addends, wide_count * sizeof(int64_t));
     fixups->count += fixup_count;
     fixups->wide_count += wide_count;
+    scratch_end(scratch);
 }
 
 // The join of an object with a COMDAT group to discard: one record at a time, through link.c's adds. `discarded` marks the piece's atoms
 // (a byte per atom, by its index in the piece) in COMDAT groups that don't join: they join with no atom, fixups or
 // priorities, their symbols' definitions join as references, and their local symbols don't join, so that a fixup to
 // one from an atom that joins is an error.
-static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint8_t* discarded)
+static void bind_join_records(Bind* bind, Link* link, const RuntimePieceView* view, uint32_t piece, const uint8_t* discarded)
 {
     const Runtime* runtime = bind->runtime;
-    const Link* from = runtime_piece_link(runtime, piece);
-    const uint32_t* symbol_names = runtime_piece_symbol_names(runtime, piece);
+    const Link* from = &view->link;
+    const uint32_t* symbol_names = view->symbol_names;
     const ImportMark begin = runtime->pieces[piece].begin;
     const ImportMark end = runtime->pieces[piece].end;
     const NameId name_first = link->names.count;
     bool result = true;
     for (NameId name = begin.names; result && name < end.names; name += 1)
     {
-        result = link_add_name_hashed(link, runtime_name_bytes(runtime, name), from->names.length[name], from->names.hash[name]) == name_first + (name - begin.names);
+        result = link_add_name_hashed(link, runtime_view_name_bytes(runtime, view, name), from->names.length[name], from->names.hash[name]) == name_first + (name - begin.names);
     }
-    // Each of the piece's atoms' atom in the link, or 0 for a discarded one.
+    // Each of the piece's atoms and symbols in the link, or 0 for a discarded atom or its unneeded local symbol.
     Scratch scratch = scratch_begin(bind->bytes);
     AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, AtomId, (uint64_t)(end.atoms - begin.atoms) + 1);
-    result = result && atoms != 0;
+    SymbolId* symbols = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, (uint64_t)(end.symbols - begin.symbols) + 1);
+    result = result && atoms != 0 && symbols != 0;
     for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
     {
         const bool dropped = discarded != 0 && discarded[atom - begin.atoms] != 0;
-        const uint8_t* bytes = runtime_atom_bytes(runtime, atom);
+        const uint8_t* bytes = runtime_view_atom_bytes(runtime, view, atom);
         const bool copied = bytes != 0 && !dropped && !bind->borrow;
         uint8_t* placed = copied ? arena_push(bind->bytes, from->atoms.size[atom], (uint64_t)1 << from->atoms.alignment_log2[atom]) :
                           dropped ? 0 : (uint8_t*)(uintptr_t)bytes;
@@ -778,7 +784,7 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
         const bool local = (flags & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
         if (taken == 0 && dropped && local)
         {
-            bind->symbols[symbol] = 0;
+            symbols[symbol - begin.symbols] = 0;
         }
         else if (taken == 0)
         {
@@ -786,7 +792,7 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
             const NameId name = from->symbols.name[symbol];
             const SymbolId added = link_add_symbol(link, name != 0 ? name_first + (name - begin.names) : 0, atom, dropped ? 0 : from->symbols.value[symbol],
                                                    dropped ? 0 : from->symbols.size[symbol], flags, dropped ? BUSTER_LINK_SOURCE_NONE : from->symbols.source[symbol]);
-            bind->symbols[symbol] = added;
+            symbols[symbol - begin.symbols] = added;
             result = added != 0;
             if (entry != 0)
             {
@@ -795,8 +801,8 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
         }
         else
         {
-            bind->symbols[symbol] = taken;
-            bind_merge(bind, link, symbol, taken, atom, dropped);
+            symbols[symbol - begin.symbols] = taken;
+            bind_merge(bind, link, view, symbol, taken, atom, dropped);
         }
     }
     for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
@@ -807,7 +813,7 @@ static void bind_join_records(Bind* bind, Link* link, uint32_t piece, const uint
         {
             const FixupId fixup = first + i;
             const uint8_t kind = from->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
-            const SymbolId target = bind->symbols[from->fixups.target[fixup]];
+            const SymbolId target = symbols[from->fixups.target[fixup] - begin.symbols];
             if (target == 0)
             {
                 bind_fail(bind, BIND_ERROR_DISCARDED, 0);
@@ -870,7 +876,13 @@ static uint8_t* bind_discards(Bind* bind, uint32_t piece, Arena* arena)
 static bool bind_join(Bind* bind, Link* link, uint32_t piece)
 {
     const bool current = runtime_piece_current(bind->runtime, piece);
-    const bool fits = current && bind_piece_fits(bind, link, piece);
+    RuntimePieceView view;
+    if (current)
+    {
+        // The view is decoded once from the authenticated directory and reused through the entire join.
+        runtime_piece_view(bind->runtime, piece, &view);
+    }
+    const bool fits = current && bind_piece_fits(bind, link, &view, piece);
     Scratch scratch = scratch_begin(bind->bytes);
     const uint8_t* discarded = fits ? bind_discards(bind, piece, scratch.arena) : 0;
     if (!current)
@@ -887,11 +899,11 @@ static bool bind_join(Bind* bind, Link* link, uint32_t piece)
     }
     else if (discarded == 0)
     {
-        bind_join_block(bind, link, piece);
+        bind_join_block(bind, link, &view, piece);
     }
     else
     {
-        bind_join_records(bind, link, piece, discarded);
+        bind_join_records(bind, link, &view, piece, discarded);
     }
     scratch_end(scratch);
     return bind->error == BIND_ERROR_NONE;
@@ -1033,7 +1045,14 @@ static void bind_resolve_symbol(Bind* bind, Link* link, SymbolId symbol, BindMem
     // pieces say which symbols are theirs, so that no other piece's records are read before it joins.
     const RuntimePiece* pieces = runtime->pieces;
     const bool tail_piece = definition >= pieces[RUNTIME_OBJECT_END].begin.symbols && definition < pieces[RUNTIME_OBJECT_INIT_EPILOGUE].end.symbols;
-    const bool after = definition != 0 && !bind->tail_joined && tail_piece && runtime_symbol_link(runtime, definition)->symbols.atom[definition] != 0;
+    bool after = false;
+    if (definition != 0 && !bind->tail_joined && tail_piece)
+    {
+        const uint32_t piece = definition < pieces[RUNTIME_OBJECT_INIT_EPILOGUE].begin.symbols ? RUNTIME_OBJECT_END : RUNTIME_OBJECT_INIT_EPILOGUE;
+        RuntimePieceView tail;
+        runtime_piece_view(runtime, piece, &tail);
+        after = tail.link.symbols.atom[definition] != 0;
+    }
     const uint32_t export = entry != 0 ? names->export[entry - 1] : 0;
     // libgcc_s.so.1's export, which a member of libgcc.a that defines the name comes before.
     const bool after_members = export != 0 && runtime_export_after_members(runtime, export - 1);
@@ -2076,7 +2095,6 @@ static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* by
     const uint32_t override_room = runtime->global_names.count < link->symbols.count ? runtime->global_names.count : link->symbols.count;
     bind->name_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->global_names.count);
     bind->named = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, runtime->global_names.count);
-    bind->symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->link.symbols.count);
     bind->members_needed = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     bind->members_joined = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, words + 1);
     bind->signatures = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, signature_words + 1);
@@ -2087,7 +2105,7 @@ static bool bind_start(Bind* bind, Link* link, const Runtime* runtime, Arena* by
     bind->imports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, bind->capacity);
     bind->exports = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, bind->capacity);
     bind->overrides = BUSTER_ARENA_PUSH_ARRAY(arena, BindOverride, override_room);
-    const bool pushed = bind->name_symbols != 0 && bind->named != 0 && bind->overrides != 0 && bind->symbols != 0 && bind->members_needed != 0 &&
+    const bool pushed = bind->name_symbols != 0 && bind->named != 0 && bind->overrides != 0 && bind->members_needed != 0 &&
                         bind->members_joined != 0 && bind->signatures != 0 && bind->frontier != 0 && bind->loads != 0 && bind->marks != 0 &&
                         bind->queue != 0 && bind->imports != 0 && bind->exports != 0;
     if (!pushed)
@@ -2149,7 +2167,9 @@ BUSTER_LINKER_ENTRY bool bind_end(Bind* bind, Link* link)
     for (uint32_t i = 0; bind->error == BIND_ERROR_NONE && i < bind->override_count; i += 1)
     {
         const BindOverride* override = &bind->overrides[i];
-        bind_install(bind, link, bind->name_symbols[override->entry], override->symbol, override->atom);
+        RuntimePieceView view;
+        runtime_piece_view(bind->runtime, runtime_symbol_piece(bind->runtime, override->symbol), &view);
+        bind_install(link, &view.link.symbols, bind->name_symbols[override->entry], override->symbol, override->atom);
     }
     if (bind->error == BIND_ERROR_NONE)
     {
