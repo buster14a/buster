@@ -180,6 +180,7 @@ static __attribute__((unused)) void ir_vectorize_target_tier1(const uint8_t* all
                              ir_vectorize_target_allows(allowed, X86_FORM_POPCNT_R64_RM64);
         target->count |= counted ? (uint8_t)(1u << k) : 0;
     }
+    target->bzhi = ir_vectorize_target_allows(allowed, X86_FORM_BZHI_R64_RM64_R64);
 }
 
 #endif

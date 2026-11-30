@@ -531,7 +531,10 @@ mask widths, and its byte-compress chain, keep their masks in opmask registers
 without a round trip through a general register. A mask shared by two consumers
 and an integer return retains the one move needed for the return. Independent
 byte-level expectations cover every mask bit, unaligned buffers, integer XOR
-and narrowing followed by zero extension:
+and narrowing followed by zero extension. #3479's `int`-indexed clamp, which
+vectorizes at znver5, runs at lengths around its 16 lanes and negative ones;
+its scalar loop, the one holding its `cmov`s, must have no sign extension and
+no stack access, and no shift in it may take its count in `cl`:
 
 
 ```sh
