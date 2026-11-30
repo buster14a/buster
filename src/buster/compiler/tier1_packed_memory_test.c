@@ -400,7 +400,7 @@ static void tier1_packed_memory_plans(Tier1EmitTest* test)
                     {
                         const Tier1SelectPattern pattern = plan.patterns[root];
                         const uint32_t rule = convert ? TIER1_RULE_VECTOR_CONVERT_LOAD : fma ? TIER1_RULE_VECTOR_FMA_LOAD : TIER1_RULE_VECTOR_LOAD_OPERAND;
-                        const bool folded = shape < 2 || (shape >= 7 && width < 64);
+                        const bool folded = (shape < 2 && !(convert && width == 64)) || (shape >= 7 && width < 64);
                         tier1_emit_test_expect(test, (pattern.rule == rule) == folded && (plan.covered[load] != 0) == folded,
                                                "packed folds require one use in the same block without any intervening access");
                         if (folded)

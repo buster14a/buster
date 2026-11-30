@@ -7047,7 +7047,10 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
                 base.values[0] = a;
                 base.intrinsic_cost = 1;
                 tier1_select_add_candidate(&candidates, base);
-                if (tier1_select_load_folds(forest, node, a))
+                // A 512-bit conversion keeps its separate load. On the 9700X, #2743's i32_to_f32 with the load folded
+                // into vcvtdq2ps ran 1-4% slower unrolled at every placement measured, and its rolled loop 26-28%
+                // slower where it crosses a 64-byte line (buster-performance floating-memory-folds-3759-2026-11-29).
+                if (vector_width < 64 && tier1_select_load_folds(forest, node, a))
                 {
                     Tier1SelectPattern folded = base;
                     folded.rule = TIER1_RULE_VECTOR_CONVERT_LOAD;

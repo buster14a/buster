@@ -1508,7 +1508,10 @@ the selector keeps the register form when only the factor can fold. Across
 four Zen 5 placements, folding that factor cost the unrolled SAXPY kernel
 2.46–4.86% more cycles. An eligible addend still folds into 213.
 Same-width packed i32/f32 conversions
-can consume their input load too. Each fold uses the existing same-block,
+of 16 and 32 bytes can consume their input load too. A 64-byte conversion keeps
+its separate load: on the 9700X, #2743's `i32_to_f32` with the load folded into
+`vcvtdq2ps` ran 1–4% slower unrolled at every placement measured, and its
+rolled loop 26–28% slower where the loop crosses a 64-byte line. Each fold uses the existing same-block,
 single-use proof, moves across no intervening memory access, store, call or
 fence, and keeps the original address and access width. A legacy SSE target
 retains an explicit unaligned load before packed arithmetic or conversion;
