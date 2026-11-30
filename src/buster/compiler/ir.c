@@ -2758,6 +2758,31 @@ static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, 
     return result;
 }
 
+// Each lane's type's bits (ir_type_bits), by a permute of the table's two halves.
+static __m512i ir_type_widths(__m512i type)
+{
+    const __m512i low = _mm512_cvtepu16_epi32(_mm256_loadu_si256((const __m256i*)ir_type_bits));
+    const __m512i high = _mm512_cvtepu16_epi32(_mm256_maskz_loadu_epi16((__mmask16)((1u << (IR_TYPE_COUNT - 16)) - 1u), ir_type_bits + 16));
+    return _mm512_permutex2var_epi32(low, type, high);
+}
+
+// ir_constant_fits of up to eight constants' payloads at once: `index` holds each one's twice its constant's index (its
+// low half's 64-bit word) and `width` its type's bits. A width below 64 leaves its bits from it of the low half and the
+// whole high half; one from 64 to 127 the high half's from width - 64; 128 and more nothing. A shift of 64 bits or more
+// gives zero, so the excess masks need no test of the width but the high half's below 64.
+static __mmask8 ir_constant_fits_batch(const IrFunction* f, __m256i index, __m256i width, __mmask8 lanes)
+{
+    const __m512i ones = _mm512_set1_epi64(-1);
+    const __m512i bits = _mm512_cvtepu32_epi64(width);
+    const __m512i low = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), lanes, index, (const void*)&f->constants[0].low, 8);
+    const __m512i high = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), lanes, index, (const void*)&f->constants[0].high, 8);
+    const __mmask8 narrow = _mm512_cmplt_epu64_mask(bits, _mm512_set1_epi64(64));
+    const __m512i low_excess = _mm512_sllv_epi64(ones, bits);
+    const __m512i high_excess = _mm512_mask_mov_epi64(_mm512_sllv_epi64(ones, _mm512_sub_epi64(bits, _mm512_set1_epi64(64))), narrow, ones);
+    const __m512i excess = _mm512_or_si512(_mm512_and_si512(low, low_excess), _mm512_and_si512(high, high_excess));
+    return lanes & _mm512_testn_epi64_mask(excess, excess);
+}
+
 // A bit for every row needing the scalar semantic check. The common arithmetic, comparison, selection and memory
 // rules are checked here. Operand types are in-register byte permutes (ir_operand_types), whose invalid and unused
 // lanes are zero as the scalar gather's were.
@@ -2865,17 +2890,20 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
     proved |= _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_PHI)) & _mm512_cmpneq_epi32_mask(b, _mm512_setzero_si512()) &
               _mm512_cmple_epu32_mask(a, extra) & _mm512_cmple_epu32_mask(b, _mm512_srli_epi32(_mm512_sub_epi32(extra, a), 1));
 
-    // Constants have a side-table payload. Only lanes with a valid type and in-bounds index may read it.
-    uint32_t constants = active & ~bad & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CONST)) &
-                         _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->constant_count));
-    while (constants != 0)
+    // Constants have a side-table payload. Only lanes with a valid type and in-bounds index may read it. Each half's
+    // payloads are one gather of their low words and one of their high words, and their bits above their types' widths
+    // (ir_constant_fits) are tested together: a batch has three constants on sqlite3.c's --tier1 compile, at most
+    // batches, which a scalar loop took one at a time (#1379).
+    const __mmask16 constants = active & ~bad & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CONST)) &
+                                _mm512_cmplt_epu32_mask(a, _mm512_set1_epi32((int)f->constant_count));
+    if (constants != 0)
     {
-        const uint32_t lane = (uint32_t)__builtin_ctz(constants);
-        constants &= constants - 1;
-        const uint32_t i = first + lane;
-        if (ir_constant_fits(f->constants[f->a[i]], f->type[i]))
+        const __m512i index = _mm512_slli_epi32(a, 1);
+        const __m512i width = ir_type_widths(type);
+        proved |= ir_constant_fits_batch(f, _mm512_castsi512_si256(index), _mm512_castsi512_si256(width), (__mmask8)constants);
+        if ((constants >> 8) != 0)
         {
-            proved |= (__mmask16)(1u << lane);
+            proved |= (__mmask16)(ir_constant_fits_batch(f, _mm512_extracti64x4_epi64(index, 1), _mm512_extracti64x4_epi64(width, 1), (__mmask8)(constants >> 8)) << 8);
         }
     }
     *fields_checked = active & ~bad;
@@ -2909,12 +2937,15 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
     {
         const uint32_t remaining = f->instruction_count - first;
         const uint32_t count = remaining > BUSTER_IR_VECTOR_COUNT ? BUSTER_IR_VECTOR_COUNT : remaining;
-        __mmask16 expected = 0;
-        while (block < f->block_count && f->block_offsets[block + 1] - first <= count)
-        {
-            expected |= (__mmask16)(1u << (f->block_offsets[block + 1] - first - 1));
-            block += 1;
-        }
+        // The batch's rows that end a block: of the next 16 blocks' ends, those within the batch, each its row's bit.
+        // Blocks have rows (ir_check_shape), so at most 16 end in a batch; a loop over them mispredicted its exit at
+        // most batches (#1379).
+        const uint32_t later = f->block_count - block;
+        const __mmask16 held = later >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << later) - 1u);
+        const __m512i ends = _mm512_maskz_loadu_epi32(held, f->block_offsets + block + 1);
+        const __mmask16 within = held & _mm512_cmple_epu32_mask(ends, _mm512_set1_epi32((int)(first + count)));
+        const __mmask16 expected = (__mmask16)_mm512_mask_reduce_or_epi32(within, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_sub_epi32(ends, _mm512_set1_epi32((int)first + 1))));
+        block += (uint32_t)__builtin_popcount(within);
         __mmask16 actual = 0;
         __mmask16 fields_checked = 0;
         uint32_t pending = ir_check_batch(f, head, initial_high, first, count, &actual, &fields_checked);

@@ -118,6 +118,75 @@ static void ir_test_pair(IrTestTally* tally, const IrFunction* function, Arena* 
     }
 }
 
+// #1379: the row batch tests constants' payloads together, up to eight a gather of each half (ir_constant_fits_batch),
+// whatever their indices: rows name their constants out of order (row * 7 modulo the rows). Each scalar width's largest
+// payload is valid and the next isn't, in every lane of three batches, past the eighth constant of one too; the first of
+// two such rows is the error's, and the scalar diagnostic agrees. Outside the frozen corpus's digest.
+static void ir_test_constant_lanes(IrTestTally* tally, Arena* memory, Arena* scratch)
+{
+    const uint64_t mark = memory->length;
+    const uint64_t scratch_mark = scratch->length;
+    const uint32_t rows = 39;
+    const IrSizes sizes = {
+        .instruction_count = rows + 1,
+        .block_count = 1,
+        .constant_count = rows,
+    };
+    static const uint8_t types[] = { IR_I1, IR_I8, IR_I16, IR_I32, IR_I64, IR_PTR, IR_F32, IR_F64, IR_F80, IR_I128 };
+    const uint32_t kinds = sizeof(types) / sizeof(types[0]);
+    IrFunction function;
+    const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+    ir_test_expect(tally, created, "the constants' lanes fixture could not be created");
+    if (created)
+    {
+        function.result_type = IR_VOID;
+        function.block_offsets[1] = rows + 1;
+        // Every third row is no constant, so that a batch's constants' lanes aren't the first ones.
+        for (uint32_t row = 0; row < rows; row += 1)
+        {
+            const uint32_t bits = ir_type_bits[types[row % kinds]];
+            const uint32_t constant = row * 7 % rows;
+            ir_test_instruction(&function, row, row % 3 == 2 ? IR_UNDEF : IR_CONST, (IrType)types[row % kinds], row % 3 == 2 ? BUSTER_IR_NONE : constant, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            function.constants[constant].low = bits >= 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+            function.constants[constant].high = bits <= 64 ? 0 : bits >= 128 ? UINT64_MAX : (UINT64_C(1) << (bits - 64)) - 1;
+        }
+        ir_test_instruction(&function, rows, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "each width's largest constant payload was refused");
+        for (uint32_t row = 0; row < rows; row += 1)
+        {
+            const uint32_t bits = ir_type_bits[types[row % kinds]];
+            if (bits < 128 && row % 3 != 2)
+            {
+                IrConstant* payload = &function.constants[function.a[row]];
+                const IrConstant saved = *payload;
+                payload->low = bits < 64 ? UINT64_C(1) << bits : saved.low;
+                payload->high = bits < 64 ? 0 : UINT64_C(1) << (bits - 64);
+                const IrCheck check = ir_verify(&function, scratch, NULL);
+                ir_test_expect(tally, check.error == IR_ERROR_TYPE && check.instruction == row, "a payload past its type's width was accepted in some lane");
+                const IrCheck batched = ir_check_rows(&function);
+                const IrCheck scalar = ir_test_scalar_rows(&function);
+                ir_test_expect(tally, batched.error == scalar.error && batched.instruction == scalar.instruction && batched.detail == scalar.detail,
+                               "the batch's constant payload verdict differs from the scalar diagnostic's");
+                // A later row's error doesn't hide this one's, wherever its lane.
+                const uint32_t later = row + 9 < rows && (row + 9) % 3 != 2 && ir_type_bits[types[(row + 9) % kinds]] < 64 ? row + 9 : BUSTER_IR_NONE;
+                if (later != BUSTER_IR_NONE)
+                {
+                    IrConstant* other = &function.constants[function.a[later]];
+                    const IrConstant kept = *other;
+                    other->high = 1;
+                    const IrCheck both = ir_verify(&function, scratch, NULL);
+                    ir_test_expect(tally, both.error == IR_ERROR_TYPE && both.instruction == row, "a later constant's error decided over an earlier one's");
+                    *other = kept;
+                }
+                *payload = saved;
+            }
+        }
+        ir_test_expect(tally, ir_verify(&function, scratch, NULL).error == IR_OK, "the constants' lanes fixture was restored");
+    }
+    arena_pop_to(memory, mark);
+    ir_test_expect(tally, scratch->length == scratch_mark, "constant lane verification retained scratch");
+}
+
 // An asm body's result and named-label metadata survive verification (#2351). The malformed forms must fail before
 // a consumer reads absent columns or shifts by an invalid result-register index. These verdicts are outside the
 // original frozen corpus's digest.
@@ -2902,6 +2971,7 @@ static int run_ir_tests(int argc, char** argv)
             ir_test_dominance_generated(&tally, &memory, &scratch, count);
             ir_test_operand_windows(&tally, &memory, &scratch);
             ir_test_asm_bodies(&tally, &memory, &scratch);
+            ir_test_constant_lanes(&tally, &memory, &scratch);
             bool preserved = scratch.length == 19;
             for (uint32_t byte = 0; byte < 19; byte += 1)
             {
