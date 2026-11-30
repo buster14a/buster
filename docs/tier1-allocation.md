@@ -1190,22 +1190,23 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   against their definitions on random rows. A row stays its owner's
   while that SSA value's bits don't change, and they change only where the
   value is defined again, an iteration later.
-- **Every CFG block starts with no rows.** A row that a block's one
-  predecessor stored would still hold its value where that predecessor comes
-  first in layout. But the code's certificate (#939,
-  `tier1_certificate_emitted.c`) proves each block from its entry facts, which
-  hold each value in one place, the allocation's, so it can't know the row's.
-  The first call of a block stores again what it saves. On Lua 5.4.8, carrying
-  rows into such blocks stored 3,163 values where this stores 4,253, in 255,363
-  bytes of `.text` against 260,821.
+- **A CFG block starts with the rows its predecessors leave** where they are
+  all written before it: a sole predecessor's (#1270), or at a join the owner
+  every one leaves in each row (#2610, "Call-save rows at joins" below). The
+  code's certificate (#939, `tier1_certificate_emitted.c`) takes each such row
+  as an extra entry fact of its value, which every incoming edge must prove
+  from the predecessor's records. Before #1270 every block started with none,
+  and its first call stored again what it saved: on Lua 5.4.8, carrying rows
+  stored 3,163 values where that stored 4,253, in 255,363 bytes of `.text`
+  against 260,821.
 
 `test-tier1-emit`'s call fixtures check this natively, against hostile helpers
 that poison every caller-saved register (`tier1_call_test.c`):
 
 - **A run of calls in one block**, where the second call stores none of the
-  values live past both, and **two blocks**: the second call stores them again
-  in a block whose one predecessor comes first, at a join and past a later
-  predecessor.
+  values live past both, and **two blocks**: the second call stores none of
+  them in a block whose one predecessor comes first, nor at a join whose two
+  predecessors come first, and stores them again past a later predecessor.
 - **Values live past a call** take the callee-saved registers the frame
   leaves. Six take all six, `rbp` among them, without a frame pointer. With
   one, five take exactly `rbx` and `r12` to `r15`, the frame pushing them and
@@ -1242,6 +1243,57 @@ An owed register's owner never changes while the load is owed: whatever would
 change it takes the value back first. So the emitter's view of where each value
 is stays the allocation's, which `tier1_cfg_verify` checks unchanged. The cost is a scan of each node's uses and transitions while some
 load is owed, scalar work bounded by the node's own uses.
+
+### Call-save rows at joins (#2610)
+
+#2553's places along dominators left `speedtest1`'s parameters in their
+incoming caller-saved registers past their definitions' blocks, as the
+preference allows (above): `yy_reduce`'s `yypParser`, `yyruleno` and
+`pParse` in `rdi`, `rsi` and `r9`, and `sqlite3VdbeExec`'s `p` in `rdi`
+through its interpreter loop, whose 77,634 calls stored it 4.07 M times and
+loaded it 4.43 M. Giving such a parameter a callee-saved register costs a move
+at every entry, and the callee-saved registers its intervals take from other
+values: every rule of that kind measured worse (#2553's record, #2610's
+experiments). What remained was where the saves go. A block whose
+predecessors were all written before it, each leaving a row holding the same
+value, stored it again at its first call wherever it had more than one.
+
+`tier1_emit_cfg_records` now starts such a join with the meet of its
+predecessors' exit rows, lane by lane (`tier1_emit_cfg_join_rows`), keeping
+only values the block doesn't define, so that no row carries an earlier
+incarnation of a name past its definition: every path to a definition passes
+its block's entry. A dead value's row is harmless, since no register holds it
+again without that definition. A block with a predecessor later in layout
+still starts unknown.
+
+By callgrind, `speedtest1`'s `--size 5` mix and Lua 5.4.8's five scripts at
+baseline x86-64 (#1189's tagging; [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-rows-2610-2026-11-29)),
+against main `c1a22346`: `speedtest1` runs 2.75 M fewer instructions, all of
+them call-save stores, and Lua's tables, strings and closures 0.61 M, 1.04 M
+and 2.13 M fewer; no function runs more. `--tier1 -c sqlite3.c` takes 0.05%
+fewer user instructions on the 9700X, its records fewer.
+
+Carrying the rows around loops measured more and cost more. A fixed point of
+the rows over every block, from each block's calls (which leave the rows of
+the caller-saved registers whose fragments cover their definition phase
+holding those fragments' values) and fixed registers' sequences, took
+`speedtest1` 13.04 M fewer instructions (0.58%) and Lua's strings 5.77 M,
+with saves moved to loops' entering edges where every way out of the header
+passes a saving call. But on the 9700X `speedtest1`'s cycles didn't move
+beyond layout (median 1.0009 over four paddings), and the solution cost the
+`--tier1` compile of `sqlite3.c` 0.37% more user instructions and 0.47% more
+cycles: about 30 M instructions over its 566 functions with a call on a
+cycle, a pass over their intervals and a worklist over their blocks. Moving
+saves into every loop's entering edges saved more (`speedtest1` 3.35 M, Lua's
+closures 5.0 M) and cost loops that often leave before calling (Lua's tables
+0.36 M); the counts that would decide are frequencies Tier 1 doesn't have.
+
+`yy_reduce`'s saves and loads go from 3.92 M to 3.85 M. Its parameters are
+live across calls in the switch's cases on about 40% of its 1.23 M calls (20%
+for `pParse`); one store and one load per such path would be about 2.4 M, and
+a callee-saved register costs 1.23 M moves a parameter before the registers
+it takes from other values, all six already pushed.
 
 ### Recipes give way to hinted values (#2618)
 
@@ -1402,6 +1454,81 @@ layout, which the change moves, and nothing here separates that layout from the
 removed moves. speedtest1 runs 0.34%
 fewer user cycles over 8 placements (-0.71% to +0.04%).
 
+### Folded reads through the next value (#2553)
+
+The operand sink leaves one shape of `*(p++)` alone: SQLite's
+`SQLITE_SKIP_UTF8`, `if (*(z++) >= 0xc0)`, whose load of `z` folds into the
+comparison. The IR reads `z` before it defines `z + 1`, but the read happens at
+the comparison, after `z + 1`, so `z` was live where `z + 1` was defined and
+`z + 1` took another register. The edge back to the loop's header moved it into
+`z`'s: `lea 1(%rbx),%rbp; cmpb $0xc0,(%rbx); jae ...; mov %rbp,%rbx` on every
+ASCII character of `substrFunc`'s loops, 4.62 M of speedtest1's 20.05 M tagged
+phi moves. The sink can't move `z + 1` past the comparison, whose branch takes it
+from right before it, and loading `*z` apart from the comparison would cost the
+instruction the move does.
+
+Selection reads the next value instead (`tier1_select_rebase`). A memory
+operand folded into a consumer, not an access of its own, that reads a loop
+phi `a` after `a`'s next value `r = a + k` is defined in the same block reads
+`r` with a displacement less `k`: `add $1,%rbx; cmpb $0xc0,-0x1(%rbx)`. `r` is
+a phi's operand, live from its definition to its block's end, so reading it
+there lengthens no life, and `a` dies at `r`'s definition, whose register `r`
+then takes. `tier1_select_next_values` finds the pairs once a function, from
+the phis' incoming values, 64 opcodes at a time for the phis:
+
+- `r` comes from `a` by what a memory operand's walk takes
+  (`tier1_select_next_origin`): conversions between a pointer and its 64 bits,
+  64-bit additions of a constant and addresses of a constant index, in `r`'s
+  block;
+- `r`'s phi is of `a`'s family, as the sink's test reads it: `a` itself, a phi
+  `a` takes, or one that takes `a` along another edge. A list walk's
+  `pp = &p->next` isn't, and `p`'s register stays its load's;
+- `a` dies at `r` once the folded reads read `r` (`tier1_select_next_ends`):
+  `a` isn't live out of `r`'s block, where the header defines it anew. The blocks
+  `r`'s block reaches without passing the header (at most 32) read no `a` and
+  hand it to no phi, and in `r`'s block every read of `a` is by `r`'s definition
+  or is a load that folds into a consumer after it. A read in the header, as
+  `*z != 0` is, or in a block only the header leads to, as `z2 = z` after the
+  loop, reads the phi's next definition. The blocks' `a`, `b` and `c` operands
+  are compared 16 at a time; calls' arguments and intrinsics' third operands
+  one by one.
+
+The last rule keeps the rewrite where it pays. Without it the first form also
+rewrote two reads in `sqlite3VdbeExec`'s handlers that the rule refuses; its opcode
+loop's convention, which takes its places from the first handler, then took other
+places for the loop's values, and the function ran 1.10 M more instructions (0.51 M
+fewer phi moves, 1.38 M more edge stores and reloads; callgrind, main `3c81242b`). Counting `a`'s uses in
+`r`'s block alone missed `substrFunc` itself, whose `z` is read in the header and
+after the loop.
+
+By callgrind at main `c1a22346` (#1189's tags and `gap.c`, #1217's inputs, Lua's
+hash seed fixed, this container's builds): speedtest1 runs 2,230.04 M
+instructions instead of 2,235.00 M (-0.22%), and its tagged edge traffic falls
+from 118.35 M to 113.68 M, all of it phi moves (20.04 M to 15.38 M) but 954 of
+a live-in value's; no other tag changes. `substrFunc` runs 4.88 M fewer, 0.26 M of them
+a callee-saved register's save and restore it no longer needs; `walChecksumBytes`,
+a loop of one block, 61.8 K fewer; `sqlite3_str_vappendf` 10.0 K; no function's
+code runs more (`sqlite3GetToken`'s, the same bytes, ran 56 more on that run's
+data). The rewrite changes 18 of speedtest1's 1,420 functions, and Lua's 33
+objects are the same bytes. `tests/driver/tier1_patterns.c`'s `patterns_skip`
+checks the loops' shape and runs them against Clang's build.
+
+On the 9700X (speedtest1 after 8 paddings of 0 to 3,696 bytes, 12 rounds with the
+two builds' order rotated, `perf stat` on CPU 2, 192 runs), speedtest1 runs 0.21%
+fewer instructions at every padding, and its user cycles don't move measurably:
++0.20% (95% interval -0.28% to +0.67%), slower at 6 of 8. Its `perf` profiles,
+three runs of each at one padding, put 728 M cycles in both, and `substrFunc`'s
+9 to 10 M within their run-to-run spread. Zen 5 eliminates a register move at
+rename; the loop's moves cost it slots, not time. Compiling with `--tier1`,
+`sqlite3.c` takes 3.8 M more instructions (+0.06%) and `lvm.c` 0.2 M (+0.07%),
+with the same cycles (`measure-compile`, 21 and 41 runs). Inlined into every
+memory operand's walk, the rewrite's test cost `sqlite3.c` 5.4 M; a test that
+reads `r`'s block first, so that most candidates skip the walk, cost as much
+(4.2 M) and missed `walChecksumBytes`, whose second word is read through a node
+of `r`'s own chain. [The
+record](https://github.com/buster14a/buster-performance/tree/0fb2bab6d0f25fd779699cc5a81c28e687762707/docs/measurements/tier1-folded-next-value-2553-2026-11-29)
+has the counts, the runs, the profiles, the variants and the scripts.
+
 ### Two-address results (#2685)
 
 A two-address instruction writes its first operand's register: `sub`, `and`,
@@ -1442,6 +1569,63 @@ straight-line consumer's 0.43 M of it, and Lua's five scripts 21.85 M fewer
 (5,300.87 M to 5,279.02 M): `sqlite3AddInt64` −1.31 M, `index2value` −9.14 M,
 `luaV_execute` −3.87 M. Without the returned-value rule, `memsys5Size` lost
 0.48 M; with it, no function loses more than 23 K.
+
+#### A phi operand's tie (#2553)
+
+A phi operand's definition is hinted to its phi (`phi_hints`), so the rule
+above, which ties a definition nothing else hints, skipped every phi operand.
+Where the phi's first range starts after the definition, as a join's does when
+the join is laid out after its arms, and `tier1_cfg_operand_targets` finds no
+phi after it with a range before the definition, that hint names no register
+there: the result took whatever register was free. `tier1_cfg_ties` now counts
+such a hint as none, and the tie names the dying operand's register.
+
+Lua's `op_arith` increments `pc` (a `TIER1_RULE_ADDRESS`, tied to its base
+since #2592) on its integer and floating paths before their join. Its fetch
+then reads `i` and increments `pc` again for the dispatch. The increments took
+whichever of `i`'s and `pc`'s registers was free first. #3656 (frame addresses
+sunk to their one selected use) changed `luaV_execute`'s registers so that it
+became `i`'s, and every arithmetic handler's dispatch swapped `pc` and `i`
+through `r11`: `lvm.c`'s swaps went from 7 to 44, and `arithmetic.lua` from
+866.0 M to 954.5 M instructions. 126.6 M of `luaV_execute`'s 154.2 M tagged
+edge moves on the five scripts sat right before a handler's indirect jump.
+Each increment now adds in place, in the register the dispatch takes `pc` in.
+
+A value a phi passes to a return takes no tie either, as a value a return
+reads takes none (`tier1_select_returned`): the CFG consumer marks the operands
+of a returned phi, walking back over the nodes so that a chain of joins before
+the return is marked too. Without it, `memsys5Malloc`'s `zPool + offset`, its
+exit join's operand, took `zPool`'s `rcx` and was copied into `rax` on every
+call.
+
+`test-tier1-cfg`'s phi-ties fixture is a diamond whose arms each define a value
+tied to a dying operand, joined by a phi after them; an untied control takes
+the free register. `test-tier1-emit`'s joined ties (`tier1_ties_test.c`) run the
+same shape through the CFG consumer natively: each arm's `xor` takes its dying
+operand's register, and with the phi returned, `rax`.
+
+**By callgrind** (#1189's `gap.c` and tags, #2553's inputs and flags), main
+`8941d4a2` against the change:
+
+- Lua's five scripts run 114.71 M fewer instructions (4,128.91 M to 4,014.20 M,
+  −2.78%). Their tagged edge traffic falls from 208.45 M to 94.45 M:
+  `luaV_execute`'s moves through `r11` by 61.91 M and its phis' moves by
+  52.37 M.
+- speedtest1 runs 0.41 M fewer. `codeAllEqualityTerms` stores 13.1 K more
+  spills, and speedtest1 as a whole 14.3 K more against 17.2 K fewer reloads.
+
+**On the 9700X** (#2553's method, two rounds of 1,762 runs):
+
+- Lua retires 2.5% fewer instructions at every one of the 66 link orders and runs
+  0.34% and 0.28% fewer user cycles (95% intervals −0.64 to −0.04 and −0.79 to
+  +0.24), `arithmetic.lua` 0.61% and 0.74% fewer. Zen 5 eliminates most of the
+  moves at rename.
+- speedtest1's cycles don't move over its 24 placements.
+- Compile time is unchanged.
+
+[The record](https://github.com/buster14a/buster-performance/tree/8b0e51397794a8381e85c15b3c9c9834bca747b8/docs/measurements/tier1-phi-ties-2553-2026-11-29)
+has the bisection, the counts by function and tag, the runs and a layout
+control for speedtest1.
 
 ### Recipes evicted before a read (#2618)
 

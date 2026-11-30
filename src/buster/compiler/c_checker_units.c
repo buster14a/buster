@@ -2558,6 +2558,8 @@ static void check_units_lane(void* argument)
     CheckUnitsRun* run = argument;
     const uint32_t index = lane_index();
     CheckUnitsLane* lane = run->lanes + index;
+    // The thread's own pool, if any, back after the lane's (a test's in-process runs keep one, #2658).
+    ArenaPool* const caller_pool = arena_pool;
     arena_pool = &lane->pool;
     for (uint64_t taken = lane_take(run->count); taken < run->count; taken = lane_take(run->count))
     {
@@ -2588,7 +2590,7 @@ static void check_units_lane(void* argument)
         check_units_memory_return(lane);
         __atomic_add_fetch(&run->kept, 1, __ATOMIC_RELAXED);
     }
-    arena_pool = 0;
+    arena_pool = caller_pool;
     // No unit left to take: the lane takes the parts of the units' emissions still running (#777), alone in its group as
     // a unit is, until no lane takes units. The parts it takes run on their sharing lane's arenas, not its own.
     if (run->board != NULL)
@@ -2869,6 +2871,7 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
             check_units_slots_back(lanes->units_flow, &lease);
             // A unit no lane took compiles on lane 0 alone, whose memory goes as the last lane's does.
             const Lane caller = lane_alone();
+            ArenaPool* const caller_pool = arena_pool;
             arena_pool = &states->pool;
             for (uint32_t i = 0; i < count; i += 1)
             {
@@ -2883,7 +2886,7 @@ static int check_driver_units(const CheckDriverCommand* command, char** inputs, 
                 check_units_lane_release(states);
                 arena_pool_release(&states->pool);
             }
-            arena_pool = 0;
+            arena_pool = caller_pool;
             lane_restore(caller);
             lanes->active = active;
             check_clock_mark(stage_clock, CHECK_STAGE_LANES);

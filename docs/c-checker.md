@@ -5262,6 +5262,33 @@ take clang's words and places:
 - **A variable of type `void`**, at its name: "variable has incomplete type
   'void'". An `extern` one without an initializer, which clang accepts, is
   taken (below).
+- **A parameter of type `void`** that a prototype can't have, clang's
+  `GetFullTypeForDeclarator` errors: a named one alone, "argument may not have
+  'void' type", at its name; one beside others or `...`, "'void' must be the
+  first and only parameter if specified", at its name or where it would be;
+  and a qualified one alone without a name, "'void' as parameter must not have
+  type qualifiers", at the list's `(` (`CHECK_INPUT_VOID_PARAMETER_*`). Each
+  is recovered as clang recovers it: the first two are `int`s and the last the
+  empty list, and the function stays valid, so calls are checked against that
+  prototype and a definition's parameters can be unused. The error counts in a
+  definition's body's scope (its function type is built once that opens), but
+  in a parameter's own prototype (`int g(int (*fp)(void x))`).
+- **A definition's incomplete parameter**, named or not, as its body opens:
+  clang's `CheckParmsForFunctionDef` "variable has incomplete type 'struct T'"
+  with its forward declaration's note, after the list's `-Wvisibility`, each
+  parameter's error before its missing name's `-Wc23-extensions`
+  (`check_input_declarator_end`; the note's tag as the list saw it,
+  `CheckDeclaratorParameter.incomplete_tag`). The parameter is invalid, a use
+  of it is no reference to it, and its function stays valid, so it can be
+  unused.
+- **A parameter's own declarator's error** (any of the above in a parameter
+  list, and a parameter's name declared twice, which now goes on without its
+  name, clang's recovery, its missing name's `-Wc23-extensions` too) is
+  clang's `ActOnParamDeclarator`'s, given as the list is parsed, before the
+  body's scope opens: it doesn't count in that scope, whose unused variables
+  are given (`check_driver_error_scoped`). It makes its function invalid,
+  whose parameters are never unused (`check_input_parameter_marks`), as
+  `ActOnFinishFunctionBody` gives none of an invalid function.
 - **The forward declaration note** of an incomplete tag's variable and
   tentative definition (`check_input_report_typed`).
 
@@ -5733,11 +5760,33 @@ error. A `(void)` cast gives no warning of its own, and the body has an error,
 so its reading runs no flow analysis (`x = u + s.b;` gives no
 `-Wuninitialized`), as clang's doesn't. Nothing under `sizeof` is kept. Where
 the reading with the operands isn't valid, the round reads the view again
-without them. Differences left: an argument past a call's parameters whose
-first token is the error's place (`k(1, 2, printf("%d", "s"))`) has its own
-operands kept, not itself, so its `-Wformat` isn't given; a statement
-expression's earlier statements and an initializer's operands
-(`int y = (x = x, s.b);`) aren't kept yet.
+without them.
+
+The path climbs out of a statement expression whose last statement holds the
+error (#1447): clang has built its earlier statements, which the view keeps
+whole in the `{ }`, an expression statement or a declaration of no braces or
+jump, whose names are declared before the statement expression or by a
+statement kept before it (`x = ({ printf("%d", 1.5); x = x; s.b; });`). The
+left-out error counts in those braces, so their unused locals stay quiet, as
+clang's. An initializer the view leaves out keeps its operands too, an
+automatic arithmetic or enumeration object's: it becomes
+`((void)(A), ..., -*__func__)`, an unknown value after them as a comma's right
+operand (`CHECK_DRIVER_CAST_TAIL`), with a statement expression's earlier
+expression statements among them (`int y = (x = x, s.b);`,
+`long l = ({ y = y; s.b; });`).
+
+A kept operand's full expression held the error and never completes, so the
+warnings clang gives as one completes (`Sema::CheckCompletedExpr`:
+`-Wsign-compare`, the tautological out-of-range comparison, the literal,
+constant, bit-field and implicit float conversions, `-Wunsequenced`) aren't
+its: the reading marks its tokens (`CheckCommonView.incomplete`, filled from
+`check_driver_rejected_operands`' `incomplete`) and `check_common_severity`
+ignores those warnings there (`check_common_completed_id`). A statement
+expression's earlier statements are full expressions that complete, and keep
+them. Differences left: an argument past a call's parameters whose first token
+is the error's place (`k(1, 2, printf("%d", "s"))`) has its own operands kept,
+not itself, so its `-Wformat` isn't given; and `-Wlogical-op-parentheses` of a
+constant operand (`x && 1 || 2`) isn't given, there as anywhere.
 
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
@@ -5969,7 +6018,11 @@ error to the nearest part it can leave out:
   endless.
 - **A statement expression's value**: an error in its last statement is its
   expression's, so the part around the expression is left out instead; an
-  error in an earlier statement is that statement's.
+  error in an earlier statement is that statement's. Where the part left out
+  is an expression statement or an initializer, the statement expression's
+  earlier statements are kept among its complete operands (below, #1447);
+  where the statement expression is a condition (through groups alone), its
+  last statement's expression alone is replaced, as a condition is.
 - **A declarator**, where its declaration can't do without what holds the error
   (an unsized array's or a const pointer's initializer, its specifiers, an
   array bound): it is left out with the comma after it, or the last kept
@@ -6643,7 +6696,13 @@ The later phases are left:
   never saw the body's later errors, so a second reading that meets one isn't
   valid. The warnings clang gives of what a left-out part builds before its
   error aren't given, but for a folded shift's, which comes at the unit's end,
-  and a left-out expression statement's complete operands' (#2120, above).
+  and a left-out expression statement's or initializer's complete operands'
+  (#2120, #1447, above). Differences left there: a pointer's, a static or
+  thread-local object's initializer's operands (`int *p = (printf(...),
+  s.b);`) and a declaration of a typedef's type among a statement expression's
+  earlier statements, whose sugar the view's reading loses, are still left out;
+  and a statement expression under another operator of a condition
+  (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
   A file-scope const object's initializer with an error is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
   clang's stays valid, and the bodies that use it keep their warnings
@@ -6672,16 +6731,34 @@ The later phases are left:
   function definition outside its body (its declarator's, its parameters')
   leaves the whole definition out the same way, to its body's `}`, so its own
   body's warnings aren't given, nor those of the bodies that name it, where
-  clang gives both. The view puts a `;` at a left-out declaration's place, so
+  clang gives both; but a recovered parameter's error (#1447: a `void`
+  parameter's, an incomplete one's, its own declarator's or its name's
+  redefinition, `check_driver_report_keeps_valid`) needs no part left out, and
+  a definition such an error made invalid isn't left out for its name
+  (`check_driver_rejected_definition_kept`): the readings read its body as
+  clang does. A conflicting redefinition's (`int f(void); long f(void) {
+  ... }`) still is. The view puts a `;` at a left-out declaration's place, so
   the deferred warnings of the body before it, which clang gives at the token
   after the body, still come before the declaration's errors. Clang instead
   keeps such a declaration bound and invalid, its uses quiet: the reader does
   so for the declarator errors (invalid declarations, above), whose uses are
   known errors of their own; for the others the bodies that name it lose their
-  warnings here, and so does the declaration's own initializer. An unsized array's
-  (`int y[] = undeclared;`) isn't left out alone: the first reading leaves
-  out the events of the bodies that use the array, which a later reading
-  doesn't give again. A file-scope use of a left-out declaration's name
+  warnings here, and so does the declaration's own initializer. An array of
+  unknown size whose initializer has an error (`int y[] = undeclared;`,
+  `int a[] = { undeclared, 2 };`, either scope) stays declared, of its
+  incomplete type, as clang's does: the view leaves its initializer out and
+  makes it `extern` (`CHECK_DRIVER_EDIT_EXTERN`, `check_driver_edit_extern`:
+  `static` replaced, or `extern` before a declaration with no storage class),
+  no tentative definition and no block's object, so the bodies that use it
+  keep their warnings (#1447). An initializer that is no list, which the reader
+  drops, is found from its tokens (the `=` after the name's `[` `]`), and its
+  recovered error is one the readings read past. Differences left: a list's
+  array, whose size the first reading takes from its list, isn't incomplete
+  there (clang's `sizeof` errors of it are missing, and a body that takes one
+  is left out); a declaration of another declarator or storage class is left
+  out as before; and a block's array whose initializer is no list
+  (`int y[] = 5;`) beside another error elsewhere loses its body's warnings.
+  A file-scope use of a left-out declaration's name
   elsewhere, or an error outside every body other than an initializer's, a
   file-scope declaration's or a definition's head, still
   leaves the unit without its common warnings.

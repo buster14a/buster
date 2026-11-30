@@ -30,6 +30,9 @@
 //   moves to another member after the vector's (whose rest clang leaves zeros) keep their eight;
 // - #3641's vectors constructed from runtime lanes and constants: no memory construction, with the lane bytes checked
 //   independently on zero, high-bit and unequal inputs, including required zero tails and observable effects;
+// - #2553's substrFunc loops, SQLite's SQLITE_SKIP_UTF8 `if (*(z++) >= 0xc0)`, whose comparison folds the load of z after
+//   z + 1: the comparison reads z + 1 less one, z + 1 takes z's register, and no register is copied into another right
+//   before a jump back;
 // - #2784's str_gsub loop, whose body precedes its header: no value stored back where the instruction before loaded
 //   it from, as a range that waits in its slot (#2768) and is evicted after its reload did;
 // - #2843's conditional sums whose arm is a load's extension to 64 bits while the comparison reads the load (#2838's
@@ -198,6 +201,37 @@ fetch_dup:
     goto* table[i & 3];
 fetch_halt:
     return stack[sp - 1];
+}
+
+// #2553: SQLite's substrFunc, which skips `skipped` UTF-8 characters and then takes `counted`, each by SQLITE_SKIP_UTF8,
+// `if (*(z++) >= 0xc0)`: where the comparison has folded the load of z, z + 1 is defined before it reads z. Returns both
+// lengths, in bytes.
+__attribute__((noinline)) long patterns_skip(const unsigned char* text, long skipped, long counted)
+{
+    const unsigned char* z = text;
+    while (*z != 0 && skipped != 0)
+    {
+        if (*(z++) >= 0xc0)
+        {
+            while ((*z & 0xc0) == 0x80)
+            {
+                z++;
+            }
+        }
+        skipped -= 1;
+    }
+    const unsigned char* start = z;
+    for (; *z != 0 && counted != 0; counted -= 1)
+    {
+        if (*(z++) >= 0xc0)
+        {
+            while ((*z & 0xc0) == 0x80)
+            {
+                z++;
+            }
+        }
+    }
+    return (start - text) * 1000 + (z - start);
 }
 
 // #2768: Lua's OP_GETTABUP, a lookup that calls in one arm and a miss that calls in the other, and two handlers that use
@@ -835,6 +869,7 @@ int patterns_field(const unsigned int* code, const int* table);
 char* patterns_scale(char* p, unsigned long n);
 long patterns_dispatch(const unsigned char* code, long* stack);
 long patterns_fetch(const unsigned int* pc, long* stack);
+long patterns_skip(const unsigned char* text, long skipped, long counted);
 long patterns_max(long a, long b);
 int patterns_clamp(int x);
 long patterns_sum(const int* a, int n);
@@ -1323,6 +1358,54 @@ static long gsub_reference(void* state, struct patterns_buffer* b, const char* s
     return n;
 }
 
+// patterns_skip's semantics, for Clang to compile.
+static long skip_reference(const unsigned char* text, long skipped, long counted)
+{
+    const unsigned char* z = text;
+    while (*z != 0 && skipped != 0)
+    {
+        const unsigned char lead = *z;
+        z += 1;
+        while (lead >= 0xc0 && (*z & 0xc0) == 0x80)
+        {
+            z += 1;
+        }
+        skipped -= 1;
+    }
+    const unsigned char* start = z;
+    for (; *z != 0 && counted != 0; counted -= 1)
+    {
+        const unsigned char lead = *z;
+        z += 1;
+        while (lead >= 0xc0 && (*z & 0xc0) == 0x80)
+        {
+            z += 1;
+        }
+    }
+    return (start - text) * 1000 + (z - start);
+}
+
+// patterns_skip against its reference on ASCII, two-, three- and four-byte characters, stray continuation bytes and an
+// empty text, at counts that stop before, at and past the text's end, and negative ones, which stop at its end.
+static bool skip_runs(void)
+{
+    static const char* const texts[] = { "", "abc", "\xc3\xa9t\xc3\xa9", "\xe2\x82\xac" "1" "\xf0\x9f\x98\x80x", "\x80\x80" "a" "\xc3", "a\xc3\xa9\x80\x80" "b" };
+    static const long counts[] = { 0, 1, 2, 3, 5, 100, -1 };
+    bool valid = true;
+    for (unsigned i = 0; i < sizeof(texts) / sizeof(texts[0]); i += 1)
+    {
+        for (unsigned j = 0; j < sizeof(counts) / sizeof(counts[0]); j += 1)
+        {
+            for (unsigned k = 0; k < sizeof(counts) / sizeof(counts[0]); k += 1)
+            {
+                const unsigned char* text = (const unsigned char*)texts[i];
+                valid = patterns_skip(text, counts[j], counts[k]) == skip_reference(text, counts[j], counts[k]) && valid;
+            }
+        }
+    }
+    return valid;
+}
+
 // patterns_gsub against its reference on each source, pattern and limit: the same count, text, buffer and calls.
 static bool gsub_runs(void)
 {
@@ -1723,6 +1806,7 @@ int main(void)
     }
     // Three lookups, two of which hit, and two misses, one of which asks for the hook: six calls.
     valid = spilled_results[0] == spilled_results[1] && memcmp(spilled_registers[0], spilled_registers[1], sizeof(spilled_registers[0])) == 0 && spilled_counts[0] == spilled_counts[1] && spilled_counts[0] == 6 && spilled_hooks[0] == spilled_hooks[1] && spilled_hooks[0] != 0 && valid;
+    valid = skip_runs() && valid;
     valid = gsub_runs() && valid;
     valid = sector_runs() && valid;
     patterns_vector vector;
@@ -1834,6 +1918,7 @@ typedef enum PatternsKind
     PATTERNS_WHOLE,
     PATTERNS_CLEARED,
     PATTERNS_GSUB,
+    PATTERNS_SKIP,
     PATTERNS_ARMS,
     PATTERNS_MASK,
     PATTERNS_MASK_SHARED,
@@ -1864,6 +1949,7 @@ static const PatternsFunction patterns_functions[] = {
     { "patterns_scale", PATTERNS_SHIFT },
     { "patterns_dispatch", PATTERNS_DISPATCH },
     { "patterns_fetch", PATTERNS_FETCH },
+    { "patterns_skip", PATTERNS_SKIP },
     { "patterns_spilled", PATTERNS_SPILLED },
     { "patterns_max", PATTERNS_SELECT },
     { "patterns_clamp", PATTERNS_SELECT },
@@ -2364,8 +2450,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     unsigned scratch = 0;
     // Stores of a zero immediate to memory: an object's clear's (#2745).
     unsigned zeros = 0;
-    // Moves of a register into another (#2843).
+    // Moves of a register into another (#2843), and those right before a jump back, a loop's edge's (#2553).
     unsigned copies = 0;
+    unsigned back_copies = 0;
     // #1344: count only GPR/opmask transport, not k-to-k moves or mask saves to memory.
     unsigned mask_to_integer = 0;
     unsigned integer_to_mask = 0;
@@ -2425,6 +2512,7 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
         if (jump && operands[0] != '*')
         {
             const unsigned long long target = strtoull(operands, NULL, 16);
+            back_copies += moved && target < instruction->address;
             for (unsigned k = 0; k < body->count; k += 1)
             {
                 to_indirect += body->instructions[k].address == target && strcmp(body->instructions[k].operation, "jmp") == 0 && body->instructions[k].operands[0] == '*';
@@ -2473,6 +2561,9 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     case PATTERNS_GSUB:
         valid = valid && stored_back == 0 && scratch == 0;
         break;
+    case PATTERNS_SKIP:
+        valid = valid && back_copies == 0;
+        break;
     case PATTERNS_ARMS:
         valid = valid && moves >= 1 && copies == 0;
         break;
@@ -2505,8 +2596,8 @@ static bool patterns_shape(const PatternsFunction* function, const PatternsBody*
     }
     if (!valid)
     {
-        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
-                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, loaded, zeros, stored_back, copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
+        fprintf(stderr, "patterns shape %s: definitions=%u setcc=%u cmov=%u parity-cmov=%u shifts-by-zero=%u immediate-stores=%u register-stores=%u register-constants=%u indirect-jumps=%u jumps-to-them=%u clean-jumps=%u increments=%u loaded-jumps=%u zero-stores=%u stored-back=%u register-copies=%u back-copies=%u r11=%u stack-accesses=%u source-loads=%u vector-stores=%u calls=%u mask-to-integer=%u integer-to-mask=%u mask-definitions=%u masked-consumers=%u\n",
+                function->name, body->definitions, sets, moves, parity, shifts, immediates, registers, constants, indirect, to_indirect, clean, increments, loaded, zeros, stored_back, copies, back_copies, scratch, stack_accesses, source_loads, vector_stores, calls, mask_to_integer, integer_to_mask, mask_definitions, masked_consumers);
 
     }
     return valid;

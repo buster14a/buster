@@ -6,7 +6,10 @@
 // values are found by one walk of its own blocks, a value at a time (ir_licm_loop_walk, #2979): LICM's one
 // implementation (#2924). On the 9700X, under --tier1-passes=+all on sqlite3.c, Lua and musl, the whole-function vector
 // sweeps it replaced took 1.07 to 3.00 times its ticks and their worklist twin 1.35 to 1.85, in every size bin
-// (buster-performance's scalar-paths-removal-2924-2026-11-17/c-licm-2979).
+// (buster-performance's scalar-paths-removal-2924-2026-11-17/c-licm-2979). A function where nothing moves is returned as
+// it was given, under every policy: *result's function is the input's, and nothing is written to the output. One where
+// values move is written once (ir_licm_place, #2831), borrowing the input's tables. Either way the input's arena stays
+// alive while the result is read, as with ir_thread's and ir_if_convert's results.
 
 typedef struct IrLicmOptions IrLicmOptions;
 struct IrLicmOptions
@@ -17,8 +20,7 @@ struct IrLicmOptions
     // other loop is walked over its own blocks (ir_licm_loop_vectors). A loop that holds a call moves nothing (#2743):
     // every vector and mask register is the caller's across a call, so a value moved out of such a loop is stored and
     // reloaded around each of its calls; a vectorized loop inlined into sqlite3VdbeExec had its two splats moved out of
-    // the interpreter's loop, and the function grew from 87 KB to 131 KB, 1,788 call stores more. A function where
-    // nothing moves is returned as it was given: *result's function is the input's, and nothing is written to the output.
+    // the interpreter's loop, and the function grew from 87 KB to 131 KB, 1,788 call stores more.
     bool vectors;
     // Move what pays for the register it holds through the loop (#2719, Tier 1's policy for functions without vector or
     // mask values; ir_licm_loop_pressure). Every value moved stays live from the preheader through the whole loop, which
@@ -30,11 +32,11 @@ struct IrLicmOptions
     //   users, selection folds it into an immediate or an address, or it costs nothing;
     // - a truth value stays: a branch tests its comparison's flags, where a hoisted one takes a register and a setcc;
     // - a loop moves at most BUSTER_IR_LICM_REGISTERS costly general-register values, less the ones live through it.
-    // A function where nothing moves is returned as it was given, as with `vectors`. `vectors` takes precedence over it.
+    // `vectors` takes precedence over it.
     bool pressure;
     // The function is verified already (IrOptimizeWork.validated, #2719: Tier 1's): its preparation builds the CFG and
-    // the loops without verifying it again, and with `pressure` and no undef, no use lists. A function the pass rewrites
-    // is verified as ever.
+    // the loops without verifying it again, and with `pressure` and no undef, no use lists. Either way the pass checks
+    // the operands of the values it moves (ir_licm_place); the rest of its result is the input's, as valid as it was.
     bool validated;
 };
 
@@ -566,181 +568,359 @@ static IrError ir_licm_analyze(IrLicmWork* work, Arena* scratch, IrLicmOptions o
     return error;
 }
 
-// A private view keeps immutable metadata borrowed from the input while rebuilding every value-bearing slice.
-// Shared compaction subsequently materializes every final column in the caller's output arena.
-static IrError ir_licm_reorder(IrLicmWork* work, Arena* scratch, IrFunction* result)
+// An array of `count` items of `bytes` each, 64-byte aligned and unwritten (ir_allocate zeroes what this pass's copy
+// overwrites whole), or null with *ok false where it doesn't fit.
+static void* ir_licm_reserve(Arena* arena, uint64_t count, uint64_t bytes, bool* ok)
+{
+    void* result = 0;
+    if (*ok && count != 0)
+    {
+        result = arena_push_array(arena, count, bytes, 64);
+        *ok = result != 0;
+    }
+    return result;
+}
+
+// An exclusive prefix sum of `count` 32-bit values in place, 16 at a time: each vector's inclusive scan in four shifted
+// additions, less its own values, plus the sum of the vectors before it.
+static void ir_licm_exclusive_scan(uint32_t* values, uint64_t count)
+{
+    const __m512i zero = _mm512_setzero_si512();
+    __m512i carry = zero;
+    for (uint64_t first = 0; first < count; first += 16)
+    {
+        const uint64_t lanes = count - first < 16 ? count - first : 16;
+        const __mmask16 valid = (__mmask16)((UINT32_C(1) << lanes) - 1);
+        const __m512i own = _mm512_maskz_loadu_epi32(valid, values + first);
+        __m512i sum = _mm512_add_epi32(own, _mm512_alignr_epi32(own, zero, 15));
+        sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 14));
+        sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 12));
+        sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 8));
+        _mm512_mask_storeu_epi32(values + first, valid, _mm512_add_epi32(_mm512_sub_epi32(sum, own), carry));
+        carry = _mm512_add_epi32(carry, _mm512_permutexvar_epi32(_mm512_set1_epi32(15), sum));
+    }
+}
+
+// values[first..end) = their own indices plus `delta`, 16 at a time.
+static void ir_licm_number(uint32_t* values, uint32_t first, uint32_t end, int32_t delta)
+{
+    const __m512i lanes = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    for (uint32_t at = first; at < end; at += 16)
+    {
+        const uint32_t count = end - at < 16 ? end - at : 16;
+        const __mmask16 valid = (__mmask16)((UINT32_C(1) << count) - 1);
+        _mm512_mask_storeu_epi32(values + at, valid, _mm512_add_epi32(lanes, _mm512_set1_epi32((int32_t)at + delta)));
+    }
+}
+
+// Copies the input's instructions [from, from + count) to the result's [to, to + count), 16 at a time: their byte columns
+// as they are, and their a, b and c with each operand that is a value in [lo, hi) renumbered by `values`, the others as
+// they are. Each instruction's value mask is its opcode's operand bits, the optional ones where present (ir_value_mask's),
+// by two 128-byte tables' lookups, as ir_thread_escapes reads them. A renumbered operand is written lane by lane: an
+// operand in the range is a few per 16 where few values move, and a zmm gather costs 64 uops on Zen 5.
+static void ir_licm_copy(const IrFunction* f, IrFunction* view, uint32_t from, uint32_t to, uint32_t count, const uint32_t* values, uint32_t lo, uint32_t hi)
+{
+    if (count != 0)
+    {
+        memcpy(view->op + to, f->op + from, count);
+        memcpy(view->type + to, f->type + from, count);
+        memcpy(view->flags + to, f->flags + from, count);
+        memcpy(view->alignment_log2 + to, f->alignment_log2 + from, count);
+    }
+    const uint32_t* const sources[3] = { f->a, f->b, f->c };
+    uint32_t* const targets[3] = { view->a, view->b, view->c };
+    const __m512i fixed_table_low = _mm512_loadu_si512(ir_operand_table);
+    const __m512i fixed_table_high = _mm512_loadu_si512(ir_operand_table + 64);
+    const __m512i optional_table_low = _mm512_loadu_si512(ir_optional_table);
+    const __m512i optional_table_high = _mm512_loadu_si512(ir_optional_table + 64);
+    const __m512i low = _mm512_set1_epi32((int32_t)lo);
+    const __m512i width = _mm512_set1_epi32((int32_t)(hi - lo));
+    for (uint32_t first = 0; first < count; first += 16)
+    {
+        const uint32_t lanes = count - first < 16 ? count - first : 16;
+        const __mmask16 valid = (__mmask16)((UINT32_C(1) << lanes) - 1);
+        const __m128i op = _mm_maskz_loadu_epi8(valid, f->op + from + first);
+        const __m512i fixed = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutex2var_epi8(fixed_table_low, _mm512_zextsi128_si512(op), fixed_table_high)));
+        const __m512i optional = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutex2var_epi8(optional_table_low, _mm512_zextsi128_si512(op), optional_table_high)));
+        for (uint32_t k = 0; k < 3; k += 1)
+        {
+            const __m512i bit = _mm512_set1_epi32((int32_t)(1u << k));
+            const __m512i operand = _mm512_maskz_loadu_epi32(valid, sources[k] + from + first);
+            _mm512_mask_storeu_epi32(targets[k] + to + first, valid, operand);
+            const __mmask16 present = _mm512_cmpneq_epi32_mask(operand, _mm512_set1_epi32(-1));
+            const __mmask16 used = valid & (_mm512_test_epi32_mask(fixed, bit) | (_mm512_test_epi32_mask(optional, bit) & present));
+            uint32_t renumbered = _mm512_mask_cmplt_epu32_mask(used, _mm512_sub_epi32(operand, low), width);
+            while (renumbered != 0)
+            {
+                const uint32_t lane = (uint32_t)__builtin_ctz(renumbered);
+                targets[k][to + first + lane] = values[sources[k][from + first + lane]];
+                renumbered &= renumbered - 1;
+            }
+        }
+    }
+}
+
+// The extra array, in its input layout (each phi's pairs, call's arguments and intrinsic's or scatter's extra values
+// where they were, so the calls' records stay the input's), with each of those values in [lo, hi) renumbered. The
+// operations that have them are found 64 at a time.
+static void ir_licm_copy_extra(const IrFunction* f, IrFunction* view, const uint32_t* values, uint32_t lo, uint32_t hi)
+{
+    if (f->extra_count != 0)
+    {
+        memcpy(view->extra, f->extra, (uint64_t)f->extra_count * 4);
+    }
+    for (uint64_t first = 0; f->extra_count != 0 && first < f->instruction_count; first += 64)
+    {
+        const uint64_t count = f->instruction_count - first < 64 ? f->instruction_count - first : 64;
+        const __mmask64 valid = count == 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
+        const __m512i operations = _mm512_maskz_loadu_epi8(valid, f->op + first);
+        __mmask64 more = _mm512_mask_cmpeq_epi8_mask(valid, operations, _mm512_set1_epi8(IR_PHI)) | _mm512_mask_cmpeq_epi8_mask(valid, operations, _mm512_set1_epi8(IR_CALL)) |
+                         _mm512_mask_cmpeq_epi8_mask(valid, operations, _mm512_set1_epi8(IR_CALL_INDIRECT)) | _mm512_mask_cmpeq_epi8_mask(valid, operations, _mm512_set1_epi8(IR_INTRINSIC)) |
+                         _mm512_mask_cmpeq_epi8_mask(valid, operations, _mm512_set1_epi8(IR_SCATTER));
+        while (more != 0)
+        {
+            const uint32_t i = (uint32_t)(first + (uint64_t)__builtin_ctzll(more));
+            const uint32_t op = f->op[i];
+            const bool call = op == IR_CALL || op == IR_CALL_INDIRECT;
+            // A phi's values are its pairs' second words; the others' are consecutive.
+            const uint32_t words = op == IR_PHI ? f->b[i] : call ? f->calls[f->b[i]].argument_count : ir_extra_value_count(f, i);
+            const uint32_t start = op == IR_PHI ? f->a[i] + 1 : call ? f->calls[f->b[i]].argument_first : words != 0 ? ir_intrinsic_extra(f->c[i]) : 0;
+            const uint32_t stride = op == IR_PHI ? 2 : 1;
+            for (uint32_t k = 0; k < words; k += 1)
+            {
+                const uint32_t word = start + k * stride;
+                const uint32_t value = f->extra[word];
+                view->extra[word] = value - lo < hi - lo ? values[value] : value;
+            }
+            more &= more - 1;
+        }
+    }
+}
+
+// LICM's result where values moved (#2831), written once into `output`: each moved value at its preheader's end, before
+// its terminator, after the values moved there from blocks earlier in reverse postorder (and earlier in their block), so
+// that each comes after its operands; every other instruction stays in its block and order. Only the positions between
+// the first event (a value moved out of its block, or a preheader's terminator that values go before) and the last one
+// change, so an operand outside that range keeps its index and the columns outside it are copied whole. The blocks, their
+// edges and the dominator tree are the input's, and so are the tables: the result borrows the constants, the calls, the
+// labels and the input's other tables, as ir_thread's and ir_if_convert's results do, and its extra array keeps the
+// input's layout with its values renumbered. The moved values are checked against the input's dominator tree, each
+// operand defined earlier in the value's new block or in a block that dominates it; every other use keeps its dominance,
+// since a preheader dominates its loop. Before #2831 the motion built the reordered function in scratch, its CFG, the
+// optimizer's rewrite of it (which also dropped the unreachable blocks) and a full verification, which Tier 1's optimizer
+// then repeats on its own result: sqlite3VdbeExec's 45,000 instructions paid 35.8 M instructions for two moved values
+// (buster-performance's tier1-vector-width-localization-2831-2026-11-20).
+static IrCheck ir_licm_place(IrLicmWork* work, Arena* output, Arena* scratch, IrFunction* result)
 {
     const IrFunction* f = work->ir.function;
+    const uint32_t n = f->instruction_count;
+    const uint32_t blocks = f->block_count;
+    const uint32_t* const homes = work->ir.cfg.instruction_blocks;
+    const uint32_t* const destination = work->destination;
+    const uint64_t mark = output->length;
     bool ok = true;
-    uint32_t* offsets = ir_allocate(scratch, (uint64_t)f->block_count + 1, sizeof(uint32_t), &ok);
-    uint32_t* cursors = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
-    uint32_t* movers = ir_allocate(scratch, f->instruction_count, sizeof(uint32_t), &ok);
-    uint32_t* order = ir_allocate(scratch, f->instruction_count, sizeof(uint32_t), &ok);
-    uint32_t* values = ir_allocate(scratch, f->instruction_count, sizeof(uint32_t), &ok);
+    // The moved values in the input's order; each block's moved-in count (`incoming`), then its group's start in
+    // `groups` (`starts`), and its moved-out count; and each block's offset change (`shift`).
+    uint32_t* movers = ir_licm_reserve(scratch, work->moves, 4, &ok);
+    uint32_t* groups = ir_licm_reserve(scratch, work->moves, 4, &ok);
+    uint32_t* targets = ir_licm_reserve(scratch, work->moves, 4, &ok);
+    uint32_t* incoming = ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* starts = ir_licm_reserve(scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* outgoing = ir_allocate(scratch, blocks, 4, &ok);
+    uint32_t* shift = ir_licm_reserve(scratch, (uint64_t)blocks + 1, 4, &ok);
+    uint32_t* values = ir_licm_reserve(scratch, n, 4, &ok);
+    // Each run of unmoved instructions in the range: its first input index, its first result index and its length.
+    uint32_t* runs = ir_licm_reserve(scratch, ((uint64_t)work->moves * 2 + 1) * 3, 4, &ok);
     IrFunction view = *f;
-    view.op = ir_allocate(scratch, f->instruction_count, 1, &ok);
-    view.type = ir_allocate(scratch, f->instruction_count, 1, &ok);
-    view.flags = ir_allocate(scratch, f->instruction_count, 1, &ok);
-    view.alignment_log2 = ir_allocate(scratch, f->instruction_count, 1, &ok);
-    view.a = ir_allocate(scratch, f->instruction_count, 4, &ok);
-    view.b = ir_allocate(scratch, f->instruction_count, 4, &ok);
-    view.c = ir_allocate(scratch, f->instruction_count, 4, &ok);
-    view.block_offsets = ir_allocate(scratch, (uint64_t)f->block_count + 1, 4, &ok);
-    IrError error = ok ? IR_OK : IR_ERROR_MEMORY;
-    uint64_t extras = 0;
-    uint64_t calls = 0;
-    for (uint32_t i = 0; error == IR_OK && i < f->instruction_count; i += 1)
+    view.op = ir_licm_reserve(output, n, 1, &ok);
+    view.type = ir_licm_reserve(output, n, 1, &ok);
+    view.flags = ir_licm_reserve(output, n, 1, &ok);
+    view.alignment_log2 = ir_licm_reserve(output, n, 1, &ok);
+    view.a = ir_licm_reserve(output, n, 4, &ok);
+    view.b = ir_licm_reserve(output, n, 4, &ok);
+    view.c = ir_licm_reserve(output, n, 4, &ok);
+    view.block_offsets = ir_licm_reserve(output, (uint64_t)blocks + 1, 4, &ok);
+    view.extra = ir_licm_reserve(output, f->extra_count, 4, &ok);
+    IrCheck check = ir_check(ok ? IR_OK : IR_ERROR_MEMORY, BUSTER_IR_NONE, 0);
+    // The moved values, 16 instructions at a time: those whose destination isn't their block.
+    uint32_t moved = 0;
+    for (uint32_t first = 0; check.error == IR_OK && first < n; first += 16)
     {
-        if (work->destination[i] != work->ir.cfg.instruction_blocks[i])
+        const uint32_t count = n - first < 16 ? n - first : 16;
+        const __mmask16 valid = (__mmask16)((UINT32_C(1) << count) - 1);
+        uint32_t moving = _mm512_mask_cmpneq_epu32_mask(valid, _mm512_maskz_loadu_epi32(valid, destination + first), _mm512_maskz_loadu_epi32(valid, homes + first));
+        while (moving != 0)
         {
-            offsets[(uint64_t)work->destination[i] + 1] += 1;
-            work->statistics.moved += 1;
-        }
-        if (f->op[i] == IR_PHI)
-        {
-            extras += (uint64_t)f->b[i] * 2;
-        }
-        else if (f->op[i] == IR_SWITCH)
-        {
-            extras += (uint64_t)f->c[i] * 2 + 1;
-        }
-        else if (f->op[i] == IR_BR_INDIRECT && f->b[i] != BUSTER_IR_NONE)
-        {
-            extras += f->c[i];
-        }
-        else if (f->op[i] == IR_CALL || f->op[i] == IR_CALL_INDIRECT)
-        {
-            extras += f->calls[f->b[i]].argument_count;
-            calls += 1;
-        }
-        else if (ir_extra_value_count(f, i) != 0)
-        {
-            extras += ir_extra_value_count(f, i);
+            const uint32_t value = first + (uint32_t)__builtin_ctz(moving);
+            movers[moved] = value;
+            moved += 1;
+            incoming[destination[value]] += 1;
+            outgoing[homes[value]] += 1;
+            moving &= moving - 1;
         }
     }
-    if (error == IR_OK && (extras > UINT32_MAX || calls > UINT32_MAX))
+    // The preheaders values move to, in the blocks' order, 16 blocks at a time; each block's offset change, the
+    // exclusive prefix sum of the blocks' moved-in less moved-out counts; and each preheader's group start.
+    uint32_t preheaders = 0;
+    for (uint32_t first = 0; check.error == IR_OK && first < blocks; first += 16)
     {
-        error = IR_ERROR_LIMIT;
-    }
-    if (error == IR_OK)
-    {
-        view.extra = ir_allocate(scratch, extras, 4, &ok);
-        view.calls = ir_allocate(scratch, calls, sizeof(IrCall), &ok);
-        view.extra_count = extras;
-        view.call_count = calls;
-        error = ok ? IR_OK : IR_ERROR_MEMORY;
-    }
-    if (error == IR_OK && !ir_debug_create(scratch, &view, f->debug))
-    {
-        error = IR_ERROR_MEMORY;
-    }
-    if (error == IR_OK)
-    {
-        for (uint32_t b = 0; b < f->block_count; b += 1)
+        const uint32_t count = blocks - first < 16 ? blocks - first : 16;
+        const __mmask16 valid = (__mmask16)((UINT32_C(1) << count) - 1);
+        const __m512i in = _mm512_maskz_loadu_epi32(valid, incoming + first);
+        _mm512_mask_storeu_epi32(shift + first, valid, _mm512_sub_epi32(in, _mm512_maskz_loadu_epi32(valid, outgoing + first)));
+        _mm512_mask_storeu_epi32(starts + first, valid, in);
+        uint32_t receiving = _mm512_mask_cmpneq_epu32_mask(valid, in, _mm512_setzero_si512());
+        while (receiving != 0)
         {
-            offsets[(uint64_t)b + 1] += offsets[b];
-            cursors[b] = offsets[b];
+            targets[preheaders] = first + (uint32_t)__builtin_ctz(receiving);
+            preheaders += 1;
+            receiving &= receiving - 1;
         }
-        // Original RPO and in-block instruction order topologically order all non-phi SSA dependencies.
+    }
+    if (check.error == IR_OK && moved != 0)
+    {
+        shift[blocks] = 0;
+        starts[blocks] = 0;
+        ir_licm_exclusive_scan(shift, (uint64_t)blocks + 1);
+        ir_licm_exclusive_scan(starts, (uint64_t)blocks + 1);
+        // Each preheader's group, in reverse postorder of the blocks the values come from and in their order there
+        // (ir_licm_loop_walk's order, operands first): the blocks that values leave, a few, read in that order.
         for (uint32_t r = 0; r < work->ir.dominators.reachable_count; r += 1)
         {
             const uint32_t block = work->ir.dominators.rpo[r];
-            for (uint32_t i = f->block_offsets[block]; i < f->block_offsets[(uint64_t)block + 1]; i += 1)
+            for (uint32_t at = f->block_offsets[block]; outgoing[block] != 0 && at < f->block_offsets[(uint64_t)block + 1]; at += 16)
             {
-                if (work->destination[i] != block)
+                const uint32_t end = f->block_offsets[(uint64_t)block + 1];
+                const uint32_t count = end - at < 16 ? end - at : 16;
+                const __mmask16 valid = (__mmask16)((UINT32_C(1) << count) - 1);
+                uint32_t moving = _mm512_mask_cmpneq_epu32_mask(valid, _mm512_maskz_loadu_epi32(valid, destination + at), _mm512_set1_epi32((int32_t)block));
+                while (moving != 0)
                 {
-                    movers[cursors[work->destination[i]]++] = i;
+                    const uint32_t value = at + (uint32_t)__builtin_ctz(moving);
+                    groups[starts[destination[value]]] = value;
+                    starts[destination[value]] += 1;
+                    moving &= moving - 1;
                 }
             }
         }
-        uint32_t count = 0;
-        for (uint32_t b = 0; b < f->block_count; b += 1)
+        // The range whose positions change, and in it the new index of each instruction: an unmoved one's index plus the
+        // values moved in before it less the ones moved out before it, a moved one its place in its group. The events
+        // in the input's order: a moved value (one fewer after it) and a preheader's terminator (its group before it).
+        const uint32_t lo = movers[0] < f->block_offsets[targets[0] + 1] - 1 ? movers[0] : f->block_offsets[targets[0] + 1] - 1;
+        const uint32_t last = f->block_offsets[targets[preheaders - 1] + 1] - 1;
+        const uint32_t hi = (movers[moved - 1] > last ? movers[moved - 1] : last) + 1;
+        int32_t delta = 0;
+        uint32_t run_count = 0;
+        uint32_t next_mover = 0;
+        uint32_t next_target = 0;
+        for (uint32_t at = lo; at < hi;)
         {
-            view.block_offsets[b] = count;
-            const uint32_t end = f->block_offsets[(uint64_t)b + 1];
-            for (uint32_t i = f->block_offsets[b]; i + 1 < end; i += 1)
+            const uint32_t mover = next_mover < moved ? movers[next_mover] : n;
+            const uint32_t terminator = next_target < preheaders ? f->block_offsets[targets[next_target] + 1] - 1 : n;
+            const uint32_t event = mover < terminator ? mover : terminator;
+            const uint32_t end = event < hi ? event : hi;
+            ir_licm_number(values, at, end, delta);
+            runs[run_count * 3] = at;
+            runs[run_count * 3 + 1] = (uint32_t)((int32_t)at + delta);
+            runs[run_count * 3 + 2] = end - at;
+            run_count += end > at;
+            // A moved value is never a terminator, so at most one event ends a run.
+            const bool at_terminator = next_target < preheaders && end == terminator;
+            const bool at_mover = next_mover < moved && end == mover;
+            if (at_terminator)
             {
-                if (work->destination[i] == b)
+                const uint32_t target = targets[next_target];
+                const uint32_t count = incoming[target];
+                const uint32_t place = (uint32_t)((int32_t)terminator + delta);
+                for (uint32_t k = 0; k < count; k += 1)
                 {
-                    order[count++] = i;
+                    values[groups[starts[target] - count + k]] = place + k;
                 }
+                delta += (int32_t)count;
+                next_target += 1;
+                at = terminator;
             }
-            for (uint32_t at = offsets[b]; at < offsets[(uint64_t)b + 1]; at += 1)
+            else
             {
-                order[count++] = movers[at];
+                delta -= at_mover;
+                next_mover += at_mover;
+                at = end + at_mover;
             }
-            order[count++] = end - 1;
         }
-        view.block_offsets[f->block_count] = count;
-        for (uint32_t i = 0; i < count; i += 1)
+        // The columns: before the range, each run in it, each moved value and after the range.
+        ir_licm_copy(f, &view, 0, 0, lo, values, lo, hi);
+        for (uint32_t run = 0; run < run_count; run += 1)
         {
-            values[order[i]] = i;
+            ir_licm_copy(f, &view, runs[run * 3], runs[run * 3 + 1], runs[run * 3 + 2], values, lo, hi);
         }
-        ir_debug_remap(f, &view, values, NULL, NULL);
-        uint32_t extra = 0;
-        uint32_t call = 0;
-        for (uint32_t out = 0; out < count; out += 1)
+        for (uint32_t k = 0; k < moved; k += 1)
         {
-            const uint32_t i = order[out];
-            if (view.debug != NULL && work->destination[i] != work->ir.cfg.instruction_blocks[i])
+            ir_licm_copy(f, &view, movers[k], values[movers[k]], 1, values, lo, hi);
+        }
+        ir_licm_copy(f, &view, hi, hi, n - hi, values, lo, hi);
+        ir_licm_copy_extra(f, &view, values, lo, hi);
+        for (uint32_t first = 0; first <= blocks; first += 16)
+        {
+            const uint32_t count = blocks + 1 - first < 16 ? blocks + 1 - first : 16;
+            const __mmask16 valid = (__mmask16)((UINT32_C(1) << count) - 1);
+            const __m512i offsets = _mm512_maskz_loadu_epi32(valid, f->block_offsets + first);
+            _mm512_mask_storeu_epi32(view.block_offsets + first, valid, _mm512_add_epi32(offsets, _mm512_maskz_loadu_epi32(valid, shift + first)));
+        }
+        // Each moved value's operands, at their new places: defined earlier in its new block, or in a block that
+        // dominates it.
+        for (uint32_t k = 0; check.error == IR_OK && k < moved; k += 1)
+        {
+            const uint32_t value = movers[k];
+            const uint32_t block = destination[value];
+            const uint32_t place = values[value];
+            const uint32_t mask = ir_value_mask3(f, value);
+            const uint32_t operands[3] = { f->a[value], f->b[value], (mask & 4) != 0 ? ir_value_third(f, value) : BUSTER_IR_NONE };
+            for (uint32_t operand = 0; check.error == IR_OK && operand < 3; operand += 1)
             {
-                // The hoisted computation may execute before its original lexical block is entered.
-                view.debug->origins[out] = BUSTER_IR_NONE;
-            }
-            const uint32_t mask = ir_value_mask(f, i);
-            view.op[out] = f->op[i];
-            view.type[out] = f->type[i];
-            view.flags[out] = f->flags[i];
-            view.alignment_log2[out] = f->alignment_log2[i];
-            view.a[out] = (mask & 1) != 0 ? values[f->a[i]] : f->a[i];
-            view.b[out] = (mask & 2) != 0 ? values[f->b[i]] : f->b[i];
-            view.c[out] = (mask & 4) != 0 ? values[f->c[i]] : f->c[i];
-            if (f->op[i] == IR_PHI)
-            {
-                view.a[out] = extra;
-                for (uint32_t incoming = 0; incoming < f->b[i]; incoming += 1)
-                {
-                    view.extra[extra++] = f->extra[f->a[i] + incoming * 2];
-                    view.extra[extra++] = values[f->extra[f->a[i] + incoming * 2 + 1]];
-                }
-            }
-            else if (f->op[i] == IR_SWITCH)
-            {
-                view.b[out] = extra;
-                const uint64_t words = (uint64_t)f->c[i] * 2 + 1;
-                memcpy(view.extra + extra, f->extra + f->b[i], words * 4);
-                extra += words;
-            }
-            else if (f->op[i] == IR_BR_INDIRECT && f->b[i] != BUSTER_IR_NONE)
-            {
-                view.b[out] = extra;
-                memcpy(view.extra + extra, f->extra + f->b[i], (uint64_t)f->c[i] * 4);
-                extra += f->c[i];
-            }
-            else if (f->op[i] == IR_CALL || f->op[i] == IR_CALL_INDIRECT)
-            {
-                view.b[out] = call;
-                view.calls[call] = f->calls[f->b[i]];
-                view.calls[call].argument_first = extra;
-                for (uint32_t argument = 0; argument < view.calls[call].argument_count; argument += 1)
-                {
-                    view.extra[extra++] = values[f->extra[f->calls[f->b[i]].argument_first + argument]];
-                }
-                call += 1;
-            }
-            else if (ir_extra_value_count(f, i) != 0)
-            {
-                // A ternary intrinsic's third operand, or a scatter's stored vector and mask (#1840), at its new place in the extra array.
-                view.c[out] = ir_intrinsic_ternary_c(f->c[i], extra);
-                for (uint32_t k = 0, extra_values = ir_extra_value_count(f, i); k < extra_values; k += 1)
-                {
-                    view.extra[extra++] = values[ir_extra_value(f, i, k)];
-                }
+                const uint32_t read = operands[operand];
+                const bool used = ((mask >> operand) & 1) != 0;
+                const uint32_t defined = used && read < n ? destination[read] : BUSTER_IR_NONE;
+                const uint32_t position = read - lo < hi - lo ? values[read] : read;
+                const bool dominated = used && read < n && (defined == block ? position < place : dominators_dominates(&work->loops, defined, block));
+                check = !used || dominated ? check : ir_check(IR_ERROR_DOMINANCE, place, operand);
             }
         }
+        // A moved value's debug origin is none: it may run before its original lexical block is entered.
+        if (check.error == IR_OK && f->debug != NULL)
+        {
+            ir_licm_number(values, 0, lo, 0);
+            ir_licm_number(values, hi, n, 0);
+            check.error = ir_debug_create(output, &view, f->debug) ? IR_OK : IR_ERROR_MEMORY;
+        }
+        if (check.error == IR_OK && f->debug != NULL)
+        {
+            ir_debug_remap(f, &view, values, NULL, NULL);
+            for (uint32_t k = 0; view.debug != NULL && k < moved; k += 1)
+            {
+                view.debug->origins[values[movers[k]]] = BUSTER_IR_NONE;
+            }
+        }
+    }
+    // A function where nothing moved (the walks' moves all found a value's own block) is the input's.
+    if (check.error == IR_OK && moved == 0)
+    {
+        arena_pop_to(output, mark);
+        view = *f;
+    }
+    else if (check.error == IR_OK)
+    {
+        view.arena_bytes = output->length - mark;
+    }
+    if (check.error == IR_OK)
+    {
+        work->statistics.moved = moved;
         *result = view;
     }
-    return error;
+    else
+    {
+        arena_pop_to(output, mark);
+    }
+    return check;
 }
 
 static __attribute__((unused)) IrCheck ir_optimize_licm(const IrFunction* function, Arena* output, Arena* scratch, IrLicmOptions options, IrLicmResult* result)
@@ -764,9 +944,8 @@ static __attribute__((unused)) IrCheck ir_optimize_licm(const IrFunction* functi
     {
         work.loops = work.ir.dominators;
     }
-    // IrLicmOptions.vectors and .pressure: a function without loops moves nothing, and isn't classified.
-    const bool restricted = options.vectors || options.pressure;
-    const bool looped = check.error == IR_OK && (!restricted || work.loops.loop_count != 0);
+    // A function without loops moves nothing, and isn't classified.
+    const bool looped = check.error == IR_OK && work.loops.loop_count != 0;
     if (looped)
     {
         bool ok = true;
@@ -785,40 +964,11 @@ static __attribute__((unused)) IrCheck ir_optimize_licm(const IrFunction* functi
         ir_licm_classify(&work);
         check.error = ir_licm_analyze(&work, scratch, options);
     }
-    // IrLicmOptions.vectors and .pressure: a function where nothing moves stays the caller's, unwritten.
-    const bool rewritten = check.error == IR_OK && (!restricted || work.moves != 0);
-    IrFunction view = { 0 };
+    // A function where nothing moves stays the caller's, unwritten; one where values move is placed (ir_licm_place).
+    const bool rewritten = looped && check.error == IR_OK && work.moves != 0;
     if (rewritten)
     {
-        check.error = ir_licm_reorder(&work, scratch, &view);
-    }
-    if (rewritten && check.error == IR_OK)
-    {
-        work.ir.function = &view;
-        check.error = ir_build_cfg(&view, scratch, output, &work.ir.cfg);
-    }
-    if (rewritten && check.error == IR_OK)
-    {
-        for (uint32_t b = 0; b < view.block_count; b += 1)
-        {
-            work.ir.blocks[b] = work.ir.dominators.rpo_index[b] != BUSTER_DOMINATOR_NONE;
-            for (uint32_t edge = work.ir.cfg.successor_offsets[b]; edge < work.ir.cfg.successor_offsets[(uint64_t)b + 1]; edge += 1)
-            {
-                work.ir.edges[edge] = work.ir.blocks[b];
-            }
-        }
-        for (uint32_t i = 0; i < view.instruction_count; i += 1)
-        {
-            work.ir.states[i] = IROPT_OVERDEFINED;
-            work.ir.live[i] = work.ir.blocks[work.ir.cfg.instruction_blocks[i]];
-        }
-        IrOptimizeOptions rewrite = ir_optimize_options();
-        rewrite.passes = 0;
-        check.error = ir_optimize_rewrite(&work.ir, output, scratch, rewrite, &work.statistics.function);
-    }
-    if (rewritten && check.error == IR_OK)
-    {
-        check = ir_optimize_verify_result(&work.statistics.function, output, scratch);
+        check = ir_licm_place(&work, output, scratch, &work.statistics.function);
     }
     if (check.error == IR_OK)
     {

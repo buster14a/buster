@@ -577,9 +577,16 @@ has such a call).
 
 `./build/compiler test-direct --differential [--jobs N] [--direct-floor N]
 DIRECTORY...` compiles every C file under the directories with this
-executable twice, each run a child of its own (standard input `/dev/null`,
-without `BUSTER_NO_DIRECT` or `SOURCE_DATE_EPOCH`, which turn the direct path
-off): by default and with `--no-direct`. The two must exit alike and print the
+executable twice (standard input `/dev/null`, without `BUSTER_NO_DIRECT` or
+`SOURCE_DATE_EPOCH`, which turn the direct path off): by default and with
+`--no-direct`. `--jobs N` workers, forked once, run the runs in their own
+processes one after another (`main_source_command_pooled`, whose runs share
+their arenas, #2658), each with its own capture, bail log and 120 s of CPU;
+a run that ends its worker (exit, a signal, a sanitizer's report) takes the
+worker's status, and another worker takes the runs left. Each run had been a
+child that executed the compiler: under TSan a process's start cost more
+than a small file's compile, and the 4,951 files took 114.7 s and 435 CPU-s
+on a 4-CPU Xeon VM, against 16.6 s and 63 CPU-s in workers. The two must exit alike and print the
 same bytes, standard output and errors together; the first 20 differences
 print each run's first line that differs. A file is the direct path's where
 its default run exited 0 without a line in its bail log, and fewer such files

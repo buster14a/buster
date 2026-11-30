@@ -128,7 +128,8 @@ of shards, a runner each (`--shard K/N`), since a plain row's 2,437 s of CPU
 took 14.6 minutes on one 4-CPU runner. The runner deals the list's commands to
 the shards, the costliest first (of two that cost the same, the earlier in the
 list), each to the shard whose commands cost the least so far (of those, the
-first), and runs its shard's in the list's order (`parallel_shards`).
+first), and runs its shard's in the list's order (`parallel_shards`), or, by
+costs that name their runner's CPUs, in the run order below.
 `--costs FILE` gives the costs, a line `SECONDS TITLE` for each command (blank
 lines and `#` comments aside): its time times the CPUs it held, as a runner's
 report gives both, then its title as its heading has it. A command without a
@@ -139,10 +140,23 @@ A FILE may also name the CPUs of the runner its costs were measured on, in a
 line `#: runner-cpus N` (N from 1 to 1,024, once). With it, the deal minds each
 shard's schedule (`test_deal_scheduled` in `test_deal.h`, #2031). It still takes
 the costliest first, but gives each to the shard that would end the earliest
-with it, run on N CPUs as the runner runs it (in the list's order, each command
-holding its CPUs, at most N, for its cost over them). A deal by costs alone
-can't see that a long command starts only after the 8-CPU commands before it on
-its shard, which hold every CPU. A line `#: first-shard SECONDS` (once) gives the
+with it, run on N CPUs as the runner runs it (in the shard's run order below,
+each command holding its CPUs, at most N, for its cost over them). A deal by
+costs alone can't see that a long command starts only after the 8-CPU commands
+before it on its shard, which hold every CPU.
+
+With `#: runner-cpus`, a shard also runs its commands in another order than the
+list's, and reports them in it (`test_deal_run_order`, #2658): the widest first
+(the most CPUs held, at most N), then the costliest of the same width, which is
+the longest, then the list's order. In the list's order, a command of one CPU
+held the others idle while a command of every CPU waited behind it: on 29
+November 2026 the runtime fixtures' contracts (150 s on one CPU, which the
+tables had never measured) did so at the start of the vector MSan and TSan rows'
+longest shards, whose commands, simulated in the run order from their own
+logs, ended 168 s and 120 s sooner. The widest commands now fill the runner
+alone one after another, and those of one CPU fill it together after them, the
+longest first, so the last to end are short. The order depends on the costs
+alone, like the deal, which simulates it. A line `#: first-shard SECONDS` (once) gives the
 time of the steps that a row's shard 1 alone runs besides its commands; the
 scheduled deal counts shard 1 as ending that much later, so it gets less.
 Lines `#: peak MIB TITLE` give commands' peak memory, and `#: runner-memory MIB`
@@ -150,7 +164,7 @@ Lines `#: peak MIB TITLE` give commands' peak memory, and `#: runner-memory MIB`
 running commands' peaks and its own fit in 90% of the machine's memory
 (`--memory MIB`, or MemTotal by default; `test_deal_memory_fits`), as it admits
 one only when its CPUs fit. A command that doesn't fit yet holds back the ones
-after it, so the list's order stays the schedule. A command alone always starts,
+after it, so the shard's order stays the schedule. A command alone always starts,
 so one past the budget still runs, alone, and the summary names it: `parallel:
 TITLE needs N MiB at its peak, past the M MiB the commands at once may hold, so
 it ran alone` (a `::warning` with `--github`). With the runner's memory too, the
@@ -307,7 +321,10 @@ as expected with its times, CPU times and peak memory written as `*`:
   the last with none, which the deal takes without room for each shard (past the
   list's commands, no shard gets one); costs that name their runner's CPUs
   (`#: runner-cpus 4`), whose deal gives a 60 s command a shard of its own while
-  the same costs without them put an 8-CPU command before it; costs with peaks
+  the same costs without them put an 8-CPU command before it; the run order,
+  in which an 8-CPU command starts before a 60 s command of one CPU listed
+  first and equal ones keep the list's order, and the list's order without the
+  runner's CPUs; costs with peaks
   and the runner's memory (#2031), whose deal keeps two 600 MiB commands of a
   1,000 MiB runner apart while the same costs without the runner's memory put
   them together; a run under `--memory 1000` in which the second 600 MiB command
