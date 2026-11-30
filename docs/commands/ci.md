@@ -635,28 +635,29 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/costs.c -o b
 build/costs --self-test --root .
 ```
 
-The five active tables were recollected on 29 November 2026 from all 100 suite
-logs of passing merge candidates 46311997032, 46310930930, 46307551707,
-46306774137 and 46306129569 (#2658), when three headings added since the 26
-November collect (#3638) still had the row's median: the runtime fixtures'
-contracts took 145–182 s on one CPU under the sanitizers and sat at the start of
-every row's longest shard. Every current heading has five measured samples in
-each active row. The same collect introduced the runner's run order
-([parallel](parallel.md#the-parallel-runner)), the widest commands first; timed
-by the new tables, the old deal in the list's order and the new one in the run
-order gave the longest shards (seconds of the slowest CPU, an 8573C):
+The five active tables were recollected on 30 November 2026 from all 60 suite
+logs of passing merge candidates 46336941182, 46336942997 and 46339686081, the
+first three with #3765, whose in-process compiles share their arenas and whose
+direct path's comparison runs in workers (#2658): their costs fell by half or
+more (TSan's driver parts 4,448 to 2,321, its comparison 1,032 to 143). Every
+heading has three samples in each active row. With the vector draw's items on
+the fastest qualifying CPUs, the slowest CPU the sanitizer rows drew is an EPYC
+9V74, so these tables' seconds are a 9V74's. Timed by the new tables, the deal
+by the 29 November tables and the new deal, both in the run order, gave the
+longest shards:
 
-| Row | Old deal, list order | New deal, run order |
+| Row | Old deal | New deal |
 | --- | ---: | ---: |
-| `vector` plain | 358.6 | 279.3 |
-| `vector` ASan | 902.3 | 700.1 |
-| `vector` TSan | 1,526.5 | 1,097.8 |
-| `vector` MSan | 1,158.5 | 976.6 |
-| `native` plain | 515.3 | 435.6 |
+| `vector` plain | 240.0 | 237.0 |
+| `vector` ASan | 620.9 | 548.4 |
+| `vector` TSan | 909.2 | 847.3 |
+| `vector` MSan | 726.8 | 655.3 |
+| `native` plain | 389.9 | 379.6 |
 
 These are schedule predictions, not a candidate's measured time. The
-[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-run-order-2658-2026-11-29)
-has the logs' list, the plans and the candidate's simulation.
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-costs-2658-2026-11-30)
+has the logs and the plans. The run order and the 29 November collect are in
+[its own record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-run-order-2658-2026-11-29).
 
 - **What a cost is.** A command's time times the CPUs it held (its heading's
   `[N CPUs]`, at most the runner's 4), in seconds: `parallel`'s unit. A
