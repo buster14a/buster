@@ -476,8 +476,7 @@ static void check_standalone_preprocessing(void)
         { "src/buster/compiler/executable_test.c", "run_executable_tests(" },
         { "src/buster/compiler/dynamic_test.c", "run_dynamic_tests(" },
         { "src/buster/compiler/static_test.c", "run_static_tests(" },
-        // Packet ownership removes the obsolete shared region-mark and hashed-column helpers; the two consumers are unchanged.
-    { "src/buster/compiler/snapshot_test.c", "run_snapshot_tests(" },
+        { "src/buster/compiler/snapshot_test.c", "run_snapshot_tests(" },
         { "src/buster/compiler/foreign_test.c", "run_foreign_tests(" },
         { "src/buster/compiler/tier0_test.c", "run_tier0_tests(" },
         { "src/buster/compiler/tier1_select_source_benchmark.c", "run_tier1_select_source_benchmark(" },
@@ -1456,6 +1455,7 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/compiler/link_test.c", "main_unit_link.c main_unit_dynamic.c main_unit_executable.c", "linked-program inputs for link and both ELF writers", UINT64_C(0xfe3eb21c41538ca2) },
     // The section-anchor helper shares the existing section comparator's ASSEMBLER/LINK guard.
     { "src/buster/compiler/object_writer_test.c", ownership_main_units, "object metadata types and helpers used by shared symbol/source readers", UINT64_C(0xa03b8aa9f45a470a) },
+    // Packet ownership removes the obsolete shared region-mark and hashed-column helpers; the two consumers are unchanged.
     { "src/buster/compiler/snapshot_test.c", "main_unit_executable.c main_unit_checker.c", "executable patch checks shared with checker debug tests", UINT64_C(0xa173b02707a5b7d1) },
     { "src/buster/compiler/static_test.c", "main_unit_executable.c main_unit_dynamic.c", "static executable writer shared by executable and dynamic tests", UINT64_C(0xe0e54572562aaf20) },
     { "src/buster/compiler/tier0_benchmark_measure.c", "main_unit_backend.c main_unit_checker.c", "counter utilities for backend IR and checker source benchmarks", UINT64_C(0x19f550c607e8538c) },
