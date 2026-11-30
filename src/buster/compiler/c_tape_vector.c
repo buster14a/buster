@@ -1,0 +1,1083 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The tape generator's vectors (#3743): the GNU vector types clang's intrinsic headers make with vector_size, their
+// operators, casts and elements, the System V convention for them in calls, and the ia32 builtins of the intrinsics
+// the RAD Debugger's sources use. Included by c_tape_cc.c after c_tape_expr.c; nothing here runs for a unit that has
+// no vector type, and every entry is reached from a branch that refused such a value before.
+//
+// A vector's value is an object in memory, as a record's is (its class is TAPE_CLASS_RECORD, its type's kind
+// TAPE_TYPE_VECTOR, one unnamed member an element so that initializer lists fill it as a record's): a computed one is
+// a frame temporary. An operation loads its operands into vector registers no value of the expression holds,
+// computes, and stores its result to a new temporary. A 16-byte operation is SSE in its legacy encoding (the code runs
+// where SSE2 is all there is, as clang's for the same options would), a 32-byte one VEX (AVX2), a 64-byte one EVEX
+// (AVX-512): the headers give the functions that make those the target attributes that allow them.
+//
+// Layout:
+//   tape_cc_is_vector, tape_cc_vector_type          the types
+//   tape_v_emit, tape_v_load, tape_v_store           the encodings: legacy SSE, VEX, EVEX; memory at [r11] alone
+//   tape_v_to_reg, tape_v_result                     a value into a register, a register into a new temporary
+//   tape_cc_vector_binary, _unary, _index, _cast     the operators (from c_tape_values.c's and c_tape_expr.c's refusals)
+//   tape_cc_vector_arg_load, _result, _param, _return  the calling convention: xmm0-7, ymm0-7, zmm0-7
+//   tape_cc_builtin_vector                           __builtin_shufflevector and the ia32 builtins
+
+#ifndef BUSTER_C_TAPE_VECTOR_C
+#define BUSTER_C_TAPE_VECTOR_C
+
+#include "buster/compiler/c_tape_expr.c"
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Types.
+
+static inline bool tape_cc_is_vector(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR;
+}
+
+// A vector's element and its size.
+static inline uint32_t tape_cc_vector_element(const TapeCC* cc, uint32_t type)
+{
+    return cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+}
+
+// A vector type of `count` elements of `element` (a scalar): its members are its elements, so that an initializer list
+// fills it as it fills a record. TAPE_CLASS_UNSUPPORTED where the path makes no code for it: elements that aren't an
+// integer or a floating type, or a size but 16, 32 or 64 bytes.
+static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes)
+{
+    const uint32_t cls = tape_cc_class(cc, element);
+    const uint32_t element_size = tape_cc_size(cc, element);
+    const bool supported = (bytes == 16u || bytes == 32u || bytes == 64u) && tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) && cls != TAPE_CLASS_PTR && cls != TAPE_CLASS_BOOL;
+    const uint32_t count = cls == TAPE_CLASS_UNSUPPORTED || element_size == 0 ? 0u : bytes / element_size;
+    TapeType vector = { .kind = TAPE_TYPE_VECTOR, .flags = BUSTER_TAPE_TYPE_COMPLETE, .abi = BUSTER_TAPE_ABI_MEMORY, .size = bytes, .align = bytes < 64u ? bytes : 64u, .inner = element, .count = 0 };
+    if (supported)
+    {
+        if (cc->member_count + count > cc->member_capacity)
+        {
+            tape_cc_bail(cc, "the member table is full");
+        }
+        else
+        {
+            vector.first = cc->member_count;
+            vector.count = count;
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                cc->members[cc->member_count + i] = (TapeMember){ .name = 0, .type = element, .offset = i * element_size };
+            }
+            cc->member_count += count;
+        }
+    }
+    return tape_cc_type_new(cc, vector, supported ? (uint32_t)TAPE_CLASS_RECORD : (uint32_t)TAPE_CLASS_UNSUPPORTED);
+}
+
+// The vector type of `count` elements of the basic type `element` the operators' results have, made once.
+static uint32_t tape_cc_vector_type(TapeCC* cc, uint32_t element, uint32_t count)
+{
+    const uint32_t basic = element >> BUSTER_TAPE_TYPE_SHIFT;
+    const uint32_t bytes = count * tape_cc_size(cc, element);
+    const uint32_t width = bytes == 16u ? 0u : (bytes == 32u ? 1u : (bytes == 64u ? 2u : 3u));
+    uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
+    if (width == 3u || basic >= TAPE_BASIC_COUNT || (element & BUSTER_TAPE_TYPE_DEPTH) != 0)
+    {
+        tape_cc_bail(cc, "a vector the path doesn't make (a size but 16, 32 or 64 bytes)");
+    }
+    else
+    {
+        type = cc->vector_types[basic][width];
+        if (type == 0)
+        {
+            type = tape_cc_vector_make(cc, BUSTER_TAPE_TYPE(basic), bytes);
+            cc->vector_types[basic][width] = type;
+        }
+    }
+    return type;
+}
+
+// Whether a record holds a vector, in a member or a member's member: such a record passed or returned by value leaves
+// the path, whose convention for it isn't clang's. A vector itself isn't one.
+static bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
+{
+    // An explicit stack of the records to look into (no recursion over the input's types).
+    uint32_t stack[32];
+    uint32_t depth = 0;
+    bool holds = false;
+    if (tape_cc_class(cc, type) == TAPE_CLASS_RECORD && !tape_cc_is_vector(cc, type))
+    {
+        stack[depth++] = type;
+    }
+    while (depth != 0 && !holds)
+    {
+        const TapeType* const record = cc->types + (stack[--depth] >> BUSTER_TAPE_TYPE_SHIFT);
+        for (uint32_t m = 0; m < record->count && !holds; m += 1)
+        {
+            uint32_t member = cc->members[record->first + m].type;
+            while (tape_cc_class(cc, member) == TAPE_CLASS_ARRAY)
+            {
+                member = cc->types[member >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            }
+            if (tape_cc_is_vector(cc, member))
+            {
+                holds = true;
+            }
+            else if (tape_cc_class(cc, member) == TAPE_CLASS_RECORD)
+            {
+                if (depth < 32u)
+                {
+                    stack[depth++] = member;
+                }
+                else
+                {
+                    holds = true;
+                }
+            }
+        }
+    }
+    return holds;
+}
+
+// The signed integer basic type of `size` bytes: a comparison's lanes.
+static uint32_t tape_cc_vector_signed(uint32_t size)
+{
+    return size == 1u ? BUSTER_TAPE_TYPE(TAPE_BASIC_SCHAR) : (size == 2u ? BUSTER_TAPE_TYPE(TAPE_BASIC_SHORT) : (size == 4u ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_LLONG));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Encodings.
+
+// An opcode with its map (1 0F, 2 0F38, 3 0F3A), its mandatory prefix (0 none, 1 66, 2 F3, 3 F2) and W.
+#define TAPE_V_OP(map, pp, w, op) ((uint32_t)(op) | ((uint32_t)(map) << 8) | ((uint32_t)(pp) << 10) | ((uint32_t)(w) << 12))
+#define TAPE_V_MEM 0xffu       // an operand that is the memory at [r11]
+#define TAPE_V_NO_IMM (-1)
+
+typedef enum TapeVectorEncoding
+{
+    TAPE_V_LEGACY,
+    TAPE_V_VEX,
+    TAPE_V_EVEX
+} TapeVectorEncoding;
+
+// One instruction: `reg` the ModRM reg field (a register or an opcode's extension), `vvvv` VEX's and EVEX's other
+// source (0 where the instruction has none), `rm` a register or TAPE_V_MEM, `mask` EVEX's opmask (0 none),
+// `zeroing` its {z}. `bytes` is the vector length: 16, 32 or 64. Registers are 0 to 15.
+static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t bytes, uint32_t reg, uint32_t vvvv, uint32_t rm, uint32_t mask, bool zeroing, int32_t imm)
+{
+    uint8_t* p = cc->cp;
+    const uint32_t map = (op >> 8) & 3u;
+    const uint32_t pp = (op >> 10) & 3u;
+    const uint32_t w = (op >> 12) & 1u;
+    const uint32_t r = (reg >> 3) & 1u;
+    const uint32_t b = rm == TAPE_V_MEM ? 1u : (rm >> 3) & 1u;
+    const uint32_t modrm = rm == TAPE_V_MEM ? (((reg & 7u) << 3) | 3u) : (0xc0u | ((reg & 7u) << 3) | (rm & 7u));
+    if (encoding == TAPE_V_LEGACY)
+    {
+        static const uint8_t prefixes[4] = { 0, 0x66, 0xf3, 0xf2 };
+        if (pp != 0)
+        {
+            *p++ = prefixes[pp];
+        }
+        const uint32_t rex = (w << 3) | (r << 2) | b;
+        if (rex != 0)
+        {
+            *p++ = (uint8_t)(0x40u | rex);
+        }
+        *p++ = 0x0f;
+        if (map == 2u)
+        {
+            *p++ = 0x38;
+        }
+        else if (map == 3u)
+        {
+            *p++ = 0x3a;
+        }
+    }
+    else if (encoding == TAPE_V_VEX)
+    {
+        *p++ = 0xc4;
+        *p++ = (uint8_t)(((r ^ 1u) << 7) | (1u << 6) | ((b ^ 1u) << 5) | map);
+        *p++ = (uint8_t)((w << 7) | ((~vvvv & 15u) << 3) | ((bytes == 32u ? 1u : 0u) << 2) | pp);
+    }
+    else
+    {
+        const uint32_t length = bytes == 64u ? 2u : (bytes == 32u ? 1u : 0u);
+        *p++ = 0x62;
+        *p++ = (uint8_t)(((r ^ 1u) << 7) | (1u << 6) | ((b ^ 1u) << 5) | (1u << 4) | map);
+        *p++ = (uint8_t)((w << 7) | ((~vvvv & 15u) << 3) | (1u << 2) | pp);
+        *p++ = (uint8_t)(((zeroing ? 1u : 0u) << 7) | (length << 5) | (1u << 3) | (mask & 7u));
+    }
+    *p++ = (uint8_t)(op & 0xffu);
+    *p++ = (uint8_t)modrm;
+    if (imm >= 0)
+    {
+        *p++ = (uint8_t)imm;
+    }
+    cc->cp = p;
+}
+
+// The encoding an operation of `bytes` takes: SSE's legacy one for 16, VEX for 32, EVEX for 64.
+static inline uint32_t tape_v_encoding(uint32_t bytes)
+{
+    return bytes == 16u ? (uint32_t)TAPE_V_LEGACY : (bytes == 32u ? (uint32_t)TAPE_V_VEX : (uint32_t)TAPE_V_EVEX);
+}
+
+// A two-source operation `reg = reg op rm` in the width's encoding (the legacy one writes its first source).
+static void tape_v_op(TapeCC* cc, uint32_t op, uint32_t bytes, uint32_t reg, uint32_t rm, int32_t imm)
+{
+    tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, reg, rm, 0, false, imm);
+}
+
+// movdqu, vmovdqu, vmovdqu64 between a register and the memory at [r11] (`store` writes the memory).
+static void tape_v_move(TapeCC* cc, uint32_t reg, uint32_t bytes, bool store)
+{
+    const uint32_t op = TAPE_V_OP(1, 2, bytes == 64u ? 1u : 0u, store ? 0x7fu : 0x6fu);
+    tape_v_emit(cc, op, tape_v_encoding(bytes), bytes, reg, 0, TAPE_V_MEM, 0, false, TAPE_V_NO_IMM);
+}
+
+// A vector object's address in r11.
+static void tape_v_address(TapeCC* cc, TapeValue* v)
+{
+    tape_cc_ready(cc, v);
+    tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, v, 0);
+}
+
+// A vector value into a vector register of its own; the value's own registers are free after it.
+static uint32_t tape_v_to_reg(TapeCC* cc, TapeValue* v, uint32_t bytes)
+{
+    const uint32_t reg = tape_cc_xmm_alloc(cc);
+    if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0)
+    {
+        tape_cc_bail(cc, "a vector value that isn't an object");
+    }
+    else
+    {
+        tape_v_address(cc, v);
+        tape_cc_release(cc, v);
+        tape_v_move(cc, reg, bytes, false);
+    }
+    v->kind = TAPE_VALUE_VOID;
+    return reg;
+}
+
+// A register's vector stored to a new temporary, which becomes `into`; the register is free again.
+static void tape_v_result(TapeCC* cc, TapeValue* into, uint32_t type, uint32_t reg, uint32_t bytes)
+{
+    const int32_t slot = tape_cc_temp_slot(cc, bytes, 16);
+    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
+    tape_v_move(cc, reg, bytes, true);
+    cc->xmm_free |= 1u << reg;
+    *into = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+}
+
+// Every bit of a register set: pcmpeqd with itself.
+static void tape_v_ones(TapeCC* cc, uint32_t reg, uint32_t bytes)
+{
+    if (bytes == 64u)
+    {
+        // vpternlogd zmm, zmm, zmm, 0xff.
+        tape_v_emit(cc, TAPE_V_OP(3, 1, 0, 0x25), TAPE_V_EVEX, 64, reg, reg, reg, 0, false, 0xff);
+    }
+    else
+    {
+        tape_v_op(cc, TAPE_V_OP(1, 1, 0, 0x76), bytes, reg, reg, TAPE_V_NO_IMM);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Operators.
+
+// `a op b` on two vectors of one size (c_tape_values.c's refusal of non-scalar operands): the result replaces `a`.
+// False where they aren't vectors.
+static __attribute__((noinline, cold)) bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
+{
+    if (!tape_cc_is_vector(cc, a->type) || !tape_cc_is_vector(cc, b->type))
+    {
+        return false;
+    }
+    const uint32_t bytes = tape_cc_size(cc, a->type);
+    const uint32_t element = tape_cc_vector_element(cc, a->type);
+    const uint32_t cls = tape_cc_class(cc, element);
+    const uint32_t size = tape_cc_size(cc, element);
+    const bool is_float = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT);
+    const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);
+    const uint32_t lane = size == 1u ? 0u : (size == 2u ? 1u : (size == 4u ? 2u : 3u));
+    const bool wide = bytes == 64u;
+    uint32_t op = 0;
+    bool swap = false;
+    bool invert = false;
+    bool compare = false;
+    switch (token)
+    {
+        case TAPE_PLUS:
+        {
+            static const uint8_t ops[4] = { 0xfc, 0xfd, 0xfe, 0xd4 };
+            op = is_float ? TAPE_V_OP(1, size == 8u ? 1u : 0u, size == 8u && wide, 0x58) : TAPE_V_OP(1, 1, lane == 3u && wide, ops[lane]);
+            break;
+        }
+        case TAPE_MINUS:
+        {
+            static const uint8_t ops[4] = { 0xf8, 0xf9, 0xfa, 0xfb };
+            op = is_float ? TAPE_V_OP(1, size == 8u ? 1u : 0u, size == 8u && wide, 0x5c) : TAPE_V_OP(1, 1, lane == 3u && wide, ops[lane]);
+            break;
+        }
+        case TAPE_STAR:
+            op = is_float ? TAPE_V_OP(1, size == 8u ? 1u : 0u, size == 8u && wide, 0x59) : (lane == 1u ? TAPE_V_OP(1, 1, 0, 0xd5) : (lane == 2u ? TAPE_V_OP(2, 1, 0, 0x40) : 0u));
+            break;
+        case TAPE_SLASH:
+            op = is_float ? TAPE_V_OP(1, size == 8u ? 1u : 0u, size == 8u && wide, 0x5e) : 0u;
+            break;
+        case TAPE_AMP:
+            op = is_float ? 0u : TAPE_V_OP(1, 1, wide, 0xdb);
+            break;
+        case TAPE_PIPE:
+            op = is_float ? 0u : TAPE_V_OP(1, 1, wide, 0xeb);
+            break;
+        case TAPE_CARET:
+            op = is_float ? 0u : TAPE_V_OP(1, 1, wide, 0xef);
+            break;
+        case TAPE_EQ:
+        case TAPE_NE:
+        case TAPE_GT:
+        case TAPE_LT:
+        case TAPE_GE:
+        case TAPE_LE:
+        {
+            // Lanes of all ones where true: pcmpeq or the signed pcmpgt, operands swapped for <, the result
+            // inverted for !=, <= and >=. (64-byte comparisons make masks, not vectors.)
+            static const uint32_t equal[4] = { TAPE_V_OP(1, 1, 0, 0x74), TAPE_V_OP(1, 1, 0, 0x75), TAPE_V_OP(1, 1, 0, 0x76), TAPE_V_OP(2, 1, 0, 0x29) };
+            static const uint32_t greater[4] = { TAPE_V_OP(1, 1, 0, 0x64), TAPE_V_OP(1, 1, 0, 0x65), TAPE_V_OP(1, 1, 0, 0x66), TAPE_V_OP(2, 1, 0, 0x37) };
+            const bool equality = token == TAPE_EQ || token == TAPE_NE;
+            if (!is_float && !wide && (equality || is_signed))
+            {
+                op = equality ? equal[lane] : greater[lane];
+                swap = token == TAPE_LT || token == TAPE_GE;
+                invert = token == TAPE_NE || token == TAPE_LE || token == TAPE_GE;
+                compare = true;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    if (op == 0u || tape_cc_size(cc, b->type) != bytes || tape_cc_vector_element(cc, b->type) >> BUSTER_TAPE_TYPE_SHIFT != element >> BUSTER_TAPE_TYPE_SHIFT)
+    {
+        tape_cc_bail(cc, "a vector operator the path doesn't make");
+    }
+    else
+    {
+        uint32_t left = tape_v_to_reg(cc, a, bytes);
+        uint32_t right = tape_v_to_reg(cc, b, bytes);
+        if (swap)
+        {
+            const uint32_t t = left;
+            left = right;
+            right = t;
+        }
+        tape_v_op(cc, op, bytes, left, right, TAPE_V_NO_IMM);
+        if (invert)
+        {
+            tape_v_ones(cc, right, bytes);
+            tape_v_op(cc, TAPE_V_OP(1, 1, wide, 0xef), bytes, left, right, TAPE_V_NO_IMM);
+        }
+        cc->xmm_free |= 1u << right;
+        const uint32_t type = compare ? tape_cc_vector_type(cc, tape_cc_vector_signed(size), bytes / size) : a->type;
+        tape_v_result(cc, a, type, left, bytes);
+        b->kind = TAPE_VALUE_VOID;
+    }
+    return true;
+}
+
+// `op v` on a vector: ~, - and +. False where it isn't one.
+static __attribute__((noinline, cold)) bool tape_cc_vector_unary(TapeCC* cc, uint32_t token, TapeValue* v)
+{
+    if (!tape_cc_is_vector(cc, v->type))
+    {
+        return false;
+    }
+    const uint32_t bytes = tape_cc_size(cc, v->type);
+    const uint32_t element = tape_cc_vector_element(cc, v->type);
+    const uint32_t cls = tape_cc_class(cc, element);
+    const uint32_t size = tape_cc_size(cc, element);
+    if (token == TAPE_PLUS)
+    {
+        // Its value as it is.
+    }
+    else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) || (token != TAPE_TILDE && token != TAPE_MINUS))
+    {
+        tape_cc_bail(cc, "a vector operator the path doesn't make");
+    }
+    else
+    {
+        const uint32_t type = v->type;
+        const uint32_t value = tape_v_to_reg(cc, v, bytes);
+        const uint32_t other = tape_cc_xmm_alloc(cc);
+        if (token == TAPE_TILDE)
+        {
+            tape_v_ones(cc, other, bytes);
+            tape_v_op(cc, TAPE_V_OP(1, 1, bytes == 64u, 0xef), bytes, value, other, TAPE_V_NO_IMM);
+            tape_v_result(cc, v, type, value, bytes);
+            cc->xmm_free |= 1u << other;
+        }
+        else
+        {
+            // 0 - v.
+            static const uint8_t ops[9] = { 0, 0xf8, 0xf9, 0, 0xfa, 0, 0, 0, 0xfb };
+            tape_v_op(cc, TAPE_V_OP(1, 1, bytes == 64u, 0xef), bytes, other, other, TAPE_V_NO_IMM);
+            tape_v_op(cc, TAPE_V_OP(1, 1, size == 8u && bytes == 64u, ops[size]), bytes, other, value, TAPE_V_NO_IMM);
+            tape_v_result(cc, v, type, other, bytes);
+            cc->xmm_free |= 1u << value;
+        }
+    }
+    return true;
+}
+
+// v[i] on a vector object: its element, an object in memory as well. False where `a` isn't a vector.
+static __attribute__((noinline, cold)) bool tape_cc_vector_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t ci)
+{
+    if (!tape_cc_is_vector(cc, a->type) || ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) == 0)
+    {
+        return false;
+    }
+    const uint32_t element = tape_cc_vector_element(cc, a->type);
+    const uint32_t size = tape_cc_size(cc, element);
+    if (!tape_class_in(ci, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        tape_cc_bail(cc, "a vector's index that isn't an integer");
+    }
+    else if (i->kind == TAPE_VALUE_IMM)
+    {
+        tape_cc_ready(cc, a);
+        const int64_t disp = (int64_t)a->disp + i->imm * (int64_t)size;
+        if (disp != (int64_t)(int32_t)disp || a->kind == TAPE_VALUE_IND_SLOT)
+        {
+            tape_cc_bail(cc, "a vector's index too far for the path");
+        }
+        a->disp = (int32_t)disp;
+        a->type = element;
+        a->flags = 0;
+    }
+    else
+    {
+        // The element at [base + index * size]: the vector's address in a register of its own, the index sign-extended.
+        const uint32_t base = tape_cc_gp_alloc(cc);
+        tape_cc_ready(cc, a);
+        tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, base, a, 0);
+        tape_cc_release(cc, a);
+        cc->gp_free &= ~(1u << base);
+        tape_cc_arith_reg(cc, i, ci, TAPE_CLASS_I64);
+        const uint32_t scale = size == 1u ? 0u : (size == 2u ? 1u : (size == 4u ? 2u : 3u));
+        *a = (TapeValue){ .type = element, .kind = TAPE_VALUE_IND, .reg = (uint8_t)base, .index = (uint8_t)(BUSTER_TAPE_INDEX_PRESENT | (scale << 4) | i->reg) };
+    }
+    i->kind = TAPE_VALUE_VOID;
+    return true;
+}
+
+// A cast between two vector types: of one size, their bits as they are. False where they aren't both vectors.
+static __attribute__((noinline, cold)) bool tape_cc_vector_cast(TapeCC* cc, TapeValue* v, uint32_t to_type)
+{
+    if (!tape_cc_is_vector(cc, v->type) || !tape_cc_is_vector(cc, to_type))
+    {
+        return false;
+    }
+    if (tape_cc_size(cc, v->type) != tape_cc_size(cc, to_type))
+    {
+        tape_cc_bail(cc, "a cast between vectors of different sizes");
+    }
+    v->type = to_type;
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The calling convention: a vector of 16, 32 or 64 bytes in xmm, ymm or zmm 0 to 7, as an SSE class's whole; a result in
+// the first. A record that holds a vector, or a vector past the eighth register, leaves the path.
+
+// An argument into its register.
+static void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
+{
+    const uint32_t bytes = tape_cc_size(cc, v->type);
+    tape_v_address(cc, v);
+    tape_cc_release(cc, v);
+    tape_v_move(cc, reg, bytes, false);
+}
+
+// A call's result from its first register to its slot.
+static void tape_cc_vector_result(TapeCC* cc, uint32_t type, int32_t slot)
+{
+    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
+    tape_v_move(cc, 0, tape_cc_size(cc, type), true);
+}
+
+// A parameter from its register to its slot.
+static void tape_cc_vector_param(TapeCC* cc, uint32_t type, uint32_t reg, int32_t slot)
+{
+    tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
+    tape_v_move(cc, reg, tape_cc_size(cc, type), true);
+}
+
+// A return's value into the first register.
+static void tape_cc_vector_return(TapeCC* cc, TapeValue* v)
+{
+    tape_cc_vector_arg_load(cc, v, 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Builtins.
+
+typedef enum TapeVectorBuiltin
+{
+    TAPE_VB_SHUFFLEVECTOR,
+    TAPE_VB_NONDETERMINISTIC,
+    TAPE_VB_PMOVMSKB128,
+    TAPE_VB_PMOVMSKB256,
+    TAPE_VB_PTESTZ256,
+    TAPE_VB_PSHUFD,
+    TAPE_VB_PALIGNR128,
+    TAPE_VB_SHA1RNDS4,
+    TAPE_VB_SHA1MSG1,
+    TAPE_VB_SHA1MSG2,
+    TAPE_VB_SHA1NEXTE,
+    TAPE_VB_SHA256MSG1,
+    TAPE_VB_SHA256MSG2,
+    TAPE_VB_SHA256RNDS2,
+    TAPE_VB_PSHUFB128,
+    TAPE_VB_PMULUDQ128,
+    TAPE_VB_PSLLQI128,
+    TAPE_VB_PSRLQI128,
+    TAPE_VB_INSERT128I256,
+    TAPE_VB_UCMPB512_MASK,
+    TAPE_VB_VPERMI2VARQI512,
+    TAPE_VB_SELECTB_512,
+    TAPE_VB_LOADDQUQI512_MASK,
+    TAPE_VB_BZHI_SI,
+    TAPE_VB_BZHI_DI,
+    TAPE_VB_XGETBV,
+    TAPE_VB_TZCNT_U32,
+    TAPE_VB_TZCNT_U64,
+    TAPE_VB_KMOVQ,
+    TAPE_VB_KORTESTZDI,
+    TAPE_VB_COUNT
+} TapeVectorBuiltin;
+
+static const char* const tape_vector_builtin_names[TAPE_VB_COUNT] = {
+    [TAPE_VB_SHUFFLEVECTOR] = "__builtin_shufflevector",
+    [TAPE_VB_NONDETERMINISTIC] = "__builtin_nondeterministic_value",
+    [TAPE_VB_PMOVMSKB128] = "__builtin_ia32_pmovmskb128",
+    [TAPE_VB_PMOVMSKB256] = "__builtin_ia32_pmovmskb256",
+    [TAPE_VB_PTESTZ256] = "__builtin_ia32_ptestz256",
+    [TAPE_VB_PSHUFD] = "__builtin_ia32_pshufd",
+    [TAPE_VB_PALIGNR128] = "__builtin_ia32_palignr128",
+    [TAPE_VB_SHA1RNDS4] = "__builtin_ia32_sha1rnds4",
+    [TAPE_VB_SHA1MSG1] = "__builtin_ia32_sha1msg1",
+    [TAPE_VB_SHA1MSG2] = "__builtin_ia32_sha1msg2",
+    [TAPE_VB_SHA1NEXTE] = "__builtin_ia32_sha1nexte",
+    [TAPE_VB_SHA256MSG1] = "__builtin_ia32_sha256msg1",
+    [TAPE_VB_SHA256MSG2] = "__builtin_ia32_sha256msg2",
+    [TAPE_VB_SHA256RNDS2] = "__builtin_ia32_sha256rnds2",
+    [TAPE_VB_PSHUFB128] = "__builtin_ia32_pshufb128",
+    [TAPE_VB_PMULUDQ128] = "__builtin_ia32_pmuludq128",
+    [TAPE_VB_PSLLQI128] = "__builtin_ia32_psllqi128",
+    [TAPE_VB_PSRLQI128] = "__builtin_ia32_psrlqi128",
+    [TAPE_VB_INSERT128I256] = "__builtin_ia32_insert128i256",
+    [TAPE_VB_UCMPB512_MASK] = "__builtin_ia32_ucmpb512_mask",
+    [TAPE_VB_VPERMI2VARQI512] = "__builtin_ia32_vpermi2varqi512",
+    [TAPE_VB_SELECTB_512] = "__builtin_ia32_selectb_512",
+    [TAPE_VB_LOADDQUQI512_MASK] = "__builtin_ia32_loaddquqi512_mask",
+    [TAPE_VB_BZHI_SI] = "__builtin_ia32_bzhi_si",
+    [TAPE_VB_BZHI_DI] = "__builtin_ia32_bzhi_di",
+    [TAPE_VB_XGETBV] = "__builtin_ia32_xgetbv",
+    [TAPE_VB_TZCNT_U32] = "__builtin_ia32_tzcnt_u32",
+    [TAPE_VB_TZCNT_U64] = "__builtin_ia32_tzcnt_u64",
+    [TAPE_VB_KMOVQ] = "__builtin_ia32_kmovq",
+    [TAPE_VB_KORTESTZDI] = "__builtin_ia32_kortestzdi",
+};
+
+// The vector builtins' names bound, once a unit has the intrinsic headers (tape_cc_defer): a unit without them interns
+// none. Their TapeBuiltin is TAPE_BUILTIN_VECTOR + their TapeVectorBuiltin.
+static void tape_cc_vector_builtins_bind(TapeCC* cc)
+{
+    for (uint32_t i = 0; i < TAPE_VB_COUNT; i += 1)
+    {
+        const uint32_t id = tape_intern(&cc->tape->idents, tape_vector_builtin_names[i], (uint32_t)strlen(tape_vector_builtin_names[i]));
+        if (id == 0 || id >= cc->ident_capacity)
+        {
+            tape_cc_bail(cc, "the identifier table is full");
+        }
+        else if (cc->bindings[id].kind == TAPE_VALUE_NONE)
+        {
+            cc->bindings[id] = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .imm = TAPE_BUILTIN_VECTOR + i };
+        }
+    }
+}
+
+// A vector argument's size, or 0 (with the path left) where it isn't a vector of `bytes` (any size for 0).
+static uint32_t tape_cc_vector_arg(TapeCC* cc, TapeValue* v, uint32_t bytes)
+{
+    uint32_t size = 0;
+    (void)tape_cc_decay(cc, v);
+    if (tape_cc_is_vector(cc, v->type) && (bytes == 0u || tape_cc_size(cc, v->type) == bytes))
+    {
+        size = tape_cc_size(cc, v->type);
+    }
+    else
+    {
+        tape_cc_bail(cc, "a vector builtin's argument that isn't a vector of its size");
+    }
+    return size;
+}
+
+// An integer argument in a general register of its own, as `to`.
+static uint32_t tape_cc_vector_gp_arg(TapeCC* cc, TapeValue* v, uint32_t to)
+{
+    const uint32_t cls = tape_cc_decay(cc, v);
+    uint32_t reg = 0;
+    if (v->kind == TAPE_VALUE_FLAGS)
+    {
+        tape_cc_flags_to_reg(cc, v);
+    }
+    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
+    {
+        tape_cc_bail(cc, "a vector builtin's argument that isn't an integer");
+    }
+    else
+    {
+        tape_cc_arith_reg(cc, v, cls == TAPE_CLASS_PTR ? TAPE_CLASS_U64 : cls, to);
+        reg = v->reg;
+    }
+    return reg;
+}
+
+// An opmask argument in k`k`: none needed (false) where it is a constant of all ones.
+static bool tape_cc_vector_mask_arg(TapeCC* cc, TapeValue* v, uint32_t k)
+{
+    bool masked = true;
+    if (v->kind == TAPE_VALUE_IMM && v->imm == -1)
+    {
+        masked = false;
+    }
+    else
+    {
+        const uint32_t reg = tape_cc_vector_gp_arg(cc, v, TAPE_CLASS_U64);
+        // kmovq k, r64: VEX.L0.F2.0F.W1 92 /r.
+        tape_v_emit(cc, TAPE_V_OP(1, 3, 1, 0x92), TAPE_V_VEX, 16, k, 0, reg, 0, false, TAPE_V_NO_IMM);
+        cc->gp_free |= (1u << reg) & BUSTER_TAPE_GP_TEMPS;
+    }
+    v->kind = TAPE_VALUE_VOID;
+    return masked;
+}
+
+// xmm0 for an instruction that reads it: whatever value holds it moves to a slot.
+static void tape_cc_vector_take_xmm0(TapeCC* cc)
+{
+    if ((cc->xmm_free & 1u) == 0)
+    {
+        for (TapeValue* v = cc->values; v <= cc->vtop; v += 1)
+        {
+            if (v->kind == TAPE_VALUE_XMM && v->reg == 0)
+            {
+                tape_cc_spill_xmm_value(cc, v);
+            }
+        }
+    }
+    cc->xmm_free &= ~1u;
+}
+
+// __builtin_shufflevector(a, b, indices...): the result's elements copied one by one from either operand.
+static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
+    const uint32_t bytes = argc >= 3u ? tape_cc_vector_arg(cc, args, 0) : 0u;
+    if (bytes == 0u || tape_cc_vector_arg(cc, args + 1, bytes) == 0u)
+    {
+        tape_cc_bail(cc, "__builtin_shufflevector of operands the path doesn't take");
+        return result;
+    }
+    const uint32_t element = tape_cc_vector_element(cc, args[0].type);
+    const uint32_t size = tape_cc_size(cc, element);
+    const uint32_t n = bytes / size;
+    const uint32_t count = argc - 2u;
+    const uint32_t type = tape_cc_vector_type(cc, element >> BUSTER_TAPE_TYPE_SHIFT << BUSTER_TAPE_TYPE_SHIFT, count);
+    if (cc->bail != NULL)
+    {
+        return result;
+    }
+    const int32_t slot = tape_cc_temp_slot(cc, count * size, 16);
+    TapeValue target = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
+    tape_cc_zero(cc, &target, count * size);
+    tape_cc_ready(cc, args);
+    tape_cc_ready(cc, args + 1);
+    static const uint16_t loads[9] = { 0, 0xb6 | BUSTER_TAPE_X_0F, 0xb7 | BUSTER_TAPE_X_0F, 0, 0x8b, 0, 0, 0, 0x8b | BUSTER_TAPE_X_W };
+    static const uint16_t stores[9] = { 0, 0x88 | BUSTER_TAPE_X_BYTE, 0x89 | BUSTER_TAPE_X_66, 0, 0x89, 0, 0, 0, 0x89 | BUSTER_TAPE_X_W };
+    for (uint32_t k = 0; k < count && cc->bail == NULL; k += 1)
+    {
+        const TapeValue* const index = args + 2u + k;
+        if (index->kind != TAPE_VALUE_IMM || index->imm >= (int64_t)(2u * n))
+        {
+            tape_cc_bail(cc, "__builtin_shufflevector with an index that isn't a constant inside its operands");
+        }
+        else if (index->imm >= 0)
+        {
+            TapeValue from = args[index->imm < (int64_t)n ? 0 : 1];
+            from.disp += (int32_t)(((uint32_t)index->imm % n) * size);
+            TapeValue to = target;
+            to.disp += (int32_t)(k * size);
+            tape_x_rm(cc, loads[size], TAPE_R11, &from, 0);
+            tape_x_rm(cc, stores[size], TAPE_R11, &to, 0);
+        }
+    }
+    tape_cc_release(cc, args);
+    tape_cc_release(cc, args + 1);
+    args[0].kind = TAPE_VALUE_VOID;
+    args[1].kind = TAPE_VALUE_VOID;
+    return target;
+}
+
+// The ia32 builtins of RAD Debugger's intrinsics and __builtin_shufflevector: each consumes `args` and gives its result.
+static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc)
+{
+    TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+    switch (builtin)
+    {
+        case TAPE_VB_SHUFFLEVECTOR:
+            result = tape_cc_vector_shuffle(cc, args, argc);
+            break;
+        case TAPE_VB_NONDETERMINISTIC:
+            // Any value of the operand's type: the operand's own.
+            if (argc != 1u)
+            {
+                tape_cc_bail(cc, "__builtin_nondeterministic_value without its argument");
+            }
+            else
+            {
+                (void)tape_cc_decay(cc, args);
+                result = args[0];
+                args[0].kind = TAPE_VALUE_VOID;
+            }
+            break;
+        case TAPE_VB_PMOVMSKB128:
+        case TAPE_VB_PMOVMSKB256:
+        {
+            const uint32_t bytes = builtin == TAPE_VB_PMOVMSKB128 ? 16u : 32u;
+            if (argc == 1u && tape_cc_vector_arg(cc, args, bytes) != 0u)
+            {
+                const uint32_t v = tape_v_to_reg(cc, args, bytes);
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0xd7), tape_v_encoding(bytes), bytes, reg, 0, v, 0, false, TAPE_V_NO_IMM);
+                cc->xmm_free |= 1u << v;
+                result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+            }
+            break;
+        }
+        case TAPE_VB_PTESTZ256:
+        {
+            if (argc == 2u && tape_cc_vector_arg(cc, args, 32) != 0u && tape_cc_vector_arg(cc, args + 1, 32) != 0u)
+            {
+                const uint32_t a = tape_v_to_reg(cc, args, 32);
+                const uint32_t b = tape_v_to_reg(cc, args + 1, 32);
+                // vptest ymm, ymm; sete; movzx.
+                tape_v_emit(cc, TAPE_V_OP(2, 1, 0, 0x17), TAPE_V_VEX, 32, a, 0, b, 0, false, TAPE_V_NO_IMM);
+                cc->xmm_free |= (1u << a) | (1u << b);
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, reg);
+                tape_x_rr(cc, 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, reg, reg);
+                result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+            }
+            break;
+        }
+        case TAPE_VB_PSHUFD:
+        case TAPE_VB_PSLLQI128:
+        case TAPE_VB_PSRLQI128:
+        {
+            // An operation of one vector and a count: pshufd's an immediate, a shift's an immediate or a register.
+            if (argc == 2u && tape_cc_vector_arg(cc, args, 16) != 0u)
+            {
+                const uint32_t type = args[0].type;
+                const uint32_t v = tape_v_to_reg(cc, args, 16);
+                const uint32_t count_class = tape_cc_decay(cc, args + 1);
+                if (builtin == TAPE_VB_PSHUFD)
+                {
+                    if (args[1].kind != TAPE_VALUE_IMM)
+                    {
+                        tape_cc_bail(cc, "pshufd with an order that isn't a constant");
+                    }
+                    tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0x70), TAPE_V_LEGACY, 16, v, 0, v, 0, false, (int32_t)(args[1].imm & 0xff));
+                }
+                else if (args[1].kind == TAPE_VALUE_IMM)
+                {
+                    // psllq or psrlq xmm, imm8 (66 0F 73 /6 or /2); a count past 63 makes zero, as clang's does.
+                    const int64_t count = args[1].imm;
+                    if (count < 0 || count > 63)
+                    {
+                        tape_v_op(cc, TAPE_V_OP(1, 1, 0, 0xef), 16, v, v, TAPE_V_NO_IMM);
+                    }
+                    else
+                    {
+                        tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0x73), TAPE_V_LEGACY, 16, builtin == TAPE_VB_PSLLQI128 ? 6u : 2u, 0, v, 0, false, (int32_t)count);
+                    }
+                }
+                else
+                {
+                    // The count to a vector register's low quadword (movq xmm, r64), then psllq or psrlq by it.
+                    const uint32_t reg = tape_cc_vector_gp_arg(cc, args + 1, tape_class_in(count_class, BUSTER_TAPE_CLASSES_SIGNED) ? TAPE_CLASS_I64 : TAPE_CLASS_U64);
+                    const uint32_t c = tape_cc_xmm_alloc(cc);
+                    tape_v_emit(cc, TAPE_V_OP(1, 1, 1, 0x6e), TAPE_V_LEGACY, 16, c, 0, reg, 0, false, TAPE_V_NO_IMM);
+                    cc->gp_free |= (1u << reg) & BUSTER_TAPE_GP_TEMPS;
+                    tape_v_op(cc, TAPE_V_OP(1, 1, 0, builtin == TAPE_VB_PSLLQI128 ? 0xf3 : 0xd3), 16, v, c, TAPE_V_NO_IMM);
+                    cc->xmm_free |= 1u << c;
+                }
+                args[1].kind = TAPE_VALUE_VOID;
+                tape_v_result(cc, &result, type, v, 16);
+            }
+            break;
+        }
+        case TAPE_VB_PALIGNR128:
+        case TAPE_VB_SHA1RNDS4:
+        case TAPE_VB_SHA1MSG1:
+        case TAPE_VB_SHA1MSG2:
+        case TAPE_VB_SHA1NEXTE:
+        case TAPE_VB_SHA256MSG1:
+        case TAPE_VB_SHA256MSG2:
+        case TAPE_VB_SHA256RNDS2:
+        case TAPE_VB_PSHUFB128:
+        case TAPE_VB_PMULUDQ128:
+        {
+            // Two 16-byte vectors, the first the destination; an immediate third (palignr, sha1rnds4) or a third
+            // vector in xmm0 (sha256rnds2).
+            static const uint32_t ops[TAPE_VB_COUNT] = {
+                [TAPE_VB_PALIGNR128] = TAPE_V_OP(3, 1, 0, 0x0f),
+                [TAPE_VB_SHA1RNDS4] = TAPE_V_OP(3, 0, 0, 0xcc),
+                [TAPE_VB_SHA1MSG1] = TAPE_V_OP(2, 0, 0, 0xc9),
+                [TAPE_VB_SHA1MSG2] = TAPE_V_OP(2, 0, 0, 0xca),
+                [TAPE_VB_SHA1NEXTE] = TAPE_V_OP(2, 0, 0, 0xc8),
+                [TAPE_VB_SHA256MSG1] = TAPE_V_OP(2, 0, 0, 0xcc),
+                [TAPE_VB_SHA256MSG2] = TAPE_V_OP(2, 0, 0, 0xcd),
+                [TAPE_VB_SHA256RNDS2] = TAPE_V_OP(2, 0, 0, 0xcb),
+                [TAPE_VB_PSHUFB128] = TAPE_V_OP(2, 1, 0, 0x00),
+                [TAPE_VB_PMULUDQ128] = TAPE_V_OP(1, 1, 0, 0xf4),
+            };
+            const bool immediate = builtin == TAPE_VB_PALIGNR128 || builtin == TAPE_VB_SHA1RNDS4;
+            const bool third = builtin == TAPE_VB_SHA256RNDS2;
+            const uint32_t wanted = immediate || third ? 3u : 2u;
+            if (argc == wanted && tape_cc_vector_arg(cc, args, 16) != 0u && tape_cc_vector_arg(cc, args + 1, 16) != 0u && (!third || tape_cc_vector_arg(cc, args + 2, 16) != 0u))
+            {
+                const uint32_t type = args[0].type;
+                if (immediate && args[2].kind != TAPE_VALUE_IMM)
+                {
+                    tape_cc_bail(cc, "a vector builtin whose immediate isn't a constant");
+                }
+                if (third)
+                {
+                    tape_cc_vector_take_xmm0(cc);
+                    tape_v_address(cc, args + 2);
+                    tape_cc_release(cc, args + 2);
+                    tape_v_move(cc, 0, 16, false);
+                    args[2].kind = TAPE_VALUE_VOID;
+                }
+                const uint32_t a = tape_v_to_reg(cc, args, 16);
+                const uint32_t b = tape_v_to_reg(cc, args + 1, 16);
+                tape_v_emit(cc, ops[builtin], TAPE_V_LEGACY, 16, a, 0, b, 0, false, immediate ? (int32_t)(args[2].imm & 0xff) : TAPE_V_NO_IMM);
+                cc->xmm_free |= (1u << b) | (third ? 1u : 0u);
+                if (immediate)
+                {
+                    args[2].kind = TAPE_VALUE_VOID;
+                }
+                tape_v_result(cc, &result, type, a, 16);
+            }
+            break;
+        }
+        case TAPE_VB_INSERT128I256:
+        {
+            // vinserti128 ymm, ymm, xmm, imm8.
+            if (argc == 3u && tape_cc_vector_arg(cc, args, 32) != 0u && tape_cc_vector_arg(cc, args + 1, 16) != 0u && args[2].kind == TAPE_VALUE_IMM)
+            {
+                const uint32_t type = args[0].type;
+                const uint32_t a = tape_v_to_reg(cc, args, 32);
+                const uint32_t b = tape_v_to_reg(cc, args + 1, 16);
+                tape_v_emit(cc, TAPE_V_OP(3, 1, 0, 0x38), TAPE_V_VEX, 32, a, a, b, 0, false, (int32_t)(args[2].imm & 1));
+                cc->xmm_free |= 1u << b;
+                args[2].kind = TAPE_VALUE_VOID;
+                tape_v_result(cc, &result, type, a, 32);
+            }
+            else
+            {
+                tape_cc_bail(cc, "vinserti128 with operands the path doesn't take");
+            }
+            break;
+        }
+        case TAPE_VB_UCMPB512_MASK:
+        {
+            // vpcmpub k1 {k2}, zmm, zmm, imm8; the mask to a general register (kmovq r64, k1).
+            if (argc == 4u && tape_cc_vector_arg(cc, args, 64) != 0u && tape_cc_vector_arg(cc, args + 1, 64) != 0u && args[2].kind == TAPE_VALUE_IMM)
+            {
+                const uint32_t predicate = (uint32_t)args[2].imm & 7u;
+                const bool masked = tape_cc_vector_mask_arg(cc, args + 3, 2);
+                const uint32_t a = tape_v_to_reg(cc, args, 64);
+                const uint32_t b = tape_v_to_reg(cc, args + 1, 64);
+                tape_v_emit(cc, TAPE_V_OP(3, 1, 0, 0x3e), TAPE_V_EVEX, 64, 1, a, b, masked ? 2u : 0u, false, (int32_t)predicate);
+                cc->xmm_free |= (1u << a) | (1u << b);
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_v_emit(cc, TAPE_V_OP(1, 3, 1, 0x93), TAPE_V_VEX, 16, reg, 0, 1, 0, false, TAPE_V_NO_IMM);
+                args[2].kind = TAPE_VALUE_VOID;
+                result = (TapeValue){ .type = BUSTER_TAPE_T_ULLONG, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+            }
+            else
+            {
+                tape_cc_bail(cc, "vpcmpub with operands the path doesn't take");
+            }
+            break;
+        }
+        case TAPE_VB_VPERMI2VARQI512:
+        {
+            // vpermi2b zmm_index, zmm_a, zmm_b: the index register becomes the result.
+            if (argc == 3u && tape_cc_vector_arg(cc, args, 64) != 0u && tape_cc_vector_arg(cc, args + 1, 64) != 0u && tape_cc_vector_arg(cc, args + 2, 64) != 0u)
+            {
+                const uint32_t type = args[0].type;
+                const uint32_t a = tape_v_to_reg(cc, args, 64);
+                const uint32_t index = tape_v_to_reg(cc, args + 1, 64);
+                const uint32_t b = tape_v_to_reg(cc, args + 2, 64);
+                tape_v_emit(cc, TAPE_V_OP(2, 1, 0, 0x75), TAPE_V_EVEX, 64, index, a, b, 0, false, TAPE_V_NO_IMM);
+                cc->xmm_free |= (1u << a) | (1u << b);
+                tape_v_result(cc, &result, type, index, 64);
+            }
+            break;
+        }
+        case TAPE_VB_SELECTB_512:
+        {
+            // mask ? x : y by bytes: vpblendmb zmm {k1}, zmm_y, zmm_x.
+            if (argc == 3u && tape_cc_vector_arg(cc, args + 1, 64) != 0u && tape_cc_vector_arg(cc, args + 2, 64) != 0u)
+            {
+                const uint32_t type = args[1].type;
+                const bool masked = tape_cc_vector_mask_arg(cc, args, 1);
+                const uint32_t x = tape_v_to_reg(cc, args + 1, 64);
+                const uint32_t y = tape_v_to_reg(cc, args + 2, 64);
+                if (masked)
+                {
+                    tape_v_emit(cc, TAPE_V_OP(2, 1, 0, 0x66), TAPE_V_EVEX, 64, x, y, x, 1, false, TAPE_V_NO_IMM);
+                }
+                cc->xmm_free |= 1u << y;
+                tape_v_result(cc, &result, type, x, 64);
+            }
+            break;
+        }
+        case TAPE_VB_LOADDQUQI512_MASK:
+        {
+            // The source vector, then vmovdqu8 zmm {k1}, [p] over it.
+            if (argc == 3u && tape_cc_decay(cc, args) == TAPE_CLASS_PTR && tape_cc_vector_arg(cc, args + 1, 64) != 0u)
+            {
+                const uint32_t type = args[1].type;
+                const bool masked = tape_cc_vector_mask_arg(cc, args + 2, 1);
+                const uint32_t v = tape_v_to_reg(cc, args + 1, 64);
+                const uint32_t pointer = tape_cc_vector_gp_arg(cc, args, TAPE_CLASS_U64);
+                tape_x_rr(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, pointer);
+                cc->gp_free |= (1u << pointer) & BUSTER_TAPE_GP_TEMPS;
+                args[0].kind = TAPE_VALUE_VOID;
+                tape_v_emit(cc, TAPE_V_OP(1, 3, 0, 0x6f), TAPE_V_EVEX, 64, v, 0, TAPE_V_MEM, masked ? 1u : 0u, false, TAPE_V_NO_IMM);
+                tape_v_result(cc, &result, type, v, 64);
+            }
+            else
+            {
+                tape_cc_bail(cc, "a masked load with operands the path doesn't take");
+            }
+            break;
+        }
+        case TAPE_VB_BZHI_SI:
+        case TAPE_VB_BZHI_DI:
+        {
+            // bzhi r, r/m, r (VEX.LZ.0F38 F5 /r): the value's bits from the index on cleared.
+            const bool wide = builtin == TAPE_VB_BZHI_DI;
+            if (argc == 2u)
+            {
+                const uint32_t value = tape_cc_vector_gp_arg(cc, args, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
+                const uint32_t index = tape_cc_vector_gp_arg(cc, args + 1, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
+                tape_v_emit(cc, TAPE_V_OP(2, 0, wide ? 1u : 0u, 0xf5), TAPE_V_VEX, 16, value, index, value, 0, false, TAPE_V_NO_IMM);
+                cc->gp_free |= (1u << index) & BUSTER_TAPE_GP_TEMPS;
+                args[1].kind = TAPE_VALUE_VOID;
+                result = (TapeValue){ .type = wide ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_UINT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)value };
+                args[0].kind = TAPE_VALUE_VOID;
+            }
+            break;
+        }
+        case TAPE_VB_XGETBV:
+        {
+            // xgetbv reads ecx and writes edx:eax.
+            if (argc == 1u)
+            {
+                tape_cc_gp_evict(cc, TAPE_RCX);
+                tape_cc_gp_take(cc, TAPE_RCX);
+                const uint32_t cls = tape_cc_decay(cc, args);
+                if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+                {
+                    tape_cc_bail(cc, "xgetbv of a value that isn't an integer");
+                }
+                else
+                {
+                    TapeValue copy = args[0];
+                    tape_cc_ready(cc, &copy);
+                    tape_cc_load_into(cc, &copy, cls, TAPE_CLASS_U32, TAPE_RCX);
+                    tape_cc_release(cc, args);
+                    args[0].kind = TAPE_VALUE_VOID;
+                    tape_cc_gp_evict(cc, TAPE_RAX);
+                    tape_cc_gp_take(cc, TAPE_RAX);
+                    tape_cc_gp_evict(cc, TAPE_RDX);
+                    tape_cc_gp_take(cc, TAPE_RDX);
+                    tape_x_byte(cc, 0x0f);
+                    tape_x_byte(cc, 0x01);
+                    tape_x_byte(cc, 0xd0);
+                    // rax |= rdx << 32.
+                    tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, TAPE_RDX);
+                    tape_x_imm8(cc, 32);
+                    tape_x_rr(cc, 0x0b | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RDX);
+                    cc->gp_free |= (1u << TAPE_RDX) | (1u << TAPE_RCX);
+                    result = (TapeValue){ .type = BUSTER_TAPE_T_ULLONG, .kind = TAPE_VALUE_REG, .reg = TAPE_RAX };
+                }
+            }
+            break;
+        }
+        case TAPE_VB_TZCNT_U32:
+        case TAPE_VB_TZCNT_U64:
+        {
+            // tzcnt (F3 0F BC): the operand's width where it is zero, as clang's.
+            const bool wide = builtin == TAPE_VB_TZCNT_U64;
+            if (argc == 1u)
+            {
+                const uint32_t reg = tape_cc_vector_gp_arg(cc, args, wide ? TAPE_CLASS_U64 : TAPE_CLASS_U32);
+                tape_x_rr(cc, 0xbc | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_F3 | (wide ? BUSTER_TAPE_X_W : 0u), reg, reg);
+                result = (TapeValue){ .type = wide ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_UINT, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+                args[0].kind = TAPE_VALUE_VOID;
+            }
+            break;
+        }
+        case TAPE_VB_KMOVQ:
+            // A 64-bit mask through an opmask register and back: the same bits.
+            if (argc == 1u)
+            {
+                const uint32_t reg = tape_cc_vector_gp_arg(cc, args, TAPE_CLASS_U64);
+                result = (TapeValue){ .type = BUSTER_TAPE_T_ULLONG, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+                args[0].kind = TAPE_VALUE_VOID;
+            }
+            break;
+        case TAPE_VB_KORTESTZDI:
+        {
+            // Whether no bit is set in either mask: (a | b) == 0.
+            if (argc == 2u)
+            {
+                const uint32_t a = tape_cc_vector_gp_arg(cc, args, TAPE_CLASS_U64);
+                const uint32_t b = tape_cc_vector_gp_arg(cc, args + 1, TAPE_CLASS_U64);
+                tape_x_rr(cc, 0x0b | BUSTER_TAPE_X_W, a, b);
+                tape_x_rr(cc, 0x94 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, 0, a);
+                tape_x_rr(cc, 0xb6 | BUSTER_TAPE_X_0F | BUSTER_TAPE_X_BYTE_RM, a, a);
+                cc->gp_free |= (1u << b) & BUSTER_TAPE_GP_TEMPS;
+                args[1].kind = TAPE_VALUE_VOID;
+                result = (TapeValue){ .type = BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR), .kind = TAPE_VALUE_REG, .reg = (uint8_t)a };
+                args[0].kind = TAPE_VALUE_VOID;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    if (result.kind == TAPE_VALUE_VOID && builtin != TAPE_VB_COUNT && cc->bail == NULL && builtin != TAPE_VB_NONDETERMINISTIC)
+    {
+        tape_cc_bail(cc, "a vector builtin with arguments the path doesn't take");
+    }
+    return result;
+}
+
+#endif

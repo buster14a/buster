@@ -161,6 +161,56 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_ABI_SSE 2u
 #define BUSTER_TAPE_ABI_MEMORY 0xffu
 
+// An open compound literal (an expression's frame, TAPE_OP_PAREN with token TAPE_LBRACE): its object, a slot of the
+// frame, and its initializer's nesting (TapeCC.compound_frames, c_tape_cc.c's TapeInitFrame).
+typedef struct TapeInitFrame TapeInitFrame;
+typedef struct TapeCompound TapeCompound;
+struct TapeCompound
+{
+    uint32_t type;
+    int32_t base;              // its slot's offset from rbp
+    uint32_t frame_base;       // its first frame
+    uint32_t depth;            // its frames
+    uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
+};
+
+// A statement expression's open statement: a block, an if's arms, a do's body.
+typedef enum TapeStmtControlKind
+{
+    TAPE_SC_BLOCK,
+    TAPE_SC_IF_THEN,           // chain: the jumps where the condition is false
+    TAPE_SC_IF_ELSE,           // chain: the jump over the else arm
+    TAPE_SC_DO_BODY            // top: the body's start
+} TapeStmtControlKind;
+
+typedef struct TapeStmtControl TapeStmtControl;
+struct TapeStmtControl
+{
+    uint32_t kind;
+    uint32_t chain;
+    uint32_t top;
+    uint32_t undo_mark;
+};
+
+#define BUSTER_TAPE_STMT_EXPR_CONTROLS 16u
+
+// An open statement expression (TAPE_OP_PAREN with token TAPE_SEMI): its scope, the declaration being read, and its
+// open statements (whose conditions are frames of the engine too: TAPE_OP_PAREN with token TAPE_KW_IF or TAPE_KW_DO).
+typedef struct TapeStmtExpr TapeStmtExpr;
+struct TapeStmtExpr
+{
+    uint32_t undo_mark;
+    uint32_t spec_type;        // the declaration's specifiers' type, for its declarators after a comma
+    uint8_t declaring;         // a declaration's initializer, not an expression statement, is being read
+    uint8_t typedef_names;     // ... of a typedef
+    uint8_t control_count;
+    TapeStmtControl controls[BUSTER_TAPE_STMT_EXPR_CONTROLS];
+};
+
+#define BUSTER_TAPE_COMPOUND_OPEN 16u
+#define BUSTER_TAPE_COMPOUND_FRAMES 512u // BUSTER_TAPE_COMPOUND_OPEN literals of BUSTER_TAPE_INIT_FRAMES each
+#define BUSTER_TAPE_STMT_EXPR_OPEN 16u
+
 // A static nodebug function's body, waiting for a use (TapeCC.deferred).
 typedef struct TapeDeferred TapeDeferred;
 struct TapeDeferred
@@ -548,6 +598,15 @@ struct TapeCC
     uint8_t* deferred_body_kinds; // the body being compiled, with its end (TAPE_EOF) and the window's padding
     uint32_t* deferred_body_data;
     uint8_t* deferred_body_pairs;
+    uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
+    // Compound literals and statement expressions open in the expression (c_tape_cc.c's tape_cc_compound_*,
+    // tape_cc_stmt_expr_*): frames of the expression engine, so that nothing recurses.
+    TapeCompound compounds[BUSTER_TAPE_COMPOUND_OPEN];
+    uint32_t compound_count;
+    TapeInitFrame* compound_frames; // BUSTER_TAPE_COMPOUND_FRAMES, from the first literal
+    uint32_t compound_frame_count;
+    TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
+    uint32_t stmt_expr_count;
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL
