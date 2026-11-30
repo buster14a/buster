@@ -9286,8 +9286,8 @@ BUSTER_INLINE __m512i parse_rules_apply8(__m512i base, __m512i holds, __m512i al
 // converges, *context_out gets the block's statement contexts (ParseStatementContext), from the roles it settles on,
 // its flags join K3's, and it puts the block's openers still open at its end onto the group stacks, and the features
 // of its last two tokens into `carry`. The block loop runs one round (parse_roles_rounds_avx512), with no loop around it,
-// and the few blocks that need more run the rest out of line (parse_roles_block_more_avx512), from those roles and
-// typed states (`typed_start`; else the typed states come from the roles the rounds start from).
+// and the few blocks that need more continue out of line, from those roles and typed states (`typed_start`; else
+// the typed states come from the roles the rounds start from).
 //
 // What a round reads of the tokens before a lane and of its group is their features (parse_features8), and what each
 // lane's kind and its neighbors' kinds decide is worked out once, before the rounds, into a few vectors: the role each
@@ -9596,17 +9596,25 @@ static uint32_t parse_roles_rounds_avx512(ParseKernels* kernels, uint32_t count,
 }
 
 
-// A block whose first round didn't settle it: the rounds after it, from the roles that round left in kernels->roles and
-// the typed states it left in *typed_io. Each token's dynamic inputs come from earlier tokens. A round settles at
-// least one more token until no token reads a changed value. Returns the total rounds, including the first. This is
-// out of line so the first round's loop can keep its state in registers.
+// Continue the first round's roles and typed states up to the last histogram bucket. This is out of line so the
+// first round's loop can keep its state in registers. Returns the total rounds, or zero if the block needs more.
 __attribute__((noinline)) static uint32_t parse_roles_block_more_avx512(ParseKernels* kernels, uint32_t block, uint32_t live, ParseRoleCarry* carry, ParseGroupWindows* windows,
                                                                          uint64_t* typed_io, ParseStatementContext* context_out)
 {
     const uint64_t typed_start = *typed_io;
     const uint32_t taken = parse_roles_block_avx512(kernels, block, live, carry, windows, kernels->roles, &typed_start,
-                                                    0, typed_io, context_out);
-    return taken + BUSTER_PARSE_ROLE_LOOP_ROUNDS;
+                                                    BUSTER_PARSE_ROLE_ROUNDS - BUSTER_PARSE_ROLE_LOOP_ROUNDS, typed_io, context_out);
+    return taken != 0 ? taken + BUSTER_PARSE_ROLE_LOOP_ROUNDS : 0;
+}
+
+// Continue an unsettled block. Each token's dynamic inputs come from earlier tokens, so each round settles at least
+// one more token until no token reads a changed value. All these blocks share the last histogram bucket.
+__attribute__((noinline, cold)) static uint32_t parse_roles_block_unsettled_avx512(ParseKernels* kernels, uint32_t block, uint32_t live, ParseRoleCarry* carry, ParseGroupWindows* windows,
+                                                                                   uint64_t* typed_io, ParseStatementContext* context_out)
+{
+    const uint64_t typed_start = *typed_io;
+    parse_roles_block_avx512(kernels, block, live, carry, windows, kernels->roles, &typed_start, 0, typed_io, context_out);
+    return BUSTER_PARSE_ROLE_ROUNDS;
 }
 
 // K2 in AVX-512: settle the blocks in order using their opener lanes and depths from K1. Save typed states as
@@ -9641,9 +9649,13 @@ static void parse_roles_starting_avx512(ParseKernels* kernels, uint32_t count, u
         {
             const uint32_t live = end - block < 64 ? end - block : 64;
             ParseStatementContext context;
-            const uint32_t taken = parse_roles_block_more_avx512(kernels, block, live, &carry, &windows, &typed_mask, &context);
+            uint32_t taken = parse_roles_block_more_avx512(kernels, block, live, &carry, &windows, &typed_mask, &context);
+            if (BUSTER_UNLIKELY(taken == 0))
+            {
+                taken = parse_roles_block_unsettled_avx512(kernels, block, live, &carry, &windows, &typed_mask, &context);
+            }
             parse_roles_settled(kernels, typed, contexts, &carry, block, live, typed_mask, context);
-            rounds[taken < BUSTER_PARSE_ROLE_ROUNDS ? taken : BUSTER_PARSE_ROLE_ROUNDS] += 1;
+            rounds[taken] += 1;
             block += 64;
         }
     }
