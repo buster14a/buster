@@ -1184,9 +1184,11 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   It owes those loads until a node reads the register, or does anything that
   would move or replace its value: its transitions at either phase, its
   definition, or a fixed registers' sequence. The straight-line code's last
-  node, which jumps, also takes them all back (`tier1_emit_owed`). At a return
-  or a trap the owed values are dead, so they are dropped. A value read by none
-  of the calls stays in its row across the run.
+  node, which jumps, also takes them back (`tier1_emit_owed`), but with
+  `--tier1-passes=+carry` for a CFG block's carried values whose successors
+  all take them owed ("Rows and owed loads carried along edges" below). At a
+  return or a trap the owed values are dead, so they are dropped. A value read
+  by none of the calls stays in its row across the run.
 - **A row isn't stored again while it holds the value.** For each general
   register, the code keeps the owner its row was stored or kept for. A call
   stores a register only where its owner is now another value. A fixed
@@ -1199,7 +1201,10 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   value is defined again, an iteration later.
 - **A CFG block starts with the rows its predecessors leave** where they are
   all written before it: a sole predecessor's (#1270), or at a join the owner
-  every one leaves in each row (#2610, "Call-save rows at joins" below). The
+  every one leaves in each row (#2610, "Call-save rows at joins" below), and
+  with `--tier1-passes=+carry` with the carried values' rows and owed loads
+  that every path into it leaves ("Rows and owed loads carried along edges"
+  below). The
   code's certificate (#939, `tier1_certificate_emitted.c`) takes each such row
   as an extra entry fact of its value, which every incoming edge must prove
   from the predecessor's records. Before #1270 every block started with none,
@@ -1213,7 +1218,8 @@ that poison every caller-saved register (`tier1_call_test.c`):
 - **A run of calls in one block**, where the second call stores none of the
   values live past both, and **two blocks**: the second call stores none of
   them in a block whose one predecessor comes first, nor at a join whose two
-  predecessors come first, and stores them again past a later predecessor.
+  predecessors come first, and stores them again past a later predecessor,
+  but with `--tier1-passes=+carry` (#2610), where it stores none.
 - **Values live past a call** take the callee-saved registers the frame
   leaves. Six take all six, `rbp` among them, without a frame pointer. With
   one, five take exactly `rbx` and `r12` to `r15`, the frame pushing them and
@@ -1301,6 +1307,103 @@ live across calls in the switch's cases on about 40% of its 1.23 M calls (20%
 for `pParse`); one store and one load per such path would be about 2.4 M, and
 a callee-saved register costs 1.23 M moves a parameter before the registers
 it takes from other values, all six already pushed.
+
+### Rows and owed loads carried along edges (#2610)
+
+The joins' carry left most of `yy_reduce`'s saves and loads in place: a
+case's first call stored `yypParser`, `yyruleno` and `pParse`, and each
+block's last node loaded them back, though only the switch's tail reads the
+first two. The next call, past a join laid out before one of its
+predecessors (`expr ::= VARIABLE`'s `if`, whose `else` jump threading put
+after it), stored them again. The case ran about 15 of them an entry, where
+one store a value and a load at each read would be 7.
+
+With `--tier1-passes=+carry` (`Tier1EmitOptions.carry`, off by default: see
+below), `tier1_emit_cfg_carry` solves, before the records, a problem over the
+blocks for a function's parameters that stay in their caller-saved incoming
+registers across a call and past the entry block (at most eight; a function
+with none takes no part of it). A bit a parameter and a block says whether
+the block's entry finds the parameter's row holding it on every path, and
+whether its load is still owed there, in a 24-byte record a block:
+
+- **A block holds a parameter only where it is in its register throughout.**
+  Where a fragment of another place overlaps the block, nothing is carried
+  into it or through it.
+- **A call stores the row and owes the load,** and a block without one
+  passes on what it takes in; a fixed registers' sequence after the block's
+  last call forgets the rows of the registers it takes.
+- **A load stays owed to the block's end** unless a use after its last
+  call, a fixed registers' sequence there (which loads every owed value
+  back) or a successor's phi reads the parameter. (An edge's move from its
+  register goes to a successor that has it elsewhere, where it isn't held.)
+- **A block's exit leaves a load owed only where every successor the
+  parameter is live into takes it owed,** else its last node loads it back:
+  a successor that took it owed past one that didn't would load it a second
+  time. Each entry is the meet of its predecessors' exits.
+
+Every block starts as everything. A forward sweep takes each block's owed
+loads as its exits, a backward sweep computes the exits from the successors'
+entries, and a worklist settles the rest, at most 16 visits a block, past
+which nothing is carried. Once solved, one pass over the carried values'
+uses records each block's first use of a value whose load its entry owes.
+
+`tier1_emit_cfg_records` starts each block with those rows, one blend of a
+16-lane row of the carried nodes, and keeps its owed loads dormant until that
+first use, a call, a fixed registers' sequence or the block's last node,
+which loads back only the owed values some successor needs in their
+registers (`tier1_emit_cfg_carry_exit`), storing any row a successor takes
+as held that its own records don't (none where the problem is right). The
+code certificate takes an owed value's row as its entry place
+(`Tier1EmitResult.entry_owed`, which only a function that carries a load
+has), which every incoming edge must prove; `test-tier1-emit` refuses each
+owed assertion dropped from the carry fixture's blocks, whose register the
+predecessor's call clobbered.
+
+By callgrind at baseline x86-64 (#1189's tags, [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-carry-2610-2026-11-30)),
+against main `df6b139e`: `speedtest1` runs 16.43 M fewer instructions
+(0.74%), and Lua 5.4.8's strings, closures and tables scripts 17.31 M
+(2.41%), 6.33 M and 4.56 M fewer. Every difference is a call save or load;
+the functions that run more have the same code, their paths' counts
+differing between runs. `yy_reduce`'s saves and loads go from 3.85 M to
+2.95 M, near one store and one load per path that crosses a call (about
+2.4 M, `pParse` reloaded between calls besides): #2610's 0.66 M came from a
+call at the switch's join that `yy_find_reduce_action`'s inlining took
+away, and only callee-saved homes reach it now, at a move an entry.
+
+On the 9700X (each run under the lock on one CPU; the record's `9700x`
+directory), against main `3bb011a9`, with speedtest1 and Lua built at
+baseline x86-64 and run at eight text paddings, five rounds each:
+speedtest1's instructions fall 0.71% and its cycles by a median of 0.48%
+over the paddings (0.978 to 1.004), and Lua's strings, tables and closures
+scripts lose 1.78%, 0.51% and 0.49% of their instructions while their
+cycles move by +0.97%, +0.71% and +0.09% (each between 0.95 and 1.04): the
+saves and loads it removes are stores and loads of the stack that Zen 5
+runs beside the rest, as #2610's rows around loops found. The `--tier1`
+compile of `sqlite3.c` (six rounds on one CPU, against the same main) takes
+0.44% more user instructions with the carry (30.3 M; a binary's count is
+exact) and 0.72% more cycles. That fails the bar the owner set for `hoist` (a
+gain on the programs it targets, none lost elsewhere beyond code placement,
+a compile cost paid only where it may act: [the loop motion
+guide](ir-loop-motion.md#on-by-default)), so the carry is off by default.
+Without `+carry` the code is main's, and the records are their own copy of
+the body (`tier1_emit_cfg_records_plain`, beside `_carried`), in which every
+carried path folds away: the compile takes 2.3 M fewer instructions than
+main's, where one copy that tested the option took 6.0 M more. Of the
+carry's cost, the problem's records took about 6.6 M, its sweeps 16 M and the
+records' use of it 12 M before that split; waking each carried load alone,
+and the carry's steps out of the records' loop, each measured more ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-carry-2610-2026-11-30)'s
+variants).
+
+Two limits stay. A row isn't carried into a loop entered before any call
+stores it: `sqlite3VdbeExec`'s `p` is stored by the first call of each
+handler of its interpreter's loop, 4.07 M times, since the entry's path
+never stored it; a store on the loop's entering edge would serve every
+iteration, but costs loops that leave before calling, and the frequencies
+that would decide are Tier 1's to find. And a join one of whose paths
+stores nothing (`yy_reduce`'s case 102, a `sqlite3DbStrNDup` whose pointer
+is never null) takes no row.
 
 ### Recipes give way to hinted values (#2618)
 
