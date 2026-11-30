@@ -15,7 +15,9 @@
 #include <sys/resource.h>
 #include <limits.h>
 #include <sys/wait.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <time.h>
 
 // A unit is small unless its main file is this long (#3592). A small unit's arenas take base pages and its identifier
@@ -6568,9 +6570,9 @@ static bool c_direct_test_dependencies(const char* obj_path)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The differential (#3577): `test-direct --differential [--jobs N] [--direct-floor N] DIRECTORY...`. Every C file under
-// the directories is compiled with -c by this executable twice, each time a child of its own: by default, where the
-// direct path compiles what it can and leaves the rest to the full pipeline, and with --no-direct, the full pipeline
-// alone. The two must exit alike and print the same bytes, standard output and errors together. The direct path
+// the directories is compiled with -c by this executable twice, in a worker process of the run's (#2658): by default,
+// where the direct path compiles what it can and leaves the rest to the full pipeline, and with --no-direct, the full
+// pipeline alone. The two must exit alike and print the same bytes, standard output and errors together. The direct path
 // compiled a file itself where its run exited 0 without a line in the log BUSTER_TEST_DIRECT_BAILS names; fewer such
 // files than --direct-floor fail the run, as a direct path that took none would leave nothing compared.
 
@@ -6683,32 +6685,139 @@ static void c_direct_differential_names(const char* work, uint32_t run, char* ca
     snprintf(bails, capacity, "%s/%u.bails", work, run);
 }
 
-// Starts SELF on FILE with -c (with --no-direct where FULL), its standard input /dev/null, its standard output and
-// errors into CAPTURE, its object into OBJECT, without core files and killed past two minutes of CPU time. The
-// environment is the comparison's own: no BUSTER_NO_DIRECT and no SOURCE_DATE_EPOCH, either of which turns the direct
-// path off, and BUSTER_TEST_DIRECT_BAILS naming BAILS for the default run alone. Its pid, or -1.
-static pid_t c_direct_differential_start(const char* self, const char* file, bool full, const char* capture, const char* object, const char* bails)
+int main_source_command_pooled(int argc, char** argv);
+
+// A worker of the differential (#2658): a child of this process, forked once, which runs the runs the parent gives it in
+// its own process one after another (main_source_command_pooled, whose runs share their arenas), rather than a child that
+// executes this compiler for each. Each compile had paid a process's start: on a 4-CPU Xeon VM a tiny file's -c took
+// 2.2 ms in Release and 19.0 ms under TSan, of which 16.8 ms was the start alone (-dumpversion: the sanitizer's runtime,
+// the PIE's 330,000 relocations, the arenas' shadow); ASan's LeakSanitizer scanned every process's globals at its exit.
+typedef struct CDirectWorker CDirectWorker;
+struct CDirectWorker
 {
-    const pid_t child = fork();
-    if (child == 0)
+    pid_t pid;
+    // The parent's ends of the worker's pipes: the runs it sends, a run's index each, and the results it reads, a run's
+    // index and wait status each.
+    int runs;
+    int results;
+    // The run it is running, or UINT32_MAX.
+    uint32_t run;
+};
+
+// In a worker: each run whose index INPUT gives, run as c_direct_differential's child of a run ran it, and its index
+// and status written to OUTPUT; it ends at INPUT's end. A run is FILES[run / 2]'s with -c, with --no-direct where the run
+// is odd: its standard input /dev/null, its standard output and errors into its capture, its object into its own file,
+// without core files and with 120 s of CPU past what the worker took before it (a run's SIGXCPU ends the worker, whose
+// status the parent then gives the run). The environment is the comparison's own: no BUSTER_NO_DIRECT and no
+// SOURCE_DATE_EPOCH, either of which turns the direct path off, and BUSTER_TEST_DIRECT_BAILS naming the run's log for the
+// default run alone. A run's status is a child's that exited with the command's: the compile's exit status, or, where it
+// ends the process (exit, a signal, a sanitizer's report), the worker's.
+static __attribute__((noreturn)) void c_direct_differential_work(int input, int output, const char* self, const char* work, char* const* files)
+{
+    const int null_input = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    const struct rlimit core = { 0 };
+    const bool started = null_input >= 0 && dup2(null_input, 0) == 0 && setrlimit(RLIMIT_CORE, &core) == 0 && unsetenv("BUSTER_NO_DIRECT") == 0 &&
+                         unsetenv("SOURCE_DATE_EPOCH") == 0;
+    const int saved_output = dup(1);
+    const int saved_errors = dup(2);
+    uint32_t run = 0;
+    bool working = started && saved_output >= 0 && saved_errors >= 0;
+    while (working && read(input, &run, sizeof(run)) == (ssize_t)sizeof(run))
     {
-        const int input = open("/dev/null", O_RDONLY | O_CLOEXEC);
-        const int output = open(capture, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-        const struct rlimit cpu = { .rlim_cur = 120, .rlim_max = 125 };
-        const struct rlimit core = { 0 };
+        char capture[512];
+        char object[512];
+        char bails[512];
+        c_direct_differential_names(work, run, capture, object, bails, sizeof(capture));
+        const bool full = (run & 1u) != 0;
+        const int captured = open(capture, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        struct rusage usage = { 0 };
+        struct rlimit cpu = { 0 };
+        const bool limited = getrusage(RUSAGE_SELF, &usage) == 0 && getrlimit(RLIMIT_CPU, &cpu) == 0;
+        const rlim_t taken = (rlim_t)usage.ru_utime.tv_sec + (rlim_t)usage.ru_stime.tv_sec + 1u;
+        cpu.rlim_cur = cpu.rlim_max == RLIM_INFINITY || taken + 120u < cpu.rlim_max ? taken + 120u : cpu.rlim_max;
         const bool named = full ? unsetenv("BUSTER_TEST_DIRECT_BAILS") == 0 : setenv("BUSTER_TEST_DIRECT_BAILS", bails, 1) == 0;
-        const bool ready = named && unsetenv("BUSTER_NO_DIRECT") == 0 && unsetenv("SOURCE_DATE_EPOCH") == 0 && input >= 0 && output >= 0 &&
-                           setrlimit(RLIMIT_CPU, &cpu) == 0 && setrlimit(RLIMIT_CORE, &core) == 0 &&
-                           dup2(input, 0) == 0 && dup2(output, 1) == 1 && dup2(output, 2) == 2;
+        fflush(NULL);
+        const bool ready = captured >= 0 && limited && named && setrlimit(RLIMIT_CPU, &cpu) == 0 && dup2(captured, 1) == 1 && dup2(captured, 2) == 2;
+        int status = W_EXITCODE(127, 0);
         if (ready)
         {
-            char* direct_arguments[] = { (char*)self, (char*)"-c", (char*)file, (char*)"-o", (char*)object, NULL };
-            char* full_arguments[] = { (char*)self, (char*)"--no-direct", (char*)"-c", (char*)file, (char*)"-o", (char*)object, NULL };
-            execv(self, full ? full_arguments : direct_arguments);
+            char* direct_arguments[] = { (char*)self, (char*)"-c", files[run / 2u], (char*)"-o", object, NULL };
+            char* full_arguments[] = { (char*)self, (char*)"--no-direct", (char*)"-c", files[run / 2u], (char*)"-o", object, NULL };
+            const int code = full ? main_source_command_pooled(6, full_arguments) : main_source_command_pooled(5, direct_arguments);
+            status = W_EXITCODE(code & 0xff, 0);
         }
-        _exit(127);
+        fflush(NULL);
+        working = dup2(saved_output, 1) == 1 && dup2(saved_errors, 2) == 2;
+        if (captured >= 0)
+        {
+            close(captured);
+        }
+        const uint32_t result[2] = { run, (uint32_t)status };
+        working = working && write(output, result, sizeof(result)) == (ssize_t)sizeof(result);
     }
-    return child;
+    _exit(working ? 0 : 127);
+}
+
+// Forks a worker into WORKER: its pipes, and the child's work. The child closes the parent's ends of every worker's
+// pipes it inherited (the WORKERS before this one's, COUNT in all). False where it couldn't start.
+static bool c_direct_differential_fork(CDirectWorker* worker, CDirectWorker* workers, uint32_t count, const char* self, const char* work, char* const* files)
+{
+    int runs[2] = { -1, -1 };
+    int results[2] = { -1, -1 };
+    bool ok = pipe2(runs, O_CLOEXEC) == 0 && pipe2(results, O_CLOEXEC) == 0;
+    fflush(NULL);
+    const pid_t child = ok ? fork() : -1;
+    if (child == 0)
+    {
+        for (uint32_t i = 0; i < count; i += 1u)
+        {
+            if (workers[i].pid > 0 && workers + i != worker)
+            {
+                close(workers[i].runs);
+                close(workers[i].results);
+            }
+        }
+        close(runs[1]);
+        close(results[0]);
+        c_direct_differential_work(runs[0], results[1], self, work, files);
+    }
+    ok = ok && child > 0;
+    for (uint32_t side = 0; side < 2u; side += 1u)
+    {
+        if (runs[side] >= 0 && (side == 0 || !ok))
+        {
+            close(runs[side]);
+        }
+        if (results[side] >= 0 && (side == 1 || !ok))
+        {
+            close(results[side]);
+        }
+    }
+    *worker = (CDirectWorker){
+        .pid = ok ? child : 0,
+        .runs = ok ? runs[1] : -1,
+        .results = ok ? results[0] : -1,
+        .run = UINT32_MAX,
+    };
+    return ok;
+}
+
+// Gives WORKER its next run, *NEXT of RUN_COUNT, or, where none is left, closes its runs, which ends it.
+static bool c_direct_differential_give(CDirectWorker* worker, uint32_t* next, uint32_t run_count)
+{
+    bool ok = true;
+    if (*next < run_count)
+    {
+        ok = write(worker->runs, next, sizeof(*next)) == (ssize_t)sizeof(*next);
+        worker->run = ok ? *next : UINT32_MAX;
+        *next += (uint32_t)ok;
+    }
+    else if (worker->runs >= 0)
+    {
+        close(worker->runs);
+        worker->runs = -1;
+    }
+    return ok;
 }
 
 // The file at PATH in memory the caller frees (*length its bytes), an empty one where there is none; null where it
@@ -6884,46 +6993,100 @@ static int c_direct_differential(int argc, char** argv)
         qsort(files, file_count, sizeof(char*), c_direct_differential_order);
     }
 
-    // Each file's two runs as children, JOBS at a time; run R is file R / 2's.
+    // Each file's two runs in JOBS workers (c_direct_differential_work), one run at a time each; run R is file R / 2's.
+    // A file's comparison follows its second run's result. A worker that ends while it runs a run gives that run its
+    // wait status, and another worker takes its place. A write to a worker that ended fails rather than stop this
+    // process (SIGPIPE ignored while the runs last).
     const uint32_t run_count = 2u * file_count;
-    pid_t* children = calloc(jobs, sizeof(pid_t));
-    uint32_t* child_run = calloc(jobs, sizeof(uint32_t));
+    jobs = jobs < run_count ? jobs : run_count;
+    CDirectWorker* workers = calloc(jobs + 1u, sizeof(CDirectWorker));
+    struct pollfd* polls = calloc(jobs + 1u, sizeof(struct pollfd));
     int* statuses = calloc(run_count + 1u, sizeof(int));
     uint8_t* ended = calloc(file_count + 1u, 1);
-    ok = ok && children != NULL && child_run != NULL && statuses != NULL && ended != NULL;
+    ok = ok && workers != NULL && polls != NULL && statuses != NULL && ended != NULL;
+    struct sigaction ignore = { .sa_handler = SIG_IGN };
+    struct sigaction pipe_action;
+    const bool ignored = sigaction(SIGPIPE, &ignore, &pipe_action) == 0;
+    ok = ok && ignored;
     uint32_t next = 0;
-    uint32_t running = 0;
+    uint32_t live = 0;
     uint32_t differ = 0;
     uint32_t direct = 0;
     uint32_t reported = 0;
-    while ((ok && next < run_count) || running > 0)
+    for (uint32_t w = 0; ok && w < jobs; w += 1u)
     {
-        for (uint32_t slot = 0; ok && slot < jobs && next < run_count; slot += 1u)
+        ok = c_direct_differential_fork(workers + w, workers, jobs, self, work, files) && c_direct_differential_give(workers + w, &next, run_count);
+        live += (uint32_t)(workers[w].pid > 0);
+    }
+    while (live > 0)
+    {
+        for (uint32_t w = 0; w < jobs; w += 1u)
         {
-            if (children[slot] == 0)
+            polls[w] = (struct pollfd){ .fd = workers[w].pid > 0 ? workers[w].results : -1, .events = POLLIN };
+        }
+        const int ready = poll(polls, jobs, -1);
+        if (ready < 0 && errno != EINTR)
+        {
+            // The workers can't be followed: each is stopped, and ends the run with its status.
+            fprintf(stderr, "test-direct: poll: %s\n", strerror(errno));
+            ok = false;
+            for (uint32_t w = 0; w < jobs; w += 1u)
             {
-                char capture[512];
-                char object[512];
-                char bails[512];
-                c_direct_differential_names(work, next, capture, object, bails, sizeof(capture));
-                const pid_t child = c_direct_differential_start(self, files[next / 2u], (next & 1u) != 0, capture, object, bails);
-                ok = child > 0;
-                children[slot] = child > 0 ? child : 0;
-                child_run[slot] = next;
-                running += (uint32_t)(child > 0);
-                next += 1u;
+                if (workers[w].pid > 0)
+                {
+                    kill(workers[w].pid, SIGKILL);
+                    waitpid(workers[w].pid, NULL, 0);
+                    workers[w].pid = 0;
+                    live -= 1u;
+                }
             }
         }
-        int status = 0;
-        const pid_t child = running > 0 ? waitpid(-1, &status, 0) : 0;
-        for (uint32_t slot = 0; child > 0 && slot < jobs; slot += 1u)
+        for (uint32_t w = 0; ready > 0 && w < jobs; w += 1u)
         {
-            if (children[slot] == child)
+            CDirectWorker* worker = workers + w;
+            uint32_t result[2] = { 0, 0 };
+            const ssize_t got = worker->pid > 0 && (polls[w].revents & (POLLIN | POLLHUP | POLLERR)) != 0 ? read(worker->results, result, sizeof(result)) : -2;
+            uint32_t run = UINT32_MAX;
+            int status = 0;
+            if (got == (ssize_t)sizeof(result))
             {
-                const uint32_t run = child_run[slot];
+                ok = ok && result[0] == worker->run;
+                run = worker->run;
+                status = (int)result[1];
+                worker->run = UINT32_MAX;
+                ok = c_direct_differential_give(worker, &next, run_count) && ok;
+            }
+            else if (got != -2)
+            {
+                // A short or failed read is no worker's result: it is stopped.
+                if (got != 0)
+                {
+                    kill(worker->pid, SIGKILL);
+                    ok = false;
+                }
+                // The worker ended: its run, if it had one, ends with the worker's status, and another worker takes the
+                // runs left.
+                int worker_status = 0;
+                const pid_t reaped = waitpid(worker->pid, &worker_status, 0);
+                ok = ok && reaped == worker->pid && got == 0;
+                run = worker->run;
+                status = worker_status;
+                close(worker->results);
+                if (worker->runs >= 0)
+                {
+                    close(worker->runs);
+                }
+                *worker = (CDirectWorker){ .runs = -1, .results = -1, .run = UINT32_MAX };
+                live -= 1u;
+                if (ok && next < run_count)
+                {
+                    ok = c_direct_differential_fork(worker, workers, jobs, self, work, files) && c_direct_differential_give(worker, &next, run_count);
+                    live += (uint32_t)(worker->pid > 0);
+                }
+            }
+            if (run != UINT32_MAX)
+            {
                 const uint32_t file = run / 2u;
-                children[slot] = 0;
-                running -= 1u;
                 statuses[run] = status;
                 ended[file] += 1u;
                 if (ended[file] == 2u)
@@ -6934,13 +7097,24 @@ static int c_direct_differential(int argc, char** argv)
                 }
             }
         }
-        if (child < 0 && errno != EINTR)
+        // Past a failure, the runs given out end and no more are given: each live worker's runs close.
+        for (uint32_t w = 0; !ok && w < jobs; w += 1u)
         {
-            fprintf(stderr, "test-direct: waitpid: %s\n", strerror(errno));
-            ok = false;
-            running = 0;
+            if (workers[w].runs >= 0)
+            {
+                close(workers[w].runs);
+                workers[w].runs = -1;
+            }
         }
+        next = ok ? next : run_count;
     }
+    if (ignored)
+    {
+        sigaction(SIGPIPE, &pipe_action, NULL);
+    }
+    ok = ok && next == run_count;
+    free(workers);
+    free(polls);
     if (made)
     {
         rmdir(work);
@@ -6964,8 +7138,6 @@ static int c_direct_differential(int argc, char** argv)
         free(files[i]);
     }
     free(files);
-    free(children);
-    free(child_run);
     free(statuses);
     free(ended);
     return ok && differ == 0 && floor_met ? 0 : 1;

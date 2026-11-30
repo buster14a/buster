@@ -601,8 +601,11 @@ fallback. The script and action come from the triggering commit through a
 sparse git checkout. The collector waits until as many candidates qualified as items are
 missing, or every candidate has published its verdict or ended, at most 25
 minutes. Only when the artifacts cannot decide does it read one optional jobs
-snapshot, within the page allowance below. Then it assigns: the qualifying candidates, by their numbers, get the
-missing items, the costliest first (`BUSTER_VECTOR_ITEMS`). One
+snapshot, within the page allowance below. Then it assigns: the qualifying candidates, the fastest CPUs first and then
+by their numbers, get the missing items, the costliest first (`BUSTER_VECTOR_ITEMS`). A candidate's verdict carries its
+CPU's speed class (`-yesK`, `vector_speed`, #2658): 1 for an EPYC 9V45 or a Xeon 6973P-C, 2 for an EPYC 9V74, 3 for any
+other. In candidate 46311997032's sanitizer pool 30 of 48 candidates qualified (7 9V45s, 14 9V74s, 8 8573Cs and an
+8370C), and by number alone the 16 items took 4 8573Cs and the 8370C while 2 9V45s and 8 9V74s went unused. One
 job decides, and it uploads the decision once, as an artifact whose name holds
 it: `-assign-LEVEL-ITEMxCANDIDATE...`. Nothing can take an item twice. It never
 waits for an item's tests. The next draw starts candidates for the items still
@@ -631,8 +634,9 @@ packs it with its identity (`hosted-product.sh pack`) and publishes it as
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, before its own
 suite. The configuration's other items build nothing. After their own setup
 (the checkout, the hosted toolchain, the detectors' proofs, the corpus) they
-wait for it (`vector-draw.sh product`, polling every 30 s and backing off as
-the draws do), in the attempt its holder last ran in (in a rerun of the failed
+wait for it (`vector-draw.sh product`, polling every 10 s, which #2658 cut
+from 30 s since the wait after the publication is on the run's longest path,
+and backing off as the draws do), in the attempt its holder last ran in (in a rerun of the failed
 jobs that didn't rerun the holder, the latest earlier attempt's: the API lists
 such a job with the rerun's number, #2276), download it by that name and
 install it by the SHA-256 the

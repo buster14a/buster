@@ -163,6 +163,13 @@ bash "$draw_script" assign 1 12 4 > "$work/log"
 [ "$(rest_calls)" -eq 1 ] && [ "$(job_calls)" -eq 0 ] && [ "$(charged assign)" -eq 1 ] || fail 'an artifact-decided collector spends only its opening quota sample'
 pass
 
+# By speed class (#2658): the fastest qualifying candidates first, then by number; a verdict without a class last.
+: > "$GITHUB_OUTPUT"
+artifacts "$p-1-probe-1-5-yes3" "$p-1-probe-1-2-no" "$p-1-probe-1-9-yes1" "$p-1-probe-1-3-yes2" "$p-1-probe-1-12-yes" "$p-1-probe-1-7-yes1"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x7-n2x9-n3x3-n4x5" ] || fail "an assignment by speed class: $(output name)"
+pass
+
 # A first draw of another size than 3 per item is refused.
 if bash "$draw_script" assign 1 6 4 > "$work/log" 2>&1; then fail 'a first draw of 6 candidates for 4 items'; fi
 grep -q 'at least 3 per item' "$work/log" || fail 'a first draw of the wrong size refused without its reason'
@@ -669,6 +676,13 @@ answer=$(output verdict)
 [ "$answer" != qualified ] || grep -qx "$(printf 'missing\tnone')" "$RUNNER_TEMP/vector-draw/record" || fail 'a qualified CPU that misses a feature'
 grep -qx "$(printf 'level\t2')" "$RUNNER_TEMP/vector-draw/record" && grep -qx "$(printf 'candidate\t5')" "$RUNNER_TEMP/vector-draw/record" || fail "the probe's draw and candidate"
 grep -qx "$(printf 'cpu\tFixture CPU 9000')" "$RUNNER_TEMP/vector-draw/record" && ! grep -q 9001 "$RUNNER_TEMP/vector-draw/record" || fail "the probe's CPU, the first model name"
+[ "$(output speed)" = 3 ] && grep -qx "$(printf 'speed\t3')" "$RUNNER_TEMP/vector-draw/record" || fail "an unranked CPU's speed class: $(output speed)"
+for model in 'AMD EPYC 9V45 96-Core Processor|1' 'Intel(R) Xeon(R) 6973P-C|1' 'AMD EPYC 9V74 80-Core Processor|2' 'INTEL(R) XEON(R) PLATINUM 8573C|3'; do
+    printf 'processor\t: 0\nmodel name\t: %s\n' "${model%|*}" > "$work/cpuinfo"
+    probe_run || fail "the probe on a ${model%|*}"
+    [ "$(output speed)" = "${model#*|}" ] || fail "the speed class of a ${model%|*}: $(output speed)"
+done
+printf 'processor\t: 0\nmodel name\t: Fixture CPU 9000\nmodel name\t: Fixture CPU 9001\n' > "$work/cpuinfo"
 [ "$(output prefix)" = vector-O3-2 ] && [ "$(output product)" = vector-product-O3-2 ] || fail "a row's probe names its attempt's records"
 [ -x "$(setting BUSTER_VECTOR_PROBE)" ] || fail 'the probe a product install runs again'
 [ "$answer" != qualified ] || grep -qx "$(printf 'avx512vbmi2\tyes')" "$RUNNER_TEMP/vector-draw/features" || fail "a qualified probe's answers"
