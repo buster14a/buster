@@ -814,8 +814,9 @@ static uint32_t tape_test_log_lines(const char* path, const char* word, bool* ha
 }
 
 #include "buster/compiler/c_tape_debug_test.c"
+#include "buster/compiler/c_paths_differential.c"
 
-int run_c_tape_tests(int argc, char** argv)
+static int run_c_tape_unit_tests(int argc, char** argv)
 {
     bool ok = true;
     bool cross_check = false;
@@ -1092,4 +1093,18 @@ int run_c_tape_tests(int argc, char** argv)
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }
     return ok ? 0 : 1;
+}
+
+int run_c_tape_tests(int argc, char** argv)
+{
+    int result = 0;
+    if (argc >= 1 && strcmp(argv[0], "--differential") == 0)
+    {
+        result = c_paths_differential("test-tape", argc - 1, argv + 1);
+    }
+    else
+    {
+        result = run_c_tape_unit_tests(argc, argv);
+    }
+    return result;
 }

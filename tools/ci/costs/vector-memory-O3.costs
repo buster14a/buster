@@ -19,6 +19,7 @@
 #: revision 6da0bc865f74ab8674a92d8aaaf059985ef4871d 4
 #: cpu 11 0.84 AMD EPYC 9V45 96-Core Processor
 #: cpu 1 0.81 Intel(R) Xeon(R) 6973P-C
+#: unmeasured Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 #: peak 61 Test the early driver feedback corpus
 #: peak 262 Test deterministic work and growth contracts [1 CPU]
 #: peak 87 Test runtime fixture roots and catalog contracts [1 CPU]
@@ -211,6 +212,7 @@
 117.4 Test the fused direct-to-object compiler [1 CPU]
 0.7 Test the tape path [1 CPU]
 104.8 Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
+87.2 Compare the tape path with the full pipeline on tests/'s and c-testsuite's C files [4 CPUs]
 18.6 Test the lanes [8 CPUs]
 21.0 Test the per-file jobs on the repository's sources, flat [8 CPUs]
 1.4 Test the link representation [8 CPUs]

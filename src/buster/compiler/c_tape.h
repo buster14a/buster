@@ -26,4 +26,9 @@ int c_tape_compile_g(const CDirectRequest* request, uint32_t window_tokens, uint
 // The path's tests (`build/compiler test-tape`).
 int run_c_tape_tests(int argc, char** argv);
 
+// The paths' differential (c_paths_differential.c): every C file under the directories ARGV names compiled with -c by the
+// full pipeline and by the paths under test, which must print what it prints; COMMAND names the command in its report.
+// `test-tape --differential` and `test-direct --differential` (#3577, #3818).
+int c_paths_differential(const char* command, int argc, char** argv);
+
 #endif
