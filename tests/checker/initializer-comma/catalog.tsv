@@ -56,3 +56,7 @@ list-inferred-prior-bound.c	1	1	0	a rejected list preserves the complete bound o
 list-inferred-corrected.c	0	1	1	a corrected element still contributes to the inferred array bound
 list-inferred-statement.c	0	1	0	an earlier statement's error preserves its statement expression's value and the inferred bound
 list-inferred-valid.c	0	0	0	an accepted designated list completes the array
+static-comma-nonconstant.c	6	3	0	nonconstant file-scope comma initializers diagnose before their queued warnings
+static-comma-boundaries.c	7	3	0	parentheses and designators retain the enclosing declarator's diagnostic boundary
+static-comma-macro.c	3	2	3	macro-expanded comma initializers keep diagnostic order and expansion notes
+static-comma-constant.c	1	0	0	accepted file-scope comma initializers retain their usual warning policy

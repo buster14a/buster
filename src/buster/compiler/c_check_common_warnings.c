@@ -1102,13 +1102,9 @@ static void check_common_queue(const Parser* parser, Preprocessor* pp, const PPD
     }
 }
 
-// An unused result's, queued as its statement's full expression, holding `node` up `parents`, completes (#2252).
-static void check_common_report_unused(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, const uint32_t* parents,
-                                       uint32_t node, uint32_t id, const char* message, const CheckCommonNote* notes, uint32_t note_count,
-                                       Arena* scratch)
+// The discarded binary result highlights its two operands on either side of the operator's caret.
+static void check_common_unused_binary_ranges(const Parser* parser, Preprocessor* pp, const CheckGraph* graph, uint32_t node)
 {
-    const PPDiagnosticRecord* previous = pp->diagnostic_last;
-    const CheckGraph* graph = &input->graph;
     const CheckOp op = node < graph->count ? graph->ops[node] : CHECK_OP_COUNT;
     if (op >= CHECK_OP_ADD && op <= CHECK_OP_LOGICAL_OR)
     {
@@ -1123,6 +1119,15 @@ static void check_common_report_unused(const Parser* parser, Preprocessor* pp, c
             check_semantic_range(parser, pp, graph->tokens[right], true);
         }
     }
+}
+
+// An unused result's, queued as its statement's full expression, holding `node` up `parents`, completes (#2252).
+static void check_common_report_unused(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, const uint32_t* parents,
+                                       uint32_t node, uint32_t id, const char* message, const CheckCommonNote* notes, uint32_t note_count,
+                                       Arena* scratch)
+{
+    const PPDiagnosticRecord* previous = pp->diagnostic_last;
+    check_common_unused_binary_ranges(parser, pp, &input->graph, node);
     check_common_report_evaluated(parser, pp, input, token, check_common_function_boundary(parser, token), PP_DIAGNOSTIC_DEFERRED, id, false,
                                   message, notes, note_count, scratch);
     pp_diagnostic_ranges_clear(pp);
@@ -1133,12 +1138,16 @@ static void check_common_report_unused(const Parser* parser, Preprocessor* pp, c
 // DiagRuntimeBehavior queues it to the declarator's end, as it does a folded shift count's, in the order they are built
 // (#1943, check_driver_file_initializer_end): both are published there, ordered by their nodes' ends (`comma`'s), so
 // that a shift its operands hold comes first.
-static void check_common_report_comma_left(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, uint32_t comma,
+static void check_common_report_comma_left(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, uint32_t comma, uint32_t left,
                                            Arena* scratch)
 {
     const uint32_t boundary = check_common_function_boundary(parser, token);
     const uint32_t declarator = boundary == token ? check_driver_file_initializer_end(parser, input, token) : BUSTER_CHECK_NONE;
     const PPDiagnosticRecord* previous = pp->diagnostic_last;
+    if (declarator != BUSTER_CHECK_NONE)
+    {
+        check_common_unused_binary_ranges(parser, pp, &input->graph, left);
+    }
     // A left operand a macro's argument gives keeps that macro's note, as clang shows it (Preprocessor.diagnostic_spans).
     const bool spans = pp->diagnostic_spans;
     pp->diagnostic_spans = true;
@@ -1146,9 +1155,13 @@ static void check_common_report_comma_left(const Parser* parser, Preprocessor* p
                                   declarator != BUSTER_CHECK_NONE ? PP_DIAGNOSTIC_RUNTIME : PP_DIAGNOSTIC_DEFERRED, CHECK_WARNING_ID_UNUSED_VALUE, false,
                                   "left operand of comma operator has no effect", NULL, 0, scratch);
     pp->diagnostic_spans = spans;
-    if (declarator != BUSTER_CHECK_NONE && comma < input->graph.count && input->graph.source_positions != NULL)
+    if (declarator != BUSTER_CHECK_NONE)
     {
-        pp_diagnostic_suborder(pp, previous, (uint64_t)input->graph.source_positions[comma] + 1);
+        pp_diagnostic_ranges_clear(pp);
+        if (comma < input->graph.count && input->graph.source_positions != NULL)
+        {
+            pp_diagnostic_suborder(pp, previous, (uint64_t)input->graph.source_positions[comma] + 1);
+        }
     }
     check_common_queue(parser, pp, previous, &input->graph, NULL, comma, false);
 }
@@ -5579,13 +5592,13 @@ static void check_common_comma_marker(CheckCommonEmission* emission, uint32_t no
                 }
                 else
                 {
-                    check_common_report_comma_left(parser, pp, input, cast != BUSTER_CHECK_NONE ? cast : report, node, scratch);
+                    check_common_report_comma_left(parser, pp, input, cast != BUSTER_CHECK_NONE ? cast : report, node, left_result, scratch);
                 }
             }
         }
         else
         {
-            check_common_report_comma_left(parser, pp, input, report, node, scratch);
+            check_common_report_comma_left(parser, pp, input, report, node, left_result, scratch);
         }
     }
 }

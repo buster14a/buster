@@ -1094,9 +1094,8 @@ static uint32_t check_driver_after_corrections(const Parser* parser, const Prepr
 // brace. Required constant evaluation diagnoses immediately instead. Follow only proven parser parents for a
 // sparse warning; no clean unit acquires a token-wide completion column.
 // The end of the file-scope declarator initializer `token` is in (#1447), or BUSTER_CHECK_NONE: the parse tree's climb
-// reaches the declarator's `=` from its right, past a brace initializer's `}` or a scalar one's root, whose graph node's
-// end it is, outside a function body and an enumeration (whose values clang evaluates as constants, warning of no count).
-// An assignment's `=` shares the role; outside a function, one is only in an unevaluated operand, which warns of none.
+// reaches the outermost `=` from its right, past a brace initializer's `}` or a scalar one's root, outside a function body
+// and an enumeration. Inner assignments and designators may have their own `=` before the enclosing declarator's.
 static uint32_t check_driver_file_initializer_end(const Parser* parser, const CheckInput* input, uint32_t token)
 {
     uint32_t end = BUSTER_CHECK_NONE;
@@ -1109,7 +1108,7 @@ static uint32_t check_driver_file_initializer_end(const Parser* parser, const Ch
         outside = role != PARSE_ROLE_CLOSE_BODY && role != PARSE_ROLE_CLOSE_ENUM && role != PARSE_ROLE_OPEN_BODY;
         const uint32_t parent = parser->tree.parents[at];
         const bool top = parent >= parser->tokens.count || parent == at;
-        if (child == BUSTER_CHECK_NONE && !top && at > parent && parser->tokens.kinds[parent] == PARSE_KIND_EQUAL)
+        if (!top && at > parent && parser->tokens.kinds[parent] == PARSE_KIND_EQUAL)
         {
             child = at;
         }
@@ -1118,7 +1117,10 @@ static uint32_t check_driver_file_initializer_end(const Parser* parser, const Ch
     if (outside && child != BUSTER_CHECK_NONE)
     {
         const uint32_t node = child < input->token_count && input->token_nodes != NULL ? input->token_nodes[child] : BUSTER_CHECK_NONE;
-        end = parser->tree.roles[child] == PARSE_ROLE_CLOSE_INITIALIZER ? child + 1u :
+        const uint8_t role = parser->tree.roles[child];
+        // A parenthesized expression's closing token has no node of its own. Its operand's node ends before the
+        // parentheses, while an initializer's queued diagnostics belong after the whole expression.
+        end = role == PARSE_ROLE_CLOSE_INITIALIZER || role == PARSE_ROLE_CLOSE_GROUP ? child + 1u :
               node < input->graph.count && input->graph.source_positions != NULL && input->graph.source_positions[node] <= parser->tokens.count ?
               input->graph.source_positions[node] : BUSTER_CHECK_NONE;
     }
@@ -5907,7 +5909,18 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         else if (!dropped)
                         {
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
+                            const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
+                            const bool highlight_count = phase == PP_DIAGNOSTIC_RUNTIME && count_shift && node < input->graph.count &&
+                                                         input->graph.operand1[node] < input->graph.count;
+                            if (highlight_count)
+                            {
+                                check_semantic_range(parser, pp, input->graph.tokens[input->graph.operand1[node]], true);
+                            }
                             pp_diagnose_output_phase(pp, pp_severity, parse_source_index(&parser->tokens, located), publication, phase, "%s%s", message, suffix);
+                            if (highlight_count)
+                            {
+                                pp_diagnostic_ranges_clear(pp);
+                            }
                             // A file-scope declarator's queue keeps the order clang builds its expressions in, the shift
                             // before a comma that holds it (#1943, check_common_report_comma_left): by its node's end.
                             if (phase == PP_DIAGNOSTIC_RUNTIME && node < input->graph.count && input->graph.source_positions != NULL)
