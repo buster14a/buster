@@ -31,6 +31,9 @@ typedef enum IrOptimizeTextPass
     IR_OPTIMIZE_TEXT_GVN_PRESSURE,
     // SCCP, the identities and DCE, as the C driver's Tier 1 runs them (#3424).
     IR_OPTIMIZE_TEXT_IDENTITIES,
+    // SCCP, the identities, value numbering with memory and DCE (#2826): an address's chain reads each operand through
+    // the identities' forwards.
+    IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES,
 } IrOptimizeTextPass;
 
 typedef struct IrOptimizeTextFixture IrOptimizeTextFixture;
@@ -64,6 +67,8 @@ static const IrOptimizeTextFixture ir_optimize_text_fixtures[] = {
     { .name = "memory-volatile", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
     { .name = "memory-symbols", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
     { .name = "memory-stored", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
+    { .name = "memory-identities", .pass = IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES, .effects = true },
+    { .name = "memory-unreachable", .pass = IR_OPTIMIZE_TEXT_MEMORY, .effects = true },
     { .name = "unroll-loops", .pass = IR_OPTIMIZE_TEXT_UNROLL, .effects = true },
     { .name = "sroa-widen", .pass = IR_OPTIMIZE_TEXT_SROA_WIDEN, .effects = false },
     // #2719: free values stay at their users unless a moving value reads them, a truth value stays, a costly value
@@ -198,11 +203,13 @@ static IrCheck ir_optimize_text_transform(const IrOptimizeTextFixture* fixture, 
                          fixture->pass == IR_OPTIMIZE_TEXT_CFG ? BUSTER_IR_OPTIMIZE_CFG :
                          fixture->pass == IR_OPTIMIZE_TEXT_MEMORY ? BUSTER_IR_OPTIMIZE_MEMORY | BUSTER_IR_OPTIMIZE_DCE :
                          fixture->pass == IR_OPTIMIZE_TEXT_IDENTITIES ? BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_IDENTITY | BUSTER_IR_OPTIMIZE_DCE :
+                         fixture->pass == IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES ? BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_IDENTITY | BUSTER_IR_OPTIMIZE_MEMORY | BUSTER_IR_OPTIMIZE_DCE :
                                                                  BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG;
         IrOptimizeResult pass = { 0 };
         check = ir_optimize(input, output, scratch, options, &pass);
         result = pass.function;
-        changed = fixture->pass == IR_OPTIMIZE_TEXT_MEMORY ? pass.forwarded_loads : (uint64_t)pass.folded + pass.removed_instructions + pass.removed_blocks;
+        changed = fixture->pass == IR_OPTIMIZE_TEXT_MEMORY || fixture->pass == IR_OPTIMIZE_TEXT_MEMORY_IDENTITIES ? pass.forwarded_loads :
+                                                                                                                   (uint64_t)pass.folded + pass.removed_instructions + pass.removed_blocks;
     }
     *function = result;
     *change = changed;

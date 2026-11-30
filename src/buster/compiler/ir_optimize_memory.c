@@ -11,7 +11,7 @@
 //
 // An access's address is a root value, an optional index value and its scale, and a constant offset, read through the
 // copies, conversions between pointers and 64-bit integers, constant additions and IR_ADDRESS nodes that make it
-// (ir_memory_step). Its family is (root, index, scale) and its key the family, the offset and the type. A slot's
+// (ir_memory_address). Its family is (root, index, scale) and its key the family, the offset and the type. A slot's
 // addresses take the slot's first IR_STACK_ADDR as their root. Two accesses of one key read and write the same bytes.
 // Two keys of one family whose bytes don't meet are apart: a store to one doesn't change the other. Every other pair may
 // meet, under -fno-strict-aliasing, but for a private slot: one whose address is used only as loads' and stores'
@@ -193,46 +193,65 @@ static uint32_t ir_memory_bytes(uint32_t type)
 
 // Instruction i's kind, refined by its flags (an observable load or store is a write) and types (a conversion of
 
-// The events of each reachable block in instruction order, with their kinds, and the reachable IR_STACK_ADDRs: one pass
-// over each block's operations, 16 at a time, by the kinds' table, compressed into the lists (`stack_addrs`, its count
-// in `stack_addr_count`). An observable load or store is a write. Each block's first event is the count before it.
-static void ir_memory_scan(IrMemoryWork* m, uint32_t* stack_addrs, uint32_t* stack_addr_count)
+// The events of the reachable blocks in instruction order, with their kinds, and the reachable IR_STACK_ADDRs: one pass
+// over the function's operations, 64 at a time, by the kinds' table, compressed into the lists (`stack_addrs`, its count
+// in `stack_addr_count`); `excluded` (a bit per operation, or null where every block is reachable) leaves out the
+// unreachable blocks'. An observable load or store is a write. Each chunk's events (`chunk_events`) and the count before
+// it (`chunk_first`) give each block's first event: the count before its first operation. The loads and the accesses
+// among the events are counted as they go (*loads, *accesses).
+static __attribute__((noinline)) void ir_memory_scan(IrMemoryWork* m, const uint64_t* excluded, uint64_t* chunk_events, uint32_t* chunk_first, uint32_t* stack_addrs, uint32_t* stack_addr_count,
+                           uint32_t* loads, uint32_t* accesses)
 {
     const IrOptimizeWork* work = m->ir;
     const IrFunction* f = work->function;
+    const uint32_t n = f->instruction_count;
     const __m512i low = _mm512_loadu_si512(ir_memory_kinds);
     const __m512i high = _mm512_loadu_si512(ir_memory_kinds + 64);
     const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     uint32_t count = 0;
     uint32_t slots = 0;
+    uint32_t load_count = 0;
+    uint32_t access_count = 0;
+    for (uint32_t first = 0; first < n; first += 64)
+    {
+        const uint32_t length = n - first < 64 ? n - first : 64;
+        const __mmask64 valid = (length == 64 ? ~UINT64_C(0) : (UINT64_C(1) << length) - 1) & ~(excluded != 0 ? excluded[first / 64] : 0);
+        const __m512i op = _mm512_maskz_loadu_epi8(valid, f->op + first);
+        __m512i kind = _mm512_permutex2var_epi8(low, op, high);
+        const __m512i flags = _mm512_maskz_loadu_epi8(valid, f->flags + first);
+        const __mmask64 load = valid & _mm512_cmpeq_epi8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_LOAD));
+        const __mmask64 access = load | (valid & _mm512_cmpeq_epi8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_STORE)));
+        const __mmask64 observable = access & _mm512_test_epi8_mask(flags, _mm512_set1_epi8((char)BUSTER_IR_OBSERVABLE));
+        kind = _mm512_mask_mov_epi8(kind, observable, _mm512_set1_epi8(BUSTER_IR_MEMORY_WRITE));
+        const __mmask64 event = valid & _mm512_cmpge_epu8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_LOAD)) & _mm512_cmple_epu8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_LIFETIME));
+        const __mmask64 slot = valid & _mm512_cmpeq_epi8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_SLOT));
+        chunk_events[first / 64] = event;
+        chunk_first[first / 64] = count;
+        _mm512_storeu_si512(m->kinds + count, _mm512_maskz_compress_epi8(event, kind));
+        for (uint32_t quarter = 0; quarter < 4; quarter += 1)
+        {
+            const __mmask16 part = (__mmask16)(event >> (16 * quarter));
+            const __mmask16 slot_part = (__mmask16)(slot >> (16 * quarter));
+            const __m512i index = _mm512_add_epi32(_mm512_set1_epi32((int)(first + 16 * quarter)), lanes);
+            _mm512_storeu_si512(m->events + count, _mm512_maskz_compress_epi32(part, index));
+            count += (uint32_t)__builtin_popcount(part);
+            _mm512_storeu_si512(stack_addrs + slots, _mm512_maskz_compress_epi32(slot_part, index));
+            slots += (uint32_t)__builtin_popcount(slot_part);
+        }
+        load_count += (uint32_t)__builtin_popcountll(load & ~observable);
+        access_count += (uint32_t)__builtin_popcountll(access & ~observable);
+    }
     for (uint32_t b = 0; b < f->block_count; b += 1)
     {
-        m->event_first[b] = count;
         const uint32_t start = f->block_offsets[b];
-        const uint32_t end = work->dominators.rpo_index[b] != BUSTER_DOMINATOR_NONE ? f->block_offsets[(uint64_t)b + 1] : start;
-        for (uint32_t first = start; first < end; first += 16)
-        {
-            const uint32_t chunk = end - first < 16 ? end - first : 16;
-            const __mmask16 valid = (__mmask16)((UINT32_C(1) << chunk) - 1);
-            const __m128i op = _mm_maskz_loadu_epi8(valid, f->op + first);
-            __m128i kind = _mm512_castsi512_si128(_mm512_permutex2var_epi8(low, _mm512_zextsi128_si512(op), high));
-            const __m128i flags = _mm_maskz_loadu_epi8(valid, f->flags + first);
-            const __mmask16 access = valid & (_mm_cmpeq_epi8_mask(kind, _mm_set1_epi8(BUSTER_IR_MEMORY_LOAD)) | _mm_cmpeq_epi8_mask(kind, _mm_set1_epi8(BUSTER_IR_MEMORY_STORE)));
-            const __mmask16 observable = access & _mm_test_epi8_mask(flags, _mm_set1_epi8((char)BUSTER_IR_OBSERVABLE));
-            kind = _mm_mask_mov_epi8(kind, observable, _mm_set1_epi8(BUSTER_IR_MEMORY_WRITE));
-            const __mmask16 event = valid & _mm_cmpge_epu8_mask(kind, _mm_set1_epi8(BUSTER_IR_MEMORY_LOAD)) & _mm_cmple_epu8_mask(kind, _mm_set1_epi8(BUSTER_IR_MEMORY_LIFETIME));
-            const __mmask16 slot = valid & _mm_cmpeq_epi8_mask(kind, _mm_set1_epi8(BUSTER_IR_MEMORY_SLOT));
-            const __m512i index = _mm512_add_epi32(_mm512_set1_epi32((int)first), lanes);
-            _mm512_mask_compressstoreu_epi32(m->events + count, event, index);
-            _mm_mask_compressstoreu_epi8(m->kinds + count, event, kind);
-            count += (uint32_t)__builtin_popcount(event);
-            _mm512_mask_compressstoreu_epi32(stack_addrs + slots, slot, index);
-            slots += (uint32_t)__builtin_popcount(slot);
-        }
+        const uint64_t below = (UINT64_C(1) << (start % 64)) - 1;
+        m->event_first[b] = start < n ? chunk_first[start / 64] + (uint32_t)__builtin_popcountll(chunk_events[start / 64] & below) : count;
     }
     m->event_first[f->block_count] = count;
     m->event_count = count;
     *stack_addr_count = slots;
+    *loads = load_count;
+    *accesses = access_count;
 }
 
 // The operand position (0 a, 1 b) an address is read through from instruction i, or BUSTER_IR_NONE for none: a pointer's
@@ -272,7 +291,7 @@ static uint32_t ir_memory_followed(const IrOptimizeWork* work, uint32_t i)
 // the operand a further address is read through, which is then followed too. Any other reachable use (a call's argument,
 // a stored value, a phi, a comparison, an observable access) makes the slot escape. `stack` holds the walk's values. The
 // values derived from slots are few: the walk reads their uses, not every instruction.
-static void ir_memory_slots(IrMemoryWork* m, const uint32_t* stack_addrs, uint32_t count, uint32_t* stack)
+static __attribute__((noinline)) void ir_memory_slots(IrMemoryWork* m, const uint32_t* stack_addrs, uint32_t count, uint32_t* stack)
 {
     const IrOptimizeWork* work = m->ir;
     const IrFunction* f = work->function;
@@ -316,55 +335,88 @@ static void ir_memory_slots(IrMemoryWork* m, const uint32_t* stack_addrs, uint32
     }
 }
 
-// One step of an address toward its root, from its current value (state->root): through a conversion, an IR_ADDRESS (its
-// displacement and its constant index's product into the offset, or its index as the address's first), or an addition
-// or subtraction of a constant. Returns false where the current value is the root: no such step, a second index, or an
-// offset past int64_t's range.
-static bool ir_memory_step(const IrOptimizeWork* work, IrMemoryAddress* state)
+// An address's root, index, scale and offset (IrMemoryAddress) from `value`, by steps toward its root from its current
+// value: through a conversion (ir_memory_followed's), an IR_ADDRESS (its displacement and its constant index's product
+// into the offset, or its index as the address's first), or an addition or subtraction of a constant. The value where
+// no step goes on is the root: no such step, a second index, or an offset past int64_t's range. Each step reads the
+// current value's operation, type and first operand at once, and that operand's forward, which every step but an
+// addition's of a constant left operand moves to, so a step's dependent loads are the operand and its forward (#2826:
+// one that chose its operand by the operation first waited on five); the operation then says whether it moves, and
+// what it adds to the offset or the index.
+static IrMemoryAddress ir_memory_address(const IrOptimizeWork* work, uint32_t value)
 {
     const IrFunction* f = work->function;
-    const uint32_t v = state->root;
-    const uint32_t op = f->op[v];
-    const uint32_t position = ir_memory_followed(work, v);
-    bool moved = false;
-    int64_t sum = state->offset;
-    if (op == IR_ADDRESS)
+    const uint32_t n = f->instruction_count;
+    const uint8_t* const ops = f->op;
+    const uint8_t* const types = f->type;
+    const uint32_t* const as = f->a;
+    const uint32_t* const bs = f->b;
+    const uint32_t* const forward = work->forward;
+    const uint8_t* const states = work->states;
+    const IrConstant* const values = work->values;
+    IrMemoryAddress state = { .root = ir_optimize_forwarded(work, value), .index = BUSTER_IR_NONE };
+    bool moved = true;
+    while (moved)
     {
-        const IrAddress address = f->addresses[f->c[v]];
-        const uint32_t b = f->b[v];
-        int64_t product = 0;
-        if (b == BUSTER_IR_NONE)
+        const uint32_t v = state.root;
+        const uint32_t op = ops[v];
+        const uint32_t type = types[v];
+        const uint32_t a = as[v];
+        // The first operand's forward, read before the operation decides (an operand past the values is no value).
+        const uint32_t through = forward != 0 && a < n ? forward[a] : BUSTER_IR_NONE;
+        uint32_t next = through != BUSTER_IR_NONE ? through : a;
+        const bool wide = type == IR_PTR || type == IR_I64;
+        int64_t sum = state.offset;
+        moved = false;
+        if (op == IR_INTTOPTR)
         {
-            moved = !__builtin_add_overflow(state->offset, address.offset, &sum);
+            moved = wide && types[a] == IR_I64;
         }
-        else if (work->states[b] == IROPT_CONSTANT && f->type[b] == IR_I64)
+        else if (op == IR_PTRTOINT || op == IR_COPY || op == IR_BITCAST)
         {
-            moved = !__builtin_mul_overflow((int64_t)work->values[b].low, (int64_t)address.scale, &product) && !__builtin_add_overflow(state->offset, address.offset, &sum) &&
-                    !__builtin_add_overflow(sum, product, &sum);
+            moved = wide;
         }
-        else if (state->index == BUSTER_IR_NONE)
+        else if (op == IR_ADDRESS)
         {
-            moved = !__builtin_add_overflow(state->offset, address.offset, &sum);
-            state->index = moved ? ir_optimize_forwarded(work, b) : state->index;
-            state->scale = moved ? address.scale : state->scale;
+            const IrAddress address = f->addresses[f->c[v]];
+            const uint32_t b = bs[v];
+            int64_t product = 0;
+            if (b == BUSTER_IR_NONE)
+            {
+                moved = !__builtin_add_overflow(state.offset, address.offset, &sum);
+            }
+            else if (states[b] == IROPT_CONSTANT && types[b] == IR_I64)
+            {
+                moved = !__builtin_mul_overflow((int64_t)values[b].low, (int64_t)address.scale, &product) && !__builtin_add_overflow(state.offset, address.offset, &sum) &&
+                        !__builtin_add_overflow(sum, product, &sum);
+            }
+            else if (state.index == BUSTER_IR_NONE)
+            {
+                moved = !__builtin_add_overflow(state.offset, address.offset, &sum);
+                state.index = moved ? ir_optimize_forwarded(work, b) : state.index;
+                state.scale = moved ? address.scale : state.scale;
+            }
+        }
+        else if ((op == IR_ADD || op == IR_SUB) && type == IR_I64)
+        {
+            const uint32_t b = bs[v];
+            const bool b_constant = states[b] == IROPT_CONSTANT && types[b] == IR_I64;
+            const bool a_constant = states[a] == IROPT_CONSTANT && types[a] == IR_I64;
+            const bool left = !b_constant && op == IR_ADD && a_constant;
+            const int64_t constant = (int64_t)values[b_constant ? b : a].low;
+            if (b_constant || left)
+            {
+                moved = op == IR_ADD ? !__builtin_add_overflow(state.offset, constant, &sum) : !__builtin_sub_overflow(state.offset, constant, &sum);
+                next = left ? ir_optimize_forwarded(work, b) : next;
+            }
+        }
+        if (moved)
+        {
+            state.offset = sum;
+            state.root = next;
         }
     }
-    else if (position != BUSTER_IR_NONE && (op == IR_ADD || op == IR_SUB))
-    {
-        const uint32_t other = position == 0 ? f->b[v] : f->a[v];
-        const int64_t constant = (int64_t)work->values[other].low;
-        moved = op == IR_ADD ? !__builtin_add_overflow(state->offset, constant, &sum) : !__builtin_sub_overflow(state->offset, constant, &sum);
-    }
-    else
-    {
-        moved = position != BUSTER_IR_NONE;
-    }
-    if (moved)
-    {
-        state->offset = sum;
-        state->root = ir_optimize_forwarded(work, op == IR_ADDRESS || position == 0 ? f->a[v] : f->b[v]);
-    }
-    return moved;
+    return state;
 }
 
 static uint64_t ir_memory_mix(uint64_t hash, uint64_t value)
@@ -451,7 +503,7 @@ static void ir_memory_sort_family(const IrMemoryWork* m, uint32_t* keys, uint32_
 // sort, in key order), each family's by offset and end, then a sweep of each with the furthest end so far and its key.
 // A key that starts before that end meets that key, and so does every earlier key whose end is past its start, which
 // then meets that key too and is marked already.
-static bool ir_memory_overlaps(IrMemoryWork* m, Arena* scratch)
+static __attribute__((noinline)) bool ir_memory_overlaps(IrMemoryWork* m, Arena* scratch)
 {
     bool ok = true;
     const uint32_t count = m->key_count;
@@ -499,7 +551,7 @@ static bool ir_memory_overlaps(IrMemoryWork* m, Arena* scratch)
 }
 
 // Each event's record and flags, and each block's writes. A write's class is general memory's, or a lifetime marker's slot's
-// where it is private. An access's address goes by its chain of steps to its root (ir_memory_step); a slot's first
+// where it is private. An access's address goes by its chain of steps to its root (ir_memory_address); a slot's first
 // IR_STACK_ADDR stands for each of its addresses and a symbol's first address (in access order) for each of its, so a
 // global stored and read again through two symbol_addrs (the lowering makes one at each use) is one family. Its family
 // and key are numbered in access order by open-addressed tables of `mask` + 1 buckets (`heads` for families, `key_heads`
@@ -507,7 +559,7 @@ static bool ir_memory_overlaps(IrMemoryWork* m, Arena* scratch)
 // overlapped, while the family has at most BUSTER_IR_MEMORY_FAMILY_SCAN keys; past that, `crowded` asks for
 // ir_memory_overlaps' sort. A volatile slot's access is a write. Returns the accesses; `narrowed` says whether a byte or
 // word load may take a wider store's extension (BUSTER_IR_MEMORY_EVENT_NARROW).
-static uint32_t ir_memory_keys(IrMemoryWork* m, uint32_t* heads, uint32_t* key_heads, uint32_t* symbols, uint64_t mask, bool* narrowed, bool* crowded)
+static __attribute__((noinline)) uint32_t ir_memory_keys(IrMemoryWork* m, uint32_t* heads, uint32_t* key_heads, uint32_t* symbols, uint64_t mask, bool* narrowed, bool* crowded)
 {
     IrOptimizeWork* work = m->ir;
     const IrFunction* f = work->function;
@@ -537,10 +589,7 @@ static uint32_t ir_memory_keys(IrMemoryWork* m, uint32_t* heads, uint32_t* key_h
             }
             else if (kind != BUSTER_IR_MEMORY_WRITE)
             {
-                IrMemoryAddress state = { .root = ir_optimize_forwarded(work, f->a[i]), .index = BUSTER_IR_NONE };
-                while (ir_memory_step(work, &state))
-                {
-                }
+                const IrMemoryAddress state = ir_memory_address(work, f->a[i]);
                 uint32_t root = state.root;
                 const uint32_t slot = f->op[root] == IR_STACK_ADDR ? f->a[root] : BUSTER_IR_NONE;
                 if (slot == BUSTER_IR_NONE || m->slot_volatile[slot] == 0)
@@ -651,9 +700,10 @@ static uint32_t ir_memory_keys(IrMemoryWork* m, uint32_t* heads, uint32_t* key_h
 // predecessor than D (`joins`, in reverse postorder) until it holds; a block whose only predecessor is D is clear.
 // A path's last barrier (a dirty block or a non-clear entry) replaces the walk from every predecessor up to D. The
 // barrier's RPO rank must not exceed D's: D's own writes are already in the inherited state. Each sweep updates these
-// summaries after the block's clear bits, with its idom already visited. A back edge may read the previous sweep's
-// summary, which can only delay losing a clear bit. Once no bit changes, all summaries and equations agree.
-static bool ir_memory_clear(IrMemoryWork* m, Arena* scratch)
+// summaries after the block's clear bits, with its idom already visited. The first reads a back edge's predecessor as
+// clear, the fixed point's start, and solves an acyclic function alone; a later sweep's back edge reads the previous
+// sweep's summary, which can only delay losing a clear bit. Once no bit changes, all summaries and equations agree.
+static __attribute__((noinline)) bool ir_memory_clear(IrMemoryWork* m, Arena* scratch)
 {
     const IrOptimizeWork* work = m->ir;
     const Dominators* d = &work->dominators;
@@ -675,31 +725,40 @@ static bool ir_memory_clear(IrMemoryWork* m, Arena* scratch)
         memset(clear, 3, blocks);
         barriers[rpo[0]] = (IrMemoryBarrier){ 0 };
     }
-    // Without a back edge into a join, reverse postorder has every block a join's equation reads before it: one pass.
+    // The first sweep, in reverse postorder: a join's equation reads its predecessors before it, a back edge's (one of
+    // the same or a later rank) as clear, the greatest fixed point's start. Without a back edge that is the solution.
     bool cyclic = false;
     for (uint32_t r = 1; ok && r < reachable; r += 1)
     {
         const uint32_t block = rpo[r];
         const uint32_t idom = idoms[block];
-        const IrMemoryBarrier parent = barriers[idom];
-        barriers[block] = (IrMemoryBarrier){
-            .general = (dirty[block] & 1u) != 0 ? r : parent.general,
-            .slots = (dirty[block] & 2u) != 0 ? r : parent.slots,
-        };
-        bool join = false;
+        const uint32_t limit = ranks[idom];
         const uint32_t end = offsets[(uint64_t)block + 1];
+        bool join = false;
+        uint8_t value = 3;
         for (uint32_t edge = offsets[block]; edge < end; edge += 1)
         {
             const uint32_t predecessor = predecessors[edge];
             const uint32_t rank = ranks[predecessor];
-            const bool live = rank != BUSTER_DOMINATOR_NONE;
-            join = join || (predecessor != idom && live);
-            cyclic = cyclic || (live && rank >= r);
+            const bool other = rank != BUSTER_DOMINATOR_NONE && predecessor != idom;
+            const bool back = other && rank >= r;
+            join = join || other;
+            cyclic = cyclic || back;
+            const IrMemoryBarrier barrier = other && !back ? barriers[predecessor] : (IrMemoryBarrier){ 0 };
+            value &= (uint8_t)((barrier.general <= limit ? 1u : 0u) | (barrier.slots <= limit ? 2u : 0u));
         }
         joins[join_count] = r;
         join_count += join;
+        clear[block] = value;
+        const uint8_t blocked = (uint8_t)(dirty[block] | (uint8_t)~value);
+        const IrMemoryBarrier parent = barriers[idom];
+        barriers[block] = (IrMemoryBarrier){
+            .general = (blocked & 1u) != 0 ? r : parent.general,
+            .slots = (blocked & 2u) != 0 ? r : parent.slots,
+        };
     }
-    bool changed = ok && join_count != 0;
+    // With a back edge, sweeps that read every predecessor's last barrier until no clear bit changes.
+    bool changed = ok && cyclic && join_count != 0;
     while (changed)
     {
         changed = false;
@@ -722,7 +781,7 @@ static bool ir_memory_clear(IrMemoryWork* m, Arena* scratch)
                         value &= (uint8_t)((barrier.general <= limit ? 1u : 0u) | (barrier.slots <= limit ? 2u : 0u));
                     }
                 }
-                changed = changed || (cyclic && value != clear[block]);
+                changed = changed || value != clear[block];
                 clear[block] = value;
                 k += 1;
             }
@@ -766,7 +825,7 @@ static uint32_t ir_memory_narrow(const IrOptimizeWork* work, uint32_t load, uint
 // an entry or a count. A store's one undo record restores its entry and subtracts its two count increments; epochs belong to
 // the frame. The root and its final-child chain need no undo: after their subtrees no sibling or ancestor needs the old
 // state. Earlier children, and all descendants of a restoring frame, still restore it. Returns the loads forwarded.
-static uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t* class_counts, uint32_t* family_counts, IrMemoryUndo* undo, IrMemoryFrame* frames)
+static __attribute__((noinline)) uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t* class_counts, uint32_t* family_counts, IrMemoryUndo* undo, IrMemoryFrame* frames)
 {
     IrOptimizeWork* work = m->ir;
     const IrFunction* f = work->function;
@@ -913,27 +972,30 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
     }
     const uint64_t mark = scratch->length;
     IrMemoryWork m = { .ir = work };
-    // The compressing stores write their counts alone; the masked loads of the kinds read within their room.
+    // The compressed lists are stored 64 bytes at a time past their counts: room for a whole vector past the last.
     m.events = ir_memory_push(scratch, (uint64_t)n + 16, sizeof(uint32_t), &ok);
     m.kinds = ir_memory_push(scratch, (uint64_t)n + 64, sizeof(uint8_t), &ok);
     m.event_first = ir_memory_push(scratch, (uint64_t)f->block_count + 1, sizeof(uint32_t), &ok);
     uint32_t* stack_addrs = ir_memory_push(scratch, (uint64_t)n + 16, sizeof(uint32_t), &ok);
-    uint32_t stack_addr_count = 0;
-    if (ok)
+    const uint64_t chunks = ((uint64_t)n + 63) / 64;
+    uint64_t* chunk_events = ir_memory_push(scratch, chunks, sizeof(uint64_t), &ok);
+    uint32_t* chunk_first = ir_memory_push(scratch, chunks, sizeof(uint32_t), &ok);
+    // The unreachable blocks' operations, a bit each, where a block is unreachable.
+    uint64_t* excluded = work->dominators.reachable_count < f->block_count ? ir_allocate(scratch, chunks, sizeof(uint64_t), &ok) : 0;
+    for (uint32_t b = 0; ok && excluded != 0 && b < f->block_count; b += 1)
     {
-        ir_memory_scan(&m, stack_addrs, &stack_addr_count);
+        for (uint32_t i = f->block_offsets[b]; work->dominators.rpo_index[b] == BUSTER_DOMINATOR_NONE && i < f->block_offsets[(uint64_t)b + 1]; i += 1)
+        {
+            excluded[i / 64] |= UINT64_C(1) << (i % 64);
+        }
     }
-    // The loads and the accesses among the events, 64 kinds at a time: without a load and a second access nothing forwards.
+    uint32_t stack_addr_count = 0;
+    // The loads and the accesses among the events: without a load and a second access nothing forwards.
     uint32_t loads = 0;
     uint32_t accesses = 0;
-    for (uint32_t first = 0; ok && first < m.event_count; first += 64)
+    if (ok)
     {
-        const uint32_t chunk = m.event_count - first < 64 ? m.event_count - first : 64;
-        const __mmask64 valid = chunk == 64 ? ~UINT64_C(0) : (UINT64_C(1) << chunk) - 1;
-        const __m512i kind = _mm512_maskz_loadu_epi8(valid, m.kinds + first);
-        const __mmask64 load = _mm512_cmpeq_epi8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_LOAD));
-        loads += (uint32_t)__builtin_popcountll(load);
-        accesses += (uint32_t)__builtin_popcountll(load | _mm512_cmpeq_epi8_mask(kind, _mm512_set1_epi8(BUSTER_IR_MEMORY_STORE)));
+        ir_memory_scan(&m, excluded, chunk_events, chunk_first, stack_addrs, &stack_addr_count, &loads, &accesses);
     }
     bool live = ok && loads != 0 && accesses >= 2;
     const uint32_t e = m.event_count;
@@ -978,11 +1040,11 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
     m.clear = ir_memory_push(scratch, f->block_count, sizeof(uint8_t), &ok);
     if (ok && live)
     {
+        bool narrowed = false;
+        bool crowded = false;
         memset(heads, 0xff, buckets * sizeof(uint32_t));
         memset(key_heads, 0xff, buckets * sizeof(uint32_t));
         memset(symbols, 0xff, buckets * sizeof(uint32_t));
-        bool narrowed = false;
-        bool crowded = false;
         accesses = ir_memory_keys(&m, heads, key_heads, symbols, buckets - 1, &narrowed, &crowded);
         // Where every key is one access's and no byte or word load may take an extension, no load has a source.
         live = m.key_count < accesses || narrowed;
