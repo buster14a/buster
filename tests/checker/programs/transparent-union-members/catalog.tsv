@@ -5,3 +5,4 @@ transparent-union-wide-members	transparent-union-wide-members.c	-	transparent-un
 transparent-union-packed-wide-members	transparent-union-packed-wide-members.c	-	transparent-union-packed-wide-members
 transparent-union-atomic-members	transparent-union-atomic-members.c	-	transparent-union-atomic-members
 transparent-union-atomic-vectors	transparent-union-atomic-vectors.c	-	transparent-union-atomic-vectors
+transparent-union-empty-members	transparent-union-empty-members.c	-	transparent-union-empty-members

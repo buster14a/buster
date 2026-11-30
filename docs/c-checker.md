@@ -3106,8 +3106,14 @@ What the lowering covers past scalars (#145's programs):
   that passes as a wider vector uses the target's vector registers and the
   union's own byval slot when Clang exhausts them; a named variadic vector
   uses its member's value-sized stack slot instead. Atomic members keep
-  Clang's uncounted memory convention. A tagged location records the exact
-  member prefix (including 24, 40, 48 and 56 bytes), so a union's extra
+  Clang's uncounted memory convention. A member of no size passes as it would
+  alone (#1844): an empty struct's union is ignored, even one holding an array
+  of no elements aligned past 16 bytes (which a record would put in memory at
+  offset 16, `END_MEMORY`), and that of a struct of a flexible array alone is
+  a byval slot of the union where clang has a general register left and an
+  `i0` of no slot where it has none (clang 23's own caller crashes there, so
+  the fixtures pass one only with a register left). A tagged location records
+  the exact member prefix (including 24, 40, 48 and 56 bytes), so a union's extra
   padding is never mistaken for payload.
 
   A union made transparent by a later declaration preserves Clang's first
