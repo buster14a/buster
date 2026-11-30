@@ -4661,7 +4661,7 @@ static inline void tier0_set_homes(Tier0Home* homes, const uint32_t* order, uint
 
 // Select whole ordered register banks from the taken mask. Only the prefix referenced at least twice can use
 // the callee-saved bank. Compression preserves the order of both register tables.
-static uint32_t tier0_assign_ordered_registers(Tier0Home* homes, const uint32_t* order, Tier0RegisterOrder counts, uint32_t taken)
+static __attribute__((cold, noinline)) uint32_t tier0_assign_ordered_registers(Tier0Home* homes, const uint32_t* order, Tier0RegisterOrder counts, uint32_t taken)
 {
     uint32_t saved = 0;
     if (counts.integers != 0)
@@ -4895,7 +4895,10 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     else
     {
         const Tier0RegisterOrder counts = tier0_register_locals_vector(function, homes, references, order);
-        frame->saved |= tier0_assign_ordered_registers(homes, order, counts, taken);
+        if (counts.count != 0)
+        {
+            frame->saved |= tier0_assign_ordered_registers(homes, order, counts, taken);
+        }
     }
     // The callee-saved registers the depths reach are saved too (never rbp with a frame pointer, whose depth is refused),
     // and a realigned frame's base, r15 (the depths never reach it).
