@@ -5692,8 +5692,11 @@ static bool check_constant_region_inert(const CheckConstantInput* input, uint32_
 // gives it differs from what its own range does. That holds of the range's names' bindings, the casts' and queries'
 // type names, the attributes and the compound literals inside the node, which its own binding marks as this one's
 // does, and of its operations' contexts, at its own end, but not of these, kept apart:
-// - a raw reading's or a __builtin_constant_p's proofs, which take the whole range (`input->raw`, `proof_values`), and
-//   a name of an overload set, whose address the range's end resolves (check_constant_address): nothing is recorded;
+// - a raw reading, which takes the whole range (`input->raw`), and a name of an overload set, whose address the range's
+//   end resolves (check_constant_address): nothing is recorded;
+// - a node inside a __builtin_constant_p's argument, which the range's proofs speculate on (`proof_active`, its own
+//   token's, which a call that starts before the node covers, and one inside it can't): a node outside every such
+//   argument, which holds whole the calls its subtree holds, gets the value it gets alone, its proofs aside;
 // - a statement expression's tokens (check_constant_source_regions), which mark its ignored tokens as statements' syntax
 //   and its declarations' names as declarations: a node inside one whose such token isn't also inside a statement
 //   expression of its own (whose range doesn't mark it) is left unknown, the nodes from that token up to the innermost
@@ -5708,7 +5711,7 @@ static void check_constant_nodes_record(CheckConstantInput* input, uint32_t stop
     const uint32_t end = input->end;
     const uint32_t count = end - first;
     const uint32_t* heads = reader->output->overload_heads;
-    bool recorded = input->cached && !input->raw && input->proof_values == 0 && nodes->states != NULL && nodes->first <= first && end <= nodes->end;
+    bool recorded = input->cached && !input->raw && nodes->states != NULL && nodes->first <= first && end <= nodes->end;
     for (uint32_t token = first; recorded && heads != NULL && token < end; token += 1)
     {
         recorded = heads[token] == 0;
@@ -5760,6 +5763,7 @@ static void check_constant_nodes_record(CheckConstantInput* input, uint32_t stop
         const uint32_t index = token - first;
         const uint32_t at = token - nodes->first;
         if (input->present[index] && !input->attribute_syntax[index] && (unknown == NULL || unknown[index] == 0) &&
+            (input->proof_values == 0 || !input->proof_active[index]) &&
             nodes->states[at] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
         {
             nodes->states[at] = BUSTER_CHECK_CONSTANT_NODE_TYPED;
@@ -5769,7 +5773,8 @@ static void check_constant_nodes_record(CheckConstantInput* input, uint32_t stop
     const bool failed = recorded && stopped >= first && stopped < end && input->attribute_ends[stopped - first] == 0 && !input->attribute_syntax[stopped - first];
     for (uint32_t at = stopped; failed && at >= first && at < end; at = parser->tree.parents[at])
     {
-        if ((unknown == NULL || unknown[at - first] == 0) && nodes->states[at - nodes->first] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
+        if ((unknown == NULL || unknown[at - first] == 0) && (input->proof_values == 0 || !input->proof_active[at - first]) &&
+            nodes->states[at - nodes->first] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
         {
             nodes->states[at - nodes->first] = BUSTER_CHECK_CONSTANT_NODE_FAILED;
         }
