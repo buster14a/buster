@@ -210,6 +210,9 @@ struct TapeStmtExpr
 {
     uint32_t undo_mark;
     uint32_t spec_type;        // the declaration's specifiers' type, for its declarators after a comma
+#if BUSTER_TAPE_DWARF
+    uint32_t spec_dtype;       // and as spelled (typeof's operand's type is its handle: an expression spells none)
+#endif
     uint8_t declaring;         // a declaration's initializer, not an expression statement, is being read
     uint8_t typedef_names;     // ... of a typedef
     uint8_t control_count;

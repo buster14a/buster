@@ -175,6 +175,12 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
             cc->bindings[cc->id_va_list] = (TapeValue){ .type = BUSTER_TAPE_T_VA_LIST, .kind = TAPE_VALUE_TYPEDEF };
             cc->bindings[id_int128] = (TapeValue){ .type = BUSTER_TAPE_T_INT128, .kind = TAPE_VALUE_TYPEDEF };
             cc->bindings[id_uint128] = (TapeValue){ .type = BUSTER_TAPE_T_UINT128, .kind = TAPE_VALUE_TYPEDEF };
+#if BUSTER_TAPE_DWARF
+            // (Typedefs' names in the debug information too, as clang has them: declared on no line.)
+            cc->bindings[cc->id_va_list].sym = tape_dwarf_typedef(cc, cc->id_va_list, BUSTER_TAPE_T_VA_LIST, 0);
+            cc->bindings[id_int128].sym = tape_dwarf_typedef(cc, id_int128, BUSTER_TAPE_T_INT128, 0);
+            cc->bindings[id_uint128].sym = tape_dwarf_typedef(cc, id_uint128, BUSTER_TAPE_T_UINT128, 0);
+#endif
         }
         for (uint32_t i = 0; i < BUSTER_TAPE_BUILTIN_NAMES && ok; i += 1)
         {
@@ -1501,6 +1507,12 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
         {
             // One declarator of the declaration, and its initializer.
             TapeDeclarator d;
+#if BUSTER_TAPE_DWARF
+            // (Its base as spelled is this declaration's: an initializer's type names, or the specifiers read before
+            // a typeof's operand, are the last ones in the state.)
+            cc->dwarf->spec_type = s->spec_type;
+            cc->dwarf->spec_dtype = s->spec_dtype;
+#endif
             tape_cc_declarator(cc, s->spec_type, &d);
             const uint32_t type = d.type;
             const uint32_t cls = tape_cc_class(cc, type);
@@ -1623,8 +1635,12 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
         }
         else if (kind == TAPE_KW_IF || kind == TAPE_KW_DO)
         {
-            // Values of the expression around stay in no register across the branches (as && makes them).
-            tape_cc_spill_before_branch(cc);
+            // The values of the expression around leave their registers now, on every path: a spill made inside an
+            // arm would be made on that arm alone, and one made in a do's body again each time around. All of them,
+            // the top one too: tape_cc_spill_before_branch keeps the top, which is its operator's condition, but
+            // here the top is the last value the expression around made (an assignment's left side, the operand
+            // before a binary operator, a call's earlier argument).
+            tape_cc_spill_all(cc, cc->values + 1, cc->vtop);
             cc->pos += 1;
             if (s->control_count >= BUSTER_TAPE_STMT_EXPR_CONTROLS)
             {
@@ -1651,6 +1667,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             if (tape_cc_starts_type_at(cc, 0))
             {
                 s->spec_type = tape_cc_type_name(cc);
+#if BUSTER_TAPE_DWARF
+                s->spec_dtype = cc->dwarf->type_name_dtype;
+#endif
                 s->typedef_names = 0;
                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after typeof's type");
                 declarator = true;
@@ -1675,6 +1694,9 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             else
             {
                 s->spec_type = spec.type;
+#if BUSTER_TAPE_DWARF
+                s->spec_dtype = spec.dtype;
+#endif
                 s->typedef_names = (uint8_t)(spec.storage == TAPE_STORAGE_TYPEDEF);
                 declarator = !tape_cc_accept(cc, TAPE_SEMI);
                 completed = !declarator;
@@ -1713,6 +1735,9 @@ static __attribute__((noinline, cold)) void tape_cc_stmt_expr_open(TapeCC* cc)
         TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count;
         s->undo_mark = cc->undo_count;
         s->spec_type = 0;
+#if BUSTER_TAPE_DWARF
+        s->spec_dtype = 0;
+#endif
         s->declaring = 0;
         s->typedef_names = 0;
         s->control_count = 0;
@@ -1785,6 +1810,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     {
         // The operand's type is the declaration's; its declarators follow.
         s->spec_type = v->type;
+#if BUSTER_TAPE_DWARF
+        s->spec_dtype = v->type;
+#endif
         s->typedef_names = 0;
         tape_cc_discard(cc, v);
         cc->vtop -= 1;
@@ -1955,6 +1983,14 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
             }
         }
         more = cc->bail == NULL && tape_cc_accept(cc, TAPE_COMMA);
+#if BUSTER_TAPE_DWARF
+        if (more)
+        {
+            // (As tape_cc_declaration's next declarator.)
+            cc->dwarf->spec_type = spec->type;
+            cc->dwarf->spec_dtype = spec->dtype;
+        }
+#endif
     }
     tape_cc_expect(cc, TAPE_SEMI, "expected ; after a declaration");
 }
@@ -2347,6 +2383,15 @@ static bool tape_cc_declaration(TapeCC* cc)
         if (more)
         {
             more = tape_cc_accept(cc, TAPE_COMMA);
+#if BUSTER_TAPE_DWARF
+            if (more)
+            {
+                // The next declarator's base as spelled is the declaration's, not the last specifiers read: an
+                // initializer's type names (a cast's, sizeof's) or an attribute's came since.
+                cc->dwarf->spec_type = spec.type;
+                cc->dwarf->spec_dtype = spec.dtype;
+            }
+#endif
         }
     }
     if (!was_function)

@@ -306,6 +306,10 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   recurses ([the call-graph check](commands/call-graph.md)). A statement expression takes declarations (with
   `typeof`), blocks, `if` and `do`; its value is its last statement's at its outermost level. glibc's `assert` in
   GNU's modes (651 of them in Zydis, which `raddbg` and `radbin` include) is one, and RAD's EINTR retry another.
+  Before an `if` or a `do` in one, every value the expression around holds leaves its registers, the top one too
+  (before `&&` and `?:` the top stays: it is the condition): a call in one arm would spill it on that arm alone, and
+  one in a `do`'s body again each time around
+  ([Lua's test suite](#luas-own-test-suite-and-a-statement-expressions-branches) found it).
 - **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
   unit without one writes the sections every object has, as before.
 - **Inline assembly:** `cpuid` (plain, or `cpuid.h`'s form that keeps `rbx`) and `xgetbv`, statements of their own
@@ -352,15 +356,16 @@ bit-fields, anonymous records, vectors, incomplete records), and a line program 
 has the scripts and every reading below.
 
 **Not slower: the unit is compiled twice.** `c_tape_g.c` is `c_tape.c` with `BUSTER_TAPE_DWARF` set, and every
-field, array and hook of `-g` is under that macro. A compile without `-g` runs the unit it ran before: of its 220
+field, array and hook of `-g` is under that macro. A compile without `-g` runs the unit it ran before: of its 235
 functions each has the instructions and relocations main's has (`scripts/plain-unchanged.sh` compares the two
-objects' disassembly), and on the 9700X the frozen `sqlite3.c` takes 157,672,222 instructions where main's takes
-157,672,206, and 63.3 M user cycles and 12.33 ms where main's takes 63.6 M and 12.38 (the medians of twenty rounds
-of ten runs each, the two in turn; the two objects are the same file). What it costs is one more unit to build
-(eight seconds, beside the others) and 478 KB of the executable's code, the tests of `-g` included. A test in a hot
-loop for "is this a `-g` compile" would have been one compare a statement and a token's line carried through the
-front for nothing; the generator's hot functions are also at the size where clang stops inlining them into their one
-caller, so a hook's call in the shared code would have moved them.
+objects' disassembly), and on the 9700X the frozen `sqlite3.c` takes 157,629,295 instructions where main's takes
+157,629,237, and 64.1 M user cycles and 12.50 ms where main's takes 64.2 M and 12.51 (the medians of twelve rounds
+of ten runs each, the two in turn; the two objects are the same file). (That is the branch of the RAD converter's
+check below against the main it was merged with; the branch that brought `-g` read the same against its own.) What
+it costs is one more unit to build (eight seconds, beside the others) and 478 KB of the executable's code, the tests
+of `-g` included. A test in a hot loop for "is this a `-g` compile" would have been one compare a statement and a
+token's line carried through the front for nothing; the generator's hot functions are also at the size where clang
+stops inlining them into their one caller, so a hook's call in the shared code would have moved them.
 
 **The lines** come from the front, which is the only part that sees the text. A record of the raw sink is a block
 of 64 bytes and the mask of the bytes where its tokens start. The newlines of the block are one compare; its tokens
@@ -390,7 +395,25 @@ holds its sugar, so the scopes' undo log restores it with the binding. A type's 
 something names it, with what it names before it, so a reference is an offset that is known when it is written;
 the walk keeps a stack of its own, not a call's. The one thing waited for is a record that isn't complete yet or
 is being written: the fields that name it are a chain threaded through themselves, as a forward jump's fields are.
-An enum is written where something names its type or one of its enumerators.
+An enum is written where something names its type or one of its enumerators, and a cast's type where the cast is
+compiled, as clang keeps it (a typedef the unit only casts to is one a debugger can cast to).
+`__builtin_va_list`, `__int128_t` and `__uint128_t` are typedefs' names, declared on no line.
+
+A record or an enum that a member's declaration defines without a tag is its record's entry's child, after that
+member's, as clang's is. A reader may take a record's members from its entry's whole subtree, an anonymous
+member's among them: the RAD Debugger's converter does, and such a record had none of its anonymous members'
+members there while their types were the unit's children. The type readers note the record whose body defined the
+type (`TapeDwarf.owners`) and, on that record's place, that it holds one: two stores a definition, and nothing
+on a member's or a declaration's way. The walk writes what the type names and leaves the type itself to its
+record's entry, which looks at its members' types' roots only where its place says so, and holds what that type's
+own members' declarations defined in turn. Where the type is asked for first, its record's entry is written then;
+where the record's entry was written without it (an enum no member has, named by an enumerator later), it is the
+unit's child.
+
+A declaration's base type as spelled is the declaration's for every declarator, given back at each comma: an
+initializer or a bit-field's width may name a type before the next declarator (`T a = (char)x, b;` once gave `b`
+the type `long`). A statement expression's `__typeof__(expression)` object has the expression's type, which has
+no typedef's name: an expression's value carries the handle alone.
 
 **The entries** are written in the order of the compile: a function's when its body starts, its parameters, each
 local where it is declared, a block's when the first object is declared in it (a block that declares nothing has
@@ -400,45 +423,70 @@ object's one relocation for it. A function that `nodebug` sets aside has no rows
 none: those bodies are compiled after the sequence's end.
 
 **What `-g` costs.** `sqlite3.c` on the 9700X, whole processes on one CPU, the plain compile and the `-g` one of
-the same binary in turn (the medians of twenty rounds of ten runs each):
+the same binary in turn (the medians of twelve rounds of ten runs each):
 
 | | `-c --tape` | `-c -g --tape` | |
 | --- | ---: | ---: | ---: |
-| a whole process | 12.33 ms | 14.10 ms | +14% |
-| user cycles | 63.3 M | 71.2 M | +12% |
-| the kernel's cycles | 4.96 M | 6.87 M | |
-| instructions | 157.67 M | 175.93 M | +11.6% |
-| page faults | 915 | 1,160 | |
-| the object | 1,449,024 bytes | 2,210,864 bytes | |
+| a whole process | 12.50 ms | 14.18 ms | +13.4% |
+| user cycles | 64.1 M | 71.5 M | +11.5% |
+| the kernel's cycles | 5.14 M | 7.08 M | |
+| instructions | 157.63 M | 176.05 M | +11.7% |
+| page faults | 921 | 1,177 | |
+| the object | 1,449,024 bytes | 2,211,200 bytes | |
 
-The object without its debug sections is the plain one (`llvm-objcopy --strip-debug` of it is that file). Its
-debug sections: 483 KB of `.debug_info` (2,674 functions, 9,264 objects, 7,797 parameters, 2,209 blocks, 2,650
-types), 109 KB of `.debug_line` (51,419 rows), 42 KB of `.debug_addr` and 126 KB of its relocations. The first
-working version cost 25% of instructions and 23% of time; what brought it here, each found by a profile of the
-9700X's: a function's end that looked at every scope depth for a block left open (11 M instructions); the rows'
-opcodes (above); a block's text compared three times for its newlines; a table of sixteen slots a type for the
-types' entries' offsets, of which `sqlite3.c` touched 200 pages for 2,650 entries (now a row of sixteen a type
-that is named, taken when the first is). Where the rest is, in user cycles of the 7.8 M: the tokens' lines in the
-front 1.6 M and their copies into the windows 0.7 M; the rows 0.8 M; the entries of functions, parameters and
-locals 1.3 M; the types' entries 0.7 M; the declarations' second value 1.1 M; and 0.9 M in the lexer and the
-macro table, whose code is the same and whose data shares the caches with six more bytes a token. The kernel's
-share is 245 more page faults and 760 KB more of object to write.
+(Main's `-g`, before the RAD converter's check below, in the same rounds: 14.15 ms, 71.3 M user cycles and
+175.74 M instructions. The check's entries cost 0.31 M instructions, and no cycles or time that these rounds or
+twenty at the branch's own base show: there `-g` took 14.08 ms and main's 14.11.)
+
+The object without its debug sections is the plain one (`llvm-objcopy --strip-debug` of it is that file). Its debug
+sections: 483 KB of `.debug_info` (2,674 functions, 9,264 objects, 7,923 parameters, 2,209 blocks, 2,677 types, 42
+of them inside the record whose member's declaration defined them), 109 KB of `.debug_line` (51,419 rows), 42 KB of
+`.debug_addr` and 126 KB of its relocations. The first working version cost 25% of instructions and 23% of time;
+what brought it here, each found by a profile of the 9700X's: a function's end that looked at every scope depth for
+a block left open (11 M instructions); the rows' opcodes (above); a block's text compared three times for its
+newlines; a table of sixteen slots a type for the types' entries' offsets, of which `sqlite3.c` touched 200 pages
+for 2,650 entries (now a row of sixteen a type that is named, taken when the first is). Where the rest is, in user
+cycles of the 7.8 M it was then: the tokens' lines in the front 1.6 M and their copies into the windows 0.7 M; the
+rows 0.8 M; the entries of functions, parameters and locals 1.3 M; the types' entries 0.7 M; the declarations'
+second value 1.1 M; and 0.9 M in the lexer and the macro table, whose code is the same and whose data shares the
+caches with six more bytes a token. The kernel's share is 245 more page faults and 760 KB more of object to write.
 
 **What reads it** (`test-tape`, [the guide](commands/tape.md#test-tape)): the test's own reader, which checks
-every form, reference and range of every program's object and stops five programs at lines they mark to read
+every form, reference and range of every program's object and stops six programs at lines they mark to read
 their frames as a debugger would; `llvm-dwarfdump --verify` on those, on `sqlite3.c`'s object, on c-testsuite's
-213 units the path takes and on the 1,180 of `tests/`'s C files it takes, each also compared with its plain
+213 units the path takes and on the 1,181 of `tests/`'s C files it takes, each also compared with its plain
 object; and gdb 15 on those programs linked (breakpoints after prologues, `bt`, `finish`, `info locals` in
 nested blocks, bit-fields, enums, thread-locals, a `#line`'s file), whose readings are the frozen texts'. Twenty-two
 faults planted in the writer one at a time (a frame offset, a line, a block's end, a file's number, a row left out
 at a call, at a loop's third expression, at a switch's dispatch, a typedef's name dropped, and so on) each fail the
-test.
+test, and twenty-seven more planted in what the next paragraph's check added.
+
+**The RAD Debugger's converter** reads it too, and what it makes of it was compared with what it makes of
+clang's. `radbin --rdi` (raddebugger `5b0d5f6`, built by clang as `build.sh` builds it) converts a program's
+DWARF to RAD's own format, which is what its debugger loads. RAD's four units that need no library's headers
+(`radbin`, `raddbg_server`, `radlink`, `metagen`) were each built by clang `-g -O0` and by the path with `-g`,
+both programs converted, and the two conversions' dumps compared (`scripts/rad-rdi.sh`, `scripts/rdi-compare.py`
+in the record). The converter takes the path's programs without a word. Of clang's 2,742 procedures over the
+four units every one is in the path's conversion, with its frame base and, but for two, its type as clang spells
+it (those two are defined with another spelling of their type than they are first declared with: clang's entry
+has the declaration's, the path's the definition's); each of the 261 objects of the units' own that clang has is
+there with the same type; and every one of the 2,463 records and enums that have a name in both has the same
+members at the same offsets, as has every record without a name. Before this check 62 of the named ones differed
+and 53 nameless ones had no like, each for an anonymous member's members, and 173 names were clang's alone, most
+of them typedefs the units only cast to; 70 are now: clang's own name for an array's bound's type, and sixteen
+or seventeen names a unit that the intrinsic headers' `nodebug` functions cast to, for which the path writes
+nothing as it writes nothing for those functions. The parameters and locals have the same names and types in
+2,669 of the procedures. Of the other 73, 56 have a result object that clang returns in place and the converter
+lists apart, 13 an object `__typeof__(expression)` declares, and 4 are one function a unit whose declarations
+before a `switch`'s first label clang gives no entry. The path's conversions hold more than clang's: it compiles
+the static functions nothing calls.
 
 **What it does not have.** Macro information (`-g3`'s `.debug_macro`); columns (every row is column 0);
 locations that change (none is needed: every object lives in its frame slot from the function's start, and a
 block's entry starts at its first declaration, so an object reads as garbage before its initializer runs, as at
-clang's `-O0`); an entry for a function the unit only declares; split DWARF, type units and compressed
-sections. A unit the path leaves with `-g` is the full
+clang's `-O0`); an entry for a function the unit only declares; a function's own types inside its entry (they
+are the unit's children; clang's are the function's); a typedef's name on what `__typeof__(expression)`
+declares; split DWARF, type units and compressed sections. A unit the path leaves with `-g` is the full
 pipeline's (the direct path writes no debug information), so it is compiled twice.
 
 ## Where the cycles go
@@ -953,6 +1001,46 @@ has the runs, the comparison's program and the planted faults).
 What is left of musl's 113: `_Complex` results, parameters and objects (67), inline assembly the table has no row
 for (19: the x87 and SSE instructions of `src/math/x86_64`), `#pragma STDC FENV_ACCESS` (15), variable-length
 arrays (9) and wide string literals (3).
+
+### Lua's own test suite, and a statement expression's branches
+
+Lua 5.4.8's test suite (`lua-5.4.8-tests`, 27 files run by `all.lua`) is a second check of the interpreter the
+path builds, beside the comparison's five scripts. It has two modes:
+
+- **Portable** (`lua -e "_U=true" all.lua`), for an interpreter built as released. The tape path's 33 objects pass
+  it, and print what clang's build prints apart from the random values and the clock.
+- **Complete**: Lua rebuilt with the suite's `ltests.c` and `LUA_USER_H="ltests.h"` (every `lua_assert` on, the
+  suite's allocator, the VM without its jump table) and readline (its makefile's `linux-readline`: `main.lua`
+  expects readline's echo of a prompt), with the suite's five C libraries. Here the interpreter the path built
+  **crashed before its first line**, in `init_registry`.
+
+The crash was wrong code, on `main` since statement expressions came (#3800). `val_(io).gc = obj2gco(x_)` is, with
+`lua_assert` on, glibc's `assert` inside an assignment's right side: a statement expression whose `if` calls
+`__assert_fail` in its else. At that `if` the path spilled what the expression around held, with the routine `&&`
+and `?:` use, which leaves the top value in its register because there it is the operator's condition. Here the
+top is the store's address. The call in the else arm then moved it to its slot on that arm alone, and the store
+after the arms read the slot on both. A `do` has a second form of it: the spill is in the body, and runs again each
+time around with what the register holds by then. That form was in the RAD Debugger's units:
+`process->fd = LNX_RETRY_ON_EINTR(open(...))` in `lnx_dmn_process_alloc` stored the descriptor through `errno`'s
+address when `open` was interrupted once.
+
+The fix is one line (every value leaves its registers before the branch, by the routine a call uses). What checks it:
+
+- `test-tape`'s program for it: ten shapes (a product before a `+`, a store through a pointer and through an
+  indexed one, a `double`, a call's earlier argument, its callee, a statement expression inside another, an arm that
+  runs out of registers, a retry loop, an `if` in a `do`), each `if`'s run with the arm's call made and then without
+  it, where a spill made in the arm leaves the first run's value in the slot. Eight faults planted in the line each
+  fail it.
+- A generator of 516 functions against clang (the record's `segen.py`): 43 things an expression can hold when a
+  statement expression starts, times 12 bodies that call on one path, loop, or run out of registers in an arm.
+  **305 of them gave another result than clang's on `main`** (or crashed); none does now.
+- The suite's complete mode passes with all 34 objects and the five libraries the path's, and prints what clang's
+  build prints (the random walks' dots apart).
+- SQLite with its own assertions on (`-DSQLITE_DEBUG`: `ALWAYS(X)` is `((X)?1:(assert(0),0))`, an `assert` in a
+  conditional's arm): the shell `main`'s path built crashed in three of the repository's four SQL scripts; now all
+  four print what clang's build of the same prints. One function of `sqlite3.c` changes, `updateAccumulator`.
+- Of the RAD Debugger's five units the fix changes that one function (its jump back lands after the spill now; the
+  size is the same); musl's, Lua's and SQLite's objects and the corpus's are byte for byte the ones before.
 
 ## What is left to take out
 
