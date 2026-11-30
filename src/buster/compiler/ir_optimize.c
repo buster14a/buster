@@ -1378,10 +1378,17 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
             }
         }
     }
-    for (uint32_t i = 0; ok && forward != 0 && i < count; i += 1)
+    // Compression rewrites defined targets without changing which entries forward. Skip empty map entries in packets.
+    for (uint32_t first = 0; ok && forward != 0 && first < count;)
     {
-        if (forward[i] != BUSTER_IR_NONE)
+        const uint32_t live = count - first < 16 ? count - first : 16;
+        const __mmask16 active = (__mmask16)_bzhi_u32(UINT16_MAX, live);
+        const __m512i targets = _mm512_maskz_loadu_epi32(active, forward + first);
+        uint32_t members = _mm512_mask_cmpneq_epi32_mask(active, targets, _mm512_set1_epi32((int32_t)BUSTER_IR_NONE));
+        while (members != 0)
         {
+            const uint32_t i = first + (uint32_t)__builtin_ctz(members);
+            members &= members - 1;
             uint32_t root = forward[i];
             while (forward[root] != BUSTER_IR_NONE)
             {
@@ -1394,6 +1401,7 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
                 at = next;
             }
         }
+        first += live;
     }
     work->forward = ok ? forward : 0;
     return ok;
