@@ -329,6 +329,38 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x + (long)__alignof__(({ x++; 1; }));\n}\n",
     },
     {
+        .name = "an extern array compared with null, its address loaded through the GOT (-Wtautological-pointer-compare)",
+        .source = "extern int table[];\nlong run(long x)\n{\n    return x + (table != 0);\n}\n",
+    },
+    {
+        .name = "a char compared with a constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    signed char c = (signed char)x;\n    return c == 300;\n}\n",
+    },
+    {
+        .name = "an int constant made a short (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
+    },
+    {
+        .name = "an assignment of a const record's member through a pointer",
+        .source = "struct S { long value; };\nstatic void set(const struct S* p, long x)\n{\n    p->value = x;\n}\nlong run(long x)\n{\n    struct S s = { 0 };\n    set(&s, x);\n    return s.value;\n}\n",
+    },
+    {
+        .name = "an increment of a const array's element",
+        .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    return x + table[1]++;\n}\n",
+    },
+    {
+        .name = "a pointer to const passed where a pointer to non-const is (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "static long first(long* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    const long y = x;\n    return first(&y);\n}\n",
+    },
+    {
+        .name = "a const array made a pointer to non-const (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    long* p = table;\n    return x + p[1];\n}\n",
+    },
+    {
+        .name = "a nested pointer's const dropped (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    const long* a = &x;\n    const long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

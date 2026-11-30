@@ -423,7 +423,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 299 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 244 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -434,8 +434,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 299 and 484 (279 differ after step 1's checks so far, the strictness below: the ceiling
-  has 20 of room for fixtures other changes add) and c-testsuite's programs at 8 and 198. A change of the path may lower
+  files") holds `tests/` at 244 and 484 (224 differ after step 1's checks so far, the strictness below: the ceiling
+  has 20 of room for fixtures other changes add) and c-testsuite's programs at 7 and 198. A change of the path may lower
   the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
@@ -477,6 +477,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
   constants or a shift of 0 as a truth.
+- **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
+  elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
+  its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
+  types' const bits differ. The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
+  `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).

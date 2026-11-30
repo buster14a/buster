@@ -302,7 +302,11 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     const uint32_t from = tape_cc_class(cc, value->type);
     const uint32_t to = tape_cc_class(cc, type);
-    if (__builtin_expect(from != to, 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last))
+    if (BUSTER_TAPE_QUALIFIERS_DIFFER(value->type, type) || __builtin_expect(from == TAPE_CLASS_ARRAY, 0))
+    {
+        tape_cc_qualifier_check(cc, value, type);
+    }
+    if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
         // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
@@ -835,7 +839,8 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // A table's entry, most of them: an integer constant for an integer, written as it is read.
                         const bool negative = token == TAPE_MINUS;
                         const int64_t value = negative ? -(int64_t)cc->data[cc->pos + 1u] : (int64_t)cc->data[cc->pos];
-                        if (__builtin_expect((value < tape_conversion_low[sub_class]) | (value > tape_conversion_high[sub_class]), 0))
+                        // (One unsigned compare: outside [low, high] is past high - low once low is taken away.)
+                        if (__builtin_expect((uint64_t)value - (uint64_t)tape_conversion_low[sub_class] > (uint64_t)tape_conversion_high[sub_class] - (uint64_t)tape_conversion_low[sub_class], 0))
                         {
                             // An int that may not fit the element (#3820).
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
@@ -2262,6 +2267,11 @@ static bool tape_cc_declaration(TapeCC* cc)
                     }
                     type = cc->members[record->first].type;
                     cls = tape_cc_class(cc, type);
+                    if (cc->transparent_count < 4u)
+                    {
+                        cc->transparent_types[cc->transparent_count] = type;
+                        cc->transparent_count += 1;
+                    }
                 }
             }
             else if (cls != TAPE_CLASS_UNSUPPORTED)
@@ -2589,7 +2599,10 @@ static void tape_cc_expression_statement(TapeCC* cc)
         tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
     }
     // A call of a noreturn function as the whole statement: no path goes on (#3820).
-    cc->unreachable |= (uint32_t)((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0);
+    if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0, 0))
+    {
+        cc->unreachable |= 1u;
+    }
     tape_cc_discard(cc, cc->vtop);
     cc->vtop -= 1;
 }
@@ -2975,7 +2988,11 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
         }
-        if (__builtin_expect(from != result_class, 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
+        if (BUSTER_TAPE_QUALIFIERS_DIFFER(v->type, result_type))
+        {
+            tape_cc_qualifier_check(cc, v, result_type);
+        }
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, result_class), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
         {
             tape_cc_conversion_check(cc, v, result_type, cc->last, BUSTER_TAPE_GATE_EVALUATED);
         }
