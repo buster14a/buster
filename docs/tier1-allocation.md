@@ -1461,6 +1461,22 @@ data). The rewrite changes 18 of speedtest1's 1,420 functions, and Lua's 33
 objects are the same bytes. `tests/driver/tier1_patterns.c`'s `patterns_skip`
 checks the loops' shape and runs them against Clang's build.
 
+On the 9700X (speedtest1 after 8 paddings of 0 to 3,696 bytes, 12 rounds with the
+two builds' order rotated, `perf stat` on CPU 2, 192 runs), speedtest1 runs 0.21%
+fewer instructions at every padding, and its user cycles don't move measurably:
++0.20% (95% interval -0.28% to +0.67%), slower at 6 of 8. Its `perf` profiles,
+three runs of each at one padding, put 728 M cycles in both, and `substrFunc`'s
+9 to 10 M within their run-to-run spread. Zen 5 eliminates a register move at
+rename; the loop's moves cost it slots, not time. Compiling with `--tier1`,
+`sqlite3.c` takes 3.8 M more instructions (+0.06%) and `lvm.c` 0.2 M (+0.07%),
+with the same cycles (`measure-compile`, 21 and 41 runs). Inlined into every
+memory operand's walk, the rewrite's test cost `sqlite3.c` 5.4 M; a test that
+reads `r`'s block first, so that most candidates skip the walk, cost as much
+(4.2 M) and missed `walChecksumBytes`, whose second word is read through a node
+of `r`'s own chain. [The
+record](https://github.com/buster14a/buster-performance/tree/0fb2bab6d0f25fd779699cc5a81c28e687762707/docs/measurements/tier1-folded-next-value-2553-2026-11-29)
+has the counts, the runs, the profiles, the variants and the scripts.
+
 ### Two-address results (#2685)
 
 A two-address instruction writes its first operand's register: `sub`, `and`,

@@ -6431,8 +6431,9 @@ static uint32_t* tier1_select_next_values(const IrFunction* function, const uint
 // iteration moved it back (`lea 1(%rbx),%rbp; cmpb $0xc0,(%rbx); ...; mov %rbp,%rbx`). The operand sink (#2592) can't
 // move `z + 1` past the comparison, which its branch takes from right before it. `r` is a phi's operand, live from its
 // definition to its block's end, so reading it there lengthens no life. An access of its own (a load or a store) keeps
-// its operand, where the sink moves `r` past it instead.
-static Tier1SelectAddress tier1_select_rebase(const Tier1SelectForest* forest, uint32_t node, Tier1SelectAddress address)
+// its operand, where the sink moves `r` past it instead. Out of line, and called only in a function with a next value
+// (tier1_select_memory): inlined into each memory operand's walk, it cost sqlite3.c's --tier1 -c 1.6 M instructions more.
+static __attribute__((noinline)) Tier1SelectAddress tier1_select_rebase(const Tier1SelectForest* forest, uint32_t node, Tier1SelectAddress address)
 {
     const IrFunction* function = forest->function;
     const uint32_t count = function->instruction_count;
@@ -6453,7 +6454,7 @@ static Tier1SelectAddress tier1_select_rebase(const Tier1SelectForest* forest, u
 static inline __attribute__((always_inline)) bool tier1_select_memory(const Tier1SelectForest* forest, uint32_t node, uint32_t pointer, Tier1SelectPattern* pattern, uint32_t first)
 {
     const Tier1SelectAddress walked = tier1_select_address(forest, node, (Tier1SelectAddress){ .base = pointer, .index = BUSTER_IR_NONE, .object = BUSTER_IR_NONE }, true);
-    const Tier1SelectAddress address = tier1_select_rebase(forest, node, walked);
+    const Tier1SelectAddress address = forest->next_values != 0 ? tier1_select_rebase(forest, node, walked) : walked;
     pattern->values[first] = address.base;
     pattern->values[first + 1] = address.index;
     pattern->stack_object = address.object;
