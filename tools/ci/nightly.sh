@@ -49,10 +49,30 @@ jobs_facts()
 {
     jq -r --arg run "$1" '.jobs[]? | ["job", $run, .status, (.conclusion // "-"), .name] | @tsv'
 }
-# The jobs of the run's latest attempt, every page.
+# The jobs of the run's latest attempt, every page. An absent retired row can be legitimate, so neither reuse nor
+# harvest may interpret an incomplete listing as evidence that the row never ran. Preserve and validate the API
+# envelopes before dropping their counts and identities; a failed fetch emits no facts, even after a valid page.
 fetch_jobs()
 {
-    "$gh" api --paginate "repos/$repository/actions/runs/$1/jobs?per_page=100&filter=latest" | jobs_facts "$1"
+    local run=$1 pages="$work/job-pages.json"
+    "$gh" api --paginate "repos/$repository/actions/runs/$run/jobs?per_page=100&filter=latest" > "$pages" || return 1
+    # BUSTER_NIGHTLY_JOBS bounds the combined facts; JSON job IDs must remain exact integers in jq.
+    jq -e -s --argjson run "$run" '
+        def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
+        def id: whole(9007199254740991) and . > 0;
+        if length > 0 and all(.[];
+            type == "object" and (.total_count | whole(65536)) and
+            (.jobs | type == "array" and length <= 100) and
+            all(.jobs[]; type == "object" and (.id | id) and .run_id == $run and
+                (.name | type == "string") and (.status | type == "string") and
+                has("conclusion") and (.conclusion == null or (.conclusion | type == "string")))) then
+            .[0].total_count as $expected | [.[].jobs[]] as $jobs |
+            if all(.[]; .total_count == $expected) and ($jobs | length) == $expected and
+                ($jobs | map(.id) | unique | length) == $expected then true
+            else error("incomplete or inconsistent nightly job pages") end
+        else error("malformed nightly job pages") end
+    ' "$pages" > /dev/null || return 1
+    jobs_facts "$run" < "$pages"
 }
 # The run's coverage record for the attempt, at most 64 KiB of its one file, or nothing when it has none: an archive is
 # data, never extracted to paths it names. A failed API call fails, so that a harvest retries it rather than record
