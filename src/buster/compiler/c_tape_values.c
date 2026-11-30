@@ -2829,6 +2829,11 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
 // &x: an object's address.
 static void tape_cc_address(TapeCC* cc, TapeValue* v)
 {
+    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && v->sym == BUSTER_TAPE_LOCAL_REGISTER, 0))
+    {
+        // A register object's address: clang's error (#3820).
+        tape_cc_bail(cc, "the address of a register object");
+    }
     const uint32_t cls = tape_cc_class(cc, v->type);
     tape_cc_ready(cc, v);
     if (cls == TAPE_CLASS_BITFIELD)

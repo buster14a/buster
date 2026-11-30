@@ -959,6 +959,11 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         symbol->flags |= BUSTER_TAPE_SYM_WEAK;
     }
+    if (__builtin_expect((symbol->flags & (BUSTER_TAPE_SYM_WEAK | BUSTER_TAPE_SYM_STATIC)) == (BUSTER_TAPE_SYM_WEAK | BUSTER_TAPE_SYM_STATIC), 0))
+    {
+        // A weak declaration of a name with internal linkage: clang's error (#3820).
+        tape_cc_bail(cc, "a weak declaration with internal linkage");
+    }
     if ((flags & BUSTER_TAPE_ATTR_HIDDEN) != 0)
     {
         symbol->flags |= BUSTER_TAPE_SYM_HIDDEN;
@@ -2203,7 +2208,15 @@ static bool tape_cc_declaration(TapeCC* cc)
         return true;
     }
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
+    if (__builtin_expect(!more, 0) && (spec.tagged == 0 || spec.storage != TAPE_STORAGE_NONE ||
+                                       (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT | BUSTER_TAPE_SPEC_INLINE)) != 0))
+    {
+        // A declaration without declarators declares a tag, an enum's constants or nothing; a storage class or a
+        // qualifier on one is ignored. Both are clang's -Wmissing-declarations (#3820).
+        tape_cc_bail(cc, "a declaration that declares nothing, or a tag's with a storage class or a qualifier");
+    }
     bool was_function = false;
+    cc->register_params = 0;
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
@@ -2415,7 +2428,13 @@ static bool tape_cc_declaration(TapeCC* cc)
                         cc->temps = cc->locals;
                     }
                     const int32_t at = -cc->locals;
-                    tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at });
+                    // A register object's binding says so: its address isn't taken, nor an array's elements (#3820).
+                    if (__builtin_expect(spec.storage == TAPE_STORAGE_REGISTER && cls == TAPE_CLASS_ARRAY, 0))
+                    {
+                        tape_cc_bail(cc, "a register array");
+                    }
+                    tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at,
+                                                        .sym = (uint32_t)(spec.storage == TAPE_STORAGE_REGISTER) * BUSTER_TAPE_LOCAL_REGISTER });
 #if BUSTER_TAPE_DWARF
                     // (An array its initializer sized is spelled by its handle, which has the size.)
                     tape_dwarf_local(cc, name, type == declarator.type || (declarator.dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? declarator.dtype : type, declarator.place, &cc->bindings[name]);
@@ -2434,7 +2453,11 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (local && spec.storage == TAPE_STORAGE_STATIC)
         {
-            // A function's static object: a symbol of its own, named after it.
+            // A function's static object: a symbol of its own, named after it. A weak one is clang's error (#3820).
+            if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_WEAK) != 0, 0))
+            {
+                tape_cc_bail(cc, "a weak declaration with internal linkage");
+            }
             const uint32_t sym = tape_cc_local_static_symbol(cc, name, type);
             if (sym != 0)
             {
@@ -2929,6 +2952,11 @@ static void tape_cc_return(TapeCC* cc)
     const uint32_t result_type = cc->types[cc->function_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
     cc->pos += 1;
+    if (__builtin_expect(cc->function_noreturn, 0))
+    {
+        // A noreturn function's return, wherever it is (-Winvalid-noreturn, #3820).
+        tape_cc_bail(cc, "a return in a noreturn function (-Winvalid-noreturn)");
+    }
     // A return without a value in a function that has one, and one with a non-void value in a void function, are clang's
     // -Wreturn-mismatch (an error in C99 and after): the unit is the full pipeline's (#3820).
     if ((tape_cc_peek(cc, 0) == TAPE_SEMI) != (result_class == TAPE_CLASS_VOID))
@@ -3193,7 +3221,13 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         const uint32_t cls = tape_cc_class(cc, type);
         const uint32_t name = cc->param_names[i];
         const uint32_t size = tape_cc_size(cc, type);
-        TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP };
+        // An unnamed parameter in a definition is C23's (-Wc23-extensions before it); a register one's binding is marked,
+        // so that its address isn't taken (#3820).
+        if (__builtin_expect(name == 0, 0) && !cc->request->c23)
+        {
+            tape_cc_bail(cc, "a definition's unnamed parameter (-Wc23-extensions)");
+        }
+        TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .sym = i < 32u ? ((cc->register_params >> i) & 1u) * BUSTER_TAPE_LOCAL_REGISTER : 0u };
         if (cls == TAPE_CLASS_RECORD)
         {
             const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
@@ -3360,6 +3394,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     compiled->syms[sym].value = start;
     compiled->syms[sym].flags |= BUSTER_TAPE_SYM_DEFINED;
     compiled->syms[sym].type = type;
+    cc->function_noreturn = (compiled->sym_calls[sym] & BUSTER_TAPE_CALL_NORETURN) != 0;
     cc->function_type = type;
     cc->function_start = start;
     cc->locals = 0;
@@ -3783,10 +3818,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         }
     }
 
-    // Control that reaches the end of a function with a result but main is clang's -Wreturn-type (#3820).
-    if (__builtin_expect(cc->unreachable == 0 && result_class != TAPE_CLASS_VOID && name != cc->id_main, 0))
+    // Control that reaches the end of a function with a result but main is clang's -Wreturn-type, and of a noreturn
+    // function its -Winvalid-noreturn (#3820).
+    if (__builtin_expect(cc->unreachable == 0 && ((result_class != TAPE_CLASS_VOID && name != cc->id_main) || cc->function_noreturn), 0))
     {
-        tape_cc_bail(cc, "control that reaches the end of a function with a result (-Wreturn-type)");
+        tape_cc_bail(cc, "control that reaches the end of a function with a result or a noreturn one (-Wreturn-type, -Winvalid-noreturn)");
     }
     // The function's end: main returns 0 where control reaches it; then the frame's size, known at last.
     if (name == cc->id_main)

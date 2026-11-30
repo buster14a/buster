@@ -309,6 +309,9 @@ typedef enum TapeValueKind
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 
+// A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken (#3820).
+#define BUSTER_TAPE_LOCAL_REGISTER 1u
+
 typedef struct TapeValue TapeValue;
 struct TapeValue
 {
@@ -608,6 +611,8 @@ struct TapeCC
     uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
+    uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
+    bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
