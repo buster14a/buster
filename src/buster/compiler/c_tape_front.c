@@ -6513,10 +6513,11 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
     if (front_reserve(F, &F->raw_lines, &F->raw_lines_capacity, raw->capacity < F->raw_lines_capacity ? raw->capacity : F->raw_lines_capacity, raw->capacity, 4, BUSTER_FRONT_SLACK))
     {
         const __m512i newline = _mm512_set1_epi8('\n');
-        const __m512i spread = _mm512_set1_epi64(0x0101010101010101ll);
-        // Byte i of a block is in its eighth i / 8.
-        const __m512i eighths = _mm512_set_epi64(0x0707070707070707ll, 0x0606060606060606ll, 0x0505050505050505ll, 0x0404040404040404ll, 0x0303030303030303ll, 0x0202020202020202ll,
-                                                 0x0101010101010101ll, 0);
+        const __m512i indices = _mm512_set_epi64(0x3f3e3d3c3b3a3938ll, 0x3736353433323130ll, 0x2f2e2d2c2b2a2928ll, 0x2726252423222120ll, 0x1f1e1d1c1b1a1918ll, 0x1716151413121110ll, 0x0f0e0d0c0b0a0908ll,
+                                                 0x0706050403020100ll);
+        uint32_t* const raw_lines = F->raw_lines;
+        const FrontRecord* const records = raw->records;
+        const uint8_t* const text = F->text;
         const uint8_t* anchor = file->source_anchor;
         // Where the newlines of 64 bytes are known (`anchor_ends`): the anchor, or nowhere yet.
         const uint8_t* known = file->source_known;
@@ -6524,10 +6525,10 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
         uint32_t line = file->source_line;
         for (uint32_t r = F->raw_lined != 0 ? F->raw_lined - 1u : 0; r < raw->record_count; r += 1)
         {
-            const FrontRecord* const record = raw->records + r;
-            const uint8_t* const at = F->text + record->text;
+            const FrontRecord* const record = records + r;
+            const uint8_t* const at = text + record->text;
             uint64_t ends = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(at), newline);
-            const uint64_t ahead = (uint64_t)(at - known);
+            const uint64_t ahead = (uint64_t)((uintptr_t)at - (uintptr_t)known);
             if (__builtin_expect(ahead <= 64u, 1))
             {
                 line += (uint32_t)_mm_popcnt_u64(_bzhi_u64(anchor_ends, (uint32_t)ahead));
@@ -6554,16 +6555,16 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
                 const uint64_t before = (uint64_t)(anchor - at);
                 ends &= ~_bzhi_u64(~UINT64_C(0), before < 64u ? (uint32_t)before : 64u);
             }
-            // The newlines up to each byte of the block: within its eighth by one multiplication (a byte of the
-            // product is the sum of the bytes at and below it), and the eighths before it from the mask's own bytes'
-            // counts, summed the same way and spread over each eighth's bytes.
-            const __m512i within = _mm512_mullo_epi64(_mm512_maskz_set1_epi8(ends, 1), spread);
-            const uint64_t counts = (uint64_t)_mm_cvtsi128_si64(_mm_popcnt_epi8(_mm_cvtsi64_si128((long long)ends)));
-            const __m512i before = _mm512_permutexvar_epi8(eighths, _mm512_castsi128_si512(_mm_cvtsi64_si128((long long)(counts * UINT64_C(0x0101010101010100)))));
-            __m512i deltas = _mm512_maskz_compress_epi8(record->starts, _mm512_add_epi8(within, before));
+            // The newlines before each token: the block's tokens and newlines are its events, in the text's order
+            // (`order`: a 1 is a newline), and a token's place among the events less its place among the tokens is
+            // the newlines before it. The tokens' places among the events are the indices of the order's zeros,
+            // compressed together. (Past the block's tokens the zeros go on: lanes no token reads.)
+            const uint64_t starts = record->starts;
+            const uint64_t order = _pext_u64(ends, starts | ends);
+            __m512i deltas = _mm512_sub_epi8(_mm512_maskz_compress_epi8((__mmask64)~order, indices), indices);
             const __m512i base = _mm512_set1_epi32((int)line);
-            const uint32_t count = (uint32_t)_mm_popcnt_u64(record->starts);
-            uint32_t* const out = F->raw_lines + record->first;
+            const uint32_t count = (uint32_t)_mm_popcnt_u64(starts);
+            uint32_t* const out = raw_lines + record->first;
             _mm512_storeu_si512(out, _mm512_add_epi32(base, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(deltas))));
             for (uint32_t i = 16; i < count; i += 16)
             {
