@@ -58,6 +58,7 @@ case "${1:-prepare}" in
 esac
 
 cd -- "$root"
+preparation_started=$SECONDS
 : "${RUNNER_TEMP:?}" "${GITHUB_ENV:?}" "${GITHUB_OUTPUT:?}"
 case "${AB_CHECKER:?}:${AB_TIER1:?}" in
     true:true|true:false|false:true|false:false) ;;
@@ -141,3 +142,4 @@ clang -dM -E -march="$BUSTER_HOST_ARCH" -fwrapv -funsigned-char -x c /dev/null >
     printf 'BUSTER_BENCHMARK_BUILDS=%s\n' "$directory"
     printf 'BUSTER_CHECKER_PLACEMENTS=%s\n' "$placements"
 } >> "$GITHUB_ENV"
+printf 'preparation_seconds=%s\n' "$((SECONDS-preparation_started))" >> "$GITHUB_OUTPUT"

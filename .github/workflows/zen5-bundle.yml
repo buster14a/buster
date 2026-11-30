@@ -1,0 +1,73 @@
+name: Hosted Zen 5 bundle qualification
+
+# This workflow never requests the measurement runner. It exercises real cross-build, packing and relocation on
+# ordinary hosted CPUs, including machines that cannot execute znver5. Behavioral qualification is an explicit
+# option of the existing 9700x.yml workflow after review.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/zen5-bundle.yml'
+      - '.github/workflows/prepare-zen5-bundle.yml'
+      - 'tools/ci/zen5-*.sh'
+      - 'tools/ci/measurement-bundle.c'
+      - 'tools/ci/zen5-capabilities.c'
+      - 'tools/ci/build-benchmarks.sh'
+      - 'tools/ci/hosted-tools.lock'
+      - 'tools/ci/install-hosted-tools.sh'
+      - 'tests/ci/measurement-bundle.sh'
+      - 'tests/ci/zen5-*'
+      - 'tests/ci/zen5-*/**'
+      - 'build.sh'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Optional full comparison SHA supporting explicit sysroots; none builds only this revision.
+        type: string
+        default: none
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zen5-preparation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tools:
+    uses: ./.github/workflows/prepare-hosted-tools.yml
+  prepare:
+    needs: tools
+    uses: ./.github/workflows/prepare-zen5-bundle.yml
+    with:
+      # On PRs, the same revision in both worktrees exercises the complete paired/placement transport before an
+      # older main has the sysroot interface. This is a build fixture, not evidence of cross-host equivalence.
+      base: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
+      checker: ${{ github.event_name == 'pull_request' || (inputs.base != '' && inputs.base != 'none') }}
+      tier1: false
+      hosted-tools: ${{ needs.tools.outputs.artifact-name }}
+  verify:
+    needs: prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the trusted verifier
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the complete bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/download
+      - name: Verify and relocate without executing target code
+        env:
+          DIGEST: ${{ needs.prepare.outputs.digest }}
+          IDENTITY_DIGEST: ${{ needs.prepare.outputs.identity_digest }}
+          BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare.outputs.producer_attempt }}
+          BUSTER_BUNDLE_BASE: ${{ github.event_name == 'pull_request' && github.sha || inputs.base || 'none' }}
+        run: bash tools/ci/zen5-bundle.sh install "$RUNNER_TEMP/download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/installed"
+      - name: Report hosted preparation and offline verification separately
+        run: cat "$RUNNER_TEMP/installed/records/preparation.tsv" "$RUNNER_TEMP/installed.verification.tsv" >> "$GITHUB_STEP_SUMMARY"

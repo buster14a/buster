@@ -1,0 +1,78 @@
+name: Prepare immutable Zen 5 measurement inputs
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: Exact comparison base, or none. It must support the explicit sysroot build contract.
+        type: string
+        required: true
+      checker:
+        type: boolean
+        required: true
+      tier1:
+        type: boolean
+        required: true
+      hosted-tools:
+        type: string
+        required: true
+    outputs:
+      artifact:
+        value: ${{ jobs.prepare.outputs.artifact }}
+      digest:
+        value: ${{ jobs.prepare.outputs.digest }}
+      identity_digest:
+        value: ${{ jobs.prepare.outputs.identity_digest }}
+      producer_attempt:
+        value: ${{ jobs.prepare.outputs.producer_attempt }}
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.name.outputs.artifact }}
+      digest: ${{ steps.prepare.outputs.digest }}
+      identity_digest: ${{ steps.prepare.outputs.identity_digest }}
+      producer_attempt: ${{ steps.prepare.outputs.producer_attempt }}
+    steps:
+      - name: Check out the exact requested source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Restore this run's pinned preparation inputs
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ inputs.hosted-tools }}
+      - name: Install verified hosted tools
+        run: bash tools/ci/setup-hosted.sh
+      - name: Prove sysroot isolation and target flag propagation
+        run: bash tests/ci/zen5-sysroot.sh --packages
+      # The producer installs afresh from verified archives. Do not retain an extra multi-GB fixture installation
+      # beside that installation, the normalized bundle, the build outputs and the archive being packed.
+      - name: Remove the completed fixture's disposable tool installation
+        run: rm -rf -- "$RUNNER_TEMP/buster-hosted-tools"
+      - name: Name this successful attempt's immutable bundle
+        id: name
+        run: printf 'artifact=zen5-bundle-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Prepare both revisions and all requested resources without executing target code
+        id: prepare
+        env:
+          BASE: ${{ inputs.base }}
+          CHECKER: ${{ inputs.checker }}
+          TIER1: ${{ inputs.tier1 }}
+        run: bash tools/ci/zen5-bundle.sh prepare "$RUNNER_TEMP/zen5-handoff" "$BASE" "$CHECKER" "$TIER1"
+      # No always(): a cancelled or failed current/base/oracle build cannot publish a usable artifact.
+      - name: Publish the complete immutable bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: ${{ runner.temp }}/zen5-handoff/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

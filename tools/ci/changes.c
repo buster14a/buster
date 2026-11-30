@@ -3062,8 +3062,8 @@ static bool changes_oracle_policy(Text workflow, Text row)
         hosted_variants |= job == 1 && text_equal_c(line, BUSTER_CHANGES_HOST_ARCHES);
         hosted_vector |= job == 1 && text_equal_c(line, BUSTER_CHANGES_VECTOR_ROWS);
         hosted_calls |= job == 1 && text_equal_c(line, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES);
-        native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz]");
-        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
+        native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz, prepare-zen5]");
+        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (inputs.measurement_bundle != 'qualify' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
         native_modes |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}");
         native_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         const bool comment = line.length > 8 && memcmp(line.data, "        #", 9) == 0;
@@ -3141,9 +3141,9 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
         { "(github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]'", "true && '[]'" },
         { "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none\"" },
         { "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address memory\"" },
-        { "    needs: [changes, evidence, test, fuzz]", "    needs: changes" },
-        { "    needs: [changes, evidence, test, fuzz]", "    needs: [changes, evidence, test]" },
-        { "    needs: [changes, evidence, test, fuzz]", "    needs: [changes, test, fuzz]" },
+        { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: changes" },
+        { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: [changes, evidence, test]" },
+        { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: [changes, test, fuzz]" },
         // The evidence job must succeed and admit; hosted rows are skipped only by its evidenced reuse, on a dispatch.
         { " && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit'", " && needs.evidence.outputs.hardware == 'admit'" },
         { "needs.evidence.outputs.hardware == 'admit' &&", "needs.evidence.outputs.hardware != 'skip' &&" },

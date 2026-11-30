@@ -245,6 +245,8 @@ a preset's tree with `cmake --fresh --preset NAME`, or build it with
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `BUSTER_HOST_ARCH` | `native` | `-march`: `znver5` for benchmark builds; `vector` is the explicit vector target, `-march=x86-64-v4` and host_isa.h's other features (`-maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni`; #2033, the hosted vector row's). Configuring fails for a target `host_isa.h` refuses, one without every AVX-512 feature it names (#2924): `x86-64`, the scalar baseline, is gone |
+| `BUSTER_SYSROOT` | none | An absolute, immutable Linux/x86-64 build root for hosted measurement preparation; pins the target to `x86_64-unknown-linux-gnu` and supplies headers and link inputs to target compiles, configuration probes and links |
+| `BUSTER_GCC_TOOLCHAIN` | the sysroot's `usr` | GCC prefix inside `BUSTER_SYSROOT`, with `lib/gcc`; requires a sysroot and prevents selecting the preparation host's GCC startfiles and libraries |
 | `BUSTER_DEBUG_INFO` | `1` | `0` leaves `-g` out of Release, a fifth of its build time; Develop keeps its line tables |
 | `BUSTER_LINKER` | `auto` | `auto` (wild, then mold, then clang's; for a static link lld, then mold, then clang's), `system`, `wild`, `mold`, `lld`, `bfd` or a path; lld links at `-O0` |
 | `BUSTER_BUILD_DEFINES` | none | whitespace-separated arguments every unit's compile adds |
@@ -266,6 +268,28 @@ An empty value is the default, but for `BUSTER_DEBUG_INFO` and `BUSTER_LINKER`,
 which reject it; the incompatible combinations fail as they always have
 (fuzzing with ThreadSanitizer). With CMake directly, they are cache variables of the same
 names.
+
+For hosted Zen 5 preparation, set `BUSTER_HOST_ARCH=znver5`,
+`BUSTER_SYSROOT=/absolute/verified/root` and `BUSTER_BAKE=0`. The root must carry
+the selected GCC installation and the Linux headers and static runtime used by
+the link. Configuration refuses required startup objects or libraries that are
+missing or resolve outside it. The caller verifies the root's complete contents
+and keeps them immutable; the build settings alone are not a content signature.
+Its flags and root are recorded in the configuration, and a root has a separate
+build tree. Ordinary builds without a root retain their existing flags.
+
+Target code, including custom native-code parts and placement links, uses the
+private root. The LLVM splitters run on the preparation machine and keep its
+ordinary host flags. CMake's root-specific compiler probes compile and archive
+without needing a dynamic runtime. PGO and self-built units are rejected with
+this option because their preparation executes target compilers. An unbaked
+product still needs its bounded bake and sanity checks on a qualified CPU
+before it is measured; it is not equivalent to a baked production executable.
+`bash tests/ci/zen5-sysroot.sh` checks the root contract with a tiny real ELF and
+the generated build graph, without running a target executable. On the hosted
+Debian/Ubuntu producer, add `--packages` to also snapshot its package-owned
+headers and archives, check a real static libc/libm/libgcc link for host fallback,
+and configure the repository with that snapshot.
 
 `build/compiler` is a hard link to the configuration's executable (a copy where
 the file system has none): the same file, so a benchmark through it starts
