@@ -569,11 +569,17 @@ static void check_input_unused_events(CheckInputReader* reader, const uint8_t* u
 static void check_input_binding_undeclared(CheckInputReader* reader, uint32_t token)
 {
     CheckInput* output = reader->output;
-    const uint32_t before = output->report_count;
-    check_input_report(reader, token, CHECK_INPUT_UNDECLARED);
-    if (output->report_count == before + 1 && !output->resource)
+    // A bound read only by the constant evaluator has already reported the failed lookup.
+    const bool reported = reader->undeclared_report_counts != NULL && reader->ignored != NULL &&
+                          reader->undeclared_report_counts[token] != 0 && reader->ignored[token];
+    if (!reported)
     {
-        check_typo_suggestion(reader, token, &output->reports[before].detail, &output->reports[before].subject);
+        const uint32_t before = output->report_count;
+        check_input_report(reader, token, CHECK_INPUT_UNDECLARED);
+        if (output->report_count == before + 1 && !output->resource)
+        {
+            check_typo_suggestion(reader, token, &output->reports[before].detail, &output->reports[before].subject);
+        }
     }
 }
 

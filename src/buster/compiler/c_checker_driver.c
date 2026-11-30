@@ -2474,9 +2474,10 @@ static void check_driver_x86_reports(const Parser* parser, const Parser* origina
                 // A body's is queued as the call is built, after its arguments' constants' commas (#2252, pp_diagnostic_queued).
                 const uint32_t end = phase == PP_DIAGNOSTIC_DEFERRED && effect->node < input->graph.count && input->graph.source_positions != NULL ?
                                      input->graph.source_positions[effect->node] : BUSTER_CHECK_NONE;
-                if (pp->diagnostic_last != previous && end <= parser->tokens.count)
+                if (pp->diagnostic_last != previous && end != 0 && end <= parser->tokens.count)
                 {
-                    pp_diagnostic_queued(pp, previous, end);
+                    pp_diagnostic_queued(pp, previous, parse_source_index(&parser->tokens, end - 1) + 1);
+                    pp_diagnostic_source_order(pp, previous);
                 }
             }
         }
@@ -5861,16 +5862,21 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                               check_driver_comparison_message(parser, pp, input, stream, types, &spell, token, warning_flag, scratch) :
                                               check_diagnostic_message(warning_flag);
                         const uint32_t node = input->token_nodes != NULL && token < input->token_count ? input->token_nodes[token] : BUSTER_CHECK_NONE;
-                        const bool stashed = shifts != NULL && shifts->records != NULL && phase == PP_DIAGNOSTIC_DEFERRED &&
-                                             (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW |
-                                                              CHECK_WARNING_SHIFT_NEGATIVE_VALUE)) != 0 &&
+                        const bool shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW |
+                                                           CHECK_WARNING_SHIFT_NEGATIVE_VALUE)) != 0;
+                        const bool stashed = shifts != NULL && shifts->records != NULL && phase == PP_DIAGNOSTIC_DEFERRED && shift &&
                                              node < input->graph.count && check_common_shift_op(input->graph.ops[node]);
                         // A folded shift's runtime warning in an unevaluated operand's statement expression or an array bound,
                         // which clang's DiagRuntimeBehavior drops (#1447).
-                        const bool dropped = !stashed &&
-                                             (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW |
-                                                              CHECK_WARNING_SHIFT_NEGATIVE_VALUE)) != 0 && node < input->graph.count &&
+                        const bool dropped = !stashed && shift && node < input->graph.count &&
                                              (check_common_unevaluated(parser, pp, input, token, scratch) || check_common_bound(parser, pp, input, token, scratch));
+                        uint32_t queue = 0;
+                        if (!dropped && phase == PP_DIAGNOSTIC_DEFERRED && (shift || warning_flag == CHECK_WARNING_INTEGER_OVERFLOW))
+                        {
+                            const uint32_t end = node < input->graph.count && input->graph.source_positions != NULL ? input->graph.source_positions[node] : 0;
+                            const uint32_t after = end > token && end <= count ? end : check_common_operand_end(parser, token);
+                            queue = parse_source_index(&parser->tokens, after - 1) + 1;
+                        }
                         if (stashed)
                         {
                             // The common walk reports it (CheckCommonShiftWarnings), or drops it where unevaluated.
@@ -5884,6 +5890,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                     .token = token,
                                     .source = parse_source_index(&parser->tokens, located),
                                     .publication = publication,
+                                    .queue = queue,
                                     .severity = (uint8_t)pp_severity,
                                     .phase = (uint8_t)phase,
                                     .message = owned,
@@ -5903,6 +5910,10 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             if (phase == PP_DIAGNOSTIC_RUNTIME && node < input->graph.count && input->graph.source_positions != NULL)
                             {
                                 pp_diagnostic_suborder(pp, previous, (uint64_t)input->graph.source_positions[node] + 1);
+                            }
+                            if (queue != 0)
+                            {
+                                pp_diagnostic_queued(pp, previous, queue);
                             }
                         }
                     }
@@ -9058,11 +9069,11 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
         const bool corrected = input->reports[i].message == CHECK_INPUT_UNDECLARED_CORRECTED && input->reports[i].recovered;
         const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
+        const bool variable_bound = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_VLA_STATIC;
         const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
-        // A rejected atomic-pointee declaration has no initializer conversion, but its expression still contributes
-        // warnings, just as the recovered implicit-int initializer does. Its known error is not published again.
-        // The reader can recover a listless array inside a body too. Dropping its declarator loses its incomplete type.
-        const bool keeps = at && (corrected || initializer || ((!bodied || listless) && check_driver_report_keeps_valid(parser, input->reports + i)) ||
+        // Retain rejected initializers and static VLA bounds for their expression warnings. A listless array also
+        // needs its incomplete type during recovery, including inside a body.
+        const bool keeps = at && (corrected || initializer || variable_bound || ((!bodied || listless) && check_driver_report_keeps_valid(parser, input->reports + i)) ||
                                  (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION));
         recovered |= keeps;
         atomic_initializer |= at && initializer;
@@ -15116,7 +15127,9 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     // The identifiers, the target and the predefines are the unit's preprocessor's, as every client's
                     // program takes them (check_request_program_options, #1057).
                     const CheckProgramOptions program_options = check_request_program_options(pp, (CheckProgramOptions){
-                        .initializers = repairing ? NULL : &initializers,
+                        // A quiet use of an invalid field may leave a recovered unit without a runtime
+                        // initializer plan. Its checked expressions and statements can still warn.
+                        .initializers = repairing || (input.recovered_valid && initializers.status == CHECK_INIT_CHECK_FAILED) ? NULL : &initializers,
                         .asms = repairing ? NULL : &asms,
                         .prepared_data = result == 0 && (emit_object || link) && !prefix_only ? &data : NULL,
                         .initializer_references = data.references,

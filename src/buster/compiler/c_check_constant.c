@@ -3060,6 +3060,7 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
     TypeId type = valid ? check_constant_type(input, first, separator) : 0;
     valid &= type != 0;
     uint64_t number = 0;
+    bool invalid_layout = false;
     if (valid && name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P)
     {
         const TypeId other = check_constant_type(input, separator + 1, token);
@@ -3087,6 +3088,10 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
             const uint8_t kind = parser->tokens.kinds[i];
             if (member_required && kind == PARSE_KIND_IDENTIFIER)
             {
+                const TypeId record = type_strip_aligned(reader->types, type);
+                const uint8_t record_kind = type_kind(reader->types, record);
+                invalid_layout |= (record_kind == BUSTER_TYPE_KIND_STRUCT || record_kind == BUSTER_TYPE_KIND_UNION) &&
+                                  (reader->types->types.flags[type_index(record)] & BUSTER_TYPE_RECORD_INVALID) != 0;
                 CheckAction action =
                 {
                     .op = CHECK_OP_MEMBER,
@@ -3103,6 +3108,15 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
                 valid &= (uint64_t)checked.value.offset <= UINT64_MAX - number;
                 number += (uint64_t)checked.value.offset;
                 type = checked.value.type;
+                if (checked.diagnostic == CHECK_DIAG_RECOVERED_MEMBER)
+                {
+                    // The field is known, but neither it nor the record has a usable layout for offsetof.
+                    uint64_t offset = 0;
+                    uint32_t qualifiers = 0;
+                    const uint32_t member = type_lookup_member(reader->types, record, action.member, &offset, &qualifiers);
+                    valid = member != 0 && member != BUSTER_TYPE_MEMBER_UNKNOWN;
+                    type = valid ? reader->types->members.type[member] : 0;
+                }
                 member_required = false;
                 i += 1;
             }
@@ -3141,9 +3155,9 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
         {
             .type = name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P ? BUSTER_TYPE_INT : BUSTER_TYPE_ULONG,
             .category = CHECK_RVALUE,
-            .flags = BUSTER_CHECK_ICE,
-            .constant_kind = CHECK_CONSTANT_INTEGER,
-            .integer = number,
+            .flags = invalid_layout ? BUSTER_CHECK_INVALID_RECORD_LAYOUT : BUSTER_CHECK_ICE,
+            .constant_kind = invalid_layout ? CHECK_CONSTANT_NONE : CHECK_CONSTANT_INTEGER,
+            .integer = invalid_layout ? 0 : number,
         };
     }
     return valid;
@@ -3772,6 +3786,7 @@ static bool check_constant_evaluate(CheckConstantInput* input)
 {
     CheckInputReader* reader = input->reader;
     const Parser* parser = reader->parser;
+    const bool array_bound = input->first != 0 && reader->warning_bound_open == input->first - 1;
     uint32_t before = parser->tokens.count;
     uint32_t after = 0;
     for (uint32_t token = input->first; token < input->end; token += 1)
@@ -4145,6 +4160,14 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             else
             {
                 input->values[index] = check_constant_void_statement(input, first);
+                for (uint32_t child = array_bound && declaration && reader->initializers != NULL ? first : BUSTER_CHECK_NONE;
+                     child != BUSTER_CHECK_NONE; child = input->next_value[child - input->first])
+                {
+                    if (reader->initializers[child] == 1 && !check_action_discard_evaluable(reader->types, &input->values[child - input->first]))
+                    {
+                        input->values[index].flags |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
+                    }
+                }
                 produced = true;
             }
         }
@@ -4164,6 +4187,13 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             {
                 if (child >= input->first && child < input->end && child != opening)
                 {
+                    // In an array bound, retaining the last statement's value still requires evaluating the preceding
+                    // statements. A local initialized from a runtime value makes the bound variable.
+                    if (array_bound && ((selected.flags & BUSTER_CHECK_DISCARDED_UNEVALUABLE) != 0 ||
+                                        !check_action_discard_evaluable(reader->types, &selected)))
+                    {
+                        effects |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
+                    }
                     selected = input->present[child - input->first] ? input->values[child - input->first] :
                                (CheckValue){ .type = BUSTER_TYPE_VOID, .category = CHECK_RVALUE };
                     selected_proof = input->proof_values != 0 && input->present[child - input->first] ? input->proof_values[child - input->first] : selected;

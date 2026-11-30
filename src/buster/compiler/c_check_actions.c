@@ -107,6 +107,8 @@ typedef enum CheckFault
 // a new evaluation and drops this proof. Construction-time warnings can require a defined constant evaluation
 // without changing the GNU initializer/ICE rules or their existing provenance flags.
 #define BUSTER_CHECK_INVALID_CONSTANT 0x2000000u
+// A layout query whose type was recovered after a record declaration error.
+#define BUSTER_CHECK_INVALID_RECORD_LAYOUT 0x4000000u
 
 // -std=gnu*. GNU's extensions themselves (void * arithmetic, sizeof(void), a void conditional arm) apply in every
 // language mode, as clang's Sema has them; GNU_CONSTANT, folding beyond ICEs, is every mode's too (c_check_constant.c).

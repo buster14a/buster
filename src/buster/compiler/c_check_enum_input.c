@@ -518,6 +518,19 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
                     }
                     valid = false;
                 }
+                if (valid && (value.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0)
+                {
+                    const uint32_t before = reader->output->report_count;
+                    check_input_report_argument(reader, job->first, CHECK_INPUT_CONSTANT_EXPRESSION, CHECK_ARGUMENT_NOT_ICE);
+                    if (reader->output->report_count > before)
+                    {
+                        reader->output->reports[before].completion = i;
+                        type_report = reader->output->recovered_count;
+                        missing = check_input_recover_reports(reader, before);
+                        type_report = missing ? type_report : BUSTER_CHECK_NONE;
+                    }
+                    valid = false;
+                }
                 valid = valid && check_input_integer_constant(reader, &value);
                 if (valid)
                 {

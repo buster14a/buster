@@ -958,7 +958,10 @@ evaluated.
 A variably modified member's bound is read without a runtime capture. Its
 comma warnings are retained, the field and record are marked invalid, and
 later members and declarations still receive diagnostics (#2252). Ordinary
-references to the invalid field produce no extra error.
+references to the invalid field produce no extra error. Member bounds with
+GNU statement expressions can suspend the tag reader while the source walk
+binds declarations inside the expression. The tag reader then evaluates the
+extent with those bindings.
 
 Other invalid members recover independently too (#1447): a field of void,
 incomplete or function type, and a bit-field with a nonintegral type, negative
@@ -977,9 +980,13 @@ conversion and constant-initializer verdicts. The original sources in
 Clang in GNU17 and C23, with one and three lanes and deferred body reading;
 a rejected object compilation must leave an existing output untouched.
 
-Differences left include statement expressions in rejected member bounds,
-and constant evaluation after a reference to an invalid field or a query of
-the invalid record's offsets. A warning inside a `sizeof` or `typeof`
+An `offsetof` of a recovered record has its ordinary result type, but it
+cannot supply a constant offset. An enumerator that requires that offset
+reports the constant-expression error and leaves later declarations readable.
+When recovery drops an initializer's value, it can retain the comma warnings
+from its checked operands. A rejected static initializer using a recovered
+record's offset can still suppress a following file-scope scalar initializer's
+comma warning. A warning inside a `sizeof` or `typeof`
 operand of variable array type (`sizeof(*(int (*)[(1, n)])v)`'s comma) is given
 once, where clang, which transforms that operand again as potentially
 evaluated, gives it twice.
@@ -12618,9 +12625,11 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   checks once complete (a for statement's third clause ends at its `)`); a
   division's, a shift's, an atomic member's and a comma's left operand's at
   the end of its operator, built then; a null dereference's at its
-  reader's; an x86 builtin's range error at its call's. Publication puts
-  each comma before the first other record there that clang queues after
-  it, the others keeping their order (`pp_diagnostic_source_merge`), so a
+  reader's; an x86 builtin's range error at its call's. These queue positions
+  use the original output tokens, including after a rejected declaration or
+  assertion caused the driver to check an edited view. Publication merges
+  commas and x86 range errors among the other queued records
+  (`pp_diagnostic_source_merge`), so a
   constant in a `sizeof`'s or a statement expression's operand comes before
   the array index its full expression holds. A rejected static
   assertion's comma in a body (`check_common_failed_assert_source`) is
@@ -12639,15 +12648,13 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   record, a climb to its full expression's root for each published warning
   clang checks once its full expression is complete (at file scope too,
   where nothing reads the result), and a pass over the records at
-  publication only in a unit that has such a comma in a body; a unit
-  without diagnostics does no new work. Left: the reader stops at the initializer's error, so a later
-  comma of the unit is not given (the second of
-  `sizeof(int[(6, 2)]) + sizeof(int[(7, 3)])`); and a warning the driver
-  queues to a body's end outside the walks (a shift's without a shift's
-  node, an integer overflow's without its expression's end,
-  `check_driver_warning_position`) keeps its token as its place; and after
-  a unit's second rejected static assertion, a later constant's comma in a
-  body comes after the body's later queued warnings.
+  publication only in a unit that has a source-ordered record. For a shift
+  or overflow published by the driver without a graph extent, the parse
+  tree supplies the end of its right operand. At file scope the whole
+  declarator's fold warning follows all its bounds' comma warnings. A
+  declarator with a remaining variable dimension has no whole-declarator
+  fold warning. Variable bounds suppress speculative integer-overflow
+  warnings and retain the discarded-operand warnings.
 - **Cost.** A unit without these attributes tests a reader flag where
   declarations are read and a count where uses and calls are; the steps are
   built only for these attributes.
