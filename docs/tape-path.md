@@ -258,10 +258,11 @@ The path is opt-in because of these, each a place to extend it:
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
-- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` arithmetic, vectors,
-  inline assembly, VLAs, `typeof`, compound literals, digraphs and trigraphs, a multi-character constant, and what
-  `test-tape`'s refusals and the bail log (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 946 have one of
-  these ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
+- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` values, vectors,
+  inline assembly but the templates musl's headers are written with, VLAs, compound literals, `__auto_type`,
+  `_Alignas`, digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the bail log
+  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 397 have one of these
+  ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
@@ -603,11 +604,40 @@ loop is written with; and the identifiers' first table is populated by one `MADV
 | all of musl's 1,355 | 0.920 to 0.925 s | 1.215 to 1.227 s | 1.777 s (in a hold where tcc read 0.957 s) | 1.561 to 1.566 s |
 | an empty unit | 0.379 ms, 169 faults | 0.225 ms, 104 | 0.316 ms, 209 | 0.293 ms, 85 |
 
-The interpreter linked from the path's 33 objects gives clang's output on the comparison's five scripts. musl as a
-whole stays behind tcc until the path takes its units: inline assembly first, then `typeof` and the `alias`
-attribute, then `long double` and complex values. After those, what a small unit costs is the predefined macros'
-definitions (about 130 K of an empty unit's 363 K user cycles) and the kernel (1.0 M cycles of a musl unit's 1.9 M,
-where the executable's own start and end are 0.23 M).
+The interpreter linked from the path's 33 objects gives clang's output on the comparison's five scripts.
+
+**musl's units, 409 taken to 958.** What stopped the other 946 first was inline assembly, then `typeof` and a
+visibility:
+
+- **Inline assembly is a table of templates** (`c_tape_asm.c`), not an assembler: the fifteen that musl's x86-64
+  headers are written with (`syscall` with its register operands and its `register long r10 __asm__("r10")` locals,
+  the atomics' `lock ; cmpxchg`, `xchg`, `lock ; xadd`, `lock ; and`, `lock ; or`, `lock ; incl`, `lock ; decl` and
+  the store with its barrier, `bsf`, `bsr`, `pause`, `hlt`, the thread pointer's `mov %%fs:0,%0`, and the empty
+  template). A statement's operands are evaluated into slots of the frame, in the order written (an input's value,
+  a memory operand's address), so that none meets a register another waits in; then each is loaded into the register
+  its row sets, the instruction's bytes are written, and a register output is stored to its local. Any other
+  template, constraint or operand leaves the unit.
+- **`typeof`** takes a type name or an expression that is not evaluated and does not decay; **`alias("name")`**
+  makes the declared symbol another name of one the unit defines, found by the symbol's name (an asm label's where
+  it has one) when the object is written, where a definition that is also an alias, or a name the unit doesn't
+  define, leaves the unit as clang's error would; **`visibility("protected")`** is `STV_PROTECTED`. `weak_alias` is
+  the three together.
+
+| the 958 musl units the path writes now | wall | user cycles | the kernel's cycles |
+| --- | ---: | ---: | ---: |
+| tcc | 0.664 to 0.665 s | 2.383 G | 1.10 G |
+| the direct path (923 its own, 35 the full pipeline's) | 0.621 to 0.623 s | 1.364 G | 1.75 to 1.77 G |
+| the tape path | **0.484 to 0.489 s** | 1.358 G | 1.01 to 1.02 G |
+
+A `libc.a` of the path's objects (946 of its 1,315, the allocator among them) runs the comparison's workload to its
+checksum. All 1,355 units are still behind tcc, since 397 are compiled two and three times: in that hold tcc read
+0.92 s, the direct path 2.39 to 2.75 s and `--tape` 2.35 to 2.59 s, on a machine with one free 2 MB block, where the
+paths behind this one spent 8 to 10 G cycles in the kernel (an hour before, with memory less in pieces, the direct
+path read 1.22 s). What is left of musl: `long double` and complex values (284 units stop there first: `math.h`'s
+own inline comparisons take `long double`), compound literals (59), `#pragma STDC` (15), a `long double`
+constant (9), and 30 others. After those, what a small unit costs is the predefined macros' definitions (about
+130 K of an empty unit's 363 K user cycles: the path's user cycles on the 958 are the direct path's, 1.42 M a unit)
+and the kernel (1.06 M cycles a unit, where the executable's own start and end are 0.23 M).
 
 ## What is left to take out
 

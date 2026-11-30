@@ -23,7 +23,7 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   arena.
 - `c_tape_front.c` is the front: bytes to windows of final tokens (the block
   lexer, names, directives, macros, includes).
-- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_values.c`, `c_tape_types.c`,
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_types.c`,
   `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
 
@@ -52,7 +52,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 50 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 52 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -78,9 +78,21 @@ some programs the full pipeline rejects; it is not a default for that reason.
   assignment (the whole expression after the `*`). One is Lua's headers'
   ways: a function of `internal` visibility, and `__extension__` after a
   parenthesis and after `sizeof(`, where a type name could start.
-- **Visibility.** A unit of three functions: the symbols of the `internal`
-  and the `hidden` one are `STV_HIDDEN` and the third's the default, all
-  global.
+  One is inline assembly as musl's headers have it: system calls of no,
+  three and six arguments (the last through locals declared in `r10`, `r8`
+  and `r9`), every atomic at 4 and at 8 bytes, `bsf` and `bsr`, the thread
+  pointer and the empty barrier. Eight faults planted in its rows (an
+  operand's width, two registers swapped, an instruction's half left out, a
+  register variable not followed, an output not kept) each fail it. One is
+  `typeof` of a type name and of expressions (a double's, an array's, which
+  does not decay), aliases of a function, of an object and of a static
+  function, and a protected function.
+- **Symbols.** A unit whose functions' symbols must be what their
+  attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
+  `STV_PROTECTED`, the plain one the default, all global; a weak alias is
+  weak and has its target's place, size and section; an alias written before
+  the declaration's type, of a function whose symbol an asm label renames,
+  finds it by that name.
 - **Trigraphs.** Where they are replaced (`-std=c99`'s way) a unit that has
   one is left: each of the nine, after 0 to 139 bytes of a comment (every
   place in a block of the check's 64 bytes) and as the text's last bytes; a
@@ -103,13 +115,18 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Seventeen units the path must leave (a syntax error, an
+- **Refusals.** Twenty-five units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
-  afterwards. Four are labels' addresses it doesn't take: outside a function,
+  afterwards. Five are labels' addresses it doesn't take: outside a function,
   of a label the function doesn't define, a difference of two in a static
-  initializer, and a computed goto of an integer. Two are what a skipped group's scan once missed where a block
+  initializer, a computed goto of an integer, and one in a function that
+  takes no label's address (clang's error). Three are inline assembly: a
+  template without a row, operands that aren't its row's, a register output
+  that isn't a local. Three are aliases clang has an error for: of a name the
+  unit only declares, a definition that is also one, and one by the C name
+  of a function whose symbol has another. One is `__auto_type`. Two are what a skipped group's scan once missed where a block
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
