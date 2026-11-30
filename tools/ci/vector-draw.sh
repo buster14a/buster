@@ -555,15 +555,16 @@ take()
     summary "draw $level, candidate $candidate: $decision"
 }
 
-# The speed class of a CPU by its model name, for the collector's rank (#2658): 1 for the models that ran the hosted
-# suites fastest, 2 for the next, 3 for any other. The cost tables' scales (tools/ci/costs/, 29 November 2026) put an
-# EPYC 9V45 and a Xeon 6973P-C at 0.74 of a Xeon 8573C's time, an EPYC 9V74 at 0.93; an MSan product built in 348 s on a
-# 9V45 took 488 s on a 9V74, and TSan's longest shard ran 1,239 s on a Xeon 8370C.
+# The speed class of a CPU by its model name, for the collector's rank (#2658): 1 for the model that ran the hosted
+# suites and built the products fastest, 2 for the next, 3 for any other. The cost tables' scales (tools/ci/costs/,
+# 29 November 2026) put an EPYC 9V45 at 0.74 of a Xeon 8573C's time and an EPYC 9V74 at 0.93; the MSan product built in
+# 348-439 s on 9V45s, 488 s on a 9V74 and 510 s on a Xeon 6973P-C (candidate 46336941182, whose 6973P-C, ranked with
+# the 9V45s then, built it), and TSan's longest shard ran 1,239 s on a Xeon 8370C.
 vector_speed()
 {
     case "$1" in
-        *"EPYC 9V45"* | *"Xeon(R) 6973P"*) echo 1 ;;
-        *"EPYC 9V74"*) echo 2 ;;
+        *"EPYC 9V45"*) echo 1 ;;
+        *"EPYC 9V74"* | *"Xeon(R) 6973P"*) echo 2 ;;
         *) echo 3 ;;
     esac
 }

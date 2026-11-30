@@ -677,7 +677,7 @@ answer=$(output verdict)
 grep -qx "$(printf 'level\t2')" "$RUNNER_TEMP/vector-draw/record" && grep -qx "$(printf 'candidate\t5')" "$RUNNER_TEMP/vector-draw/record" || fail "the probe's draw and candidate"
 grep -qx "$(printf 'cpu\tFixture CPU 9000')" "$RUNNER_TEMP/vector-draw/record" && ! grep -q 9001 "$RUNNER_TEMP/vector-draw/record" || fail "the probe's CPU, the first model name"
 [ "$(output speed)" = 3 ] && grep -qx "$(printf 'speed\t3')" "$RUNNER_TEMP/vector-draw/record" || fail "an unranked CPU's speed class: $(output speed)"
-for model in 'AMD EPYC 9V45 96-Core Processor|1' 'Intel(R) Xeon(R) 6973P-C|1' 'AMD EPYC 9V74 80-Core Processor|2' 'INTEL(R) XEON(R) PLATINUM 8573C|3'; do
+for model in 'AMD EPYC 9V45 96-Core Processor|1' 'Intel(R) Xeon(R) 6973P-C|2' 'AMD EPYC 9V74 80-Core Processor|2' 'INTEL(R) XEON(R) PLATINUM 8573C|3'; do
     printf 'processor\t: 0\nmodel name\t: %s\n' "${model%|*}" > "$work/cpuinfo"
     probe_run || fail "the probe on a ${model%|*}"
     [ "$(output speed)" = "${model#*|}" ] || fail "the speed class of a ${model%|*}: $(output speed)"
