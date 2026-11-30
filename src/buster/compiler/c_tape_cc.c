@@ -923,20 +923,23 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
 // ---------------------------------------------------------------------------------------------------------------------
 // Declarations.
 
-// A function whose calls' formats are checked (#3820): its mark kept, the latest declaration's (a call checks by what
-// it sees). Past the table's room a function goes unchecked, which the unit's leaving covers.
-static __attribute__((noinline, cold)) void tape_cc_format_record(TapeCC* cc, uint32_t sym, uint32_t mark)
+// A function whose calls are checked (#3820): its format's mark, the latest declaration's (a call checks by what it
+// sees), and its nonnull parameters, every declaration's. Past the table's room the unit leaves.
+static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t mark, uint32_t nonnull)
 {
-    uint32_t at = cc->format_count;
-    for (uint32_t i = 0; i < cc->format_count; i += 1)
+    uint32_t at = (sym * 2654435761u) >> 22;
+    _Static_assert(BUSTER_TAPE_CALL_TABLE == 1024u, "the hash's ten bits index the table");
+    while (cc->format_syms[at] != sym && cc->format_syms[at] != 0 && cc->format_count < BUSTER_TAPE_CALL_TABLE - 1u)
     {
-        at = cc->format_syms[i] == sym ? i : at;
+        at = (at + 1u) & (BUSTER_TAPE_CALL_TABLE - 1u);
     }
-    if (at < 64u)
+    if (cc->format_syms[at] == sym || (cc->format_syms[at] == 0 && cc->format_count < BUSTER_TAPE_CALL_TABLE - 1u))
     {
+        const bool fresh = cc->format_syms[at] == 0;
         cc->format_syms[at] = sym;
-        cc->format_marks[at] = mark;
-        cc->format_count += at == cc->format_count;
+        cc->format_marks[at] = mark != 0 || fresh ? mark : cc->format_marks[at];
+        cc->format_nonnull[at] = (fresh ? 0u : cc->format_nonnull[at]) | nonnull;
+        cc->format_count += fresh;
         cc->compiled->sym_calls[sym] |= BUSTER_TAPE_CALL_FORMAT;
     }
     else
@@ -985,9 +988,9 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
-    if (__builtin_expect((attributes->format | spec->attributes.format) != 0, 0) && is_function && sym != 0)
+    if (__builtin_expect((attributes->format | spec->attributes.format | attributes->nonnull | spec->attributes.nonnull) != 0, 0) && is_function && sym != 0)
     {
-        tape_cc_format_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format);
+        tape_cc_call_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format, attributes->nonnull | spec->attributes.nonnull);
     }
     if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE)) != 0 && sym != 0)
     {

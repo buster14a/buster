@@ -559,7 +559,7 @@ static void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint
 // A function symbol's calls' marks at its first call (#3820): an external function the unit doesn't define may be one
 // of the library's builtins that are const or pure (`abs`, `isalpha`), whose discarded call the full pipeline warns of
 // as of an attributed one, or that don't return (`abort`, `exit`). The driver says (its feature query), once a symbol.
-static __attribute__((noinline, cold)) void tape_cc_format_record(TapeCC* cc, uint32_t sym, uint32_t mark);
+static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t mark, uint32_t nonnull);
 
 // The basic type a value's type is, past its const: TAPE_BASIC_COUNT where it isn't one (a pointer, a record, an enum).
 static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
@@ -631,10 +631,26 @@ static bool tape_cc_format_takes(const TapeCC* cc, const TapeValue* v, uint32_t 
 // follows it. Positional arguments (`%1$d`) and scanf's sets are wider: the unit leaves.
 static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc)
 {
-    uint32_t mark = 0;
-    for (uint32_t i = 0; i < cc->format_count; i += 1)
+    uint32_t at = (sym * 2654435761u) >> 22;
+    while (cc->format_syms[at] != sym && cc->format_syms[at] != 0)
     {
-        mark = cc->format_syms[i] == sym ? cc->format_marks[i] : mark;
+        at = (at + 1u) & (BUSTER_TAPE_CALL_TABLE - 1u);
+    }
+    const uint32_t mark = cc->format_syms[at] == sym ? cc->format_marks[at] : 0u;
+    const uint32_t nonnull = cc->format_syms[at] == sym ? cc->format_nonnull[at] : 0u;
+    // A null pointer constant for a nonnull parameter: an integer 0, or one made a pointer (-Wnonnull). The
+    // parameters are the callee's type's; nonnull without indices names its pointers.
+    const uint32_t function_type = cc->compiled->syms[sym].type;
+    const bool prototyped = tape_cc_class(cc, function_type) == TAPE_CLASS_FUNCTION;
+    const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
+    for (uint32_t i = 0; i < argc && i < 32u && nonnull != 0 && prototyped; i += 1)
+    {
+        const bool null = args[i].kind == TAPE_VALUE_IMM && args[i].imm == 0 && (tape_class_in(tape_cc_class(cc, args[i].type), BUSTER_TAPE_CLASSES_INTEGER) || tape_cc_class(cc, args[i].type) == TAPE_CLASS_PTR);
+        const bool pointer = i < function->count && tape_cc_class(cc, cc->params[function->first + i]) == TAPE_CLASS_PTR;
+        if (((nonnull >> i) & 1u) != 0 && null && (pointer || nonnull != UINT32_MAX))
+        {
+            tape_cc_bail(cc, "a null pointer constant for a nonnull parameter (-Wnonnull)");
+        }
     }
     const uint32_t kind = mark & 255u;
     const uint32_t index = (mark >> 8) & 255u;
@@ -853,7 +869,7 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
             const uint32_t kind = (marks >> 4) & 15u;
             const uint32_t index = (marks >> 8) & 255u;
             const uint32_t first = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF ? index + 1u : 0xffu;
-            tape_cc_format_record(cc, sym, kind | (index << 8) | (first << 16));
+            tape_cc_call_record(cc, sym, kind | (index << 8) | (first << 16), 0u);
             calls |= BUSTER_TAPE_CALL_FORMAT;
         }
     }

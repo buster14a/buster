@@ -518,6 +518,7 @@ struct TapeAttributes
     uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names)
     uint32_t format;           // 0, or a format attribute's kind | its string's index << 8 | first data argument's << 16
                                // (0xff: none), the indices from 0 (#3820)
+    uint32_t nonnull;          // the parameters a nonnull attribute names, a bit each from 0 (all: every pointer's), #3820
 };
 
 typedef enum TapeAttributeAction
@@ -539,6 +540,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_PURE,
     TAPE_ATTRIBUTE_MUST_USE,
     TAPE_ATTRIBUTE_FORMAT,
+    TAPE_ATTRIBUTE_NONNULL,
     TAPE_ATTRIBUTE_TARGET
 } TapeAttributeAction;
 
@@ -563,7 +565,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "mode", TAPE_ATTRIBUTE_MODE },
     { "fallthrough", TAPE_ATTRIBUTE_FALLTHROUGH },
     { "nothrow", TAPE_ATTRIBUTE_IGNORE },
-    { "nonnull", TAPE_ATTRIBUTE_IGNORE },
+    { "nonnull", TAPE_ATTRIBUTE_NONNULL },
     { "const", TAPE_ATTRIBUTE_PURE },
     { "pure", TAPE_ATTRIBUTE_PURE },
     { "malloc", TAPE_ATTRIBUTE_IGNORE },
@@ -722,6 +724,26 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
 #define BUSTER_TAPE_FORMAT_SCANF 3u
 #define BUSTER_TAPE_FORMAT_VSCANF 4u
 
+// nonnull, or nonnull(i, j, ...) at its open parenthesis when `arguments`: the parameters a null pointer constant
+// mustn't be passed to (-Wnonnull, #3820). Without indices, every pointer parameter; an index past 32 is dropped.
+static __attribute__((noinline, cold)) void tape_cc_attribute_nonnull(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    if (!arguments)
+    {
+        attributes->nonnull = UINT32_MAX;
+    }
+    else
+    {
+        do
+        {
+            cc->pos += 1;
+            const int64_t index = tape_cc_const_int_value(cc);
+            attributes->nonnull |= index >= 1 && index <= 32 ? UINT32_C(1) << (index - 1) : 0u;
+        } while (cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_COMMA);
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a nonnull attribute");
+    }
+}
+
 // format(archetype, string index, first data argument), at its open parenthesis when `arguments`: a printf's or a
 // scanf's is kept (#3820); another archetype's (strftime, strfmon) isn't checked.
 static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc, TapeAttributes* attributes, bool arguments)
@@ -872,6 +894,10 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         else if (action == TAPE_ATTRIBUTE_FORMAT)
                         {
                             tape_cc_attribute_format(cc, attributes, arguments);
+                        }
+                        else if (action == TAPE_ATTRIBUTE_NONNULL)
+                        {
+                            tape_cc_attribute_nonnull(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE)
                         {
