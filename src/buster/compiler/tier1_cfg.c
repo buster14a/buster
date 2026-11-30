@@ -1364,21 +1364,31 @@ static void tier1_cfg_operand_targets(const Tier1CfgInput* input, const uint32_t
 // A definition that nothing else hints, of a value tied to an operand whose interval ends there (#2685), takes that
 // interval's closing register: a two-address instruction's result in its dying first operand's register, which leaves
 // out the copy into the destination. An operand live past the definition holds its register, so no hint names it.
+//
+// A phi operand's definition is hinted to its phi, which names no register where the phi's first range starts after the
+// definition and tier1_cfg_operand_targets found none along the phis after it: that hint counts as none (#2553). Lua's
+// op_arith increments `pc` on its integer and floating paths before their join, whose phi is laid out after both: the
+// increments took whatever register was free, `i`'s, and every dispatch swapped `pc` and `i` through the scratch
+// register, 126.6 M moves over the five scripts. Tied, each increment adds in place, in the register the dispatch takes
+// `pc` in.
 static void tier1_cfg_ties(const Tier1CfgInput* input, const uint32_t* offsets, Tier1CfgPieces* pieces)
 {
     for (uint32_t v = 0; input->ties != 0 && v < input->value_count; v += 1)
     {
         const uint32_t definition = input->definitions[v];
         const uint32_t own = input->ties[2 * (uint64_t)v] != BUSTER_TIER1_CFG_NONE && definition != 0 ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], definition) : BUSTER_TIER1_CFG_NONE;
-        const bool open = own != BUSTER_TIER1_CFG_NONE && pieces->starts[own] == definition && pieces->hints[own] == BUSTER_TIER1_CFG_NONE && pieces->hint_intervals[own] == BUSTER_TIER1_CFG_NONE;
+        const uint32_t hinted = own != BUSTER_TIER1_CFG_NONE ? pieces->hints[own] : BUSTER_TIER1_CFG_NONE;
+        const bool placed = hinted != BUSTER_TIER1_CFG_NONE && offsets[hinted] != offsets[hinted + 1] && pieces->starts[offsets[hinted]] < definition;
+        bool open = own != BUSTER_TIER1_CFG_NONE && pieces->starts[own] == definition && !placed && pieces->hint_intervals[own] == BUSTER_TIER1_CFG_NONE;
         for (uint32_t k = 0; open && k < 2; k += 1)
         {
             const uint32_t tied = input->ties[2 * (uint64_t)v + k];
             const uint32_t taken = tied != BUSTER_TIER1_CFG_NONE && tied != v ? tier1_cfg_piece_at(pieces, offsets[tied], offsets[tied + 1], definition - 1) : BUSTER_TIER1_CFG_NONE;
-            if (taken != BUSTER_TIER1_CFG_NONE && pieces->ends[taken] == definition && pieces->classes[taken] == pieces->classes[own] && pieces->hints[own] == BUSTER_TIER1_CFG_NONE)
+            if (taken != BUSTER_TIER1_CFG_NONE && pieces->ends[taken] == definition && pieces->classes[taken] == pieces->classes[own])
             {
                 pieces->hints[own] = tied;
                 pieces->hint_intervals[own] = taken | BUSTER_TIER1_ALLOCATE_HINT_EXIT;
+                open = false;
             }
         }
     }

@@ -4250,6 +4250,91 @@ static void tier1_cfg_test_unread_spills(Tier1CfgTestTally* tally)
     }
 }
 
+// Phi operands tied to a dying operand (#2553), as Lua's op_arith increments `pc` on its integer and floating paths
+// before their join. Diamond 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3. Block 0 defines z, bound to r0, so that the scan allocates,
+// and p, which takes another register; z's last use is block 0's instruction 1, so that r0 is free in both arms. Each
+// arm defines its q at its instruction 0, a two-address result tied to p, whose last use is there; phi r joins the two
+// at block 3, which reads it. Each q is hinted to r, which has no register before them, and that hint names none: the
+// tie still gives each q p's register, so that neither arm copies p and neither edge into block 3 moves r's operands.
+// Without `tied`, nothing names p's register, and the arms take the free r0 (the fixture's control).
+static void tier1_cfg_test_phi_ties(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool tied)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 4;
+    builder.instructions[0] = 2;
+    builder.instructions[1] = 1;
+    builder.instructions[2] = 1;
+    builder.instructions[3] = 1;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = 0x003f;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    tier1_cfg_test_edge(&builder, 0, 1);
+    tier1_cfg_test_edge(&builder, 0, 2);
+    tier1_cfg_test_edge(&builder, 1, 3);
+    tier1_cfg_test_edge(&builder, 2, 3);
+    const uint32_t all = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    const uint32_t z = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, 1u << 0);
+    const uint32_t p = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, all);
+    const uint32_t q1 = tier1_cfg_test_value(&builder, 1, 0, BUSTER_TIER1_ALLOCATE_GPR, all);
+    const uint32_t q2 = tier1_cfg_test_value(&builder, 2, 0, BUSTER_TIER1_ALLOCATE_GPR, all);
+    tier1_cfg_test_definition_use(&builder, z);
+    tier1_cfg_test_use(&builder, z, 0, 1, true);
+    tier1_cfg_test_definition_use(&builder, p);
+    tier1_cfg_test_use(&builder, p, 1, 0, true);
+    tier1_cfg_test_use(&builder, p, 2, 0, true);
+    tier1_cfg_test_definition_use(&builder, q1);
+    tier1_cfg_test_definition_use(&builder, q2);
+    const uint32_t operands[] = {
+        q1,
+        q2,
+    };
+    const uint32_t r = tier1_cfg_test_phi(&builder, 3, BUSTER_TIER1_ALLOCATE_GPR, operands);
+    tier1_cfg_test_use(&builder, r, 3, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    bool built = tier1_cfg_test_build(&builder, output, &input);
+    uint32_t* ties = built && tied ? arena_push_array(output, 2 * (uint64_t)input.value_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    built = built && (!tied || ties != 0);
+    for (uint32_t k = 0; ties != 0 && k < 2 * input.value_count; k += 1)
+    {
+        ties[k] = k == 2 * q1 || k == 2 * q2 ? p : BUSTER_TIER1_CFG_NONE;
+    }
+    input.ties = ties;
+    tier1_cfg_test_expect(tally, built, "phi ties: built");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        Tier1CfgCheck check;
+        const bool allocated = error == TIER1_CFG_OK && tier1_cfg_verify(&input, &result, scratch, &check);
+        tier1_cfg_test_expect(tally, allocated, "phi ties: allocated");
+        uint32_t locations[3] = { 0 };
+        uint8_t kinds[3] = { 0 };
+        const bool found = allocated && tier1_cfg_location(&result, p, input.block_starts[1], &locations[0], &kinds[0]) &&
+                           tier1_cfg_location(&result, q1, input.definitions[q1], &locations[1], &kinds[1]) &&
+                           tier1_cfg_location(&result, q2, input.definitions[q2], &locations[2], &kinds[2]);
+        const bool registers = found && kinds[0] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[1] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[2] == BUSTER_TIER1_ALLOCATE_REGISTER;
+        uint32_t moves = 0;
+        for (uint32_t e = input.successor_offsets[1]; allocated && e < input.successor_offsets[3]; e += 1)
+        {
+            moves += input.successors[e] == 3 ? result.edge_move_offsets[e + 1] - result.edge_move_offsets[e] : 0;
+        }
+        if (tied)
+        {
+            tier1_cfg_test_expect(tally, registers && locations[0] != 0 && locations[1] == locations[0] && locations[2] == locations[0], "phi ties: each arm's tied result takes its dying operand's register");
+            tier1_cfg_test_expect(tally, allocated && moves == 0, "phi ties: the edges into the join move nothing");
+        }
+        else
+        {
+            tier1_cfg_test_expect(tally, registers && locations[0] != 0 && locations[1] == 0 && locations[2] == 0, "phi ties, untied: each arm takes the free r0");
+        }
+        arena_pop_to(output, mark);
+        tier1_cfg_test_case(tally, &input, output, scratch, tied ? "phi ties" : "phi ties, untied", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
 static void tier1_cfg_test_fixtures(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     static Tier1CfgTestBuilder builders[11];
@@ -4724,6 +4809,8 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             }
             tier1_cfg_test_argument_exclusions(&tally, &output, &scratch, false);
             tier1_cfg_test_argument_exclusions(&tally, &output, &scratch, true);
+            tier1_cfg_test_phi_ties(&tally, &output, &scratch, false);
+            tier1_cfg_test_phi_ties(&tally, &output, &scratch, true);
             tier1_cfg_test_phi_storage(&tally, &output, &scratch);
             tier1_cfg_test_nonlocal_storage(&tally, &output, &scratch);
             tier1_cfg_test_scoped_loops(&tally, &output, &scratch);

@@ -693,6 +693,21 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
         }
     }
     error = ok || error != TIER1_EMIT_OK ? error : TIER1_EMIT_MEMORY;
+    // A value a phi passes to a return takes no tie either, nor one a phi passes to such a phi (#2553): the return wants
+    // the phi in rax, which takes its operands' place. Phi operands took no tie while their phis' hints came first, and
+    // once a phi naming no register counted as none, memsys5Malloc's `zPool + offset`, its exit join's operand, took
+    // zPool's rcx and was copied into rax. One walk back marks a chain of phis whose operands come before them, as the
+    // joins before a return do; an operand along a back edge that is itself a later phi keeps its tie.
+    for (uint32_t node = ok ? count : 0; node > 0; node -= 1)
+    {
+        const uint32_t phi = node - 1;
+        const bool passed = function->op[phi] == IR_PHI && returned[phi] != 0;
+        for (uint32_t pair = 0; passed && pair < function->b[phi]; pair += 1)
+        {
+            const uint32_t operand = function->extra[function->a[phi] + (uint64_t)pair * 2 + 1];
+            returned[operand < count ? operand : count] |= operand < count;
+        }
+    }
     // Only calls that overflow the red zone add storage. The last frame object then holds every call's staged parts,
     // before and after register moves, with a lifetime covering the function so it aliases no spill or local object.
     prepared->staging_slots = prepared->staging_slots > BUSTER_TIER1_SELECT_STAGING_SLOTS ? prepared->staging_slots : 0;
