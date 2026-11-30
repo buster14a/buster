@@ -8,20 +8,15 @@
 // a static executable's runtime, a static PIE's and a shared library's (runtime_import_static, runtime_import_static_pie
 // and runtime_import_shared), each in a file of its own. Each kind's file holds that kind, which the loader checks.
 //
-// The file holds the runtime's records as this executable lays them out in memory, the directory's regions each at a
-// multiple of 64 bytes and the pieces' at their elements' alignment: a header, then the directory, which every link
-// reads (from the second page: the probes, libc.so.6's, the loader's and libgcc_s.so.1's versions, the members, the
-// strings, the pieces, the global names with their index and filter, the three libraries' exports, the pieces'
-// references and COMDAT groups),
-// then the pieces' records, of which a link reads only those of the pieces it joins. A piece is a crt object or a
-// member, as Runtime.pieces has them. Every link joins the crt objects, and most join no member, so their records come
-// first and together, in the pages after the directory's last (#490): each column binding reads (the link's and the
-// symbols' global names) over the crt objects' records, then the data (the crt objects' names, every piece's atoms'
-// bytes, then the members' names), then the same columns over the members' records (Runtime.member_link), then the
-// columns nothing reads of a loaded runtime. With each column whole, the crt objects' records were the starts of
-// columns that span every member, and their atoms' bytes came after every piece's names: with libgcc.a's 298 members,
-// in pages of the mapping apart from the directory's and from each other, each a minor fault for a link that joins no
-// member.
+// The file starts with a header and a directory: the probes, library versions, member names, pieces' marks and
+// hashes, global-name lookup tables, archive references and COMDAT groups. Directory regions begin on cache lines;
+// the records whose pointers loading rebases begin on a separate page. The directory is checked before any piece.
+// After it, each piece occupies one contiguous packet: the 24 columns binding reads, its name bytes and its atom
+// bytes, with eight-byte alignment between columns and packets. The crt objects come first, together, followed by
+// archive members in their existing order. The global ids never change; runtime_piece_view biases the packet's
+// columns by their first ids. A static link now checks one range per joined piece instead of 26 slices scattered
+// over library-wide columns, while a dynamic link still reads only the crt objects' compact prefix (#490, #2546).
+// Columns binding never reads remain whole after the packets, outside both the directory and packet hashes.
 //   - Validation: the file must have this format's magic, version and header, and the size its header gives; the
 //     directory's hash must be its bytes' (executable.c's chunk hash, over the file up to the pieces' records, with the
 //     hash's field as zeros); this very executable must have written it (the identity of /proc/self/exe: st_dev,
@@ -31,9 +26,10 @@
 //     checks permitted strong undefined names in shared libraries, which a newly installed library could define.
 //     String offsets in the directory (header paths, probe paths, version names and member names) must fall
 //     inside the strings region: the hash covers those bytes but does not bound them, and loading turns them
-//     into pointers before it stats a probe. A piece's records are checked by binding,
-//     when it first reads them: their hash must be the one the directory holds (runtime_piece_current). So the layouts
-//     it holds are this executable's own, a link reads only what it wrote, and checks only what it reads: a static
+//     into pointers before it stats a probe. The directory's packet bounds and contiguous marks must fit the file
+//     and every packet must hold its described columns and names, before a packet's bytes are read. A piece is
+//     checked by binding when it first reads it: its packet hash must be the directory's (runtime_piece_current).
+//     The layouts it holds are this executable's own, a link reads only what it wrote, and checks only what it reads: a static
 //     hello world reads 442 of the static runtime's 2,622 pieces, and hashing all 8.6 MB took three quarters of the
 //     load on the 9700X (docs/object-writer-and-linker.md, "The runtime snapshot"). A torn, truncated or corrupt file is
 //     rebuilt rather than trusted, and none needs an fsync before its rename: a damaged directory makes the file
@@ -42,8 +38,8 @@
 //   - Loading: the file is mapped privately, and the runtime's columns point into the mapping. The probes and the
 //     libraries' versions hold offsets into the strings plus 1, 0 for none, and are rebased where they are, which
 //     copies their page; the members' names and the link's names' and atoms' bytes hold such offsets too, into the
-//     strings and the data, which the runtime's deltas make pointers where they are read (runtime_name_bytes,
-//     runtime_atom_bytes and runtime_member_name), so that loading writes none of their pages. The rest is only read.
+//     strings and the packet region, which the runtime's deltas make pointers where they are read
+//     (runtime_view_name_bytes, runtime_view_atom_bytes and runtime_member_name). Loading writes no packet page.
 //   - Writing: into a new file beside the snapshot, under a random name, then renamed over it: a process that has the
 //     old one mapped keeps it whole, and two compilers that rebuild it at once write the same bytes, the last rename
 //     winning.
@@ -92,7 +88,7 @@ typedef enum SnapshotPhase
 {
     // open, fstat, mmap and close.
     SNAPSHOT_PHASE_MAP,
-    // The header's checks and the hash, which reads the whole file.
+    // The header's checks and the directory hash.
     SNAPSHOT_PHASE_HASH,
     // The columns pointed into the mapping and the records with pointers rebased.
     SNAPSHOT_PHASE_VIEW,
@@ -135,7 +131,7 @@ static __attribute__((unused)) bool snapshot_discard(const char* directory, Runt
 // The file
 
 #define BUSTER_SNAPSHOT_MAGIC 0x504e535254535542ull
-#define BUSTER_SNAPSHOT_VERSION 8
+#define BUSTER_SNAPSHOT_VERSION 9
 // Each kind's file: a dynamic PIE's runtime's, a static executable's, a static PIE's, a shared library's and a
 // position-dependent dynamic executable's (-no-pie).
 #define BUSTER_SNAPSHOT_NAME "runtime.snapshot"
@@ -144,9 +140,8 @@ static __attribute__((unused)) bool snapshot_discard(const char* directory, Runt
 #define BUSTER_SNAPSHOT_SHARED_NAME "runtime-shared.snapshot"
 #define BUSTER_SNAPSHOT_NO_PIE_NAME "runtime-no-pie.snapshot"
 #define BUSTER_SNAPSHOT_ALIGNMENT 64
-// The pieces' regions are aligned to their elements' alignment, 8 bytes at most, rather than to 64: binding reads a
-// piece's records from whichever record it starts at, with masked loads, so a column's first record starting a cache
-// line gains nothing, and 64 bytes would pad each of their 55 regions.
+// Packet columns and starts need only eight-byte alignment: binding uses bounded masked loads, and aligning every
+// small column to a cache line would enlarge the packets without changing their consumers.
 #define BUSTER_SNAPSHOT_PIECE_ALIGNMENT 8
 // The records with pointers start a page of their own, so that rebasing them copies a page (or as few as they need),
 // and not the header's.
@@ -181,13 +176,8 @@ typedef enum SnapshotPath
     SNAPSHOT_PATHS,
 } SnapshotPath;
 
-// The file's regions, in its order: the directory, which every link reads (the records with pointers, the strings, the
-// pieces and their hashes, and the columns the closure and the lookups read), then the pieces' records, which a link
-// reads only of the pieces it joins: each column binding reads (the link's and the symbols' global names) over the crt
-// objects' records, from each table's record 0; the data (the crt objects' names, every piece's atoms' bytes, then the
-// members' names, the names run in two parts); the same columns over the members' records; and the columns nothing
-// reads of a loaded runtime, whole. The directory's hash covers the file up to the first of the pieces' regions
-// (SnapshotHeader.directory_bytes), each piece's hash its records (runtime_piece_hash).
+// The directory's regions, followed by the packet region and unused whole columns. The directory hash covers
+// everything before the packets (SnapshotHeader.directory_bytes); each packet has its own hash in that directory.
 typedef enum SnapshotRegion
 {
     SNAPSHOT_REGION_PROBES,
@@ -223,57 +213,8 @@ typedef enum SnapshotRegion
     SNAPSHOT_REGION_GROUP_BEGIN,
     SNAPSHOT_REGION_GROUPS,
     SNAPSHOT_REGION_GROUP_ATOMS,
-    // The crt objects' records of the columns binding reads.
-    SNAPSHOT_REGION_NAME_BYTES,
-    SNAPSHOT_REGION_NAME_LENGTH,
-    SNAPSHOT_REGION_NAME_HASH,
-    SNAPSHOT_REGION_ATOM_CLASS,
-    SNAPSHOT_REGION_ATOM_ALIGNMENT,
-    SNAPSHOT_REGION_ATOM_UNIT,
-    SNAPSHOT_REGION_ATOM_SIZE,
-    SNAPSHOT_REGION_ATOM_BYTES,
-    SNAPSHOT_REGION_ATOM_FIXUP_BEGIN,
-    SNAPSHOT_REGION_ATOM_FIXUP_COUNT,
-    SNAPSHOT_REGION_SYMBOL_NAME,
-    SNAPSHOT_REGION_SYMBOL_ATOM,
-    SNAPSHOT_REGION_SYMBOL_VALUE,
-    SNAPSHOT_REGION_SYMBOL_SIZE,
-    SNAPSHOT_REGION_SYMBOL_FLAGS,
-    SNAPSHOT_REGION_SYMBOL_SOURCE,
-    SNAPSHOT_REGION_FIXUP_OFFSET,
-    SNAPSHOT_REGION_FIXUP_TARGET,
-    SNAPSHOT_REGION_FIXUP_ADDEND,
-    SNAPSHOT_REGION_FIXUP_KIND,
-    SNAPSHOT_REGION_WIDE_ADDENDS,
-    SNAPSHOT_REGION_PRIORITY_ATOM,
-    SNAPSHOT_REGION_PRIORITY_VALUE,
-    SNAPSHOT_REGION_SYMBOL_NAMES,
+    // Each piece's binding columns, names and atom bytes, in piece order, one contiguous packet per piece.
     SNAPSHOT_REGION_DATA,
-    // The members' records of the same columns, in the same order (snapshot_member_region).
-    SNAPSHOT_REGION_MEMBER_NAME_BYTES,
-    SNAPSHOT_REGION_MEMBER_NAME_LENGTH,
-    SNAPSHOT_REGION_MEMBER_NAME_HASH,
-    SNAPSHOT_REGION_MEMBER_ATOM_CLASS,
-    SNAPSHOT_REGION_MEMBER_ATOM_ALIGNMENT,
-    SNAPSHOT_REGION_MEMBER_ATOM_UNIT,
-    SNAPSHOT_REGION_MEMBER_ATOM_SIZE,
-    SNAPSHOT_REGION_MEMBER_ATOM_BYTES,
-    SNAPSHOT_REGION_MEMBER_ATOM_FIXUP_BEGIN,
-    SNAPSHOT_REGION_MEMBER_ATOM_FIXUP_COUNT,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_NAME,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_ATOM,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_VALUE,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_SIZE,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_FLAGS,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_SOURCE,
-    SNAPSHOT_REGION_MEMBER_FIXUP_OFFSET,
-    SNAPSHOT_REGION_MEMBER_FIXUP_TARGET,
-    SNAPSHOT_REGION_MEMBER_FIXUP_ADDEND,
-    SNAPSHOT_REGION_MEMBER_FIXUP_KIND,
-    SNAPSHOT_REGION_MEMBER_WIDE_ADDENDS,
-    SNAPSHOT_REGION_MEMBER_PRIORITY_ATOM,
-    SNAPSHOT_REGION_MEMBER_PRIORITY_VALUE,
-    SNAPSHOT_REGION_MEMBER_SYMBOL_NAMES,
     // The columns nothing reads of a loaded runtime, whole: the atoms' addresses and the symbols' GOT slots, dynamic
     // indices, versions and references, the linker's, which the runtime leaves 0, and the bindings, which only the
     // import uses.
@@ -286,26 +227,41 @@ typedef enum SnapshotRegion
     SNAPSHOT_REGIONS,
 } SnapshotRegion;
 
-// The first of the pieces' regions: the directory is the file before it.
-#define BUSTER_SNAPSHOT_PIECE_REGIONS SNAPSHOT_REGION_NAME_BYTES
-// A column binding reads has the members' records in the region this many after the crt objects'.
-#define BUSTER_SNAPSHOT_MEMBER_REGIONS (SNAPSHOT_REGION_MEMBER_NAME_BYTES - SNAPSHOT_REGION_NAME_BYTES)
+// The directory ends where the packets begin. The full unused columns follow the packets and are never hashed or
+// read by binding. Record names remain available to tests through snapshot_record_offset; they are not file regions.
+#define BUSTER_SNAPSHOT_PIECE_REGIONS SNAPSHOT_REGION_DATA
 
-_Static_assert(SNAPSHOT_REGION_MEMBER_SYMBOL_NAMES - SNAPSHOT_REGION_SYMBOL_NAMES == BUSTER_SNAPSHOT_MEMBER_REGIONS,
-               "each column binding reads has a region of the members' records");
+typedef enum SnapshotRecord
+{
+    SNAPSHOT_REGION_NAME_BYTES = SNAPSHOT_REGIONS + RUNTIME_PIECE_NAME_BYTES,
+    SNAPSHOT_REGION_NAME_LENGTH = SNAPSHOT_REGIONS + RUNTIME_PIECE_NAME_LENGTH,
+    SNAPSHOT_REGION_NAME_HASH = SNAPSHOT_REGIONS + RUNTIME_PIECE_NAME_HASH,
+    SNAPSHOT_REGION_ATOM_CLASS = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_CLASS,
+    SNAPSHOT_REGION_ATOM_ALIGNMENT = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_ALIGNMENT,
+    SNAPSHOT_REGION_ATOM_UNIT = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_UNIT,
+    SNAPSHOT_REGION_ATOM_SIZE = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_SIZE,
+    SNAPSHOT_REGION_ATOM_BYTES = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_BYTES,
+    SNAPSHOT_REGION_ATOM_FIXUP_BEGIN = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_FIXUP_BEGIN,
+    SNAPSHOT_REGION_ATOM_FIXUP_COUNT = SNAPSHOT_REGIONS + RUNTIME_PIECE_ATOM_FIXUP_COUNT,
+    SNAPSHOT_REGION_SYMBOL_NAME = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_NAME,
+    SNAPSHOT_REGION_SYMBOL_ATOM = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_ATOM,
+    SNAPSHOT_REGION_SYMBOL_VALUE = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_VALUE,
+    SNAPSHOT_REGION_SYMBOL_SIZE = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_SIZE,
+    SNAPSHOT_REGION_SYMBOL_FLAGS = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_FLAGS,
+    SNAPSHOT_REGION_SYMBOL_SOURCE = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_SOURCE,
+    SNAPSHOT_REGION_FIXUP_OFFSET = SNAPSHOT_REGIONS + RUNTIME_PIECE_FIXUP_OFFSET,
+    SNAPSHOT_REGION_FIXUP_TARGET = SNAPSHOT_REGIONS + RUNTIME_PIECE_FIXUP_TARGET,
+    SNAPSHOT_REGION_FIXUP_ADDEND = SNAPSHOT_REGIONS + RUNTIME_PIECE_FIXUP_ADDEND,
+    SNAPSHOT_REGION_FIXUP_KIND = SNAPSHOT_REGIONS + RUNTIME_PIECE_FIXUP_KIND,
+    SNAPSHOT_REGION_WIDE_ADDENDS = SNAPSHOT_REGIONS + RUNTIME_PIECE_WIDE_ADDENDS,
+    SNAPSHOT_REGION_PRIORITY_ATOM = SNAPSHOT_REGIONS + RUNTIME_PIECE_PRIORITY_ATOM,
+    SNAPSHOT_REGION_PRIORITY_VALUE = SNAPSHOT_REGIONS + RUNTIME_PIECE_PRIORITY_VALUE,
+    SNAPSHOT_REGION_SYMBOL_NAMES = SNAPSHOT_REGIONS + RUNTIME_PIECE_SYMBOL_NAMES,
+} SnapshotRecord;
 
-// A region's alignment in the file: the directory's are cache lines', the pieces' their elements' (the first, the
-// probes, is a page's, which the writer gives it).
 static uint64_t snapshot_region_alignment(uint32_t region)
 {
     return region < BUSTER_SNAPSHOT_PIECE_REGIONS ? BUSTER_SNAPSHOT_ALIGNMENT : BUSTER_SNAPSHOT_PIECE_ALIGNMENT;
-}
-
-// The region of the members' records of a column binding reads whose crt objects' records are in `region` (from
-// SNAPSHOT_REGION_NAME_BYTES to SNAPSHOT_REGION_SYMBOL_NAMES).
-static SnapshotRegion snapshot_member_region(SnapshotRegion region)
-{
-    return (SnapshotRegion)(region + BUSTER_SNAPSHOT_MEMBER_REGIONS);
 }
 
 // A string, by its offset in the strings plus 1 (0 for none) and its length. Each is followed by a NUL there.
@@ -361,19 +317,16 @@ struct SnapshotCounts
     uint32_t gcc_s_exports;
     uint32_t member_unit;
     // The crt objects' records in each of the link's tables, from record 0: each table's records before the first
-    // member's, at which the columns binding reads are split into two regions.
+    // member's, checked against the directory's marks at the end of the crt packets.
     uint32_t object_names;
     uint32_t object_atoms;
     uint32_t object_symbols;
     uint32_t object_fixups;
     uint32_t object_wide_addends;
     uint32_t object_priorities;
-    // The names run's two parts: its first object_name_bytes bytes, the crt objects' names, at names_run in the data, and
-    // the rest, the members', at member_names_run, after every piece's atoms' bytes.
-    uint64_t names_run;
+    // The total names' bytes, and those in the crt objects' packets; the pieces' marks preserve their original offsets.
     uint64_t names_run_bytes;
     uint64_t object_name_bytes;
-    uint64_t member_names_run;
     uint64_t global_strings;
     uint64_t global_strings_bytes;
     uint64_t name_room;
@@ -411,25 +364,16 @@ struct SnapshotColumn
     uint64_t count;
 };
 
-// Each region's column in `runtime`, with `counts`' numbers of elements: of a column binding reads, the crt objects'
-// records in `runtime->link`'s (from element 0) and the members' in `runtime->member_link`'s, which a loaded runtime
-// points to the members' region placed as the column's elements from the first member's (snapshot_view). The strings
-// and the data have no column of their own: their bytes come from several.
+// The directory and unused whole columns point into the mapping. Binding's active columns live inside packets and
+// receive their temporary view only after runtime_piece_current checks that packet.
 static void snapshot_columns(Runtime* runtime, const SnapshotCounts* counts, SnapshotColumn* columns)
 {
     Link* link = &runtime->link;
-    Link* members = &runtime->member_link;
     RuntimeNames* names = &runtime->global_names;
     // A header's counts may be anything until it is checked (snapshot_valid_header): a members' count that would be
     // negative is past any file's size.
     const uint64_t starts = counts->bucket_bits < 32 ? ((uint64_t)1 << counts->bucket_bits) + 1 : 0;
     const uint64_t filter = counts->filter_bits < 32 ? (uint64_t)1 << counts->filter_bits : 0;
-    const uint64_t member_names = counts->names >= counts->object_names ? counts->names - counts->object_names : UINT64_MAX / 16;
-    const uint64_t member_atoms = counts->atoms >= counts->object_atoms ? counts->atoms - counts->object_atoms : UINT64_MAX / 16;
-    const uint64_t member_symbols = counts->symbols >= counts->object_symbols ? counts->symbols - counts->object_symbols : UINT64_MAX / 16;
-    const uint64_t member_fixups = counts->fixups >= counts->object_fixups ? counts->fixups - counts->object_fixups : UINT64_MAX / 16;
-    const uint64_t member_wide = counts->wide_addends >= counts->object_wide_addends ? counts->wide_addends - counts->object_wide_addends : UINT64_MAX / 16;
-    const uint64_t member_priorities = counts->priorities >= counts->object_priorities ? counts->priorities - counts->object_priorities : UINT64_MAX / 16;
     columns[SNAPSHOT_REGION_PROBES] = (SnapshotColumn){ (void**)&runtime->probes, sizeof(RuntimeProbe), 0, counts->probes };
     columns[SNAPSHOT_REGION_VERSIONS] = (SnapshotColumn){ (void**)&runtime->libc.versions, sizeof(ImportVersion), 0, counts->versions };
     columns[SNAPSHOT_REGION_LOADER_VERSIONS] = (SnapshotColumn){ (void**)&runtime->loader.versions, sizeof(ImportVersion), 0, counts->loader_versions };
@@ -465,63 +409,7 @@ static void snapshot_columns(Runtime* runtime, const SnapshotCounts* counts, Sna
     columns[SNAPSHOT_REGION_GROUP_BEGIN] = (SnapshotColumn){ (void**)&runtime->group_begin, sizeof(*runtime->group_begin), 0, (uint64_t)counts->pieces + 1 };
     columns[SNAPSHOT_REGION_GROUPS] = (SnapshotColumn){ (void**)&runtime->groups, sizeof(RuntimeGroup), 0, counts->groups };
     columns[SNAPSHOT_REGION_GROUP_ATOMS] = (SnapshotColumn){ (void**)&runtime->group_atoms, sizeof(*runtime->group_atoms), 0, counts->group_atoms };
-    columns[SNAPSHOT_REGION_NAME_BYTES] = (SnapshotColumn){ (void**)&link->names.bytes, sizeof(*link->names.bytes), 0, counts->object_names };
-    columns[SNAPSHOT_REGION_NAME_LENGTH] = (SnapshotColumn){ (void**)&link->names.length, sizeof(*link->names.length), 0, counts->object_names };
-    columns[SNAPSHOT_REGION_NAME_HASH] = (SnapshotColumn){ (void**)&link->names.hash, sizeof(*link->names.hash), 0, counts->object_names };
-    columns[SNAPSHOT_REGION_ATOM_CLASS] = (SnapshotColumn){ (void**)&link->atoms.class, sizeof(*link->atoms.class), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_ATOM_ALIGNMENT] = (SnapshotColumn){ (void**)&link->atoms.alignment_log2, sizeof(*link->atoms.alignment_log2), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_ATOM_UNIT] = (SnapshotColumn){ (void**)&link->atoms.unit, sizeof(*link->atoms.unit), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_ATOM_SIZE] = (SnapshotColumn){ (void**)&link->atoms.size, sizeof(*link->atoms.size), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_ATOM_BYTES] = (SnapshotColumn){ (void**)&link->atoms.bytes, sizeof(*link->atoms.bytes), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_ATOM_FIXUP_BEGIN] = (SnapshotColumn){ (void**)&link->atoms.fixup_begin, sizeof(*link->atoms.fixup_begin), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_ATOM_FIXUP_COUNT] = (SnapshotColumn){ (void**)&link->atoms.fixup_count, sizeof(*link->atoms.fixup_count), 0, counts->object_atoms };
-    columns[SNAPSHOT_REGION_SYMBOL_NAME] = (SnapshotColumn){ (void**)&link->symbols.name, sizeof(*link->symbols.name), 0, counts->object_symbols };
-    columns[SNAPSHOT_REGION_SYMBOL_ATOM] = (SnapshotColumn){ (void**)&link->symbols.atom, sizeof(*link->symbols.atom), 0, counts->object_symbols };
-    columns[SNAPSHOT_REGION_SYMBOL_VALUE] = (SnapshotColumn){ (void**)&link->symbols.value, sizeof(*link->symbols.value), 0, counts->object_symbols };
-    columns[SNAPSHOT_REGION_SYMBOL_SIZE] = (SnapshotColumn){ (void**)&link->symbols.size, sizeof(*link->symbols.size), 0, counts->object_symbols };
-    columns[SNAPSHOT_REGION_SYMBOL_FLAGS] = (SnapshotColumn){ (void**)&link->symbols.flags, sizeof(*link->symbols.flags), 0, counts->object_symbols };
-    columns[SNAPSHOT_REGION_SYMBOL_SOURCE] = (SnapshotColumn){ (void**)&link->symbols.source, sizeof(*link->symbols.source), 0, counts->object_symbols };
-    columns[SNAPSHOT_REGION_FIXUP_OFFSET] = (SnapshotColumn){ (void**)&link->fixups.offset, sizeof(*link->fixups.offset), 0, counts->object_fixups };
-    columns[SNAPSHOT_REGION_FIXUP_TARGET] = (SnapshotColumn){ (void**)&link->fixups.target, sizeof(*link->fixups.target), 0, counts->object_fixups };
-    columns[SNAPSHOT_REGION_FIXUP_ADDEND] = (SnapshotColumn){ (void**)&link->fixups.addend, sizeof(*link->fixups.addend), 0, counts->object_fixups };
-    columns[SNAPSHOT_REGION_FIXUP_KIND] = (SnapshotColumn){ (void**)&link->fixups.kind, sizeof(*link->fixups.kind), 0, counts->object_fixups };
-    columns[SNAPSHOT_REGION_WIDE_ADDENDS] = (SnapshotColumn){ (void**)&link->fixups.wide_addends, sizeof(*link->fixups.wide_addends), 0, counts->object_wide_addends };
-    columns[SNAPSHOT_REGION_PRIORITY_ATOM] = (SnapshotColumn){ (void**)&link->priorities.atom, sizeof(*link->priorities.atom), 0, counts->object_priorities };
-    columns[SNAPSHOT_REGION_PRIORITY_VALUE] = (SnapshotColumn){ (void**)&link->priorities.priority, sizeof(*link->priorities.priority), 0, counts->object_priorities };
-    columns[SNAPSHOT_REGION_SYMBOL_NAMES] = (SnapshotColumn){ (void**)&runtime->symbol_names, sizeof(*runtime->symbol_names), 0, counts->object_symbols };
     columns[SNAPSHOT_REGION_DATA] = (SnapshotColumn){ 0, 1, 0, 0 };
-    columns[SNAPSHOT_REGION_MEMBER_NAME_BYTES] = (SnapshotColumn){ (void**)&members->names.bytes, sizeof(*members->names.bytes), counts->object_names, member_names };
-    columns[SNAPSHOT_REGION_MEMBER_NAME_LENGTH] = (SnapshotColumn){ (void**)&members->names.length, sizeof(*members->names.length), counts->object_names, member_names };
-    columns[SNAPSHOT_REGION_MEMBER_NAME_HASH] = (SnapshotColumn){ (void**)&members->names.hash, sizeof(*members->names.hash), counts->object_names, member_names };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_CLASS] = (SnapshotColumn){ (void**)&members->atoms.class, sizeof(*members->atoms.class), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_ALIGNMENT] =
-        (SnapshotColumn){ (void**)&members->atoms.alignment_log2, sizeof(*members->atoms.alignment_log2), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_UNIT] = (SnapshotColumn){ (void**)&members->atoms.unit, sizeof(*members->atoms.unit), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_SIZE] = (SnapshotColumn){ (void**)&members->atoms.size, sizeof(*members->atoms.size), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_BYTES] = (SnapshotColumn){ (void**)&members->atoms.bytes, sizeof(*members->atoms.bytes), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_FIXUP_BEGIN] =
-        (SnapshotColumn){ (void**)&members->atoms.fixup_begin, sizeof(*members->atoms.fixup_begin), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_ATOM_FIXUP_COUNT] =
-        (SnapshotColumn){ (void**)&members->atoms.fixup_count, sizeof(*members->atoms.fixup_count), counts->object_atoms, member_atoms };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_NAME] = (SnapshotColumn){ (void**)&members->symbols.name, sizeof(*members->symbols.name), counts->object_symbols, member_symbols };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_ATOM] = (SnapshotColumn){ (void**)&members->symbols.atom, sizeof(*members->symbols.atom), counts->object_symbols, member_symbols };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_VALUE] = (SnapshotColumn){ (void**)&members->symbols.value, sizeof(*members->symbols.value), counts->object_symbols, member_symbols };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_SIZE] = (SnapshotColumn){ (void**)&members->symbols.size, sizeof(*members->symbols.size), counts->object_symbols, member_symbols };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_FLAGS] = (SnapshotColumn){ (void**)&members->symbols.flags, sizeof(*members->symbols.flags), counts->object_symbols, member_symbols };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_SOURCE] =
-        (SnapshotColumn){ (void**)&members->symbols.source, sizeof(*members->symbols.source), counts->object_symbols, member_symbols };
-    columns[SNAPSHOT_REGION_MEMBER_FIXUP_OFFSET] = (SnapshotColumn){ (void**)&members->fixups.offset, sizeof(*members->fixups.offset), counts->object_fixups, member_fixups };
-    columns[SNAPSHOT_REGION_MEMBER_FIXUP_TARGET] = (SnapshotColumn){ (void**)&members->fixups.target, sizeof(*members->fixups.target), counts->object_fixups, member_fixups };
-    columns[SNAPSHOT_REGION_MEMBER_FIXUP_ADDEND] = (SnapshotColumn){ (void**)&members->fixups.addend, sizeof(*members->fixups.addend), counts->object_fixups, member_fixups };
-    columns[SNAPSHOT_REGION_MEMBER_FIXUP_KIND] = (SnapshotColumn){ (void**)&members->fixups.kind, sizeof(*members->fixups.kind), counts->object_fixups, member_fixups };
-    columns[SNAPSHOT_REGION_MEMBER_WIDE_ADDENDS] =
-        (SnapshotColumn){ (void**)&members->fixups.wide_addends, sizeof(*members->fixups.wide_addends), counts->object_wide_addends, member_wide };
-    columns[SNAPSHOT_REGION_MEMBER_PRIORITY_ATOM] =
-        (SnapshotColumn){ (void**)&members->priorities.atom, sizeof(*members->priorities.atom), counts->object_priorities, member_priorities };
-    columns[SNAPSHOT_REGION_MEMBER_PRIORITY_VALUE] =
-        (SnapshotColumn){ (void**)&members->priorities.priority, sizeof(*members->priorities.priority), counts->object_priorities, member_priorities };
-    columns[SNAPSHOT_REGION_MEMBER_SYMBOL_NAMES] =
-        (SnapshotColumn){ (void**)&runtime->member_symbol_names, sizeof(*runtime->member_symbol_names), counts->object_symbols, member_symbols };
     columns[SNAPSHOT_REGION_ATOM_ADDRESS] = (SnapshotColumn){ (void**)&link->atoms.address, sizeof(*link->atoms.address), 0, counts->atoms };
     columns[SNAPSHOT_REGION_SYMBOL_GOT_SLOT] = (SnapshotColumn){ (void**)&link->symbols.got_slot, sizeof(*link->symbols.got_slot), 0, counts->symbols };
     columns[SNAPSHOT_REGION_SYMBOL_DYNAMIC_INDEX] = (SnapshotColumn){ (void**)&link->symbols.dynamic_index, sizeof(*link->symbols.dynamic_index), 0, counts->symbols };
@@ -530,17 +418,23 @@ static void snapshot_columns(Runtime* runtime, const SnapshotCounts* counts, Sna
     columns[SNAPSHOT_REGION_BINDINGS] = (SnapshotColumn){ (void**)&runtime->bindings, sizeof(RuntimeBinding), 0, counts->symbols };
 }
 
-// The place in a snapshot's file of record `record` of a column binding reads, whose crt objects' records are in
-// `region` (from SNAPSHOT_REGION_NAME_BYTES to SNAPSHOT_REGION_SYMBOL_NAMES): in that region, or in the members'
-// (snapshot_member_region). For tests that change a piece's records.
-static __attribute__((unused)) uint64_t snapshot_record_offset(const SnapshotHeader* header, SnapshotRegion region, uint64_t record)
+// The place of a binding column's record in a validated snapshot, for corruption tests. Directory ids stay global;
+// only their physical placement changes. The first piece also owns record zero.
+static __attribute__((unused)) uint64_t snapshot_record_offset(const SnapshotHeader* header, uint32_t region, uint64_t record)
 {
-    // snapshot_columns only takes its columns' addresses.
-    Runtime places;
-    SnapshotColumn columns[SNAPSHOT_REGIONS];
-    snapshot_columns(&places, &header->counts, columns);
-    const SnapshotRegion holder = record < columns[region].count ? region : snapshot_member_region(region);
-    return header->regions[holder].offset + (record - columns[holder].first) * columns[holder].element;
+    const uint8_t* file = (const uint8_t*)header;
+    const RuntimePiece* pieces = (const RuntimePiece*)(file + header->regions[SNAPSHOT_REGION_PIECES].offset);
+    const uint64_t* offsets = (const uint64_t*)(file + header->regions[SNAPSHOT_REGION_PIECE_DATA].offset);
+    const uint32_t column = region - SNAPSHOT_REGIONS;
+    uint32_t piece = 0;
+    while (piece + 1 < header->counts.pieces && runtime_piece_records(pieces[piece].end, column) <= record)
+    {
+        piece += 1;
+    }
+    const ImportMark begin = runtime_piece_first(&pieces[piece], piece == 0);
+    const RuntimePieceLayout layout = runtime_piece_layout(&pieces[piece], piece == 0);
+    return header->regions[SNAPSHOT_REGION_DATA].offset + offsets[piece] + layout.offsets[column] +
+           (record - runtime_piece_records(begin, column)) * runtime_piece_widths[column];
 }
 
 // The runtime's strings that the header points to, by SnapshotPath.
@@ -673,13 +567,10 @@ static bool snapshot_strings_inside(const SnapshotHeader* header, const uint8_t*
     return result;
 }
 
-// Points the runtime's columns into a snapshot's bytes (a mapped file, or the writer's image) and fills what its header
-// counts, as a loaded runtime has them, writing nothing there: the members' names and the link's names' and atoms' bytes
-// stay offsets, which the runtime's deltas make pointers (Runtime.byte_delta and string_delta). The probes and versions
-// keep theirs until snapshot_rebase. The members' records of a column binding reads go into Runtime.member_link's,
-// placed so that the runtime's ids index it as they index the crt objects' in Runtime.link's: the region less the
-// first member's elements, which the crt objects' region and the data before it hold (snapshot_valid_header).
-// `columns` are the header's columns of `runtime` (snapshot_columns), which loading has from its checks.
+// Points the directory and unused whole columns into a snapshot (mapped file or writer's image), writing no file
+// bytes. Packet pointers are formed only as a piece is joined. Names and atom bytes keep file offsets, interpreted
+// through the runtime's deltas; probes and versions retain string offsets until snapshot_rebase.
+// `columns` are the header's columns of `runtime` (snapshot_columns), which loading already bounded.
 static void snapshot_view_columns(Runtime* runtime, uint8_t* file, uint64_t bytes, const SnapshotColumn* columns)
 {
     const SnapshotHeader* header = (const SnapshotHeader*)file;
@@ -715,14 +606,11 @@ static void snapshot_view_columns(Runtime* runtime, uint8_t* file, uint64_t byte
     link->fixups.wide_count = counts.wide_addends;
     link->fixups.wide_capacity = counts.wide_addends;
     link->name_arena = &runtime->names;
-    // The names run's first part, the crt objects' names; and its second, the members', placed as its offsets in the run
-    // index it (Runtime.member_names).
+    // Names are borrowed piece by piece, never materialized as another arena on load.
     runtime->names = (Arena){
-        .base = data + counts.names_run,
-        .length = counts.object_name_bytes,
-        .capacity = counts.object_name_bytes,
+        .length = counts.names_run_bytes,
+        .capacity = counts.names_run_bytes,
     };
-    runtime->member_names = data + counts.member_names_run - counts.object_name_bytes;
     runtime->probe_count = counts.probes;
     runtime->probe_capacity = counts.probes;
     runtime->libc.version_count = counts.versions;
@@ -753,26 +641,6 @@ static void snapshot_view_columns(Runtime* runtime, uint8_t* file, uint64_t byte
     runtime->global_names.filter_bits = counts.filter_bits;
     runtime->name_room = counts.name_room;
     runtime->atom_room = counts.atom_room;
-    // The members' link: the counts and the whole columns are the crt objects' link's.
-    Link* members = &runtime->member_link;
-    members->names.count = link->names.count;
-    members->names.capacity = link->names.capacity;
-    members->atoms.count = link->atoms.count;
-    members->atoms.capacity = link->atoms.capacity;
-    members->atoms.address = link->atoms.address;
-    members->symbols.count = link->symbols.count;
-    members->symbols.capacity = link->symbols.capacity;
-    members->symbols.got_slot = link->symbols.got_slot;
-    members->symbols.dynamic_index = link->symbols.dynamic_index;
-    members->symbols.version = link->symbols.version;
-    members->symbols.reference = link->symbols.reference;
-    members->fixups.count = link->fixups.count;
-    members->fixups.capacity = link->fixups.capacity;
-    members->fixups.wide_count = link->fixups.wide_count;
-    members->fixups.wide_capacity = link->fixups.wide_capacity;
-    members->priorities.count = link->priorities.count;
-    members->priorities.capacity = link->priorities.capacity;
-    members->name_arena = link->name_arena;
     runtime->snapshot = file;
     runtime->snapshot_bytes = bytes;
 }
@@ -796,8 +664,8 @@ static void snapshot_fail(SnapshotResult* result, const char* call, int error)
     }
 }
 
-// The counts of a runtime whose pieces are one after another (snapshot_pieces_contiguous): the crt objects' records end
-// where the first member's begin. The names run's places in the data come with the data (snapshot_image).
+// Counts of a runtime whose pieces' ids and names are contiguous (snapshot_pieces_contiguous). Packet placement
+// preserves those marks, so the directory alone can size a link without reading a piece's body.
 static SnapshotCounts snapshot_counts(const Runtime* runtime)
 {
     const Link* link = &runtime->link;
@@ -874,9 +742,7 @@ static bool snapshot_pieces_contiguous(const Runtime* runtime)
 static bool snapshot_region_copied(uint32_t region)
 {
     return region != SNAPSHOT_REGION_PROBES && region != SNAPSHOT_REGION_VERSIONS && region != SNAPSHOT_REGION_MEMBERS && region != SNAPSHOT_REGION_STRINGS &&
-           region != SNAPSHOT_REGION_PIECE_HASHES && region != SNAPSHOT_REGION_PIECE_DATA && region != SNAPSHOT_REGION_NAME_BYTES &&
-           region != SNAPSHOT_REGION_ATOM_BYTES && region != SNAPSHOT_REGION_MEMBER_NAME_BYTES && region != SNAPSHOT_REGION_MEMBER_ATOM_BYTES &&
-           region != SNAPSHOT_REGION_DATA;
+           region != SNAPSHOT_REGION_PIECE_HASHES && region != SNAPSHOT_REGION_PIECE_DATA && region != SNAPSHOT_REGION_DATA;
 }
 
 // The strings, as the writer builds them in the file's image: room for `capacity` bytes, of which `length` are used.
@@ -937,13 +803,20 @@ static uint64_t snapshot_strings_bytes(const Runtime* runtime)
     return result;
 }
 
-// The bytes the data needs: the names run, then every atom's bytes, without NULs.
+// The bytes the packet region needs: each piece's columns, names and atom bytes, with column and packet alignment.
 static uint64_t snapshot_data_bytes(const Runtime* runtime)
 {
-    uint64_t result = runtime->names.length;
-    for (AtomId atom = 1; atom < runtime->link.atoms.count; atom += 1)
+    uint64_t result = 0;
+    for (uint32_t p = 0; p < RUNTIME_OBJECTS + runtime->member_count; p += 1)
     {
-        result += runtime->link.atoms.bytes[atom] != 0 ? runtime->link.atoms.size[atom] : 0;
+        const RuntimePiece* piece = &runtime->pieces[p];
+        const RuntimePieceLayout layout = runtime_piece_layout(piece, p == 0);
+        result += layout.atoms;
+        for (AtomId atom = piece->begin.atoms; atom < piece->end.atoms; atom += 1)
+        {
+            result += runtime->link.atoms.bytes[atom] != 0 ? runtime->link.atoms.size[atom] : 0;
+        }
+        result = (result + 7) & ~7ull;
     }
     return result;
 }
@@ -954,10 +827,8 @@ static uint64_t snapshot_data_bytes(const Runtime* runtime)
 // (snapshot_view), then the directory's.
 static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compiler, Arena* arena, uint64_t* file_bytes)
 {
-    // An imported runtime's link holds every piece's records: the members' regions copy its columns too.
+    // Only imports are serialized. A loaded runtime already owns the mapped packet representation.
     Runtime source = *runtime;
-    source.member_link = source.link;
-    source.member_symbol_names = source.symbol_names;
     SnapshotColumn columns[SNAPSHOT_REGIONS];
     SnapshotHeader header = {
         .magic = BUSTER_SNAPSHOT_MAGIC,
@@ -967,7 +838,7 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
     };
     snapshot_columns(&source, &header.counts, columns);
     const uint64_t strings_bytes = snapshot_strings_bytes(runtime);
-    const uint64_t data_bytes = snapshot_data_bytes(runtime);
+    const uint64_t data_bytes = runtime->snapshot == 0 ? snapshot_data_bytes(runtime) : 0;
     uint64_t end = sizeof(SnapshotHeader);
     for (uint32_t r = 0; r < SNAPSHOT_REGIONS; r += 1)
     {
@@ -979,7 +850,7 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
     }
     header.directory_bytes = header.regions[BUSTER_SNAPSHOT_PIECE_REGIONS].offset;
     uint8_t* image = arena_push(arena, end, BUSTER_SNAPSHOT_ALIGNMENT);
-    bool fits = image != 0 && snapshot_pieces_contiguous(runtime);
+    bool fits = image != 0 && runtime->snapshot == 0 && snapshot_pieces_contiguous(runtime);
     if (fits)
     {
         // Fault in the fresh mapping before the individual records first touch its pages. If the kernel cannot
@@ -1072,76 +943,89 @@ static uint8_t* snapshot_image(const Runtime* runtime, const RuntimeProbe* compi
             members[m].nested = 0;
         }
         fits = fits && strings.length == strings_bytes;
-        // The data: the crt objects' names (the names run's first object_name_bytes bytes), then each piece's atoms' bytes
-        // in atom order, where each piece's start is recorded, then the members' names (the rest of the run); the names'
-        // and atoms' columns hold their offsets there plus 1, each in its piece's region.
+        // A piece's columns, names and atom bytes are adjacent, in the same piece order as binding joins them. Only
+        // pointer columns change values: their packet-region offsets retain the runtime's common byte delta.
         uint8_t* data = image + header.regions[SNAPSHOT_REGION_DATA].offset;
-        const uint64_t object_name_bytes = header.counts.object_name_bytes;
-        const uint64_t names_length = runtime->names.length;
-        fits = fits && object_name_bytes <= names_length;
-        header.counts.names_run = 0;
-        header.counts.member_names_run = object_name_bytes + (data_bytes - names_length);
-        if (fits)
-        {
-            memcpy(data, runtime->names.base, object_name_bytes);
-            memcpy(data + header.counts.member_names_run, runtime->names.base + object_name_bytes, names_length - object_name_bytes);
-        }
-        const Link* link = &runtime->link;
-        const uint32_t object_names = header.counts.object_names;
-        uint64_t* object_name_column = (uint64_t*)(image + header.regions[SNAPSHOT_REGION_NAME_BYTES].offset);
-        uint64_t* member_name_column = (uint64_t*)(image + header.regions[SNAPSHOT_REGION_MEMBER_NAME_BYTES].offset);
-        object_name_column[0] = 0;
-        for (NameId name = 1; fits && name < header.counts.names; name += 1)
-        {
-            // A crt object's name is in the run's first part, a member's in the rest.
-            const bool object = name < object_names;
-            const uint8_t* bytes = runtime_name_bytes(runtime, name);
-            const uintptr_t place = (uintptr_t)bytes - (uintptr_t)runtime->names.base;
-            const uint64_t from = object ? 0 : object_name_bytes;
-            const uint64_t to = object ? object_name_bytes : names_length;
-            const bool inside = bytes != 0 && place >= from && place <= to && to - place >= link->names.length[name];
-            const uint64_t offset = object ? place : header.counts.member_names_run + (place - object_name_bytes);
-            fits = inside;
-            if (object)
-            {
-                object_name_column[name] = offset + 1;
-            }
-            else
-            {
-                member_name_column[name - object_names] = offset + 1;
-            }
-        }
-        const uint32_t object_atoms = header.counts.object_atoms;
-        uint64_t* object_atom_column = (uint64_t*)(image + header.regions[SNAPSHOT_REGION_ATOM_BYTES].offset);
-        uint64_t* member_atom_column = (uint64_t*)(image + header.regions[SNAPSHOT_REGION_MEMBER_ATOM_BYTES].offset);
-        object_atom_column[0] = 0;
         uint64_t* piece_data = (uint64_t*)(image + header.regions[SNAPSHOT_REGION_PIECE_DATA].offset);
-        uint64_t at = object_name_bytes;
+        const Link* link = &runtime->link;
+        const void* const source_columns[BUSTER_RUNTIME_PIECE_COLUMNS] = {
+            [RUNTIME_PIECE_NAME_BYTES] = link->names.bytes,
+            [RUNTIME_PIECE_NAME_LENGTH] = link->names.length,
+            [RUNTIME_PIECE_NAME_HASH] = link->names.hash,
+            [RUNTIME_PIECE_ATOM_CLASS] = link->atoms.class,
+            [RUNTIME_PIECE_ATOM_ALIGNMENT] = link->atoms.alignment_log2,
+            [RUNTIME_PIECE_ATOM_UNIT] = link->atoms.unit,
+            [RUNTIME_PIECE_ATOM_SIZE] = link->atoms.size,
+            [RUNTIME_PIECE_ATOM_BYTES] = link->atoms.bytes,
+            [RUNTIME_PIECE_ATOM_FIXUP_BEGIN] = link->atoms.fixup_begin,
+            [RUNTIME_PIECE_ATOM_FIXUP_COUNT] = link->atoms.fixup_count,
+            [RUNTIME_PIECE_SYMBOL_NAME] = link->symbols.name,
+            [RUNTIME_PIECE_SYMBOL_ATOM] = link->symbols.atom,
+            [RUNTIME_PIECE_SYMBOL_VALUE] = link->symbols.value,
+            [RUNTIME_PIECE_SYMBOL_SIZE] = link->symbols.size,
+            [RUNTIME_PIECE_SYMBOL_FLAGS] = link->symbols.flags,
+            [RUNTIME_PIECE_SYMBOL_SOURCE] = link->symbols.source,
+            [RUNTIME_PIECE_FIXUP_OFFSET] = link->fixups.offset,
+            [RUNTIME_PIECE_FIXUP_TARGET] = link->fixups.target,
+            [RUNTIME_PIECE_FIXUP_ADDEND] = link->fixups.addend,
+            [RUNTIME_PIECE_FIXUP_KIND] = link->fixups.kind,
+            [RUNTIME_PIECE_WIDE_ADDENDS] = link->fixups.wide_addends,
+            [RUNTIME_PIECE_PRIORITY_ATOM] = link->priorities.atom,
+            [RUNTIME_PIECE_PRIORITY_VALUE] = link->priorities.priority,
+            [RUNTIME_PIECE_SYMBOL_NAMES] = runtime->symbol_names,
+        };
+        uint64_t at = 0;
         for (uint32_t p = 0; fits && p < header.counts.pieces; p += 1)
         {
+            const RuntimePiece* piece = &runtime->pieces[p];
+            const ImportMark begin = runtime_piece_first(piece, p == 0);
+            const ImportMark finish = piece->end;
+            const RuntimePieceLayout layout = runtime_piece_layout(piece, p == 0);
+            const uint64_t packet_offset = at;
+            uint8_t* packet = data + at;
             piece_data[p] = at;
-            for (AtomId atom = runtime->pieces[p].begin.atoms; atom < runtime->pieces[p].end.atoms; atom += 1)
+            uint64_t previous = 0;
+            for (uint32_t c = 0; c < BUSTER_RUNTIME_PIECE_COLUMNS; c += 1)
             {
-                const uint8_t* bytes = runtime_atom_bytes(runtime, atom);
+                const uint64_t first = runtime_piece_records(begin, c);
+                const uint64_t bytes = ((uint64_t)runtime_piece_records(finish, c) - first) * runtime_piece_widths[c];
+                memset(packet + previous, 0, layout.offsets[c] - previous);
+                if (c != RUNTIME_PIECE_NAME_BYTES && c != RUNTIME_PIECE_ATOM_BYTES && bytes != 0)
+                {
+                    memcpy(packet + layout.offsets[c], (const uint8_t*)source_columns[c] + first * runtime_piece_widths[c], bytes);
+                }
+                previous = layout.offsets[c] + bytes;
+            }
+            memset(packet + previous, 0, layout.names - previous);
+            memcpy(packet + layout.names, runtime->names.base + begin.name_bytes, finish.name_bytes - begin.name_bytes);
+            uint64_t* names = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_BYTES]);
+            for (NameId name = begin.names; fits && name < finish.names; name += 1)
+            {
+                const uint8_t* bytes = link->names.bytes[name];
+                const uintptr_t place = (uintptr_t)bytes - (uintptr_t)runtime->names.base;
+                const bool inside = name == 0 || (bytes != 0 && place >= begin.name_bytes && place <= finish.name_bytes && finish.name_bytes - place >= link->names.length[name]);
+                fits = inside;
+                names[name - begin.names] = name != 0 ? packet_offset + layout.names + place - begin.name_bytes + 1 : 0;
+            }
+            uint64_t* atoms = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_BYTES]);
+            at += layout.atoms;
+            for (AtomId atom = begin.atoms; fits && atom < finish.atoms; atom += 1)
+            {
+                const uint8_t* bytes = link->atoms.bytes[atom];
                 const uint64_t size = bytes != 0 ? link->atoms.size[atom] : 0;
-                const uint64_t value = bytes != 0 ? at + 1 : 0;
-                if (atom < object_atoms)
-                {
-                    object_atom_column[atom] = value;
-                }
-                else
-                {
-                    member_atom_column[atom - object_atoms] = value;
-                }
-                if (bytes != 0)
+                atoms[atom - begin.atoms] = bytes != 0 ? at + 1 : 0;
+                if (size != 0)
                 {
                     memcpy(data + at, bytes, size);
                 }
                 at += size;
             }
+            const uint64_t aligned = (at + 7) & ~7ull;
+            memset(data + at, 0, aligned - at);
+            at = aligned;
         }
         piece_data[header.counts.pieces] = at;
-        fits = fits && at == header.counts.member_names_run;
+        fits = fits && at == data_bytes;
     }
     if (fits)
     {
@@ -1344,43 +1228,83 @@ static void snapshot_rebase(Runtime* runtime)
     }
 }
 
-// Whether the header describes a file of this format and of `bytes` bytes, with each region inside it, aligned and of
-// its column's size, the directory's before its end and the pieces' after it, the members' records of a column after
-// as many bytes as the crt objects' (where snapshot_view places the column), and the names run's two parts inside the
-// data. `columns` gets the header's columns of `runtime`, whose fields this doesn't touch (snapshot_columns), for the
-// view.
+// The header bounds the directory, each complete column and the packet region before loading reads the directory's
+// variable-sized arrays. `columns` records the resulting view's pointer fields without changing the runtime.
 static bool snapshot_valid_header(const SnapshotHeader* header, uint64_t bytes, Runtime* runtime, SnapshotColumn* columns)
 {
     const SnapshotCounts* counts = &header->counts;
     bool result = snapshot_valid_probe(&header->compiler) && header->magic == BUSTER_SNAPSHOT_MAGIC && header->version == BUSTER_SNAPSHOT_VERSION && header->header_bytes == sizeof(SnapshotHeader) &&
                   header->file_bytes == bytes && counts->bucket_bits < 32 && counts->filter_bits < 32 && counts->kind < RUNTIME_KINDS &&
-                  counts->archives <= BUSTER_RUNTIME_ARCHIVES && counts->pieces < UINT32_MAX && counts->pieces >= RUNTIME_OBJECTS &&
+                  counts->archives <= BUSTER_RUNTIME_ARCHIVES && counts->pieces < UINT32_MAX && (uint64_t)counts->pieces == (uint64_t)RUNTIME_OBJECTS + counts->members &&
                   header->directory_bytes == header->regions[BUSTER_SNAPSHOT_PIECE_REGIONS].offset && header->directory_bytes <= bytes &&
-                  header->directory_bytes >= sizeof(SnapshotHeader) && counts->object_names <= counts->names && counts->object_atoms <= counts->atoms &&
+                  header->directory_bytes >= sizeof(SnapshotHeader) && counts->names != 0 && counts->atoms != 0 && counts->symbols != 0 && counts->fixups != 0 &&
+                  counts->wide_addends != 0 && counts->priorities != 0 && counts->object_names <= counts->names && counts->object_atoms <= counts->atoms &&
                   counts->object_symbols <= counts->symbols && counts->object_fixups <= counts->fixups && counts->object_wide_addends <= counts->wide_addends &&
                   counts->object_priorities <= counts->priorities;
-    // The archives' members, one after another.
     for (uint32_t a = 0; result && a < counts->archives; a += 1)
     {
         result = counts->first_members[a] <= counts->members && (a == 0 || counts->first_members[a - 1] <= counts->first_members[a]);
     }
-    snapshot_columns(runtime, &header->counts, columns);
+    snapshot_columns(runtime, counts, columns);
+    uint64_t previous_end = sizeof(SnapshotHeader);
     for (uint32_t r = 0; result && r < SNAPSHOT_REGIONS; r += 1)
     {
         const SnapshotPlace place = header->regions[r];
         const bool sized = r == SNAPSHOT_REGION_STRINGS || r == SNAPSHOT_REGION_DATA || place.bytes == columns[r].element * columns[r].count;
-        const bool side = r < BUSTER_SNAPSHOT_PIECE_REGIONS ? place.offset + place.bytes <= header->directory_bytes : place.offset >= header->directory_bytes;
-        result = place.offset % snapshot_region_alignment(r) == 0 && place.offset >= sizeof(SnapshotHeader) && place.offset <= bytes && place.bytes <= bytes - place.offset &&
-                 sized &&
-                 side && columns[r].first * columns[r].element <= place.offset;
+        const bool side = r < BUSTER_SNAPSHOT_PIECE_REGIONS ? place.offset <= header->directory_bytes && place.bytes <= header->directory_bytes - place.offset : place.offset >= header->directory_bytes;
+        result = place.offset % snapshot_region_alignment(r) == 0 && place.offset >= previous_end && place.offset <= bytes && place.bytes <= bytes - place.offset && sized && side;
+        previous_end = result ? place.offset + place.bytes : previous_end;
     }
     const SnapshotPlace data = header->regions[SNAPSHOT_REGION_DATA];
     const SnapshotPlace strings = header->regions[SNAPSHOT_REGION_STRINGS];
-    const uint64_t member_name_bytes = counts->names_run_bytes - counts->object_name_bytes;
-    result = result && counts->object_name_bytes <= counts->names_run_bytes && counts->names_run <= data.bytes && counts->object_name_bytes <= data.bytes - counts->names_run &&
-             counts->member_names_run >= counts->object_name_bytes && counts->member_names_run <= data.bytes && member_name_bytes <= data.bytes - counts->member_names_run &&
+    result = result && counts->object_name_bytes <= counts->names_run_bytes && counts->names_run_bytes <= data.bytes &&
              counts->global_strings_bytes <= strings.bytes && counts->global_strings <= strings.bytes - counts->global_strings_bytes &&
              snapshot_strings_inside(header, (const uint8_t*)header);
+    return result;
+}
+
+// The directory hash checks the packet boundaries and marks, but they must also form bounded, contiguous id
+// ranges before any packet body is touched. Six record counts are checked together; the layout's minimum size is a
+// closed form, so loading does not build every piece's 24 column pointers. Since each previous packet contains every
+// previous column's records, biasing a view by its first id stays within the mapping rather than before its start.
+_Static_assert(offsetof(ImportMark, names) == 0 && offsetof(ImportMark, atoms) == 4 && offsetof(ImportMark, symbols) == 8 &&
+               offsetof(ImportMark, fixups) == 12 && offsetof(ImportMark, wide_addends) == 16 && offsetof(ImportMark, priorities) == 20,
+               "a piece's six record counts are contiguous 32-bit lanes");
+
+static bool snapshot_valid_packets(const SnapshotHeader* header)
+{
+    const uint8_t* file = (const uint8_t*)header;
+    const SnapshotCounts* counts = &header->counts;
+    const RuntimePiece* pieces = (const RuntimePiece*)(file + header->regions[SNAPSHOT_REGION_PIECES].offset);
+    const uint64_t* offsets = (const uint64_t*)(file + header->regions[SNAPSHOT_REGION_PIECE_DATA].offset);
+    const uint64_t data_bytes = header->regions[SNAPSHOT_REGION_DATA].bytes;
+    const __m256i limits = _mm256_setr_epi32((int)counts->names, (int)counts->atoms, (int)counts->symbols, (int)counts->fixups, (int)counts->wide_addends, (int)counts->priorities, 0, 0);
+    const __m256i objects = _mm256_setr_epi32((int)counts->object_names, (int)counts->object_atoms, (int)counts->object_symbols, (int)counts->object_fixups,
+                                            (int)counts->object_wide_addends, (int)counts->object_priorities, 0, 0);
+    __m256i previous = _mm256_set1_epi32(1);
+    uint64_t previous_names = 0;
+    bool result = offsets[0] == 0 && offsets[counts->pieces] == data_bytes;
+    for (uint32_t p = 0; result && p < counts->pieces; p += 1)
+    {
+        const RuntimePiece* piece = &pieces[p];
+        const __m256i begin = _mm256_maskz_loadu_epi32(0x3f, &piece->begin);
+        const __m256i end = _mm256_maskz_loadu_epi32(0x3f, &piece->end);
+        result = _mm256_mask_cmpeq_epi32_mask(0x3f, begin, previous) == 0x3f &&
+                 _mm256_mask_cmple_epu32_mask(0x3f, begin, end) == 0x3f && _mm256_mask_cmple_epu32_mask(0x3f, end, limits) == 0x3f &&
+                 piece->begin.name_bytes == previous_names && piece->end.name_bytes >= previous_names && piece->end.name_bytes <= counts->names_run_bytes &&
+                 offsets[p] % BUSTER_SNAPSHOT_PIECE_ALIGNMENT == 0 && offsets[p] <= offsets[p + 1] && offsets[p + 1] <= data_bytes;
+        if (result)
+        {
+            result = runtime_piece_prefix_bytes(piece, p == 0) <= offsets[p + 1] - offsets[p];
+        }
+        if (p + 1 == RUNTIME_OBJECTS)
+        {
+            result = result && _mm256_mask_cmpeq_epi32_mask(0x3f, end, objects) == 0x3f && piece->end.name_bytes == counts->object_name_bytes;
+        }
+        previous = end;
+        previous_names = piece->end.name_bytes;
+    }
+    result = result && _mm256_mask_cmpeq_epi32_mask(0x3f, previous, limits) == 0x3f && previous_names == counts->names_run_bytes;
     return result;
 }
 
@@ -1425,7 +1349,7 @@ static SnapshotStatus snapshot_load(Runtime* runtime, const char* path, RuntimeK
         if (valid)
         {
             snapshot_hash(file, header->directory_bytes, hash);
-            valid = memcmp(hash, header->hash, sizeof(hash)) == 0;
+            valid = memcmp(hash, header->hash, sizeof(hash)) == 0 && snapshot_valid_packets(header);
         }
         for (uint32_t p = 0; valid && p < header->counts.probes; p += 1)
         {
