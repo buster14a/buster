@@ -4164,11 +4164,17 @@ static bool tier1_emit_cfg_rows_hoist(const Tier1SelectPlan* plan, const Tier1Em
     {
         const uint32_t first = input->predecessor_offsets[b];
         const uint32_t past = input->predecessor_offsets[b + 1];
+        // A header: a block with a predecessor at or past it.
+        bool header = false;
+        for (uint32_t p = first; p < past; p += 1)
+        {
+            header |= input->predecessors[p] >= b;
+        }
         // Each lane's one owner the later predecessors leave, and the lanes where two differ.
         __m512i owners = _mm512_set1_epi32((int)BUSTER_IR_NONE);
         __mmask16 conflicting = 0;
         __mmask16 later = 0;
-        for (uint32_t p = first; p < past; p += 1)
+        for (uint32_t p = first; header && p < past; p += 1)
         {
             const uint32_t predecessor = input->predecessors[p];
             const __m512i left = _mm512_loadu_si512(exits + (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
@@ -4181,7 +4187,7 @@ static bool tier1_emit_cfg_rows_hoist(const Tier1SelectPlan* plan, const Tier1Em
         // its one successor leads to, and so on, each the one successor of the last. A loop entry then stores each such
         // row at least once anyway, so the entering edge's save never runs more often than the stores it takes away.
         __mmask16 forced = 0;
-        uint32_t step = b;
+        uint32_t step = later != 0 ? b : blocks;
         for (uint32_t k = 0; k < BUSTER_TIER1_EMIT_CFG_HOIST_CHAIN && step < blocks; k += 1)
         {
             const __m512i saved = _mm512_loadu_si512(generated + (uint64_t)step * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
@@ -4236,47 +4242,47 @@ static bool tier1_emit_cfg_rows_hoist(const Tier1SelectPlan* plan, const Tier1Em
     return found;
 }
 
-// Each block's effect on the call-save rows (tier1_emit_cfg_row_solution): its nodes in order, a call's `owners` (16 a
-// call, in node order) taking their lanes and a fixed registers' sequence or an asm body leaving its registers' unknown,
-// then the saves `rows` hoists into its end; `written` the lanes it writes, `generated` what they hold after it.
-static void tier1_emit_cfg_rows_effects(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, const uint32_t* owners, const Tier1EmitCfgRows* rows, uint16_t* written, uint32_t* generated)
+// Each block's effect on the call-save rows (tier1_emit_cfg_row_solution): its `events` (the nodes that write rows, in
+// node order) in order, a call's `owners` (16 a call, in node order) taking their lanes and a fixed registers' sequence
+// or an asm body leaving its registers' unknown, then the saves `rows` hoists into its end; `written` the lanes it
+// writes, `generated` what they hold after it.
+static void tier1_emit_cfg_rows_effects(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, const uint32_t* events, uint32_t event_count, const uint32_t* owners, const Tier1EmitCfgRows* rows, uint16_t* written,
+                                        uint32_t* generated)
 {
     const IrFunction* function = plan->function;
     const uint32_t blocks = emitted->cfg_input.block_count;
     const uint32_t added = blocks - function->block_count;
     const __m512i unknown = _mm512_set1_epi32((int)BUSTER_IR_NONE);
+    memset(generated, 0xff, (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS * 4);
+    memset(written, 0, (uint64_t)blocks * 2);
     uint32_t call = 0;
+    uint32_t block = 0;
+    for (uint32_t e = 0; e < event_count; e += 1)
+    {
+        const uint32_t node = events[e];
+        while (node >= function->block_offsets[block + 1])
+        {
+            block += 1;
+        }
+        uint32_t* lanes = generated + (uint64_t)(block + added) * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
+        const uint32_t rule = plan->patterns[node].rule;
+        const bool calls = tier1_select_function_call(function, node);
+        const __m512i saved = calls ? _mm512_loadu_si512(owners + (uint64_t)call * BUSTER_TIER1_EMIT_GENERAL_REGISTERS) : unknown;
+        const uint32_t fixed = calls ? 0 : (rule == TIER1_RULE_ASM ? tier1_select_node_fixed(function, &plan->patterns[node]) : tier1_select_fixed_registers(rule)) & 0xffffu;
+        const __mmask16 held = calls ? _mm512_cmpneq_epi32_mask(saved, unknown) : (__mmask16)fixed;
+        _mm512_storeu_si512(lanes, _mm512_mask_mov_epi32(_mm512_loadu_si512(lanes), held, saved));
+        written[block + added] |= held;
+        call += calls;
+    }
     for (uint32_t b = 0; b < blocks; b += 1)
     {
-        __m512i lanes = unknown;
-        uint32_t mask = 0;
-        const uint32_t first = b < added ? 0 : function->block_offsets[b - added];
-        const uint32_t end = b < added ? 0 : function->block_offsets[b - added + 1];
-        for (uint32_t node = first; node < end; node += 1)
-        {
-            const uint32_t op = function->op[node];
-            const bool selected = !plan->covered[node] && op != IR_PHI && op != IR_ASM_RESULT && !tier1_select_entry_parameter(function, node);
-            const uint32_t rule = plan->patterns[node].rule;
-            if (tier1_select_function_call(function, node))
-            {
-                const __m512i saved = _mm512_loadu_si512(owners + (uint64_t)call * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-                const __mmask16 held = _mm512_cmpneq_epi32_mask(saved, unknown);
-                lanes = _mm512_mask_mov_epi32(lanes, held, saved);
-                mask |= held;
-                call += 1;
-            }
-            else if (selected && (rule == TIER1_RULE_ASM || tier1_select_fixed_registers(rule) != 0))
-            {
-                const uint32_t fixed = (rule == TIER1_RULE_ASM ? tier1_select_node_fixed(function, &plan->patterns[node]) : tier1_select_fixed_registers(rule)) & 0xffffu;
-                lanes = _mm512_mask_mov_epi32(lanes, (__mmask16)fixed, unknown);
-                mask |= fixed;
-            }
-        }
-        lanes = _mm512_mask_mov_epi32(lanes, (__mmask16)rows->hoists[b], _mm512_loadu_si512(rows->hoist_owners + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS));
-        _mm512_storeu_si512(generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, lanes);
-        written[b] = (uint16_t)(mask | rows->hoists[b]);
+        uint32_t* lanes = generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
+        _mm512_storeu_si512(lanes, _mm512_mask_mov_epi32(_mm512_loadu_si512(lanes), (__mmask16)rows->hoists[b], _mm512_loadu_si512(rows->hoist_owners + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS)));
+        written[b] |= rows->hoists[b];
     }
 }
+
+static void tier1_emit_cfg_calls_before_vector(const uint32_t* calls, uint32_t call_count, uint32_t positions, uint32_t* before);
 
 // The call-save rows at each block's entry (#2610), and the saves at blocks' ends that fill them, from the allocation
 // before any record is written. A block's rows change only where tier1_emit_cfg_records' nodes write them: a call leaves
@@ -4288,7 +4294,7 @@ static void tier1_emit_cfg_rows_effects(const Tier1SelectPlan* plan, const Tier1
 // save whose header's row the solution with them all doesn't fill is taken back. The records check every edge against
 // the result (tier1_emit_cfg_rows_hold), so a block this misjudges costs a writing, not a wrong row. False where the
 // arena is short.
-static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* scratch, Tier1EmitCfgRows* rows)
+static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* scratch, Tier1EmitCfgRows* rows, bool* used)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
@@ -4300,43 +4306,76 @@ static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1
     const uint32_t base = 2 * added;
     const uint32_t columns = emitted->prepared.call_save_mask & ~emitted->callee_registers & 0xffffu;
     const uint64_t lanes_count = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
+    // The first block a backward edge in layout enters: every block on a cycle is at or past it, and every block before
+    // it has its predecessors before it, where the records' own carry is the solution.
+    uint32_t first = blocks;
+    for (uint32_t b = 0; b < blocks; b += 1)
+    {
+        for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+        {
+            const uint32_t successor = input->successors[e];
+            first = successor <= b && successor < first ? successor : first;
+        }
+    }
+    // A node that writes rows (a call, a fixed registers' sequence, an asm body) at or past that block, from the last
+    // node back: where none is, no row a cycle carries reaches a call, and the carry stands.
+    const uint32_t low = first < blocks && first >= added ? function->block_offsets[first - added] : 0;
+    bool run = false;
+    for (uint32_t node = count; first < blocks && !run && node > low; node -= 1)
+    {
+        const uint32_t rule = plan->patterns[node - 1].rule;
+        run = tier1_select_function_call(function, node - 1) || (!plan->covered[node - 1] && (rule == TIER1_RULE_ASM || tier1_select_fixed_registers(rule) != 0));
+    }
+    *used = run;
+    bool ok = true;
+    rows->entries = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
+    rows->hoists = run ? ir_allocate(scratch, blocks, 2, &ok) : 0;
+    rows->hoist_owners = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
     const uint64_t mark = scratch->length;
-    bool ok = blocks != 0;
+    // Those nodes in one pass, and the calls' definition phases.
+    uint32_t* events = run ? ir_allocate(scratch, (uint64_t)count + 1, 4, &ok) : 0;
+    uint32_t* positions = run ? ir_allocate(scratch, (uint64_t)count + 1, 4, &ok) : 0;
+    uint32_t event_count = 0;
     uint32_t call_count = 0;
-    for (uint32_t node = 0; node < count; node += 1)
+    for (uint32_t node = 0; run && ok && node < count; node += 1)
     {
-        call_count += tier1_select_function_call(function, node);
-    }
-    uint32_t* positions = ir_allocate(scratch, (uint64_t)call_count + 1, 4, &ok);
-    uint32_t* owners = ir_allocate(scratch, (uint64_t)call_count * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + 1, 4, &ok);
-    uint32_t* exits = ir_allocate(scratch, lanes_count, 4, &ok);
-    uint32_t* generated = ir_allocate(scratch, lanes_count, 4, &ok);
-    uint32_t* headers = ir_allocate(scratch, lanes_count, 4, &ok);
-    uint16_t* written = ir_allocate(scratch, blocks, 2, &ok);
-    uint8_t* reached = ir_allocate(scratch, blocks, 1, &ok);
-    uint8_t* queued = ir_allocate(scratch, blocks, 1, &ok);
-    uint32_t* queue = ir_allocate(scratch, blocks, 4, &ok);
-    call_count = 0;
-    for (uint32_t node = 0; ok && node < count; node += 1)
-    {
+        const bool calls = tier1_select_function_call(function, node);
+        const uint32_t rule = plan->patterns[node].rule;
+        const bool fixed = !calls && !plan->covered[node] && (rule == TIER1_RULE_ASM || tier1_select_fixed_registers(rule) != 0);
+        events[event_count] = node;
+        event_count += calls || fixed;
         positions[call_count] = base + 2 * node + 1;
-        call_count += tier1_select_function_call(function, node);
+        call_count += calls;
     }
-    for (uint64_t k = 0; ok && k < (uint64_t)call_count * BUSTER_TIER1_EMIT_GENERAL_REGISTERS; k += 1)
+    run = run && ok;
+    uint32_t* owners = run ? ir_allocate(scratch, (uint64_t)call_count * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + 1, 4, &ok) : 0;
+    uint32_t* before = run ? ir_allocate(scratch, (uint64_t)input->position_count + 1, 4, &ok) : 0;
+    uint32_t* exits = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
+    uint32_t* generated = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
+    uint32_t* headers = run ? ir_allocate(scratch, lanes_count, 4, &ok) : 0;
+    uint16_t* written = run ? ir_allocate(scratch, blocks, 2, &ok) : 0;
+    uint8_t* reached = run ? ir_allocate(scratch, blocks, 1, &ok) : 0;
+    uint8_t* queued = run ? ir_allocate(scratch, blocks, 1, &ok) : 0;
+    uint32_t* queue = run ? ir_allocate(scratch, blocks, 4, &ok) : 0;
+    ok = ok && run;
+    if (ok)
     {
-        owners[k] = BUSTER_IR_NONE;
+        memset(owners, 0xff, (uint64_t)call_count * BUSTER_TIER1_EMIT_GENERAL_REGISTERS * 4);
+        tier1_emit_cfg_calls_before_vector(positions, call_count, input->position_count, before);
     }
-    // Each general register fragment of a row's register names its value's node at the calls it covers: one value holds a
-    // register at a position, so these writes are at most 16 a call.
+    // Each general register fragment of a row's register names its value's node at the calls it covers, in an interval
+    // that crosses one (`before`, the calls below each position): one value holds a register at a position, so these
+    // writes are at most 16 a call.
     for (uint32_t i = 0; ok && call_count != 0 && i < cfg->intervals.count; i += 1)
     {
         const uint32_t v = cfg->intervals.values[i];
         const uint32_t own = input->definitions[v];
-        for (uint32_t f = allocation->fragment_offsets[i]; cfg->intervals.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && f < allocation->fragment_offsets[i + 1]; f += 1)
+        const bool crosses = cfg->intervals.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && before[cfg->intervals.ends[i]] != before[cfg->intervals.starts[i]];
+        for (uint32_t f = allocation->fragment_offsets[i]; crosses && f < allocation->fragment_offsets[i + 1]; f += 1)
         {
             const uint32_t reg = allocation->registers[f];
             const bool row = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS && ((columns >> reg) & 1) != 0;
-            for (uint32_t k = row ? tier1_emit_first_at(positions, call_count, allocation->starts[f]) : call_count; k < call_count && positions[k] < allocation->ends[f]; k += 1)
+            for (uint32_t k = row ? before[allocation->starts[f]] : call_count; k < call_count && positions[k] < allocation->ends[f]; k += 1)
             {
                 owners[(uint64_t)k * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg] = positions[k] != own ? emitted->value_nodes[v] : owners[(uint64_t)k * BUSTER_TIER1_EMIT_GENERAL_REGISTERS + reg];
             }
@@ -4345,7 +4384,7 @@ static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1
     if (ok)
     {
         memset(rows->hoists, 0, (uint64_t)blocks * 2);
-        tier1_emit_cfg_rows_effects(plan, emitted, owners, rows, written, generated);
+        tier1_emit_cfg_rows_effects(plan, emitted, events, event_count, owners, rows, written, generated);
     }
     if (ok)
     {
@@ -4377,12 +4416,12 @@ static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1
         }
         if (dropped)
         {
-            tier1_emit_cfg_rows_effects(plan, emitted, owners, rows, written, generated);
+            tier1_emit_cfg_rows_effects(plan, emitted, events, event_count, owners, rows, written, generated);
             tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
         }
     }
     arena_pop_to(scratch, mark);
-    return ok;
+    return ok || !run;
 }
 
 // Whether every edge leaves each row its successor's entry assumed (tier1_emit_cfg_row_solution) holding that owner: then
@@ -5981,17 +6020,11 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
         // the calls' saves can't rule out, the records are written again without them, from the same state, as the arenas
         // and the result held it.
         bool ok = true;
-        const uint32_t blocks = emitted->cfg_input.block_count;
-        const uint64_t lanes = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        // A CFG without a backward edge in layout has every predecessor of a block emitted before it, so the records'
-        // own carry, the sole predecessor's rows and a join's meet, is the solution already.
-        const bool rows = emitted->prepared.call_save_mask != 0 && tier1_emit_cfg_cyclic(&emitted->cfg_input);
-        Tier1EmitCfgRows solved = {
-            .entries = rows ? ir_allocate(scratch, lanes, 4, &ok) : 0,
-            .hoists = rows ? ir_allocate(scratch, blocks, 2, &ok) : 0,
-            .hoist_owners = rows ? ir_allocate(scratch, lanes, 4, &ok) : 0,
-        };
-        ok = ok && (!rows || tier1_emit_cfg_row_solution(plan, emitted, scratch, &solved));
+        const bool candidate = emitted->prepared.call_save_mask != 0;
+        Tier1EmitCfgRows solved = { 0 };
+        // A CFG without a call on or past a cycle takes the records' own carry (tier1_emit_cfg_row_solution's `rows`).
+        bool rows = false;
+        ok = ok && (!candidate || tier1_emit_cfg_row_solution(plan, emitted, scratch, &solved, &rows));
         error = ok ? error : TIER1_EMIT_MEMORY;
         const Tier1EmitResult before = *emitted;
         const uint64_t output_mark = output->length;
