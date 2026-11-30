@@ -93,8 +93,39 @@ enum
     TAPE_DW_VARIABLE,
     TAPE_DW_OBJECT,
     TAPE_DW_BLOCK,
-    TAPE_DW_LABEL
+    TAPE_DW_LABEL,
+    // The forms without children of the entries that may have none (a reader warns of an entry that says it has
+    // children and has none): each is its form with children plus TAPE_DW_CHILDLESS.
+    TAPE_DW_CHILDLESS_FIRST,
+    TAPE_DW_UNIT_CHILDLESS = TAPE_DW_CHILDLESS_FIRST,
+    TAPE_DW_STRUCT_CHILDLESS,
+    TAPE_DW_STRUCT_ANONYMOUS_CHILDLESS,
+    TAPE_DW_UNION_CHILDLESS,
+    TAPE_DW_UNION_ANONYMOUS_CHILDLESS,
+    TAPE_DW_SUBROUTINE_CHILDLESS,
+    TAPE_DW_SUBROUTINE_VOID_CHILDLESS,
+    TAPE_DW_SUBPROGRAM_CHILDLESS,
+    TAPE_DW_SUBPROGRAM_VOID_CHILDLESS,
+    TAPE_DW_STRUCT_BUILTIN,
+    TAPE_DW_MEMBER_BUILTIN
 };
+
+// An entry's code where it turns out to have no children.
+static inline uint8_t tape_dwarf_childless(uint32_t code)
+{
+    static const uint8_t forms[TAPE_DW_CHILDLESS_FIRST] = {
+        [TAPE_DW_UNIT] = TAPE_DW_UNIT_CHILDLESS,
+        [TAPE_DW_STRUCT] = TAPE_DW_STRUCT_CHILDLESS,
+        [TAPE_DW_STRUCT_ANONYMOUS] = TAPE_DW_STRUCT_ANONYMOUS_CHILDLESS,
+        [TAPE_DW_UNION] = TAPE_DW_UNION_CHILDLESS,
+        [TAPE_DW_UNION_ANONYMOUS] = TAPE_DW_UNION_ANONYMOUS_CHILDLESS,
+        [TAPE_DW_SUBROUTINE] = TAPE_DW_SUBROUTINE_CHILDLESS,
+        [TAPE_DW_SUBROUTINE_VOID] = TAPE_DW_SUBROUTINE_VOID_CHILDLESS,
+        [TAPE_DW_SUBPROGRAM] = TAPE_DW_SUBPROGRAM_CHILDLESS,
+        [TAPE_DW_SUBPROGRAM_VOID] = TAPE_DW_SUBPROGRAM_VOID_CHILDLESS,
+    };
+    return forms[code];
+}
 
 // Each: its code, its tag, whether it has children, then attribute and form pairs to a pair of zeros. (DWARF 5,
 // sections 7.5.3 to 7.5.5; the forms: 0x08 string, 0x0b data1, 0x05 data2, 0x06 data4, 0x0f udata, 0x0d sdata,
@@ -163,6 +194,19 @@ static const uint8_t tape_dwarf_abbreviations[] = {
     TAPE_DW_BLOCK, 0x0b, 1, 0x11, 0x1b, 0x12, 0x06, 0, 0,
     // label: name, decl_file, decl_line, low_pc
     TAPE_DW_LABEL, 0x0a, 0, 0x03, 0x08, 0x3a, 0x0f, 0x3b, 0x0f, 0x11, 0x1b, 0, 0,
+    // The same entries as above, without children.
+    TAPE_DW_UNIT_CHILDLESS, 0x11, 0, 0x25, 0x08, 0x13, 0x05, 0x03, 0x08, 0x1b, 0x08, 0x10, 0x17, 0x11, 0x1b, 0x12, 0x06, 0x73, 0x17, 0, 0,
+    TAPE_DW_STRUCT_CHILDLESS, 0x13, 0, 0x03, 0x08, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
+    TAPE_DW_STRUCT_ANONYMOUS_CHILDLESS, 0x13, 0, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
+    TAPE_DW_UNION_CHILDLESS, 0x17, 0, 0x03, 0x08, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
+    TAPE_DW_UNION_ANONYMOUS_CHILDLESS, 0x17, 0, 0x0b, 0x0f, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
+    TAPE_DW_SUBROUTINE_CHILDLESS, 0x15, 0, 0x49, 0x13, 0x27, 0x0c, 0, 0,
+    TAPE_DW_SUBROUTINE_VOID_CHILDLESS, 0x15, 0, 0x27, 0x0c, 0, 0,
+    TAPE_DW_SUBPROGRAM_CHILDLESS, 0x2e, 0, 0x03, 0x08, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0x11, 0x1b, 0x12, 0x06, 0x40, 0x18, 0x3f, 0x0c, 0x27, 0x0c, 0, 0,
+    TAPE_DW_SUBPROGRAM_VOID_CHILDLESS, 0x2e, 0, 0x03, 0x08, 0x3a, 0x0f, 0x3b, 0x0f, 0x11, 0x1b, 0x12, 0x06, 0x40, 0x18, 0x3f, 0x0c, 0x27, 0x0c, 0, 0,
+    // A record and a member the compiler declares itself (__builtin_va_list's): name, byte_size; name, type, data_member_location
+    TAPE_DW_STRUCT_BUILTIN, 0x13, 1, 0x03, 0x08, 0x0b, 0x0f, 0, 0,
+    TAPE_DW_MEMBER_BUILTIN, 0x0d, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x0f, 0, 0,
     0,
 };
 
@@ -310,6 +354,7 @@ struct TapeDwarf
 
     // The function being compiled.
     uint32_t function_high;    // where its high_pc is, in the entries, plus one (0: no function's entry is open)
+    uint32_t function_entry;   // where its entry starts
     uint64_t function_place;   // where its name was declared (the declaration's reader leaves it)
     uint64_t* param_places;    // its parameters' names' places (BUSTER_TAPE_PARAM_NAMES of them)
     uint32_t scope_blocks[BUSTER_TAPE_DWARF_SCOPES]; // by scope depth: where its open block's high_pc is, plus one, or 0
@@ -955,15 +1000,13 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                         uint8_t offset;
                         uint8_t pointer;
                     } fields[4] = { { "gp_offset", 0, 0 }, { "fp_offset", 4, 0 }, { "overflow_arg_area", 8, 1 }, { "reg_save_area", 16, 1 } };
-                    p[0] = TAPE_DW_STRUCT;
+                    p[0] = TAPE_DW_STRUCT_BUILTIN;
                     p = tape_dwarf_text(p + 1, "__va_list_tag");
                     p = tape_dwarf_uleb(p, 24);
-                    p = tape_dwarf_declared(p, 0);
                     for (uint32_t i = 0; i < 4; i += 1)
                     {
-                        p[0] = TAPE_DW_MEMBER;
+                        p[0] = TAPE_DW_MEMBER_BUILTIN;
                         p = tape_dwarf_text(p + 1, fields[i].name);
-                        p = tape_dwarf_declared(p, 0);
                         p = tape_dwarf_reference(cc, p, fields[i].pointer != 0 ? BUSTER_TAPE_T_VOID + 1u : BUSTER_TAPE_T_UINT);
                         p = tape_dwarf_uleb(p, fields[i].offset);
                     }
@@ -974,14 +1017,13 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                 {
                     // Never completed (the unit's end, or an object of it named before its definition): a declaration.
                     // One without a tag can't be named again: an empty record.
-                    p[0] = (uint8_t)(type->tag != 0 ? (is_union ? TAPE_DW_UNION_DECLARED : TAPE_DW_STRUCT_DECLARED) : (is_union ? TAPE_DW_UNION_ANONYMOUS : TAPE_DW_STRUCT_ANONYMOUS));
+                    p[0] = (uint8_t)(type->tag != 0 ? (is_union ? TAPE_DW_UNION_DECLARED : TAPE_DW_STRUCT_DECLARED) : (is_union ? TAPE_DW_UNION_ANONYMOUS_CHILDLESS : TAPE_DW_STRUCT_ANONYMOUS_CHILDLESS));
                     p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : tape_dwarf_declared(tape_dwarf_uleb(p + 1, 0), 0);
-                    p[0] = 0;
-                    p += type->tag == 0;
                 }
                 else
                 {
-                    p[0] = (uint8_t)(type->tag != 0 ? (is_union ? TAPE_DW_UNION : TAPE_DW_STRUCT) : (is_union ? TAPE_DW_UNION_ANONYMOUS : TAPE_DW_STRUCT_ANONYMOUS));
+                    const uint32_t code = type->tag != 0 ? (is_union ? TAPE_DW_UNION : TAPE_DW_STRUCT) : (is_union ? TAPE_DW_UNION_ANONYMOUS : TAPE_DW_STRUCT_ANONYMOUS);
+                    p[0] = (uint8_t)(type->count != 0 ? code : tape_dwarf_childless(code));
                     p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : p + 1;
                     p = tape_dwarf_uleb(p, type->size);
                     p = tape_dwarf_declared(p, dw->type_places[base]);
@@ -1020,7 +1062,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                         }
                     }
                     p[0] = 0;
-                    p += 1;
+                    p += type->count != 0;
                 }
                 break;
             }
@@ -1044,7 +1086,9 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
             case TAPE_TYPE_FUNCTION:
             {
                 const uint32_t result = dw->inners[base] != 0 ? dw->inners[base] : type->inner;
-                p[0] = (uint8_t)(result != BUSTER_TAPE_T_VOID ? TAPE_DW_SUBROUTINE : TAPE_DW_SUBROUTINE_VOID);
+                const bool children = type->count != 0 || (type->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0;
+                const uint32_t code = result != BUSTER_TAPE_T_VOID ? TAPE_DW_SUBROUTINE : TAPE_DW_SUBROUTINE_VOID;
+                p[0] = (uint8_t)(children ? code : tape_dwarf_childless(code));
                 p = result != BUSTER_TAPE_T_VOID ? tape_dwarf_reference(cc, p + 1, result) : p + 1;
                 p[0] = (uint8_t)((type->flags & BUSTER_TAPE_TYPE_OLD_STYLE) == 0);
                 p += 1;
@@ -1057,7 +1101,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                 p[0] = TAPE_DW_UNSPECIFIED_PARAMETERS;
                 p += (type->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0;
                 p[0] = 0;
-                p += 1;
+                p += children;
                 break;
             }
             case TAPE_TYPE_BITFIELD:
@@ -1199,6 +1243,7 @@ static void tape_dwarf_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, u
         const uint32_t result = tape_dwarf_type(cc, dw->inners[base] != 0 ? dw->inners[base] : function->inner);
         const uint32_t start = tape_cc_here(cc);
         uint8_t* p = dw->entry;
+        dw->function_entry = (uint32_t)(p - dw->entries);
         p[0] = (uint8_t)(result != 0 ? TAPE_DW_SUBPROGRAM : TAPE_DW_SUBPROGRAM_VOID);
         p = tape_dwarf_name(cc, p + 1, name);
         p = tape_dwarf_declared(p, dw->function_place);
@@ -1379,8 +1424,16 @@ static void tape_dwarf_function_end(TapeCC* cc)
         memcpy(&start, field, 4);
         const uint32_t length = tape_cc_here(cc) - start;
         memcpy(field, &length, 4);
-        dw->entry[0] = 0;
-        dw->entry += 1;
+        if (dw->entry == field + 8)
+        {
+            // No parameter, no local, no label: the entry's form without children.
+            dw->entries[dw->function_entry] = tape_dwarf_childless(dw->entries[dw->function_entry]);
+        }
+        else
+        {
+            dw->entry[0] = 0;
+            dw->entry += 1;
+        }
         dw->function_high = 0;
     }
 }
@@ -1560,7 +1613,9 @@ static bool tape_dwarf_finish(TapeCC* cc)
     uint8_t* const addresses = (uint8_t*)tape_arena_span(compiled->arena, address_bytes);
     TapeDebugSections* const out = (TapeDebugSections*)tape_arena_span(compiled->arena, sizeof(TapeDebugSections));
     const uint64_t program_size = (uint64_t)(dw->row - dw->rows);
-    const uint64_t info_size = (uint64_t)dw->head_size + (uint64_t)(dw->type - dw->types) + (uint64_t)(dw->entry - dw->entries) + 1u;
+    // (A unit that defines nothing has no children, and its entry the form that says so.)
+    const bool children = dw->type != dw->types || dw->entry != dw->entries;
+    const uint64_t info_size = (uint64_t)dw->head_size + (uint64_t)(dw->type - dw->types) + (uint64_t)(dw->entry - dw->entries) + (children ? 1u : 0u);
     const bool ok = !dw->full && line_head != NULL && addresses != NULL && out != NULL && info_size < (UINT64_C(1) << 31) && program_size + head_bound < (UINT64_C(1) << 31);
     if (ok)
     {
@@ -1623,12 +1678,13 @@ static bool tape_dwarf_finish(TapeCC* cc)
         const uint32_t text_size = (uint32_t)compiled->sections[TAPE_SECTION_TEXT].used;
         memcpy(dw->head, &unit_length, 4);
         memcpy(dw->head + dw->head_high, &text_size, 4);
+        dw->head[12] = (uint8_t)(children ? TAPE_DW_UNIT : TAPE_DW_UNIT_CHILDLESS);
 
         *out = (TapeDebugSections){
             .abbreviations = tape_dwarf_abbreviations,
             .abbreviations_size = sizeof(tape_dwarf_abbreviations),
             .info = { dw->head, dw->types, dw->entries, unit_end },
-            .info_sizes = { dw->head_size, (uint32_t)(dw->type - dw->types), (uint32_t)(dw->entry - dw->entries), 1 },
+            .info_sizes = { dw->head_size, (uint32_t)(dw->type - dw->types), (uint32_t)(dw->entry - dw->entries), children ? 1u : 0u },
             .info_statements = dw->head_statements,
             .info_addresses = dw->head_addresses,
             .line = { line_head, dw->rows },
