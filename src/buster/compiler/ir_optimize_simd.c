@@ -380,6 +380,24 @@ static bool ir_optimize_simd_float(uint32_t op, uint32_t width, uint32_t bits, u
     return result;
 }
 
+// Packed selects are uncommon in the constant fold. Keep their width dispatch out of the shared fold.
+static __attribute__((cold, noinline)) void ir_optimize_simd_select(uint32_t bits, uint32_t width, const IrSimdValue operands[3], IrSimdValue* staged)
+{
+    const uint64_t mask = operands[0].words[0];
+    const __mmask8 words = (1u << (bits / 64)) - 1u;
+    const __m512i on = _mm512_loadu_si512(operands[1].words);
+    const __m512i off = _mm512_loadu_si512(operands[2].words);
+    __m512i selected;
+    switch (width)
+    {
+        case 8: selected = _mm512_mask_blend_epi8(mask, off, on); break;
+        case 16: selected = _mm512_mask_blend_epi16(mask, off, on); break;
+        case 32: selected = _mm512_mask_blend_epi32(mask, off, on); break;
+        default: selected = _mm512_mask_blend_epi64(mask, off, on); break;
+    }
+    _mm512_storeu_si512(staged->words, _mm512_maskz_mov_epi64(words, selected));
+}
+
 static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdValue operands[3], IrSimdValue* output)
 {
     const uint32_t op = f->op[i];
@@ -421,19 +439,7 @@ static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdV
     }
     else if (op == IR_VSELECT)
     {
-        const uint64_t mask = operands[0].words[0];
-        const __mmask8 words = (1u << (bits / 64)) - 1u;
-        const __m512i on = _mm512_loadu_si512(operands[1].words);
-        const __m512i off = _mm512_loadu_si512(operands[2].words);
-        __m512i selected;
-        switch (width)
-        {
-            case 8: selected = _mm512_mask_blend_epi8(mask, off, on); break;
-            case 16: selected = _mm512_mask_blend_epi16(mask, off, on); break;
-            case 32: selected = _mm512_mask_blend_epi32(mask, off, on); break;
-            default: selected = _mm512_mask_blend_epi64(mask, off, on); break;
-        }
-        _mm512_storeu_si512(staged.words, _mm512_maskz_mov_epi64(words, selected));
+        ir_optimize_simd_select(bits, width, operands, &staged);
     }
     else
     {
