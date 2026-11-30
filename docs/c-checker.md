@@ -5361,7 +5361,10 @@ take clang's words and places:
   "member reference base type 'int' is not a structure or union" at the
   operator, "arithmetic on a pointer to an incomplete type 'struct T'" and
   "invalid application of 'sizeof' to an incomplete type 'struct T'" with
-  the tag's note, a call's "too many arguments" (at the first extra
+  the tag's note ('alignof' for `_Alignof` and `alignof`, '__alignof' for
+  GNU's, as clang names the keyword of a type's operand in parentheses,
+  #1447; an expression's, which clang reports at the operand, keeps 'sizeof'
+  at the keyword), a call's "too many arguments" (at the first extra
   argument) or "too few", with the function's note, and "invalid operands to
   binary expression". Other failures keep the generic error. A bound's
   failure before its first undeclared name is reported with it, in source
@@ -11847,7 +11850,59 @@ arguments against the function. The checker now gives these as clang does.
     handler's "'visibility' attribute requires a string"; "'mode' attribute
     requires an identifier" and format's "requires parameter 1 to be an
     identifier" at the attribute; tls_model's other string is its
-    "tls_model must be ..." at the argument.
+    "tls_model must be ..." at the argument. An identifier argument that
+    starts with no identifier (mode's, format's and format_matches' kind,
+    malloc's, enum_extensibility's, cpu_specific's and cpu_dispatch's) and
+    cleanup's function other than a name or a literal are expressions to
+    clang's parser, which no evaluator reads here: a name in one that names
+    nothing to clang's lookup, after a sizeof or a cast's type too
+    (`mode(sizeof y)`, `cleanup((int)y)`, `format((const T)y, 1, 2)`,
+    `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
+    place of the handler's error (#1447, `check_input_attribute_undeclared`;
+    a member's name is none). After mode's, format's, format_matches',
+    cpu_specific's and cpu_dispatch's the attribute is dropped and its list
+    and declaration go on, as clang's parser does; after cleanup's,
+    enum_extensibility's and malloc's the rest is read as after their
+    generic error, which stopped the reader. The reading gives up,
+    keeping main's error, at what it doesn't follow, one example each:
+    - an argument that starts with an identifier: `mode(y + 1)` (clang's
+      "expected ')'"); malloc's, which clang reads as an expression all the
+      same, keeps the generic error (`malloc(y + 1)`) or none (`malloc(y)`);
+    - a tag, a brace, `_Generic` or `_Atomic`:
+      `mode(sizeof(struct S *) + y)`;
+    - a call's or a function declarator's parentheses, or other grouping
+      parentheses of an abstract declarator: `mode(sizeof(int (*const)[y]))`;
+    - a declarator's name or a label's address: `mode(&&lab + y)`;
+    - a builtin's or a library function's name that no declaration hides,
+      which clang refuses uncalled or declares with its own diagnostic:
+      `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
+    - an undeclared name that clang's typo correction may correct (another
+      of the unit's names or a keyword within a third of its length):
+      `int counter; ... mode(sizeof countr)`, `mode(sizeof sizeog)`;
+    - a name where clang's lookup may find a record's member, which the
+      bindings don't hold: in a struct's or a union's braces, or in the GNU
+      lists right after its `}`, which clang reads in the record's scope
+      (`struct S { int N; int v __attribute__((mode(-N))); }`,
+      `struct S { int N; } __attribute__((mode(-N))) s`), so an undeclared
+      one there keeps main's error too
+      (`struct T { int a __attribute__((mode(sizeof y))); }`);
+    - a C23 attribute's `[[`, whose names aren't uses and whose own errors
+      clang may give first, or `__auto_type`, which clang refuses in a type
+      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`;
+    - a name where the checker's place for the error may not be clang's: one
+      a paste spelled (clang numbers its scratch space's lines from its own
+      earlier spellings) or one after a line splice (clang places it at the
+      backslash): `mode(sizeof CAT(y, z))`, `mode(sizeof \` then `y` on the
+      next line.
+
+    Remaining differences where it reports: only the argument's first error
+    is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
+    main's `-Wunevaluated-expression` warning, which clang drops, and after
+    cleanup's, enum_extensibility's or malloc's error the errors main didn't
+    give after the generic one are still not given
+    (`cleanup((int)y), aligned(3)` lacks aligned's). An attribute in a type
+    name is not read
+    (`sizeof(int __attribute__((mode(sizeof y))))`).
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of

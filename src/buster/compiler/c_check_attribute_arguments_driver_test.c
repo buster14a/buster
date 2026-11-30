@@ -32,6 +32,10 @@
 // (check_input_asm_statement_attributes, and the parser's error of GNU ones) and an alias after a tentative definition
 // (check_input_alias_tentative); a statement's noinline and always_inline (GNU's and clang's, msvc::noinline, and their
 // callees' conflicting attributes: check_input_statement_inline_calls) and MSVC's forceinline and forceinline_calls.
+// Last, the names that name nothing in an identifier argument that starts with no identifier and in cleanup's function,
+// expressions to clang's parser (check_input_attribute_undeclared), with their controls (handlers' errors in their order
+// as before), and an incomplete type's alignment named by its keyword as clang spells it (#1447); the shapes that reading
+// gives up on where clang's error isn't the handler's either are frozen as main gives them.
 
 static void check_test_driver_attribute_arguments(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -1614,6 +1618,98 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         // target diagnostics name the decoded unsupported fragment, including permitted escapes.
         "int f(void) __attribute__((target(\"bo\\\\gus\")));\n",
         "int f(void) __attribute__((target(\"bo\\tgus\")));\n",
+        // An identifier argument that starts with no identifier, and cleanup's function, are expressions to clang's parser
+        // (#1447, check_input_attribute_undeclared): a name in one that names nothing, after a sizeof, a cast's type or an
+        // operator, is its error before any handler's; mode's, format's and the cpu attributes' are dropped while their
+        // lists and declarations go on.
+        "int v __attribute__((mode(sizeof y)));\n",
+        "int v __attribute__((__mode__((int)y)));\n",
+        "int v [[gnu::mode(sizeof(y))]];\n",
+        "int v [[__gnu__::__mode__(-y)]];\n",
+        "int v __attribute__((mode(sizeof y), aligned(3)));\n",
+        "int v __attribute__((mode(sizeof y))); int w = \"s\";\n",
+        "int v __attribute__((aligned(3), mode((int)y), aligned(5)));\n",
+        "typedef int T; int v __attribute__((mode((T)y)));\n",
+        "int v __attribute__((mode(sizeof(int[y]))));\n",
+        "int v __attribute__((mode(1 ? 2 : y)));\n",
+        "int v __attribute__((mode((y)->a)));\n",
+        "int v __attribute__((mode(**y)));\n",
+        "int v __attribute__((mode(0 && y)));\n",
+        "int v __attribute__((mode(sizeof(typeof(y)))));\n",
+        "int v __attribute__((mode((const int *)y)));\n",
+        "int v __attribute__((mode((int)(y))));\n",
+        "int v __attribute__((mode((QI))));\n",
+        "void f(int p __attribute__((mode((int)y))));\n",
+        "void g(void) { int v __attribute__((mode(sizeof y))); }\n",
+        "int v __attribute__((mode(sizeof y))), w __attribute__((mode(sizeof z)));\n",
+        "__attribute__((mode(sizeof y))) int v, w;\n",
+        "int f(const char *, ...) __attribute__((format(sizeof y, 1, 2)));\n",
+        "int f(const char *, ...) __attribute__((__format__((int)y, 1, 2)));\n",
+        "int v __attribute__((format(sizeof y, 1, 2)));\n",
+        "int f(const char *, ...) __attribute__((format(sizeof y, z, 2), aligned(3)));\n",
+        "int f(const char *, ...) __attribute__((format_matches(sizeof y, 1, \"%d\")));\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((__cleanup__(sizeof y))); }\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof(int) + y)]]; }\n",
+        "void c(int *); void g(void) { int v [[__gnu__::__cleanup__(c + y)]]; }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((c + y)), unused)); int w = \"s\"; }\n",
+        "void c(int *); int v __attribute__((cleanup(sizeof y)));\n",
+        "void f(void) __attribute__((cpu_specific(sizeof y)));\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)y)));\n",
+        "void f(void) __attribute__((cpu_specific(1, sizeof y)));\n",
+        "void *f(int) __attribute__((malloc(sizeof y)));\n",
+        "enum __attribute__((enum_extensibility((int)y))) E { A };\n",
+        // A typedef's name after a type name's qualifiers is its specifier, and an abstract declarator's grouping
+        // parentheses hold no parameters; names too short or too far from any other for clang's typo correction.
+        "typedef int T; int v __attribute__((mode((const T)y)));\n",
+        "typedef int T; int v __attribute__((mode((volatile const T *)y)));\n",
+        "typedef int T; int f(const char *, ...) __attribute__((format((const T)y, 1, 2)));\n",
+        "int v __attribute__((mode(sizeof(int (*)[y]))));\n",
+        "int v __attribute__((mode(sizeof(const int (**)[y]))));\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup(sizeof(int (*)[y])))); }\n",
+        "int v __attribute__((mode(sizeof undeclared)));\n",
+        "int v __attribute__((mode(sizeof yy)));\n",
+        // After cleanup's error the reader goes on past the declaration as before; after mode's, format's and the cpu
+        // attributes' the declaration goes on.
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); int w = \"s\"; }\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)y), aligned(3))); int w = \"s\";\n",
+        // Controls whose handlers' errors keep their order: cleanup's before a later attribute's, mode's before weak's,
+        // alias's and weakref's, and alias's after an earlier attribute's warning.
+        "void c(int *); void g(void) { int v __attribute__((cleanup(1), aligned(3))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup(1), mode(1))); }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup(1))) __attribute__((aligned(3))); }\n",
+        "void g(void) { int v __attribute__((mode(1))) __attribute__((weak)); }\n",
+        "int v __attribute__((mode(1))) __attribute__((alias(\"x\")));\n",
+        "void g(void) { int v __attribute__((mode(1))) __attribute__((weakref(\"x\"))); }\n",
+        "int x; extern int v __attribute__((alias(\"x\"), alias(\"x\")));\n",
+        "int x; int v __attribute__((unknown_attr, alias(\"x\"))), w;\n",
+        "int x; int v __attribute__((weak_import, alias(\"x\"))), w;\n",
+        // A record's member, which clang's lookup finds in the record's scope and the bindings don't hold: the handler's
+        // error, or cpu_specific's warning, as clang gives them (check_input_attribute_record_scope).
+        "struct S { int N; int v __attribute__((mode(-N))); };\n",
+        "struct S { int N; int (*f)(const char *, ...) __attribute__((format((int)N, 1, 2))); };\n",
+        "struct S { int N; void (*f)(void) __attribute__((cpu_specific(-N))); };\n",
+        "union U { int N; int v : 3 __attribute__((mode(~N))); };\n",
+        "struct S { struct { int N; }; int v __attribute__((mode((N)))); };\n",
+        "void f(void) { struct S { int N; struct { int v __attribute__((mode(1 ? N : 2))); } i; }; }\n",
+        // Every name declared, a member's, a parameter's in a function type, a label's, a predeclared type's and a
+        // builtin's argument: the handler's error.
+        "int n; int v __attribute__((mode((int)n)));\n",
+        "int v __attribute__((mode(sizeof(void (*)(int a)))));\n",
+        "typedef int T; int v __attribute__((mode(sizeof(void (*)(T a, T *b)))));\n",
+        "struct S { int a; } s; int v __attribute__((mode(sizeof s.a)));\n",
+        "enum { E }; int v __attribute__((mode(-E)));\n",
+        "void g(void) { lab:; int v __attribute__((mode(&&lab))); }\n",
+        "int v __attribute__((mode(sizeof(__int128_t))));\n",
+        "int v __attribute__((mode(__builtin_offsetof(struct { int a; }, a))));\n",
+        "int n; int f(const char *, ...) __attribute__((format((int)n, 1, 2)));\n",
+        // An incomplete type's alignment is named by its keyword as clang spells it: alignof, or __alignof for GNU's.
+        "struct S; int v __attribute__((aligned(_Alignof(struct S))));\n",
+        "struct S; int v __attribute__((__aligned__(__alignof__(struct S))));\n",
+        "struct S; int v [[gnu::aligned(alignof(struct S))]];\n",
+        "struct S; int v [[__gnu__::__aligned__(__alignof(struct S))]];\n",
+        "struct S; int v[_Alignof(struct S)];\n",
+        "struct S; int v[__alignof__(struct S)];\n",
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
@@ -1649,6 +1745,46 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
             free(actual);
         }
         free(expected);
+    }
+    // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
+    // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
+    // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, a paste's name and a name after a line splice.
+    static const char* const frozen[][2] = {
+        { "struct T { int a __attribute__((mode(sizeof y))); };\n", "1:33: error: 'mode' attribute requires an identifier\n" },
+        { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
+        { "struct S { int N; } __attribute__((packed)) __attribute__((mode(-N))) s;\n", "1:60: error: 'mode' attribute requires an identifier\n" },
+        { "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n", "1:50: error: 'mode' attribute requires an identifier\n" },
+        { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
+        { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
+        { "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n", "2:22: error: 'mode' attribute requires an identifier\n" },
+        { "int v __attribute__((mode(sizeof \\\ny)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
+    };
+    for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
+    {
+        if (!check_test_driver_takes() || expected_lines == NULL || actual_lines == NULL)
+        {
+            continue;
+        }
+        const bool made = parse_test_write(source, frozen[unit][0], strlen(frozen[unit][0]));
+        // Each frozen line after the unit's path.
+        size_t length = 0;
+        expected_lines[0] = 0;
+        for (const char* line = frozen[unit][1]; *line != 0 && length < LINES;)
+        {
+            const char* end = strchr(line, '\n');
+            const size_t size = end != NULL ? (size_t)(end - line) : strlen(line);
+            length += (size_t)snprintf(expected_lines + length, LINES - length, "%s:%.*s\n", source, (int)size, line);
+            line = end != NULL ? end + 1 : line + size;
+        }
+        char* arguments[] = { (char*)executable, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL };
+        char* actual = NULL;
+        const int status = made ? check_test_driver_spawn(arguments, &actual) : -1;
+        const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
+        char description[4096];
+        snprintf(description, sizeof(description), "attribute arguments, frozen %u (%s): status %d, lines\n%s(expected\n%s)", unit, frozen[unit][0], status,
+                 actual_lines, expected_lines);
+        check_test_expect(test, made && same && status != 0, description);
+        free(actual);
     }
     free(expected_lines);
     free(actual_lines);
