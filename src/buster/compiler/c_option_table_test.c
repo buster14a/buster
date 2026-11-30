@@ -214,6 +214,8 @@ static const OptionTestCase option_test_cases[] = {
     { { "-E", "-P", "m.c", "-gstabs+" }, 1, NULL, NULL, "error: unsupported option '-gstabs+'\n", NULL, NULL },
     { { "-E", "-P", "m.c", "-mbuster-unknown" }, 1, NULL, NULL, "error: unknown or unsupported option '-mbuster-unknown' for x86-64 Linux\n", NULL, NULL },
     { { "-E", "-P", "m.c", "--buster-unknown" }, 1, NULL, NULL, "unknown argument: --buster-unknown\n", NULL, NULL },
+    { { "-E", "-P", "m.c", "--scalar" }, 1, NULL, NULL, "unknown argument: --scalar\n", NULL, NULL },
+    { { "-E", "-P", "m.c", "-MT", "--scalar" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },
     { { "-E", "-P", "m.c", "-fpreprocessed" }, 1, NULL, NULL, "error: unsupported option '-fpreprocessed' (already-preprocessed input is not read that way)\n", NULL, NULL },
     // -E's output modes (#1380): comments, the directives among the tokens, and -dN, which clang's driver reports unused.
     { { "-E", "-P", "m.c", "-C" }, 0, "X Y FROM_INC\n", NULL, "", NULL, NULL },

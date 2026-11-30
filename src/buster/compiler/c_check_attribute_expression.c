@@ -80,7 +80,11 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         .token = token,
         .number = call ? failure->expected : 0,
         .type = arithmetic ? pointee : type,
-        .value = call ? failure->actual | ((uint64_t)failure->variadic << 32) : member ? failure->name : binary ? failure->second_type : 0,
+        // (sizeof's and alignof's keyword as written, whose spelling clang's message takes, where it reports at the keyword:
+        // a type's operand, in parentheses; check_driver_attribute_argument.)
+        .value = call ? failure->actual | ((uint64_t)failure->variadic << 32) : member ? failure->name : binary ? failure->second_type :
+                 size && token + 2 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN && check_input_attribute_type_start(reader, token + 2) ?
+                 parser->tokens.names[token] : 0,
         .note_token = BUSTER_CHECK_NONE,
     };
     // A member's name follows its operator, where clang reports a missing member and `->` of no pointer.

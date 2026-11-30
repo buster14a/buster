@@ -106,7 +106,7 @@ static void check_test_driver_system_error_limits(CheckTest* test, const char* c
         check_test_expect(test, made, "system visibility and error-limit fixtures can be written");
         for (uint32_t policy = 0; made && policy < BUSTER_ARRAY_LENGTH(policies); policy += 1)
         {
-            for (uint32_t route = 0; route < 6; route += 1)
+            for (uint32_t route = 0; route < 5; route += 1)
             {
                 char* arguments[16] = { (char*)clang, "-std=gnu17", route < 4 ? "-fsyntax-only" : "-E", "-fno-color-diagnostics", "-ferror-limit=1", "-isystem", (char*)directory };
                 uint32_t count = 7;
@@ -243,7 +243,7 @@ static void check_test_driver_fatal_errors(CheckTest* test, const char* clang, c
             {
                 continue;
             }
-            for (uint32_t route = 0; route < 6; route += 1)
+            for (uint32_t route = 0; route < 5; route += 1)
             {
                 if (!fixtures[fixture].codegen && route >= 2 && route < 4)
                 {
@@ -684,7 +684,7 @@ static void check_test_driver_error_limits(CheckTest* test, const char* clang, c
         {
             if (check_test_driver_takes())
             {
-                for (uint32_t route = 0; route < 6; route += 1)
+                for (uint32_t route = 0; route < 5; route += 1)
                 {
                     char* arguments[12] = { (char*)clang, "-std=gnu17", route < 4 ? "-fsyntax-only" : "-E", "-fno-color-diagnostics" };
                     uint32_t count = 4;

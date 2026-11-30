@@ -55,7 +55,7 @@ static int check_test_driver_pic_command(const char* executable, const char* sou
     {
         arguments[count++] = (char*)actions[action][i];
     }
-    if (scalar)
+    if (scalar && action != BUSTER_CHECK_PIC_PREPROCESS && action != BUSTER_CHECK_PIC_MACROS)
     {
         arguments[count++] = "--scalar";
     }

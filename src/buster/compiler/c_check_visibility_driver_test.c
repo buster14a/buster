@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Original pragma fixtures and an independent ELF st_other reader, checked against Clang's objects; and -fvisibility='s
-// default visibility (#3576), against Clang's symbols, accesses and libraries.
+// Original pragma fixtures and an independent ELF st_other reader, checked against Clang's objects; -fvisibility='s
+// default visibility (#3576), against Clang's symbols, accesses and libraries; and __private_extern__'s definitions (#1447).
 
 static bool check_test_visibility_symbol(const char* path, const char* name, uint16_t* flags)
 {
@@ -450,6 +450,201 @@ static void check_test_driver_multiversion_visibility(CheckTest* test, const cha
     free(actual);
 }
 
+// #1447: a definition whose declarations disagree about __private_extern__ is hidden by the storage class of its
+// defining declaration (its body's, its initialized declaration's, else its last tentative definition's), as clang hides
+// it, apart from the attributes' and pragmas' first-wins visibility: a variable's declaration without a storage class is
+// hidden after any earlier __private_extern__ one, a block's too, but a function's isn't and an extern one isn't. Hidden
+// wins over a default or protected attribute or pragma, and over -fvisibility=. The controls keep main's rule: a single
+// __private_extern__ declaration, and the symbols the unit only references, which are hidden where any declaration says
+// __private_extern__ and clang agrees (each reached through data's addresses, or a call). Each symbol's visibility and
+// binding must be clang's (the table, from clang 23's objects), and each option's object at both tiers, alone, with
+// -fvisibility=protected and with -fPIC (whose relocations show which symbols are reached directly), must list clang's
+// symbols and accesses; -fsyntax-only must print clang's diagnostics.
+static void check_test_driver_private_extern_visibility(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const char source[] =
+        "__private_extern__ int pe_object = 1;\n"
+        "__private_extern__ int pe_then_initialized; int pe_then_initialized = 2;\n"
+        "__private_extern__ int pe_then_tentative; int pe_then_tentative;\n"
+        "int tentative_then_pe; __private_extern__ int tentative_then_pe;\n"
+        "int initialized_then_pe = 3; __private_extern__ int initialized_then_pe;\n"
+        "__private_extern__ int pe_then_extern_initialized; extern int pe_then_extern_initialized = 4;\n"
+        "extern int extern_pe_initialized; __private_extern__ int extern_pe_initialized; extern int extern_pe_initialized; int extern_pe_initialized = 5;\n"
+        "int tentative_pe_tentative; __private_extern__ int tentative_pe_tentative; int tentative_pe_tentative;\n"
+        "__private_extern__ int pe_initialized_tentative = 6; int pe_initialized_tentative;\n"
+        "int initialized_pe_tentative = 7; __private_extern__ int initialized_pe_tentative; int initialized_pe_tentative;\n"
+        "__private_extern__ _Thread_local int pe_thread_local; _Thread_local int pe_thread_local = 8;\n"
+        "__private_extern__ const int pe_constant; const int pe_constant = 9;\n"
+        "void block_pe_object(void) { __private_extern__ int block_pe_then_initialized; block_pe_then_initialized = 1; }\n"
+        "int block_pe_then_initialized = 10;\n"
+        "__private_extern__ int pe_then_weak; int pe_then_weak __attribute__((weak)) = 11;\n"
+        "__private_extern__ int pe_then_weak_tentative; int pe_then_weak_tentative __attribute__((weak));\n"
+        "__attribute__((visibility(\"protected\"))) int protected_then_pe; __private_extern__ int protected_then_pe;\n"
+        "__attribute__((visibility(\"protected\"))) int protected_then_pe_initialized; __private_extern__ int protected_then_pe_initialized = 12;\n"
+        "__private_extern__ int pe_default_then_initialized __attribute__((visibility(\"default\"))); int pe_default_then_initialized = 13;\n"
+        "extern int extern_then_pe; __private_extern__ int extern_then_pe;\n"
+        "__private_extern__ int pe_extern_pe; extern int pe_extern_pe; __private_extern__ int pe_extern_pe;\n"
+        "int block_pe_external(void) { __private_extern__ int block_pe_external_object; static int* address = &block_pe_external_object; return *address; }\n"
+        "__private_extern__ int pe_function(void) { return 1; }\n"
+        "__private_extern__ int pe_then_definition(void); int pe_then_definition(void) { return 2; }\n"
+        "int declaration_then_pe_definition(void); __private_extern__ int declaration_then_pe_definition(void) { return 3; }\n"
+        "__private_extern__ int pe_declarations_definition(void); int pe_declarations_definition(void);\n"
+        "int pe_declarations_definition(void) { return 4; }\n"
+        "int definition_then_pe(void) { return 5; } __private_extern__ int definition_then_pe(void);\n"
+        "__private_extern__ int pe_definition_then_declaration(void) { return 6; } int pe_definition_then_declaration(void);\n"
+        "__private_extern__ int pe_then_extern_definition(void); extern int pe_then_extern_definition(void) { return 7; }\n"
+        "void block_pe_function(void) { __private_extern__ int block_pe_then_definition(void); }\n"
+        "int block_pe_then_definition(void) { return 8; }\n"
+        "__private_extern__ int pe_then_inline(void); inline int pe_then_inline(void) { return 9; }\n"
+        "__private_extern__ int pe_then_weak_definition(void); int pe_then_weak_definition(void) __attribute__((weak)); int pe_then_weak_definition(void) { return 10; }\n"
+        "__private_extern__ int pe_default_then_definition(void) __attribute__((visibility(\"default\"))); int pe_default_then_definition(void) { return 11; }\n"
+        "__private_extern__ int external_pe_function(void);\n"
+        "int declaration_then_pe(void); __private_extern__ int declaration_then_pe(void);\n"
+        "#pragma GCC visibility push(protected)\n"
+        "__private_extern__ int pe_under_protected = 14;\n"
+        "__private_extern__ int pe_function_under_protected(void); int pe_function_under_protected(void) { return 15; }\n"
+        "int tentative_under_protected; __private_extern__ int tentative_under_protected;\n"
+        "__private_extern__ int pe_then_initialized_under_protected; int pe_then_initialized_under_protected = 17;\n"
+        "int tentative_then_pe_initialized_under_protected; __private_extern__ int tentative_then_pe_initialized_under_protected = 18;\n"
+        "#pragma GCC visibility pop\n"
+        "#pragma GCC visibility push(default)\n"
+        "__private_extern__ int pe_external_under_default;\n"
+        "#pragma GCC visibility pop\n"
+        "__private_extern__ int pe_then_pushed_definition(void);\n"
+        "#pragma GCC visibility push(hidden)\n"
+        "int pe_then_pushed_definition(void) { return 16; }\n"
+        "#pragma GCC visibility pop\n"
+        "int* private_extern_addresses[] = { &extern_then_pe, &pe_extern_pe, &pe_external_under_default };\n"
+        "int private_extern_uses(void)\n"
+        "{\n"
+        "    return pe_object + pe_then_inline() + external_pe_function() + declaration_then_pe() + pe_thread_local + tentative_under_protected;\n"
+        "}\n";
+    static const struct
+    {
+        const char* name;
+        uint8_t visibility;
+        uint8_t binding;
+    } symbols[] = {
+        { "pe_object", STV_HIDDEN, STB_GLOBAL },
+        { "pe_then_initialized", STV_HIDDEN, STB_GLOBAL },
+        { "pe_then_tentative", STV_HIDDEN, STB_GLOBAL },
+        { "tentative_then_pe", STV_DEFAULT, STB_GLOBAL },
+        { "initialized_then_pe", STV_DEFAULT, STB_GLOBAL },
+        { "pe_then_extern_initialized", STV_DEFAULT, STB_GLOBAL },
+        { "extern_pe_initialized", STV_HIDDEN, STB_GLOBAL },
+        { "tentative_pe_tentative", STV_HIDDEN, STB_GLOBAL },
+        { "pe_initialized_tentative", STV_HIDDEN, STB_GLOBAL },
+        { "initialized_pe_tentative", STV_DEFAULT, STB_GLOBAL },
+        { "pe_thread_local", STV_HIDDEN, STB_GLOBAL },
+        { "pe_constant", STV_HIDDEN, STB_GLOBAL },
+        { "block_pe_then_initialized", STV_HIDDEN, STB_GLOBAL },
+        { "pe_then_weak", STV_HIDDEN, STB_WEAK },
+        { "pe_then_weak_tentative", STV_HIDDEN, STB_WEAK },
+        { "protected_then_pe", STV_PROTECTED, STB_GLOBAL },
+        { "protected_then_pe_initialized", STV_HIDDEN, STB_GLOBAL },
+        { "pe_default_then_initialized", STV_HIDDEN, STB_GLOBAL },
+        { "extern_then_pe", STV_HIDDEN, STB_GLOBAL },
+        { "pe_extern_pe", STV_HIDDEN, STB_GLOBAL },
+        { "block_pe_external_object", STV_HIDDEN, STB_GLOBAL },
+        { "pe_function", STV_HIDDEN, STB_GLOBAL },
+        { "pe_then_definition", STV_DEFAULT, STB_GLOBAL },
+        { "declaration_then_pe_definition", STV_HIDDEN, STB_GLOBAL },
+        { "pe_declarations_definition", STV_DEFAULT, STB_GLOBAL },
+        { "definition_then_pe", STV_DEFAULT, STB_GLOBAL },
+        { "pe_definition_then_declaration", STV_HIDDEN, STB_GLOBAL },
+        { "pe_then_extern_definition", STV_DEFAULT, STB_GLOBAL },
+        { "block_pe_then_definition", STV_DEFAULT, STB_GLOBAL },
+        { "pe_then_inline", STV_DEFAULT, STB_GLOBAL },
+        { "pe_then_weak_definition", STV_DEFAULT, STB_WEAK },
+        { "pe_default_then_definition", STV_DEFAULT, STB_GLOBAL },
+        { "external_pe_function", STV_HIDDEN, STB_GLOBAL },
+        { "declaration_then_pe", STV_HIDDEN, STB_GLOBAL },
+        { "pe_under_protected", STV_HIDDEN, STB_GLOBAL },
+        { "pe_function_under_protected", STV_PROTECTED, STB_GLOBAL },
+        { "tentative_under_protected", STV_PROTECTED, STB_GLOBAL },
+        { "pe_then_initialized_under_protected", STV_HIDDEN, STB_GLOBAL },
+        { "tentative_then_pe_initialized_under_protected", STV_HIDDEN, STB_GLOBAL },
+        { "pe_external_under_default", STV_HIDDEN, STB_GLOBAL },
+        { "pe_then_pushed_definition", STV_HIDDEN, STB_GLOBAL },
+    };
+    static const char* const options[] = {
+        NULL,
+        "-fvisibility=protected",
+        "-fPIC",
+    };
+    char path[512];
+    char reference[512];
+    char object[512];
+    char label[256];
+    snprintf(path, sizeof(path), "%s/private-extern-visibility.c", directory);
+    snprintf(reference, sizeof(reference), "%s/private-extern-visibility-clang.o", directory);
+    snprintf(object, sizeof(object), "%s/private-extern-visibility.o", directory);
+    const bool written = parse_test_write(path, source, sizeof(source) - 1);
+    check_test_expect(test, written, "private extern visibility: the source fixture is written");
+    char* expected = malloc(BUSTER_CHECK_VISIBILITY_LISTING);
+    char* actual = malloc(BUSTER_CHECK_VISIBILITY_LISTING);
+    for (uint32_t o = 0; written && expected != NULL && actual != NULL && o < BUSTER_ARRAY_LENGTH(options); o += 1)
+    {
+        const bool relocations = o == 2;
+        const char* option = options[o] != NULL ? options[o] : "alone";
+        char* diagnostics = NULL;
+        char* oracle[] = { (char*)clang, "-std=gnu17", "-O0", "-c", path, "-o", reference, (char*)options[o], NULL };
+        unlink(reference);
+        const bool compiled = check_test_driver_spawn(oracle, &diagnostics) == 0 &&
+                              check_test_visibility_listing(reference, relocations, expected, BUSTER_CHECK_VISIBILITY_LISTING);
+        free(diagnostics);
+        snprintf(label, sizeof(label), "private extern visibility: clang's object %s is read", option);
+        check_test_expect(test, compiled, label);
+        for (uint32_t tier = 0; compiled && tier < 2; tier += 1)
+        {
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, tier != 0 ? "--tier1" : (char*)options[o],
+                                  tier != 0 ? (char*)options[o] : NULL, NULL };
+            diagnostics = NULL;
+            unlink(object);
+            const bool built = check_test_driver_spawn(arguments, &diagnostics) == 0 &&
+                               check_test_visibility_listing(object, relocations, actual, BUSTER_CHECK_VISIBILITY_LISTING);
+            const bool same = built && strcmp(expected, actual) == 0;
+            snprintf(label, sizeof(label), "private extern visibility: %s at Tier %u lists clang's symbols%s", option, tier, relocations ? " and accesses" : "");
+            check_test_expect(test, same, label);
+            if (!same)
+            {
+                printf("%s\nclang's:\n%s\nbuster's:\n%s\n%s", label, expected, built ? actual : "(none)", diagnostics != NULL ? diagnostics : "");
+            }
+            free(diagnostics);
+            // The frozen table, at the default visibility: each symbol's visibility and binding in clang's object and in buster's.
+            for (uint32_t s = 0; built && o == 0 && s < BUSTER_ARRAY_LENGTH(symbols); s += 1)
+            {
+                uint16_t theirs = UINT16_MAX;
+                uint16_t ours = UINT16_MAX;
+                const uint16_t frozen = (uint16_t)((uint16_t)symbols[s].binding << 8 | symbols[s].visibility);
+                const bool found = check_test_visibility_symbol(reference, symbols[s].name, &theirs) && check_test_visibility_symbol(object, symbols[s].name, &ours);
+                snprintf(label, sizeof(label), "private extern visibility: %s at Tier %u is clang's and the table's", symbols[s].name, tier);
+                check_test_expect(test, found && theirs == frozen && ours == frozen, label);
+            }
+        }
+    }
+    // -fsyntax-only: the same -Wprivate-extern warnings and notes.
+    char* oracle_text = NULL;
+    char* oracle_arguments[] = { (char*)clang, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", path, NULL };
+    const int oracle_status = written ? check_test_driver_spawn(oracle_arguments, &oracle_text) : -1;
+    char* our_text = NULL;
+    char* our_arguments[] = { (char*)executable, "-std=gnu17", "-fsyntax-only", "-fno-caret-diagnostics", path, NULL };
+    const int our_status = written ? check_test_driver_spawn(our_arguments, &our_text) : -1;
+    const bool diagnosed = oracle_status == 0 && our_status == 0 && oracle_text != NULL && our_text != NULL && strcmp(oracle_text, our_text) == 0;
+    check_test_expect(test, diagnosed, "private extern visibility: -fsyntax-only prints clang's diagnostics");
+    if (!diagnosed)
+    {
+        printf("clang's (%d):\n%s\nbuster's (%d):\n%s\n", oracle_status, oracle_text != NULL ? oracle_text : "", our_status, our_text != NULL ? our_text : "");
+    }
+    free(oracle_text);
+    free(our_text);
+    free(expected);
+    free(actual);
+    unlink(path);
+    unlink(reference);
+    unlink(object);
+}
+
 static void check_test_driver_visibility(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char source[] = "#pragma clang diagnostic ignored \"-Wimplicit-function-declaration\"\n"
@@ -466,7 +661,13 @@ static void check_test_driver_visibility(CheckTest* test, const char* clang, con
         "__private_extern__ int private_definition=11;\n"
         "__private_extern__ int private_redeclared;int private_redeclared=12;\n"
         "__private_extern__ int external_private;\n"
-        "__private_extern__ int private_function(void){return private_definition+private_redeclared+external_private;}\n";
+        "__private_extern__ int private_function(void){return private_definition+private_redeclared+external_private;}\n"
+        "__private_extern__ int private_declared_function(void);int private_declared_function(void){return 13;}\n"
+        "int private_tentative;__private_extern__ int private_tentative;\n"
+        "int private_after_definition=14;__private_extern__ int private_after_definition;\n"
+        "extern int extern_then_private;__private_extern__ int extern_then_private;\n"
+        "__private_extern__ int private_declarations(void);int private_declarations(void);int private_declarations(void){return 15;}\n"
+        "int private_uses(void){return private_tentative+private_after_definition+extern_then_private;}\n";
     static const struct
     {
         const char* name;
@@ -494,6 +695,12 @@ static void check_test_driver_visibility(CheckTest* test, const char* clang, con
         { "private_redeclared", STV_HIDDEN, STB_GLOBAL },
         { "external_private", STV_HIDDEN, STB_GLOBAL },
         { "private_function", STV_HIDDEN, STB_GLOBAL },
+        // #1447: a definition whose declarations disagree about __private_extern__ (check_test_driver_private_extern_visibility).
+        { "private_declared_function", STV_DEFAULT, STB_GLOBAL },
+        { "private_tentative", STV_DEFAULT, STB_GLOBAL },
+        { "private_after_definition", STV_DEFAULT, STB_GLOBAL },
+        { "extern_then_private", STV_HIDDEN, STB_GLOBAL },
+        { "private_declarations", STV_DEFAULT, STB_GLOBAL },
     };
     char path[512];
     char objects[3][512] = { { 0 } };
@@ -571,4 +778,5 @@ static void check_test_driver_visibility(CheckTest* test, const char* clang, con
     unlink(path);
     check_test_driver_default_visibility(test, clang, executable, directory);
     check_test_driver_multiversion_visibility(test, clang, executable, directory);
+    check_test_driver_private_extern_visibility(test, clang, executable, directory);
 }

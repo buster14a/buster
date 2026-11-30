@@ -804,7 +804,7 @@ static bool tier1_select_test_plans_equal(const Tier1SelectPlan* a, const Tier1S
 {
     const uint32_t count = a->function->instruction_count;
     bool equal = a->function == b->function && a->function_verified == b->function_verified && a->estimated_cost == b->estimated_cost && a->effective_use_count == b->effective_use_count &&
-                 a->symbol_access == b->symbol_access && a->symbol_count == b->symbol_count;
+                 a->symbol_access == b->symbol_access && a->symbol_count == b->symbol_count && a->unsigned_qword_forms == b->unsigned_qword_forms;
     for (uint32_t node = 0; equal && node < count; node += 1)
     {
         const Tier1SelectPattern* p = &a->patterns[node];
@@ -829,8 +829,8 @@ static bool tier1_select_test_plan_again(const IrFunction* function, const IrDom
     const uint64_t scratch_mark = scratch->length;
     Tier1SelectPlan again;
     uint32_t node = BUSTER_IR_NONE;
-    const Tier1SelectError error = verify ? tier1_select_plan_access(function, dominance, plan->symbol_access, plan->symbol_count, output, scratch, &again, &node) :
-                                            tier1_select_plan_verified(function, dominance, plan->symbol_access, plan->symbol_count, output, scratch, &again, &node);
+    const Tier1SelectError error = verify ? tier1_select_plan_access(function, dominance, plan->symbol_access, plan->symbol_count, plan->unsigned_qword_forms, output, scratch, &again, &node) :
+                                            tier1_select_plan_verified(function, dominance, plan->symbol_access, plan->symbol_count, plan->unsigned_qword_forms, output, scratch, &again, &node);
     const bool equal = error == TIER1_SELECT_OK && scratch->length == scratch_mark && tier1_select_test_plans_equal(plan, &again);
     arena_pop_to(output, mark);
     return equal;

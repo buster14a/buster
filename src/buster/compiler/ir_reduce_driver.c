@@ -249,8 +249,6 @@ static IrReducePublication ir_reduce_driver_bundle(const char* directory, const 
                 limits->execution_steps, limits->call_frames, oracle->passes, seed);
         fprintf(replay, " --expect-kind %u --expect-pass %u --expect-detail %u", reduced->failure.kind,
                 reduced->failure.pass, reduced->failure.detail);
-        // The driver's --scalar, which selects nothing since #2924, until the drivers' flags go.
-        fputs(" --scalar", replay);
         if (oracle->verifier)
         {
             fputs(" --verify", replay);
@@ -334,10 +332,6 @@ static int run_ir_reduce(int argc, char** argv)
         if (strcmp(option, "--verify") == 0)
         {
             oracle.verifier = true;
-        }
-        else if (strcmp(option, "--scalar") == 0)
-        {
-            // Since #2924 it selects nothing; it stays accepted until the drivers' flags go.
         }
         else if (option[0] == '-' && i + 1 < argc)
         {
@@ -501,7 +495,7 @@ static int run_ir_reduce(int argc, char** argv)
     {
         fprintf(stderr, "usage: reduce-ir --revision COMMIT --output NEWDIR [--verify] [--passes 0..7] [--arg LOW[:HIGH]] "
                         "[--max-candidates N] [--milliseconds N] [--predicate-ms N] [--memory BYTES] [--steps N] [--frames N] "
-                        "[--seed N] [--scalar] [--expect-binary-hash N --expect-binary-bytes N] "
+                        "[--seed N] [--expect-binary-hash N --expect-binary-bytes N] "
                         "[--inject verify-phi|result-phi|memory-store] FILE.ir\n");
     }
     return result;

@@ -61,7 +61,7 @@ static void ir_reduce_test_driver_remove(const char* directory)
 }
 
 static int ir_reduce_test_driver_run(const char* destination, const char* input, const char* demo, const char* injection,
-                                    uint32_t fields, IrReduceFailure expected, const char* control, const char* value, bool scalar)
+                                    uint32_t fields, IrReduceFailure expected, const char* control, const char* value)
 {
     // A syntactically valid caller assertion is test data; the CLI deliberately does not resolve Git revisions.
     char* arguments[40];
@@ -90,10 +90,6 @@ static int ir_reduce_test_driver_run(const char* destination, const char* input,
         arguments[count++] = "--demo";
         arguments[count++] = (char*)demo;
     }
-    if (scalar)
-    {
-        arguments[count++] = "--scalar";
-    }
     const char* const names[] = { "--expect-kind", "--expect-pass", "--expect-detail" };
     const uint32_t numbers[] = { expected.kind, expected.pass, expected.detail };
     char encoded[3][24];
@@ -109,7 +105,10 @@ static int ir_reduce_test_driver_run(const char* destination, const char* input,
     if (control != NULL)
     {
         arguments[count++] = (char*)control;
-        arguments[count++] = (char*)value;
+        if (value != NULL)
+        {
+            arguments[count++] = (char*)value;
+        }
     }
     if (input != NULL)
     {
@@ -129,12 +128,12 @@ static bool ir_reduce_test_driver_absent(const char* path)
     return absent;
 }
 
-static bool ir_reduce_test_driver_same(const char* first, const char* second, uint32_t count, Arena* storage)
+static bool ir_reduce_test_driver_same(const char* first, const char* second, Arena* storage)
 {
     const uint64_t mark = storage->length;
     const char* const names[] = { "original.ir", "reduced.ir", "replay.sh", "result.json" };
-    bool valid = count <= BUSTER_ARRAY_LENGTH(names);
-    for (uint32_t i = 0; valid && i < count; i += 1)
+    bool valid = true;
+    for (uint32_t i = 0; valid && i < BUSTER_ARRAY_LENGTH(names); i += 1)
     {
         char paths[2][PATH_MAX];
         String8 texts[2] = { 0 };
@@ -187,7 +186,7 @@ static bool ir_reduce_test_driver_reparse(const char* directory, IrReduceInjecti
                 original.status == IR_REDUCE_OBSERVED && reduced.status == IR_REDUCE_OBSERVED &&
                 ir_reduce_same_failure(original.failure, expected) && ir_reduce_same_failure(reduced.failure, expected) &&
                 strstr(artifacts[2].pointer, "BUSTER_COMPILER") != NULL && strstr(artifacts[2].pointer, "./reduced.ir") != NULL &&
-                strstr(artifacts[2].pointer, " --scalar") != NULL &&
+                strstr(artifacts[2].pointer, " --scalar") == NULL &&
                 strstr(artifacts[2].pointer, expected_flags) != NULL &&
                 strstr(artifacts[3].pointer, "\"format\": \"buster-ir-reduce-v1\"") != NULL &&
                 strstr(artifacts[3].pointer, "\"replayed\": true") != NULL && strstr(artifacts[3].pointer, expected_manifest) != NULL;
@@ -208,8 +207,8 @@ static void ir_reduce_test_driver(IrReduceTest* test)
     Arena storage = arena_reserve(UINT64_C(1) << 20);
     const bool ready = directory != NULL && storage.base != NULL;
     ir_reduce_test_expect(test, ready, "driver controls own a fresh temporary directory and independent artifact storage");
-    char bundles[7][PATH_MAX];
-    const char* const bundle_names[] = { "phi-vector", "phi-scalar", "memory-vector", "memory-scalar", "regular-file", "phi-repeat", "memory-repeat" };
+    const char* const bundle_names[] = { "phi", "memory", "phi-repeat", "memory-repeat", "regular-file" };
+    char bundles[BUSTER_ARRAY_LENGTH(bundle_names)][PATH_MAX];
     bool paths_ready = ready;
     for (uint32_t i = 0; paths_ready && i < BUSTER_ARRAY_LENGTH(bundles); i += 1)
     {
@@ -225,18 +224,14 @@ static void ir_reduce_test_driver(IrReduceTest* test)
         const IrReduceInjection injection = memory ? IR_REDUCE_INJECT_MEMORY_STORE : IR_REDUCE_INJECT_RESULT_PHI;
         const char* demo = memory ? "memory" : "phi";
         const char* inject = memory ? "memory-store" : "result-phi";
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-        {
-            const char* bundle = bundles[fixture * 2 + scalar];
-            const int status = ir_reduce_test_driver_run(bundle, NULL, demo, inject, 7, expected, NULL, NULL, scalar != 0);
-            ir_reduce_test_expect(test, status == 0 && ir_reduce_test_driver_reparse(bundle, injection, expected, &storage),
-                                  "phi/memory CLI artifacts independently parse, verify, shrink and reproduce the exact requested class");
-        }
-        const int repeated = ir_reduce_test_driver_run(bundles[5 + fixture], NULL, demo, inject, 7, expected, NULL, NULL, false);
-        ir_reduce_test_expect(test, repeated == 0 && ir_reduce_test_driver_same(bundles[fixture * 2], bundles[5 + fixture], 4, &storage),
+        const char* bundle = bundles[fixture];
+        const char* repeat = bundles[2 + fixture];
+        const int status = ir_reduce_test_driver_run(bundle, NULL, demo, inject, 7, expected, NULL, NULL);
+        ir_reduce_test_expect(test, status == 0 && ir_reduce_test_driver_reparse(bundle, injection, expected, &storage),
+                              "phi/memory CLI artifacts independently parse, verify, shrink and reproduce the exact requested class");
+        const int repeated = ir_reduce_test_driver_run(repeat, NULL, demo, inject, 7, expected, NULL, NULL);
+        ir_reduce_test_expect(test, repeated == 0 && ir_reduce_test_driver_same(bundle, repeat, &storage),
                               "repeated same-configuration CLI runs produce identical original/reduced/replay/manifest bytes");
-        ir_reduce_test_expect(test, ir_reduce_test_driver_same(bundles[fixture * 2], bundles[fixture * 2 + 1], 2, &storage),
-                              "vector/scalar parser modes publish identical canonical IR with independently checked failure classes");
     }
     if (paths_ready)
     {
@@ -257,14 +252,14 @@ static void ir_reduce_test_driver(IrReduceTest* test)
         for (uint32_t i = 0; names && i < BUSTER_ARRAY_LENGTH(invalid_budgets); i += 1)
         {
             const int status = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, expected,
-                                                        "--max-candidates", invalid_budgets[i], false);
+                                                        "--max-candidates", invalid_budgets[i]);
             ir_reduce_test_expect(test, status == 1 && ir_reduce_test_driver_absent(refused),
                                   "unsigned budgets reject signs, whitespace and overflow without publishing artifacts");
             ir_reduce_test_driver_remove(refused);
         }
         for (uint32_t fields = 1; names && fields < 7; fields += 1)
         {
-            const int status = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", fields, expected, NULL, NULL, false);
+            const int status = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", fields, expected, NULL, NULL);
             ir_reduce_test_expect(test, status == 1 && ir_reduce_test_driver_absent(refused),
                                   "every incomplete expected-kind/pass/detail subset refuses before creating a directory");
             ir_reduce_test_driver_remove(refused);
@@ -284,23 +279,26 @@ static void ir_reduce_test_driver(IrReduceTest* test)
             {
                 wrong.detail += 1;
             }
-            const int status = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, wrong, NULL, NULL, false);
+            const int status = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, wrong, NULL, NULL);
             ir_reduce_test_expect(test, status == 1 && ir_reduce_test_driver_absent(refused),
                                   "each different requested failure component refuses without publishing a directory");
             ir_reduce_test_driver_remove(refused);
         }
         if (names)
         {
+            const int scalar = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, expected, "--scalar", NULL);
+            ir_reduce_test_expect(test, scalar == 1 && ir_reduce_test_driver_absent(refused), "the retired scalar option is rejected without publishing a bundle");
+            ir_reduce_test_driver_remove(refused);
             const char marker[] = "preserve-existing-destination\0tail";
             const bool marked = ir_reduce_test_driver_write(sentinel, marker, sizeof(marker));
-            const int existing = ir_reduce_test_driver_run(bundles[0], NULL, "phi", "result-phi", 7, expected, NULL, NULL, false);
+            const int existing = ir_reduce_test_driver_run(bundles[0], NULL, "phi", "result-phi", 7, expected, NULL, NULL);
             String8 read_marker = { 0 };
             const bool unchanged = marked && ir_reduce_test_driver_read(sentinel, &storage, &read_marker) && read_marker.length == sizeof(marker) &&
-                                   memcmp(read_marker.pointer, marker, sizeof(marker)) == 0 && ir_reduce_test_driver_same(bundles[0], bundles[5], 4, &storage);
+                                   memcmp(read_marker.pointer, marker, sizeof(marker)) == 0 && ir_reduce_test_driver_same(bundles[0], bundles[2], &storage);
             ir_reduce_test_expect(test, existing != 0 && unchanged, "an existing bundle and embedded-NUL sentinel remain byte-identical after destination refusal");
             arena_pop_to(&storage, 0);
             const bool written = ir_reduce_test_driver_write(input, ir_reduce_test_phi, strlen(ir_reduce_test_phi));
-            const int regular = written ? ir_reduce_test_driver_run(bundles[4], input, NULL, "result-phi", 0, expected, NULL, NULL, false) : 1;
+            const int regular = written ? ir_reduce_test_driver_run(bundles[4], input, NULL, "result-phi", 0, expected, NULL, NULL) : 1;
             ir_reduce_test_expect(test, regular == 0 && ir_reduce_test_driver_reparse(bundles[4], IR_REDUCE_INJECT_RESULT_PHI, expected, &storage),
                                   "a real regular-file input succeeds with the optional expected-class triple absent");
             Arena replay_scratch = arena_reserve(UINT64_C(64) << 20);
@@ -319,20 +317,20 @@ static void ir_reduce_test_driver(IrReduceTest* test)
             arena_release(&replay_scratch);
             const char invalid[] = "function () -> i64 {\nb0:\n%0 = unknown_opcode.i64\n}\n";
             const bool bad_written = ir_reduce_test_driver_write(malformed, invalid, sizeof(invalid) - 1);
-            const int bad = bad_written ? ir_reduce_test_driver_run(refused, malformed, NULL, "result-phi", 7, expected, NULL, NULL, false) : 0;
+            const int bad = bad_written ? ir_reduce_test_driver_run(refused, malformed, NULL, "result-phi", 7, expected, NULL, NULL) : 0;
             ir_reduce_test_expect(test, bad_written && bad == 1 && ir_reduce_test_driver_absent(refused), "malformed regular input publishes no directory");
             ir_reduce_test_driver_remove(refused);
-            const int limited = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, expected, "--steps", "1", false);
+            const int limited = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, expected, "--steps", "1");
             ir_reduce_test_expect(test, limited == 2 && ir_reduce_test_driver_absent(refused), "bounded interpreter exhaustion remains unavailable and publishes no directory");
             ir_reduce_test_driver_remove(refused);
-            const int small = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, expected, "--memory", "1048575", false);
+            const int small = ir_reduce_test_driver_run(refused, NULL, "phi", "result-phi", 7, expected, "--memory", "1048575");
             ir_reduce_test_expect(test, small == 1 && ir_reduce_test_driver_absent(refused), "an out-of-range memory budget refuses before allocation or publication");
             ir_reduce_test_driver_remove(refused);
             const bool made_fifo = mkfifo(fifo, 0600) == 0;
-            const int pipe_input = made_fifo ? ir_reduce_test_driver_run(refused, fifo, NULL, "result-phi", 7, expected, NULL, NULL, false) : 0;
+            const int pipe_input = made_fifo ? ir_reduce_test_driver_run(refused, fifo, NULL, "result-phi", 7, expected, NULL, NULL) : 0;
             ir_reduce_test_expect(test, made_fifo && pipe_input != 0 && ir_reduce_test_driver_absent(refused), "FIFO input is rejected through the nonblocking regular-file boundary");
             ir_reduce_test_driver_remove(refused);
-            const int directory_input = ir_reduce_test_driver_run(refused, directory, NULL, "result-phi", 7, expected, NULL, NULL, false);
+            const int directory_input = ir_reduce_test_driver_run(refused, directory, NULL, "result-phi", 7, expected, NULL, NULL);
             ir_reduce_test_expect(test, directory_input != 0 && ir_reduce_test_driver_absent(refused), "directory input is rejected without creating an output bundle");
             ir_reduce_test_driver_remove(refused);
             unlink(fifo);

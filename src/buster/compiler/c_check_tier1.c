@@ -1175,8 +1175,10 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
         };
         uint32_t node = BUSTER_IR_NONE;
         // Full final SSA verification produced this exact revision and these intervals. No intervening pass mutates
-        // it; the revision and both owners remain live until selection and emission have finished (#1055).
-        const Tier1SelectError selected = tier1_select_plan_verified(ir, &dominance, function->symbol_access, function->symbol_count, &lane->steps[0], scratch, &plan, &node);
+        // it; the revision and both owners remain live until selection and emission have finished (#1055). The plan
+        // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767).
+        const uint8_t unsigned_qword_forms = tier1_select_unsigned_qword_forms(lane->allowed);
+        const Tier1SelectError selected = tier1_select_plan_verified(ir, &dominance, function->symbol_access, function->symbol_count, unsigned_qword_forms, &lane->steps[0], scratch, &plan, &node);
         const uint32_t refused = node < ir->instruction_count ? ir->op[node] : IR_OP_COUNT;
         outcome = check_tier1_step(CHECK_TIER1_SELECTION, CHECK_TIER1_CAUSE_SELECTION, selected, node, 0, fault);
         outcome.operation = refused;
