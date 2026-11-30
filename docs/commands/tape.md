@@ -483,5 +483,6 @@ is one test where the code is hot, without a branch inside, and a cold function 
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
-forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, and the
-expressions whose macro origin or volatile reads the path doesn't keep.
+forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, a shift's
+count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
+whose macro origin or volatile reads the path doesn't keep.
