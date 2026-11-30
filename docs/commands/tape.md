@@ -402,6 +402,18 @@ Run a few seeds after a change to the generator's values, registers or
 calls: its second form found the evictions `test-tape`'s case is for on its
 first seed, after every other check had passed.
 
+## Measuring
+
+Timings come from the 9700X under the lock, from a Release build, as
+[the shared rules](../../AGENTS.md#sharing-the-9700x) say.
+`./build/compiler -c --tape --time-stages ...` prints the stages: the front's
+work happens inside the generator's pulls, so preprocessing and code
+generation are one stage there. The record's harness
+(`tape_main.c`, in [the measurement
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29))
+calls the entry in a loop with hardware counters and splits a profile between
+the front (`front_*`) and the generator (`tape_cc_*`, `tape_x_*`).
+
 ## The gates (#3818)
 
 [#3817](https://github.com/buster14a/buster/issues/3817) makes the tape path the only C path, a step at a time. Its
@@ -432,15 +444,3 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
 - **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
   compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
-
-## Measuring
-
-Timings come from the 9700X under the lock, from a Release build, as
-[the shared rules](../../AGENTS.md#sharing-the-9700x) say.
-`./build/compiler -c --tape --time-stages ...` prints the stages: the front's
-work happens inside the generator's pulls, so preprocessing and code
-generation are one stage there. The record's harness
-(`tape_main.c`, in [the measurement
-record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29))
-calls the entry in a loop with hardware counters and splits a profile between
-the front (`front_*`) and the generator (`tape_cc_*`, `tape_x_*`).
