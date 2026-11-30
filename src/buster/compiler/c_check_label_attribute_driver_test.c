@@ -9,8 +9,11 @@
 // musttail on a return, and refuses the others. The errors are compared, their places and messages, in order, with the
 // exit status, by both paths of -fsyntax-only (each function's first error alone, as the checker reports them); then a
 // program of labels with attributes before null statements, statements, a compound statement and a declaration, whose
-// attributes are the label's and not the declaration's, runs as clang's build does. Warnings aren't compared. Include
-// after c_check_musttail_driver_test.c, whose reader this takes.
+// attributes are the label's and not the declaration's, runs as clang's build does. Warnings aren't compared there, but
+// are, whole, for functions whose calls before a fallthrough are their own errors (#1844). Include after
+// c_check_musttail_driver_test.c, whose reader this takes.
+
+static bool check_test_diagnostic_lines(const char* text, char* lines, size_t capacity);
 
 static void check_test_driver_label_attributes(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
@@ -656,6 +659,70 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
             check_test_expect(test, status == oracle && expected_valid && actual_valid && strcmp(expected, actual) == 0, description);
         }
     }
+    unlink(source);
+    // A function whose call through a callee expression is its own error (a callee of no function type, too many
+    // arguments) before a fallthrough that statements follow (#1844): clang gives that error and no fallthrough error, as
+    // its analysis doesn't run after an error, and all the function's warnings and notes, those of the erroneous call's
+    // operands too. The rejected unit's view, whose reading gives the body's warnings, leaves out the call's statement:
+    // it leaves out the body's fallthrough statements too, which its reading would otherwise find misplaced and fail on,
+    // leaving the body's warnings out (as main did after a return's error, `return (0, c)();`). And the cached evaluator's
+    // readings of the callee expressions for the analysis publish nothing: a K&R call's warning comes once. The whole
+    // output, line for line, by both paths.
+    static const struct
+    {
+        const char* name;
+        const char* standard;
+        const char* source;
+    } warnings[] = {
+        { "a comma's left operand before a call of an int", "-std=gnu17",
+          "int f(int x, int c) {\nswitch (x) {\ncase 2: (0, c)(); __attribute__((fallthrough)); x++;\ncase 4: return 1;\n}\n(0, x); x == 2;\nreturn 1 << 40;\n}\n"
+          "int g(int x) {\n(0, x);\nreturn x / 0;\n}\n" },
+        { "a comma's left operand before a call of an int, in C23", "-std=gnu23",
+          "int f(int x, int c) {\nswitch (x) {\ncase 2: (0, c)(); [[fallthrough]]; x++;\ncase 4: return 1;\n}\n(0, x); x == 2;\nreturn 0;\n}\n" },
+        { "comparisons around a call of too many arguments through a conditional", "-std=gnu17",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\n"
+          "case 0: (c ? die : (void *)0)(x == 1); __attribute__((fallthrough)); x++;\ncase 1: x == 1;\ncase 2: return 1;\n}\n(0, x); x == 2;\nreturn 0;\n}\n" },
+        { "a shift after a call of a conditional of ints", "-std=gnu17",
+          "int f(int x, int c) {\nswitch (x) {\ncase 0: (c ? 1 : 2)(); __attribute__((fallthrough)); x++;\ncase 1: x << 40;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "divisions by zero in a called conditional of ints", "-std=gnu17",
+          "int f(int x, int c) {\nswitch (x) {\ncase 0: (c ? x / 0 : x % 0)(); __attribute__((fallthrough)); x++;\ncase 1: x++;\n}\n(0, x);\nreturn x;\n}\n" },
+        { "a return's call of an int before a dead fallthrough", "-std=gnu17",
+          "int f(int x, int c) {\nswitch (x) {\ncase 2: return (0, c)(); __attribute__((fallthrough)); x++;\ncase 4: return 1;\n}\n(0, x);\nreturn 0;\n}\n" },
+        { "a K&R call's callee read for a dead fallthrough", "-std=gnu17",
+          "typedef void (*N)(void) __attribute__((noreturn));\nN getk();\nint f(int s, int x) {\nswitch (s) {\n"
+          "case 0: getk(1)(); __attribute__((fallthrough)); x++;\ncase 1: x++;\n}\nreturn x;\n}\n" },
+    };
+    enum { WARNING_LINES = 16384 };
+    char* expected_warnings = malloc(WARNING_LINES);
+    char* actual_warnings = malloc(WARNING_LINES);
+    snprintf(source, sizeof(source), "%s/fallthrough-warnings.c", directory);
+    for (uint32_t w = 0; expected_warnings != NULL && actual_warnings != NULL && w < BUSTER_ARRAY_LENGTH(warnings); w += 1)
+    {
+        const bool made = parse_test_write(source, warnings[w].source, strlen(warnings[w].source));
+        char* arguments[] = { (char*)clang, (char*)warnings[w].standard, "-fsyntax-only", "-fno-caret-diagnostics", source, NULL, NULL };
+        char* expected = NULL;
+        const int oracle = made ? check_test_driver_spawn(arguments, &expected) : -1;
+        const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_warnings, WARNING_LINES);
+        char description[512];
+        snprintf(description, sizeof(description), "fallthrough warnings, %s: clang runs it", warnings[w].name);
+        check_test_expect(test, made && lines && (oracle == 0 || oracle == 1), description);
+        for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
+        {
+            arguments[0] = (char*)(executable != NULL ? executable : "/proc/self/exe");
+            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            char* actual = NULL;
+            const int status = check_test_driver_spawn(arguments, &actual);
+            const bool compared = actual != NULL && check_test_diagnostic_lines(actual, actual_warnings, WARNING_LINES);
+            const bool same = compared && strcmp(expected_warnings, actual_warnings) == 0 && status == oracle;
+            snprintf(description, sizeof(description), "fallthrough warnings, %s, by the %s path: status %d (clang %d), clang's\n%sagainst\n%s",
+                     warnings[w].name, scalar != 0 ? "scalar" : "vector", status, oracle, expected_warnings, compared ? actual_warnings : "");
+            check_test_expect(test, same, description);
+            free(actual);
+        }
+        free(expected);
+    }
+    free(expected_warnings);
+    free(actual_warnings);
     unlink(source);
     // clang's analysis of a function's CFG, which reports a misplaced fallthrough, doesn't run under -w, nor for a
     // function in a system header without -Wsystem-headers: the same header's misplaced fallthrough found through
