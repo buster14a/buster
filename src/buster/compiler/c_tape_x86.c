@@ -432,6 +432,16 @@ struct TapeLabel
     uint32_t pad;
 };
 
+// A label's address written into a static object (`&&name` in its initializer): the relocation that gets the label's
+// place at the function's end.
+typedef struct TapeLabelRef TapeLabelRef;
+struct TapeLabelRef
+{
+    uint32_t section;
+    uint32_t reloc;            // its index among the section's relocations
+    uint32_t label;
+};
+
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
@@ -503,6 +513,9 @@ struct TapeCC
     TapeLabel* labels;
     uint32_t label_count;
     uint32_t label_capacity;
+    TapeLabelRef* label_refs;
+    uint32_t label_ref_count;
+    uint32_t label_ref_capacity;
 
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
@@ -991,6 +1004,41 @@ static inline uint32_t tape_cc_join_chains(TapeCC* cc, uint32_t first, uint32_t 
         }
     }
     return result;
+}
+
+// A label's address into `reg` (`&&name`, GNU): lea reg, [rip + rel32], the field a link of the label's chain until
+// its place is known.
+static inline void tape_cc_label_address(TapeCC* cc, uint32_t reg, TapeLabel* label)
+{
+    uint8_t* const p = cc->cp;
+    p[0] = (uint8_t)(0x48u | ((reg & 8u) >> 1));
+    p[1] = 0x8d;
+    p[2] = (uint8_t)(0x05u | ((reg & 7u) << 3));
+    const uint32_t at = (uint32_t)(p + 3 - cc->text);
+    if (label->offset != 0)
+    {
+        const int32_t rel = (int32_t)(label->offset - (at + 4u));
+        memcpy(p + 3, &rel, 4);
+    }
+    else
+    {
+        memcpy(p + 3, &label->fixups, 4);
+        label->fixups = at;
+    }
+    cc->cp = p + 7;
+}
+
+// An indirect jump (`goto *expression`, GNU): jmp reg.
+static inline void tape_cc_jump_reg(TapeCC* cc, uint32_t reg)
+{
+    uint8_t* p = cc->cp;
+    if (reg >= 8u)
+    {
+        *p++ = 0x41;
+    }
+    p[0] = 0xff;
+    p[1] = (uint8_t)(0xe0u | (reg & 7u));
+    cc->cp = p + 2;
 }
 
 // A jump back to a known place: two bytes where it is near.
