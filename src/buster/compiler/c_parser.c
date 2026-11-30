@@ -1538,7 +1538,7 @@ struct ParseBracketBlock
     uint8_t opener_lanes[64];
     int8_t relative_depths[64];
     uint64_t open;
-    // Absolute depth at lane zero. A scalar block clamps a closer at zero; the bit marks that closer.
+    // Absolute depth at lane zero. The clamp mask marks unmatched closers that leave the depth at zero.
     uint32_t base_depth;
     uint64_t clamps;
 } __attribute__((aligned(64)));

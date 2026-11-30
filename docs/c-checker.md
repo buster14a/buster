@@ -5873,8 +5873,15 @@ ignores those warnings there (`check_common_completed_id`). A statement
 expression's earlier statements are full expressions that complete, and keep
 them. Differences left: an argument past a call's parameters whose first token
 is the error's place (`k(1, 2, printf("%d", "s"))`) has its own operands kept,
-not itself, so its `-Wformat` isn't given; and `-Wlogical-op-parentheses` of a
-constant operand (`x && 1 || 2`) isn't given, there as anywhere.
+not itself, so its `-Wformat` isn't given.
+
+`-Wlogical-op-parentheses` is enabled by `-Wall` and `-Wparentheses`. It uses the
+written operand roots of `||`, including with constant operands, and publishes
+at construction of the outer expression, between the operands' diagnostics and
+`||`'s own constant-logical warning. An explicit group around `&&` suppresses
+the warning. An outer operator from a macro expansion and the string-literal
+assertion idioms follow Clang's exclusions. The candidate pass uses the existing
+parse columns and runs only when warning policy can enable the diagnostic.
 
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
@@ -8410,7 +8417,9 @@ declarator, at file scope and for a member), the ungrouped plain `_Complex` assu
 `-Wundefined-internal` at the declaration with its use's note at translation-unit end, and `-Wc23-extensions`
 for an unnamed parameter before C23. Since then (#147), `-Wextern-initializer` warns of a file-scope extern
 variable's initializer at its name, after its attributes' warnings, as clang's `AddInitializerToDecl` does (a block
-scope's is an error). `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
+scope's is an error). If binding replay finds an unresolved name in that initializer, the reader suppresses the
+staged warning before policy and diagnostic ordering. Independent declarators and a valid expression that fails
+the later constant-initializer check retain the warning. `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
 struct's or union's definition without named members at its keyword, as clang's `ActOnFields` does when it
 completes the record: "empty struct is a GNU extension", or "struct without named members is a GNU extension" where
 its members are unnamed bit-fields alone (an anonymous member counts as named).

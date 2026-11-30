@@ -38,7 +38,7 @@ struct IrLicmOptions
     // the loops without verifying it again, and with `pressure` and no undef, no use lists. Either way the pass checks
     // the operands of the values it moves (ir_licm_place); the rest of its result is the input's, as valid as it was.
     bool validated;
-    // With `validated`, the function's verified CFG (ir_verify_retained's), which the preparation borrows (#1379), or
+    // With `validated`, the function's CFG (ssa_ir_promote_graph's), which the preparation borrows (#1379), or
     // null.
     const IrCfg* graph;
 };

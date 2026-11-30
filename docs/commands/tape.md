@@ -23,7 +23,7 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   arena.
 - `c_tape_front.c` is the front: bytes to windows of final tokens (the block
   lexer, names, directives, macros, includes).
-- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_values.c`, `c_tape_types.c`,
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_types.c`,
   `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
 
@@ -44,7 +44,18 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. **The path prints no warnings yet**, and it accepts
 some programs the full pipeline rejects; it is not a default for that reason.
-`-MD` and its kin leave for the direct path.
+`-MD` and its kin leave for the direct path; `-g`, and any `-W` option but
+`-w`, send a unit to the full pipeline before this path is tried.
+
+The RAD Debugger's five Linux unity units compile by the path
+([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
+from its `build/` directory with `build.sh`'s options but `-g`:
+
+```sh
+F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
+./build/compiler -c --tape -w $F -DLNX_WM_ICON=1 $(pkg-config --cflags freetype2) ../src/raddbg/raddbg_main.c -o raddbg.o
+./build/compiler -c --tape -w $F ../src/radbin/radbin_main.c -o radbin.o
+```
 
 ## `test-tape`
 
@@ -52,7 +63,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 50 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 60 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -72,15 +83,35 @@ some programs the full pipeline rejects; it is not a default for that reason.
   a stretch without following it and reads its state off the bytes before the
   line): it fails with a `/*` nearest the line taken for no comment, and with
   a stretch started inside a comment.
+  Eight are what the RAD Debugger needed (#3743): vectors of 16, 32 and 64
+  bytes through `nodebug` functions set aside (operators, casts, elements,
+  `__builtin_shufflevector`, SSE to AVX-512 builtins), compound literals,
+  statement expressions (`typeof`, `if`, `do`, a compare-exchange), `va_arg`
+  of records in registers, atomics of 1, 8 and 16 bytes with rotates and
+  popcounts, `#pragma pack(1)` with packed bit-fields, `_Alignas` and locals
+  aligned past the frame, and `offsetof` with a variable index with
+  `__func__` and empty asm barriers.
   One is GNU C's labels as values: a static table of labels' addresses and one
   that isn't constant, a forward and a backward label's address in code, and
   computed gotos whose operand is a conditional, a sum, a comma and an
   assignment (the whole expression after the `*`). One is Lua's headers'
   ways: a function of `internal` visibility, and `__extension__` after a
   parenthesis and after `sizeof(`, where a type name could start.
-- **Visibility.** A unit of three functions: the symbols of the `internal`
-  and the `hidden` one are `STV_HIDDEN` and the third's the default, all
-  global.
+  One is inline assembly as musl's headers have it: system calls of no,
+  three and six arguments (the last through locals declared in `r10`, `r8`
+  and `r9`), every atomic at 4 and at 8 bytes, `bsf` and `bsr`, the thread
+  pointer and the empty barrier. Eight faults planted in its rows (an
+  operand's width, two registers swapped, an instruction's half left out, a
+  register variable not followed, an output not kept) each fail it. One is
+  `typeof` of names (a variable's, an array's, which does not decay, a
+  typedef's, with a declarator after it), aliases of a function, of an
+  object and of a static function, and a protected function.
+- **Symbols.** A unit whose functions' symbols must be what their
+  attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
+  `STV_PROTECTED`, the plain one the default, all global; a weak alias is
+  weak and has its target's place, size and section; an alias written before
+  the declaration's type, of a function whose symbol an asm label renames,
+  finds it by that name.
 - **Trigraphs.** Where they are replaced (`-std=c99`'s way) a unit that has
   one is left: each of the nine, after 0 to 139 bytes of a comment (every
   place in a block of the check's 64 bytes) and as the text's last bytes; a
@@ -103,17 +134,26 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Seventeen units the path must leave (a syntax error, an
+- **Refusals.** Thirty-three units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
-  afterwards. Four are labels' addresses it doesn't take: outside a function,
+  afterwards. Five are labels' addresses it doesn't take: outside a function,
   of a label the function doesn't define, a difference of two in a static
-  initializer, and a computed goto of an integer. Two are what a skipped group's scan once missed where a block
+  initializer, a computed goto of an integer, and one in a function that
+  takes no label's address (clang's error). Three are inline assembly: a
+  template without a row, operands that aren't its row's, a register output
+  that isn't a local. Three are aliases clang has an error for: of a name the
+  unit only declares, a definition that is also one, and one by the C name
+  of a function whose symbol has another. Two are `typeof` of an expression
+  and of a type name that isn't a typedef's; one is `__auto_type`. Two are what a skipped group's scan once missed where a block
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
-  on, as GNU C does).
+  on, as GNU C does). Five are where the RAD Debugger's features stop: a
+  `vector_size` on a member, an asm statement it doesn't recognize, a packed
+  bit-field across more than four bytes, a compound literal in a static
+  object's initializer, and a `for` inside a statement expression.
 
 Under MemorySanitizer the called program's result is unpoisoned: the generated
 code is not instrumented.

@@ -1936,6 +1936,10 @@ jobs:
               exit 1
           fi
 
+      - name: Qualify the pinned build-scenario observer
+        if: ${{ !cancelled() }}
+        run: bash tools/ci/build-scenarios.sh qualify
+
       # The guide budget, in the required contexts, so that no separate required check is needed.
       - name: Keep automatically loaded instructions bounded
         if: ${{ !cancelled() }}

@@ -1509,7 +1509,7 @@ static void ir_if_convert_fold_casts(IrFunction* function)
 }
 
 // One round over `function`: its regions found, then rewritten into output. A round without regions borrows it. With
-// `graph`, the function's verified CFG (ir_verify_retained's), which the round reads rather than builds.
+// `graph`, the function's CFG (ssa_ir_promote_graph's), which the round reads rather than builds.
 static IrCheck ir_if_convert_round(const IrFunction* function, const IrCfg* graph, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
 {
     IrIfConvertWork work = {
@@ -1619,7 +1619,7 @@ static IrCheck ir_if_convert_round(const IrFunction* function, const IrCfg* grap
     return check;
 }
 
-// ir_if_convert's, with the function's verified CFG (`graph`, or null), which the first round borrows (#1379).
+// ir_if_convert's, with the function's CFG (`graph`, or null; ssa_ir_promote_graph's), which the first round borrows (#1379).
 static IrCheck ir_if_convert_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrIfConvertResult* result)
 {
     const uint64_t om = output->length;

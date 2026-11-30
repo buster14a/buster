@@ -35,6 +35,8 @@ typedef enum TapeSection
     TAPE_SECTION_DATA,
     TAPE_SECTION_RELRO,        // .data.rel.ro: constant data with relocations
     TAPE_SECTION_BSS,
+    TAPE_SECTION_TDATA,        // thread-local objects (TapeCompiled.tls): initialized, without relocations
+    TAPE_SECTION_TBSS,         // and of zeros
     TAPE_SECTION_COUNT
 } TapeSection;
 
@@ -66,7 +68,8 @@ struct TapeObjSym
     uint32_t align;            // a tentative object's alignment
     uint8_t section;           // TapeSection
     uint8_t flags;             // BUSTER_TAPE_SYM_*
-    uint16_t pad;
+    uint8_t tls;               // a thread-local object's (STT_TLS), defined here or not
+    uint8_t protected_visibility; // 1: STV_PROTECTED (BUSTER_TAPE_SYM_HIDDEN comes first)
 };
 
 _Static_assert(sizeof(TapeObjSym) == 32u, "an object symbol is half a cache line");
@@ -110,6 +113,10 @@ struct TapeCompiled
     uint32_t function_count;
     uint32_t function_capacity;
 
+    TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names)}
+    uint32_t alias_count;
+    uint32_t alias_capacity;
+
     uint8_t* scratch;          // BUSTER_TAPE_SCRATCH_MAX bytes after .text's span
     uint8_t* names;            // NUL-terminated names no identifier spells
     uint32_t names_used;
@@ -120,6 +127,8 @@ struct TapeCompiled
     bool unwind_tables;
     const char* bail;          // the object's own reason for giving up, or NULL
     struct TapeElfImage* image; // the file, laid out by tape_object_finish
+    bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
+                               // .tdata and .tbss after the sections every object has
 };
 
 #define BUSTER_TAPE_TEXT_MAX (UINT64_C(1) << 30)
@@ -128,6 +137,7 @@ struct TapeCompiled
 #define BUSTER_TAPE_RELOCS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_FUNCTIONS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_NAMES_MAX (UINT32_C(1) << 26)
+#define BUSTER_TAPE_ALIASES_MAX (UINT32_C(1) << 14)
 // Where code that must not reach the object is written (an operand of sizeof, a constant's dead arm): right after
 // .text's span, so that its offsets from .text's start still fit 32 bits.
 #define BUSTER_TAPE_SCRATCH_MAX (UINT64_C(1) << 24)
@@ -144,7 +154,7 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
         const uint64_t capacity = s == TAPE_SECTION_TEXT ? BUSTER_TAPE_TEXT_MAX : BUSTER_TAPE_DATA_MAX;
         compiled->sections[s].capacity = capacity;
         compiled->section_align[s] = s == TAPE_SECTION_STRINGS ? 1u : 16u;
-        if (s != TAPE_SECTION_BSS)
+        if (s != TAPE_SECTION_BSS && s != TAPE_SECTION_TBSS)
         {
             // (The code is written from its start to its end: of huge pages in a large unit.)
             compiled->sections[s].bytes = (uint8_t*)(s == TAPE_SECTION_TEXT ? tape_arena_span_huge(arena, capacity) : tape_arena_span(arena, capacity));
@@ -168,11 +178,14 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
     compiled->names = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_NAMES_MAX);
     compiled->names_capacity = BUSTER_TAPE_NAMES_MAX;
     compiled->names_used = 1;
-    ok = ok && compiled->syms != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL;
+    compiled->aliases = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc));
+    compiled->alias_capacity = BUSTER_TAPE_ALIASES_MAX;
+    ok = ok && compiled->syms != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL && compiled->aliases != NULL;
     if (ok)
     {
-        // The sections' own symbols, which the relocations of literals and of functions' addresses name.
-        for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
+        // The sections' own symbols, which the relocations of literals and of functions' addresses name. (A thread-local
+        // object is named by its own symbol: its sections have none, and a unit without one has no sign of them.)
+        for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_TDATA; s += 1)
         {
             const uint32_t index = compiled->sym_count;
             compiled->syms[index] = (TapeObjSym){ .section = (uint8_t)s, .flags = BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_SECTION };
@@ -295,10 +308,13 @@ enum
     TAPE_ELF_SYMTAB,
     TAPE_ELF_STRTAB,
     TAPE_ELF_SHSTRTAB,
-    TAPE_ELF_SECTIONS
+    TAPE_ELF_SECTIONS,         // the sections every object has; a unit with thread-local objects has two more
+    TAPE_ELF_TDATA = TAPE_ELF_SECTIONS,
+    TAPE_ELF_TBSS,
+    TAPE_ELF_SECTIONS_TLS
 };
 
-static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS] = {
+static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_TLS] = {
     [TAPE_ELF_NULL] = { "", SHT_NULL, 0, 0, 0 },
     [TAPE_ELF_TEXT] = { ".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0 },
     [TAPE_ELF_RELA_TEXT] = { ".rela.text", SHT_RELA, SHF_INFO_LINK, 8, 24 },
@@ -319,6 +335,8 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS] = {
     [TAPE_ELF_SYMTAB] = { ".symtab", SHT_SYMTAB, 0, 8, 24 },
     [TAPE_ELF_STRTAB] = { ".strtab", SHT_STRTAB, 0, 1, 0 },
     [TAPE_ELF_SHSTRTAB] = { ".shstrtab", SHT_STRTAB, 0, 1, 0 },
+    [TAPE_ELF_TDATA] = { ".tdata", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
+    [TAPE_ELF_TBSS] = { ".tbss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
 };
 
 // A generator section's place in the file.
@@ -330,6 +348,8 @@ static const uint8_t tape_elf_of_section[TAPE_SECTION_COUNT] = {
     [TAPE_SECTION_DATA] = TAPE_ELF_DATA,
     [TAPE_SECTION_RELRO] = TAPE_ELF_RELRO,
     [TAPE_SECTION_BSS] = TAPE_ELF_BSS,
+    [TAPE_SECTION_TDATA] = TAPE_ELF_TDATA,
+    [TAPE_SECTION_TBSS] = TAPE_ELF_TBSS,
 };
 
 static const uint8_t tape_elf_rela_of_section[TAPE_SECTION_COUNT] = {
@@ -358,9 +378,9 @@ typedef struct TapeElfImage TapeElfImage;
 struct TapeElfImage
 {
     Elf64_Ehdr header;
-    Elf64_Shdr headers[TAPE_ELF_SECTIONS];
+    Elf64_Shdr headers[TAPE_ELF_SECTIONS_TLS];
     char shstrtab[256];
-    struct iovec vectors[2 + TAPE_ELF_SECTIONS * 2];
+    struct iovec vectors[2 + TAPE_ELF_SECTIONS_TLS * 2];
     uint32_t vector_count;
     uint64_t file_size;
 };
@@ -425,6 +445,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
             compiled->bail = "a static function is used but never defined";
         }
     }
+    if (compiled->reloc_counts[TAPE_SECTION_TDATA] != 0 && compiled->bail == NULL)
+    {
+        compiled->bail = "a thread-local object initialized with an address";
+    }
 
     // Tentative objects that stayed so are .bss.
     for (uint32_t i = 1; i < sym_count; i += 1)
@@ -436,6 +460,35 @@ static bool tape_object_finish(TapeCompiled* compiled)
             sym->value = at;
             sym->section = TAPE_SECTION_BSS;
             sym->flags |= BUSTER_TAPE_SYM_DEFINED;
+        }
+    }
+
+    // An alias is where the symbol it names is, with its size and its kind. The name is the object's (an asm label's
+    // where the symbol has one), and the symbol must be one the unit defines.
+    for (uint32_t i = 0; i < compiled->alias_count; i += 1)
+    {
+        TapeObjSym* const alias = syms + compiled->aliases[i].offset;
+        const char* const wanted = (const char*)compiled->names + (uint32_t)compiled->aliases[i].addend;
+        const TapeObjSym* target = NULL;
+        for (uint32_t k = 1; k < sym_count && target == NULL; k += 1)
+        {
+            const TapeObjSym* const sym = syms + k;
+            if ((sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym != alias)
+            {
+                const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->idents, sym->ident) : "";
+                target = strcmp(name, wanted) == 0 ? sym : NULL;
+            }
+        }
+        if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+        {
+            compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
+        }
+        else
+        {
+            alias->value = target->value;
+            alias->size = target->size;
+            alias->section = target->section;
+            alias->flags = (uint8_t)((alias->flags & ~(BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) | BUSTER_TAPE_SYM_DEFINED | (target->flags & BUSTER_TAPE_SYM_FUNCTION));
         }
     }
 
@@ -496,7 +549,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     const uint8_t bind = local ? STB_LOCAL : ((sym->flags & BUSTER_TAPE_SYM_WEAK) != 0 ? STB_WEAK : STB_GLOBAL);
                     out->st_info = (uint8_t)((bind << 4) | type);
-                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : STV_DEFAULT;
+                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : sym->protected_visibility != 0 ? STV_PROTECTED : STV_DEFAULT;
                     out->st_shndx = defined ? tape_elf_of_section[sym->section] : SHN_UNDEF;
                     out->st_value = defined ? sym->value : 0;
                     out->st_size = defined ? sym->size : 0;
@@ -507,6 +560,18 @@ static bool tape_object_finish(TapeCompiled* compiled)
             if (pass == 0)
             {
                 first_global = elf_sym_count;
+            }
+        }
+        if (compiled->tls)
+        {
+            // Thread-local objects' symbols, defined or not, are STT_TLS.
+            for (uint32_t i = 1; i < sym_count; i += 1)
+            {
+                if (syms[i].tls != 0 && (syms[i].flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_REFERENCED)) != 0)
+                {
+                    Elf64_Sym* const out = elf_syms + number[i];
+                    out->st_info = (uint8_t)((out->st_info & 0xf0u) | STT_TLS);
+                }
             }
         }
     }
@@ -591,8 +656,9 @@ static bool tape_object_finish(TapeCompiled* compiled)
         static const uint8_t padding[64] = { 0 };
         uint32_t shstrtab_used = 0;
         Elf64_Shdr* const headers = image->headers;
-        const void* contents[TAPE_ELF_SECTIONS] = { NULL };
-        uint64_t sizes[TAPE_ELF_SECTIONS] = { 0 };
+        const uint32_t section_count = compiled->tls ? (uint32_t)TAPE_ELF_SECTIONS_TLS : (uint32_t)TAPE_ELF_SECTIONS;
+        const void* contents[TAPE_ELF_SECTIONS_TLS] = { NULL };
+        uint64_t sizes[TAPE_ELF_SECTIONS_TLS] = { 0 };
         memset(headers, 0, sizeof(image->headers));
         for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
         {
@@ -615,7 +681,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
         sizes[TAPE_ELF_SYMTAB] = (uint64_t)elf_sym_count * sizeof(Elf64_Sym);
         contents[TAPE_ELF_STRTAB] = strtab;
         sizes[TAPE_ELF_STRTAB] = strtab_used;
-        for (uint32_t e = 0; e < TAPE_ELF_SECTIONS; e += 1)
+        for (uint32_t e = 0; e < section_count; e += 1)
         {
             const uint32_t length = (uint32_t)strlen(tape_elf_sections[e].name);
             headers[e].sh_name = shstrtab_used;
@@ -638,11 +704,11 @@ static bool tape_object_finish(TapeCompiled* compiled)
         header->e_version = EV_CURRENT;
         header->e_ehsize = sizeof(Elf64_Ehdr);
         header->e_shentsize = sizeof(Elf64_Shdr);
-        header->e_shnum = TAPE_ELF_SECTIONS;
+        header->e_shnum = (uint16_t)section_count;
         header->e_shstrndx = TAPE_ELF_SHSTRTAB;
         vectors[vector_count++] = (struct iovec){ .iov_base = header, .iov_len = sizeof(*header) };
         uint64_t offset = sizeof(*header);
-        for (uint32_t e = 1; e < TAPE_ELF_SECTIONS; e += 1)
+        for (uint32_t e = 1; e < section_count; e += 1)
         {
             const TapeElfSection* const section = tape_elf_sections + e;
             uint32_t align = section->align;
@@ -688,9 +754,9 @@ static bool tape_object_finish(TapeCompiled* compiled)
             vectors[vector_count++] = (struct iovec){ .iov_base = (void*)padding, .iov_len = (size_t)(headers_at - offset) };
         }
         header->e_shoff = headers_at;
-        vectors[vector_count++] = (struct iovec){ .iov_base = headers, .iov_len = sizeof(image->headers) };
+        vectors[vector_count++] = (struct iovec){ .iov_base = headers, .iov_len = (size_t)section_count * sizeof(Elf64_Shdr) };
         image->vector_count = vector_count;
-        image->file_size = headers_at + sizeof(image->headers);
+        image->file_size = headers_at + (uint64_t)section_count * sizeof(Elf64_Shdr);
         compiled->image = image;
     }
     return compiled->image != NULL;
@@ -705,8 +771,8 @@ static int tape_object_write(const TapeCompiled* compiled, const char* path)
     const TapeElfImage* const image = compiled->image;
     if (image != NULL)
     {
-        struct iovec vectors[2 + TAPE_ELF_SECTIONS * 2];
-        memcpy(vectors, image->vectors, sizeof(vectors));
+        struct iovec vectors[2 + TAPE_ELF_SECTIONS_TLS * 2];
+        memcpy(vectors, image->vectors, (size_t)image->vector_count * sizeof(struct iovec));
         const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
         if (fd >= 0)
         {

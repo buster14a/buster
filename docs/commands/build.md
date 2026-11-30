@@ -1872,3 +1872,30 @@ contents match, changed and missing databases, copy fallback, and staging
 failures that must preserve both published files. The full harness runs these
 checks too. Keep these behavioral checks when changing the wrapper's fixed
 overhead; no-op timing thresholds would be sensitive to runner load.
+
+### Versioned build scenarios
+
+The hosted product build runs `build-regression --runtime-fixtures-only`
+on its configured tree before packing the compiler. It exercises C and
+standalone IR inputs, expectations, catalogs and a data-only case addition.
+Each check requires zero Ninja commands and the same compiler SHA-256.
+The runner-source control must schedule its owning unit, link and bake.
+The correctness inventory also uses the compiler to check runtime fixture
+behavior, including added cases, wrong expectations and missing inputs.
+
+`tools/ci/build-scenarios.sh stage NEW_DIRECTORY` stages the exact reviewed
+[version 1 harness](https://github.com/buster14a/buster-performance/tree/2a0981217bc0f05181eb6ae95b791e7fed7efee0/docs/measurements/build-scenarios-2040).
+The hosted policy job qualifies its Ninja observer. The harness's
+`profile author` command lists the trusted author-request cases. The
+`profile nightly` command includes those cases plus the shared header
+and checker roots, the generated input, the bake option and the link-only
+input. Prepare each paired block from exact source commits before
+requesting the Benchpress lock. The harness guide gives the commands,
+core allocation, cache modes and evidence fields.
+
+The existing nightly suite retains its complete inventory. The scenario
+profiles can run through the documented Benchpress command. Automatic
+requests and continuation depend on [#1432](https://github.com/buster14a/buster/issues/1432)
+and [#2036](https://github.com/buster14a/buster/issues/2036). The block
+records descriptive observations with an inconclusive verdict until
+there is a calibrated build-timing plan.

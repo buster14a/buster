@@ -150,6 +150,8 @@ typedef enum TapeKind
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
     TAPE_KW_LAST = TAPE_KW_CHOOSE_EXPR,
+    TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
+                           // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -268,6 +270,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_OFFSETOF] = "__builtin_offsetof",
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
+    [TAPE_PRAGMA_PACK] = "#pragma pack",
 };
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.

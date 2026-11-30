@@ -3194,12 +3194,14 @@ static bool check_input_fallthrough_noreturn_member(CheckInputReader* reader, ui
 }
 
 // A reading of tokens `first` to `end` by the cached evaluator (check_input_constant_read, with failure record `failure`
-// where it isn't NULL) for the fallthrough analysis alone, which publishes nothing (#1844): what the reading adds to the
-// unit's reports, recovered reports, K&R calls' diagnostics, warning events and their notes and the graph's constant
-// warnings is taken back, and so are the source warnings' keys it adds (the set is lent to it, as to a lane, so that an
-// addition copies it) and its range's warning bytes, whose interval index (check_input_warning_range) is reopened over
-// them. Where there is no room to keep the bytes, nothing is read.
-static bool check_input_fallthrough_read(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value, CheckConstantFailure* failure)
+// where it isn't NULL, telling `nodes` what it gives of its nodes where that isn't NULL: check_input_constant_read_nodes)
+// for the fallthrough analysis alone, which publishes nothing (#1844): what the reading adds to the unit's reports,
+// recovered reports, K&R calls' diagnostics, warning events and their notes and the graph's constant warnings is taken
+// back, and so are the source warnings' keys it adds (the set is lent to it, as to a lane, so that an addition copies
+// it) and its range's warning bytes, whose interval index (check_input_warning_range) is reopened over them. Where there
+// is no room to keep the bytes, nothing is read.
+static bool check_input_fallthrough_read(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value, CheckConstantFailure* failure,
+                                         CheckConstantNodes* nodes)
 {
     CheckInput* input = reader->output;
     const uint32_t count = reader->parser->tokens.count;
@@ -3231,7 +3233,7 @@ static bool check_input_fallthrough_read(CheckInputReader* reader, uint32_t firs
     const CheckWarningSet keys = reader->source_warning_keys;
     reader->source_warning_keys.borrowed = true;
     TypeId unused = 0;
-    const bool valid = bytes != NULL && check_input_constant_read(reader, first, end, false, true, false, value, &unused, NULL, failure);
+    const bool valid = bytes != NULL && check_input_constant_read_nodes(reader, first, end, false, true, false, value, &unused, NULL, failure, nodes);
     reader->source_warning_keys = keys;
     input->report_count = reports;
     input->recovered_count = recovered;
@@ -3260,6 +3262,40 @@ static bool check_input_fallthrough_read(CheckInputReader* reader, uint32_t firs
     }
     arena_pop_to(reader->scratch, mark);
     return valid;
+}
+
+// Leaf `node` of a callee expression, which the cached evaluator types whole (check_input_fallthrough_types), as its own
+// reading gives it (check_input_fallthrough_read): whether it reads, and its value in `*value` where it does. `nodes`,
+// where it isn't NULL, are what the statement's readings so far gave of its nodes (check_input_constant_read_nodes),
+// which answer for a leaf they hold (one whose range is its own node's) and to which this reading adds its own: so a leaf
+// whose operand holds calls through further callee expressions, read for its own call, answers for theirs, and the
+// statement's nodes are read once, not once more for each call around them (`((void (*)(void))(0, (V)(0, (V)h)())())()`).
+static bool check_input_fallthrough_leaf(CheckInputReader* reader, uint32_t node, CheckConstantNodes* nodes, CheckValue* value)
+{
+    const uint32_t first = check_input_first_token(reader, node);
+    const uint32_t end = reader->ends[node] + 1;
+    const bool held = nodes != NULL && nodes->states != NULL && nodes->first <= first && first < end && end <= nodes->end &&
+                      check_input_range_root(reader, first, end) == node;
+    const uint32_t at = held ? node - nodes->first : 0;
+    const uint8_t state = held ? nodes->states[at] : BUSTER_CHECK_CONSTANT_NODE_UNKNOWN;
+    bool typed = state == BUSTER_CHECK_CONSTANT_NODE_TYPED;
+    if (typed)
+    {
+        *value = nodes->values[at];
+    }
+    else if (state == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
+    {
+        typed = check_input_fallthrough_read(reader, first, end, value, NULL, held ? nodes : NULL);
+        if (held)
+        {
+            nodes->states[at] = typed ? BUSTER_CHECK_CONSTANT_NODE_TYPED : BUSTER_CHECK_CONSTANT_NODE_FAILED;
+        }
+        if (held && typed)
+        {
+            nodes->values[at] = *value;
+        }
+    }
+    return typed;
 }
 
 // A node of a callee expression whose type decides its type (check_input_fallthrough_types): its token, its operands'
@@ -3353,7 +3389,8 @@ static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, ui
 // The nodes of callee expression `root` that decide its type, each typed once as clang's Sema types it, in entries
 // from the scratch arena (`*result`, which the caller pops), the root's first and each node's operands after it
 // (check_input_fallthrough_spine), so that the walk back types every operand before its node: a node of no such
-// operands by the cached evaluator, which types it whole, and the others by the checker's own actions on their
+// operands by the cached evaluator, which types it whole, or by what the statement's readings of `nodes` gave of it
+// where they hold it (check_input_fallthrough_leaf), and the others by the checker's own actions on their
 // operands' types (check_action_scalar): a conditional's from its arms, not its condition, a comma's from its right
 // operand, not its left one (#1844: `(({ x++; }), die)`, `(va_arg(ap, int) ? die : stop)`). A node's type is known
 // (`typed`) where its operands' are, not where one isn't (`(c ? va_arg(ap, N) : 0)`), but for a subscript's index
@@ -3363,7 +3400,8 @@ static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, ui
 // node is one of the expression's tokens, so the entries, as many as its tokens, bound no depth (a chain of thousands
 // of conditionals, parentheses, commas or subscripts), and each node is read or typed once. The count of entries, 0
 // where there is no room.
-static uint32_t check_input_fallthrough_types(CheckInputReader* reader, uint32_t root, CheckInputFallthroughEntry** result, bool* erroneous)
+static uint32_t check_input_fallthrough_types(CheckInputReader* reader, uint32_t root, CheckConstantNodes* nodes, CheckInputFallthroughEntry** result,
+                                              bool* erroneous)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
@@ -3407,7 +3445,7 @@ static uint32_t check_input_fallthrough_types(CheckInputReader* reader, uint32_t
         };
         if (at->width == 0)
         {
-            at->typed = check_input_fallthrough_read(reader, check_input_first_token(reader, node), reader->ends[node] + 1, &at->value, NULL);
+            at->typed = check_input_fallthrough_leaf(reader, node, nodes, &at->value);
         }
         else if (role == PARSE_ROLE_CLOSE_GROUP || kind == PARSE_KIND_EXTENSION)
         {
@@ -3542,6 +3580,32 @@ static bool check_input_fallthrough_noreturn_named(CheckInputReader* reader, uin
     return noreturn;
 }
 
+// Room for what a statement's readings give of its nodes (`nodes`, check_input_fallthrough_leaf), made once, where its
+// first call types its callee, from the scratch arena under what that typing pushes and pops, for the statement's
+// walk to pop (check_input_fallthrough_stops, check_input_fallthrough_straight): a state a token, each unknown, and a
+// value a token. Where there is no room, no token is held, and each leaf is read alone.
+static void check_input_fallthrough_nodes_ready(CheckInputReader* reader, CheckConstantNodes* nodes)
+{
+    if (nodes != NULL && nodes->states == NULL && nodes->first < nodes->end)
+    {
+        const uint64_t mark = reader->scratch->length;
+        const uint32_t count = nodes->end - nodes->first;
+        uint8_t* states = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count);
+        CheckValue* values = states != NULL ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, CheckValue, count) : NULL;
+        if (values != NULL)
+        {
+            memset(states, 0, count);
+            nodes->states = states;
+            nodes->values = values;
+        }
+        else
+        {
+            arena_pop_to(reader->scratch, mark);
+            nodes->end = nodes->first;
+        }
+    }
+}
+
 // Whether a call through callee expression `root` never returns, as clang's CFG reads the callee's type
 // (CFGBuilder::VisitCallExpr): past parentheses, `__extension__`, `&` and `*` (check_input_fallthrough_strip) and a
 // subscript's operand before its `[` where it is the subscript's pointer, its type, as check_input_fallthrough_types
@@ -3561,22 +3625,29 @@ static bool check_input_fallthrough_noreturn_named(CheckInputReader* reader, uin
 // gives before its analysis, which then doesn't run: BUSTER_CHECK_CALL_ERRONEOUS, which its statement takes as not
 // returning, so that it adds no fallthrough error (check_input_fallthrough_stops), but which ends no straight-line code
 // after a dead fallthrough (check_input_fallthrough_straight). One whose type isn't known returns. A reader without a
-// preprocessor (a synthetic control walk's) has no evaluator.
-static uint32_t check_input_fallthrough_noreturn_value(CheckInputReader* reader, uint32_t root)
+// preprocessor (a synthetic control walk's) has no evaluator. The leaves it types are the statement's `nodes`
+// (check_input_fallthrough_leaf), whose room it makes first, below its own entries.
+static uint32_t check_input_fallthrough_noreturn_value(CheckInputReader* reader, uint32_t root, CheckConstantNodes* nodes)
 {
     const Parser* parser = reader->parser;
     const TypeTable* types = reader->types;
     const uint32_t count = parser->tokens.count;
-    const uint64_t mark = reader->scratch->length;
     uint32_t callee = check_input_fallthrough_strip(reader, root, false);
     bool subscript = callee < count && parser->tree.roles[callee] == PARSE_ROLE_CLOSE_SUBSCRIPT;
+    const bool named = callee < count && (parser->tokens.kinds[callee] == PARSE_KIND_IDENTIFIER || parser->tree.roles[callee] == PARSE_ROLE_CLOSE_CAST ||
+                                          parser->tree.roles[callee] == PARSE_ROLE_MEMBER_OPERATOR);
+    if (callee < count && !named && reader->pp != NULL)
+    {
+        check_input_fallthrough_nodes_ready(reader, nodes);
+    }
+    const uint64_t mark = reader->scratch->length;
     // The expression's nodes typed once (check_input_fallthrough_types), for its subscripts' operands and its own type,
     // so that a chain of subscripts stays linear; `at` the callee's entry, past what check_input_fallthrough_strip
     // strips, which check_input_fallthrough_spine gives their one operand each.
     CheckInputFallthroughEntry* entry = NULL;
     bool erroneous = false;
     const bool typing = subscript && reader->pp != NULL;
-    uint32_t entries = typing ? check_input_fallthrough_types(reader, root, &entry, &erroneous) : 0;
+    uint32_t entries = typing ? check_input_fallthrough_types(reader, root, nodes, &entry, &erroneous) : 0;
     uint32_t at = entries != 0 ? 0 : BUSTER_CHECK_NONE;
     while (subscript)
     {
@@ -3615,7 +3686,7 @@ static uint32_t check_input_fallthrough_noreturn_value(CheckInputReader* reader,
     }
     else if (callee < count && reader->pp != NULL)
     {
-        entries = typing ? entries : check_input_fallthrough_types(reader, root, &entry, &erroneous);
+        entries = typing ? entries : check_input_fallthrough_types(reader, root, nodes, &entry, &erroneous);
         // The root's type, an action's error's (0) where one failed.
         const bool known = entries != 0 && (erroneous || entry[0].typed);
         const CheckValue value = known && !erroneous ? entry[0].value : (CheckValue){ .type = 0 };
@@ -3636,15 +3707,15 @@ static uint32_t check_input_fallthrough_noreturn_value(CheckInputReader* reader,
 // comma's right operand that all name one, BUSTER_CHECK_CALL_NORETURN, or another callee expression whose type is, a
 // conditional, a comma, a statement expression, a call's result, BUSTER_CHECK_CALL_NORETURN_EXPRESSION) or it is
 // __builtin_assume of a false condition (isBuiltinAssumeFalse, BUSTER_CHECK_CALL_NORETURN); BUSTER_CHECK_CALL_ERRONEOUS
-// where its callee is the call's own error; else BUSTER_CHECK_CALL_RETURNS.
-static uint32_t check_input_fallthrough_noreturn(CheckInputReader* reader, uint32_t close)
+// where its callee is the call's own error; else BUSTER_CHECK_CALL_RETURNS. Its statement's readings so far are `nodes`.
+static uint32_t check_input_fallthrough_noreturn(CheckInputReader* reader, uint32_t close, CheckConstantNodes* nodes)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
     const uint32_t named = check_input_fallthrough_callee(reader, close);
     const uint32_t callee = named < count && reader->output->declarations[named] != named ? named : BUSTER_CHECK_NONE;
     const uint32_t declaration = callee < count ? reader->output->declarations[callee] : BUSTER_CHECK_NONE;
-    uint32_t answer = check_input_fallthrough_noreturn_value(reader, check_input_fallthrough_operand(reader, close));
+    uint32_t answer = check_input_fallthrough_noreturn_value(reader, check_input_fallthrough_operand(reader, close), nodes);
     if (answer == BUSTER_CHECK_CALL_RETURNS && callee < count && declaration >= count && reader->pp != NULL)
     {
         uint8_t buffer[32];
@@ -3722,16 +3793,27 @@ static bool check_input_fallthrough_evaluated(const CheckInputReader* reader, ui
 }
 
 // Whether statement `statement` (its `;`, from its first token `first`) calls a function that never returns
-// (check_input_fallthrough_noreturn) wherever it runs (check_input_fallthrough_evaluated).
+// (check_input_fallthrough_noreturn) wherever it runs (check_input_fallthrough_evaluated). Its calls are taken last first,
+// a call after the calls its operands hold, so that the statement's readings of the leaves of their callees
+// (check_input_fallthrough_leaf, `nodes`) read the largest first, which answer for those inside them.
 static bool check_input_fallthrough_stops(CheckInputReader* reader, uint32_t first, uint32_t statement)
 {
     const Parser* parser = reader->parser;
+    const uint64_t mark = reader->scratch->length;
+    CheckConstantNodes nodes = {
+        .first = first,
+        .end = statement,
+        .states = NULL,
+        .values = NULL,
+    };
     bool stops = false;
-    for (uint32_t token = first; token < statement && !stops; token += 1)
+    for (uint32_t token = statement; token > first && !stops;)
     {
-        stops = parser->tree.roles[token] == PARSE_ROLE_CLOSE_CALL && check_input_fallthrough_noreturn(reader, token) != BUSTER_CHECK_CALL_RETURNS &&
+        token -= 1;
+        stops = parser->tree.roles[token] == PARSE_ROLE_CLOSE_CALL && check_input_fallthrough_noreturn(reader, token, &nodes) != BUSTER_CHECK_CALL_RETURNS &&
                 check_input_fallthrough_evaluated(reader, token, statement);
     }
+    arena_pop_to(reader->scratch, mark);
     return stops;
 }
 
@@ -3983,7 +4065,7 @@ static bool check_input_fallthrough_verdict(CheckInputReader* reader, uint32_t s
     const uint32_t first = root < count ? check_input_first_token(reader, root) : statement;
     CheckConstantFailure failure = { .token = BUSTER_CHECK_NONE, .callee = BUSTER_CHECK_NONE };
     CheckValue value = { 0 };
-    return reader->pp != NULL && first < statement && check_input_fallthrough_read(reader, first, statement, &value, &failure);
+    return reader->pp != NULL && first < statement && check_input_fallthrough_read(reader, first, statement, &value, &failure, NULL);
 }
 
 // Whether statement `item` (its top token) adds no CFG block's end of its own after a fallthrough that can't run, as clang
@@ -3996,7 +4078,8 @@ static bool check_input_fallthrough_verdict(CheckInputReader* reader, uint32_t s
 // run after an error, such as one of the call's arguments or of a use of its void result; one whose callee is the call's
 // own error (BUSTER_CHECK_CALL_ERRONEOUS) ends nothing. Each expression statement is read once, however many such calls
 // it holds (`answers`, by its terminator's place in the item: 0 not yet read, 1 not accepted, 2 accepted), so that a
-// statement of thousands of them stays linear.
+// statement of thousands of them stays linear; its tokens are taken last first, as check_input_fallthrough_stops takes
+// its calls, for the readings of their callees' leaves (`nodes`).
 static bool check_input_fallthrough_straight(CheckInputReader* reader, uint32_t item)
 {
     const Parser* parser = reader->parser;
@@ -4004,15 +4087,22 @@ static bool check_input_fallthrough_straight(CheckInputReader* reader, uint32_t 
     const uint32_t first = straight ? check_input_fallthrough_first(reader, item) : item;
     const uint64_t mark = reader->scratch->length;
     uint8_t* answers = NULL;
-    for (uint32_t at = first; straight && at <= item; at += 1)
+    CheckConstantNodes nodes = {
+        .first = first,
+        .end = item + 1,
+        .states = NULL,
+        .values = NULL,
+    };
+    for (uint32_t at = item + 1; straight && at > first;)
     {
+        at -= 1;
         const uint8_t kind = parser->tokens.kinds[at];
         const uint8_t role = parser->tree.roles[at];
         straight = kind != PARSE_KIND_QUESTION && kind != PARSE_KIND_PIPEPIPE && (kind != PARSE_KIND_AMPAMP || role == PARSE_ROLE_PREFIX) &&
                    kind != PARSE_KIND_RETURN && kind != PARSE_KIND_GOTO && kind != PARSE_KIND_BREAK && kind != PARSE_KIND_CONTINUE &&
                    kind != PARSE_KIND_DO && kind != PARSE_KIND_IF && kind != PARSE_KIND_WHILE && kind != PARSE_KIND_FOR && kind != PARSE_KIND_SWITCH &&
                    role != PARSE_ROLE_LABEL && role != PARSE_ROLE_CLOSE_CASE && (kind != PARSE_KIND_SEMI || check_input_attributes_at(reader->output, at) == 0);
-        const uint32_t call = straight && role == PARSE_ROLE_CLOSE_CALL ? check_input_fallthrough_noreturn(reader, at) : BUSTER_CHECK_CALL_RETURNS;
+        const uint32_t call = straight && role == PARSE_ROLE_CLOSE_CALL ? check_input_fallthrough_noreturn(reader, at, &nodes) : BUSTER_CHECK_CALL_RETURNS;
         const uint32_t statement = call == BUSTER_CHECK_CALL_NORETURN_EXPRESSION ? check_input_fallthrough_expression_statement(reader, at) : BUSTER_CHECK_NONE;
         const bool within = first <= statement && statement <= item;
         if (within && answers == NULL)
