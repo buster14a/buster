@@ -687,6 +687,13 @@ regions:
 3. the untouched scalar loop for the remaining elements and for every guard
    failure.
 
+The guard's rows come in the order that holds the fewest values at once
+(#3479): each overlap pair's two starts, their distance, the lengths, the
+clearance and the comparison, and the trip count's bound for those tests last.
+The guard runs inside an outer loop as often as not, where every value it holds
+at once is a register those loops pay for: `matmul_f32`'s guard held five of its
+own, its bound's test from the start to the end among them, and holds three.
+
 Sharing the original scalar loop as both remainder and fallback avoids two
 copies whose legality could diverge. Its entry phis receive either zero or the
 vector loop's final scalar values. Reduction results are reduced only on the

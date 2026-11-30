@@ -78,6 +78,47 @@ static bool ir_licm_test_nested(Arena* arena, IrFunction* f)
     return created;
 }
 
+// ir_licm_test_nested's loops with the same product in the outer loop's body (8) and in the inner loop's (13), which
+// the inner loop adds (14), as matmul_f32's `i * n` is in its middle and inner loops (#3479).
+static bool ir_licm_test_repeated(Arena* arena, IrFunction* f)
+{
+    const IrSizes sizes = { .instruction_count = 20, .block_count = 7, .constant_count = 3, .parameter_count = 1, .extra_count = 8 };
+    const bool created = ir_create(arena, &sizes, f) == IR_OK;
+    if (created)
+    {
+        f->result_type = IR_I64;
+        f->parameter_types[0] = IR_I64;
+        f->constants[0].low = 0;
+        f->constants[1].low = 1;
+        f->constants[2].low = 2;
+        const uint32_t offsets[] = { 0, 5, 8, 10, 13, 17, 19, 20 };
+        memcpy(f->block_offsets, offsets, sizeof(offsets));
+        ir_optimize_test_instruction(f, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 1, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 2, IR_CONST, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 3, IR_CONST, IR_I64, 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 4, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 5, IR_PHI, IR_I64, 0, 2, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 6, IR_ICMP, IR_I1, 5, 3, IR_ULT);
+        ir_optimize_test_instruction(f, 7, IR_CBR, IR_VOID, 6, 2, 6);
+        ir_optimize_test_instruction(f, 8, IR_MUL, IR_I64, 0, 3, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 9, IR_BR, IR_VOID, 3, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 10, IR_PHI, IR_I64, 4, 2, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 11, IR_ICMP, IR_I1, 10, 3, IR_ULT);
+        ir_optimize_test_instruction(f, 12, IR_CBR, IR_VOID, 11, 4, 5);
+        ir_optimize_test_instruction(f, 13, IR_MUL, IR_I64, 0, 3, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 14, IR_ADD, IR_I64, 13, 8, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 15, IR_ADD, IR_I64, 10, 2, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 16, IR_BR, IR_VOID, 3, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 17, IR_ADD, IR_I64, 5, 2, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 18, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        ir_optimize_test_instruction(f, 19, IR_RET, IR_VOID, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+        const uint32_t extra[] = { 0, 1, 5, 17, 2, 1, 4, 15 };
+        memcpy(f->extra, extra, sizeof(extra));
+    }
+    return created;
+}
+
 static bool ir_licm_test_chain(Arena* arena, IrFunction* f, IrOptimizeTest* test, uint32_t length)
 {
     const IrSizes sizes = { .instruction_count = 13 + length, .block_count = 4, .constant_count = 3, .parameter_count = 1, .extra_count = 8 };
@@ -387,6 +428,46 @@ static void ir_licm_test_ir(IrOptimizeTest* test)
     }
     arena_release(&scratch);
     arena_release(&vector);
+    arena_release(&input);
+}
+
+// The same value moved to one preheader from two loops (#3479, ir_licm_test_repeated): every value moves to the outer
+// loop's preheader, the inner loop's product is merged into the outer body's, and the sum that read both reads that one
+// twice. The moved function verifies whole and keeps the input's returns, faults and effects. These cases postdate the
+// frozen digest, which they leave alone.
+static void ir_licm_test_merged(IrOptimizeTest* test)
+{
+    Arena input = arena_reserve(1ull << 20);
+    Arena output = arena_reserve(4ull << 20);
+    Arena scratch = arena_reserve(8ull << 20);
+    const bool ready = input.base != 0 && output.base != 0 && scratch.base != 0;
+    IrFunction f = { 0 };
+    const bool created = ready && ir_licm_test_repeated(&input, &f);
+    ir_optimize_test_expect(test, created, "LICM repeated-value fixture allocation");
+    for (uint32_t policy = 0; created && policy < 2; policy += 1)
+    {
+        IrLicmOptions options = ir_licm_options();
+        options.pressure = policy == 1;
+        IrLicmResult result = { 0 };
+        const IrCheck check = ir_optimize_licm(&f, &output, &scratch, options, &result);
+        const IrFunction* r = &result.function;
+        // The sum is the moved values' last, before the preheader's branch: the first block's last but one.
+        const uint32_t sum = check.error == IR_OK ? r->block_offsets[1] - 2 : 0;
+        const bool merged = check.error == IR_OK && result.moved == 3 && result.merged == 1 && r->op[sum] == IR_ADD && r->a[sum] == r->b[sum] && r->op[r->a[sum]] == IR_MUL;
+        ir_optimize_test_expect(test, merged, policy == 0 ? "LICM merges the inner loop's product into the outer body's in their preheader" : "LICM's pressure policy merges the repeated product too");
+        const IrCheck verified = check.error == IR_OK ? ir_optimize_verify_result(r, &output, &scratch) : check;
+        ir_optimize_test_expect(test, verified.error == IR_OK, "LICM's merged function verifies whole");
+        for (uint32_t trial = 0; check.error == IR_OK && trial < 6; trial += 1)
+        {
+            const uint64_t parameter = trial == 5 ? UINT64_MAX : trial;
+            const IrOptimizeExecution before = ir_optimize_test_execute(&f, &scratch, parameter, trial & 1);
+            const IrOptimizeExecution after = ir_optimize_test_execute(r, &scratch, parameter, trial & 1);
+            ir_optimize_test_expect(test, before.status == after.status && before.value == after.value && before.effects == after.effects, "LICM's merge keeps returns, faults and effects");
+        }
+        arena_pop_to(&output, 0);
+    }
+    arena_release(&scratch);
+    arena_release(&output);
     arena_release(&input);
 }
 
@@ -1172,6 +1253,7 @@ static __attribute__((unused)) int run_ir_licm_tests(int argc, char** argv)
         ir_licm_test_permute2(&test);
         ir_licm_test_screen(&test);
         ir_licm_test_shifted(&test);
+        ir_licm_test_merged(&test);
         // The digest of the walk's results, with the default seed, which generates the random fixtures.
         if (seed == BUSTER_IR_OPTIMIZE_TEST_SEED)
         {

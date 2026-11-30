@@ -2963,6 +2963,7 @@ What is left at znver5:
   Its vector loop's guard runs inside its two outer loops, so the loops need
   six callee-saved registers and still reload one value in the outer loop. The
   scalar control saves four. The pushes are on every call, including n = 0.
+  The next section takes it, outside the allocator.
 - **Single residues at 1.05 to 1.10**, where `main` reads the same. `aos_sum`
   at residue 0, `scale_u8` at 32, `count_eq_u8` at 16, and `matmul_f32` at
   several trip counts from front-end stalls that move with placement: Tier 1
@@ -2977,6 +2978,56 @@ keeps resting in its slot. `test-checker-driver`'s leaf fixture adds
 `tier1_leaf_guarded`, the vectorized shape in C: a guarded block holds more
 values than the caller-saved registers, the loop has room, and the function
 saves nothing where it saved five.
+
+### matmul_f32's registers, before the allocator (#3479)
+
+`matmul_f32`'s six saves came from the values the allocator was given, not
+from its rules. At its widest the vector guard and the vector loop held 16
+general values, past the 14 registers Tier 1 allocates (r11 is the selector's
+scratch), in three ways:
+
+- **Two registers for each pointer.** The guard computes each pointer's start
+  with a `lea` from the pointer parameter's conversion, which the vector loop's
+  accesses read too. Kept for the `lea`, the conversion was a value of its own
+  across the loop beside the parameter: `mov r12, rdi` and `mov r13, rdx`.
+  Selection now reads the parameter through such a conversion
+  ([`tier1_select_sinkable`](tier1-selection.md), #1217's rule).
+- **Two registers for `i * n`.** `a[i * n + k]` and `c[i * n + j]` compute it
+  in the middle loop and in the inner one. Value numbering keeps them apart
+  (merging them would hold the inner one's register through the inner loop),
+  and LICM then moves both to the outer body. LICM now merges equal values it
+  moves to one preheader ([`ir_licm_merge`](ir-loop-motion.md)). This also
+  takes a register from the scalar control's loops.
+- **The guard's order.** Its bound test came first and stayed live to its end,
+  and each pair's clearance came before the distance it is compared with: five
+  values of its own at once. The vectorizer now emits each pair's starts,
+  distance, lengths and clearance, then the bound's test
+  ([the rewrite](tier1-loop-vectorization.md#the-rewrite)): three at once.
+
+The function then saves four callee-saved registers, as main's scalar control
+does, and spills nothing; its inner loop's entry moves two values where it
+moved six. The candidate's scalar control saves three. Every vectorized kernel
+of the harness but `blend_u8` and `matmul_f32` still saves none.
+
+On the 9700X ([the record](https://github.com/buster14a/buster-performance/tree/a7f0176382249745682fe27e23b2afe513cadc18/docs/measurements/short-trip-matmul-registers-3479-2026-11-30)),
+the matched-entry short-call harness over four residues, eight rounds, against
+main's scalar control:
+
+| `matmul_f32` | znver5 `main` | znver5 candidate | x86-64 `main` | x86-64 candidate |
+| --- | ---: | ---: | ---: | ---: |
+| n = 0 | 1.03 | 1.00 | 1.03 | 1.00 |
+| n = 1 | 1.01 | 1.00 | 1.01 | 1.00 |
+| n = 2 | 1.02 to 1.05 | 0.96 to 1.00 | 1.01 to 1.04 | 0.97 to 0.99 |
+| n = 3 | 0.99 to 1.08 | 0.94 to 0.98 | 1.01 to 1.09 | 0.96 to 0.98 |
+
+At no trip count up to 17 is any kernel 3% slower than main's at every
+residue, at either target, nor 3% slower than the candidate's own scalar
+control. `matmul_f32`'s n = 4 to 15 at znver5, 0.75 to 1.44 of scalar with
+residue under main, read 0.91 to 1.02.
+
+`test-checker-driver`'s leaf fixture adds `tier1_leaf_matmul`, the kernel in C
+at x86-64: it must save at most four callee-saved registers and spill nothing.
+`test-ir-licm` merges a product of an outer and an inner loop's bodies.
 
 ### Call arguments in their registers (#2646)
 

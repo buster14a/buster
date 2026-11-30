@@ -224,7 +224,8 @@ lists for a function without an undef (`IrOptimizeWork.without_uses`).
 `test-ir-optimize`'s `licm-pressure`, `licm-pressure-call`,
 `licm-pressure-budget` and `gvn-pressure` pairs check the rules, and it runs
 every LICM and value-numbering pair with and without the verified input's
-preparation, which must give the same function; `test-ir-licm`'s budget on
+preparation, which must give the same function; `test-ir-licm`'s merge of equal
+values moved to one preheader (#3479, both policies), its budget on
 random invariant chains, its screen fixtures and the undef taint under the
 policy check the rest. On real C, `test-ir-source --passes`' `hoist` and
 `numbering` rows run each as Tier 1 does against the verifying preparation (the

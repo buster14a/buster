@@ -165,6 +165,19 @@ patterns are:
   user keeps (a phi's operand, a call's argument, an integer) stays computed and
   its accesses read its value: folding it would only lengthen its inputs' lives
   past it, which cost speedtest1 37 M instructions in spills before this rule.
+  A conversion between a pointer and its 64 bits of a value no walk computes (a
+  parameter, a phi, a load) is the exception (#3479): a kept address or
+  conversion over it doesn't keep it, since that node's own walk (a `lea`'s or
+  a copy's, which then takes a sinkable conversion from any block) reads the
+  value's register where it would have read the conversion's. A vector loop's
+  guard computes each pointer's start with a `lea` from the pointer
+  parameter's conversion, which the loop's accesses read too: kept, the
+  conversion held a register of its own across the loop beside the
+  parameter's (`matmul_f32`'s two). A conversion of what a walk folds (an
+  addition, an address, a frame object's or a symbol's address, a constant)
+  stays kept: past it, Lua's `str_gsub` computed `p + 1` in two registers and
+  spilled, and speedtest1's `walFindFrame` held a frame object's address from
+  its entry in a callee-saved register more.
   The index walk (`tier1_select_index`) stays within the access's tree. A
   displacement the object's offset pushes past 32 bits refuses emission rather
   than truncating.

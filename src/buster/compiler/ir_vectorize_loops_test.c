@@ -40,11 +40,12 @@ struct IrVectorizeTest
     // vector path and its scalar twin agreed, then refrozen for #2808's count and strided-store admissions. For the
     // latter, every other original fixture's transformed IR and counts at all six targets match the base byte for
     // byte. #3479 changes each admitted loop's entry and its masked-tail edges, then its 32-bit signed trip counts'
-    // 31-bit masks and its masked tails' bzhi. The seed picks execution inputs alone.
+    // 31-bit masks and its masked tails' bzhi, then the order of G's overlap rows (each pair's starts, distance, lengths
+    // and clearance, the trip count's bound last). The seed picks execution inputs alone.
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x94f9ee0c23009b99)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xa2ef0cf3326f92d7)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture
