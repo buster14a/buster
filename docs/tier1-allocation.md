@@ -1627,6 +1627,79 @@ operand's register, and with the phi returned, `rax`.
 has the bisection, the counts by function and tag, the runs and a layout
 control for speedtest1.
 
+#### A dispatch's fetch after a loaded or jumped pc (#2553)
+
+After #3761, `luaV_execute` still ran 40.1 M edge moves on Lua's five scripts
+(main `df6b139e`, callgrind with #1189's tags), and two fetches ran 36.0 M of
+them. Each defined `pc + 4` before the load of `i`, so that the increment took
+another register than `pc`'s and the dispatch's edge moved the values back:
+
+- `startfunc`'s first fetch, after every call and return (6.37 M times), whose
+  `pc` is loaded from the call's frame, rotated `pc`, `base` and `i` through
+  `r11`: four moves. `pc` had taken whatever register was free, `base` then
+  couldn't take the dispatch's, and the increment couldn't take `pc`'s.
+- `OP_JMP`'s (3.51 M times), whose `pc` is `pc + 4 * sJ`, swapped `pc` and `i`
+  through `r11`: three moves.
+
+#2592's operand sink moves an increment past its operand's last reader where the
+operand is of the phi's family. Neither `pc` was: the sink's walk from a value to
+its origin stopped at an address with an index, and a load is no phi's. Three
+rules make them so:
+
+- **The sink's origin walk** (`tier1_sink_ir_origin`) goes on through an
+  address with an index to its base, and takes that origin where it is a
+  dispatch's join, a phi of at least three values. Through any base, speedtest1's
+  `zHdr` in `OP_MakeRecord` and `bufpt` in `sqlite3_str_vappendf`, loops'
+  pointers advanced by a variable amount, sank and spilled other values: 63 K
+  spill stores more.
+- **The sink's family** (`tier1_sink_ir_family`) takes a value that comes from a
+  load no phi takes, where the root's phi is a dispatch's join. For a loop's phi
+  of two values, laid out after the load, `sqlite3GenerateColumnNames` doubled a
+  count in place and its loop swapped it with another at every exit through
+  `r11`.
+- **The allocation's ties** (`tier1_cfg_ties`): where a tied result's hint names
+  a phi that has a register before it, the hint goes back to the tied operand,
+  where the operand dies at the result, is defined before it, and nothing else
+  hints its definition. `startfunc` then loads `pc` into the register the
+  handlers take it in, `base` takes its own, and the increment adds in place. In
+  `sqlite3CreateIndex`'s list walk, whose header is laid out after its latch, the
+  hint without the definition's order named a register another value of the
+  list's phis held where the next entry is loaded; the load took a third, and
+  the latch moved it back (1,230 moves).
+
+`luaV_execute`'s fetches are then `mov (%r15),%r12d; add $0x4,%r15`, and no
+dispatch moves a value through `r11`.
+
+**By callgrind** (#1189's `gap.c` and tags, #2553's inputs and flags), main
+`df6b139e` against the change:
+
+- Lua's five scripts run 36.03 M fewer instructions (4,010.21 M to 3,974.18 M,
+  −0.90%), all `luaV_execute`'s: 19.77 M moves through `r11` and 16.26 M phis'
+  moves. Their tagged edge traffic falls from 94.46 M to 58.43 M. No other
+  function's code changes.
+- speedtest1's code changes in 22 functions, and it runs 121 fewer: 135 in
+  `sqlite3LocateTable`'s binary search, whose sum is defined in the register its
+  shift reads. `sqlite3_str_vappendf`, which formats the timings speedtest1
+  prints, runs 17 instructions apart between two runs of the same code. No
+  other function's executed instructions change.
+
+**Tests.** `test-ir-optimize`'s sink fixtures: `jump` (a dispatch's join of
+three values, its jump's address in a block before the fetch's) and `frame` (a
+pointer loaded where no phi takes it, for a dispatch's phi) move their
+increments; `stride` (a loop's phi of two values), `passed` (a phi takes the
+loaded pointer too) and `later` (a loop's phi) move none. `test-tier1-cfg`'s
+tie sources: the tied operand takes its result's phi's register and the edge
+moves nothing; untied, it takes the free `r0` and the edge moves.
+`tests/driver/tier1_patterns.c`'s `patterns_frame` (`startfunc` and `OP_JMP`)
+must have no move before any indirect jump and no increment of 4 right before a
+load through the pointer it increments, and `patterns_relink`
+(`sqlite3CreateIndex`'s walk) no register copied right before a jump back.
+Each rule or condition left out fails its fixture: the origin walk `jump` and
+`patterns_frame`; the walk through any base `stride`; the load rule `frame` and
+`patterns_frame`; its tests of the phi's three values and of the phis taking
+the load, `later` and `passed`; the ties' rule the tie sources; its
+definition's order `patterns_relink`.
+
 ### Recipes evicted before a read (#2618)
 
 A recipe often enters a block in a register its range's hint names and loses

@@ -15,6 +15,9 @@ requirements. [Command index](README.md).
   (`tier1_cfg_anchors`, exit hints, #2553). With `slot_widths`,
   a phi web's spilled values share one slot where none overlaps another, so an
   edge moves nothing for an operand already in its phi's slot (#1216).
+  A tied operand that dies at its result, defined before it with no hint of its
+  own, takes the result's phi's register where that phi has one before it
+  (`tier1_cfg_ties`, #2553: Lua's `startfunc` loads `pc` in its dispatch's).
   A late non-phi, non-recipe definition with no existing value or register hint
   follows its earlier body range's opening (`tier1_cfg_definition_hints`, #2553);
   the allocator's guarded recipe yielding can keep that register at the definition too.
