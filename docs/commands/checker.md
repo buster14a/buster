@@ -161,7 +161,9 @@ unused-warning fixtures also check exact scope-completion tokens.
   through the marks, and the refusals); `--visibility-only` runs visibility's
   section alone (`c_check_visibility_driver_test.c`: the pragmas' symbols and
   diagnostics against clang's, and #3576's `-fvisibility=` objects' symbols and
-  `-fPIC` accesses at both tiers and a hidden library's exports); `--target-versions-only` runs GNU multiversioning's `target` and
+  `-fPIC` accesses at both tiers and a hidden library's exports, and #1447's
+  `__private_extern__` definitions' symbols, alone, under `-fvisibility=protected`
+  and `-fPIC`, at both tiers); `--target-versions-only` runs GNU multiversioning's `target` and
   `target_clones` section alone, #1838 (inline assembly in `target_clones` copies at both tiers among it, #2247); `--asm-definitions-only` runs what
   inline assembly defines against clang's objects alone, #1848; `--tier1-asm-only` runs the
   Tier 1 asm body suite and `tests/driver/asm-body-results.c` against Clang. It checks

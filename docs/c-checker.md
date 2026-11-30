@@ -81,9 +81,56 @@ Uninitialized variable declarations warn under `-Wprivate-extern` with the sugge
 `visibility("hidden")` attribute as an attached note; initialized variables
 and functions retain hidden visibility without that warning. The
 warning group, `-Werror`, source pragmas and suppression apply to the note
-with its primary. Later declarations preserve the linked entity's visibility.
-The visibility driver fixtures compare the resulting defined and undefined
-symbols against Clang's ELF output.
+with its primary. The first declaration that applies a visibility, whether an
+attribute, a pragma or `__private_extern__`, gives the linked entity its symbol's
+visibility for later declarations, with one exception (#1447): a definition
+whose declarations disagree about `__private_extern__` follows clang, which reads
+it as each declaration's storage class rather than as an attribute
+(`check_input_visibility_private`, the `BUSTER_CHECK_PRIVATE_*` bits of
+`CheckInput.private_visibility`, which the unit's first `__private_extern__`
+declaration makes, read by `check_program_visibility`). Such a definition is
+hidden when its defining declaration (a function's body, an object's
+initialized declaration, else its last tentative definition) says
+`__private_extern__`, or, for a variable, says no storage class after an earlier
+declaration, a block's too, that did (`__private_extern__ int x; int x = 1;`,
+also with an `extern` declaration between them); hidden then wins over a default
+or protected attribute or pragma and over `-fvisibility=`. Otherwise it takes
+the attributes' and pragmas' visibility alone, else `-fvisibility=`'s: a
+function's plain definition after a `__private_extern__` declaration
+(`__private_extern__ int f(void); int f(void) {...}` defines a default `f`),
+`extern int x = 1;`, and a definition or tentative definition before the
+`__private_extern__` declaration (`int x; __private_extern__ int x;`).
+
+Still unlike clang (the first four exactly as before this exception):
+
+- A symbol the unit only references is hidden when any of its declarations says
+  `__private_extern__`, where clang takes the storage class of the declaration
+  its first emitted reference names: `extern int x; int f(void) { return x; }
+  __private_extern__ int x;` leaves `x` default in clang and hidden here, and so
+  does `__private_extern__ int k; extern int k;` with `k` referenced.
+- Where every declaration says `__private_extern__`, the first-wins rule
+  stays, which lets a visibility attribute win over it: `__private_extern__ int a
+  __attribute__((visibility("default"))) = 1;` is hidden in clang, default here.
+- A default or protected visibility attribute after a `__private_extern__`
+  declaration is a conflicting redeclaration here, an error clang doesn't give
+  (`__private_extern__ int x; int x __attribute__((visibility("protected"))) = 1;`).
+- Code reaches a hidden undefined object through its GOT (`R_X86_64_REX_GOTPCRELX`),
+  with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
+- A `#pragma GCC visibility push` around a redeclaration after the definition
+  still sets the definition's visibility, as it does without
+  `__private_extern__`; clang ignores it (`__private_extern__ int f(void); int
+  f(void) { return 2; }` then a pragma'd `int f(void);` is default in clang,
+  protected here, hidden before this exception).
+- A function whose file-scope declarations are all inline, some saying
+  `__private_extern__`, has an external definition here (`__private_extern__
+  inline int f(void) {...}`), where clang's C99 inline rule counts only `extern`
+  and defines nothing; with a plain inline declaration too, the definition's
+  visibility follows the rule above.
+
+Units with `__private_extern__` leave the direct path, which doesn't know the
+keyword. The visibility driver fixtures (`c_check_visibility_driver_test.c`,
+`test-checker-driver --visibility-only`) compare the resulting defined and
+undefined symbols, and `-fPIC`'s accesses, against Clang's ELF output.
 
 Before C23, a direct call of an undeclared identifier creates the compatibility
 declaration `extern int name()` in that block's source scope (#623). Repeated

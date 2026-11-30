@@ -773,6 +773,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "ms_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "ms_struct", CHECK_ATTESTED_FIELD_AMBIENT },
     { "object_visibility", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "private_visibility", CHECK_ATTESTED_FIELD_AMBIENT },
     { "visibility_error", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "loop_diagnostic", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "naked_diagnostic", CHECK_ATTESTED_FIELD_CONSEQUENCE },

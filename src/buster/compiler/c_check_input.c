@@ -996,6 +996,21 @@ struct CheckInputWindowSummary
     uint32_t count;
 };
 
+// CheckInput.private_visibility's byte (#1447). __private_extern__ is no attribute but a declaration's storage class:
+// clang hides a definition's symbol by the defining declaration's (its own, or for a variable's declaration without a
+// storage class after any __private_extern__ one, inherited), whatever the attributes and pragmas say. The rest take
+// the checker's first-wins visibility of the attributes and pragmas (object_visibility folds __private_extern__ in),
+// which also counts a pragma over a redeclaration after the definition, where clang ignores it.
+// The visibility the attributes and pragmas alone give the object (0 for none, else ELF's STV_ value plus one).
+#define BUSTER_CHECK_PRIVATE_GIVEN 0x07u
+// A declaration of the object read so far said __private_extern__.
+#define BUSTER_CHECK_PRIVATE_SEEN 0x08u
+// Its declarations disagree about __private_extern__: one said it and another, before or after, didn't.
+#define BUSTER_CHECK_PRIVATE_MIXED 0x10u
+// The declaration that defines the object (its body's, its initialized one's, else its last tentative definition's) is
+// hidden by __private_extern__.
+#define BUSTER_CHECK_PRIVATE_HIDDEN 0x20u
+
 struct CheckInput
 {
     CheckGraph graph;
@@ -1017,6 +1032,10 @@ struct CheckInput
     CheckInputMsPragmas* ms_pragmas;
     uint8_t* ms_struct;
     uint8_t* object_visibility;
+    // Per object, as object_visibility, made by the unit's first __private_extern__ declaration (#1447): the
+    // BUSTER_CHECK_PRIVATE_* state that decides the visibility of a definition whose declarations disagree about it
+    // (check_input_visibility_private).
+    uint8_t* private_visibility;
     bool visibility_error;
     // Only a rejected loop-hint statement retains this cold diagnostic, with its completion and spelling apart.
     CheckInputLoopDiagnostic* loop_diagnostic;
@@ -14552,9 +14571,10 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
         check_input_attribute_after_kinds(reader, check_input_attributes_at(reader->output, token), reader->late_attribute_kinds + 2 * (uint64_t)reader->objects[token]);
     }
     // (The storage class is a rare column, read through BUSTER_CHECK_RARE, #628: a plain read at every declaration
-    // touched nearly every page of its 4 bytes a token, though few are written, 536 of sqlite3.c's faults, #1489.)
+    // touched nearly every page of its 4 bytes a token, though few are written, 536 of sqlite3.c's faults, #1489. After
+    // the unit's first __private_extern__ declaration, every declaration has its say in its entity's state, #1447.)
     if (reader->output->visibility_pragmas != NULL || (reader->declaration_storage != NULL && BUSTER_CHECK_RARE(reader, declaration_storage, token) == C_NAME_PRIVATE_EXTERN) ||
-        (check_sparse_wide_present(reader->output->attributes) && check_input_attributes_at(reader->output, token) != NULL))
+        reader->output->private_visibility != NULL || (check_sparse_wide_present(reader->output->attributes) && check_input_attributes_at(reader->output, token) != NULL))
     {
         check_input_visibility_declare(reader, token, point);
     }
