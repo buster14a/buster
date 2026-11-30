@@ -166,7 +166,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
         cc->id_function = tape_intern(idents, "__FUNCTION__", 12);
         cc->id_pretty_function = tape_intern(idents, "__PRETTY_FUNCTION__", 19);
         cc->id_main = tape_intern(idents, "main", 4);
-        ok = cc->id_va_list != 0 && cc->id_func != 0 && cc->id_function != 0 && cc->id_pretty_function != 0 && cc->id_main != 0;
+        cc->id_c11_alignof = tape_intern(idents, "_Alignof", 8);
+        ok = cc->id_va_list != 0 && cc->id_func != 0 && cc->id_function != 0 && cc->id_pretty_function != 0 && cc->id_main != 0 && cc->id_c11_alignof != 0;
         const uint32_t id_int128 = tape_intern(idents, "__int128_t", 10);
         const uint32_t id_uint128 = tape_intern(idents, "__uint128_t", 11);
         ok = ok && id_int128 != 0 && id_uint128 != 0;
@@ -1591,7 +1592,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                         // object = initializer.
                         cc->vtop += 1;
                         *cc->vtop = object;
-                        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_ASSIGN, .prec = 2, .token = TAPE_ASSIGN });
+                        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_ASSIGN, .prec = 2, .token = TAPE_ASSIGN, .flags = BUSTER_TAPE_OP_DECLARATION });
                     }
                     s->declaring = 1;
                     state = TAPE_EXPR_OPERAND;

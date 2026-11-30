@@ -37,6 +37,8 @@
 #define BUSTER_TAPE_OP_HIGH_ARM 0x80u  // a conditional's constant first arm whose upper 32 bits aren't zero (a negative one)
 #define BUSTER_TAPE_OP_COMMA 0x01u     // a parenthesis's frame or an expression's bottom: a comma operator at its level (#3820)
 #define BUSTER_TAPE_OP_MACRO 0x02u     // a parenthesis's frame: a macro's body wrote it (#3820)
+#define BUSTER_TAPE_OP_DECLARATION 0x01u // an assignment's frame: a statement expression's declaration initializes its
+                                         // object, which isn't an effect where nothing is evaluated (#3820)
 
 typedef enum TapeBuiltin
 {
@@ -283,6 +285,15 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
     return cls;
 }
 
+// An assignment, ++ or -- in an operand that isn't evaluated: -Wunevaluated-expression's (#3820).
+static inline void tape_cc_effect_check(TapeCC* cc)
+{
+    if (__builtin_expect(cc->unevaluated != 0, 0))
+    {
+        tape_cc_bail(cc, "an effect in an operand that isn't evaluated (-Wunevaluated-expression)");
+    }
+}
+
 // place op= value, for the operator `token` (TAPE_STAR to TAPE_PIPE). The place is vtop[-1], the value vtop[0];
 // the place stays as the result.
 static void tape_cc_compound(TapeCC* cc, uint32_t token)
@@ -352,10 +363,14 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
     cc->vtop = place;
 }
 
-// place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place. An effect (#3820). `before`
-// is what made the value (TapeCC.last), for its conversion's check.
-static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before)
+// place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place. An effect, unless a
+// declaration initializes its object (#3820). `before` is what made the value (TapeCC.last), for its conversion's check.
+static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t declaration)
 {
+    if (declaration == 0)
+    {
+        tape_cc_effect_check(cc);
+    }
     cc->last = BUSTER_TAPE_LAST_EFFECT | (uint32_t)(token == TAPE_ASSIGN) * (BUSTER_TAPE_LAST_ASSIGN | (before & BUSTER_TAPE_LAST_TRUTH));
     if (token != TAPE_ASSIGN)
     {
@@ -415,6 +430,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 // ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register. An effect (#3820).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
+    tape_cc_effect_check(cc);
     cc->last = BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const place = cc->vtop;
     const uint32_t cls = tape_cc_class(cc, place->type);
@@ -2286,7 +2302,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             break;
         }
         case TAPE_OP_ASSIGN:
-            tape_cc_assign(cc, op.token, before);
+            tape_cc_assign(cc, op.token, before, op.flags & BUSTER_TAPE_OP_DECLARATION);
             break;
         case TAPE_OP_UNARY:
             switch (op.token)
@@ -2614,6 +2630,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             }
             tape_cc_discard(cc, v);
             tape_cc_dead_leave(cc);
+            cc->unevaluated -= 1;
             *v = (TapeValue){ .type = BUSTER_TAPE_T_ULONG, .kind = TAPE_VALUE_IMM, .imm = (int64_t)value };
             break;
         }
@@ -3233,6 +3250,9 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             break;
         case TAPE_KW_SIZEOF:
         case TAPE_KW_ALIGNOF:
+        {
+            // (_Alignof's spelling, not __alignof__'s: of an expression it is -Wgnu-alignof-expression's, #3820.)
+            const bool c11_alignof = kind == TAPE_KW_ALIGNOF && cc->data[cc->pos] == cc->id_c11_alignof;
             cc->pos += 1;
             if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 1))
             {
@@ -3256,9 +3276,15 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             {
                 tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_SIZEOF, .prec = BUSTER_TAPE_PREC_UNARY, .token = (uint8_t)kind });
                 tape_cc_dead_enter(cc);
+                cc->unevaluated += 1;
+                if (c11_alignof)
+                {
+                    tape_cc_bail(cc, "_Alignof of an expression (-Wgnu-alignof-expression)");
+                }
                 state = TAPE_EXPR_OPERAND;
             }
             break;
+        }
         case TAPE_KW_OFFSETOF:
         {
             cc->pos += 1;
@@ -3281,6 +3307,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Generic");
             tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_GENERIC, .flags = BUSTER_TAPE_OP_GENERIC_CONTROL });
             tape_cc_dead_enter(cc);
+            cc->unevaluated += 1;
             state = TAPE_EXPR_OPERAND;
             break;
         case TAPE_KW_VA_ARG:
@@ -3482,6 +3509,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             tape_cc_discard(cc, v);
             cc->vtop -= 1;
             tape_cc_dead_leave(cc);
+            cc->unevaluated -= 1;
             op->flags = 0;
             op->a = type;
             op->c = UINT32_MAX;

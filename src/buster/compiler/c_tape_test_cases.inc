@@ -1,4 +1,14 @@
     {
+        .name = "operands that aren't evaluated",
+        .argument = 5,
+        .expected = INT64_C(29),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    return x + (long)sizeof(({ long y = x; y; })) + (long)__alignof__(x) + (long)sizeof(int[2]);\n"
+          "}\n",
+    },
+    {
         .name = "precedence",
         .argument = 17,
         .expected = INT64_C(195),

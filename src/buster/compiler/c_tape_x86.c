@@ -613,6 +613,8 @@ struct TapeCC
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
+                               // there is -Wunevaluated-expression's (#3820)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
@@ -646,6 +648,7 @@ struct TapeCC
     uint32_t id_constant_p;
     uint32_t id_trap;
     uint32_t id_main;
+    uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
     uint32_t id_memcpy;
     uint32_t id_memset;
     uint32_t attribute_ids[128];
