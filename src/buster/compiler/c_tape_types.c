@@ -2910,6 +2910,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
     TapeRecordFrame frames[BUSTER_TAPE_RECORD_FRAMES];
     TapeMember stage[BUSTER_TAPE_RECORD_STAGE];
 #if BUSTER_TAPE_DWARF
+    _Static_assert(BUSTER_TAPE_DWARF_NEST >= BUSTER_TAPE_RECORD_FRAMES, "a record's entry holds the entries of the types its body defines");
     uint64_t stage_places[BUSTER_TAPE_RECORD_STAGE];
 #endif
     uint32_t staged = 0;
@@ -2970,6 +2971,11 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 if (tag != 0)
                 {
                     tape_dwarf_tag_enum_set(cc->dwarf, tag, spec.sugar);
+                }
+                else if (depth != 0 && defined != 0)
+                {
+                    // Without a tag, in a member's declaration: its entry is that record's child.
+                    tape_dwarf_owned(cc->dwarf, frames[depth - 1u].type >> BUSTER_TAPE_TYPE_SHIFT, &cc->dwarf->enums[defined].owner);
                 }
 #endif
             }
@@ -3033,6 +3039,11 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     f->stage_base = staged;
 #if BUSTER_TAPE_DWARF
                     cc->dwarf->type_places[type >> BUSTER_TAPE_TYPE_SHIFT] = place;
+                    if (tag == 0 && depth != 0)
+                    {
+                        // Without a tag, in a member's declaration: its entry is that record's child.
+                        tape_dwarf_owned(cc->dwarf, frames[depth - 1u].type >> BUSTER_TAPE_TYPE_SHIFT, &cc->dwarf->owners[type >> BUSTER_TAPE_TYPE_SHIFT]);
+                    }
 #endif
                     f->align = 1;
                     f->is_union = (uint8_t)is_union;
@@ -3313,6 +3324,15 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         staged += 1;
                     }
                     declaring = tape_cc_accept(cc, TAPE_COMMA);
+#if BUSTER_TAPE_DWARF
+                    if (declaring)
+                    {
+                        // The next member's base as spelled is the declaration's: a bit-field's width may have read
+                        // a type name since the specifiers.
+                        cc->dwarf->spec_type = member_base;
+                        cc->dwarf->spec_dtype = spec.dtype;
+                    }
+#endif
                 }
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after a member declaration");
                 memset(&spec, 0, sizeof(spec));

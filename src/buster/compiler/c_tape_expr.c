@@ -2674,6 +2674,9 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
     {
         tape_cc_bail(cc, "a name inside a type name");
     }
+#if BUSTER_TAPE_DWARF
+    cc->dwarf->type_name_dtype = declarator.dtype;
+#endif
     return declarator.type;
 }
 
@@ -2977,6 +2980,9 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc)
         }
         else
         {
+#if BUSTER_TAPE_DWARF
+            tape_dwarf_cast(cc);
+#endif
             tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_CAST, .prec = BUSTER_TAPE_PREC_UNARY, .a = type });
         }
     }

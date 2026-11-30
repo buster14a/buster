@@ -108,7 +108,8 @@ enum
     TAPE_DW_SUBPROGRAM_CHILDLESS,
     TAPE_DW_SUBPROGRAM_VOID_CHILDLESS,
     TAPE_DW_STRUCT_BUILTIN,
-    TAPE_DW_MEMBER_BUILTIN
+    TAPE_DW_MEMBER_BUILTIN,
+    TAPE_DW_TYPEDEF_BUILTIN
 };
 
 // An entry's code where it turns out to have no children.
@@ -208,6 +209,8 @@ static const uint8_t tape_dwarf_abbreviations[] = {
     // A record and a member the compiler declares itself (__builtin_va_list's): name, byte_size; name, type, data_member_location
     TAPE_DW_STRUCT_BUILTIN, 0x13, 1, 0x03, 0x08, 0x0b, 0x0f, 0, 0,
     TAPE_DW_MEMBER_BUILTIN, 0x0d, 0, 0x03, 0x08, 0x49, 0x13, 0x38, 0x0f, 0, 0,
+    // A typedef's name declared on no line (__builtin_va_list, __int128_t, __uint128_t): name, type
+    TAPE_DW_TYPEDEF_BUILTIN, 0x16, 0, 0x03, 0x08, 0x49, 0x13, 0, 0,
     0,
 };
 
@@ -245,6 +248,8 @@ struct TapeDwarfEnum
     uint32_t count;
     uint32_t sugar;            // its dtype
     uint32_t used;             // an enumerator of it was named in an expression: its entry is written whoever names the type
+    uint32_t owner;            // the record whose member's declaration defined it without a tag (its type's index), or 0
+    uint32_t pad;
 };
 
 typedef struct TapeDwarfEnumerator TapeDwarfEnumerator;
@@ -260,8 +265,11 @@ typedef struct TapeDwarfFrame TapeDwarfFrame;
 struct TapeDwarfFrame
 {
     uint32_t dtype;
-    uint32_t next;             // the next of what it names to look at
+    uint32_t next;             // the next of what it names to look at; or BUSTER_TAPE_DWARF_FRAME_OWNER
 };
+
+// A frame's `next` once the type, a record's child, asked for its record's entry to be written (tape_dwarf_type_new).
+#define BUSTER_TAPE_DWARF_FRAME_OWNER UINT32_MAX
 
 #define BUSTER_TAPE_DWARF_ROWS_MAX (UINT64_C(1) << 28)
 #define BUSTER_TAPE_DWARF_TYPES_MAX (UINT64_C(1) << 28)
@@ -282,6 +290,8 @@ struct TapeDwarfFrame
 // the bodies set aside.
 #define BUSTER_TAPE_DWARF_PARAM_PLACES 256u
 #define BUSTER_TAPE_DWARF_NO_LINES ((UINT64_C(1) << 25) + 256u)
+// And how deep its records' bodies open inside one another.
+#define BUSTER_TAPE_DWARF_NEST 16u
 
 // A type's entry's state (TapeDwarf.handle_dies, .sugar_dies): 0 where nothing named it yet, its offset in the unit
 // once it is written, or with BUSTER_TAPE_DIE_WAITS the chain of the fields that wait for it (the newest one's offset
@@ -292,6 +302,9 @@ struct TapeDwarfFrame
 
 // A function's first row's place has this bit: the row after it is the body's first, whatever its line.
 #define BUSTER_TAPE_PLACE_PROLOGUE (UINT64_C(1) << 63)
+// A record's place has this one where a member's declaration of it defined a record or an enum without a tag: that
+// type's entry is the record's child, after the member's that names it first (TapeDwarf.owners).
+#define BUSTER_TAPE_PLACE_OWNS (UINT64_C(1) << 62)
 
 typedef struct TapeDwarf TapeDwarf;
 struct TapeDwarf
@@ -337,8 +350,12 @@ struct TapeDwarf
     uint32_t* ident_enums;     // by identifier: the enum it is an enumerator of, or 0
     uint32_t* inners;          // by type: an array's element or a function's result as spelled, or 0 for the handle's
     uint32_t* params;          // by parameter (TapeCC.params): the same
-    uint64_t* type_places;     // by type: where a record was defined
+    uint64_t* type_places;     // by type: where a record was defined, with BUSTER_TAPE_PLACE_OWNS
     uint64_t* member_places;   // by member (TapeCC.members)
+    uint32_t* owners;          // by type: the record whose member's declaration defined this record without a tag (its
+                               // type's index), or 0. Such a type's entry is that record's child, as clang's is: a
+                               // reader may take a record's members from its entry's whole subtree, an anonymous
+                               // member's among them (the RAD Debugger's converter does)
     TapeDwarfFrame* frames;    // the types being written, outermost first
     uint32_t* waiting;         // the records some field waits for
     uint32_t waiting_count;
@@ -351,6 +368,7 @@ struct TapeDwarf
     uint32_t declarator_base;
     uint32_t declarator_dtype;
     uint64_t declarator_place;
+    uint32_t type_name_dtype;  // the last type name read, as spelled (tape_cc_type_name)
     uint32_t enum_open;        // the enum whose enumerators are being read
 
     // Addresses. And the thread-local objects' offsets in the thread's block, fields in the entries themselves.
@@ -450,9 +468,10 @@ static inline uint32_t tape_dwarf_file(TapeDwarf* dw, uint32_t file)
 }
 
 // A place's file and line as an entry has them (where nothing is known both are 0: the unit's own file, no line).
+// A file is sixteen bits of a place: what is above them is a mark (BUSTER_TAPE_PLACE_OWNS), not the entry's.
 static inline uint8_t* tape_dwarf_declared(TapeDwarf* dw, uint8_t* p, uint64_t place)
 {
-    p = tape_dwarf_uleb(p, tape_dwarf_file(dw, (uint32_t)(place >> 32)));
+    p = tape_dwarf_uleb(p, tape_dwarf_file(dw, (uint16_t)(place >> 32)));
     return tape_dwarf_uleb(p, (uint32_t)place);
 }
 
@@ -962,6 +981,64 @@ static inline uint32_t tape_dwarf_member_type(const TapeCC* cc, const TapeMember
     return member->pad != 0 ? member->pad : (bits ? cc->types[member->type >> BUSTER_TAPE_TYPE_SHIFT].inner : member->type);
 }
 
+// The record a dtype's entry is a child of: the one whose member's declaration defined it, for a record or an enum
+// without a tag (the record's type's index); 0 for every other type, whose entry is the unit's child.
+static inline uint32_t tape_dwarf_owner(const TapeCC* cc, uint32_t dtype)
+{
+    const TapeDwarf* const dw = cc->dwarf;
+    uint32_t owner = 0;
+    if ((dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0)
+    {
+        const TapeSugar* const sugar = dw->sugars + (dtype & ~BUSTER_TAPE_DTYPE_SUGAR);
+        owner = sugar->kind == TAPE_SUGAR_ENUM ? dw->enums[sugar->target].owner : 0u;
+    }
+    else if ((dtype & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == 0)
+    {
+        const uint32_t base = dtype >> BUSTER_TAPE_TYPE_SHIFT;
+        const TapeType* const type = cc->types + base;
+        owner = (type->kind == TAPE_TYPE_STRUCT || type->kind == TAPE_TYPE_UNION) && type->tag == 0 ? dw->owners[base] : 0u;
+    }
+    return owner;
+}
+
+// A record or an enum without a tag was defined by a member's declaration of the record `owner`: that is noted for
+// the type (`slot` is its owner's), and for the record, whose entry is the one that looks at its members' types.
+static inline void tape_dwarf_owned(TapeDwarf* dw, uint32_t owner, uint32_t* slot)
+{
+    *slot = owner;
+    dw->type_places[owner] |= BUSTER_TAPE_PLACE_OWNS;
+}
+
+// What a member's declaration defined, where it defined a type: the record or the enum under the pointers, arrays,
+// functions and qualifiers its declarator and its specifiers put around it.
+static uint32_t tape_dwarf_member_root(const TapeCC* cc, uint32_t dtype)
+{
+    const TapeDwarf* const dw = cc->dwarf;
+    uint32_t root = dtype;
+    bool more = true;
+    while (more)
+    {
+        if ((root & BUSTER_TAPE_DTYPE_SUGAR) != 0)
+        {
+            const TapeSugar* const sugar = dw->sugars + (root & ~BUSTER_TAPE_DTYPE_SUGAR);
+            more = sugar->kind == TAPE_SUGAR_POINTER || sugar->kind == TAPE_SUGAR_QUALIFIED;
+            root = more ? sugar->target : root;
+        }
+        else if ((root & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) != 0)
+        {
+            root &= ~(BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST);
+        }
+        else
+        {
+            const uint32_t base = root >> BUSTER_TAPE_TYPE_SHIFT;
+            const TapeType* const type = cc->types + base;
+            more = type->kind == TAPE_TYPE_ARRAY || type->kind == TAPE_TYPE_VECTOR || type->kind == TAPE_TYPE_FUNCTION;
+            root = more ? (dw->inners[base] != 0 ? dw->inners[base] : type->inner) : root;
+        }
+    }
+    return root;
+}
+
 // How many types a dtype's entry names, and each of them. (An array's and a vector's second is their bound's type.)
 static uint32_t tape_dwarf_named_count(const TapeCC* cc, uint32_t dtype)
 {
@@ -1099,21 +1176,193 @@ static const struct
     [TAPE_BASIC_UINT128] = { "unsigned __int128", 0x07 },
 };
 
+// A dtype's entry starts at `offset` of the unit: the fields that waited for it get that, and its state is that.
+static void tape_dwarf_die_set(TapeDwarf* dw, uint32_t dtype, uint32_t offset)
+{
+    uint32_t* const die = tape_dwarf_die(dw, dtype);
+    uint32_t waiting = (*die & BUSTER_TAPE_DIE_WAITS) != 0 ? *die & BUSTER_TAPE_DIE_CHAIN : 0u;
+    // (Where the types filled, their bytes were written over, the chains' fields among them: the unit leaves.)
+    while (waiting != 0 && !dw->full)
+    {
+        uint32_t before;
+        memcpy(&before, dw->types + (waiting - 1u), 4);
+        memcpy(dw->types + (waiting - 1u), &offset, 4);
+        waiting = before;
+    }
+    *die = offset;
+}
+
+// An enum's entry and its enumerators'.
+static uint8_t* tape_dwarf_enum_write(TapeCC* cc, uint8_t* p, const TapeDwarfEnum* e)
+{
+    TapeDwarf* const dw = cc->dwarf;
+    const bool is_unsigned = !tape_class_in(tape_cc_class(cc, e->type), BUSTER_TAPE_CLASSES_SIGNED);
+    p[0] = (uint8_t)(e->tag != 0 ? TAPE_DW_ENUM : TAPE_DW_ENUM_ANONYMOUS);
+    p = e->tag != 0 ? tape_dwarf_name(cc, p + 1, e->tag) : p + 1;
+    p = tape_dwarf_reference(cc, p, e->type);
+    p[0] = (uint8_t)tape_cc_size(cc, e->type);
+    p = tape_dwarf_declared(dw, p + 1, e->place);
+    for (uint32_t i = 0; i < e->count; i += 1)
+    {
+        const TapeDwarfEnumerator* const enumerator = dw->enumerators + e->first + i;
+        p[0] = (uint8_t)(is_unsigned ? TAPE_DW_ENUMERATOR_UNSIGNED : TAPE_DW_ENUMERATOR);
+        p = tape_dwarf_name(cc, p + 1, enumerator->ident);
+        // (A value past 55 bits is written the long way: ten bytes.)
+        const bool small = enumerator->value > -(INT64_C(1) << 54) && enumerator->value < (INT64_C(1) << 54);
+        if (small)
+        {
+            p = is_unsigned ? tape_dwarf_uleb(p, (uint64_t)enumerator->value) : tape_dwarf_sleb(p, enumerator->value);
+        }
+        else
+        {
+            uint64_t left = (uint64_t)enumerator->value;
+            for (uint32_t k = 0; k < 9; k += 1)
+            {
+                p[k] = (uint8_t)(left | 0x80u);
+                left >>= 7;
+            }
+            p[9] = (uint8_t)(is_unsigned ? left : (enumerator->value < 0 ? 0x7fu : 0u));
+            p += 10;
+        }
+        if (__builtin_expect((uint64_t)(p - dw->types) > BUSTER_TAPE_DWARF_TYPES_MAX - BUSTER_TAPE_DWARF_MARGIN, 0))
+        {
+            dw->full = true;
+            p = dw->type;
+        }
+    }
+    p[0] = 0;
+    return p + 1;
+}
+
+// A complete record's entry, to its members.
+static uint8_t* tape_dwarf_record_head(TapeCC* cc, uint8_t* p, uint32_t base)
+{
+    TapeDwarf* const dw = cc->dwarf;
+    const TapeType* const type = cc->types + base;
+    const bool is_union = type->kind == TAPE_TYPE_UNION;
+    const uint32_t code = type->tag != 0 ? (is_union ? TAPE_DW_UNION : TAPE_DW_STRUCT) : (is_union ? TAPE_DW_UNION_ANONYMOUS : TAPE_DW_STRUCT_ANONYMOUS);
+    p[0] = (uint8_t)(type->count != 0 ? code : tape_dwarf_childless(code));
+    p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : p + 1;
+    p = tape_dwarf_uleb(p, type->size);
+    return tape_dwarf_declared(dw, p, dw->type_places[base]);
+}
+
+// A complete record's entry with its members'. A record or an enum that a member's declaration defined without a
+// tag is the record's child, after that member: its entry is written here, and its own such types' inside it (the
+// records open at once are a stack: a body's depth is the type reader's limit).
+static uint8_t* tape_dwarf_record_write(TapeCC* cc, uint8_t* p, uint32_t base)
+{
+    TapeDwarf* const dw = cc->dwarf;
+    struct
+    {
+        uint32_t base;
+        uint32_t next;         // the next of its members to write
+        bool owns;             // a member's declaration of it defined a type without a tag
+    } open[BUSTER_TAPE_DWARF_NEST];
+    uint32_t depth = 1;
+    open[0].base = base;
+    open[0].next = 0;
+    open[0].owns = (dw->type_places[base] & BUSTER_TAPE_PLACE_OWNS) != 0;
+    p = tape_dwarf_record_head(cc, p, base);
+    while (depth != 0)
+    {
+        const uint32_t record = open[depth - 1u].base;
+        const TapeType* const type = cc->types + record;
+        const uint32_t i = open[depth - 1u].next;
+        if (i < type->count)
+        {
+            const TapeMember* const member = cc->members + type->first + i;
+            const uint32_t named = tape_dwarf_member_type(cc, member);
+            const bool bits = (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->types[member->type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_BITFIELD;
+            open[depth - 1u].next = i + 1u;
+            if (member->name == 0)
+            {
+                p[0] = TAPE_DW_MEMBER_ANONYMOUS;
+                p = tape_dwarf_reference(cc, p + 1, named);
+                p = tape_dwarf_uleb(p, member->offset);
+            }
+            else
+            {
+                p[0] = (uint8_t)(bits ? TAPE_DW_MEMBER_BITS : TAPE_DW_MEMBER);
+                p = tape_dwarf_name(cc, p + 1, member->name);
+                p = tape_dwarf_declared(dw, p, dw->member_places[type->first + i]);
+                p = tape_dwarf_reference(cc, p, named);
+                if (bits)
+                {
+                    const TapeType* const field = cc->types + (member->type >> BUSTER_TAPE_TYPE_SHIFT);
+                    p = tape_dwarf_uleb(p, field->bit_width);
+                    p = tape_dwarf_uleb(p, (uint64_t)member->offset * 8u + field->bit_offset);
+                }
+                else
+                {
+                    p = tape_dwarf_uleb(p, member->offset);
+                }
+            }
+            if (__builtin_expect(open[depth - 1u].owns, 0))
+            {
+                // What the member's declaration defined, where this record's body defined it and this is the first
+                // member to name it, unless something made its entry the unit's child already (tape_dwarf_type_new).
+                const uint32_t root = tape_dwarf_member_root(cc, named);
+                const uint32_t state = tape_dwarf_die_state(dw, root);
+                if ((state == 0 || (state & BUSTER_TAPE_DIE_WAITS) != 0) && tape_dwarf_owner(cc, root) == record)
+                {
+                    const uint32_t offset = dw->head_size + (uint32_t)(p - dw->types);
+                    if ((root & BUSTER_TAPE_DTYPE_SUGAR) != 0)
+                    {
+                        tape_dwarf_die_set(dw, root, offset);
+                        p = tape_dwarf_enum_write(cc, p, dw->enums + dw->sugars[root & ~BUSTER_TAPE_DTYPE_SUGAR].target);
+                    }
+                    else if (depth < BUSTER_TAPE_DWARF_NEST && (cc->types[root >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) != 0)
+                    {
+                        tape_dwarf_die_set(dw, root, offset);
+                        p = tape_dwarf_record_head(cc, p, root >> BUSTER_TAPE_TYPE_SHIFT);
+                        open[depth].base = root >> BUSTER_TAPE_TYPE_SHIFT;
+                        open[depth].next = 0;
+                        open[depth].owns = (dw->type_places[root >> BUSTER_TAPE_TYPE_SHIFT] & BUSTER_TAPE_PLACE_OWNS) != 0;
+                        depth += 1;
+                    }
+                }
+            }
+        }
+        else
+        {
+            p[0] = 0;
+            p += type->count != 0;
+            depth -= 1;
+        }
+        if (__builtin_expect((uint64_t)(p - dw->types) > BUSTER_TAPE_DWARF_TYPES_MAX - BUSTER_TAPE_DWARF_MARGIN, 0))
+        {
+            dw->full = true;
+            p = dw->type;
+        }
+    }
+    return p;
+}
+
 // `dtype`'s entry written at the types' end: everything it names is written, or is a record that waits.
 static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
 {
     TapeDwarf* const dw = cc->dwarf;
     uint8_t* p = dw->type;
-    const uint32_t offset = dw->head_size + (uint32_t)(p - dw->types);
+    uint32_t offset = dw->head_size + (uint32_t)(p - dw->types);
     if ((dtype & BUSTER_TAPE_DTYPE_SUGAR) != 0)
     {
         const TapeSugar* const sugar = dw->sugars + (dtype & ~BUSTER_TAPE_DTYPE_SUGAR);
         switch (sugar->kind)
         {
             case TAPE_SUGAR_TYPEDEF:
-                p[0] = (uint8_t)(sugar->target != BUSTER_TAPE_T_VOID ? TAPE_DW_TYPEDEF : TAPE_DW_TYPEDEF_VOID);
-                p = tape_dwarf_name(cc, p + 1, sugar->name);
-                p = tape_dwarf_declared(dw, p, sugar->place);
+                if (sugar->place == 0 && sugar->target != BUSTER_TAPE_T_VOID)
+                {
+                    // (Declared on no line: one of the compiler's own, or a body's without debug information.)
+                    p[0] = TAPE_DW_TYPEDEF_BUILTIN;
+                    p = tape_dwarf_name(cc, p + 1, sugar->name);
+                }
+                else
+                {
+                    p[0] = (uint8_t)(sugar->target != BUSTER_TAPE_T_VOID ? TAPE_DW_TYPEDEF : TAPE_DW_TYPEDEF_VOID);
+                    p = tape_dwarf_name(cc, p + 1, sugar->name);
+                    p = tape_dwarf_declared(dw, p, sugar->place);
+                }
                 p = sugar->target != BUSTER_TAPE_T_VOID ? tape_dwarf_reference(cc, p, sugar->target) : p;
                 break;
             case TAPE_SUGAR_POINTER:
@@ -1121,71 +1370,35 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                 break;
             case TAPE_SUGAR_QUALIFIED:
             {
-                // One entry a qualifier, each naming the next: the last is this dtype's, the ones before it nobody's.
+                // One entry a qualifier, each naming the next, restrict first and const last (const is the outermost, as
+                // clang nests them): the last is this dtype's, the ones before it nobody's.
                 uint32_t left = sugar->qualifiers;
-                uint32_t inner_offset = 0;
                 bool first = true;
                 while (left != 0)
                 {
-                    const uint32_t qualifier = left & (0u - left);
+                    const uint32_t qualifier = UINT32_C(0x80000000) >> _lzcnt_u32(left);
                     left &= ~qualifier;
                     const uint32_t here = dw->head_size + (uint32_t)(p - dw->types);
                     if (first)
                     {
                         p = tape_dwarf_one(cc, p, qualifier == BUSTER_TAPE_QUALIFIER_CONST ? TAPE_DW_CONST : qualifier == BUSTER_TAPE_QUALIFIER_VOLATILE ? TAPE_DW_VOLATILE : TAPE_DW_RESTRICT,
                                            qualifier == BUSTER_TAPE_QUALIFIER_CONST ? TAPE_DW_CONST_VOID : TAPE_DW_VOLATILE_VOID, sugar->target);
-                        inner_offset = here;
                         first = false;
                     }
                     else
                     {
                         p[0] = (uint8_t)(qualifier == BUSTER_TAPE_QUALIFIER_CONST ? TAPE_DW_CONST : qualifier == BUSTER_TAPE_QUALIFIER_VOLATILE ? TAPE_DW_VOLATILE : TAPE_DW_RESTRICT);
-                        memcpy(p + 1, &inner_offset, 4);
+                        memcpy(p + 1, &offset, 4);
                         p += 5;
-                        inner_offset = here;
                     }
+                    // The dtype's entry is the outermost qualifier's.
+                    offset = here;
                 }
-                // The dtype's entry is the outermost qualifier's.
-                *tape_dwarf_die(dw, dtype) = inner_offset;
-                dw->type = p;
-                return;
-            }
-            default:
-            {
-                const TapeDwarfEnum* const e = dw->enums + sugar->target;
-                const bool is_unsigned = !tape_class_in(tape_cc_class(cc, e->type), BUSTER_TAPE_CLASSES_SIGNED);
-                p[0] = (uint8_t)(e->tag != 0 ? TAPE_DW_ENUM : TAPE_DW_ENUM_ANONYMOUS);
-                p = e->tag != 0 ? tape_dwarf_name(cc, p + 1, e->tag) : p + 1;
-                p = tape_dwarf_reference(cc, p, e->type);
-                p[0] = (uint8_t)tape_cc_size(cc, e->type);
-                p = tape_dwarf_declared(dw, p + 1, e->place);
-                for (uint32_t i = 0; i < e->count; i += 1)
-                {
-                    const TapeDwarfEnumerator* const enumerator = dw->enumerators + e->first + i;
-                    p[0] = (uint8_t)(is_unsigned ? TAPE_DW_ENUMERATOR_UNSIGNED : TAPE_DW_ENUMERATOR);
-                    p = tape_dwarf_name(cc, p + 1, enumerator->ident);
-                    // (A value past 55 bits is written the long way: ten bytes.)
-                    const bool small = enumerator->value > -(INT64_C(1) << 54) && enumerator->value < (INT64_C(1) << 54);
-                    if (small)
-                    {
-                        p = is_unsigned ? tape_dwarf_uleb(p, (uint64_t)enumerator->value) : tape_dwarf_sleb(p, enumerator->value);
-                    }
-                    else
-                    {
-                        uint64_t left = (uint64_t)enumerator->value;
-                        for (uint32_t k = 0; k < 9; k += 1)
-                        {
-                            p[k] = (uint8_t)(left | 0x80u);
-                            left >>= 7;
-                        }
-                        p[9] = (uint8_t)(is_unsigned ? left : (enumerator->value < 0 ? 0x7fu : 0u));
-                        p += 10;
-                    }
-                }
-                p[0] = 0;
-                p += 1;
                 break;
             }
+            default:
+                p = tape_dwarf_enum_write(cc, p, dw->enums + sugar->target);
+                break;
         }
     }
     else if ((dtype & BUSTER_TAPE_TYPE_DEPTH) != 0)
@@ -1236,47 +1449,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                 }
                 else
                 {
-                    const uint32_t code = type->tag != 0 ? (is_union ? TAPE_DW_UNION : TAPE_DW_STRUCT) : (is_union ? TAPE_DW_UNION_ANONYMOUS : TAPE_DW_STRUCT_ANONYMOUS);
-                    p[0] = (uint8_t)(type->count != 0 ? code : tape_dwarf_childless(code));
-                    p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : p + 1;
-                    p = tape_dwarf_uleb(p, type->size);
-                    p = tape_dwarf_declared(dw, p, dw->type_places[base]);
-                    for (uint32_t i = 0; i < type->count; i += 1)
-                    {
-                        const TapeMember* const member = cc->members + type->first + i;
-                        const uint32_t named = tape_dwarf_member_type(cc, member);
-                        const bool bits = (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->types[member->type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_BITFIELD;
-                        if (member->name == 0)
-                        {
-                            p[0] = TAPE_DW_MEMBER_ANONYMOUS;
-                            p = tape_dwarf_reference(cc, p + 1, named);
-                            p = tape_dwarf_uleb(p, member->offset);
-                        }
-                        else
-                        {
-                            p[0] = (uint8_t)(bits ? TAPE_DW_MEMBER_BITS : TAPE_DW_MEMBER);
-                            p = tape_dwarf_name(cc, p + 1, member->name);
-                            p = tape_dwarf_declared(dw, p, dw->member_places[type->first + i]);
-                            p = tape_dwarf_reference(cc, p, named);
-                            if (bits)
-                            {
-                                const TapeType* const field = cc->types + (member->type >> BUSTER_TAPE_TYPE_SHIFT);
-                                p = tape_dwarf_uleb(p, field->bit_width);
-                                p = tape_dwarf_uleb(p, (uint64_t)member->offset * 8u + field->bit_offset);
-                            }
-                            else
-                            {
-                                p = tape_dwarf_uleb(p, member->offset);
-                            }
-                        }
-                        if (__builtin_expect((uint64_t)(p - dw->types) > BUSTER_TAPE_DWARF_TYPES_MAX - BUSTER_TAPE_DWARF_MARGIN, 0))
-                        {
-                            dw->full = true;
-                            p = dw->type;
-                        }
-                    }
-                    p[0] = 0;
-                    p += type->count != 0;
+                    p = tape_dwarf_record_write(cc, p, base);
                 }
                 break;
             }
@@ -1351,21 +1524,19 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
         dw->full = true;
         dw->type = dw->types;
     }
-    // The fields that waited for it.
-    uint32_t* const die = tape_dwarf_die(dw, dtype);
-    uint32_t waiting = (*die & BUSTER_TAPE_DIE_WAITS) != 0 ? *die & BUSTER_TAPE_DIE_CHAIN : 0u;
-    while (waiting != 0)
-    {
-        uint32_t before;
-        memcpy(&before, dw->types + (waiting - 1u), 4);
-        memcpy(dw->types + (waiting - 1u), &offset, 4);
-        waiting = before;
-    }
-    *die = offset;
+    // The fields that waited for it. (An entry its record's entry holds has its state already: this one's is its
+    // record's, or the one a record's child got written as the unit's.)
+    tape_dwarf_die_set(dw, dtype, offset);
 }
 
 // `dtype`'s entry and everything it names that has none yet, the named ones first. A record being written or not
 // complete isn't waited for: the fields that name it are its chain.
+//
+// A type that is a record's child (tape_dwarf_owner) is not written when what it names is: its record's entry,
+// which is being written, will hold it, and the fields that name it meanwhile are its chain. Where nothing is
+// writing that record's entry, that one is written now, this one in it. And where the record's entry can't hold it
+// (the record was written before anything named this type, an enum no member has; or the record's body is still
+// open) its entry is the unit's child.
 static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32_t dtype)
 {
     TapeDwarf* const dw = cc->dwarf;
@@ -1381,6 +1552,7 @@ static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32
         TapeDwarfFrame* const frame = frames + (depth - 1u);
         const uint32_t count = tape_dwarf_named_count(cc, frame->dtype);
         bool descended = false;
+        // (A frame that asked for its record's entry has BUSTER_TAPE_DWARF_FRAME_OWNER for its next: past any count.)
         while (frame->next < count && !descended)
         {
             const uint32_t named = tape_dwarf_named(cc, frame->dtype, frame->next);
@@ -1409,8 +1581,36 @@ static __attribute__((noinline)) uint32_t tape_dwarf_type_new(TapeCC* cc, uint32
         }
         if (!descended)
         {
-            tape_dwarf_type_write(cc, frame->dtype);
-            depth -= 1;
+            // (Written already: a pointer or an array reached again under itself, through a record that waited; or
+            // a record's child, in its record's entry.)
+            const uint32_t own = tape_dwarf_die_state(dw, frame->dtype);
+            bool write = own == 0 || (own & BUSTER_TAPE_DIE_WAITS) != 0;
+            bool done = true;
+            const uint32_t owner = write ? tape_dwarf_owner(cc, frame->dtype) : 0u;
+            if (owner != 0)
+            {
+                const uint32_t owner_dtype = owner << BUSTER_TAPE_TYPE_SHIFT;
+                const uint32_t owner_state = tape_dwarf_die_state(dw, owner_dtype);
+                const bool owner_written = owner_state != 0 && (owner_state & BUSTER_TAPE_DIE_WAITS) == 0;
+                if ((owner_state & BUSTER_TAPE_DIE_OPEN) != 0)
+                {
+                    write = false;
+                }
+                else if (!owner_written && frame->next != BUSTER_TAPE_DWARF_FRAME_OWNER && (cc->types[owner].flags & BUSTER_TAPE_TYPE_COMPLETE) != 0 && depth < BUSTER_TAPE_DWARF_FRAMES_MAX)
+                {
+                    frame->next = BUSTER_TAPE_DWARF_FRAME_OWNER;
+                    frames[depth] = (TapeDwarfFrame){ .dtype = owner_dtype };
+                    depth += 1;
+                    *tape_dwarf_die(dw, owner_dtype) |= BUSTER_TAPE_DIE_WAITS | BUSTER_TAPE_DIE_OPEN;
+                    write = false;
+                    done = false;
+                }
+            }
+            if (write)
+            {
+                tape_dwarf_type_write(cc, frame->dtype);
+            }
+            depth -= done;
         }
     }
     return tape_dwarf_die_state(dw, dtype);
@@ -1429,6 +1629,18 @@ static inline uint32_t tape_dwarf_type(TapeCC* cc, uint32_t dtype)
         }
     }
     return offset;
+}
+
+// A cast names a type (the last type name read): its entry is written, as clang keeps the type of a cast it makes
+// code for or evaluates in an initializer, so that a debugger knows a type the unit only casts to. (Not one in an
+// operand that is not evaluated, sizeof's; a constant expression is read as dead code too, and is evaluated.)
+static inline void tape_dwarf_cast(TapeCC* cc)
+{
+    TapeDwarf* const dw = cc->dwarf;
+    if (!dw->silent && (cc->dead == 0 || cc->constant != 0))
+    {
+        (void)tape_dwarf_type(cc, dw->type_name_dtype);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1701,6 +1913,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->params = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->param_capacity * 4u);
         dw->type_places = (uint64_t*)tape_arena_span(arena, (uint64_t)cc->type_capacity * 8u);
         dw->member_places = (uint64_t*)tape_arena_span(arena, (uint64_t)cc->member_capacity * 8u);
+        dw->owners = (uint32_t*)tape_arena_span(arena, (uint64_t)cc->type_capacity * 4u);
         dw->frames = (TapeDwarfFrame*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_FRAMES_MAX * sizeof(TapeDwarfFrame));
         dw->waiting = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_WAITING_MAX * 4u);
         dw->addresses = (TapeDebugAddress*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_ADDRESSES_MAX * sizeof(TapeDebugAddress));
@@ -1716,7 +1929,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         cc->replay_files = (uint16_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 2u);
         ok = dw->rows != NULL && dw->row_places != NULL && dw->row_addresses != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_rows != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
              dw->sugar_slots_other != NULL && dw->enums != NULL && dw->enumerators != NULL && dw->tag_enums != NULL && dw->tag_enum_bits != NULL && dw->ident_enums != NULL && dw->inners != NULL && dw->params != NULL &&
-             dw->type_places != NULL && dw->member_places != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->thread_offsets != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
+             dw->type_places != NULL && dw->member_places != NULL && dw->owners != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->thread_offsets != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
              dw->sym_dtypes != NULL && dw->no_lines != NULL && dw->no_files != NULL && dw->file_numbers != NULL && dw->file_order != NULL && cc->replay_lines != NULL &&
              cc->replay_files != NULL;
     }
