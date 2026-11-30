@@ -17413,16 +17413,18 @@ static bool pp_print_spellings(const Preprocessor* pp, const uint32_t* directory
 // is a backslash, whitespace (every byte up to ' ' counts here) and a line break, so a backslash may start one only
 // when a blank follows it, or nothing in its 64 bytes (the masked load's zeros past the spelling count as blanks, and
 // so does a backslash in the last lane); a backslash before anything else, as in an escape sequence, may not.
+// A question mark can start a trigraph only in a spelling that holds at least three bytes.
 static bool pp_print_unspliced(const uint8_t* const* spellings, const uint32_t* lengths, uint64_t others, bool trigraphs)
 {
-    const __mmask64 questions = trigraphs ? ~0ull : 0;
     uint64_t possible = 0;
-    for (uint64_t bits = others; bits != 0; bits &= bits - 1)
+    for (uint64_t bits = others; possible == 0 && bits != 0; bits &= bits - 1)
     {
         const uint32_t k = (uint32_t)__builtin_ctzll(bits);
-        for (uint32_t b = 0; b < lengths[k]; b += 64)
+        const uint32_t length = lengths[k];
+        const __mmask64 questions = trigraphs && length >= 3 ? ~0ull : 0;
+        for (uint32_t b = 0; possible == 0 && b < length; b += 64)
         {
-            const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, lengths[k] - b < 64 ? lengths[k] - b : 64), spellings[k] + b);
+            const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, length - b < 64 ? length - b : 64), spellings[k] + b);
             const uint64_t blanks = _mm512_cmple_epu8_mask(bytes, _mm512_set1_epi8(' '));
             possible |= (_mm512_cmpeq_epi8_mask(bytes, _mm512_set1_epi8('\\')) & ((blanks >> 1) | (1ull << 63))) |
                         _mm512_mask_cmpeq_epi8_mask(questions, bytes, _mm512_set1_epi8('?'));
@@ -17484,7 +17486,7 @@ BUSTER_INLINE bool pp_print_vector_mode(Preprocessor* pp, FILE* stream, const bo
     const uint32_t count = pp->output.count;
     const uint8_t* records = pp->table->records;
     const InternSpan* spans = pp->table->spans;
-    // With trigraphs, any '?' in a fast spelling sends its chunk to the general loop, as a possible line splice does.
+    // The copies flag possible splices and trigraphs for pp_print_unspliced to check.
     const bool trigraphs = (pp->refine_flags & C_TOKENIZER_TRIGRAPHS) != 0;
     // By a byte's low 6 bits (vpermb): '\\' for those of '\\', '?' for those of '?' with trigraphs, and else a byte whose
     // low 6 bits differ, which no byte with those bits equals; so a byte equals its lookup if it is one of those. The
