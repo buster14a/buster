@@ -30,9 +30,11 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
 ## Compiling with it
 
 The path is opt-in: `--tape`, or `BUSTER_TAPE` set to anything but `0`, sends
-a plain `-c` there first. A unit it leaves goes on to the direct path and,
-behind that, the full pipeline, so the option never changes whether a unit
-compiles.
+a plain `-c` there first. A unit it reads and leaves goes to the full
+pipeline, so the option never changes whether a unit compiles. It does not go
+through the direct path on the way: of the 164 of musl's units this path left
+when that was measured, the direct path took 4, and its attempt cost each of
+them a third of a millisecond.
 
 ```sh
 ./build/compiler -c --tape file.c -o file.o
@@ -44,8 +46,10 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. **The path prints no warnings yet**, and it accepts
 some programs the full pipeline rejects; it is not a default for that reason.
-`-MD` and its kin leave for the direct path; `-g`, and any `-W` option but
-`-w`, send a unit to the full pipeline before this path is tried.
+With `-MD` and its kin, a dependency rule's records being something this path
+doesn't write, it does not read the unit and the direct path tries it first;
+`-g`, and any `-W` option but `-w`, send a unit to the full pipeline before
+this path is tried.
 
 The RAD Debugger's five Linux unity units compile by the path
 ([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
@@ -63,7 +67,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 ./build/compiler test-tape
 ```
 
-- **Programs.** 69 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 72 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -150,6 +154,16 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   to a function, and a rule about records aligned past 16 bytes, to which a
   vector is a record, once took every RAD Debugger unit from the path
   without a test failing.
+  Three are what musl's last small units needed: a record or an enum
+  defined where a type name is read (the bit casts of its `libm.h`,
+  `((union { float _f; u32 _i; }){ f })._i`, `sizeof` of a struct with a
+  tag used afterwards, an enum in a cast, a struct in a compound literal);
+  compound literals of scalar types (their values, their addresses, one
+  assigned to, a pointer's, a `long double`'s, an enum's defined in the
+  literal's own type name, a statement expression's `int v = { x }`); and
+  a function's name in parentheses (`int (getc_unlocked)(FILE* f)`, written
+  so where a macro of that name takes arguments), with a parenthesized
+  array and pointers to functions beside it, which must stay what they are.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -178,7 +192,15 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** 54 units the path must leave (a syntax error, an
+- **The driver's order.** Where the test runs in the compiler itself, three
+  command lines by the driver, each in a child of the test's, on a unit both
+  fast paths leave (an asm statement that is no template of this path's
+  table): with `--tape` this path's log of reasons gets a line and the direct
+  path's none, and the object is the full pipeline's; without `--tape` the
+  direct path's log gets the line; with `--tape -MD` both get one, this
+  path's naming the dependency rule, and the rule's file is written. Four
+  faults in that order: three fail it, and the fourth does not build.
+- **Refusals.** 59 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -212,7 +234,14 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   arguments is at a multiple of its alignment, from a stack pointer the
   caller aligned for it. (Twelve faults planted in those checks each fail a
   case; [the cross-check](#against-the-checkers-programs) found the
-  shapes.) Two are what a skipped group's scan once missed where a block
+  shapes.) Five are the edges of type names that define and of scalars'
+  compound literals: a designator in a scalar's (clang's error), a second
+  element (clang's warning), a storage class after a record defined in a
+  type name, a record defined in a parameter's type, and one defined after a
+  qualifier (the defining reader is taken where the type name starts with
+  the record's or the enum's keyword). (Fifteen faults planted in that code:
+  fourteen fail a case, and the other only goes around the one-specifier
+  shortcut.) Two are what a skipped group's scan once missed where a block
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
