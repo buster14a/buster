@@ -780,6 +780,8 @@ struct CheckInputReport
     // From an original expression read before recovering its member delimiter. Its lookup, literal and bound errors
     // are independent of any record closer appended by check_repair_make.
     bool member_operand;
+    // A rejected definition's body is still checked after its declaration fails redeclaration checks.
+    bool keeps_body;
     // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
     // the high half; else 0.
     uint32_t bit_widths;
@@ -14483,6 +14485,11 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                                               CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
             const uint32_t before = reader->output->report_count;
             check_input_redeclaration_report(reader, token, previous, judged, repeatable, parameter_conflict, true, message);
+            if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION &&
+                check_sparse_present(reader->output->body_declarations))
+            {
+                reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
+            }
             if (prototype_warning && reader->output->report_count == before + 1)
             {
                 reader->output->reports[before].completion = point;
@@ -14626,6 +14633,11 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 const CheckInputMessage message = kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind && compatible == TYPE_ANSWER_NO && !library_redeclaration ?
                                                   CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
                 check_input_redeclaration_report(reader, token, previous, judged, true, parameter_conflict, !thread_local_checked && !thread_local_alone, message);
+                if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION && (mismatch || redefined) &&
+                    check_sparse_present(reader->output->body_declarations))
+                {
+                    reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
+                }
                 if (prototype_warning && reader->output->report_count == before + 1)
                 {
                     reader->output->reports[before].completion = point;
