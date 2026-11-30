@@ -226,7 +226,8 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
     // An array whose initializer is parenthesized may be a compound literal's (GNU's, check_input_initializer_finish).
     const bool parenthesized = parser->tokens.kinds[begin] == PARSE_KIND_L_PAREN && type_kind_is_array(type_kind(reader->types, type_strip_aligned(reader->types, type)));
     // (A variable whose type tags register its initializer's value, #1447, c_check_type_safety_input.c, finishes too.)
-    if (valid && !string_refused && initialize && (incomplete || parenthesized || check_const_eligible(reader->types, type) || check_input_auto_type(reader->types, type) ||
+    // (A deduced declaration's: its placeholder's marker is a real type too, `restrict int`, #1844.)
+    if (valid && !string_refused && initialize && (incomplete || parenthesized || check_const_eligible(reader->types, type) ||
                   (BUSTER_CHECK_RARE(reader, declaration_flags, declaration) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0 ||
                   (reader->type_tag_attributes && check_type_tags_pending(reader->output, declaration) != NULL)))
     {
@@ -459,6 +460,24 @@ static bool check_input_auto_nullability(CheckInputReader* reader, const CheckIn
     return invalid_declaration;
 }
 
+// The __auto_type keyword (`gnu`) or C23's auto among a deduced declaration's specifiers, where clang points the errors of
+// its type: the type's own start (#1844). The specifiers come first, so the first such keyword from the declaration
+// group's first token is theirs; the group's token where none is found.
+static uint32_t check_input_auto_type_keyword(CheckInputReader* reader, uint32_t declaration, bool gnu)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t group = check_input_memo_get(reader, reader->declaration_specifiers, declaration);
+    uint32_t keyword = group < parser->tokens.count ? group : declaration;
+    bool found = false;
+    for (uint32_t token = keyword; !found && token < declaration; token += 1)
+    {
+        const uint32_t name = parser->tokens.names[token];
+        found = gnu ? name == C_NAME_AUTO_TYPE : name == C_NAME_AUTO;
+        keyword = found ? token : keyword;
+    }
+    return keyword;
+}
+
 // An __auto_type declaration's type, once the walk has read its initializer (whose uses' declarations it captured:
 // inference_end), as clang deduces it: the initializer's, converted as an lvalue's (its qualifiers dropped, but not
 // _Atomic) and decayed, with the specifiers' const and volatile. A use of the variable in its initializer is an error
@@ -486,9 +505,9 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     const bool evaluated = self == BUSTER_CHECK_NONE && check_input_evaluate_cached_at(reader, begin, end, &value, &failed);
     // The specifiers' _Atomic and restrict, the deduced type's (#1844, check_input_auto_type_qualifiers; their declarators'
     // deductions, check_input_c23_auto_deduce, apply them). Atomic pointees have their own recovered diagnostic below,
-    // and an _Atomic of an atomic value reports clang's incompatible initializer there.
-    // Refused by name: other qualified declarators, and a restrict of a value that is no pointer to an object, whose
-    // `restrict int` the placeholder can't be told from.
+    // and an _Atomic of an atomic value reports clang's incompatible initializer there. A restrict qualifies whatever it
+    // meets, `restrict int` too, as clang's deduction does, but a pointer to a function: clang's error, below.
+    // Refused by name: _Atomic's other qualified declarators.
     // The placeholder itself, or under a declarator's pointers and arrays.
     TypeId marker = type_strip_aligned(types, placeholder);
     bool pointers = true;
@@ -505,9 +524,7 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     const bool restricted = (qualifiers & BUSTER_TYPE_RESTRICT) != 0;
     const TypeId adjusted = evaluated ? type_strip_aligned(types, type_adjust_parameter(types, value.type)) : 0;
     const uint8_t adjusted_kind = adjusted != 0 ? type_kind(types, adjusted) : BUSTER_TYPE_KIND_NONE;
-    const bool object_pointer = adjusted_kind == BUSTER_TYPE_KIND_POINTER && type_kind(types, types->types.base[type_index(adjusted)]) != BUSTER_TYPE_KIND_FUNCTION;
-    const bool refused = (atomic || restricted) && evaluated &&
-                         (declarator || (atomic && adjusted_kind == BUSTER_TYPE_KIND_ATOMIC) || (restricted && !object_pointer));
+    const bool refused = atomic && evaluated && (declarator || adjusted_kind == BUSTER_TYPE_KIND_ATOMIC);
     const bool atomic_pointer = gnu && atomic && declarator && pointers;
     const CheckNoderefType* noderef = evaluated ? check_input_noderef_value(reader, value.type, reader->constant_noderef) : NULL;
     TypeId result = 0;
@@ -668,12 +685,33 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     {
         TypeId deduced_base = 0;
         TypeId raw_base = 0;
-        TypeId deduced = deduced_declarator ? check_input_type_result(reader, check_input_c23_auto_deduce(reader, placeholder, value.type, &deduced_base, &raw_base)) :
+        TypeId restricted_function = 0;
+        TypeId deduced = deduced_declarator ? check_input_type_result(reader, check_input_c23_auto_deduce(reader, placeholder, value.type, &deduced_base, &raw_base,
+                                                                                                          &restricted_function)) :
                                               check_input_type_result(reader, type_strip_aligned(types, type_adjust_parameter(types, value.type)));
         if (deduced == 0 && !reader->output->resource && reader->output->report_count == 0)
         {
             // A declarator shape its initializer doesn't fit, at clang's name for it.
             check_input_report(reader, declaration, CHECK_INPUT_DECLARATION);
+        }
+        if (deduced != 0 && restricted_function != 0)
+        {
+            // The specifiers' restrict of a pointer to a function (#1844): clang's error at the placeholder's keyword, for
+            // each declarator, its function type as the initializer spells it, which then drops the restrict and goes on
+            // with the declaration valid, its uses not quiet (the deduction dropped it).
+            const uint32_t before = reader->output->report_count;
+            check_input_report(reader, check_input_auto_type_keyword(reader, declaration, gnu), CHECK_INPUT_RESTRICT_FUNCTION_POINTEE);
+            if (reader->output->report_count > before)
+            {
+                reader->output->reports[before].type = restricted_function;
+                reader->output->reports[before].type_spelling = check_input_auto_initializer_spelling(reader, begin, end);
+                // Each declarator's, at the one keyword (CheckInputReport.repeated), after its initializer's diagnostics.
+                reader->output->reports[before].repeated = true;
+                reader->output->reports[before].completion = end;
+            }
+            check_input_lane_refuse(reader, reader->lane, "a dropped restrict's error recovers in source order");
+            const bool recovered = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
+            deduced = recovered ? deduced : 0;
         }
         CheckInputAttributes* attributes = check_input_attributes_at(reader->output, declaration);
         const bool nullability_invalid = gnu && deduced != 0 && attributes != NULL &&
@@ -690,14 +728,7 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
                 // At the declaration's auto, where clang points its two deductions' error: "'__auto_type' deduced as 'int *'
                 // in declaration of 'c' and deduced as 'int' in declaration of 'd'", each type as its initializer spells it
                 // (#1844); once a group, as clang's loop over its declarators breaks there.
-                // clang's place is the type's own start: the __auto_type or auto keyword among the specifiers.
-                uint32_t keyword = group < parser->tokens.count ? group : declaration;
-                for (uint32_t token = keyword; token < first; token += 1)
-                {
-                    const uint32_t name = parser->tokens.names[token];
-                    const bool found = gnu ? name == C_NAME_AUTO_TYPE : name == C_NAME_AUTO;
-                    keyword = found && keyword == group ? token : keyword;
-                }
+                const uint32_t keyword = check_input_auto_type_keyword(reader, first, gnu);
                 const uint32_t before = reader->output->report_count;
                 check_input_report(reader, keyword, gnu ? CHECK_INPUT_AUTO_TYPE_MISMATCH : CHECK_INPUT_AUTO_DEDUCED_MISMATCH);
                 if (reader->output->report_count > before)
@@ -712,6 +743,14 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
                     report->value = (uint64_t)type_unqualified(deduced_base) | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32;
                     report->subject = first + 1;
                     report->detail = declaration;
+                    // After the initializer's diagnostics, as clang's FinalizeDeclaratorGroup gives it, and after a
+                    // declarator's restrict error at the same keyword (CheckInputReport.repeated), as clang gives both.
+                    report->completion = end;
+                    for (uint32_t r = 0; r < reader->output->recovered_count; r += 1)
+                    {
+                        report->repeated |= reader->output->recovered_reports[r].token == keyword &&
+                                            reader->output->recovered_reports[r].message == CHECK_INPUT_RESTRICT_FUNCTION_POINTEE;
+                    }
                 }
                 check_input_rare_claim(reader, &reader->declaration_deduced_first[group]);
                 reader->declaration_deduced_first[group] = BUSTER_CHECK_NONE;
@@ -736,7 +775,8 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
         const uint32_t required = attributes != 0 ? attributes->required_alignment_log2 : 0;
         if (deduced != 0 && !type_is_complete(types, deduced))
         {
-            check_input_report(reader, declaration, CHECK_INPUT_INCOMPLETE_OBJECT);
+            // Its deduced type (`restrict void`), not the placeholder's marker the declaration still has (#1844).
+            check_input_report_typed(reader, declaration, CHECK_INPUT_INCOMPLETE_OBJECT, deduced, BUSTER_CHECK_NONE, 0);
         }
         else if (deduced != 0 && !nullability_invalid && required != 0 && required - 1 < type_alignment_log2(types, deduced))
         {
@@ -1112,7 +1152,9 @@ static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t de
     // An array of unknown size whose initializer is no list, recovered (below): it keeps its type and no initializer.
     bool listless = false;
     bool auto_rejected = false;
-    if (valid && (check_input_auto_type(reader->types, type) || (BUSTER_CHECK_RARE(reader, declaration_flags, declaration) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0))
+    // A deduced declaration's (check_input_declaration flags each): its placeholder's marker is a real type too, the type of
+    // `__auto_type restrict c = 1;` and of a typedef of it (#1844), which a declaration without a placeholder may have.
+    if (valid && (BUSTER_CHECK_RARE(reader, declaration_flags, declaration) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0)
     {
         type = check_input_auto_type_finish(reader, declaration, begin, end, type, &auto_rejected);
         valid = type != 0 && check_input_cleanup_deduced(reader, declaration, type);

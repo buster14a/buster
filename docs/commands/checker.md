@@ -1486,7 +1486,13 @@ diagnostic counts come from the runtime `catalog.tsv`, with one row per dialect.
 The same catalog checks `_Atomic __auto_type` pointer initializers: exact
 placeholder and source-type spellings, nested and qualified pointers, typedefs,
 macro notes, comma declarators, recovered invalid uses, later errors and warning
-order. `test-checker-driver --auto-qualifiers-only` runs these sources alone.
+order. `restrict-deduced.c`, `restrict-function.c`, `restrict-order.c` and
+`restrict-auto.c` check
+`restrict` deductions (#1844): clang's `restrict int` and its kin through
+declarators, comma groups and file scope, typeof and typedefs of them with type
+attributes, the function-pointer error at each declarator's keyword with its
+order beside the "deduced as" error and the initializer's warnings, and C23's
+`auto restrict`. `test-checker-driver --auto-qualifiers-only` runs these sources alone.
 Their requested lane settings include the existing source-order fallback for
 invalid-binding recovery.
 

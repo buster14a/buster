@@ -528,6 +528,11 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
         const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, BUSTER_CHECK_NONE, scratch);
         result = type.length == 0 ? NULL : check_warning_text(scratch, "restrict requires a pointer or reference (%.*s is invalid)", (int)type.length, type.pointer);
     }
+    else if (report->message == CHECK_INPUT_RESTRICT_FUNCTION_POINTEE && report->type != 0)
+    {
+        const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, report->type, report->type_spelling);
+        result = type.length == 0 ? NULL : check_warning_text(scratch, "pointer to function type %.*s may not be 'restrict' qualified", (int)type.length, type.pointer);
+    }
     else if (report->message == CHECK_INPUT_GENERIC_NO_MATCH && report->type != 0)
     {
         const String8 type = check_driver_warning_type(parser, pp, input, types, spell, scratch, report->type, report->type_spelling);

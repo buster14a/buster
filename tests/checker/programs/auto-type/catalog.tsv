@@ -16,3 +16,6 @@ auto-type-static-structures	auto-type-static-structures.c	-	auto-type-static-str
 # which take the earlier declarations' types (a long, a pointer's, a typedef's, a restrict pointer's) rather than
 # deduce theirs.
 auto-type-variably-modified-merged	auto-type-variably-modified-merged.c	-	auto-type-variably-modified-merged
+# __auto_type's restrict of values that are no pointers (#1844), clang's `restrict int` and its kin, at file scope, static
+# and in a block, through a pointer declarator, and typeof and a typedef of such a type with a vector's attribute.
+auto-type-restrict	auto-type-restrict.c	-	auto-type-restrict

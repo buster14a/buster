@@ -1332,7 +1332,7 @@ static TypeId check_constant_specifiers(CheckConstantInput* input, uint32_t* cur
         const uint8_t kind = parser->tokens.kinds[token];
         if (attributes != 0)
         {
-            base = check_input_attribute_type(reader, &attributes->parsed, base, false, false);
+            base = check_input_attribute_type(reader, &attributes->parsed, base, false, false, false);
             frame->noderef = check_input_noderef_attributes(reader, &attributes->parsed, frame->noderef);
             frame->noderef_pending |= check_input_noderef_new_attributes(&attributes->parsed, 0);
             valid = base != 0 && check_constant_type_attribute(frame, links, link_count, capacity, attributes);
