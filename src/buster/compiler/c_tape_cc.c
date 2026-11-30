@@ -25,6 +25,7 @@
 #define BUSTER_C_TAPE_CC_C
 
 #include "buster/compiler/c_tape_expr.c"
+#include "buster/compiler/c_tape_asm.c"
 
 #define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
@@ -462,6 +463,7 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
     {
         const uint32_t label = (uint32_t)(tape_cc_label(cc, cc->data[cc->pos + 1u]) - cc->labels);
         cc->pos += 2;
+        cc->label_addresses = true;
         const TapeValue address = { .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_ADDR_GLOBAL, .sym = cc->compiled->section_syms[TAPE_SECTION_TEXT] };
         const uint32_t relocs_before = cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + cc->compiled->reloc_counts[target->section];
         tape_cc_init_store(cc, target, type, offset, &address);
@@ -880,6 +882,24 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         symbol->flags |= BUSTER_TAPE_SYM_HIDDEN;
     }
+    if ((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0)
+    {
+        symbol->protected_visibility = 1;
+    }
+    const uint32_t alias = attributes->alias != 0 ? attributes->alias : spec->attributes.alias;
+    if (alias != 0)
+    {
+        // Another name of a symbol the unit defines: the object's writer finds that one by its name, at the unit's end.
+        if (compiled->alias_count >= compiled->alias_capacity)
+        {
+            tape_cc_bail(cc, "more aliases than the path keeps");
+        }
+        else
+        {
+            compiled->aliases[compiled->alias_count] = (TapeReloc){ .offset = sym, .addend = (int32_t)alias };
+            compiled->alias_count += 1;
+        }
+    }
     if (attributes->asm_name != 0)
     {
         symbol->name = attributes->asm_name;
@@ -1192,6 +1212,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                 }
                 const int32_t at = -cc->locals;
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at });
+                if (declarator.attributes.asm_name != 0)
+                {
+                    tape_cc_asm_local(cc, name, at, declarator.attributes.asm_name);
+                }
                 if (initialized)
                 {
                     TapeInitTarget target = { .is_static = false, .base = at };
@@ -1969,6 +1993,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->va_save = 0;
     cc->label_count = 0;
     cc->label_ref_count = 0;
+    cc->computed_gotos = false;
+    cc->label_addresses = false;
+    cc->asm_local_count = 0;
     cc->case_count = 0;
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
@@ -2198,6 +2225,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 {
                     // A computed goto (GNU): the address in a register, and a jump through it.
                     cc->pos += 1;
+                    cc->computed_gotos = true;
                     tape_cc_expr(cc, 0);
                     if (cc->bail == NULL)
                     {
@@ -2297,7 +2325,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 ended = true;
                 break;
             case TAPE_KW_ASM:
-                tape_cc_bail(cc, "inline assembly");
+                tape_cc_asm_statement(cc);
+                tape_cc_expect(cc, TAPE_SEMI, "expected ; after an asm statement");
+                ended = true;
                 break;
             case TAPE_EOF:
                 tape_cc_bail(cc, "the unit ends inside a function");
@@ -2336,6 +2366,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         {
             tape_cc_bail(cc, "a goto to a label the function doesn't define");
         }
+    }
+    if (cc->computed_gotos && !cc->label_addresses)
+    {
+        // (clang's error: an indirect goto in a function with no address-of-label expression.)
+        tape_cc_bail(cc, "a computed goto in a function that takes no label's address");
     }
     for (uint32_t i = 0; i < cc->label_ref_count && cc->bail == NULL; i += 1)
     {

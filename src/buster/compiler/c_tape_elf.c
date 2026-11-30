@@ -66,7 +66,8 @@ struct TapeObjSym
     uint32_t align;            // a tentative object's alignment
     uint8_t section;           // TapeSection
     uint8_t flags;             // BUSTER_TAPE_SYM_*
-    uint16_t pad;
+    uint8_t protected_visibility; // 1: STV_PROTECTED (BUSTER_TAPE_SYM_HIDDEN comes first)
+    uint8_t pad;
 };
 
 _Static_assert(sizeof(TapeObjSym) == 32u, "an object symbol is half a cache line");
@@ -110,6 +111,10 @@ struct TapeCompiled
     uint32_t function_count;
     uint32_t function_capacity;
 
+    TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names)}
+    uint32_t alias_count;
+    uint32_t alias_capacity;
+
     uint8_t* scratch;          // BUSTER_TAPE_SCRATCH_MAX bytes after .text's span
     uint8_t* names;            // NUL-terminated names no identifier spells
     uint32_t names_used;
@@ -128,6 +133,7 @@ struct TapeCompiled
 #define BUSTER_TAPE_RELOCS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_FUNCTIONS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_NAMES_MAX (UINT32_C(1) << 26)
+#define BUSTER_TAPE_ALIASES_MAX (UINT32_C(1) << 14)
 // Where code that must not reach the object is written (an operand of sizeof, a constant's dead arm): right after
 // .text's span, so that its offsets from .text's start still fit 32 bits.
 #define BUSTER_TAPE_SCRATCH_MAX (UINT64_C(1) << 24)
@@ -168,7 +174,9 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
     compiled->names = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_NAMES_MAX);
     compiled->names_capacity = BUSTER_TAPE_NAMES_MAX;
     compiled->names_used = 1;
-    ok = ok && compiled->syms != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL;
+    compiled->aliases = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc));
+    compiled->alias_capacity = BUSTER_TAPE_ALIASES_MAX;
+    ok = ok && compiled->syms != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL && compiled->aliases != NULL;
     if (ok)
     {
         // The sections' own symbols, which the relocations of literals and of functions' addresses name.
@@ -439,6 +447,35 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
 
+    // An alias is where the symbol it names is, with its size and its kind. The name is the object's (an asm label's
+    // where the symbol has one), and the symbol must be one the unit defines.
+    for (uint32_t i = 0; i < compiled->alias_count; i += 1)
+    {
+        TapeObjSym* const alias = syms + compiled->aliases[i].offset;
+        const char* const wanted = (const char*)compiled->names + (uint32_t)compiled->aliases[i].addend;
+        const TapeObjSym* target = NULL;
+        for (uint32_t k = 1; k < sym_count && target == NULL; k += 1)
+        {
+            const TapeObjSym* const sym = syms + k;
+            if ((sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym != alias)
+            {
+                const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->idents, sym->ident) : "";
+                target = strcmp(name, wanted) == 0 ? sym : NULL;
+            }
+        }
+        if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+        {
+            compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
+        }
+        else
+        {
+            alias->value = target->value;
+            alias->size = target->size;
+            alias->section = target->section;
+            alias->flags = (uint8_t)((alias->flags & ~(BUSTER_TAPE_SYM_TENTATIVE | BUSTER_TAPE_SYM_FUNCTION)) | BUSTER_TAPE_SYM_DEFINED | (target->flags & BUSTER_TAPE_SYM_FUNCTION));
+        }
+    }
+
     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
     // defines or uses. `number` is each symbol's place in the file.
     uint32_t* const number = (uint32_t*)tape_arena_span(arena, (uint64_t)sym_count * 4u);
@@ -496,7 +533,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
                     }
                     const uint8_t bind = local ? STB_LOCAL : ((sym->flags & BUSTER_TAPE_SYM_WEAK) != 0 ? STB_WEAK : STB_GLOBAL);
                     out->st_info = (uint8_t)((bind << 4) | type);
-                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : STV_DEFAULT;
+                    out->st_other = (sym->flags & BUSTER_TAPE_SYM_HIDDEN) != 0 ? STV_HIDDEN : sym->protected_visibility != 0 ? STV_PROTECTED : STV_DEFAULT;
                     out->st_shndx = defined ? tape_elf_of_section[sym->section] : SHN_UNDEF;
                     out->st_value = defined ? sym->value : 0;
                     out->st_size = defined ? sym->size : 0;

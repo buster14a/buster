@@ -376,6 +376,17 @@ struct TapeLabelRef
     uint32_t label;
 };
 
+// A local declared with a register's name (asm("r10")), for an asm statement's "r" operand that names it.
+typedef struct TapeAsmLocal TapeAsmLocal;
+struct TapeAsmLocal
+{
+    uint32_t ident;
+    int32_t disp;
+    uint32_t reg;
+};
+
+#define BUSTER_TAPE_ASM_LOCALS 8u
+
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
@@ -450,6 +461,10 @@ struct TapeCC
     TapeLabelRef* label_refs;
     uint32_t label_ref_count;
     uint32_t label_ref_capacity;
+    TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
+    uint32_t asm_local_count;
+    bool computed_gotos;       // the function has a `goto *`,
+    bool label_addresses;      // and a `&&name`
 
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
