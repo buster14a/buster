@@ -25,6 +25,7 @@
 #define BUSTER_C_TAPE_CC_C
 
 #include "buster/compiler/c_tape_expr.c"
+#include "buster/compiler/c_tape_asm.c"
 
 #define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
@@ -880,6 +881,25 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
     {
         symbol->flags |= BUSTER_TAPE_SYM_HIDDEN;
     }
+    if ((flags & BUSTER_TAPE_ATTR_PROTECTED) != 0)
+    {
+        symbol->protected_visibility = 1;
+    }
+    if (attributes->alias != 0)
+    {
+        // Another name of a symbol the unit has declared (and defines by its end: the object's writer checks).
+        const uint32_t target = cc->globals[attributes->alias];
+        if (target == 0 || target == sym || compiled->alias_count >= compiled->alias_capacity)
+        {
+            tape_cc_bail(cc, "an alias of a name the unit hasn't declared");
+        }
+        else
+        {
+            compiled->aliases[compiled->alias_count] = (TapeReloc){ .offset = sym, .sym = target };
+            compiled->alias_count += 1;
+            compiled->syms[target].flags |= BUSTER_TAPE_SYM_REFERENCED;
+        }
+    }
     if (attributes->asm_name != 0)
     {
         symbol->name = attributes->asm_name;
@@ -1192,6 +1212,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                 }
                 const int32_t at = -cc->locals;
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at });
+                if (declarator.attributes.asm_name != 0)
+                {
+                    tape_cc_asm_local(cc, name, at, declarator.attributes.asm_name);
+                }
                 if (initialized)
                 {
                     TapeInitTarget target = { .is_static = false, .base = at };
@@ -1969,6 +1993,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->va_save = 0;
     cc->label_count = 0;
     cc->label_ref_count = 0;
+    cc->asm_local_count = 0;
     cc->case_count = 0;
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
@@ -2297,7 +2322,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 ended = true;
                 break;
             case TAPE_KW_ASM:
-                tape_cc_bail(cc, "inline assembly");
+                tape_cc_asm_statement(cc);
+                tape_cc_expect(cc, TAPE_SEMI, "expected ; after an asm statement");
+                ended = true;
                 break;
             case TAPE_EOF:
                 tape_cc_bail(cc, "the unit ends inside a function");
