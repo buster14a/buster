@@ -1940,7 +1940,7 @@ jobs:
               exit 1
           fi
 
-      - name: Qualify the pinned build-scenario observer
+      - name: Qualify pinned build scenarios and receipt controls
         if: ${{ !cancelled() }}
         run: bash tools/ci/build-scenarios.sh qualify
 

@@ -1884,14 +1884,37 @@ The correctness inventory also uses the compiler to check runtime fixture
 behavior, including added cases, wrong expectations and missing inputs.
 
 `tools/ci/build-scenarios.sh stage NEW_DIRECTORY` stages the exact reviewed
-[version 1 harness](https://github.com/buster14a/buster-performance/tree/2a0981217bc0f05181eb6ae95b791e7fed7efee0/docs/measurements/build-scenarios-2040).
-The hosted policy job qualifies its Ninja observer. The harness's
+[version 2 harness](https://github.com/buster14a/buster-performance/tree/ae8d331e8a2cbc3e6cd8f512b736d981d08d358b/docs/measurements/build-scenarios-2040).
+The hosted policy job qualifies its Ninja observer and all nine scenarios
+against a small real CMake/Ninja graph, including stale-output rejection and
+failure restoration. These functional checks run on standard hosted runners.
+The harness's
 `profile author` command lists the trusted author-request cases. The
 `profile nightly` command includes those cases plus the shared header
 and checker roots, the generated input, the bake option and the link-only
 input. Prepare each paired block from exact source commits before
 requesting the Benchpress lock. The harness guide gives the commands,
 core allocation, cache modes and evidence fields.
+
+The version 2 preparation seal covers the source inventories, modes and link
+targets as well as file contents, source/tree identities and the observer.
+`bash "$harness/run.sh" verify PREPARED_DIRECTORY` rejects altered input or
+an existing build tree before a block starts. Generated-input qualification
+reorders existing functions and requires a changed executable, zero compiles,
+one relink and one bake. The observer distinguishes the dry run's potentially
+partial regenerated plan from executed work and records visible compiler
+invocations, including tools compiled and linked in a single command.
+
+After building the [performance readers](../performance/readers.md), use
+`build/performance/build-work report MANIFEST.bmf.json` for offline comparison.
+It verifies every resource's size/hash and both sides' identities, work counts,
+output digests, cache observations, no-op/clean-reference/restoration controls
+and budget before reporting absolute values, signed deltas and full rebuilt
+object identities. A complete single pair stays `inconclusive`; failed,
+interrupted, corrupt or incomplete evidence is `invalid_incomplete`. Its
+lock-occupation receipt separately reports harness elapsed time and the
+explicitly excluded final envelope refresh and caller release. No compiler
+build timing or hardware qualification is inferred from synthetic fixtures.
 
 The existing nightly suite retains its complete inventory. The scenario
 profiles can run through the documented Benchpress command. Automatic
