@@ -236,6 +236,28 @@ an-enum-base-with-a-declarator	an-enum-base-with-a-declarator.c	2	7	1	-	-	an enu
 an-enum-base-with-a-declarator-demoted	an-enum-base-with-a-declarator.c	6	3	1	-	-Wno-error=elaborated-enum-base -Werror=underlying-cv-qualifier-ignored	an enum base with a declarator demoted
 an-enum-base-with-a-declarator-ignored	an-enum-base-with-a-declarator.c	0	1	1	-	-Wno-elaborated-enum-base -w	an enum base with a declarator ignored
 an-enum-base-with-a-declarator-under-w	an-enum-base-with-a-declarator.c	0	7	1	-	-w	an enum base with a declarator under -w
+# An unresolved name suppresses only its own extern initializer's warning (#1447).
+extern-initializer-missing-name	extern-initializer-missing-name.c	4	7	1	-	-	extern initializers with unresolved names and independent controls
+extern-initializer-missing-name-gnu23	extern-initializer-missing-name.c	4	7	1	-	-std=gnu23	extern initializers with unresolved names and independent controls in GNU23
+# Logical precedence is checked before constant folding and after both operands are built (#1447).
+logical-op-parentheses	logical-op-parentheses.c	16	0	19	-	-Wall	unparenthesized logical operands with constants and source controls
+logical-op-parentheses-gnu23	logical-op-parentheses.c	16	0	19	-	-std=gnu23 -Wparentheses	logical operands under the parent warning group in GNU23
+logical-op-parentheses-default	logical-op-parentheses.c	5	0	6	-	-	logical precedence is off by default and constant logical warnings remain
+logical-op-parentheses-disabled	logical-op-parentheses.c	5	0	6	-	-Wall -Wno-logical-op-parentheses	logical precedence is independently suppressible
+logical-op-parentheses-recovery	logical-op-parentheses-recovery.c	2	3	2	-	-	logical precedence through source pragmas and expression recovery
+# Incomplete result and argument diagnostics preserve source types and their first tag declaration (#1447).
+incomplete-function-result	incomplete-function-result.c	0	1	1	-	-	incomplete result in a definition with complete parameters
+incomplete-function-result-gnu23	incomplete-function-result-and-parameter.c	0	2	2	-	-std=gnu23	incomplete result before an incomplete parameter in GNU23
+incomplete-call-arguments	incomplete-call-arguments.c	0	12	11	-	-Wall -Wextra	incomplete fixed and variadic argument types
+incomplete-call-arguments-gnu23	incomplete-call-arguments.c	0	12	11	-	-std=gnu23 -Wall -Wextra	incomplete fixed and variadic argument types in GNU23
+incomplete-fixed-argument-admission	incomplete-call-admission.c	0	1	1	-	-	incomplete fixed argument through object compilation
+incomplete-variadic-argument-admission	incomplete-variadic-admission.c	0	1	1	-	-std=gnu23	incomplete variadic argument through object compilation in GNU23
+complete-function-types	complete-function-types.c	0	0	0	-	-	complete by-value types and pointers to incomplete types
+# Unbound direct callees use ordinary lookup in C23 and implicit declarations in earlier modes (#1447).
+typeof-missing-callees-gnu23	typeof-missing-callees.c	0	9	0	-	-std=gnu23	undeclared callees in file and block type queries
+typeof-missing-callees-gnu17	typeof-missing-callees.c	0	8	0	-	-	implicit function declarations and undeclared values in GNU17 queries
+typeof-missing-candidate-gnu23	typeof-callee-recovery.c	0	3	1	-	-std=gnu23	typo correction and later errors in GNU23
+typeof-declared-callees	typeof-declared-callees.c	0	0	0	-	-std=gnu23	declared calls in unevaluated type queries
 # An object left an array of unknown bound by its tentative definitions (#2238): clang's
 # -Wtentative-definition-array once per object, at its last tentative definition, in the order of its first one,
 # before the unit's unused warnings; none for a defined or completed one, an extern one, or under the pragma.

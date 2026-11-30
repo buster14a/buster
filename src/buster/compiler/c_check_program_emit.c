@@ -617,6 +617,10 @@ struct CheckEmitGrowth
 // if-conversion and before LICM, off by default: on the 9700X it takes none of speedtest1's or Lua's cycles beyond code
 // placement's, for 11.1% to 11.4% more of sqlite3.c's --tier1 compile than the default.
 #define BUSTER_CHECK_TIER1_PASS_NUMBERING 32768u
+// #2610's call-save rows and owed loads carried along edges (tier1_emit_cfg_carry, Tier1EmitOptions.carry), off by
+// default: on the 9700X it takes 0.71% of speedtest1's instructions and 0.5% to 1.8% of Lua's scripts' but none of their
+// cycles beyond code placement's, for 0.44% more of sqlite3.c's --tier1 compile's instructions (docs/tier1-allocation.md).
+#define BUSTER_CHECK_TIER1_PASS_CARRY 65536u
 #define BUSTER_CHECK_TIER1_PASSES_DEFAULT                                                                                                                              \
     (BUSTER_CHECK_TIER1_PASS_SCCP | BUSTER_CHECK_TIER1_PASS_DCE | BUSTER_CHECK_TIER1_PASS_CFG | BUSTER_CHECK_TIER1_PASS_MERGE | BUSTER_CHECK_TIER1_PASS_VECTORS | \
      BUSTER_CHECK_TIER1_PASS_TABLES | BUSTER_CHECK_TIER1_PASS_VECTORIZE | BUSTER_CHECK_TIER1_PASS_HOIST)
@@ -626,7 +630,8 @@ struct CheckEmitGrowth
 #define BUSTER_CHECK_TIER1_PASS_STORE_MOTION 8192u
 #define BUSTER_CHECK_TIER1_PASSES_ALL                                                                                                                                  \
     (BUSTER_CHECK_TIER1_PASSES_DEFAULT | BUSTER_CHECK_TIER1_PASS_LICM | BUSTER_CHECK_TIER1_PASS_SROA | BUSTER_CHECK_TIER1_PASS_UNROLL | \
-     BUSTER_CHECK_TIER1_PASS_MEMORY | BUSTER_CHECK_TIER1_PASS_STORE_MOTION | BUSTER_CHECK_TIER1_PASS_HOIST | BUSTER_CHECK_TIER1_PASS_NUMBERING)
+     BUSTER_CHECK_TIER1_PASS_MEMORY | BUSTER_CHECK_TIER1_PASS_STORE_MOTION | BUSTER_CHECK_TIER1_PASS_HOIST | BUSTER_CHECK_TIER1_PASS_NUMBERING |       \
+     BUSTER_CHECK_TIER1_PASS_CARRY)
 // The loop vectorizer's counts (--tier1-report), IrVectorizeResult's: the innermost loops examined, those vectorized,
 // by their widest vector (16, 32 and 64 bytes), their reductions and run-time overlap tests, then the refused loops by
 // IrVectorizeRefusal.
@@ -669,7 +674,7 @@ struct CheckTier1Lane
     uint8_t schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139), which the emission sets for each body: its own
     // pipeline and the summaries it builds for the unit's callers (c_check_tier1_inline.c) run the same passes.
-    uint16_t passes;
+    uint32_t passes;
     // Whether an optional pass needs the source locals' storage identity before promotion.
     bool preserve_local_storage;
     // The lowering whose jump tables the emitting body's switches load (#3298, check_tier1_switch_tables), which the
@@ -1111,7 +1116,7 @@ struct CheckProgramLanes
     // --tier1-schedule's variant (BUSTER_CHECK_TIER1_SCHEDULE_*, #172's measurement): none by default.
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139's measurement): 0, the default pipeline, by default.
-    uint16_t tier1_passes;
+    uint32_t tier1_passes;
     CheckTier1Report tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;

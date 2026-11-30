@@ -442,6 +442,7 @@ typedef enum CheckInputMessage
     // diagnostic after the field recovers. Only this member's uses are poisoned; its siblings remain checked.
     CHECK_INPUT_BIT_FIELD,
     CHECK_INPUT_FUNCTION_MEMBER,
+    CHECK_INPUT_INCOMPLETE_RESULT,
 } CheckInputMessage;
 
 typedef enum CheckInputBitField
@@ -1248,6 +1249,8 @@ struct CheckInput
     uint32_t availability_text_count;
     uint32_t availability_text_capacity;
     CheckWarningEvents warning_events;
+    // Source-shaped && operands of ||, verified against the checked graph before warning publication.
+    CheckWarningEvents logical_parentheses;
     // Directive-only warnings survive parser recovery independently of expression facts.
     CheckWarningEvents pragma_warnings;
     CheckConstValues const_values;
@@ -2636,6 +2639,8 @@ struct CheckInputReader
     uint8_t constant_names;
     uint32_t constant_named;
     uint32_t constant_missing;
+    // Uncorrected name reports, indexed by token on the first failed constant lookup.
+    uint32_t* undeclared_report_counts;
     // Where the next constant reading records its failure's evidence (#1447, CheckConstantFailure), which that reading
     // takes and clears as it does constant_names: a declarator's constant reports its error in clang's words
     // (check_input_constant_failure_report).
@@ -3405,11 +3410,8 @@ static uint32_t check_driver_parameter_source(const Parser* parser, const CheckI
 static uint32_t check_driver_parameter_place(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index);
 static uint32_t check_driver_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t token);
 
-// The typedef that parameter `index` of a direct call's callee, named at `name`, is declared with (#1100): clang prints
-// the argument's conversion to it as the parameter's type, `'N *' (aka 'struct N *')`. The callee's visible
-// declaration's own parameter list gives it, as the driver's conversion notes find it (check_driver_parameter_source);
-// 0 where the callee isn't a function's name or its declaration lists no such parameter.
-static uint32_t check_input_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t name, uint32_t index)
+// The written parameter of a named callee, from its visible declaration or function-pointer typedef.
+static uint32_t check_input_parameter_token(const Parser* parser, const CheckInput* input, uint32_t name, uint32_t index)
 {
     const uint32_t function = name < parser->tokens.count && name < input->token_count && parser->tokens.kinds[name] == PARSE_KIND_IDENTIFIER &&
                               input->declarations != 0 ? input->declarations[name] : BUSTER_CHECK_NONE;
@@ -3420,13 +3422,12 @@ static uint32_t check_input_parameter_spelling(const Parser* parser, const Check
     // A pointer to a function its object's typedef spells (`F *gp` of `typedef void F(N *)`) has that typedef's list.
     const uint32_t spelled = parameter >= input->token_count && kind == C_BINDING_OBJECT ? check_input_typedef_spelling(input, parser, function) : 0;
     parameter = spelled != 0 ? check_driver_parameter_source(parser, input, spelled, index) : parameter;
-    return parameter < input->token_count ? check_driver_parameter_spelling(parser, input, parameter) : 0;
+    return parameter;
 }
 
-// The same for a member's declarator (`void (*m)(N *)`), its own list's.
-static uint32_t check_input_declarator_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t declarator, uint32_t index)
+static uint32_t check_input_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t name, uint32_t index)
 {
-    const uint32_t parameter = check_driver_parameter_source(parser, input, declarator, index);
+    const uint32_t parameter = check_input_parameter_token(parser, input, name, index);
     return parameter < input->token_count ? check_driver_parameter_spelling(parser, input, parameter) : 0;
 }
 
@@ -3434,10 +3435,9 @@ static uint32_t check_input_declarator_parameter_spelling(const Parser* parser, 
 static uint32_t check_semantic_member_of(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t node);
 static uint32_t check_semantic_member_token(const Parser* parser, const CheckInput* input, const TypeTable* types, uint32_t member);
 
-// The typedef of argument `argument`'s parameter in the call node `call` (#1100): its callee's name's
-// (check_input_parameter_spelling), through a function pointer's dereferences, or a member's declarator's.
-static uint32_t check_input_call_parameter_spelling(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
-                                                    uint32_t call, uint32_t argument)
+// The written parameter of a checked callee, through its function pointer dereferences or member declarator.
+static uint32_t check_input_call_parameter_token(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                 uint32_t call, uint32_t argument)
 {
     const CheckGraph* graph = &input->graph;
     uint32_t callee = call < graph->count ? graph->operand0[call] : BUSTER_CHECK_NONE;
@@ -3449,8 +3449,15 @@ static uint32_t check_input_call_parameter_spelling(const Parser* parser, const 
     const bool member = callee < graph->count && (graph->ops[callee] == CHECK_OP_MEMBER || graph->ops[callee] == CHECK_OP_ARROW);
     const uint32_t selected = member ? check_semantic_member_of(parser, input, stream, types, callee) : 0;
     const uint32_t declarator = selected != 0 ? check_semantic_member_token(parser, input, types, selected) : BUSTER_CHECK_NONE;
-    return named ? check_input_parameter_spelling(parser, input, graph->tokens[callee], argument) :
-           declarator < input->token_count ? check_input_declarator_parameter_spelling(parser, input, declarator, argument) : 0;
+    return named ? check_input_parameter_token(parser, input, graph->tokens[callee], argument) :
+           declarator < input->token_count ? check_driver_parameter_source(parser, input, declarator, argument) : BUSTER_CHECK_NONE;
+}
+
+static uint32_t check_input_call_parameter_spelling(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                    uint32_t call, uint32_t argument)
+{
+    const uint32_t parameter = check_input_call_parameter_token(parser, input, stream, types, call, argument);
+    return parameter < input->token_count ? check_driver_parameter_spelling(parser, input, parameter) : 0;
 }
 
 // A null pointer constant warning, with the destination operand's own spelling facts (#992): `printed` is the type clang's message
@@ -3588,11 +3595,42 @@ static void check_input_report(CheckInputReader* reader, uint32_t token, CheckIn
                           reader->parser->tokens.kinds != NULL && reader->parser->tree.roles != NULL &&
                           reader->parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND ? token + 1u : 0,
         };
+        if (message == CHECK_INPUT_UNDECLARED && reader->undeclared_report_counts != NULL && token < input->token_count)
+        {
+            reader->undeclared_report_counts[token] += 1;
+        }
     }
     else
     {
         input->resource = true;
     }
+}
+
+static void check_input_forget_report(CheckInputReader* reader, const CheckInputReport* report)
+{
+    if (reader->undeclared_report_counts != NULL && report->message == CHECK_INPUT_UNDECLARED && report->token < reader->output->token_count)
+    {
+        reader->undeclared_report_counts[report->token] -= 1;
+    }
+}
+
+// Speculative reads discard only their own suffixes. Moving a report between the lists does not change its count.
+static void check_input_discard_reports(CheckInputReader* reader, uint32_t reports, uint32_t recovered)
+{
+    CheckInput* input = reader->output;
+    if (reader->undeclared_report_counts != NULL)
+    {
+        for (uint32_t r = reports; r < input->report_count; r += 1)
+        {
+            check_input_forget_report(reader, input->reports + r);
+        }
+        for (uint32_t r = recovered; r < input->recovered_count; r += 1)
+        {
+            check_input_forget_report(reader, input->recovered_reports + r);
+        }
+    }
+    input->report_count = reports;
+    input->recovered_count = recovered;
 }
 
 // check_input_report of a message that reads `detail` (CheckInputReport.detail), at an attribute's first token. It is
@@ -10427,6 +10465,12 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
             incomplete = !type_is_complete(reader->types, run->parameters[parameter].type);
         }
         uint64_t order = 0;
+        if (__builtin_expect(incomplete && result != 0, 0))
+        {
+            // The definition checks its result before checking the parameters at the same body boundary.
+            const TypeId returned = type_return(reader->types, result);
+            order = check_action_kind(reader->types, returned) != BUSTER_TYPE_KIND_VOID && !type_is_complete(reader->types, returned);
+        }
         for (uint32_t parameter = function->parameter_first; result != 0 && parameter != BUSTER_CHECK_NONE; parameter = run->parameters[parameter].next)
         {
             const CheckDeclaratorParameter* record = run->parameters + parameter;
@@ -13611,10 +13655,21 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     reader->parameter_declarations[i] = parameter_declarations;
                     reader->query_types[i] = type_return(reader->types, type);
                     // A qualified void (const void, which clang only warns about) is void.
-                    valid &= check_action_kind(reader->types, reader->query_types[i]) == BUSTER_TYPE_KIND_VOID || type_is_complete(reader->types, reader->query_types[i]);
+                    const TypeId result = reader->query_types[i];
                     if (!valid)
                     {
                         check_input_report(reader, name, CHECK_INPUT_DECLARATION);
+                    }
+                    else if (__builtin_expect(check_action_kind(reader->types, result) != BUSTER_TYPE_KIND_VOID && !type_is_complete(reader->types, result), 0))
+                    {
+                        const uint32_t before = reader->output->report_count;
+                        check_input_report_typed(reader, name, CHECK_INPUT_INCOMPLETE_RESULT, result, name, 0);
+                        if (reader->output->report_count == before + 1)
+                        {
+                            reader->output->reports[before].completion = i;
+                            reader->output->reports[before].suborder = 1;
+                        }
+                        valid = false;
                     }
                     // An incomplete parameter is clang's CheckParmsForFunctionDef's error (#1447), "variable has incomplete
                     // type", each one's, as the body opens: the parameter is invalid, its uses quiet, and its function
@@ -18498,6 +18553,103 @@ static Arena check_input_sparse_arena(uint64_t bytes, uint64_t small_bytes, bool
 static void check_input_warning_policy(CheckInput* input, const PPOptions* options);
 static bool check_diagnostic_may_report(const PPOptions* options, const CheckInputDiagnosticPragmas* history, uint32_t id, bool default_ignored, bool default_error);
 
+static uint32_t check_input_logical_begin(const CheckInputReader* reader, uint32_t token)
+{
+    return reader->ends[token] + 1 - reader->subtree_sizes[reader->postorder_positions[token]];
+}
+
+static bool check_input_logical_string(const CheckInputReader* reader, uint32_t token)
+{
+    const Parser* parser = reader->parser;
+    bool string = false;
+    if (token < parser->tokens.count)
+    {
+        uint32_t first = check_input_logical_begin(reader, token);
+        uint32_t end = reader->ends[token] + 1;
+        // Only strip matched groups around this operand. Their tokens cannot also wrap another && operand.
+        while (first + 1 < end && parser->tree.roles[first] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[first] == end - 1)
+        {
+            first += 1;
+            end -= 1;
+        }
+        const uint32_t root = check_input_range_root(reader, first, end);
+        string = root < parser->tokens.count && parser->tokens.kinds[root] == PARSE_KIND_STRING;
+    }
+    return string;
+}
+
+static void check_input_logical_parentheses_candidate(CheckInputReader* reader, CheckWarningBuffer* candidates, uint32_t and_token, uint32_t or_token)
+{
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES,
+        .kind = CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES,
+        .token = and_token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = reader->ends[or_token] + 1,
+        .suborder = 2,
+        .payload = { .token = or_token },
+        .range_begin = check_input_logical_begin(reader, and_token),
+        .range_end = reader->ends[and_token] + 1,
+    };
+    reader->output->resource |= !check_warning_append(candidates, &event, NULL, 0);
+}
+
+// Precedence depends on the immediate written operands, before implicit conversions or folding.
+// Compact only || tokens. Reuse the reader's tree columns for operand roots, bounds and completion.
+static void check_input_logical_parentheses(CheckInputReader* reader)
+{
+    const Parser* parser = reader->parser;
+    CheckInput* input = reader->output;
+    const uint32_t count = parser->tokens.count;
+    const uint8_t* roles = parser->tree.roles;
+    const uint8_t* flags = parser->tokens.flags;
+    const uint32_t* child = reader->first_child;
+    const uint32_t* sibling = reader->next_child;
+    CheckWarningBuffer candidates = { .arena = reader->arena };
+    for (uint32_t first = 0; !input->resource && first < count;)
+    {
+        const uint32_t width = count - first < 64 ? count - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i group = _mm512_maskz_loadu_epi8(live, roles + first);
+        uint64_t selected = _mm512_mask_cmpeq_epi8_mask(live, group, _mm512_set1_epi8(PARSE_ROLE_LOGICAL_OR));
+        for (; !input->resource && selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
+            if ((flags == NULL || (flags[token] & BUSTER_PP_FROM_MACRO) == 0) &&
+                reader->ends[token] < check_input_expression_limit(reader, token))
+            {
+                const uint32_t left = child[token];
+                const uint32_t right = left < count ? sibling[left] : BUSTER_CHECK_NONE;
+                if (left < count && roles[left] == PARSE_ROLE_LOGICAL_AND && !check_input_logical_string(reader, child[left]))
+                {
+                    check_input_logical_parentheses_candidate(reader, &candidates, left, token);
+                }
+                else if (left < count && roles[left] == PARSE_ROLE_LOGICAL_OR)
+                {
+                    // Clang suppresses a string as the right operand of a right-hand &&, unless a later || sees it.
+                    const uint32_t left_child = child[left];
+                    const uint32_t inner = left_child < count ? sibling[left_child] : BUSTER_CHECK_NONE;
+                    const uint32_t inner_child = inner < count && roles[inner] == PARSE_ROLE_LOGICAL_AND ? child[inner] : BUSTER_CHECK_NONE;
+                    if (inner_child < count && check_input_logical_string(reader, sibling[inner_child]))
+                    {
+                        check_input_logical_parentheses_candidate(reader, &candidates, inner, token);
+                    }
+                }
+                const uint32_t right_child = right < count && roles[right] == PARSE_ROLE_LOGICAL_AND ? child[right] : BUSTER_CHECK_NONE;
+                if (right_child < count && !check_input_logical_string(reader, sibling[right_child]))
+                {
+                    check_input_logical_parentheses_candidate(reader, &candidates, right, token);
+                }
+            }
+        }
+        first += width;
+    }
+    input->logical_parentheses = check_warning_view(&candidates);
+}
+
 // The target's facts a reading's table carries, which every phase after the reader reads from the table too: plain char's
 // signedness, and whether the target inlines 16-byte atomics (cx16), which the lock-free queries read. check_input_run
 // sets them on the table it reads with, and #113's deferred reader on the caller's, into which it merges (#1403's review).
@@ -19484,6 +19636,15 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         input->resource |= reader.memo_pool != NULL && reader.memo_pool->exhausted;
         // Where the reader ended early, its recovered reports are still the unit's.
         check_input_recovered_publish(&reader);
+        if (__builtin_expect(input->report_count != 0 && reader.warning_events.count != 0, 0))
+        {
+            check_input_extern_initializer_warnings(&reader);
+        }
+        if (!input->resource && (pp->options.semantic_warning_option_count != 0 || input->diagnostic_pragmas != NULL) &&
+            check_diagnostic_may_report(&pp->options, input->diagnostic_pragmas, CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES, true, false))
+        {
+            check_input_logical_parentheses(&reader);
+        }
         // A unit whose only reports are recovered ones completes as a valid one does (CheckInput.recovered_valid), but is
         // rejected.
         const bool recovered = input->recovered_published != 0 && input->recovered_published == input->report_count;

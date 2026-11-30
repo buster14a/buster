@@ -1223,7 +1223,7 @@ static IrCheck ir_gvn_verify(const IrGvnWork* work, Arena* output, Arena* scratc
             if (same)
             {
                 const IrDominance tree = { .block_count = cfg.block_count, .enter = work->ir.dominators.preorder, .leave = work->ir.dominators.subtree_end };
-                check = ir_verify_dominance(f, &cfg, &tree);
+                check = ir_verify_dominance(f, &cfg, &tree, scratch);
             }
             else
             {

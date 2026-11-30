@@ -32,6 +32,11 @@ static void check_warning_event_ranges(const Parser* parser, Preprocessor* pp, c
     {
         pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, event->range_begin), parse_source_index(&parser->tokens, event->range_end - 1));
     }
+    if (event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES && event->payload.token < count)
+    {
+        const uint32_t or_source = parse_source_index(&parser->tokens, event->payload.token);
+        pp_diagnostic_range_tokens(pp, or_source, or_source);
+    }
     if (event->kind == CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE && event->token < count)
     {
         const uint32_t first = event->token;
@@ -98,7 +103,7 @@ static void check_warning_event_ranges(const Parser* parser, Preprocessor* pp, c
 
 // Notes own their edits: they must neither inherit the primary's ranges nor give their replacements to a following
 // note. Pending token coordinates let the collector decide whether a macro's complete invocation is editable.
-static void check_warning_note_edits(const Parser* parser, const CheckWarningNote* note, PPOutputDiagnosticNote* output)
+static void check_warning_note_edits(const Parser* parser, const CheckWarningEvent* event, const CheckWarningNote* note, PPOutputDiagnosticNote* output)
 {
     const uint32_t source = output->token;
     PPDiagnosticFixIt fixit = { .range = { .begin = source, .end = source, .pending = PP_RANGE_TOKENS } };
@@ -114,6 +119,20 @@ static void check_warning_note_edits(const Parser* parser, const CheckWarningNot
     else if (note->kind == CHECK_WARNING_NOTE_LOGICAL_BITWISE)
     {
         fixit.text = note->payload.data != 0 ? "|" : "&";
+    }
+    else if (note->kind == CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES &&
+             event->range_begin < event->range_end && event->range_end <= parser->tokens.count)
+    {
+        const uint32_t first = parse_source_index(&parser->tokens, event->range_begin);
+        const uint32_t last = parse_source_index(&parser->tokens, event->range_end - 1);
+        output->fixits[output->fixit_count++] = (PPDiagnosticFixIt){
+            .range = { .begin = first, .end = first, .pending = PP_RANGE_INSERT_BEFORE },
+            .text = "(",
+        };
+        output->fixits[output->fixit_count++] = (PPDiagnosticFixIt){
+            .range = { .begin = last, .end = last, .pending = PP_RANGE_INSERT_AFTER },
+            .text = ")",
+        };
     }
     else if (note->kind == CHECK_WARNING_NOTE_LOGICAL_REMOVE_CONSTANT)
     {
@@ -412,6 +431,7 @@ static String8 check_warning_attribute_message(const Parser* parser, Preprocesso
 typedef struct CheckWarningTagPlace
 {
     uint32_t source;
+    uint32_t declaration;
     bool member;
     bool available;
 } CheckWarningTagPlace;
@@ -497,8 +517,13 @@ static bool check_driver_spelling_tags(const Parser* parser, Preprocessor* pp, c
                     {
                         const uint8_t kind = type_kind(types, declared);
                         const uint32_t tag = types->types.index[index];
-                        if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM) &&
-                            tag < tag_count && types->tags.name[tag] == 0)
+                        const bool tag_type = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM;
+                        if (tag_type && tag < tag_count && types->tags.name[tag] != 0 && binding == C_BINDING_TAG_KIND &&
+                            input->declarations != NULL && input->declarations[i] == i && parser->tokens.names[i] == types->tags.name[tag] && places[tag].declaration == 0)
+                        {
+                            places[tag].declaration = i + 1;
+                        }
+                        if (tag_type && tag < tag_count && types->tags.name[tag] == 0)
                         {
                             if (binding == C_BINDING_TYPEDEF)
                             {
@@ -3236,6 +3261,9 @@ static const char* check_driver_warning_note(const Parser* parser, Preprocessor*
         case CHECK_WARNING_NOTE_LOGICAL_REMOVE_CONSTANT:
             result = "remove constant to silence this warning";
             break;
+        case CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES:
+            result = "place parentheses around the '&&' expression to silence this warning";
+            break;
         case CHECK_WARNING_NOTE_ABSOLUTE_REMOVE:
         case CHECK_WARNING_NOTE_ABSOLUTE_REPLACE:
         case CHECK_WARNING_NOTE_ABSOLUTE_HEADER:
@@ -3449,7 +3477,7 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                     if (valid && text[0] != 0)
                     {
                         notes[note_total] = (PPOutputDiagnosticNote){ .token = note->source != BUSTER_CHECK_WARNING_NO_SOURCE ? note->source : parse_source_index(&parser->tokens, note->token), .message = text };
-                        check_warning_note_edits(parser, note, notes + note_total);
+                        check_warning_note_edits(parser, event, note, notes + note_total);
                         note_total += 1;
                     }
                 }
@@ -3635,12 +3663,15 @@ static bool check_driver_warning_events_from(const Parser* parser, Preprocessor*
                     {
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DECLARATION, notes, note_total, "%s%s", message, suffix);
                     }
-                    else if (event->kind == CHECK_WARNING_EVENT_CONSTANT_LOGICAL_OPERAND)
+                    else if (event->kind == CHECK_WARNING_EVENT_CONSTANT_LOGICAL_OPERAND || event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES)
                     {
                         // Construction precedes the completed expression's boolean-conversion checks, which use
                         // the deferred phase at the same boundary. The event's suborder keeps its notes together
                         // ahead of those checks and of an enclosing assertion failure.
+                        const bool arguments = pp->diagnostic_arguments;
+                        pp->diagnostic_arguments |= event->kind == CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES;
                         pp_diagnose_output_notes_phase(pp, disposition, source, boundary, PP_DIAGNOSTIC_DEFERRED, notes, note_total, "%s%s", message, suffix);
+                        pp->diagnostic_arguments = arguments;
                     }
                     else
                     {

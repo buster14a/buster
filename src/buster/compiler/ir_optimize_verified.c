@@ -107,12 +107,12 @@ static IrCheck ir_verified_build(const IrFunction* function, Arena* analyses, Ar
             .block_count = candidate.dominators.block_count,
         };
         candidate.dominance_checks += 1;
-        check = ir_verify_dominance(function, &candidate.cfg, &dominance);
+        check = ir_verify_dominance(function, &candidate.cfg, &dominance, scratch);
     }
     if (check.error != IR_OK && have_graph)
     {
         // The structural verifier reported same-block use-order errors before tree or cross-block errors.
-        const IrCheck order = ir_check_dominance(function, &candidate.cfg, NULL);
+        const IrCheck order = ir_check_dominance(function, &candidate.cfg, NULL, NULL);
         if (order.error != IR_OK)
         {
             check = order;
@@ -141,13 +141,17 @@ static IrCheck ir_verified_build(const IrFunction* function, Arena* analyses, Ar
 // descriptors outside their storage. The revision belongs to this function's scope, not a process-wide cache.
 // Publication is atomic at the C API boundary: result and analysis are unchanged on failure, and the old revision
 // is invalidated even on failure. No pass currently preserves this product across a mutation.
-static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis, bool validated)
+// `graph`, with `validated`: the function's CFG (ssa_ir_promote_graph's), which the preparation borrows (#1379).
+static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis, bool validated, const IrCfg* graph)
 {
     const uint64_t output_mark = output->length;
     const uint64_t analysis_mark = analyses->length;
     const uint64_t scratch_mark = scratch->length;
     ir_verified_invalidate(revision);
-    IrOptimizeWork work = { .validated = validated };
+    IrOptimizeWork work = {
+        .validated = validated,
+        .graph = validated ? graph : 0,
+    };
     IrVerifiedAnalysis candidate = { 0 };
     IrCheck check = ir_check(IR_ERROR_METADATA, BUSTER_IR_NONE, options.passes);
     if (revision->number != UINT64_MAX && output != scratch && analyses != scratch && analyses != output &&
@@ -234,7 +238,7 @@ static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(co
 
 static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis)
 {
-    return ir_optimize_verified_path(function, output, analyses, scratch, options, revision, result, analysis, false);
+    return ir_optimize_verified_path(function, output, analyses, scratch, options, revision, result, analysis, false, 0);
 }
 
 #endif

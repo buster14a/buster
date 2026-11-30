@@ -1508,15 +1508,20 @@ static void ir_if_convert_fold_casts(IrFunction* function)
     }
 }
 
-// One round over `function`: its regions found, then rewritten into output. A round without regions borrows it.
-static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
+// One round over `function`: its regions found, then rewritten into output. A round without regions borrows it. With
+// `graph`, the function's CFG (ssa_ir_promote_graph's), which the round reads rather than builds.
+static IrCheck ir_if_convert_round(const IrFunction* function, const IrCfg* graph, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
 {
     IrIfConvertWork work = {
         .function = function,
     };
     const uint32_t count = function->instruction_count;
     const uint8_t* const operations = function->op;
-    IrCheck check = ir_check(ir_cfg_validated(function, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0);
+    if (graph != 0)
+    {
+        work.cfg = *graph;
+    }
+    IrCheck check = ir_check(graph != 0 ? IR_OK : ir_cfg_validated(function, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0);
     bool ok = check.error == IR_OK;
     const uint32_t blocks = function->block_count;
     work.regions = ir_allocate(scratch, blocks, sizeof(IrIfConvertRegion), &ok);
@@ -1614,7 +1619,8 @@ static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_ca
     return check;
 }
 
-static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* scratch, IrIfConvertResult* result)
+// ir_if_convert's, with the function's CFG (`graph`, or null; ssa_ir_promote_graph's), which the first round borrows (#1379).
+static IrCheck ir_if_convert_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrIfConvertResult* result)
 {
     const uint64_t om = output->length;
     const uint64_t sm = scratch->length;
@@ -1644,7 +1650,7 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
         const uint64_t mark = scratch->length;
         const IrFunction input = converted.function;
         // A later round's input has no conditional branch before the first one's.
-        check = ir_if_convert_round(&input, round == 0 ? first_candidate : 0, output, scratch, &converted, &again);
+        check = ir_if_convert_round(&input, round == 0 ? graph : 0, round == 0 ? first_candidate : 0, output, scratch, &converted, &again);
         again = again && check.error == IR_OK;
         arena_pop_to(scratch, mark);
     }
@@ -1658,6 +1664,11 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
     }
     arena_pop_to(scratch, sm);
     return check;
+}
+
+static __attribute__((unused)) IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* scratch, IrIfConvertResult* result)
+{
+    return ir_if_convert_graph(function, 0, output, scratch, result);
 }
 
 #endif

@@ -893,6 +893,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "availability_text_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "availability_text_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "warning_events", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "logical_parentheses", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "pragma_warnings", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "const_values", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "constant_warnings", CHECK_ATTESTED_FIELD_OWN },
@@ -1316,6 +1317,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "constant_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_named", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_missing", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "undeclared_report_counts", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "constant_failure", CHECK_ATTESTED_FIELD_TRANSIENT },
 };
 

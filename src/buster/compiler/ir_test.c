@@ -24,6 +24,8 @@ struct IrTestTally
     // twins agreed.
     uint64_t verdicts;
     uint64_t uses;
+    // Where ir_test_pair keeps a fixture's retained graph (ir_verify_retained, #1379), apart from its scratch.
+    Arena* graphs;
 };
 
 // The verdicts' and the use lists' digests of a default run (seed 1, count 64).
@@ -109,6 +111,35 @@ static void ir_test_pair(IrTestTally* tally, const IrFunction* function, Arena* 
         const IrCheck lowered = ir_verify_path(function, scratch, NULL, true);
         ir_test_expect(tally, lowered.error == verified.error && lowered.instruction == verified.instruction && lowered.detail == verified.detail &&
                               !lowered.dominance_checked && scratch->length == mark, "lowering verification disagrees with fresh CFG verification");
+    }
+    // #1379: the verification that keeps its CFG gives this one's verdict, keeps nothing where it fails, and its graph
+    // is the function's; --verify's audit (ir_cfg_current) refuses that graph with any of its arrays written.
+    if (tally->graphs != NULL)
+    {
+        const uint64_t graph_mark = tally->graphs->length;
+        IrCfg graph = { 0 };
+        const IrCheck retained = ir_verify_retained(function, tally->graphs, scratch, dominance, &graph);
+        ir_test_expect(tally, retained.error == verified.error && retained.instruction == verified.instruction && retained.detail == verified.detail &&
+                              retained.dominance_checked == verified.dominance_checked && scratch->length == mark &&
+                              (retained.error == IR_OK || tally->graphs->length == graph_mark),
+                       "the verification that keeps its graph disagrees with the verifier");
+        if (retained.error == IR_OK)
+        {
+            ir_test_expect(tally, ir_cfg_current(function, &graph, scratch) && scratch->length == mark, "a kept graph isn't the function's CFG");
+            uint32_t* const arrays[5] = { graph.successor_offsets, graph.successors, graph.predecessor_offsets, graph.predecessors, graph.instruction_blocks };
+            const uint32_t lengths[5] = { graph.block_count + 1, graph.edge_count, graph.block_count + 1, graph.edge_count, function->instruction_count };
+            for (uint32_t k = 0; k < 5; k += 1)
+            {
+                if (graph.block_count != 0 && lengths[k] != 0)
+                {
+                    const uint32_t entry = lengths[k] - 1;
+                    arrays[k][entry] ^= 1;
+                    ir_test_expect(tally, !ir_cfg_current(function, &graph, scratch), "a written graph passed the audit");
+                    arrays[k][entry] ^= 1;
+                }
+            }
+        }
+        arena_pop_to(tally->graphs, graph_mark);
     }
     // The diagnostic itself is checked against the frozen digest of every verdict (BUSTER_IR_TEST_VERDICTS_DIGEST).
     ir_test_fold(&tally->verdicts, (uint64_t)verified.error | (uint64_t)verified.dominance_checked << 8 | (uint64_t)verified.detail << 16 | (uint64_t)verified.instruction << 32);
@@ -3076,10 +3107,12 @@ static int run_ir_tests(int argc, char** argv)
     {
         Arena memory = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
         Arena scratch = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
+        Arena graphs = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
         IrTestTally tally = {
             .seed = seed,
             .verdicts = UINT64_C(0xcbf29ce484222325),
             .uses = UINT64_C(0xcbf29ce484222325),
+            .graphs = graphs.base != 0 ? &graphs : NULL,
         };
         ir_test_expect(&tally, memory.base != 0 && scratch.base != 0, "IR test arenas could not be reserved");
         if (memory.base != 0 && scratch.base != 0)
@@ -3136,6 +3169,7 @@ static int run_ir_tests(int argc, char** argv)
         result = tally.failures != 0;
         arena_release(&scratch);
         arena_release(&memory);
+        arena_release(&graphs);
     }
     return result;
 }

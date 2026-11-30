@@ -333,7 +333,11 @@ constant's payload is tested against its type's width eight at a time, a gather
 of each half (`ir_constant_fits_batch`, #1379). Reading the payloads from a
 window of 16 loads instead, together with the rows' descriptors by four permutes
 of their table instead of a gather, took sqlite3.c's `--tier1` compile 0.36% more
-cycles over four placements on the 9700X (#1379). Calls, phis, switches and conversions use
+cycles over four placements on the 9700X (#1379). The descriptors alone by those
+permutes (`ir_batch_descriptors`) took it 0.22% fewer, and are the batch's. A
+table of each constant's significant bits, one gather of them a batch in place
+of the payloads' four, took `ir_check_rows` 14% fewer cycles but the compile
+none fewer, and was left out (#1379). Calls, phis, switches and conversions use
 exact scalar handling; a failing vector batch also uses the scalar rule to
 produce the diagnostic.
 
@@ -361,7 +365,14 @@ path checks 16 instructions' operand columns at a time (`ir_dominance_batch`,
 #786): a use of an earlier value of its own block, the common case, needs nothing
 more, and its batch's blocks, at most 16 consecutive ones, give each lane's block
 start and interval by a permute of one load. With the view, an earlier block's
-definition has its block and interval gathered. A use at or after its own
+definition has its interval gathered: each batch stores its instructions'
+intervals, entry and subtree end in 16 bits each, in scratch before it reads its
+earlier values', all of them earlier instructions. A gather of the definition's
+block and then two of that block's interval made a dependent chain that held a
+quarter of the check's cycles; one gather took the check from 250 M to 188 M
+cycles over five sqlite3.c `--tier1` compiles on the 9700X (#1379). A caller
+without scratch, or a tree whose intervals don't fit 16 bits, keeps the block
+gathers. A use at or after its own
 instruction, a phi's and a call's operands, and a failing lane go to the exact
 per-instruction check (`ir_check_operands`), in order, so the first error is
 reported. Proving phis' and calls' operands by the vector rules over their

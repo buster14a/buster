@@ -766,8 +766,9 @@ static void ssa_ir_fill(const SsaIrWork* work, IrFunction* f)
     f->block_offsets[f->block_count] = instruction;
 }
 
-// The promoted function's full verification, with promotion's dominance (#1379).
-static IrCheck ssa_ir_verify_output(const SsaIrWork* work, const IrFunction* f)
+// The promoted function's full verification, with promotion's dominance (#1379). With `graph`, its CFG is kept in `arena`
+// (ir_verify_retained) for the passes after promotion to borrow.
+static IrCheck ssa_ir_verify_output(const SsaIrWork* work, const IrFunction* f, Arena* arena, IrCfg* graph)
 {
     uint32_t* enter = ssa_allocate(work->scratch, f->block_count, 4);
     uint32_t* leave = ssa_allocate(work->scratch, f->block_count, 4);
@@ -787,7 +788,7 @@ static IrCheck ssa_ir_verify_output(const SsaIrWork* work, const IrFunction* f)
             .leave = leave,
             .block_count = f->block_count,
         };
-        check = ir_verify(f, work->scratch, &dominance);
+        check = graph != 0 ? ir_verify_retained(f, arena, work->scratch, &dominance, graph) : ir_verify(f, work->scratch, &dominance);
     }
     return check;
 }
@@ -891,7 +892,11 @@ static IrError ssa_ir_debug_regions(SsaIrWork* work, IrFunction* output)
 
 // `input_verified`: the caller's input is a function a full verification has passed since its last change (the
 // lowering's or GVN's result, #1379), whose verification promotion then doesn't repeat; every other caller's is verified.
-static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified, bool input_verified)
+// With `graph`, the output's verification keeps its CFG in `output`, after the function (ssa_ir_verify_output). Without
+// `check_output` (#1379: a release --tier1 compile's, whose optimizer checks its own result before selection), the output
+// isn't verified; `graph` is then its CFG as ir_cfg_validated builds it, unchecked.
+static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified, bool input_verified, IrCfg* graph,
+                                   bool check_output)
 {
     SsaIrCrossUses uses = { 0 };
     bool dense = false;
@@ -945,9 +950,9 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
             .enter = work.work.dominators.preorder,
             .leave = work.work.dominators.subtree_end,
         };
-        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree).error != IR_OK)
+        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree, scratch).error != IR_OK)
         {
-            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
+            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
             if (local.error != IR_OK)
             {
                 check = local;
@@ -1034,9 +1039,13 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
             }
         }
         check.error = ssa_ir_debug_regions(&work, &candidate);
-        if (check.error == IR_OK)
+        if (check.error == IR_OK && check_output)
         {
-            check = ssa_ir_verify_output(&work, &candidate);
+            check = ssa_ir_verify_output(&work, &candidate, output, graph);
+        }
+        else if (check.error == IR_OK && graph != 0)
+        {
+            check.error = ir_cfg_validated(&candidate, output, scratch, graph);
         }
     }
     if (check.error == IR_OK)
@@ -1084,17 +1093,26 @@ static __attribute__((unused)) uint32_t ssa_ir_phis(const IrFunction* f, uint32_
 
 static IrCheck ssa_ir_promote(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
 {
-    return ssa_ir_promote_path(input, output, scratch, result, 0, false);
+    return ssa_ir_promote_path(input, output, scratch, result, 0, false, 0, true);
 }
 
 // ssa_ir_promote's, of a function a full verification has passed since its last change (#1379).
 static __attribute__((unused)) IrCheck ssa_ir_promote_verified_input(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
 {
-    return ssa_ir_promote_path(input, output, scratch, result, 0, true);
+    return ssa_ir_promote_path(input, output, scratch, result, 0, true, 0, true);
+}
+
+// ssa_ir_promote's or ssa_ir_promote_verified_input's (`input_verified`), with the result's CFG in `output` too, which
+// the output's verification built: `graph` (or null) is the promoted function's while it is unchanged (#1379). Without
+// `check_output` the output isn't verified, and its graph is built unchecked.
+static __attribute__((unused)) IrCheck ssa_ir_promote_graph(const IrFunction* input, bool input_verified, Arena* output, Arena* scratch, IrFunction* result, IrCfg* graph,
+                                                            bool check_output)
+{
+    return ssa_ir_promote_path(input, output, scratch, result, 0, input_verified, graph, check_output);
 }
 
 static IrCheck ssa_ir_promote_verified(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified)
 {
     *verified = (SsaCheck){ .error = SSA_OK, .instruction = BUSTER_SSA_NONE };
-    return ssa_ir_promote_path(input, output, scratch, result, verified, false);
+    return ssa_ir_promote_path(input, output, scratch, result, verified, false, 0, true);
 }

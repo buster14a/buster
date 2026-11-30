@@ -5873,8 +5873,28 @@ ignores those warnings there (`check_common_completed_id`). A statement
 expression's earlier statements are full expressions that complete, and keep
 them. Differences left: an argument past a call's parameters whose first token
 is the error's place (`k(1, 2, printf("%d", "s"))`) has its own operands kept,
-not itself, so its `-Wformat` isn't given; and `-Wlogical-op-parentheses` of a
-constant operand (`x && 1 || 2`) isn't given, there as anywhere.
+not itself, so its `-Wformat` isn't given.
+
+`-Wlogical-op-parentheses` is enabled by `-Wall` and `-Wparentheses`. It uses the
+written operand roots of `||`, including with constant operands, and publishes
+at construction of the outer expression, between the operands' diagnostics and
+`||`'s own constant-logical warning. An explicit group around `&&` suppresses
+the warning. An outer operator from a macro expansion and the string-literal
+assertion idioms follow Clang's exclusions. The candidate pass uses the existing
+parse columns and runs only when warning policy can enable the diagnostic.
+
+An incomplete result type in a function definition is diagnosed at the
+function name as the body opens, before incomplete parameter types. The
+diagnostic retains the written result type and notes its tag's first
+declaration. A call diagnoses an incomplete fixed parameter's declared type
+before conversion, or the value type for default-promoted arguments. Type
+spelling retains the applicable typedef and qualifiers. Forward-declaration
+notes use the diagnostic pass's shared tag table.
+
+An unbound direct callee in a declaration's `typeof` operand goes through
+ordinary name lookup in C23. Earlier modes still use the implicit-function
+path. Where name lookup invalidates a type query, the existing declaration
+recovery retains the binding so later uses do not issue follow-on errors.
 
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
@@ -6291,6 +6311,10 @@ otherwise (`CHECK_INPUT_DIRECT_INITIALIZER_ARRAY`'s detail,
 `CheckInputArrayList`). `check_input_initializer_finish` recovers the report;
 the array keeps its unknown size, as clang's invalid declaration does, and its
 initializer leaves the sparse columns, so the initializers' run doesn't see it.
+The rejected-unit reader keeps this recovered declaration in a block too.
+It retains the incomplete type for later uses such as `sizeof` and counts a
+newly reached initializer error in its own scope when filtering unused
+variables.
 As clang checks the initializer first, the report completes at the
 initializer's end, after the initializer's own diagnostics, and an extern
 array loses its -Wextern-initializer event. Clang gives no such error where
@@ -6844,8 +6868,7 @@ The later phases are left:
   array, whose size the first reading takes from its list, isn't incomplete
   there (clang's `sizeof` errors of it are missing, and a body that takes one
   is left out); a declaration of another declarator or storage class is left
-  out as before; and a block's array whose initializer is no list
-  (`int y[] = 5;`) beside another error elsewhere loses its body's warnings.
+  out as before.
   A file-scope use of a left-out declaration's name
   elsewhere, or an error outside every body other than an initializer's, a
   file-scope declaration's or a definition's head, still
@@ -8410,7 +8433,9 @@ declarator, at file scope and for a member), the ungrouped plain `_Complex` assu
 `-Wundefined-internal` at the declaration with its use's note at translation-unit end, and `-Wc23-extensions`
 for an unnamed parameter before C23. Since then (#147), `-Wextern-initializer` warns of a file-scope extern
 variable's initializer at its name, after its attributes' warnings, as clang's `AddInitializerToDecl` does (a block
-scope's is an error). `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
+scope's is an error). If binding replay finds an unresolved name in that initializer, the reader suppresses the
+staged warning before policy and diagnostic ordering. Independent declarators and a valid expression that fails
+the later constant-initializer check retain the warning. `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
 struct's or union's definition without named members at its keyword, as clang's `ActOnFields` does when it
 completes the record: "empty struct is a GNU extension", or "struct without named members is a GNU extension" where
 its members are unnamed bit-fields alone (an anonymous member counts as named).

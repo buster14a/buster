@@ -1757,6 +1757,13 @@ static inline bool check_warning_logical_boolean(CheckOp op)
            op == CHECK_OP_CONDITION;
 }
 
+static bool check_warning_logical_operand_built(const CheckInput* input, const CheckStream* stream, uint32_t token)
+{
+    const uint32_t node = input->token_nodes[token];
+    // The reader also validates type-query expressions whose nodes do not survive in the graph.
+    return node == BUSTER_CHECK_NONE || (node < stream->count && stream->diagnostics[node] == CHECK_DIAG_NONE);
+}
+
 static bool check_input_warning_graph(CheckInput* input, const Parser* parser, TypeTable* types, const CheckStream* stream, Arena* output, Arena* scratch)
 {
     const uint64_t mark = output->length;
@@ -1788,6 +1795,22 @@ static bool check_input_warning_graph(CheckInput* input, const Parser* parser, T
         const CheckWarningEvent* event = prefix.events + i;
         const uint64_t key = (uint64_t)event->kind << 32 | ((uint64_t)event->token + 1);
         valid = check_warning_set_add(&reader.source_warning_keys, key);
+    }
+    for (uint32_t i = 0; valid && i < input->logical_parentheses.count; i += 1)
+    {
+        const CheckWarningEvent* event = input->logical_parentheses.events + i;
+        const uint32_t parent = parser->tree.parents[event->token];
+        if (check_warning_logical_operand_built(input, stream, event->token) &&
+            (parent == event->payload.token || check_warning_logical_operand_built(input, stream, parent)))
+        {
+            const CheckWarningNote note =
+            {
+                .kind = CHECK_WARNING_NOTE_LOGICAL_OP_PARENTHESES,
+                .token = event->token,
+                .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+            };
+            valid = check_input_warning_event(&reader, event, &note, 1);
+        }
     }
     const CheckGraph* graph = &input->graph;
     uint32_t* void_candidates = NULL;

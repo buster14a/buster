@@ -1065,6 +1065,13 @@ would change two other functions of `sqlite3.c` for the better and this one for
 the worse; `test-tier1-pipeline`'s loop past five
 caller-saved registers takes callee-saved ones where the frame pointer is free.
 
+#3479 narrows when the rule is tried and where its registers go: only where the
+plain allocation moves a spilled value inside a loop, and first only to ranges
+in loops, after which the registers those took are open to every range ("A
+loop's room, and a leaf's saves outside its loops" below). A vectorized
+`clamp_i32` had saved six registers on every call for spills in its vector
+loop's guard block, which short calls never run.
+
 ### Recomputable values read on every iteration (#2574)
 
 Lua's `vmdispatch` is `goto *disptab[GET_OPCODE(i)]`, at the end of every
@@ -1177,9 +1184,11 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   It owes those loads until a node reads the register, or does anything that
   would move or replace its value: its transitions at either phase, its
   definition, or a fixed registers' sequence. The straight-line code's last
-  node, which jumps, also takes them all back (`tier1_emit_owed`). At a return
-  or a trap the owed values are dead, so they are dropped. A value read by none
-  of the calls stays in its row across the run.
+  node, which jumps, also takes them back (`tier1_emit_owed`), but with
+  `--tier1-passes=+carry` for a CFG block's carried values whose successors
+  all take them owed ("Rows and owed loads carried along edges" below). At a
+  return or a trap the owed values are dead, so they are dropped. A value read
+  by none of the calls stays in its row across the run.
 - **A row isn't stored again while it holds the value.** For each general
   register, the code keeps the owner its row was stored or kept for. A call
   stores a register only where its owner is now another value. A fixed
@@ -1192,7 +1201,10 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   value is defined again, an iteration later.
 - **A CFG block starts with the rows its predecessors leave** where they are
   all written before it: a sole predecessor's (#1270), or at a join the owner
-  every one leaves in each row (#2610, "Call-save rows at joins" below). The
+  every one leaves in each row (#2610, "Call-save rows at joins" below), and
+  with `--tier1-passes=+carry` with the carried values' rows and owed loads
+  that every path into it leaves ("Rows and owed loads carried along edges"
+  below). The
   code's certificate (#939, `tier1_certificate_emitted.c`) takes each such row
   as an extra entry fact of its value, which every incoming edge must prove
   from the predecessor's records. Before #1270 every block started with none,
@@ -1206,7 +1218,8 @@ that poison every caller-saved register (`tier1_call_test.c`):
 - **A run of calls in one block**, where the second call stores none of the
   values live past both, and **two blocks**: the second call stores none of
   them in a block whose one predecessor comes first, nor at a join whose two
-  predecessors come first, and stores them again past a later predecessor.
+  predecessors come first, and stores them again past a later predecessor,
+  but with `--tier1-passes=+carry` (#2610), where it stores none.
 - **Values live past a call** take the callee-saved registers the frame
   leaves. Six take all six, `rbp` among them, without a frame pointer. With
   one, five take exactly `rbx` and `r12` to `r15`, the frame pushing them and
@@ -1294,6 +1307,103 @@ live across calls in the switch's cases on about 40% of its 1.23 M calls (20%
 for `pParse`); one store and one load per such path would be about 2.4 M, and
 a callee-saved register costs 1.23 M moves a parameter before the registers
 it takes from other values, all six already pushed.
+
+### Rows and owed loads carried along edges (#2610)
+
+The joins' carry left most of `yy_reduce`'s saves and loads in place: a
+case's first call stored `yypParser`, `yyruleno` and `pParse`, and each
+block's last node loaded them back, though only the switch's tail reads the
+first two. The next call, past a join laid out before one of its
+predecessors (`expr ::= VARIABLE`'s `if`, whose `else` jump threading put
+after it), stored them again. The case ran about 15 of them an entry, where
+one store a value and a load at each read would be 7.
+
+With `--tier1-passes=+carry` (`Tier1EmitOptions.carry`, off by default: see
+below), `tier1_emit_cfg_carry` solves, before the records, a problem over the
+blocks for a function's parameters that stay in their caller-saved incoming
+registers across a call and past the entry block (at most eight; a function
+with none takes no part of it). A bit a parameter and a block says whether
+the block's entry finds the parameter's row holding it on every path, and
+whether its load is still owed there, in a 24-byte record a block:
+
+- **A block holds a parameter only where it is in its register throughout.**
+  Where a fragment of another place overlaps the block, nothing is carried
+  into it or through it.
+- **A call stores the row and owes the load,** and a block without one
+  passes on what it takes in; a fixed registers' sequence after the block's
+  last call forgets the rows of the registers it takes.
+- **A load stays owed to the block's end** unless a use after its last
+  call, a fixed registers' sequence there (which loads every owed value
+  back) or a successor's phi reads the parameter. (An edge's move from its
+  register goes to a successor that has it elsewhere, where it isn't held.)
+- **A block's exit leaves a load owed only where every successor the
+  parameter is live into takes it owed,** else its last node loads it back:
+  a successor that took it owed past one that didn't would load it a second
+  time. Each entry is the meet of its predecessors' exits.
+
+Every block starts as everything. A forward sweep takes each block's owed
+loads as its exits, a backward sweep computes the exits from the successors'
+entries, and a worklist settles the rest, at most 16 visits a block, past
+which nothing is carried. Once solved, one pass over the carried values'
+uses records each block's first use of a value whose load its entry owes.
+
+`tier1_emit_cfg_records` starts each block with those rows, one blend of a
+16-lane row of the carried nodes, and keeps its owed loads dormant until that
+first use, a call, a fixed registers' sequence or the block's last node,
+which loads back only the owed values some successor needs in their
+registers (`tier1_emit_cfg_carry_exit`), storing any row a successor takes
+as held that its own records don't (none where the problem is right). The
+code certificate takes an owed value's row as its entry place
+(`Tier1EmitResult.entry_owed`, which only a function that carries a load
+has), which every incoming edge must prove; `test-tier1-emit` refuses each
+owed assertion dropped from the carry fixture's blocks, whose register the
+predecessor's call clobbered.
+
+By callgrind at baseline x86-64 (#1189's tags, [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-carry-2610-2026-11-30)),
+against main `df6b139e`: `speedtest1` runs 16.43 M fewer instructions
+(0.74%), and Lua 5.4.8's strings, closures and tables scripts 17.31 M
+(2.41%), 6.33 M and 4.56 M fewer. Every difference is a call save or load;
+the functions that run more have the same code, their paths' counts
+differing between runs. `yy_reduce`'s saves and loads go from 3.85 M to
+2.95 M, near one store and one load per path that crosses a call (about
+2.4 M, `pParse` reloaded between calls besides): #2610's 0.66 M came from a
+call at the switch's join that `yy_find_reduce_action`'s inlining took
+away, and only callee-saved homes reach it now, at a move an entry.
+
+On the 9700X (each run under the lock on one CPU; the record's `9700x`
+directory), against main `3bb011a9`, with speedtest1 and Lua built at
+baseline x86-64 and run at eight text paddings, five rounds each:
+speedtest1's instructions fall 0.71% and its cycles by a median of 0.48%
+over the paddings (0.978 to 1.004), and Lua's strings, tables and closures
+scripts lose 1.78%, 0.51% and 0.49% of their instructions while their
+cycles move by +0.97%, +0.71% and +0.09% (each between 0.95 and 1.04): the
+saves and loads it removes are stores and loads of the stack that Zen 5
+runs beside the rest, as #2610's rows around loops found. The `--tier1`
+compile of `sqlite3.c` (six rounds on one CPU, against the same main) takes
+0.44% more user instructions with the carry (30.3 M; a binary's count is
+exact) and 0.72% more cycles. That fails the bar the owner set for `hoist` (a
+gain on the programs it targets, none lost elsewhere beyond code placement,
+a compile cost paid only where it may act: [the loop motion
+guide](ir-loop-motion.md#on-by-default)), so the carry is off by default.
+Without `+carry` the code is main's, and the records are their own copy of
+the body (`tier1_emit_cfg_records_plain`, beside `_carried`), in which every
+carried path folds away: the compile takes 2.3 M fewer instructions than
+main's, where one copy that tested the option took 6.0 M more. Of the
+carry's cost, the problem's records took about 6.6 M, its sweeps 16 M and the
+records' use of it 12 M before that split; waking each carried load alone,
+and the carry's steps out of the records' loop, each measured more ([the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-carry-2610-2026-11-30)'s
+variants).
+
+Two limits stay. A row isn't carried into a loop entered before any call
+stores it: `sqlite3VdbeExec`'s `p` is stored by the first call of each
+handler of its interpreter's loop, 4.07 M times, since the entry's path
+never stored it; a store on the loop's entering edge would serve every
+iteration, but costs loops that leave before calling, and the frequencies
+that would decide are Tier 1's to find. And a join one of whose paths
+stores nothing (`yy_reduce`'s case 102, a `sqlite3DbStrNDup` whose pointer
+is never null) takes no row.
 
 ### Recipes give way to hinted values (#2618)
 
@@ -1626,6 +1736,94 @@ operand's register, and with the phi returned, `rax`.
 [The record](https://github.com/buster14a/buster-performance/tree/8b0e51397794a8381e85c15b3c9c9834bca747b8/docs/measurements/tier1-phi-ties-2553-2026-11-29)
 has the bisection, the counts by function and tag, the runs and a layout
 control for speedtest1.
+
+#### A dispatch's fetch after a loaded or jumped pc (#2553)
+
+After #3761, `luaV_execute` still ran 40.1 M edge moves on Lua's five scripts
+(main `df6b139e`, callgrind with #1189's tags), and two fetches ran 36.0 M of
+them. Each defined `pc + 4` before the load of `i`, so that the increment took
+another register than `pc`'s and the dispatch's edge moved the values back:
+
+- `startfunc`'s first fetch, after every call and return (6.37 M times), whose
+  `pc` is loaded from the call's frame, rotated `pc`, `base` and `i` through
+  `r11`: four moves. `pc` had taken whatever register was free, `base` then
+  couldn't take the dispatch's, and the increment couldn't take `pc`'s.
+- `OP_JMP`'s (3.51 M times), whose `pc` is `pc + 4 * sJ`, swapped `pc` and `i`
+  through `r11`: three moves.
+
+#2592's operand sink moves an increment past its operand's last reader where the
+operand is of the phi's family. Neither `pc` was: the sink's walk from a value to
+its origin stopped at an address with an index, and a load is no phi's. Three
+rules make them so:
+
+- **The sink's origin walk** (`tier1_sink_ir_origin`) goes on through an
+  address with an index to its base, and takes that origin where it is a
+  dispatch's join, a phi of at least three values. Through any base, speedtest1's
+  `zHdr` in `OP_MakeRecord` and `bufpt` in `sqlite3_str_vappendf`, loops'
+  pointers advanced by a variable amount, sank and spilled other values: 63 K
+  spill stores more.
+- **The sink's family** (`tier1_sink_ir_family`) takes a value that comes from a
+  load no phi takes, where the root's phi is a dispatch's join. For a loop's phi
+  of two values, laid out after the load, `sqlite3GenerateColumnNames` doubled a
+  count in place and its loop swapped it with another at every exit through
+  `r11`.
+- **The allocation's ties** (`tier1_cfg_ties`): where a tied result's hint names
+  a phi that has a register before it, the hint goes back to the tied operand,
+  where the operand dies at the result, is defined before it, and nothing else
+  hints its definition. `startfunc` then loads `pc` into the register the
+  handlers take it in, `base` takes its own, and the increment adds in place. In
+  `sqlite3CreateIndex`'s list walk, whose header is laid out after its latch, the
+  hint without the definition's order named a register another value of the
+  list's phis held where the next entry is loaded; the load took a third, and
+  the latch moved it back (1,230 moves).
+
+`luaV_execute`'s fetches are then `mov (%r15),%r12d; add $0x4,%r15`, and no
+dispatch moves a value through `r11`.
+
+**By callgrind** (#1189's `gap.c` and tags, #2553's inputs and flags), main
+`df6b139e` against the change:
+
+- Lua's five scripts run 36.03 M fewer instructions (4,010.21 M to 3,974.18 M,
+  −0.90%), all `luaV_execute`'s: 19.77 M moves through `r11` and 16.26 M phis'
+  moves. Their tagged edge traffic falls from 94.46 M to 58.43 M. No other
+  function's code changes.
+- speedtest1's code changes in 22 functions, and it runs 121 fewer: 135 in
+  `sqlite3LocateTable`'s binary search, whose sum is defined in the register its
+  shift reads. `sqlite3_str_vappendf`, which formats the timings speedtest1
+  prints, runs 17 instructions apart between two runs of the same code. No
+  other function's executed instructions change.
+
+**On the 9700X** (#2553's method, 1,762 runs):
+
+- **Lua's instructions:** 0.80% fewer at every one of 33 link orders.
+- **Lua's cycles:** +0.07% (95% interval −0.32% to +0.45%), head slower at 16 of 33.
+  `arithmetic.lua` is the exception, at −0.38% (−0.65% to −0.11%). As with
+  #2592's and #3761's moves, Zen 5 eliminates these at rename, off the
+  dispatch's critical path.
+- **speedtest1's cycles:** −0.34% (−0.98% to +0.30%) over 8 paddings, with the
+  same instructions.
+- **Compile time** (`--tier1 --lanes 1 -c`, both compilers `vector` builds):
+  `sqlite3.c` takes 0.056% more instructions, `lvm.c` 0.19%.
+  [The record](https://github.com/buster14a/buster-performance/tree/8fab7008c460cef7f9ea17a877f11f57b694bc0e/docs/measurements/tier1-dispatch-fetch-2553-2026-11-30)
+  has the counts by function and tag, each rule's stages and attribution,
+  the reproductions, and the runs.
+
+**Tests.** `test-ir-optimize`'s sink fixtures: `jump` (a dispatch's join of
+three values, its jump's address in a block before the fetch's) and `frame` (a
+pointer loaded where no phi takes it, for a dispatch's phi) move their
+increments; `stride` (a loop's phi of two values), `passed` (a phi takes the
+loaded pointer too) and `later` (a loop's phi) move none. `test-tier1-cfg`'s
+tie sources: the tied operand takes its result's phi's register and the edge
+moves nothing; untied, it takes the free `r0` and the edge moves.
+`tests/driver/tier1_patterns.c`'s `patterns_frame` (`startfunc` and `OP_JMP`)
+must have no move before any indirect jump and no increment of 4 right before a
+load through the pointer it increments, and `patterns_relink`
+(`sqlite3CreateIndex`'s walk) no register copied right before a jump back.
+Each rule or condition left out fails its fixture: the origin walk `jump` and
+`patterns_frame`; the walk through any base `stride`; the load rule `frame` and
+`patterns_frame`; its tests of the phi's three values and of the phis taking
+the load, `later` and `passed`; the ties' rule the tie sources; its
+definition's order `patterns_relink`.
 
 ### Recipes evicted before a read (#2618)
 
@@ -2529,6 +2727,8 @@ character and for a failed match swapped `n` and `lastmatch` through it.
   at the exit of a predecessor of the phi's block, the nearest in layout that
   ends before the range (`tier1_cfg_body_hints`): the loop's entry, where the
   value comes in. `patterns_gsub` runs 105 instructions, none naming `r11`.
+  The loop's dominator, where it is such a predecessor, now comes first
+  (#3479, below).
 - **The first range only.** A later range keeps its value's own last place,
   the register or the slot the body's earlier blocks left it in. Hinting every
   such range to the entry, as #2834's prototype did, gave the phis of
@@ -2598,6 +2798,185 @@ places rather than name the entry's.
 for recomputation, whose named range takes a free register, and a stored value
 in the same place, whose named range rests in its own slot as before.
 `tests/driver/tier1_patterns.c`'s `patterns_gsub` names `r11` nowhere.
+
+### A loop's entry from its dominator (#3479)
+
+#2834's rule gives a phi's first range, laid out before its header, an
+operand's register at the exit of the header's predecessor nearest in layout
+that ends before the range. A vectorized loop's scalar remainder has two such
+predecessors. The trip test dominates the loop and, for a short call, jumps
+straight to its header. The vector loop's exit is laid out nearer. The phis
+took the vector exit's registers, so the trip test's edge had to move the
+index and the accumulator. That edge is critical: the trip test has two
+successors and the header three predecessors. Its moves then needed a block of
+their own, and the short call's `jb header` became `jae vector; mov ...; jmp
+header`, one cycle at n = 1 to 3. `aos_sum` swapped its two zeros through `r11`
+there, `count_eq_u8`, `saxpy_f32` and `i32_to_f32` moved the index.
+
+- **The dominating entry.** The predecessor is now the header's immediate
+  dominator where that is one and its operand's range ends before the phi's
+  range (`tier1_cfg_body_hints`, from `tier1_cfg_anchors`' `entries`), else
+  the nearest in layout as before. This is #2553's order for a chosen
+  predecessor, after the latch. The vector exit has one successor, so the
+  moves it needs now run at its end, once a call, after the vector loop.
+
+On the 9700X ([the record](https://github.com/buster14a/buster-performance/tree/1d1b58154bf713b137cb18b7ed6131d097dbeba8/docs/measurements/short-trip-dominating-entry-3479-2026-11-30)),
+#3762's short-call harness compares main `df6b139e` and the change at four
+matched entry residues and ten rounds. The geometric mean over the 19 loops
+clang vectorizes, as the ratio to the scalar control's time (min..max over
+the residues), is:
+
+| n | znver5 main | znver5 change | x86-64 main | x86-64 change |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 0.998..1.018 | 1.002..1.007 | 1.001..1.006 | 1.001..1.006 |
+| 1 | 1.014..1.036 | 0.992..1.014 | 1.009..1.017 | 0.993..1.005 |
+| 2 | 1.018..1.023 | 0.998..1.003 | 1.012..1.017 | 0.996..1.005 |
+| 3 | 0.998..1.009 | 0.984..0.998 | 1.008..1.022 | 0.995..1.008 |
+| 4 | 0.950..0.974 | 0.939..0.964 | 0.973..0.989 | 0.970..0.983 |
+
+`aos_sum`, `i32_to_f32` and `saxpy_f32` at znver5, and `i32_to_f32` and
+`fill_u32` at x86-64, now run at the scalar loop's speed at every short trip
+count. On the vector path, from n = 16, `aos_sum` (0.93 to 0.99 of main),
+`i32_to_f32` and `saxpy_f32` are faster, and no kernel is slower on average
+over the residues beyond the placement swings main shows. The 19 loops' 8 KB
+means over clang's, each kernel's time its median over four placements of the
+kernels' object, are 1.2734 instead of 1.2711 at znver5 and 1.9993 instead of
+1.9899 at x86-64. Each kernel whose ratio moves by more than 3% has two states
+in main as well, from run to run or by its loop's place.
+
+By callgrind (#1189's inputs at baseline x86-64), speedtest1 runs 2,376.16 M
+instructions instead of 2,376.24 M; three of its functions change
+(`whereLoopAddBtree`, `patternCompare` and `sqlite3_randomness`, all shorter).
+Lua's 34 objects are the same bytes. At znver5, four functions of speedtest1's
+unit change and two of Lua's, each by at most 17 instructions, none longer.
+Built that way and run on the 9700X at eight placements, speedtest1 runs
+0.003% fewer instructions and 0.03% fewer cycles on average (−0.68% to +0.52%
+by placement), and Lua's five scripts run the same instructions, their cycles
+moving with placement alone (means −0.46% to +0.49%).
+
+It left two causes at znver5, each taken up in the next section:
+
+- **`rgb_to_gray` at n = 3 to 5** (1.03 to 1.16 of scalar). Its scalar body,
+  laid out before the header with no anchor, doesn't read `n`. The trip test
+  keeps `n` in `rdx`, and the vector side spilled it. So the body's range rests
+  in the slot, and every iteration stores `n` and reloads it for the header's
+  test.
+- **`clamp_i32` at n = 7 to 15** (1.04 to 1.06) and **`stencil3_u8`** (up to
+  1.22 at one residue). Their scalar loops are the scalar control's
+  instruction for instruction, but #2819's leaf rule saves six callee-saved
+  registers on every call. The registers go to spills in the vector loop's
+  guard block, which short calls never run.
+
+`tier1_cfg_test.c`'s fixture is the vectorized loop in small: the trip test,
+a vector loop and its exit, and the scalar loop's body before its header. The
+trip test's edge to the header and the loop's edges move nothing. The vector
+exit's edge swaps the two values. Without the rule, both checks fail.
+`test-tier1-cfg` also checks that the anchors' dominating predecessor, read
+from a given dominator tree with and without an added entry, is the
+analysis's, laid out before its block and its immediate dominator.
+
+### A loop's room, and a leaf's saves outside its loops (#3479)
+
+Two more rules take what the dominating entry left at znver5:
+
+- **Room.** A loop body laid out before its header, with no anchor, keeps a
+  value the loop reads in the place the loop's entry gives it
+  (`tier1_cfg_loop_entries`). The range takes the value's place at the exit of
+  the header's dominating predecessor, laid out before the body. Where that
+  predecessor's range of the value runs on through merged blocks, it takes the
+  opening of that range: `rgb_to_gray`'s trip test merges with the vector
+  guard, whose end has `n` in its slot.
+
+  This holds only where the loop has room: its blocks hold no fixed range (no
+  call), and at no position more ranges of a class than the registers every
+  problem over these intervals has (`Tier1CfgInput.room_registers`, the plain
+  problem's, which the preferred and leaf problems keep). A register taken
+  there is never given up in the loop. Pressure is counted per block, from
+  each block's live-in ranges and the ranges its values open. A value the loop
+  doesn't read keeps resting in its slot.
+- **A leaf's saves.** #2819's callee-saved allocation is tried only where the
+  plain allocation moves a value to or from its slot inside a loop
+  (`tier1_emit_cfg_looped_spills`): a block a backward edge in layout spans, a
+  slot move on an edge between two such blocks or at a split in one, an
+  eviction there, or a use there of a value in its slot. Spills whose stores
+  and reloads all lie outside loops cost about what saves would, and only on
+  the paths through them. Saves cost every call.
+
+  Where it is tried, only general ranges that start in a loop may take the
+  callee-saved registers (`Tier1CfgInput.looped_general`). The registers they
+  took, whose saves are then paid, are opened to every range, and the problem
+  is allocated again. That allocation stands where it is taken and spills
+  fewer values by at least as many as it saves, as before. Without that second
+  allocation, `test-tier1-pipeline`'s loop of eight values past five registers
+  spilled them before the loop and reloaded them at its entry.
+
+Larger versions of the first rule lost. With no room test and no call test,
+hinting every such range the loop reads cost Lua's `str_gsub` 5.06 M
+instructions. Limited to loops without calls, it still cost 2.99 M. A range
+with no reads that takes its value's first register wherever that is free cost
+`str_gsub` 3.8 M and `balance_nonroot` 3.8 M. Counted against `registers`
+rather than `room_registers`, the room test gave the plain and preferred
+problems different hints over the same intervals, which `test-tier1-cfg`'s
+two-order comparison refuses.
+
+On the 9700X ([the record](https://github.com/buster14a/buster-performance/tree/cc4d49b9d852e511bea9af785d43a3769a6fe993/docs/measurements/short-trip-loop-room-3479-2026-11-30)),
+per-kernel `perf stat` over four matched residues pinned the causes first:
+
+- Without the six pushes, with `n` in its register, `clamp_i32` runs 0.99 to
+  1.06 of scalar at n = 8 instead of 1.10 to 1.19.
+- `stencil3_u8` runs 1.00 to 1.02 instead of 1.02 to 1.05.
+- With `n` in `rdx`, `rgb_to_gray` runs 0.96 to 1.02 at n = 3 instead of 1.09
+  to 1.15, and 0.99 to 1.01 at n = 4 instead of up to 1.26.
+
+The issue's short-call harness then compares main `3bb011a9` with the change at
+four matched entry residues and ten rounds. Per kernel at znver5, as the ratio
+to scalar (min..max over the residues):
+
+| | main | change |
+| --- | ---: | ---: |
+| `clamp_i32` n = 7–15 | 1.05–1.08 | 0.99–1.00 |
+| `stencil3_u8` n = 7–9 | 1.04–1.23 | 1.00–1.09 |
+| `rgb_to_gray` n = 3 | 1.04–1.14 | 0.97–1.04 |
+
+The 19 loops' geometric mean is 0.996 to 1.011 of scalar at n = 0 to 2 and
+below 1 from n = 3. At x86-64 no kernel is 3% over scalar at every residue.
+`rgb_to_gray` at n = 4 reads 1.04 to 1.05 in that round with the code that read
+1.00 to 1.02 in an earlier round and 0.99 to 1.01 in the probe, about one cycle
+that moves with the image. The 8 KB means over clang, each kernel's time its
+median over four placements, are 1.2824 instead of 1.2700 at znver5 and 2.0063
+instead of 2.0036 at x86-64. The znver5 difference is `max_i32`, whose
+unchanged code reads one of two speeds from run to run, and `blend_u8`'s vector
+loop, which runs the same instructions from another place.
+
+By callgrind (#1189's inputs, baseline x86-64), speedtest1 and Lua's five
+scripts run the same instructions to 0.01 M. Lua's 34 objects are the same
+bytes. Four of speedtest1's functions change, by at most two instructions each
+(`lookupName`, `sqlite3ExprAlloc`, `sqlite3FindDb`, `sqlite3MatchEName`).
+Built at znver5 and run on the 9700X at eight placements, speedtest1 runs the
+same instructions and 0.20% fewer cycles on average (−0.43% to +0.05%); Lua's
+objects are the same bytes, and its scripts' means, −0.91% to +0.74%, are the
+setup's own spread.
+
+What is left at znver5:
+
+- **`matmul_f32` at n = 0 to 3**, 1.02 to 1.05 of scalar at every residue.
+  Its vector loop's guard runs inside its two outer loops, so the loops need
+  six callee-saved registers and still reload one value in the outer loop. The
+  scalar control saves four. The pushes are on every call, including n = 0.
+- **Single residues at 1.05 to 1.10**, where `main` reads the same. `aos_sum`
+  at residue 0, `scale_u8` at 32, `count_eq_u8` at 16, and `matmul_f32` at
+  several trip counts from front-end stalls that move with placement: Tier 1
+  doesn't align loops.
+
+`tier1_cfg_test.c`'s fixture is `rgb_to_gray`'s loop in small. A guard spills
+the loop's bound, and the bound's range in the body keeps the trip test's
+register, so the loop's edges and the trip test's edge move nothing. Without
+the rule, the bound rests in its slot and the check fails. With three more
+values live through the loop, more than its four registers hold, the bound
+keeps resting in its slot. `test-checker-driver`'s leaf fixture adds
+`tier1_leaf_guarded`, the vectorized shape in C: a guarded block holds more
+values than the caller-saved registers, the loop has room, and the function
+saves nothing where it saved five.
 
 ### Call arguments in their registers (#2646)
 

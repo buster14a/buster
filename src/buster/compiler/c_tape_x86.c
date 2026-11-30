@@ -144,7 +144,8 @@ typedef enum TapeTypeKind
     TAPE_TYPE_UNION,
     TAPE_TYPE_ARRAY,
     TAPE_TYPE_FUNCTION,
-    TAPE_TYPE_BITFIELD
+    TAPE_TYPE_BITFIELD,
+    TAPE_TYPE_VECTOR       // a vector_size typedef's: `inner` its element, `count` its elements
 } TapeTypeKind;
 
 #define BUSTER_TAPE_TYPE_COMPLETE  0x01u
@@ -159,6 +160,70 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_ABI_INTEGER 1u
 #define BUSTER_TAPE_ABI_SSE 2u
 #define BUSTER_TAPE_ABI_MEMORY 0xffu
+
+// An open compound literal (an expression's frame, TAPE_OP_PAREN with token TAPE_LBRACE): its object, a slot of the
+// frame, and its initializer's nesting (TapeCC.compound_frames, c_tape_cc.c's TapeInitFrame).
+typedef struct TapeInitFrame TapeInitFrame;
+typedef struct TapeCompound TapeCompound;
+struct TapeCompound
+{
+    uint32_t type;
+    int32_t base;              // its slot's offset from rbp
+    uint32_t frame_base;       // its first frame
+    uint32_t depth;            // its frames
+    uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
+};
+
+// A statement expression's open statement: a block, an if's arms, a do's body.
+typedef enum TapeStmtControlKind
+{
+    TAPE_SC_BLOCK,
+    TAPE_SC_IF_THEN,           // chain: the jumps where the condition is false
+    TAPE_SC_IF_ELSE,           // chain: the jump over the else arm
+    TAPE_SC_DO_BODY            // top: the body's start
+} TapeStmtControlKind;
+
+typedef struct TapeStmtControl TapeStmtControl;
+struct TapeStmtControl
+{
+    uint32_t kind;
+    uint32_t chain;
+    uint32_t top;
+    uint32_t undo_mark;
+};
+
+#define BUSTER_TAPE_STMT_EXPR_CONTROLS 16u
+
+// An open statement expression (TAPE_OP_PAREN with token TAPE_SEMI): its scope, the declaration being read, and its
+// open statements (whose conditions are frames of the engine too: TAPE_OP_PAREN with token TAPE_KW_IF or TAPE_KW_DO).
+typedef struct TapeStmtExpr TapeStmtExpr;
+struct TapeStmtExpr
+{
+    uint32_t undo_mark;
+    uint32_t spec_type;        // the declaration's specifiers' type, for its declarators after a comma
+    uint8_t declaring;         // a declaration's initializer, not an expression statement, is being read
+    uint8_t typedef_names;     // ... of a typedef
+    uint8_t control_count;
+    TapeStmtControl controls[BUSTER_TAPE_STMT_EXPR_CONTROLS];
+};
+
+#define BUSTER_TAPE_COMPOUND_OPEN 16u
+#define BUSTER_TAPE_COMPOUND_FRAMES 512u // BUSTER_TAPE_COMPOUND_OPEN literals of BUSTER_TAPE_INIT_FRAMES each
+#define BUSTER_TAPE_STMT_EXPR_OPEN 16u
+
+// A static nodebug function's body, waiting for a use (TapeCC.deferred).
+typedef struct TapeDeferred TapeDeferred;
+struct TapeDeferred
+{
+    uint32_t sym;
+    uint32_t type;
+    uint32_t name;
+    uint32_t first;            // its tokens (TapeCC.deferred_kinds), from its { to its }
+    uint32_t count;
+    uint32_t names_first;      // its parameters' names (TapeCC.deferred_names)
+    uint32_t name_count;
+    uint32_t compiled;
+};
 
 typedef struct TapeType TapeType;
 struct TapeType
@@ -220,7 +285,8 @@ typedef enum TapeValueKind
     TAPE_VALUE_VOID,           // nothing: a void call's result
     TAPE_VALUE_TYPEDEF,        // a binding only: the name is a type's
     TAPE_VALUE_GLOBAL_GOT,     // a binding only: an object another module may define, reached through the GOT
-    TAPE_VALUE_BUILTIN         // a builtin function: imm is its TapeBuiltin
+    TAPE_VALUE_BUILTIN,        // a builtin function: imm is its TapeBuiltin
+    TAPE_VALUE_TLS             // a binding only: a thread-local object, reached by its offset from the thread pointer
 } TapeValueKind;
 
 #define BUSTER_TAPE_KINDS_BIT(k) (1u << (k))
@@ -366,6 +432,27 @@ struct TapeLabel
     uint32_t pad;
 };
 
+// A label's address written into a static object (`&&name` in its initializer): the relocation that gets the label's
+// place at the function's end.
+typedef struct TapeLabelRef TapeLabelRef;
+struct TapeLabelRef
+{
+    uint32_t section;
+    uint32_t reloc;            // its index among the section's relocations
+    uint32_t label;
+};
+
+// A local declared with a register's name (asm("r10")), for an asm statement's "r" operand that names it.
+typedef struct TapeAsmLocal TapeAsmLocal;
+struct TapeAsmLocal
+{
+    uint32_t ident;
+    int32_t disp;
+    uint32_t reg;
+};
+
+#define BUSTER_TAPE_ASM_LOCALS 8u
+
 typedef struct TapeCase TapeCase;
 struct TapeCase
 {
@@ -437,6 +524,13 @@ struct TapeCC
     TapeLabel* labels;
     uint32_t label_count;
     uint32_t label_capacity;
+    TapeLabelRef* label_refs;
+    uint32_t label_ref_count;
+    uint32_t label_ref_capacity;
+    TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
+    uint32_t asm_local_count;
+    bool computed_gotos;       // the function has a `goto *`,
+    bool label_addresses;      // and a `&&name`
 
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
@@ -513,6 +607,35 @@ struct TapeCC
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
+
+    // What a unit that uses none of it never touches, after everything else so that nothing above moves.
+    TapeArena* arena;
+    uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+    uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+    // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
+    // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
+    TapeDeferred* deferred;
+    uint32_t deferred_count;
+    uint32_t deferred_capacity;
+    uint8_t* deferred_kinds;   // the bodies' tokens, one after another
+    uint32_t* deferred_data;
+    uint32_t deferred_used;
+    uint32_t deferred_token_capacity;
+    uint32_t* deferred_names;  // their parameters' names, one after another
+    uint32_t deferred_names_used;
+    uint8_t* deferred_body_kinds; // the body being compiled, with its end (TAPE_EOF) and the window's padding
+    uint32_t* deferred_body_data;
+    uint8_t* deferred_body_pairs;
+    uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
+    uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
+    // Compound literals and statement expressions open in the expression (c_tape_cc.c's tape_cc_compound_*,
+    // tape_cc_stmt_expr_*): frames of the expression engine, so that nothing recurses.
+    TapeCompound compounds[BUSTER_TAPE_COMPOUND_OPEN];
+    uint32_t compound_count;
+    TapeInitFrame* compound_frames; // BUSTER_TAPE_COMPOUND_FRAMES, from the first literal
+    uint32_t compound_frame_count;
+    TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
+    uint32_t stmt_expr_count;
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL
@@ -896,6 +1019,41 @@ static inline uint32_t tape_cc_join_chains(TapeCC* cc, uint32_t first, uint32_t 
         }
     }
     return result;
+}
+
+// A label's address into `reg` (`&&name`, GNU): lea reg, [rip + rel32], the field a link of the label's chain until
+// its place is known.
+static inline void tape_cc_label_address(TapeCC* cc, uint32_t reg, TapeLabel* label)
+{
+    uint8_t* const p = cc->cp;
+    p[0] = (uint8_t)(0x48u | ((reg & 8u) >> 1));
+    p[1] = 0x8d;
+    p[2] = (uint8_t)(0x05u | ((reg & 7u) << 3));
+    const uint32_t at = (uint32_t)(p + 3 - cc->text);
+    if (label->offset != 0)
+    {
+        const int32_t rel = (int32_t)(label->offset - (at + 4u));
+        memcpy(p + 3, &rel, 4);
+    }
+    else
+    {
+        memcpy(p + 3, &label->fixups, 4);
+        label->fixups = at;
+    }
+    cc->cp = p + 7;
+}
+
+// An indirect jump (`goto *expression`, GNU): jmp reg.
+static inline void tape_cc_jump_reg(TapeCC* cc, uint32_t reg)
+{
+    uint8_t* p = cc->cp;
+    if (reg >= 8u)
+    {
+        *p++ = 0x41;
+    }
+    p[0] = 0xff;
+    p[1] = (uint8_t)(0xe0u | (reg & 7u));
+    cc->cp = p + 2;
 }
 
 // A jump back to a known place: two bytes where it is near.
