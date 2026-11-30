@@ -882,7 +882,28 @@ kind, which the loader checks: the other kind's file at its name is stale.
   snapshot. Explicit cache paths passed to `runtime_open` retain recursive
   directory creation.
 
-On the 9700X (`benchmark-snapshot`, one CPU, medians of 41 runs, on tmpfs; on
+**Contiguous piece packets (#2546).** Two balanced local campaigns compared
+format 9 with `cde94d260`, using the same real `printf` object, borrowed
+binding, `link_check` and regular-file writes. On the EPYC Zen 4 workspace,
+the first campaign's 80 fresh processes per kind gave these medians:
+
+| Kind | Previous link stages | Packet link stages | Binding's minor faults |
+| --- | ---: | ---: | ---: |
+| static | 1.598 ms | 1.412 ms | 215 → 187 |
+| static PIE | 1.684 ms | 1.494 ms | 216 → 187 |
+
+The second campaign's 48 processes per kind repeated the 10–12% improvement.
+The totals include runtime loading, binding/checking and writing, with
+preparation measured separately. Binding/checking improved about 18%; the
+extra directory bounds checks cost roughly 10–25 µs in most static cases.
+Warm dynamic linking cost about 0.9 µs more. These are local internal-stage
+diagnostics, not full-driver timings or the issue's 9700X acceptance result.
+The [record](https://github.com/buster14a/buster-performance/tree/1539e0e958220902edc7159b9ee8ca021afe6ecb/docs/measurements/static-link-packets-2546-2026-11-30)
+keeps every sample, identical-output witnesses, sanitizer and corruption
+checks, larger-program follow-up, and an unlanded staging-population trial
+whose small fresh-process gain came with extra warm-path cost.
+
+Earlier on the 9700X (`benchmark-snapshot`, one CPU, medians of 41 runs, on tmpfs; on
 btrfs, the cache directory's file system there, within 0.4 µs but for the
 write), in µs, with a program of one worker bound against each. The static
 PIE's runtime (`runtime_open_static_pie`, in `runtime-static-pie.snapshot`)
