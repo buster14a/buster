@@ -1448,6 +1448,8 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
     while (closing && s->control_count != 0 && cc->bail == NULL)
     {
         TapeStmtControl* const c = s->controls + s->control_count - 1u;
+        const uint32_t entry = c->reach & BUSTER_TAPE_REACH_ENTRY;
+        const uint32_t condition = ((uint32_t)c->reach >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u;
         if (c->kind == TAPE_SC_IF_THEN && tape_cc_peek(cc, 0) == TAPE_KW_ELSE)
         {
             // The then arm ends with a jump over the else arm, where the false jumps land.
@@ -1456,11 +1458,16 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
             tape_cc_patch_chain(cc, c->chain, tape_cc_here(cc));
             c->kind = TAPE_SC_IF_ELSE;
             c->chain = over;
+            // Reachability as the statement machine's (tape_cc_statement_end, #3820).
+            c->reach = (uint16_t)(c->reach | (cc->unreachable != 0 ? BUSTER_TAPE_REACH_THEN : 0u));
+            cc->unreachable = entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE);
             closing = false;
         }
         else if (c->kind == TAPE_SC_IF_THEN || c->kind == TAPE_SC_IF_ELSE)
         {
             tape_cc_patch_chain(cc, c->chain, tape_cc_here(cc));
+            cc->unreachable = c->kind == TAPE_SC_IF_THEN ? (uint32_t)(cc->unreachable != 0) & (entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE))
+                                                          : (uint32_t)(cc->unreachable != 0) & (uint32_t)((c->reach & BUSTER_TAPE_REACH_THEN) != 0);
             s->control_count -= 1;
         }
         else if (c->kind == TAPE_SC_DO_BODY)
@@ -1831,9 +1838,12 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
             tape_cc_to_flags(cc, v, cls);
             if (frame == TAPE_KW_IF)
             {
+                const uint32_t constant = tape_cc_condition_constant(v);
                 const uint32_t chain = tape_cc_flags_branch_false(cc, v);
                 cc->vtop -= 1;
-                s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_IF_THEN, .chain = chain };
+                s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_IF_THEN, .chain = chain,
+                                                                   .reach = (uint16_t)(cc->unreachable | (constant << BUSTER_TAPE_REACH_CONDITION_SHIFT)) };
+                cc->unreachable |= (uint32_t)(constant == BUSTER_TAPE_CONDITION_FALSE);
                 s->control_count += 1;
                 state = tape_cc_stmt_expr_statements(cc, false);
             }
@@ -2404,7 +2414,8 @@ static bool tape_cc_declaration(TapeCC* cc)
 // ---------------------------------------------------------------------------------------------------------------------
 // Statements.
 
-// A condition in parentheses at the current token: the chain of the jumps taken where it is false.
+// A condition in parentheses at the current token: the chain of the jumps taken where it is false. Its constant, if it
+// is one, in cc->condition.
 static uint32_t tape_cc_condition(TapeCC* cc)
 {
     tape_cc_expect(cc, TAPE_LPAREN, "expected ( before a condition");
@@ -2419,6 +2430,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
     else
     {
         tape_cc_to_flags(cc, v, cls);
+        cc->condition = tape_cc_condition_constant(v);
         chain = tape_cc_flags_branch_false(cc, v);
     }
     cc->vtop -= 1;
@@ -2636,6 +2648,11 @@ static void tape_cc_statement_end(TapeCC* cc)
         switch (control->kind)
         {
             case TAPE_CONTROL_IF:
+            {
+                // Reachability (#3820): the else branch is reached where the statement is and its condition can be
+                // false; past an if without one, where its branch ends reached or its condition can be false.
+                const uint32_t entry = control->flags & BUSTER_TAPE_REACH_ENTRY;
+                const uint32_t condition = (control->flags >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u;
                 if (tape_cc_peek(cc, 0) == TAPE_KW_ELSE)
                 {
                     cc->pos += 1;
@@ -2643,21 +2660,29 @@ static void tape_cc_statement_end(TapeCC* cc)
                     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
                     control->kind = TAPE_CONTROL_ELSE;
                     control->a = over;
+                    control->flags = (uint8_t)(control->flags | (cc->unreachable != 0 ? BUSTER_TAPE_REACH_THEN : 0u));
+                    cc->unreachable = entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE);
                     closing = false;
                 }
                 else
                 {
                     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
+                    cc->unreachable = (uint32_t)(cc->unreachable != 0) & (entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE));
                     cc->control_count -= 1;
                 }
                 break;
+            }
             case TAPE_CONTROL_ELSE:
                 tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
+                cc->unreachable = (uint32_t)(cc->unreachable != 0) & (uint32_t)((control->flags & BUSTER_TAPE_REACH_THEN) != 0);
                 cc->control_count -= 1;
                 break;
             case TAPE_CONTROL_WHILE:
                 tape_cc_jump_back(cc, control->top);
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
+                // Past a loop: reached where it was, but for one whose condition is always true and that no break leaves.
+                cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) |
+                                  (uint32_t)(((control->flags >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u) == BUSTER_TAPE_CONDITION_TRUE && control->break_list == 0);
                 cc->control_count -= 1;
                 break;
             case TAPE_CONTROL_DO:
@@ -2680,6 +2705,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 else
                 {
                     tape_cc_to_flags(cc, v, cls);
+                    control->flags = (uint8_t)(control->flags | (tape_cc_condition_constant(v) << BUSTER_TAPE_REACH_CONDITION_SHIFT));
                     if (v->reg == BUSTER_TAPE_CC_TRUE)
                     {
                         tape_cc_jump_back(cc, control->top);
@@ -2695,6 +2721,8 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a condition");
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after a do statement");
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
+                cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) |
+                                  (uint32_t)(((control->flags >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u) == BUSTER_TAPE_CONDITION_TRUE && control->break_list == 0);
                 cc->control_count -= 1;
                 break;
             }
@@ -2707,6 +2735,8 @@ static void tape_cc_statement_end(TapeCC* cc)
                 cc->replay_used = control->b;
                 tape_cc_jump_back(cc, control->top);
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
+                cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) |
+                                  (uint32_t)(((control->flags >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u) == BUSTER_TAPE_CONDITION_TRUE && control->break_list == 0);
                 tape_cc_scope_close(cc, control->undo_mark);
                 cc->locals = (int32_t)control->locals_mark;
 #if BUSTER_TAPE_DWARF
@@ -2718,6 +2748,7 @@ static void tape_cc_statement_end(TapeCC* cc)
             case TAPE_CONTROL_SWITCH:
                 tape_cc_switch_end(cc, control);
                 cc->locals = (int32_t)control->locals_mark;
+                cc->unreachable = control->flags & BUSTER_TAPE_REACH_ENTRY;
                 cc->control_count -= 1;
                 break;
             default:
@@ -2923,6 +2954,8 @@ static void tape_cc_for_head(TapeCC* cc)
     }
     cc->temps = cc->locals;
     control->top = tape_cc_here(cc);
+    // A for without a condition loops as one that is always true (#3820's reachability).
+    cc->condition = BUSTER_TAPE_CONDITION_TRUE;
     if (tape_cc_peek(cc, 0) != TAPE_SEMI)
     {
         tape_cc_expr(cc, 0);
@@ -2935,9 +2968,15 @@ static void tape_cc_for_head(TapeCC* cc)
         else
         {
             tape_cc_to_flags(cc, v, cls);
+            cc->condition = tape_cc_condition_constant(v);
             control->break_list = tape_cc_flags_branch_false(cc, v);
         }
         cc->vtop -= 1;
+    }
+    control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+    if (cc->condition == BUSTER_TAPE_CONDITION_FALSE)
+    {
+        cc->unreachable = 1;
     }
     tape_cc_expect(cc, TAPE_SEMI, "expected ; in a for statement");
     // The third expression's tokens, to its parenthesis, set aside.
@@ -3222,6 +3261,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     TapeControl* const body = tape_cc_control_push(cc, TAPE_CONTROL_FUNCTION);
     (void)body;
     tape_cc_parameters(cc, function);
+    cc->unreachable = 0;
 
     bool running = true;
     while (running && cc->bail == NULL)
@@ -3297,19 +3337,26 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_KW_IF:
             {
                 cc->pos += 1;
+                cc->condition = BUSTER_TAPE_CONDITION_NONE;
                 const uint32_t chain = tape_cc_condition(cc);
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_IF);
                 control->a = chain;
+                // A branch a constant condition never takes is reached by no path (#3820).
+                control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+                cc->unreachable |= (uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE);
                 break;
             }
             case TAPE_KW_WHILE:
             {
                 cc->pos += 1;
                 const uint32_t top = tape_cc_here(cc);
+                cc->condition = BUSTER_TAPE_CONDITION_NONE;
                 const uint32_t chain = tape_cc_condition(cc);
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_WHILE);
                 control->top = top;
                 control->break_list = chain;
+                control->flags = (uint8_t)(cc->unreachable | (cc->condition << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+                cc->unreachable |= (uint32_t)(cc->condition == BUSTER_TAPE_CONDITION_FALSE);
                 break;
             }
             case TAPE_KW_DO:
@@ -3317,6 +3364,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 cc->pos += 1;
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_DO);
                 control->top = tape_cc_here(cc);
+                control->flags = (uint8_t)cc->unreachable;
                 break;
             }
             case TAPE_KW_FOR:
@@ -3365,6 +3413,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a switch's value");
                 control->a = tape_cc_jump(cc, 0);
                 control->b = cc->case_count;
+                // The body is reached at its cases alone (#3820).
+                control->flags = (uint8_t)cc->unreachable;
+                cc->unreachable = 1;
                 break;
             }
             case TAPE_KW_CASE:
@@ -3389,10 +3440,13 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 }
                 else if (kind == TAPE_KW_DEFAULT)
                 {
+                    // A case is reached where its switch is (#3820).
+                    cc->unreachable = control->flags & BUSTER_TAPE_REACH_ENTRY;
                     control->top = tape_cc_here(cc) + 1u;
                 }
                 else
                 {
+                    cc->unreachable = control->flags & BUSTER_TAPE_REACH_ENTRY;
                     int64_t value = tape_cc_constant_int(cc);
                     if (tape_cc_peek(cc, 0) == TAPE_ELLIPSIS)
                     {
@@ -3437,11 +3491,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     control->continue_list = tape_cc_jump(cc, control->continue_list);
                 }
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after break or continue");
+                // No path goes on past a jump (#3820).
+                cc->unreachable = 1;
                 ended = true;
                 break;
             }
             case TAPE_KW_RETURN:
                 tape_cc_return(cc);
+                cc->unreachable = 1;
                 ended = true;
                 break;
             case TAPE_KW_GOTO:
@@ -3486,6 +3543,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     }
                 }
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after goto");
+                cc->unreachable = 1;
                 ended = true;
                 break;
             }
@@ -3504,6 +3562,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                     label->offset = tape_cc_here(cc);
                     tape_cc_patch_chain(cc, label->fixups, label->offset);
                     label->fixups = 0;
+                    // A label may be a jump's target: reached (#3820).
+                    cc->unreachable = 0;
 #if BUSTER_TAPE_DWARF
                     tape_dwarf_label(cc, cc->data[cc->pos], tape_dwarf_place(cc, cc->pos));
 #endif

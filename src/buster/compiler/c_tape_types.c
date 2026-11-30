@@ -1363,6 +1363,9 @@ struct TapeConst
     int64_t value;
     uint8_t is_unsigned;
     uint8_t is_wide;
+    // An operation of the value's evaluated operands the full pipeline questions (tape_const_questioned, #3820): the
+    // unit leaves where the expression's value has one. A short-circuited operand's and an unselected arm's don't count.
+    uint8_t questioned;
 };
 
 typedef struct TapeConstOp TapeConstOp;
@@ -1456,7 +1459,65 @@ static TapeConst tape_const_binary(uint32_t token, TapeConst a, TapeConst b)
         r.is_wide = 0;
         r.is_unsigned = 0;
     }
+    // A right operand && or || doesn't evaluate doesn't count.
+    const bool decided = (token == TAPE_AMPAMP && x == 0) || (token == TAPE_PIPEPIPE && x != 0);
+    r.questioned = (uint8_t)(a.questioned | (decided ? 0u : b.questioned));
     return tape_const_normalize(r);
+}
+
+// What the full pipeline has to say of two constants under a binary operator, as clang's checks of a shift's and a
+// division's operands and of constant arithmetic have it (#3820), by where it says it:
+//   - at run time's places alone (DiagRuntimeBehavior: quiet in unevaluated operands, skipped branches and code no
+//     path reaches): a division or a remainder by zero (-Wdivision-by-zero), a shift by a negative count or by one
+//     past the left operand's width (-Wshift-count-negative, -Wshift-count-overflow), a left shift of a negative
+//     signed value (-Wshift-negative-value);
+//   - where it is evaluated, reached or not: signed arithmetic that overflows (-Winteger-overflow);
+//   - always: a signed left shift whose result needs more bits than its type and its sign bit (-Wshift-overflow).
+// The path leaves such a unit to the full pipeline, which reports it. (Under -fwrapv clang reports no shift's overflow
+// or negative value; the path leaves those units too.)
+#define BUSTER_TAPE_QUESTION_NONE 0u
+#define BUSTER_TAPE_QUESTION_RUNTIME 1u
+#define BUSTER_TAPE_QUESTION_EVALUATED 2u
+#define BUSTER_TAPE_QUESTION_ALWAYS 3u
+
+static uint32_t tape_const_questioned(uint32_t token, TapeConst a, TapeConst b)
+{
+    const uint32_t width = a.is_wide != 0 ? 64u : 32u;
+    const bool shift = token == TAPE_SHL || token == TAPE_SHR;
+    uint32_t questioned = BUSTER_TAPE_QUESTION_NONE;
+    if (shift)
+    {
+        if ((b.is_unsigned == 0 && b.value < 0) || (uint64_t)b.value >= width)
+        {
+            questioned = BUSTER_TAPE_QUESTION_RUNTIME;
+        }
+        else if (token == TAPE_SHL && a.is_unsigned == 0)
+        {
+            // The left operand's significant bits as a signed value, the sign's among them.
+            const uint64_t magnitude = a.value < 0 ? ~(uint64_t)a.value : (uint64_t)a.value;
+            const uint32_t bits = 65u - (uint32_t)(magnitude == 0 ? 64 : __builtin_clzll(magnitude));
+            questioned = a.value < 0 ? BUSTER_TAPE_QUESTION_RUNTIME
+                                     : ((uint64_t)b.value + bits > (uint64_t)width + 1u ? BUSTER_TAPE_QUESTION_ALWAYS : BUSTER_TAPE_QUESTION_NONE);
+        }
+    }
+    else if (token == TAPE_SLASH || token == TAPE_PERCENT)
+    {
+        const bool wide = (a.is_wide | b.is_wide) != 0;
+        const bool is_unsigned = (a.is_unsigned && (a.is_wide || !b.is_wide)) || (b.is_unsigned && (b.is_wide || !a.is_wide));
+        const int64_t least = wide ? INT64_MIN : INT32_MIN;
+        questioned = b.value == 0 ? BUSTER_TAPE_QUESTION_RUNTIME
+                                  : (!is_unsigned && a.value == least && b.value == -1 ? BUSTER_TAPE_QUESTION_EVALUATED : BUSTER_TAPE_QUESTION_NONE);
+    }
+    else if (token == TAPE_PLUS || token == TAPE_MINUS || token == TAPE_STAR)
+    {
+        const bool wide = (a.is_wide | b.is_wide) != 0;
+        const bool is_unsigned = (a.is_unsigned && (a.is_wide || !b.is_wide)) || (b.is_unsigned && (b.is_wide || !a.is_wide));
+        int64_t result = 0;
+        const bool over = token == TAPE_PLUS ? __builtin_add_overflow(a.value, b.value, &result)
+                        : (token == TAPE_MINUS ? __builtin_sub_overflow(a.value, b.value, &result) : __builtin_mul_overflow(a.value, b.value, &result));
+        questioned = !is_unsigned && (over || (!wide && result != (int64_t)(int32_t)result)) ? BUSTER_TAPE_QUESTION_EVALUATED : BUSTER_TAPE_QUESTION_NONE;
+    }
+    return questioned;
 }
 
 // A type name of specifiers and pointer stars, at the current token: its type.
@@ -1960,20 +2021,28 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         }
                         else if (top.token == TAPE_BANG)
                         {
-                            v = (TapeConst){ .value = v.value == 0 };
+                            v = (TapeConst){ .value = v.value == 0, .questioned = v.questioned };
                         }
                         values[vcount - 1u] = tape_const_normalize(v);
                     }
                     else if (top.token == TAPE_COLON)
                     {
                         // values: the condition, the arm it chooses when true, the other.
-                        const TapeConst chosen = values[vcount - 3u].value != 0 ? values[vcount - 2u] : values[vcount - 1u];
+                        TapeConst chosen = values[vcount - 3u].value != 0 ? values[vcount - 2u] : values[vcount - 1u];
+                        chosen.questioned |= values[vcount - 3u].questioned;
                         vcount -= 2;
                         values[vcount - 1u] = chosen;
                     }
                     else
                     {
+                        // What is said always leaves at once; the rest where the expression's value evaluates it.
+                        const uint32_t questioned = tape_const_questioned(top.token, values[vcount - 2u], values[vcount - 1u]);
+                        if (__builtin_expect(questioned == BUSTER_TAPE_QUESTION_ALWAYS, 0))
+                        {
+                            tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
+                        }
                         values[vcount - 2u] = tape_const_binary(top.token, values[vcount - 2u], values[vcount - 1u]);
+                        values[vcount - 2u].questioned |= (uint8_t)(questioned != BUSTER_TAPE_QUESTION_NONE);
                         vcount -= 1;
                     }
                 }
@@ -2013,6 +2082,11 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
         }
     }
     ok = ok && vcount == 1u && cc->bail == NULL;
+    if (ok && values[0].questioned != 0)
+    {
+        tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
+        ok = false;
+    }
     *result = ok ? values[0] : (TapeConst){ 0 };
     return ok;
 }

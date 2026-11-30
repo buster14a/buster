@@ -22,6 +22,16 @@
 
 #include "buster/compiler/c_tape_types.c"
 
+// Whether the operation being compiled is evaluated where control can reach it (#3820): not in sizeof's or typeof's
+// operand, a _Generic's controlling expression or unselected association, an arm or operand a constant condition
+// skips, or a statement no path reaches; a constant expression's own operations count (tape_cc_constant enters
+// dead code once for its whole expression). The full pipeline's run-time diagnostics (a shift's count, a division
+// by zero) are quiet where this is false, as clang's DiagRuntimeBehavior is.
+static inline bool tape_cc_evaluated(const TapeCC* cc)
+{
+    return cc->dead == cc->constant && cc->unreachable == 0;
+}
+
 // The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
 static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);
 static bool tape_cc_vector_unary(TapeCC* cc, uint32_t token, TapeValue* v);
@@ -55,6 +65,23 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 
 #define BUSTER_TAPE_CC_TRUE 16u
 #define BUSTER_TAPE_CC_FALSE 17u
+
+// A condition's constant (TapeCC.condition), and what a control remembers of the statements' reachability (its flags,
+// #3820): whether no path reached the statement, the condition's constant, and whether an if's first branch ended where
+// no path goes on.
+#define BUSTER_TAPE_CONDITION_NONE 0u
+#define BUSTER_TAPE_CONDITION_TRUE 1u
+#define BUSTER_TAPE_CONDITION_FALSE 2u
+#define BUSTER_TAPE_REACH_ENTRY 1u
+#define BUSTER_TAPE_REACH_CONDITION_SHIFT 1u
+#define BUSTER_TAPE_REACH_THEN 8u
+
+// The constant a condition's value is, as tape_cc_to_flags left it.
+static inline uint32_t tape_cc_condition_constant(const TapeValue* v)
+{
+    return v->reg == BUSTER_TAPE_CC_TRUE ? BUSTER_TAPE_CONDITION_TRUE : (v->reg == BUSTER_TAPE_CC_FALSE ? BUSTER_TAPE_CONDITION_FALSE : BUSTER_TAPE_CONDITION_NONE);
+}
+
 
 static inline int64_t tape_imm_normalize(uint32_t cls, int64_t value)
 {
@@ -1484,6 +1511,11 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
         const uint32_t extension = token == TAPE_SHL ? 4u : (is_signed ? 7u : 5u);
         if (b->kind == TAPE_VALUE_IMM)
         {
+            // A count the full pipeline questions: negative, or the left operand's width or more (#3820).
+            if (__builtin_expect((tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED) && b->imm < 0) || (uint64_t)b->imm >= (wide ? 64u : 32u), 0) && tape_cc_evaluated(cc))
+            {
+                tape_cc_bail(cc, "a shift by a constant count the full pipeline questions");
+            }
             tape_cc_arith_reg(cc, a, ca, cls);
             if (((uint64_t)b->imm & (wide ? 63u : 31u)) != 0)
             {
@@ -1556,6 +1588,11 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
     {
         // Division and remainder: the dividend in rax (and rdx), the result in rax or rdx.
         const bool remainder = token == TAPE_PERCENT;
+        if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_evaluated(cc))
+        {
+            // -Wdivision-by-zero's (#3820).
+            tape_cc_bail(cc, "a division or a remainder by a constant zero");
+        }
         if (b->kind == TAPE_VALUE_IMM && !is_signed && b->imm > 0 && (b->imm & (b->imm - 1)) == 0)
         {
             tape_cc_arith_reg(cc, a, ca, cls);
@@ -2218,6 +2255,12 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         {
             const TapeConst x = { .value = a->imm, .is_unsigned = (uint8_t)!tape_class_in(pa, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pa, BUSTER_TAPE_CLASSES_WIDE) };
             const TapeConst y = { .value = b->imm, .is_unsigned = (uint8_t)!tape_class_in(pb, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pb, BUSTER_TAPE_CLASSES_WIDE) };
+            const uint32_t questioned = tape_const_questioned(token, x, y);
+            if (__builtin_expect(questioned != BUSTER_TAPE_QUESTION_NONE, 0) &&
+                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_evaluated(cc))))
+            {
+                tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
+            }
             const TapeConst r = tape_const_binary(token, x, y);
             a->imm = r.value;
             a->type = compare ? BUSTER_TAPE_T_INT : tape_class_types[cls];

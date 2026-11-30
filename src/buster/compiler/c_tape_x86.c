@@ -195,7 +195,8 @@ typedef enum TapeStmtControlKind
 typedef struct TapeStmtControl TapeStmtControl;
 struct TapeStmtControl
 {
-    uint32_t kind;
+    uint16_t kind;
+    uint16_t reach;            // the statements' reachability (#3820), as TapeControl.flags has it
     uint32_t chain;
     uint32_t top;
     uint32_t undo_mark;
@@ -508,6 +509,11 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // What the full pipeline's checks ask of an operation's place (#3820): code no path reaches is quiet where a
+    // statement after a return or a jump, or a branch a constant condition never takes, is (clang's
+    // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).
+    uint32_t unreachable;
+    uint32_t condition;
 
     // An expression's stacks.
     TapeValue* vtop;           // the top operand

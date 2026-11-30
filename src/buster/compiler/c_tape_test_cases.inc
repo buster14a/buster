@@ -1053,7 +1053,7 @@
         .source =
           "long run(long x)\n"
           "{\n"
-          "    long r = 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 2l + 3ul + 4ll + 5ull;\n"
+          "    long r = 2l + 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 3ul + 4ll + 5ull;\n"
           "    r += (long)sizeof(1) + (long)sizeof(1l) * 10 + (long)sizeof(4294967296) * 100 + (long)sizeof(2147483648) * 1000 + (long)sizeof(0x80000000) * 10000;\n"
           "    r += (long)sizeof('a') * 100000 + (long)sizeof(1.0) * 1000000 + (long)sizeof(1.0f) * 10000000;\n"
           "    r += (-2147483647 - 1 < 0) + (0x80000000 > 0) * 2 + (18446744073709551615ull == -1ul) * 4;\n"
