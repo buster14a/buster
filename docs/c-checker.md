@@ -11872,12 +11872,13 @@ arguments against the function. The checker now gives these as clang does.
     handler's "'visibility' attribute requires a string"; "'mode' attribute
     requires an identifier" and format's "requires parameter 1 to be an
     identifier" at the attribute; tls_model's other string is its
-    "tls_model must be ..." at the argument. An identifier argument that
-    starts with no identifier (mode's, format's and format_matches' kind,
-    malloc's, enum_extensibility's, cpu_specific's and cpu_dispatch's) and
-    cleanup's function other than a name or a literal are expressions to
-    clang's parser, which no evaluator reads here: a name in one that names
-    nothing to clang's lookup, after a sizeof or a cast's type too
+    "tls_model must be ..." at the argument. In a GNU attribute, an
+    identifier argument that starts with no identifier (mode's, format's and
+    format_matches' kind, malloc's, enum_extensibility's, cpu_specific's and
+    cpu_dispatch's) and cleanup's function other than a name or a literal are
+    expressions to clang's parser, which no evaluator reads here: a name in
+    one that names nothing to clang's lookup, after a sizeof or a cast's type
+    too
     (`mode(sizeof y)`, `cleanup((int)y)`, `format((const T)y, 1, 2)`,
     `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
     place of the handler's error (#1447, `check_input_attribute_undeclared`;
@@ -11900,7 +11901,21 @@ arguments against the function. The checker now gives these as clang does.
       `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
     - an undeclared name that clang's typo correction may correct (another
       of the unit's names or a keyword within a third of its length):
-      `int counter; ... mode(sizeof countr)`, `mode(sizeof sizeog)`;
+      `int counter; ... mode(sizeof countr)`, `mode(sizeof sizeog)`; and,
+      after the unit's first 50 searches for one (clang's limit on its
+      corrections), every undeclared name of 3 bytes or more, which bounds
+      the searches' cost (with `--deferred-bodies`, a body whose argument
+      needs a search is read in source order, so that the count is source
+      order's);
+    - a later argument of the declaration's attributes after one it gave up
+      on, whose error clang gives first, or after one that starts with an
+      identifier but is more, whose "expected ')'" skips clang's list:
+      `cpu_dispatch(ivybridge, (int)countr, (int)y)`,
+      `mode(a + 1), mode((int)y)`;
+    - a C23 attribute's argument, whose syntax the checker's parser doesn't
+      check, so clang's syntax errors may come instead
+      (`[[gnu::mode(-1 y)]]`): `[[gnu::mode(sizeof y)]]` keeps main's error
+      too;
     - a name where clang's lookup may find a record's member, which the
       bindings don't hold: in a struct's or a union's braces, or in the GNU
       lists right after its `}`, which clang reads in the record's scope
@@ -11914,8 +11929,9 @@ arguments against the function. The checker now gives these as clang does.
     - a name where the checker's place for the error may not be clang's: one
       a paste spelled (clang numbers its scratch space's lines from its own
       earlier spellings) or one after a line splice (clang places it at the
-      backslash): `mode(sizeof CAT(y, z))`, `mode(sizeof \` then `y` on the
-      next line.
+      backslash), or after more than 256 bytes of white space, which bounds
+      the search for one: `mode(sizeof CAT(y, z))`, `mode(sizeof \` then `y`
+      on the next line.
 
     Remaining differences where it reports: only the argument's first error
     is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps

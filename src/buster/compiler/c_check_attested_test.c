@@ -1308,6 +1308,11 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "invalid_redefinition_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "typo", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "typo_disabled", CHECK_ATTESTED_FIELD_AMBIENT },
+    // A search for an undeclared attribute argument's name comes with an error, so a reading that makes one isn't
+    // attested; the scopes are the parse's, the same whoever makes them.
+    { "attribute_typo_searches", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "attribute_scopes", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "attribute_scope_parser", CHECK_ATTESTED_FIELD_AMBIENT },
     { "constant_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_named", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_missing", CHECK_ATTESTED_FIELD_TRANSIENT },

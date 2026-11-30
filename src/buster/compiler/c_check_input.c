@@ -2075,6 +2075,9 @@ union CheckInputMemo
     const CheckInputMemoBlocks* sparse;
 };
 
+// clang's limit on a unit's typo corrections (-fspell-checking-limit), c_check_typo.c's.
+#define BUSTER_CHECK_TYPO_LIMIT 50
+
 struct CheckInputReader
 {
     CheckInput* output;
@@ -2620,6 +2623,13 @@ struct CheckInputReader
     // source order.
     CheckTypo* typo;
     bool typo_disabled;
+    // The searches check_input_attribute_correctable has made for an undeclared name in an attribute's argument (#1447):
+    // past clang's limit on them (BUSTER_CHECK_TYPO_LIMIT) the reading gives up without one.
+    uint32_t attribute_typo_searches;
+    // By token of attribute_scope_parser's unit, made at check_input_attribute_record_scope's first question (#1447):
+    // bit 0 where clang's lookup may find a record's member, bit 1 at a `)` that closes a GNU list after a record's `}`.
+    uint8_t* attribute_scopes;
+    const Parser* attribute_scope_parser;
     // The next constant reading's undeclared names (#1447, check_constant_name): CHECK_CONSTANT_NAMES_*, which that reading
     // takes and clears. The names reported so far, and those of them no correction took: a declarator's reading that
     // reported one has its errors.
