@@ -8974,7 +8974,7 @@ BUSTER_INLINE __m512i parse_prefix_sum8(__m512i x)
 // zero. After a clamp, any lane above zero has an opener in this block. A lane at zero still resolves to the
 // padding because its raw depth equals the running minimum. Count new minima below the floor for K2 and
 // for the stack writes: all clamps precede the first opener that survives the block.
-__attribute__((noinline)) static bool parse_brackets_deep(__m512i before, __m512i after, __m512i previous, __mmask64 found,
+__attribute__((cold, noinline)) static bool parse_brackets_deep(__m512i before, __m512i after, __m512i previous, __mmask64 found,
                                                         uint32_t begin, uint32_t live, ParseBracketBlock* view, uint32_t* enclosing,
                                                         uint32_t* open_stack, int64_t* depth)
 {
@@ -9073,7 +9073,7 @@ static bool parse_brackets_avx512(const uint8_t* codes, const int8_t* deltas, ui
         // Tokens whose opener is before the block are at or below its starting depth; at most 15 depths below it the
         // vector path handles them.
         const __mmask64 deep = _mm512_mask_cmplt_epi8_mask(~found & live_mask, before, _mm512_set1_epi8(-15));
-        if (deep != 0)
+        if (BUSTER_UNLIKELY(deep != 0))
         {
             balanced &= parse_brackets_deep(before, after, p, found, block, live, view, enclosing, open_stack, &base);
         }
