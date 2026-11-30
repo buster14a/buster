@@ -243,8 +243,11 @@ worker_window()
 
 run_facts()
 {
+    # Keep the canonical run creation time for ordering and pin chronology. The
+    # exact-attempt endpoint can report created_at one second later, even for
+    # attempt 1; its run_started_at, status and conclusion remain attempt facts.
     jq -er '["run", .id, .run_attempt, .event, .status, (.conclusion // "-"), .head_sha, .path, .head_branch,
-        (.created_at | fromdateiso8601), (.updated_at | fromdateiso8601), .head_repository.id, .display_title] | @tsv' "$1"
+        ($original[0].created_at | fromdateiso8601), (.updated_at | fromdateiso8601), .head_repository.id, .display_title] | @tsv' --slurpfile original "$2" "$1"
 }
 
 load_attempts()
@@ -265,12 +268,12 @@ load_attempts()
     for (( attempt=1; attempt<=latest; attempt+=1 )); do
         if ! read_api "run-$run-$attempt" "repos/$repository/actions/runs/$run/attempts/$attempt" json; then continue; fi
         if ! valid_runs "$output/raw/run-$run-$attempt.json" false ||
-           ! jq -e "$run_schema .id == \$run and .run_attempt == \$attempt and .head_sha == \$sha and .display_title == \$original[0].display_title and .created_at == \$original[0].created_at and (.run_started_at | instant)" --argjson run "$run" --argjson attempt "$attempt" --arg sha "$sha" --slurpfile original "$output/raw/run-$run.json" "$output/raw/run-$run-$attempt.json" > /dev/null; then
+           ! jq -e "$run_schema .id == \$run and .run_attempt == \$attempt and .head_sha == \$sha and .display_title == \$original[0].display_title and (.run_started_at | instant)" --argjson run "$run" --argjson attempt "$attempt" --arg sha "$sha" --slurpfile original "$output/raw/run-$run.json" "$output/raw/run-$run-$attempt.json" > /dev/null; then
             unavailable "run-$run-$attempt" 'Attempt metadata disagrees with its run.'
             continue
         fi
         run_started=$(jq -er '.run_started_at | fromdateiso8601' "$output/raw/run-$run-$attempt.json")
-        if ! run_facts "$output/raw/run-$run-$attempt.json" > "$output/attempts/$run-$attempt.tsv"; then
+        if ! run_facts "$output/raw/run-$run-$attempt.json" "$output/raw/run-$run.json" > "$output/attempts/$run-$attempt.tsv"; then
             unavailable "run-$run-$attempt" 'Attempt facts could not be normalized.'
             continue
         fi
