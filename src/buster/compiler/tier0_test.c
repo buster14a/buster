@@ -2840,6 +2840,8 @@ static void tier0_test_home_candidates(Tier0TestTally* tally, uint64_t seed)
             Tier0Function function = { .local_count = locals, .local_classes = classes, .local_flags = flags };
             uint32_t wanted[2 * BUSTER_TIER0_HOME_CANDIDATES];
             uint32_t count = 0;
+            uint32_t integers = 0;
+            uint32_t frequent_integers = 0;
             for (uint32_t kind = 0; kind < 2; kind += 1)
             {
                 uint32_t kept = 0;
@@ -2852,13 +2854,16 @@ static void tier0_test_home_candidates(Tier0TestTally* tally, uint64_t seed)
                         wanted[count] = local;
                         count += 1;
                         kept += 1;
+                        integers += kind == 0;
+                        frequent_integers += kind == 0 && references[local] >= 2;
                     }
                 }
             }
             uint32_t order[2 * BUSTER_TIER0_HOME_CANDIDATES + 1];
             memset(order, 0x9d, sizeof(order));
-            const uint32_t vector_count = tier0_register_locals_vector(&function, expected, references, order);
-            const bool same = vector_count == count && memcmp(wanted, order, count * sizeof(*wanted)) == 0 && order[count] == UINT32_C(0x9d9d9d9d);
+            const Tier0RegisterOrder vector_order = tier0_register_locals_vector(&function, expected, references, order);
+            const bool same = vector_order.count == count && vector_order.integers == integers && vector_order.frequent_integers == frequent_integers &&
+                              memcmp(wanted, order, count * sizeof(*wanted)) == 0 && order[count] == UINT32_C(0x9d9d9d9d);
             tier0_test_expect(tally, same, "home candidates", "%u locals, pattern %u: eligible prefixes differ", locals, pattern);
             Tier0Frame frame = { .clobbers = pattern % 3 == 0 ? 0 : pattern % 3 == 1 ? UINT32_MAX : tier0_generate_below(&random, UINT32_MAX),
                                  .pointer = pattern % 2 != 0, .based = pattern % 4 == 3 };

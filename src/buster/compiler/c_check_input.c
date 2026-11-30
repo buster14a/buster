@@ -1248,6 +1248,8 @@ struct CheckInput
     uint32_t availability_text_count;
     uint32_t availability_text_capacity;
     CheckWarningEvents warning_events;
+    // Source-shaped && operands of ||, verified against the checked graph before warning publication.
+    CheckWarningEvents logical_parentheses;
     // Directive-only warnings survive parser recovery independently of expression facts.
     CheckWarningEvents pragma_warnings;
     CheckConstValues const_values;
@@ -18498,6 +18500,103 @@ static Arena check_input_sparse_arena(uint64_t bytes, uint64_t small_bytes, bool
 static void check_input_warning_policy(CheckInput* input, const PPOptions* options);
 static bool check_diagnostic_may_report(const PPOptions* options, const CheckInputDiagnosticPragmas* history, uint32_t id, bool default_ignored, bool default_error);
 
+static uint32_t check_input_logical_begin(const CheckInputReader* reader, uint32_t token)
+{
+    return reader->ends[token] + 1 - reader->subtree_sizes[reader->postorder_positions[token]];
+}
+
+static bool check_input_logical_string(const CheckInputReader* reader, uint32_t token)
+{
+    const Parser* parser = reader->parser;
+    bool string = false;
+    if (token < parser->tokens.count)
+    {
+        uint32_t first = check_input_logical_begin(reader, token);
+        uint32_t end = reader->ends[token] + 1;
+        // Only strip matched groups around this operand. Their tokens cannot also wrap another && operand.
+        while (first + 1 < end && parser->tree.roles[first] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[first] == end - 1)
+        {
+            first += 1;
+            end -= 1;
+        }
+        const uint32_t root = check_input_range_root(reader, first, end);
+        string = root < parser->tokens.count && parser->tokens.kinds[root] == PARSE_KIND_STRING;
+    }
+    return string;
+}
+
+static void check_input_logical_parentheses_candidate(CheckInputReader* reader, CheckWarningBuffer* candidates, uint32_t and_token, uint32_t or_token)
+{
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES,
+        .kind = CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES,
+        .token = and_token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = reader->ends[or_token] + 1,
+        .suborder = 2,
+        .payload = { .token = or_token },
+        .range_begin = check_input_logical_begin(reader, and_token),
+        .range_end = reader->ends[and_token] + 1,
+    };
+    reader->output->resource |= !check_warning_append(candidates, &event, NULL, 0);
+}
+
+// Precedence depends on the immediate written operands, before implicit conversions or folding.
+// Compact only || tokens. Reuse the reader's tree columns for operand roots, bounds and completion.
+static void check_input_logical_parentheses(CheckInputReader* reader)
+{
+    const Parser* parser = reader->parser;
+    CheckInput* input = reader->output;
+    const uint32_t count = parser->tokens.count;
+    const uint8_t* roles = parser->tree.roles;
+    const uint8_t* flags = parser->tokens.flags;
+    const uint32_t* child = reader->first_child;
+    const uint32_t* sibling = reader->next_child;
+    CheckWarningBuffer candidates = { .arena = reader->arena };
+    for (uint32_t first = 0; !input->resource && first < count;)
+    {
+        const uint32_t width = count - first < 64 ? count - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i group = _mm512_maskz_loadu_epi8(live, roles + first);
+        uint64_t selected = _mm512_mask_cmpeq_epi8_mask(live, group, _mm512_set1_epi8(PARSE_ROLE_LOGICAL_OR));
+        for (; !input->resource && selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
+            if ((flags == NULL || (flags[token] & BUSTER_PP_FROM_MACRO) == 0) &&
+                reader->ends[token] < check_input_expression_limit(reader, token))
+            {
+                const uint32_t left = child[token];
+                const uint32_t right = left < count ? sibling[left] : BUSTER_CHECK_NONE;
+                if (left < count && roles[left] == PARSE_ROLE_LOGICAL_AND && !check_input_logical_string(reader, child[left]))
+                {
+                    check_input_logical_parentheses_candidate(reader, &candidates, left, token);
+                }
+                else if (left < count && roles[left] == PARSE_ROLE_LOGICAL_OR)
+                {
+                    // Clang suppresses a string as the right operand of a right-hand &&, unless a later || sees it.
+                    const uint32_t left_child = child[left];
+                    const uint32_t inner = left_child < count ? sibling[left_child] : BUSTER_CHECK_NONE;
+                    const uint32_t inner_child = inner < count && roles[inner] == PARSE_ROLE_LOGICAL_AND ? child[inner] : BUSTER_CHECK_NONE;
+                    if (inner_child < count && check_input_logical_string(reader, sibling[inner_child]))
+                    {
+                        check_input_logical_parentheses_candidate(reader, &candidates, inner, token);
+                    }
+                }
+                const uint32_t right_child = right < count && roles[right] == PARSE_ROLE_LOGICAL_AND ? child[right] : BUSTER_CHECK_NONE;
+                if (right_child < count && !check_input_logical_string(reader, sibling[right_child]))
+                {
+                    check_input_logical_parentheses_candidate(reader, &candidates, right, token);
+                }
+            }
+        }
+        first += width;
+    }
+    input->logical_parentheses = check_warning_view(&candidates);
+}
+
 // The target's facts a reading's table carries, which every phase after the reader reads from the table too: plain char's
 // signedness, and whether the target inlines 16-byte atomics (cx16), which the lock-free queries read. check_input_run
 // sets them on the table it reads with, and #113's deferred reader on the caller's, into which it merges (#1403's review).
@@ -19487,6 +19586,11 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         if (__builtin_expect(input->report_count != 0 && reader.warning_events.count != 0, 0))
         {
             check_input_extern_initializer_warnings(&reader);
+        }
+        if (!input->resource && (pp->options.semantic_warning_option_count != 0 || input->diagnostic_pragmas != NULL) &&
+            check_diagnostic_may_report(&pp->options, input->diagnostic_pragmas, CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES, true, false))
+        {
+            check_input_logical_parentheses(&reader);
         }
         // A unit whose only reports are recovered ones completes as a valid one does (CheckInput.recovered_valid), but is
         // rejected.

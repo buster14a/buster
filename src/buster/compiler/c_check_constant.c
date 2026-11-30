@@ -5638,16 +5638,166 @@ static uint32_t check_constant_width_location(const CheckConstantInput* input, u
     return location;
 }
 
-static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, uint32_t end, bool type_name, bool cached, bool scoped_names,
-                                      CheckValue* value, TypeId* type, uint32_t* failed_token, CheckConstantFailure* diagnosed)
+// What a reading of a range tells of reading each node inside it alone (check_input_fallthrough_leaf, #1844), by token
+// from `first` to `end`: each one's state, BUSTER_CHECK_CONSTANT_NODE_*, and a typed one's value, as that reading gives
+// them. Its caller owns the columns, which a reading fills where a state is still unknown (check_constant_nodes_record).
+typedef struct CheckConstantNodes CheckConstantNodes;
+struct CheckConstantNodes
+{
+    uint32_t first;
+    uint32_t end;
+    uint8_t* states;
+    CheckValue* values;
+};
+
+#define BUSTER_CHECK_CONSTANT_NODE_UNKNOWN 0u
+#define BUSTER_CHECK_CONSTANT_NODE_TYPED 1u
+#define BUSTER_CHECK_CONSTANT_NODE_FAILED 2u
+
+// Whether a statement expression's mark of its ignored token `token` (check_constant_source_regions) leaves a reading of
+// a node that holds it as it is without the mark: a token of a cast's type name (whose `(` marks it a type's, as both
+// readings bind it) that the binding takes as nothing but syntax, a type keyword, a qualifier, a `*`, a declarator's or
+// a prototype's parenthesis, comma or `...`, or a typedef's name the reader declared, through such tokens alone up to
+// the cast (`(void (* const)(V, ...))`, the casts of `({ (V)h(); })`): not a bound, a typeof, a tag or an attribute,
+// which the binding reads.
+static bool check_constant_region_inert(const CheckConstantInput* input, uint32_t token)
+{
+    const CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    uint32_t at = token;
+    bool inert = true;
+    bool walking = true;
+    while (walking)
+    {
+        const uint8_t kind = parser->tokens.kinds[at];
+        const uint8_t role = parser->tree.roles[at];
+        const bool parenthesis = (kind == PARSE_KIND_L_PAREN || kind == PARSE_KIND_R_PAREN) &&
+                                 (role == PARSE_ROLE_OPEN_GROUP || role == PARSE_ROLE_CLOSE_GROUP || role == PARSE_ROLE_OPEN_FUNCTION ||
+                                  role == PARSE_ROLE_CLOSE_FUNCTION || role == PARSE_ROLE_OPEN_CALL || role == PARSE_ROLE_CLOSE_CALL);
+        inert = parenthesis || kind == PARSE_KIND_TYPE || kind == PARSE_KIND_QUALIFIER || kind == PARSE_KIND_STAR || kind == PARSE_KIND_COMMA ||
+                kind == PARSE_KIND_ELLIPSIS || (kind == PARSE_KIND_IDENTIFIER && role == PARSE_ROLE_SPECIFIER && reader->declared_types[at] != 0);
+        at = inert ? parser->tree.parents[at] : at;
+        walking = inert && at >= input->first && at < input->end && parser->tree.roles[at] != PARSE_ROLE_CLOSE_CAST;
+    }
+    const uint32_t open = inert && at >= input->first && at < input->end ? reader->first_child[at] : BUSTER_CHECK_NONE;
+    return inert && open >= input->first && open < token && token < at && parser->tree.roles[open] == PARSE_ROLE_OPEN_CAST &&
+           check_constant_type_start(parser, open + 1);
+}
+
+// What reading `input` (cached, not raw, its binding done) tells of reading each of its range's nodes alone, written to
+// `nodes` where they know nothing of it yet: a node its evaluation gave a value is typed, as its own reading would give
+// it, whose evaluation of its subtree in postorder is this one's part (every node of it evaluated before it); the node
+// where its evaluation stopped (`stopped`, BUSTER_CHECK_NONE where it didn't) has failed, and so have those above it in
+// the range, whose own readings evaluate it as this one does. A node is evaluated as alone where nothing the range
+// gives it differs from what its own range does. That holds of the range's names' bindings, the casts' and queries'
+// type names, the attributes and the compound literals inside the node, which its own binding marks as this one's
+// does, and of its operations' contexts, at its own end, but not of these, kept apart:
+// - a raw reading, which takes the whole range (`input->raw`), and a name of an overload set, whose address the range's
+//   end resolves (check_constant_address): nothing is recorded;
+// - a node inside a __builtin_constant_p's argument, which the range's proofs speculate on (`proof_active`, its own
+//   token's, which a call that starts before the node covers, and one inside it can't): a node outside every such
+//   argument, which holds whole the calls its subtree holds, gets the value it gets alone, its proofs aside;
+// - a statement expression's tokens (check_constant_source_regions), which mark its ignored tokens as statements' syntax
+//   and its declarations' names as declarations: a node inside one whose such token isn't also inside a statement
+//   expression of its own (whose range doesn't mark it) is left unknown, the nodes from that token up to the innermost
+//   statement expression around it, but for a token of a cast's type name the mark changes nothing of
+//   (check_constant_region_inert);
+// - and a node of an attribute's argument, whose evaluation is the attribute's.
+static void check_constant_nodes_record(CheckConstantInput* input, uint32_t stopped, CheckConstantNodes* nodes)
+{
+    CheckInputReader* reader = input->reader;
+    const Parser* parser = reader->parser;
+    const uint32_t first = input->first;
+    const uint32_t end = input->end;
+    const uint32_t count = end - first;
+    const uint32_t* heads = reader->output->overload_heads;
+    bool recorded = input->cached && !input->raw && nodes->states != NULL && nodes->first <= first && end <= nodes->end;
+    for (uint32_t token = first; recorded && heads != NULL && token < end; token += 1)
+    {
+        recorded = heads[token] == 0;
+    }
+    // The nodes a statement expression's tokens leave unknown, in the scratch above the reading's columns.
+    bool regions = false;
+    for (uint32_t token = first; recorded && !regions && token < end; token += 1)
+    {
+        regions = parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_BLOCK &&
+                  parser->tree.parents[token] < end;
+    }
+    uint8_t* unknown = regions ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint8_t, count) : NULL;
+    recorded &= !regions || unknown != NULL;
+    if (unknown != NULL)
+    {
+        memset(unknown, 0, count);
+    }
+    uint32_t region_end = first;
+    for (uint32_t token = first; recorded && regions && token < end; token += 1)
+    {
+        if (parser->tree.roles[token] == PARSE_ROLE_OPEN_GROUP && token + 1 < end && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_BLOCK &&
+            parser->tree.parents[token] < end)
+        {
+            const uint32_t after = parser->tree.parents[token] + 1;
+            region_end = after > region_end ? after : region_end;
+        }
+        // check_constant_source_regions' marked tokens, those it changes.
+        const bool marked = token < region_end &&
+                            ((reader->ignored[token] && check_input_intrinsic_type(reader, token) == 0) ||
+                             (parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && reader->output->declarations[token] == token &&
+                              check_sparse_get(reader->output->declaration_bodies, token) == reader->function_body));
+        // Up to the innermost statement expression's `)` around it, or to a node an earlier token left unknown, whose nodes
+        // above it up to that `)` it did too.
+        uint32_t at = marked && !check_constant_region_inert(input, token) ? token : end;
+        bool walking = at < end;
+        while (walking)
+        {
+            const uint32_t open = reader->first_child[at];
+            const bool expression = parser->tree.roles[at] == PARSE_ROLE_CLOSE_GROUP && open < at && parser->tree.roles[open] == PARSE_ROLE_OPEN_GROUP &&
+                                    parser->tree.roles[open + 1] == PARSE_ROLE_OPEN_BLOCK;
+            walking = !expression && unknown[at - first] == 0;
+            unknown[at - first] = walking ? 1 : unknown[at - first];
+            at = walking ? parser->tree.parents[at] : at;
+            walking = walking && at >= first && at < end;
+        }
+    }
+    for (uint32_t token = first; recorded && token < end; token += 1)
+    {
+        const uint32_t index = token - first;
+        const uint32_t at = token - nodes->first;
+        if (input->present[index] && !input->attribute_syntax[index] && (unknown == NULL || unknown[index] == 0) &&
+            (input->proof_values == 0 || !input->proof_active[index]) &&
+            nodes->states[at] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
+        {
+            nodes->states[at] = BUSTER_CHECK_CONSTANT_NODE_TYPED;
+            nodes->values[at] = input->values[index];
+        }
+    }
+    const bool failed = recorded && stopped >= first && stopped < end && input->attribute_ends[stopped - first] == 0 && !input->attribute_syntax[stopped - first];
+    for (uint32_t at = stopped; failed && at >= first && at < end; at = parser->tree.parents[at])
+    {
+        if ((unknown == NULL || unknown[at - first] == 0) && (input->proof_values == 0 || !input->proof_active[at - first]) &&
+            nodes->states[at - nodes->first] == BUSTER_CHECK_CONSTANT_NODE_UNKNOWN)
+        {
+            nodes->states[at - nodes->first] = BUSTER_CHECK_CONSTANT_NODE_FAILED;
+        }
+    }
+}
+
+// check_input_constant_read, which also tells `nodes`, where it isn't NULL, what this reading gives of reading each node
+// of the range alone (check_constant_nodes_record).
+static bool check_input_constant_read_nodes(CheckInputReader* reader, uint32_t first, uint32_t end, bool type_name, bool cached, bool scoped_names,
+                                            CheckValue* value, TypeId* type, uint32_t* failed_token, CheckConstantFailure* diagnosed,
+                                            CheckConstantNodes* nodes)
 {
     const uint64_t mark = reader->scratch->length;
     CheckConstantInput input;
     reader->constant_abi_origin = 0;
     reader->constant_noderef = NULL;
-    bool valid = check_constant_input_initialize(&input, reader, first, end, cached, failed_token);
+    // Where its evaluation stopped, for `nodes`.
+    uint32_t stopped = BUSTER_CHECK_NONE;
+    uint32_t* const failed = failed_token != NULL ? failed_token : nodes != NULL ? &stopped : NULL;
+    bool valid = check_constant_input_initialize(&input, reader, first, end, cached, failed);
     input.diagnosed = diagnosed != NULL ? diagnosed : input.diagnosed;
     input.scoped_names = scoped_names;
+    bool bound = false;
     if (valid)
     {
         if (input.raw)
@@ -5658,8 +5808,13 @@ static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, 
         else
         {
             check_constant_source_regions(&input);
-            valid = check_constant_bind(&input, type_name) && check_constant_evaluate(&input);
+            bound = check_constant_bind(&input, type_name);
+            valid = bound && check_constant_evaluate(&input);
         }
+    }
+    if (nodes != NULL && bound && !type_name)
+    {
+        check_constant_nodes_record(&input, valid ? BUSTER_CHECK_NONE : *failed, nodes);
     }
     if (valid && type_name)
     {
@@ -5682,6 +5837,12 @@ static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, 
     reader->prototype_depth = input.prototype_depth;
     arena_pop_to(reader->scratch, mark);
     return valid;
+}
+
+static bool check_input_constant_read(CheckInputReader* reader, uint32_t first, uint32_t end, bool type_name, bool cached, bool scoped_names,
+                                      CheckValue* value, TypeId* type, uint32_t* failed_token, CheckConstantFailure* diagnosed)
+{
+    return check_input_constant_read_nodes(reader, first, end, type_name, cached, scoped_names, value, type, failed_token, diagnosed, NULL);
 }
 
 static bool check_input_evaluate(CheckInputReader* reader, uint32_t first, uint32_t end, CheckValue* value)
