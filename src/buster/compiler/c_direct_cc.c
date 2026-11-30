@@ -6916,14 +6916,23 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
         {
             if (i < fn->count)
             {
-                if (BUSTER_FAST_CONV_OWN(cc->param_types[fn->start + i], &args[i]) == 0)
+                const FastType pt = cc->param_types[fn->start + i];
+                if (BUSTER_FAST_TYPE_INCOMPLETE(cc, pt) != 0)
                 {
-                    fast_cc_check_implicit_conv(cc, BUSTER_FTYPE_UNQUAL(cc->param_types[fn->start + i]), &args[i]);
+                    fast_cc_bail(cc, "argument of incomplete type");
+                }
+                else if (BUSTER_FAST_CONV_OWN(pt, &args[i]) == 0)
+                {
+                    fast_cc_check_implicit_conv(cc, BUSTER_FTYPE_UNQUAL(pt), &args[i]);
                 }
             }
-            else if ((args[i].type & (BUSTER_FTYPE_COMPLEX_BIT | BUSTER_FTYPE_PTR_MASK | BUSTER_FTYPE_SCALAR_MASK)) == FTYPE_VOID)
+            else
             {
-                fast_cc_bail(cc, "void argument");
+                const FastType at = ftype_decay(cc, args[i].type);
+                if (ftype_is_void(at) || BUSTER_FAST_TYPE_INCOMPLETE(cc, at) != 0)
+                {
+                    fast_cc_bail(cc, "void or incomplete variadic argument");
+                }
             }
         }
         if (cc->bailout) { return; }
@@ -6976,14 +6985,15 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
             else if (ftype_is_int(at) && ftype_size(cc, at) < 4u) { pt = FTYPE_I32; }
             else { pt = ftype_unqual(at); }
         }
-        // #3577: a void argument to `...` is the full pipeline's error.
+        // #3577: a void argument to `...` or an incomplete by-value type is the full pipeline's error.
         const uint32_t void_argument = (uint32_t)((args[i].type & (BUSTER_FTYPE_COMPLEX_BIT | BUSTER_FTYPE_PTR_MASK | BUSTER_FTYPE_SCALAR_MASK)) == FTYPE_VOID);
-        if (((uint32_t)ftype_is_unsupported(pt) | (uint32_t)ftype_is_unsupported(args[i].type) | void_argument) != 0)
+        const uint32_t incomplete = BUSTER_FAST_TYPE_INCOMPLETE(cc, pt);
+        if (((uint32_t)ftype_is_unsupported(pt) | (uint32_t)ftype_is_unsupported(args[i].type) | void_argument | incomplete) != 0)
         {
             // #3577: a checked inline body passes a long double for a long double parameter without code.
-            if (((uint32_t)(i >= fn->count) | void_argument) != 0 || !fast_cc_checked_long_double_argument(ex, &args[i], pt))
+            if (((uint32_t)(i >= fn->count) | void_argument | incomplete) != 0 || !fast_cc_checked_long_double_argument(ex, &args[i], pt))
             {
-                fast_cc_bail(cc, "unsupported call arg type, or a void argument");
+                fast_cc_bail(cc, "unsupported, void or incomplete call argument");
                 return;
             }
             pt = FTYPE_I64;
@@ -12872,7 +12882,12 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     const FastType ret_t = ftype_unqual(fn->inner);
     // #3577: a checked inline body's long double (fast_cc_checked_long_double) is its return type, a parameter's or a
     // local's, and takes the code of an 8-byte integer's, which is dropped.
-    if (ftype_is_unsupported(ret_t) && !fast_cc_checked_long_double(cc, ret_t, ret_t)) { fast_cc_bail(cc, "unsupported return type"); return; }
+    if (BUSTER_FAST_TYPE_INCOMPLETE(cc, ret_t) != 0 ||
+        (ftype_is_unsupported(ret_t) && !fast_cc_checked_long_double(cc, ret_t, ret_t)))
+    {
+        fast_cc_bail(cc, "unsupported or incomplete return type");
+        return;
+    }
 
     // 1. AVX-512 body prescan: verify matching '}' and reject unsupported extensions BEFORE emitting any bytes!
     const FastBodyScan scan = fast_cc_prescan_body(cc, cc->pos);
@@ -12972,7 +12987,12 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
     for (uint32_t i = 0; i < pcnt && !cc->bailout; i += 1)
     {
         const FastType pt = cc->param_types[fn->start + i];
-        if (ftype_is_unsupported(pt) && !fast_cc_checked_long_double(cc, pt, pt)) { fast_cc_bail(cc, "unsupported param type"); break; }
+        if (BUSTER_FAST_TYPE_INCOMPLETE(cc, pt) != 0 ||
+            (ftype_is_unsupported(pt) && !fast_cc_checked_long_double(cc, pt, pt)))
+        {
+            fast_cc_bail(cc, "unsupported or incomplete parameter type");
+            break;
+        }
         const uint32_t recorded = i < param_count ? cc->param_names[param_names_start + i] : 0u;
         const uint32_t pname = recorded & BUSTER_FPARAM_NAME_MASK;
         const uint8_t array_param = (uint8_t)(recorded >> 31);
