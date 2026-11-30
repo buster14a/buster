@@ -1322,15 +1322,31 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
             IrInterpreterLayout layout = { 0 };
             const IrCheck verified = ir_interpreter_verified(&function, &layout, execution);
             ir_interpreter_test_expect(tally, verified.error == IR_OK && layout.max_phis == test.phis, "frame-column fixture has the expected verified phi prefix");
-            const IrInterpreterFunction code = { .symbol = 71, .function = &function };
-            const IrInterpreterProgram program = { .functions = &code, .function_count = 1 };
-            for (uint32_t checked = 0; verified.error == IR_OK && checked < 2; checked += 1)
+            // The body doesn't use its parameters. A second immutable function can share its instructions while
+            // taking no arguments; two different bindings of the original still need their own function indices.
+            IrFunction alternate = function;
+            alternate.parameter_count = 0;
+            IrInterpreterLayout alternate_layout = { 0 };
+            const IrCheck alternate_verified = ir_interpreter_verified(&alternate, &alternate_layout, execution);
+            ir_interpreter_test_expect(tally, alternate_verified.error == IR_OK, "frame-column alternate function verifies");
+            IrInterpreterLayout alias_layout = layout;
+            const IrInterpreterFunction code[] = {
+                { .symbol = 71, .function = &function },
+                { .symbol = 72, .function = &function },
+                { .symbol = 73, .function = &alternate },
+            };
+            const IrInterpreterProgram program = { .functions = code, .function_count = BUSTER_ARRAY_LENGTH(code) };
+            _Alignas(64) uint8_t bytes[512];
+            IrInterpreterFrame frame;
+            frame.function = 0;
+            InterpreterStackAllocation allocation = { 0 };
+            InterpreterStackSave saved = { 0 };
+            for (uint32_t checked = 0; verified.error == IR_OK && alternate_verified.error == IR_OK && checked < 2; checked += 1)
             {
                 InterpreterOptions options = interpreter_default_options();
                 options.check_undefined = checked != 0;
                 for (uint32_t offset = 0; offset < 8; offset += 1)
                 {
-                    _Alignas(64) uint8_t bytes[512];
                     memset(bytes, 0xa5, sizeof(bytes));
                     uint8_t global[8] = { 0 };
                     InterpreterMemory memories[3];
@@ -1352,11 +1368,14 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                     };
                     for (uint32_t repeat = 0; repeat < 2; repeat += 1)
                     {
-                        IrInterpreterFrame frame;
-                        const InterpreterStatus status = ir_interpreter_frame(&frame, &program, 0, arguments, test.parameters, 0, 0, 1, &options, 0, 0, &runtime, &layout, &bounded);
+                        const uint32_t destination = 17 + repeat;
+                        IrInterpreterLayout* current_layout = repeat == 0 ? &layout : &alias_layout;
+                        const InterpreterStatus status = ir_interpreter_frame(&frame, &program, repeat, arguments, test.parameters, 0, destination, 1, &options, 0, 0, &runtime, current_layout, &bounded);
                         ir_interpreter_test_expect(tally, status == INTERPRETER_OK && bounded.length == end && bounded.peak == end, "frame columns fit their exact frozen extent at every starting alignment");
                         if (status == INTERPRETER_OK)
                         {
+                            ir_interpreter_test_expect(tally, frame.function == &function && frame.function_index == repeat && frame.destination == destination && frame.arena_mark == frame_mark && frame.instruction == 0 && frame.block == 0, "a repeated or aliased call resets its control fields and exact entry mark");
+                            ir_interpreter_test_expect(tally, frame.dynamic.allocation == 0 && frame.dynamic.saved == 0 && frame.dynamic.position == 0 && frame.vector_indices == 0 && frame.vector_values == 0 && frame.vector_phis == 0, "a scalar call starts without its predecessor's dynamic stack or vector storage");
                             ir_interpreter_test_expect(tally, (uint8_t*)frame.values == begin && frame.defined == begin + test.defined_offset && (uint8_t*)frame.arguments == begin + test.arguments_offset && (uint8_t*)frame.slots == begin + test.slots_offset, "frame columns keep their independently recorded offsets");
                             ir_interpreter_test_expect(tally, frame.phi_values == frame.values + test.instructions + 1 && frame.phi_defined == frame.defined + test.instructions + 1 && frame.value_charge == test.instructions + test.parameters, "phi tails and value charge retain the instruction sentinel");
                             memset(frame.values, 0x3c, (uint64_t)(test.instructions + 1) * sizeof(*frame.values));
@@ -1382,6 +1401,16 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                                 ir_interpreter_test_expect(tally, writable == INTERPRETER_OK, "a packed frame's local remains writable");
                                 memset(local->bytes, 0xfe, local->size);
                             }
+                            // The next setup must replace call state and arguments even when its fixed columns can stay.
+                            memset(frame.arguments, 0xfe, (uint64_t)test.parameters * sizeof(*frame.arguments));
+                            frame.arena_mark = UINT64_MAX;
+                            frame.instruction = UINT32_MAX;
+                            frame.block = UINT32_MAX;
+                            frame.destination = UINT32_MAX;
+                            frame.function_index = UINT32_MAX;
+                            frame.dynamic.allocation = &allocation;
+                            frame.dynamic.saved = &saved;
+                            frame.dynamic.position = UINT64_MAX;
                         }
                         bool guards = true;
                         for (uint32_t i = 0; i < sizeof(bytes); i += 1)
@@ -1396,9 +1425,33 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                         arena_pop_to(&bounded, frame_mark);
                         ir_interpreter_test_expect(tally, runtime.memory_count == 1 && memories[0].bytes == global && bounded.length == frame_mark, "packed frame return retains its caller's memory and arena mark");
                     }
+                    if (offset == 0)
+                    {
+                        // Fail a different function before it can acquire its columns, then retry it at the same
+                        // address. Its zero-argument layout must not inherit the previous function's argument extent.
+                        bounded.capacity = (uint64_t)(begin - bytes);
+                        const InterpreterStatus changed_refused = ir_interpreter_frame(&frame, &program, 2, 0, 0, 0, 29, 1, &options, 0, 0, &runtime, &alternate_layout, &bounded);
+                        ir_interpreter_test_expect(tally, changed_refused == INTERPRETER_RESOURCE && bounded.length == frame_mark && runtime.memory_count == 1, "failed changed-function setup retains the caller before a retry");
+                        bounded.capacity = end;
+                        const InterpreterStatus changed = ir_interpreter_frame(&frame, &program, 2, 0, 0, 0, 29, 1, &options, 0, 0, &runtime, &alternate_layout, &bounded);
+                        ir_interpreter_test_expect(tally, changed == INTERPRETER_OK, "a changed function can retry at the previous frame's address");
+                        if (changed == INTERPRETER_OK)
+                        {
+                            ir_interpreter_test_expect(tally, frame.function == &alternate && frame.function_index == 2 && frame.destination == 29 && frame.value_charge == test.instructions && (uint8_t*)frame.values == begin && (uint8_t*)frame.slots == (uint8_t*)(frame.arguments + 1), "changed function identity and argument extent determine the fresh frame");
+                        }
+                        interpreter_memory_remove_owner(&runtime, 1);
+                        arena_pop_to(&bounded, frame_mark);
+                        const InterpreterStatus restored = ir_interpreter_frame(&frame, &program, 0, arguments, test.parameters, 0, 31, 1, &options, 0, 0, &runtime, &layout, &bounded);
+                        ir_interpreter_test_expect(tally, restored == INTERPRETER_OK && bounded.length == end, "returning to the original function restores its exact footprint");
+                        if (restored == INTERPRETER_OK)
+                        {
+                            ir_interpreter_test_expect(tally, frame.function == &function && frame.value_charge == test.instructions + test.parameters && (uint8_t*)frame.slots == begin + test.slots_offset, "returning function restores its value charge and slot table");
+                        }
+                        interpreter_memory_remove_owner(&runtime, 1);
+                        arena_pop_to(&bounded, frame_mark);
+                    }
                     memset(bytes, 0xa5, sizeof(bytes));
                     bounded.capacity = end - 1;
-                    IrInterpreterFrame frame;
                     const InterpreterStatus refused = ir_interpreter_frame(&frame, &program, 0, arguments, test.parameters, 0, 0, 1, &options, 0, 0, &runtime, &layout, &bounded);
                     ir_interpreter_test_expect(tally, refused == INTERPRETER_RESOURCE && bounded.length == frame_mark && runtime.memory_count == 1 && memories[0].bytes == global, "one-byte-short packed frame rolls back columns and partial local registrations");
                     bool guards = true;
@@ -1410,6 +1463,20 @@ static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Are
                         }
                     }
                     ir_interpreter_test_expect(tally, guards, "failed frame admission preserves the caller prefix and bounded arena's suffix");
+                    bounded.capacity = end;
+                    const InterpreterStatus retried = ir_interpreter_frame(&frame, &program, 1, arguments, test.parameters, 0, 37, 1, &options, 0, 0, &runtime, &alias_layout, &bounded);
+                    ir_interpreter_test_expect(tally, retried == INTERPRETER_OK && bounded.length == end, "the same frame can retry after exact-capacity rejection");
+                    if (retried == INTERPRETER_OK)
+                    {
+                        bool copied = true;
+                        for (uint32_t p = 0; p < test.parameters; p += 1)
+                        {
+                            copied = copied && frame.arguments[p].low == normalized[p].low && frame.arguments[p].high == normalized[p].high;
+                        }
+                        ir_interpreter_test_expect(tally, copied && frame.function_index == 1 && frame.destination == 37 && frame.arena_mark == frame_mark && (uint8_t*)frame.values == begin && (uint8_t*)frame.slots == begin + test.slots_offset, "retry restores current arguments, alias and fixed columns");
+                    }
+                    interpreter_memory_remove_owner(&runtime, 1);
+                    arena_pop_to(&bounded, frame_mark);
                 }
             }
         }
@@ -1505,6 +1572,8 @@ static void ir_interpreter_test_frame_maps(IrInterpreterTestTally* tally, Arena*
                 .function_count = 1,
             };
             uint64_t footprints[2] = { 0 };
+            IrInterpreterFrame frame;
+            frame.function = 0;
             for (uint32_t checked = 0; checked < 2; checked += 1)
             {
                 uint8_t global[8] = { 0 };
@@ -1523,8 +1592,14 @@ static void ir_interpreter_test_frame_maps(IrInterpreterTestTally* tally, Arena*
                 for (uint32_t repeat = 0; repeat < 2; repeat += 1)
                 {
                     const uint64_t frame_mark = execution->length;
-                    IrInterpreterFrame frame;
-                    const InterpreterStatus status = ir_interpreter_frame(&frame, &program, 0, arguments, function.parameter_count, variadic ? &incoming : 0, 0, 1, &options, 0, 0, &runtime, &layout, execution);
+                    InterpreterValue current_arguments[BUSTER_ARRAY_LENGTH(arguments)];
+                    memcpy(current_arguments, arguments, sizeof(current_arguments));
+                    current_arguments[0].low += repeat;
+                    IrInterpreterIncoming current_incoming = incoming;
+                    current_incoming.values = current_arguments;
+                    current_incoming.count -= repeat;
+                    current_incoming.stack_bytes += 16 * repeat;
+                    const InterpreterStatus status = ir_interpreter_frame(&frame, &program, 0, current_arguments, function.parameter_count, variadic ? &current_incoming : 0, 0, 1, &options, 0, 0, &runtime, &layout, execution);
                     ir_interpreter_test_expect(tally, status == INTERPRETER_OK && runtime.memory_count == 1 + function.slot_count, "frame keeps every local registration with optional byte maps");
                     if (status == INTERPRETER_OK)
                     {
@@ -1547,8 +1622,11 @@ static void ir_interpreter_test_frame_maps(IrInterpreterTestTally* tally, Arena*
                             ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, last, 1, true) == INTERPRETER_MEMORY, "frame bounds remain checked without byte maps");
                             if (variadic)
                             {
-                                ir_interpreter_test_expect(tally, memories[2].size == 8 && interpreter_load_value(frame.slots[1], 8, false).low == 88, "variadic overflow excludes named bytes and keeps its unnamed argument");
-                                ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, frame.slots[1], 8, false) == INTERPRETER_OK, "variadic argument bytes are defined when checked");
+                                const uint64_t expected = repeat == 0 ? 88 : 0;
+                                const InterpreterStatus overflow_status = repeat == 0 || checked == 0 ? INTERPRETER_OK : INTERPRETER_UNDEFINED;
+                                ir_interpreter_test_expect(tally, memories[2].size == current_incoming.stack_bytes - 8 && interpreter_load_value(frame.slots[1], 8, false).low == expected, "repeated variadic calls rebuild their current overflow extent and argument bytes");
+                                ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, frame.slots[1], 8, false) == overflow_status, "variadic overflow definedness follows this call's incoming count");
+                                ir_interpreter_test_expect(tally, interpreter_load_value(frame.slots[0], 8, false).low == current_arguments[0].low && frame.arguments[0].low == current_arguments[0].low, "repeated variadic calls refresh both named arguments and register anchors");
                             }
                         }
                         ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, (uintptr_t)global, 1, true) == INTERPRETER_MEMORY, "read-only bindings stay read-only without byte maps");
@@ -1561,9 +1639,22 @@ static void ir_interpreter_test_frame_maps(IrInterpreterTestTally* tally, Arena*
                 {
                     const uint64_t frame_mark = execution->length;
                     runtime.memory_capacity = 2;
-                    IrInterpreterFrame frame;
                     const InterpreterStatus status = ir_interpreter_frame(&frame, &program, 0, arguments, function.parameter_count, variadic ? &incoming : 0, 0, 1, &options, 0, 0, &runtime, &layout, execution);
                     ir_interpreter_test_expect(tally, status == INTERPRETER_RESOURCE && execution->length == frame_mark && runtime.memory_count == 1 && memories[0].bytes == global, "partial frame registration failure rolls back with either byte-map policy");
+                    runtime.memory_capacity = BUSTER_ARRAY_LENGTH(memories);
+                    const InterpreterStatus retried = ir_interpreter_frame(&frame, &program, 0, arguments, function.parameter_count, variadic ? &incoming : 0, 0, 1, &options, 0, 0, &runtime, &layout, execution);
+                    ir_interpreter_test_expect(tally, retried == INTERPRETER_OK && runtime.memory_count == 1 + function.slot_count, "frame retry rebuilds every local after partial registration failure");
+                    if (retried == INTERPRETER_OK)
+                    {
+                        const uint64_t probe = frame.slots[0] + (variadic ? BUSTER_ABI_SAVE_AREA_VECTOR_OFFSET : 0);
+                        ir_interpreter_test_expect(tally, interpreter_load_value(probe, 8, false).low == 0 && interpreter_memory_access(&runtime, probe, 8, false) == (checked != 0 ? INTERPRETER_UNDEFINED : INTERPRETER_OK), "retried frame payloads and optional maps start fresh");
+                        if (variadic)
+                        {
+                            ir_interpreter_test_expect(tally, memories[2].size == 8 && interpreter_load_value(frame.slots[1], 8, false).low == 88 && interpreter_memory_access(&runtime, frame.slots[1], 8, false) == INTERPRETER_OK, "retried variadic frame restores current overflow bytes and definedness");
+                        }
+                    }
+                    interpreter_memory_remove_owner(&runtime, 1);
+                    arena_pop_to(execution, frame_mark);
                 }
             }
             ir_interpreter_test_expect(tally, footprints[0] < footprints[1], "unchecked static and fallback anchor storage omits byte-map allocation");
