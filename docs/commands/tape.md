@@ -282,11 +282,13 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   path writes, every type reference is the offset of a type's entry, the
   entries nest and end with the unit, each function's range, name and linkage
   are its symbol's, a block or a label is inside what is around it, a member
-  inside its record, a declared name is written on the line its entry gives,
-  and the line program's rows rise, have a token on their line, give each
-  function a row at its start and one where its body starts, and end where
-  `.text` does (or where the bodies without debug information begin).
-- **Probes.** Five programs (`c_tape_debug_test_cases.inc`) take the address
+  inside its record, a record's other children are the types without a tag
+  that the members before them name, a declared name is written on the line
+  its entry gives, and the line program lists a file once, its rows rise,
+  have a token on their line, give each function a row at its start and one
+  where its body starts, and end where `.text` does (or where the bodies
+  without debug information begin).
+- **Probes.** Six programs (`c_tape_debug_test_cases.inc`) take the address
   of the test's probe as `run`'s argument and call it from lines they mark.
   The test is then a debugger stopped there: from the return address and the
   frame pointer alone it finds the line (which must be the marked one), the
@@ -298,17 +300,27 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   text: scopes and shadowing; types; parameters in registers, on the stack,
   by value in memory, a variable list and a function's static object; lines
   (a call over two lines, a macro's lines, a loop's parts, a switch, a
-  label, `#line` with a file's name); and `long double` (a parameter on the
-  stack, a local, a record's member, the unit's own). Each text was checked against gdb's
-  reading of the same object linked into a program (break in the probe,
-  `up`, `info args`, `info locals`, `bt`). To freeze one again after a
-  change to what a line's code is, `BUSTER_TEST_TAPE_DEBUG_PRINT=1
-  ./build/compiler test-tape` prints every program's reading.
+  label, `#line` with a file's name); `long double` (a parameter on the
+  stack, a local, a record's member, the unit's own); and nested types (the
+  records and enums a member's declaration defines without a tag, each inside
+  its record's entry after that member's, through a pointer, an array, a
+  qualifier and a function's result; one asked for before its record; an enum
+  no member has; a type only a cast names, and not one a cast in `sizeof`'s
+  operand names; `__uint128_t`; a declaration's later declarators after an
+  initializer's or a bit-field's width's type name; a `typeof` of an
+  expression). That last program's text has the unit's typedefs, records and
+  enums too, a line each and a child under its parent. Each text was checked
+  against gdb's reading of the same object linked into a program (break in
+  the probe, `up`, `info args`, `info locals`, `bt`, `ptype`). To freeze one
+  again after a change to what a line's code is,
+  `BUSTER_TEST_TAPE_DEBUG_PRINT=1 ./build/compiler test-tape` prints every
+  program's reading.
 - **`--cross-check`** has `llvm-dwarfdump --verify` read each of those
   objects too: no error, and nothing it warns of.
 
 Twenty-two faults planted in the debug information's writer, one at a time,
-each fail the test ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-debug-3743-2026-11-30)
+each fail the test, and twenty-seven more in what the RAD Debugger's
+converter's check added to it ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-debug-3743-2026-11-30)
 lists them with what caught each).
 
 Under MemorySanitizer the called program's result is unpoisoned: the generated
