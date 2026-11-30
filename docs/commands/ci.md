@@ -1028,6 +1028,13 @@ repository's retired `docs/measurements` path.
 
 ## Requested and nightly paired checker reports
 
+PR comments have a separate optional request path: exact commands, code
+trust, immutable identities, bounded native blocks and hosted reporting are in
+[Requested PR benchmarks](../ci.md#requested-pr-benchmarks). Its controller is
+`tools/ci/bench.c`; its API glue is `bench-request.sh`; `bench-run.c` extracts the
+existing native recipes and replays their `time-runs` evidence. The following
+manual dispatch interface remains available.
+
 A trusted author can request a SQLite checker comparison by dispatching
 `9700x.yml` on the PR branch with purpose `full` and `paired_base` set to a
 full commit SHA from protected main. The dispatch measures its resolved head

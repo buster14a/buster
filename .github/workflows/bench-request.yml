@@ -1,0 +1,70 @@
+name: Requested benchmark commands
+run-name: Benchmark command on PR ${{ github.event.issue.number }}
+
+# issue_comment executes the default branch's workflow and controller. It never
+# checks out or executes candidate code. Reports are a separate hosted writer.
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: >-
+      github.repository_id == '1421805693' &&
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      startsWith(github.event.comment.body, '/bench')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      eligible: ${{ steps.probe.outputs.eligible }}
+    steps:
+      - name: Check out the trusted command probe
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reject invalid or unauthorized commands before taking a pending slot
+        id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/bench-request.sh probe "$RUNNER_TEMP/bench-probe"
+
+  request:
+    needs: probe
+    if: needs.probe.outputs.eligible == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: buster-fast-9700x-admission-pr-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Check out the pinned default-branch controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the complete command and freeze its reviewed request
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/bench-request.sh request "$RUNNER_TEMP/bench-request"
+      - name: Retain the immutable request data
+        if: steps.request.outputs.accepted == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bench-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bench-request/request/*
+          if-no-files-found: error
+          retention-days: 90

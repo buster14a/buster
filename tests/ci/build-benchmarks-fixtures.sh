@@ -288,4 +288,18 @@ for side in head head-child base base-child oracle; do
         if kill -0 "$pid" 2>/dev/null; then echo "surviving helper process $pid" >&2; exit 1; fi
     fi
 done
+# Requested runs execute the controller's orchestration against another reviewed source root. The source root
+# deliberately lacks the supervisor, so following its own tooling instead of the controller must fail this case.
+reset_case source-root
+source_repo="$temporary/source"
+git -c init.templateDir= clone -q --no-hardlinks "$repo" "$source_repo"
+rm "$source_repo/tools/ci/build-budget.c"
+export GITHUB_EVENT_NAME=workflow_dispatch PAIRED_BASE="$base_sha" AB_BASE_SHA="$base_sha" AB_CHECKER=false AB_TIER1=true
+bash "$helper" --source-root "$source_repo"
+directory=$(sed -n 's/^BUSTER_BENCHMARK_BUILDS=//p' "$GITHUB_ENV")
+test "$(cat "$directory/owner")" = "$source_repo"
+test "$(git -C "$directory/base" rev-parse HEAD)" = "$base_sha"
+grep -qx "BUSTER_COMPILER=$source_repo/build/compiler" "$GITHUB_ENV"
+bash "$helper" --source-root "$source_repo" cleanup "$directory"
+test "$(git -C "$source_repo" worktree list --porcelain | grep -c '^worktree ')" -eq 1
 echo "build budget and benchmark preparation fixtures: passed"
