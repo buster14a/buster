@@ -736,9 +736,10 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
     // vector and mask values' and their operands', in a function that has such values, or by default (HOIST) #2719's
     // pressure policy in a function that has no such value, where its screen finds a loop that may hold no call
     // (IrLicmOptions.pressure: what pays for the register it holds, in loops without calls). Promotion verified the
-    // function and the passes since take it as verified, as this one does (IrLicmOptions.validated); the optimizer after
-    // it verifies what reaches it. A function it refuses (IR_ERROR_UNSUPPORTED: the constructs ir_optimize_licm.c names)
-    // goes on as it was; any other error is the function's.
+    // function and the passes since take it as verified, as this one does (IrLicmOptions.validated). Its motion leaves
+    // the function as verified as it was (#2831: the moved values' operands checked, every other instruction in its block
+    // and order), so `verified` stands; the optimizer verifies its own result either way. A function it refuses
+    // (IR_ERROR_UNSUPPORTED: the constructs ir_optimize_licm.c names) goes on as it was; any other error is the function's.
     const bool everywhere = (on & BUSTER_CHECK_TIER1_PASS_LICM) != 0;
     const bool hoist = stage == CHECK_TIER1_COMPILED && !everywhere && !simd && (on & BUSTER_CHECK_TIER1_PASS_HOIST) != 0 && ir_licm_pressure_screen(&wide.function, scratch);
     if (stage == CHECK_TIER1_COMPILED && (everywhere || vectors || hoist))
@@ -759,7 +760,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
             outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
             outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
             wide.function = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? moved.function : wide.function;
-            verified |= check.error == IR_OK && check.dominance_checked;
             passes->licm_moved = check.error == IR_OK ? moved.moved : 0;
         }
         stage = outcome.stage;

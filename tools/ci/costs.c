@@ -1982,11 +1982,12 @@ static bool costs_collect_rows(const CostsList* list, const CostsLog* logs, cons
 // ---------------------------------------------------------------------------------------------------------------------
 // The plan: the runner's deal (test_deal.h) and its schedule within each shard
 
-// A shard's predicted time, in milliseconds: its commands in the list's order, each starting as soon as the running ones
-// leave it its CPUs (at most `jobs` in all; a command of more runs alone, holding them all) and, where `peaks` give
-// them, its peak memory within `budget` (test_deal_memory_fits, #2031), and taking its cost over the CPUs it holds, as
-// the runner schedules them (docs/commands/parallel.md).
-static uint64_t costs_simulate(const CostsList* list, const uint64_t* milliseconds, const uint64_t* peaks, uint64_t budget, const uint64_t* assigned, uint64_t shard, uint32_t jobs, CostsBuffer* listing)
+// A shard's predicted time, in milliseconds: its commands in the order `run` gives (a permutation of the list's, which
+// the runner's deal makes by costs that name its CPUs, test_deal_run_order, #2658), or in the list's order where null,
+// each starting as soon as the running ones leave it its CPUs (at most `jobs` in all; a command of more runs alone,
+// holding them all) and, where `peaks` give them, its peak memory within `budget` (test_deal_memory_fits, #2031), and
+// taking its cost over the CPUs it holds, as the runner schedules them (docs/commands/parallel.md).
+static uint64_t costs_simulate(const CostsList* list, const uint64_t* milliseconds, const uint64_t* peaks, uint64_t budget, const uint64_t* run, const uint64_t* assigned, uint64_t shard, uint32_t jobs, CostsBuffer* listing)
 {
     uint64_t* ends = costs_allocate(list->count + 1, sizeof(uint64_t));
     uint32_t* holds = costs_allocate(list->count + 1, sizeof(uint32_t));
@@ -1998,19 +1999,20 @@ static uint64_t costs_simulate(const CostsList* list, const uint64_t* millisecon
     uint32_t next = 0;
     while (next < list->count || running != 0)
     {
-        while (next < list->count && assigned[next] != shard)
+        while (next < list->count && assigned[run != NULL ? run[next] : next] != shard)
         {
             next += 1;
         }
-        const uint32_t held = next < list->count ? costs_held(&list->commands[next], jobs) : 0;
-        const uint64_t peak = next < list->count && peaks != NULL ? peaks[next] : 0;
+        const uint64_t item = next < list->count && run != NULL ? run[next] : next;
+        const uint32_t held = next < list->count ? costs_held(&list->commands[item], jobs) : 0;
+        const uint64_t peak = next < list->count && peaks != NULL ? peaks[item] : 0;
         if (next < list->count && held <= free_cpus && test_deal_memory_fits(peak, used, running, budget))
         {
             if (listing != NULL)
             {
-                costs_append(listing, "shard %llu: %7.1f s to %7.1f s, %u CPUs: %.*s\n", (unsigned long long)shard + 1, (double)now / 1000.0, (double)(now + milliseconds[next] / held) / 1000.0, held, (int)list->commands[next].title.length, list->commands[next].title.data);
+                costs_append(listing, "shard %llu: %7.1f s to %7.1f s, %u CPUs: %.*s\n", (unsigned long long)shard + 1, (double)now / 1000.0, (double)(now + milliseconds[item] / held) / 1000.0, held, (int)list->commands[item].title.length, list->commands[item].title.data);
             }
-            ends[running] = now + milliseconds[next] / held;
+            ends[running] = now + milliseconds[item] / held;
             holds[running] = held;
             memories[running] = peak;
             running += 1;
@@ -2104,6 +2106,9 @@ static CostsPlan costs_plan(const CostsList* list, const uint64_t* deal, const u
     uint64_t* order = costs_allocate(list->count + 1, sizeof(uint64_t));
     uint64_t* loads = costs_allocate(shards + 1, sizeof(uint64_t));
     uint64_t* assigned = costs_allocate(list->count + 1, sizeof(uint64_t));
+    // The order each shard starts its commands in: the deal's (test_deal_run_order) by costs that name their runner's
+    // CPUs, as parallel_shards gives it; else the list's (null).
+    uint64_t* run = deal_cpus != 0 ? costs_allocate(list->count + 1, sizeof(uint64_t)) : NULL;
     if (deal_cpus != 0)
     {
         // As parallel_shards deals by costs that name their runner's CPUs.
@@ -2115,7 +2120,7 @@ static CostsPlan costs_plan(const CostsList* list, const uint64_t* deal, const u
         {
             held[i] = costs_held(&list->commands[i], deal_cpus);
         }
-        test_deal_scheduled(deal, held, deal_peaks, list->count, shards, deal_cpus, deal_memory * BUSTER_COSTS_MEMORY_PERCENT / 100, deal_first, order, loads, assigned, ends, holds, memories);
+        test_deal_scheduled(deal, held, deal_peaks, list->count, shards, deal_cpus, deal_memory * BUSTER_COSTS_MEMORY_PERCENT / 100, deal_first, order, run, loads, assigned, ends, holds, memories);
         free(held);
         free(ends);
         free(holds);
@@ -2128,7 +2133,7 @@ static CostsPlan costs_plan(const CostsList* list, const uint64_t* deal, const u
     CostsPlan plan = { 0 };
     for (uint32_t k = 0; k < shards; k += 1)
     {
-        times[k] = costs_simulate(list, milliseconds, peaks, memory * BUSTER_COSTS_MEMORY_PERCENT / 100, assigned, k, jobs, listing) + (k == 0 ? first : 0);
+        times[k] = costs_simulate(list, milliseconds, peaks, memory * BUSTER_COSTS_MEMORY_PERCENT / 100, run, assigned, k, jobs, listing) + (k == 0 ? first : 0);
         plan.longest_shard = times[k] > plan.longest ? k : plan.longest_shard;
         plan.longest = times[k] > plan.longest ? times[k] : plan.longest;
         plan.total += times[k];
@@ -2142,6 +2147,7 @@ static CostsPlan costs_plan(const CostsList* list, const uint64_t* deal, const u
     free(order);
     free(loads);
     free(assigned);
+    free(run);
     return plan;
 }
 
@@ -2886,7 +2892,7 @@ static void costs_test_plan(CostsTest* test)
     uint64_t ends[4];
     uint64_t holds[4];
     uint64_t memories[4];
-    costs_expect(test, test_deal_makespan(wide_costs, wide_held, NULL, 4, wide_assigned, 0, 4, 0, ends, holds, memories) == 70000 && costs_simulate(&wide, wide_costs, NULL, 0, wide_assigned, 0, 4, NULL) == 70000, "the plan's schedule and the deal's agree");
+    costs_expect(test, test_deal_makespan(wide_costs, wide_held, NULL, 4, NULL, wide_assigned, 0, 4, 0, ends, holds, memories) == 70000 && costs_simulate(&wide, wide_costs, NULL, 0, NULL, wide_assigned, 0, 4, NULL) == 70000, "the plan's schedule and the deal's agree");
     free(wide.commands);
     free(wide_text.data);
     // A command that doesn't fit yet holds back the ones after it.
@@ -2894,7 +2900,24 @@ static void costs_test_plan(CostsTest* test)
     const CostsList held_list = costs_list_parse(held_text);
     const uint64_t held_costs[] = { 10000, 4000, 1000 };
     const uint64_t one_shard[] = { 0, 0, 0 };
-    costs_expect(test, costs_simulate(&held_list, held_costs, NULL, 0, one_shard, 0, 4, NULL) == 12000, "a command waits for its CPUs, and the next for it");
+    costs_expect(test, costs_simulate(&held_list, held_costs, NULL, 0, NULL, one_shard, 0, 4, NULL) == 12000, "a command waits for its CPUs, and the next for it");
+    // The runner's order by costs that name its CPUs (test_deal_run_order, #2658): the widest first, then the costliest,
+    // then the list's. Wide starts alone and ends at 1 s; One and Two then run beside each other: 11 s, where the list's
+    // order kept three CPUs idle behind One for 10 s. The plan's schedule, the deal's and the plan itself agree.
+    const uint64_t held_widths[] = { 1, 4, 1 };
+    uint64_t held_run[3];
+    test_deal_run_order(held_costs, held_widths, 3, held_run);
+    costs_expect(test, held_run[0] == 1 && held_run[1] == 0 && held_run[2] == 2, "the run order is the widest first, then the costliest");
+    costs_expect(test, costs_simulate(&held_list, held_costs, NULL, 0, held_run, one_shard, 0, 4, NULL) == 11000 && test_deal_makespan(held_costs, held_widths, NULL, 3, held_run, one_shard, 0, 4, 0, ends, holds, memories) == 11000,
+                 "in the run order, a wide command doesn't wait behind a long one of one CPU");
+    const CostsPlan held_plan = costs_plan(&held_list, held_costs, NULL, 4, 0, 0, held_costs, NULL, 1, 4, 0, 0, times, NULL);
+    const CostsPlan held_listed = costs_plan(&held_list, held_costs, NULL, 0, 0, 0, held_costs, NULL, 1, 4, 0, 0, times, NULL);
+    costs_expect(test, held_plan.longest == 11000 && held_listed.longest == 12000, "the plan runs a shard in the run order where the deal's costs name the runner's CPUs, else the list's");
+    const uint64_t equal_costs[] = { 5000, 5000, 5000 };
+    const uint64_t equal_widths[] = { 2, 2, 2 };
+    uint64_t equal_run[3];
+    test_deal_run_order(equal_costs, equal_widths, 3, equal_run);
+    costs_expect(test, equal_run[0] == 0 && equal_run[1] == 1 && equal_run[2] == 2, "equal widths and costs keep the list's order");
     free(held_list.commands);
     free(held_text.data);
     free(list.commands);
@@ -3068,7 +3091,7 @@ static void costs_test_peaks(CostsTest* test, const CostsList* list)
     const uint64_t memory_costs[] = { 50000, 30000, 30000 };
     const uint64_t memory_peaks[] = { 0, 600, 600 };
     const uint64_t together[] = { 1, 0, 0 };
-    costs_expect(test, costs_simulate(&memory_list, memory_costs, memory_peaks, 900, together, 0, 4, NULL) == 60000 && costs_simulate(&memory_list, memory_costs, memory_peaks, 0, together, 0, 4, NULL) == 30000,
+    costs_expect(test, costs_simulate(&memory_list, memory_costs, memory_peaks, 900, NULL, together, 0, 4, NULL) == 60000 && costs_simulate(&memory_list, memory_costs, memory_peaks, 0, NULL, together, 0, 4, NULL) == 30000,
                  "a command waits for the memory as for its CPUs");
     uint64_t times[2] = { 0 };
     const CostsPlan with = costs_plan(&memory_list, memory_costs, memory_peaks, 4, 1000, 0, memory_costs, memory_peaks, 2, 4, 1000, 0, times, NULL);
