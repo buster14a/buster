@@ -2663,11 +2663,36 @@ static void tape_cc_string_operand(TapeCC* cc, TapeValue* out)
     *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)start, .sym = compiled->section_syms[TAPE_SECTION_STRINGS] };
 }
 
-// A type name at the current token, to its end: specifiers and an abstract declarator.
+// The defining reader out of line, for a type name that starts with a record's or an enum's definition. (It reads
+// members' declarators and their constants, which read no expression-level type name: no cycle.)
+static __attribute__((noinline, cold)) void tape_cc_type_name_defining(TapeCC* cc, TapeSpec* spec)
+{
+    if (!tape_cc_specifiers(cc, spec) || spec->storage != TAPE_STORAGE_NONE || (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0)
+    {
+        tape_cc_bail(cc, "a type name the path doesn't read (a storage class in it)");
+    }
+}
+
+// A type name at the current token, to its end: specifiers and an abstract declarator. One that starts with a
+// record's or an enum's definition (musl's bit casts, `((union { float f; uint32_t i; }){ x }).i`) defines it; the
+// type is the scope's from there on, as a declaration's would be.
 static uint32_t tape_cc_type_name(TapeCC* cc)
 {
     TapeSpec spec;
-    (void)tape_cc_specifiers_basic(cc, &spec);
+    // (Most type names are one specifier, which the single reader takes before any of this is looked at.)
+    if (!tape_cc_specifiers_single(cc, &spec))
+    {
+        const uint32_t keyword = tape_cc_peek(cc, 0);
+        if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION || keyword == TAPE_KW_ENUM) &&
+            (tape_cc_peek(cc, 1) == TAPE_LBRACE || (tape_cc_peek(cc, 1) == TAPE_IDENT && tape_cc_peek(cc, 2) == TAPE_LBRACE)))
+        {
+            tape_cc_type_name_defining(cc, &spec);
+        }
+        else
+        {
+            (void)tape_cc_specifiers_list(cc, &spec);
+        }
+    }
     TapeDeclarator declarator;
     tape_cc_declarator(cc, spec.type, &declarator);
     if (declarator.name != 0)

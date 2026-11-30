@@ -282,6 +282,9 @@ typedef enum CheckInputMessage
     // _Noreturn, at theirs. Each is clang's error, after which it goes on to
     // its warning that the declaration declares nothing.
     CHECK_INPUT_RESTRICT_NOT_POINTER,
+    // An __auto_type's restrict of a deduced pointer to a function (#1844), at its keyword: clang's BuildQualifiedType's
+    // error, the report's type the function type, as its initializer spells it (type_spelling).
+    CHECK_INPUT_RESTRICT_FUNCTION_POINTEE,
     CHECK_INPUT_INLINE_NOT_FUNCTION,
     CHECK_INPUT_NORETURN_NOT_FUNCTION,
     // The current type table stores alignments as powers of two; some wide Microsoft bit-field units need others.
@@ -599,6 +602,7 @@ static const char* const check_input_messages[] =
     "redefinition of enumerator",
     "conflicting types",
     [CHECK_INPUT_RESTRICT_NOT_POINTER] = "restrict requires a pointer or reference",
+    [CHECK_INPUT_RESTRICT_FUNCTION_POINTEE] = "pointer to function type may not be 'restrict' qualified",
     [CHECK_INPUT_INLINE_NOT_FUNCTION] = "'inline' can only appear on functions",
     [CHECK_INPUT_NORETURN_NOT_FUNCTION] = "'_Noreturn' can only appear on functions",
     [CHECK_INPUT_MS_STRUCT_ALIGNMENT] = "ms_struct bit-field storage with non-power-of-two size is not supported",
@@ -780,6 +784,8 @@ struct CheckInputReport
     // From an original expression read before recovering its member delimiter. Its lookup, literal and bound errors
     // are independent of any record closer appended by check_repair_make.
     bool member_operand;
+    // A rejected definition's body is still checked after its declaration fails redeclaration checks.
+    bool keeps_body;
     // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
     // the high half; else 0.
     uint32_t bit_widths;
@@ -2007,6 +2013,9 @@ struct CheckInputSpecifierJob
 #define BUSTER_CHECK_DECLARATION_INHERITED_PROTOTYPE 0x40u
 // A deduced declarator's type (DEDUCED) is __auto_type's, whose errors name `__auto_type` (#147).
 #define BUSTER_CHECK_DECLARATION_GNU_AUTO 0x80u
+// At a continuation comma (never a declaration's name), the specifiers' base is their placeholder, not a real type that is
+// one of its markers too (#1844, check_input_declaration).
+#define BUSTER_CHECK_DECLARATION_PLACEHOLDER_GROUP 0x80u
 typedef struct CheckConstexprValue CheckConstexprValue;
 struct CheckConstexprValue
 {
@@ -2148,6 +2157,10 @@ struct CheckInputReader
     uint32_t specifier_query_depth;
     CheckTagRun* tag_run;
     bool specifier_pending;
+    // Whether the specifiers check_input_specifiers read last made an __auto_type or C23 auto placeholder's type (#1844):
+    // its markers (BUSTER_CHECK_AUTO_TYPE) are real types too, `__auto_type restrict c = 1;`'s `restrict int`, which a
+    // typedef or typeof names.
+    bool specifier_placeholder;
     // The declaration whose specifiers are read declares no declarator (check_input_free_standing): its GNU attributes and
     // alignment specifiers are skipped, which clang's parser reads and its Sema applies nothing of
     // (check_input_attribute_ignored_lists, from check_input_declaration).
@@ -2355,6 +2368,10 @@ struct CheckInputReader
     // Whether the next declarator run may recover its type's errors (#1447: a declaration's own declarator,
     // check_input_declaration), and whether the last complete one did, its declaration invalid (check_input_invalid_declare).
     bool declarator_recover;
+    // Whether the next declarator run's base is its specifiers' __auto_type or C23 auto placeholder (#1844,
+    // CheckInputReader.specifier_placeholder), as against a real type that is one of its markers too (a typedef's or a
+    // typeof's `restrict int`), whose attributes are a type's (CheckDeclaratorFrame.placeholder).
+    bool declarator_placeholder;
     // Whether the last declarator's bound recovered undeclared names that no correction took (#1447,
     // check_input_declarator_recover_names); and whether the specifiers' typeof did, with the recovered reports' count
     // before it: either declaration is invalid only as its declaration's last declarator, uninitialized and no typedef,
@@ -6036,10 +6053,12 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
 
 // GNU C's __auto_type, the type a declaration of one variable takes from its initializer. Until the walk has read the
 // initializer (check_input_auto_type_finish), the declaration's type is this placeholder with the specifiers' const and
-// volatile: no specifiers give it otherwise, as restrict on a type other than a pointer is an error. The specifiers'
-// _Atomic and restrict, which apply to the deduced type (#1844), make it one of three others of the same kind (an
-// integer type with restrict, which no declaration has): `_Atomic __auto_type` is unsigned int's, `__auto_type restrict`
-// long's (check_input_auto_type_qualifiers).
+// volatile. The specifiers' _Atomic and restrict, which apply to the deduced type (#1844), make it one of three others of
+// the same kind (an integer type with restrict): `_Atomic __auto_type` is unsigned int's, `__auto_type restrict` long's
+// (check_input_auto_type_qualifiers). C23's auto takes the same markers. A marker is a real type too: the deduction of
+// `__auto_type restrict c = 1;` is clang's `restrict int`, which `typeof (c)` and a typedef of it name. So a type is taken
+// for a placeholder only where its declaration's specifiers made one (CheckInputReader.specifier_placeholder, the
+// declaration's BUSTER_CHECK_DECLARATION_DEDUCED), never by its TypeId alone.
 #define BUSTER_CHECK_AUTO_TYPE (BUSTER_TYPE_INT | BUSTER_TYPE_RESTRICT)
 #define BUSTER_CHECK_AUTO_TYPE_ATOMIC (BUSTER_TYPE_UINT | BUSTER_TYPE_RESTRICT)
 #define BUSTER_CHECK_AUTO_TYPE_RESTRICT (BUSTER_TYPE_LONG | BUSTER_TYPE_RESTRICT)
@@ -6289,6 +6308,7 @@ static TypeId check_input_named_specifiers(CheckInputReader* reader, uint32_t* c
 static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor, uint32_t end, bool* is_typedef, uint32_t* storage_class, bool* is_inline,
                                     bool parameter)
 {
+    reader->specifier_placeholder = false;
     if (reader->plain_declarations)
     {
         const TypeId prepared = check_input_named_specifiers(reader, cursor, end, parameter, storage_class);
@@ -6910,7 +6930,8 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         // attributes meet its bare placeholder, as clang's specifiers' type attributes meet the undeduced type (#1844:
         // a vector's and a mode's errors, check_input_attribute_auto_type); one that leaves it so is int's below.
         const bool placeholder = auto_type != BUSTER_CHECK_NONE && base == BUSTER_TYPE_INT;
-        base = check_input_attribute_type(reader, attributes, placeholder ? BUSTER_CHECK_AUTO_TYPE : base, false, true);
+        base = check_input_attribute_type(reader, attributes, placeholder ? BUSTER_CHECK_AUTO_TYPE : base, false, true,
+                                          auto_type != BUSTER_CHECK_NONE || inferred_auto);
         base = placeholder && base == BUSTER_CHECK_AUTO_TYPE ? BUSTER_TYPE_INT : base;
         // C23 attributes belong to the specifier type, not an enclosing declarator's function.
         // The ordering pass emits their ignored-type warnings after the parameter list.
@@ -6977,11 +6998,15 @@ static TypeId check_input_specifiers(CheckInputReader* reader, uint32_t* cursor,
         valid &= base != 0;
         qualifiers &= ~(uint32_t)BUSTER_TYPE_RESTRICT;
         reader->specifier_auto_type = auto_type;
+        reader->specifier_placeholder = true;
     }
     if (inferred_auto)
     {
-        base = BUSTER_CHECK_AUTO_TYPE;
+        // Its restrict is the deduced type's, as __auto_type's is (#1844): `auto restrict c = 1;` is a `restrict int`.
+        base = (qualifiers & BUSTER_TYPE_RESTRICT) != 0 ? BUSTER_CHECK_AUTO_TYPE_RESTRICT : BUSTER_CHECK_AUTO_TYPE;
+        qualifiers &= ~(uint32_t)BUSTER_TYPE_RESTRICT;
         reader->specifier_auto_type = c23_auto;
+        reader->specifier_placeholder = true;
     }
     reader->specifier_c23_auto = inferred_auto ? c23_auto : BUSTER_CHECK_NONE;
     reader->specifier_constexpr = constexpr_token;
@@ -8399,6 +8424,9 @@ struct CheckDeclaratorFrame
     bool parameter;
     bool parameter_context;
     bool star_array;
+    // Whether the frame's base is its specifiers' placeholder (#1844, CheckInputReader.declarator_placeholder), whose
+    // attributes check_input_attribute_type takes as a placeholder's; a group's is its enclosing frame's.
+    bool placeholder;
     // A parameter's frame whose declarator error recovered (#1447, check_input_declarator_recover): the parameter is a
     // stand-in int, invalid, and so is the function whose own list it is in.
     bool invalid_parameter;
@@ -8601,7 +8629,9 @@ static bool check_input_declarator_recover_names(CheckInputReader* reader, Check
 // reader->declarator_overloadable for it, which it takes. Returns 0, with the output's resource set, when there's no
 // room for it in scratch.
 // Always inlined (#880), as profile-guided builds do; hot caller: check_input_declarator.
-static inline __attribute__((always_inline)) CheckDeclaratorRun* check_input_declarator_begin(CheckInputReader* reader, TypeId base, uint32_t cursor, uint32_t end)
+// `placeholder`: whether `base` is its specifiers' placeholder (CheckDeclaratorFrame.placeholder).
+static inline __attribute__((always_inline)) CheckDeclaratorRun* check_input_declarator_begin(CheckInputReader* reader, TypeId base, uint32_t cursor, uint32_t end,
+                                                                                               bool placeholder)
 {
     const Parser* parser = reader->parser;
     uint32_t stop = cursor;
@@ -8675,6 +8705,7 @@ static inline __attribute__((always_inline)) CheckDeclaratorRun* check_input_dec
         if (run->valid)
         {
             frames[run->depth++] = check_input_declarator_frame(base, cursor, stop, false, false, 0, reader->specifier_abi_origin, reader->specifier_noderef);
+            frames[run->depth - 1].placeholder = placeholder;
             frames[0].start = cursor;
         }
     }
@@ -9365,6 +9396,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     frame->cursor = close + 1;
                     frames[depth++] = check_input_declarator_frame(frame->base, i + 1, close, true, false, 0, frame->abi_origin, frame->noderef);
                     frames[depth - 1].parameter_context = frame->parameter_context;
+                    frames[depth - 1].placeholder = frame->placeholder;
                 }
             }
             frame->cursor = depth != 0 && frame == &frames[depth - 1] ? i : frame->cursor;
@@ -9484,6 +9516,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     uint32_t storage;
                     const uint32_t start = i;
                     const TypeId parameter = check_input_specifiers(reader, &i, close, &is_typedef, &storage, &is_inline, true);
+                    const bool parameter_placeholder = reader->specifier_placeholder;
                     valid = parameter != 0 && !is_typedef && !is_inline;
                     if (valid && storage != 0 && storage != C_NAME_REGISTER)
                     {
@@ -9504,6 +9537,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     {
                         frames[depth++] = check_input_declarator_frame(parameter, i, close, false, true, storage, reader->specifier_abi_origin, reader->specifier_noderef);
                         frames[depth - 1].common_attributes = reader->specifier_attributes;
+                        frames[depth - 1].placeholder = parameter_placeholder;
                         frames[depth - 1].start = start;
                         valid &= !reader->specifier_thread_local;
                     }
@@ -10047,7 +10081,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                 }
                 if (type != 0 && frame->attributes != 0)
                 {
-                    type = check_input_attribute_type(reader, frame->attributes, type, false, false);
+                    type = check_input_attribute_type(reader, frame->attributes, type, false, false, frame->placeholder);
                 }
                 if (type != 0)
                 {
@@ -10631,6 +10665,8 @@ struct CheckTagFrame
     // attributes, and its declarator's run while that waits for a frame above to read a definition it stopped at, which
     // starts at member_declarator.
     TypeId member_base;
+    // Whether member_base is its specifiers' placeholder (CheckDeclaratorFrame.placeholder, #1844).
+    bool member_placeholder;
     CheckInputAttributes* member_attributes;
     CheckDeclaratorRun* member_run;
     uint32_t member_declarator;
@@ -11289,6 +11325,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     const TypeId base = check_input_specifiers(reader, &i, frame->close, &is_typedef, &storage, &is_inline, false);
                     valid = base != 0 && !is_typedef && !is_inline && storage == 0 && !reader->specifier_thread_local;
                     frame->member_base = valid ? base : 0;
+                    frame->member_placeholder = reader->specifier_placeholder;
                     frame->member_abi_origin = reader->specifier_abi_origin;
                     frame->member_noderef = reader->specifier_noderef;
                     frame->member_attributes = reader->specifier_attributes;
@@ -11300,7 +11337,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                     reader->specifier_abi_origin = frame->member_abi_origin;
                     reader->specifier_noderef = frame->member_noderef;
                     reader->declarator_common = frame->member_attributes;
-                    frame->member_run = check_input_declarator_begin(reader, frame->member_base, i, frame->close);
+                    frame->member_run = check_input_declarator_begin(reader, frame->member_base, i, frame->close, frame->member_placeholder);
                     valid = frame->member_run != 0;
                     if (valid)
                     {
@@ -11719,7 +11756,9 @@ static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint
 {
     // Only the run its caller asked for recovers: not one a bound's or a parameter's type name starts within it.
     const bool recover = reader->declarator_recover;
+    const bool placeholder = reader->declarator_placeholder;
     reader->declarator_recover = false;
+    reader->declarator_placeholder = false;
     reader->declarator_invalid = false;
     reader->declarator_group_invalid = false;
     const CheckInputPlainDeclaration* record = &reader->plain_declaration;
@@ -11757,7 +11796,7 @@ static TypeId check_input_declarator(CheckInputReader* reader, TypeId base, uint
         };
         return check_input_declarator_end(reader, &complete, cursor, name, names);
     }
-    CheckDeclaratorRun* run = check_input_declarator_begin(reader, base, *cursor, end);
+    CheckDeclaratorRun* run = check_input_declarator_begin(reader, base, *cursor, end, placeholder);
     TypeId result = 0;
     if (run != 0)
     {
@@ -11857,6 +11896,7 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
         reader->specifier_owner = BUSTER_CHECK_NONE;
         reader->specifier_pending = false;
         const TypeId base = valid ? check_input_specifiers(reader, &i, body, &is_typedef, &storage, &is_inline, false) : 0;
+        const bool base_placeholder = base != 0 && reader->specifier_placeholder;
         CheckInputAttributes* common = reader->specifier_attributes;
         const CheckNoderefType* base_noderef = reader->specifier_noderef;
         valid = valid && base != 0 && !reader->specifier_pending && !is_typedef && !is_inline && !reader->specifier_thread_local &&
@@ -11883,6 +11923,7 @@ static bool check_input_kr_declarations(CheckInputReader* reader, uint32_t names
             // Its declarator errors recover (#1447), the parameter a stand-in, invalid and quiet in the body, as a prototype
             // parameter's are.
             reader->declarator_recover = true;
+            reader->declarator_placeholder = base_placeholder;
             const TypeId type = check_input_declarator(reader, base, &i, body, &name, &parameters);
             const bool kr_invalid = reader->declarator_invalid;
             reader->kr_declarator = false;
@@ -12881,8 +12922,13 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
     reader->specifier_free_standing = free_standing;
     reader->specifier_names = false;
     const TypeId base = !prepared ? 0 : continuation ? check_input_memo_get(reader, reader->declaration_bases, first) : check_input_specifiers(reader, &i, count, &is_typedef, &storage, &is_inline, false);
+    // Whether `base` is the specifiers' __auto_type or C23 auto placeholder (#1844), as against a real type that is one of
+    // its markers too (check_input_auto_type): a typedef's or a typeof's `restrict int`, the type of
+    // `__auto_type restrict c = 1;`. A later declarator has it from its comma's flags.
+    const bool auto_specifiers = continuation ? (BUSTER_CHECK_RARE(reader, declaration_flags, first) & BUSTER_CHECK_DECLARATION_PLACEHOLDER_GROUP) != 0 :
+                                 base != 0 && reader->specifier_placeholder;
     const bool atomic_restrict = continuation ? (BUSTER_CHECK_RARE(reader, declaration_flags, first) & BUSTER_CHECK_DECLARATION_ATOMIC_RESTRICT_GROUP) != 0 :
-                                               reader->specifier_restrict != BUSTER_CHECK_NONE && check_input_auto_type(reader->types, base);
+                                               reader->specifier_restrict != BUSTER_CHECK_NONE && auto_specifiers && check_input_auto_type(reader->types, base);
     bool invalid_specifiers = continuation && (BUSTER_CHECK_RARE(reader, declaration_flags, first) & BUSTER_CHECK_DECLARATION_INVALID_TYPE_GROUP) != 0;
     if (__builtin_expect(!continuation && parser->recovered_types != NULL, 0))
     {
@@ -13027,7 +13073,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         // A declaration's own declarator recovers its type's errors (#1447): a typedef's too, but not a K&R definition's or
         // a deduced declaration's, nor in a lane.
         const uint32_t recovered_mark = reader->output->recovered_count;
-        reader->declarator_recover = !c23_auto && !check_input_auto_type(reader->types, base);
+        reader->declarator_recover = !c23_auto && !(auto_specifiers && check_input_auto_type(reader->types, base));
+        reader->declarator_placeholder = auto_specifiers;
         reader->declarator_names = false;
         reader->declarator_swift_deferrable = true;
         uint32_t group_end = BUSTER_CHECK_NONE;
@@ -13162,7 +13209,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             }
             group_end = valid ? end : group_end;
         }
-        if (valid && check_input_auto_type(reader->types, base))
+        if (valid && auto_specifiers && check_input_auto_type(reader->types, base))
         {
             if (atomic_restrict)
             {
@@ -13252,7 +13299,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             const uint32_t alignas_place = is_typedef ? BUSTER_CHECK_NONE : storage == C_NAME_REGISTER ? 1u : CHECK_ALIGNAS_OBJECT;
             valid = valid && (!attributes->has_alignas || alignas_function || check_input_alignas_declarator(reader, attributes, NULL, alignas_place));
             // (__auto_type's placeholder leaves _Alignas to its deduced type: check_input_auto_type_finish.)
-            valid = valid && (check_input_auto_type(reader->types, type) || c23_auto || alignas_place != CHECK_ALIGNAS_OBJECT ||
+            valid = valid && ((auto_specifiers && check_input_auto_type(reader->types, type)) || c23_auto || alignas_place != CHECK_ALIGNAS_OBJECT ||
                               check_input_alignas_underaligned(reader, attributes, type, name));
             if (valid && is_typedef)
             {
@@ -13283,7 +13330,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 check_input_report_subject(reader, name, CHECK_INPUT_CONSTEXPR_INITIALIZER, name);
                 valid = false;
             }
-            else if (!c23_auto && !check_input_auto_type(reader->types, type))
+            else if (!c23_auto && !(auto_specifiers && check_input_auto_type(reader->types, type)))
             {
                 // A deduced declaration's constexpr const qualifies the final type, which its initializer's finish
                 // reads after the deduction; any other's is known now.
@@ -13304,7 +13351,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             bool initialized = check_input_has_initializer(parser, i);
             const uint32_t direct_close = direct_initializer ? parser->tree.parents[i] : i;
             const uint32_t direct_end = direct_initializer ? check_input_direct_initializer_end(parser, i + 1, direct_close) : i;
-            if (direct_initializer && direct_end < direct_close && (c23_auto || check_input_auto_type(reader->types, type)))
+            if (direct_initializer && direct_end < direct_close && (c23_auto || (auto_specifiers && check_input_auto_type(reader->types, type))))
             {
                 const uint32_t before = reader->output->report_count;
                 check_input_report_subject(reader, direct_close + 1, CHECK_INPUT_DIRECT_INITIALIZER_DEDUCED, name);
@@ -13618,7 +13665,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // existing error and skipped initializer, but read later declarations from their original source rather
             // than an edited diagnostic reread. Invalid types, inferred types and incomplete syntax still stop here.
             const bool block_extern_recoverable = reader->output->missing_variable_warnings && block_extern_initializer && placed && !invalid && !is_typedef && !function &&
-                                                  !c23_auto && !check_input_auto_type(reader->types, base) && !direct_initializer &&
+                                                  !c23_auto && !(auto_specifiers && check_input_auto_type(reader->types, base)) && !direct_initializer &&
                                                   reader->output->report_count == block_extern_reports + 1;
             check_input_lane_refuse(reader, block_extern_recoverable && reader->lane, "a rejected block extern initializer needs source-order recovery");
             const bool block_extern_recovery = block_extern_recoverable && !reader->lane;
@@ -13931,6 +13978,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                                                     (c23_auto ? BUSTER_CHECK_DECLARATION_AUTO_GROUP : 0) |
                                                     (constexpr_decl ? BUSTER_CHECK_DECLARATION_CONSTEXPR_GROUP : 0) |
                                                     (atomic_restrict ? BUSTER_CHECK_DECLARATION_ATOMIC_RESTRICT_GROUP : 0) |
+                                                    (auto_specifiers ? BUSTER_CHECK_DECLARATION_PLACEHOLDER_GROUP : 0) |
                                                     (invalid_specifiers ? BUSTER_CHECK_DECLARATION_INVALID_TYPE_GROUP : 0));
                     const uint32_t stored_class = private_extern ? C_NAME_PRIVATE_EXTERN : storage;
                     if (BUSTER_CHECK_RARE(reader, declaration_storage, i) != stored_class)
@@ -14483,6 +14531,11 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                                               CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
             const uint32_t before = reader->output->report_count;
             check_input_redeclaration_report(reader, token, previous, judged, repeatable, parameter_conflict, true, message);
+            if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION &&
+                check_sparse_present(reader->output->body_declarations))
+            {
+                reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
+            }
             if (prototype_warning && reader->output->report_count == before + 1)
             {
                 reader->output->reports[before].completion = point;
@@ -14626,6 +14679,11 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 const CheckInputMessage message = kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind && compatible == TYPE_ANSWER_NO && !library_redeclaration ?
                                                   CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
                 check_input_redeclaration_report(reader, token, previous, judged, true, parameter_conflict, !thread_local_checked && !thread_local_alone, message);
+                if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION && (mismatch || redefined) &&
+                    check_sparse_present(reader->output->body_declarations))
+                {
+                    reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
+                }
                 if (prototype_warning && reader->output->report_count == before + 1)
                 {
                     reader->output->reports[before].completion = point;
@@ -15129,8 +15187,11 @@ static bool check_input_c23_auto_placeholder(const TypeTable* types, TypeId type
            kind != BUSTER_TYPE_KIND_QUALIFIED;
 }
 
+// `*restricted_function` is the function type of a pointer the placeholder's restrict would qualify, which clang's
+// BuildQualifiedType refuses ("pointer to function type 'void (void)' may not be 'restrict' qualified", #1844) and then
+// drops, as the deduction does here; 0 for none.
 static __attribute__((noinline)) TypeId check_input_c23_auto_deduce(CheckInputReader* reader, TypeId declared, TypeId initializer,
-                                                                     TypeId* base_out, TypeId* raw_base_out)
+                                                                     TypeId* base_out, TypeId* raw_base_out, TypeId* restricted_function)
 {
     TypeTable* types = reader->types;
     const uint64_t mark = reader->scratch->length;
@@ -15142,14 +15203,23 @@ static __attribute__((noinline)) TypeId check_input_c23_auto_deduce(CheckInputRe
     bool valid = true;
     *base_out = 0;
     *raw_base_out = 0;
+    *restricted_function = 0;
     for (; valid;)
     {
         if (check_input_c23_auto_placeholder(types, declared_level))
         {
-            // __auto_type's _Atomic and restrict are the deduced type's (check_input_auto_type_qualifiers).
+            // __auto_type's _Atomic and restrict are the deduced type's (check_input_auto_type_qualifiers): restrict of any
+            // type but a pointer to a function, as clang deduces `restrict int` without a word (#1844).
             bool atomic = false;
-            const uint32_t qualifiers = check_input_auto_type(types, declared_level) ? check_input_auto_type_qualifiers(declared_level, &atomic) :
-                                        type_qualifiers(declared_level) & (BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE);
+            uint32_t qualifiers = check_input_auto_type(types, declared_level) ? check_input_auto_type_qualifiers(declared_level, &atomic) :
+                                  type_qualifiers(declared_level) & (BUSTER_TYPE_CONST | BUSTER_TYPE_VOLATILE);
+            const TypeId pointer = type_strip_aligned(types, deduced);
+            const TypeId pointee = type_kind(types, pointer) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, types->types.base[type_index(pointer)]) : 0;
+            if ((qualifiers & BUSTER_TYPE_RESTRICT) != 0 && pointee != 0 && type_kind(types, pointee) == BUSTER_TYPE_KIND_FUNCTION)
+            {
+                *restricted_function = pointee;
+                qualifiers &= ~(uint32_t)BUSTER_TYPE_RESTRICT;
+            }
             const TypeId atomic_base = atomic ? type_atomic(types, deduced) : deduced;
             const TypeId base = atomic_base != 0 ? type_qualify(types, atomic_base, qualifiers) : 0;
             valid = base != 0;
@@ -16068,6 +16138,7 @@ static void check_input_resolve_range(CheckInputReader* reader, uint32_t begin, 
                 // A function type's attribute among its specifiers on another type, as a declaration's (#147,
                 // check_input_attribute_type_warnings).
                 reader->declarator_common = specifier_attributes;
+                reader->declarator_placeholder = reader->specifier_placeholder;
                 type = check_input_declarator(reader, type, &cursor, close, &name, &parameters);
                 check_input_noderef_set(reader->output, close, reader->declarator_noderef);
                 // At the type name's `(`, unless its specifiers or its declarator reported at a place of their own, as

@@ -1195,7 +1195,11 @@ static TapeExprState tape_cc_compound_elements(TapeCC* cc)
         }
         else
         {
-            if (kind == TAPE_DOT || kind == TAPE_LBRACKET)
+            if ((kind == TAPE_DOT || kind == TAPE_LBRACKET) && frames[0].is_array && tape_cc_class(cc, c->type) != TAPE_CLASS_ARRAY)
+            {
+                tape_cc_bail(cc, "a designator in a scalar's compound literal");
+            }
+            else if (kind == TAPE_DOT || kind == TAPE_LBRACKET)
             {
                 // Designators, from the innermost braced list down, as an initializer's.
                 while (!frames[c->depth - 1u].braced)
@@ -1333,6 +1337,10 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
         // An array without a size: its elements counted ahead.
         object = tape_cc_array_of(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner, tape_cc_count_initializers(cc), false);
     }
+    // A scalar's list is read as an array of one's: one element, converted as an initializer's and stored at the
+    // object's start. The object, and the literal's value, is the scalar.
+    const bool scalar = tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_F80;
+    const uint32_t listed = scalar ? tape_cc_array_of(cc, type, 1, false) : object;
     const TapeCompound* const outer = cc->compound_count != 0 ? cc->compounds + cc->compound_count - 1u : NULL;
     const uint32_t frame_base = outer != NULL ? outer->frame_base + outer->depth : 0u;
     if (cc->compound_frames == NULL)
@@ -1343,9 +1351,9 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
     {
         tape_cc_bail(cc, "a compound literal in a constant");
     }
-    else if ((cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY) || !tape_cc_type_complete(cc, object) || tape_cc_class(cc, object) == TAPE_CLASS_UNSUPPORTED)
+    else if ((cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && !scalar) || !tape_cc_type_complete(cc, object) || tape_cc_class(cc, object) == TAPE_CLASS_UNSUPPORTED)
     {
-        tape_cc_bail(cc, "a compound literal of a type the path doesn't make (a scalar, an incomplete type)");
+        tape_cc_bail(cc, "a compound literal of a type the path doesn't make (a function's, an incomplete type)");
     }
     else if (cc->compound_count >= BUSTER_TAPE_COMPOUND_OPEN || frame_base + 1u >= BUSTER_TAPE_COMPOUND_FRAMES || cc->compound_frames == NULL || cc->vtop >= cc->values + BUSTER_TAPE_VALUE_STACK - 8u)
     {
@@ -1359,7 +1367,7 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
         tape_cc_zero(cc, &place, size);
         cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration };
         cc->compound_count += 1;
-        tape_cc_init_frame(cc, &cc->compound_frames[frame_base], object, 0, true);
+        tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true);
         cc->pos += 1;
         tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_LBRACE, .a = cc->compound_count - 1u });
         if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)

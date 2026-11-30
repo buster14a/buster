@@ -252,6 +252,14 @@ incomplete-call-arguments	incomplete-call-arguments.c	0	12	11	-	-Wall -Wextra	in
 incomplete-call-arguments-gnu23	incomplete-call-arguments.c	0	12	11	-	-std=gnu23 -Wall -Wextra	incomplete fixed and variadic argument types in GNU23
 incomplete-fixed-argument-admission	incomplete-call-admission.c	0	1	1	-	-	incomplete fixed argument through object compilation
 incomplete-variadic-argument-admission	incomplete-variadic-admission.c	0	1	1	-	-std=gnu23	incomplete variadic argument through object compilation in GNU23
+# A rejected definition keeps its own signature and body diagnostics. Its previous declaration still
+# supplies the recursive and later calls, and only valid bodies diagnose their unused declarations.
+conflicting-definition-after-prototype	conflicting-definition-after-prototype.c	4	2	3	-	-std=gnu23 -Wall -Wextra	conflicting definition after a prototype
+conflicting-definition-after-definition	conflicting-definition-after-definition.c	2	2	3	-	-std=gnu17 -Wall -Wextra	conflicting definition after a definition
+# A compatible duplicate is still bound and invalid, even when first reached in a rejected-unit view.
+redefinition-after-reader-error	redefinition-after-reader-error.c	3	3	2	-	-std=gnu23 -Wall -Wextra	function redefinition after a reader error
+redefinition-with-only-body-warnings	redefinition-with-only-body-warnings.c	3	2	2	-	-std=gnu23 -Wall -Wextra	function redefinition with only body warnings
+compatible-function-definition-after-prototype	compatible-function-definition-after-prototype.c	2	0	0	-	-std=gnu23 -Wall -Wextra	compatible definition after a prototype
 complete-function-types	complete-function-types.c	0	0	0	-	-	complete by-value types and pointers to incomplete types
 # Unbound direct callees use ordinary lookup in C23 and implicit declarations in earlier modes (#1447).
 typeof-missing-callees-gnu23	typeof-missing-callees.c	0	9	0	-	-std=gnu23	undeclared callees in file and block type queries
