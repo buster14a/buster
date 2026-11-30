@@ -965,6 +965,12 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
 #define BUSTER_TAPE_SPEC_THREAD    0x04u
 #define BUSTER_TAPE_SPEC_VOLATILE  0x08u
 #define BUSTER_TAPE_SPEC_RESTRICT  0x10u // the specified type must be a pointer to an object (#3820)
+// A specifier came again, or one that doesn't combine with another; a tag was named; an untagged enum's body was read
+// (its constants are what a declaration without declarators declares) (#3820).
+#define BUSTER_TAPE_SPEC_REPEATED  0x20u
+#define BUSTER_TAPE_SPEC_TAGGED    0x40u
+#define BUSTER_TAPE_SPEC_ENUMERATORS 0x80u
+#define BUSTER_TAPE_SPEC_REPEAT(spec, seen) ((spec)->flags |= (uint8_t)((uint32_t)(seen) * BUSTER_TAPE_SPEC_REPEATED))
 
 typedef enum TapeStorage
 {
@@ -985,9 +991,6 @@ struct TapeSpec
     uint8_t flags;             // BUSTER_TAPE_SPEC_CONST and the like
     uint8_t any;               // a specifier was read (tape_cc_specifiers_run)
     uint8_t tag_keyword;       // struct, union or enum read, its tag not yet (tape_cc_specifiers_run)
-    uint8_t repeated;          // a specifier came again, or one that doesn't combine with another (#3820)
-    uint8_t tagged;            // a tag was named (1), or an untagged enum's body read (2): what a declaration without
-                               // declarators declares
     TapeAttributes attributes;
 #if BUSTER_TAPE_DWARF
     uint32_t sugar;            // what a typedef's name or an enum gave: the type as spelled (c_tape_dwarf.c), or 0
@@ -1068,7 +1071,7 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     }
     // A specifier again, or one that doesn't combine (-Wduplicate-decl-specifier, clang's errors), and specifiers
     // without a type's (implicit int, an error from C99) leave the unit (#3820).
-    if (__builtin_expect(spec->repeated != 0 || (bits == 0 && spec->any != 0), 0))
+    if (__builtin_expect((spec->flags & BUSTER_TAPE_SPEC_REPEATED) != 0 || (bits == 0 && spec->any != 0), 0))
     {
         tape_cc_bail(cc, "declaration specifiers repeated, that don't combine, or without a type");
     }
@@ -1092,16 +1095,16 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
     const uint32_t kind = tape_cc_peek(cc, 0);
     switch (kind)
     {
-        case TAPE_KW_VOID: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_VOID) != 0; spec->bits |= BUSTER_TAPE_SPEC_VOID; cc->pos += 1; break;
-        case TAPE_KW_CHAR: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_CHAR) != 0; spec->bits |= BUSTER_TAPE_SPEC_CHAR; cc->pos += 1; break;
-        case TAPE_KW_SHORT: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_SHORT) != 0; spec->bits |= BUSTER_TAPE_SPEC_SHORT; cc->pos += 1; break;
-        case TAPE_KW_INT: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_INT) != 0; spec->bits |= BUSTER_TAPE_SPEC_INT; cc->pos += 1; break;
-        case TAPE_KW_LONG: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_LONG2) != 0; spec->bits |= (spec->bits & BUSTER_TAPE_SPEC_LONG) != 0 ? BUSTER_TAPE_SPEC_LONG2 : BUSTER_TAPE_SPEC_LONG; cc->pos += 1; break;
-        case TAPE_KW_FLOAT: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_FLOAT) != 0; spec->bits |= BUSTER_TAPE_SPEC_FLOAT; cc->pos += 1; break;
-        case TAPE_KW_DOUBLE: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_DOUBLE) != 0; spec->bits |= BUSTER_TAPE_SPEC_DOUBLE; cc->pos += 1; break;
-        case TAPE_KW_SIGNED: spec->repeated |= (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0; spec->bits |= BUSTER_TAPE_SPEC_SIGNED; cc->pos += 1; break;
-        case TAPE_KW_UNSIGNED: spec->repeated |= (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0; spec->bits |= BUSTER_TAPE_SPEC_UNSIGNED; cc->pos += 1; break;
-        case TAPE_KW_BOOL: spec->repeated |= (spec->bits & BUSTER_TAPE_SPEC_BOOL) != 0; spec->bits |= BUSTER_TAPE_SPEC_BOOL; cc->pos += 1; break;
+        case TAPE_KW_VOID: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_VOID) != 0); spec->bits |= BUSTER_TAPE_SPEC_VOID; cc->pos += 1; break;
+        case TAPE_KW_CHAR: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_CHAR) != 0); spec->bits |= BUSTER_TAPE_SPEC_CHAR; cc->pos += 1; break;
+        case TAPE_KW_SHORT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_SHORT) != 0); spec->bits |= BUSTER_TAPE_SPEC_SHORT; cc->pos += 1; break;
+        case TAPE_KW_INT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_INT) != 0); spec->bits |= BUSTER_TAPE_SPEC_INT; cc->pos += 1; break;
+        case TAPE_KW_LONG: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_LONG2) != 0); spec->bits |= (spec->bits & BUSTER_TAPE_SPEC_LONG) != 0 ? BUSTER_TAPE_SPEC_LONG2 : BUSTER_TAPE_SPEC_LONG; cc->pos += 1; break;
+        case TAPE_KW_FLOAT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_FLOAT) != 0); spec->bits |= BUSTER_TAPE_SPEC_FLOAT; cc->pos += 1; break;
+        case TAPE_KW_DOUBLE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_DOUBLE) != 0); spec->bits |= BUSTER_TAPE_SPEC_DOUBLE; cc->pos += 1; break;
+        case TAPE_KW_SIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_SIGNED; cc->pos += 1; break;
+        case TAPE_KW_UNSIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_UNSIGNED; cc->pos += 1; break;
+        case TAPE_KW_BOOL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_BOOL) != 0); spec->bits |= BUSTER_TAPE_SPEC_BOOL; cc->pos += 1; break;
         case TAPE_KW_INT128: spec->bits |= BUSTER_TAPE_SPEC_INT128; cc->pos += 1; break;
         case TAPE_KW_COMPLEX:
         case TAPE_KW_FLOAT128:
@@ -1114,18 +1117,18 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
                 tape_cc_skip_parens(cc);
             }
             break;
-        case TAPE_KW_CONST: spec->repeated |= (spec->flags & BUSTER_TAPE_SPEC_CONST) != 0; spec->flags |= BUSTER_TAPE_SPEC_CONST; cc->pos += 1; break;
-        case TAPE_KW_VOLATILE: spec->repeated |= (spec->flags & BUSTER_TAPE_SPEC_VOLATILE) != 0; spec->flags |= BUSTER_TAPE_SPEC_VOLATILE; cc->pos += 1; break;
-        case TAPE_KW_RESTRICT: spec->repeated |= (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0; spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
+        case TAPE_KW_CONST: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_CONST) != 0); spec->flags |= BUSTER_TAPE_SPEC_CONST; cc->pos += 1; break;
+        case TAPE_KW_VOLATILE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_VOLATILE) != 0); spec->flags |= BUSTER_TAPE_SPEC_VOLATILE; cc->pos += 1; break;
+        case TAPE_KW_RESTRICT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0); spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
         case TAPE_KW_EXTENSION: cc->pos += 1; break;
-        case TAPE_KW_INLINE: spec->repeated |= (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0; spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->pos += 1; break;
+        case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->pos += 1; break;
         case TAPE_KW_NORETURN: spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN; cc->pos += 1; break;
         case TAPE_KW_THREAD_LOCAL: spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
-        case TAPE_KW_TYPEDEF: spec->repeated |= spec->storage != 0; spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
-        case TAPE_KW_EXTERN: spec->repeated |= spec->storage != 0; spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
-        case TAPE_KW_STATIC: spec->repeated |= spec->storage != 0; spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
-        case TAPE_KW_AUTO: spec->repeated |= spec->storage != 0; spec->storage = TAPE_STORAGE_AUTO; cc->pos += 1; break;
-        case TAPE_KW_REGISTER: spec->repeated |= spec->storage != 0; spec->storage = TAPE_STORAGE_REGISTER; cc->pos += 1; break;
+        case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
+        case TAPE_KW_EXTERN: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
+        case TAPE_KW_STATIC: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
+        case TAPE_KW_AUTO: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_AUTO; cc->pos += 1; break;
+        case TAPE_KW_REGISTER: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_REGISTER; cc->pos += 1; break;
         case TAPE_KW_ATTRIBUTE: step = TAPE_SPEC_ATTRIBUTE; break;
         case TAPE_KW_STRUCT:
         case TAPE_KW_UNION:
@@ -1324,7 +1327,7 @@ static bool tape_cc_specifiers_run(TapeCC* cc, TapeSpec* spec)
             {
                 const uint32_t tag = cc->data[cc->pos];
                 cc->pos += 1;
-                spec->tagged = 1;
+                spec->flags |= BUSTER_TAPE_SPEC_TAGGED;
                 if (spec->tag_keyword != TAPE_KW_ENUM)
                 {
                     spec->type = tape_cc_record_tag(cc, tag, spec->tag_keyword == TAPE_KW_UNION, false);
@@ -3187,7 +3190,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             {
                 tape_cc_bail(cc, "an enum without a tag or a body");
             }
-            spec.tagged = tag != 0 ? 1u : 2u;
+            spec.flags |= (uint8_t)(tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : BUSTER_TAPE_SPEC_ENUMERATORS);
             spec.bits |= BUSTER_TAPE_SPEC_OTHER;
             spec.type = type;
         }
@@ -3265,7 +3268,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             else
             {
                 // `struct x;` alone declares the tag in this scope.
-                spec.tagged = 1;
+                spec.flags |= BUSTER_TAPE_SPEC_TAGGED;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
                 spec.type = tape_cc_record_tag(cc, tag, is_union, depth == 0 && spec.bits == 0 && spec.storage == 0 && tape_cc_peek(cc, 0) == TAPE_SEMI);
             }
@@ -3370,7 +3373,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 spec = f->outer;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
                 spec.type = f->type;
-                spec.tagged = (uint8_t)(cc->types[f->type >> BUSTER_TAPE_TYPE_SHIFT].tag != 0);
+                spec.flags = (uint8_t)((spec.flags & ~(BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) | (cc->types[f->type >> BUSTER_TAPE_TYPE_SHIFT].tag != 0 ? BUSTER_TAPE_SPEC_TAGGED : 0u));
                 any = true;
                 depth -= 1;
             }
@@ -3396,7 +3399,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                                            (member_base & BUSTER_TAPE_TYPE_DEPTH) == 0;
                     if (!anonymous)
                     {
-                        if (spec.tagged != 2u)
+                        if ((spec.flags & BUSTER_TAPE_SPEC_ENUMERATORS) == 0)
                         {
                             tape_cc_bail(cc, "a member declaration that declares nothing");
                         }

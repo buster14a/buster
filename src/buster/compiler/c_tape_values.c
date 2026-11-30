@@ -61,6 +61,9 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 #define BUSTER_TAPE_LAST_PAREN_EQ 0x800u
 #define BUSTER_TAPE_LAST_RELATIONAL 0x1000u
 #define BUSTER_TAPE_LAST_CAST 0x2000u    // a cast's value, which no == compares as an object
+// `&x` of anything but an element or a weak symbol: an address clang knows isn't null, as an array's or a function's
+// designator is (tape_cc_designator_known). A truth, a _Bool and a comparison with null of one warn.
+#define BUSTER_TAPE_LAST_ADDRESS 0x4000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
@@ -154,6 +157,24 @@ static inline int64_t tape_double_imm(double value)
     int64_t bits;
     memcpy(&bits, &value, 8);
     return bits;
+}
+
+// The kinds an address is in where clang knows it isn't null: an object's or a function's address, an array's, or one a
+// member's offset moved (`&p->m`, `p->array`, and conservatively any pointer plus a constant). A string literal's is
+// one too, and a weak symbol's isn't (#3820).
+#define BUSTER_TAPE_KINDS_ADDRESS (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_ADDR_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_REG_DISP))
+
+static inline bool tape_cc_string_address(const TapeCC* cc, const TapeValue* v)
+{
+    return v->kind == TAPE_VALUE_ADDR_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+}
+
+// Whether an address clang knows isn't null (BUSTER_TAPE_KINDS_ADDRESS) is one it warns of as a truth or against a
+// null pointer constant: not a string literal's, not a weak symbol's.
+static bool tape_cc_address_known(const TapeCC* cc, const TapeValue* v)
+{
+    return ((BUSTER_TAPE_KINDS_ADDRESS >> v->kind) & 1u) != 0 && !tape_cc_string_address(cc, v) &&
+           !(v->kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -303,7 +324,7 @@ static bool tape_imm_float_exact(uint32_t cls, const TapeValue* v, uint32_t sign
 #define BUSTER_TAPE_GATE_REACHED 2u
 
 // The check itself: the unit leaves where the full pipeline would warn of `v`'s implicit conversion to `to_type`.
-static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc, const TapeValue* v, uint32_t to_type, bool sign_bits, uint32_t gate)
+static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc, const TapeValue* v, uint32_t to_type, uint32_t shape, uint32_t gate)
 {
     const uint32_t from = tape_cc_class(cc, v->type);
     uint32_t to = tape_cc_class(cc, to_type);
@@ -315,7 +336,7 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
         const TapeType* const field = cc->types + (to_type >> BUSTER_TAPE_TYPE_SHIFT);
         const uint32_t declared = tape_cc_class(cc, field->inner);
         if (v->kind == TAPE_VALUE_IMM && declared != TAPE_CLASS_BOOL && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128) &&
-            !tape_bitfield_holds(from, v, field->bit_width, (field->flags & BUSTER_TAPE_TYPE_SIGNED) != 0, sign_bits))
+            !tape_bitfield_holds(from, v, field->bit_width, (field->flags & BUSTER_TAPE_TYPE_SIGNED) != 0, (shape & BUSTER_TAPE_LAST_SIGN_BITS) != 0))
         {
             reason = "a constant a bit-field doesn't hold (-Wbitfield-constant-conversion)";
         }
@@ -323,6 +344,11 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     }
     if (reason != NULL)
     {
+    }
+    else if (to == TAPE_CLASS_BOOL && (tape_cc_address_known(cc, v) || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION || (shape & BUSTER_TAPE_LAST_ADDRESS) != 0) &&
+             !(v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS]))
+    {
+        reason = "an address that is always true made a _Bool (-Wpointer-bool-conversion)";
     }
     else if (v->kind == TAPE_VALUE_IMM && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_WIDE128))
     {
@@ -415,9 +441,10 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
 // Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant out of
 // the range the target holds whatever its type (or whose bits the range can't read), or a conditional with constant
 // arms. One test at each conversion, without a branch inside.
-#define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to) \
+#define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
-     (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)))
+     (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
+     (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)))
 
 // Long double (c_tape_f80.c, included at this file's end).
 static void tape_cc_convert_f80(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
@@ -557,6 +584,34 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
         result = TAPE_CLASS_I32;
     }
     return result;
+}
+
+// Whether a value is an array's or a function's designator, whose address clang knows isn't null: not a string
+// literal, not a weak symbol (#3820).
+static bool tape_cc_designator_known(const TapeCC* cc, const TapeValue* v)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    const bool global = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT;
+    const bool string = v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS];
+    const bool weak = global && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
+    return (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION) && !string && !weak;
+}
+
+static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeValue* v, uint32_t cls);
+
+// A value about to be a truth, decayed: an array's or a function's designator there is -Wpointer-bool-conversion's.
+static inline uint32_t tape_cc_decay_truth(TapeCC* cc, TapeValue* v)
+{
+    uint32_t cls = tape_cc_class(cc, v->type);
+    if (__builtin_expect(cls >= TAPE_CLASS_F80, 0))
+    {
+        if ((cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION) && tape_cc_designator_known(cc, v))
+        {
+            tape_cc_bail(cc, "an array or a function as a truth (-Wpointer-bool-conversion)");
+        }
+        cls = tape_cc_decay_slow(cc, v, cls);
+    }
+    return cls;
 }
 
 static inline uint32_t tape_cc_decay(TapeCC* cc, TapeValue* v)
@@ -970,6 +1025,11 @@ static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
     else
     {
         tape_cc_to_flags_code(cc, v, cls);
+    }
+    if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_ADDRESS) != 0, 0))
+    {
+        // An address clang knows isn't null as a truth (-Wpointer-bool-conversion, #3820).
+        tape_cc_bail(cc, "an address that is always true as a truth (-Wpointer-bool-conversion)");
     }
 }
 
@@ -1993,8 +2053,27 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
 }
 
 // Pointer arithmetic and comparison: p + i, i + p, p - i, p - q, and the comparisons of pointers.
+// A string literal's address added to or compared (-Wstring-plus-int, -Wstring-compare), and an address clang knows
+// isn't null compared with a null pointer constant (-Wtautological-pointer-compare): the unit leaves (#3820).
+static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b)
+{
+    const bool strings = tape_cc_string_address(cc, a) || tape_cc_string_address(cc, b);
+    const bool null = (a->kind == TAPE_VALUE_IMM && a->imm == 0) || (b->kind == TAPE_VALUE_IMM && b->imm == 0);
+    const bool compare = token >= TAPE_LT && token <= TAPE_NE;
+    const bool known = tape_cc_address_known(cc, a) || tape_cc_address_known(cc, b);
+    // (A string literal compared with a null constant isn't -Wstring-compare's.)
+    if ((strings && (token == TAPE_PLUS || (compare && !null))) || ((token == TAPE_EQ || token == TAPE_NE) && null && known))
+    {
+        tape_cc_bail(cc, "a string literal added to or compared, or an address compared with null (-Wstring-plus-int, -Wstring-compare, -Wtautological-pointer-compare)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
+    if (__builtin_expect((((BUSTER_TAPE_KINDS_ADDRESS >> a->kind) | (BUSTER_TAPE_KINDS_ADDRESS >> b->kind)) & 1u) != 0, 0))
+    {
+        tape_cc_pointer_check(cc, token, a, b);
+    }
     if (token == TAPE_PLUS && ca != TAPE_CLASS_PTR)
     {
         const TapeValue swap = *a;

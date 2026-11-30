@@ -369,9 +369,9 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before)
         const uint32_t from = tape_cc_class(cc, value->type);
         const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
         const int64_t imm = value->imm;
-        if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to), 0))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before), 0))
         {
-            tape_cc_conversion_check(cc, value, place->type, (before & BUSTER_TAPE_LAST_SIGN_BITS) != 0, BUSTER_TAPE_GATE_EVALUATED);
+            tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
         }
         tape_cc_store(cc, place, value);
         if (constant)
@@ -633,9 +633,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             TapeValue* const v = args + i;
             const uint32_t from = tape_cc_decay(cc, v);
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
-            if (__builtin_expect((i < param_count) & BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to), 0))
+            if (__builtin_expect((i < param_count) & BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u), 0))
             {
-                tape_cc_conversion_check(cc, v, params[i], false, BUSTER_TAPE_GATE_EVALUATED);
+                tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
             }
             simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
@@ -748,9 +748,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             to_type = BUSTER_TAPE_T_DOUBLE;
         }
         uint32_t to = tape_cc_class(cc, to_type);
-        if (__builtin_expect((i < param_count) & BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to), 0))
+        if (__builtin_expect((i < param_count) & BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u), 0))
         {
-            tape_cc_conversion_check(cc, v, to_type, false, BUSTER_TAPE_GATE_EVALUATED);
+            tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
         }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
@@ -2123,7 +2123,7 @@ static const uint16_t tape_binary_triggers[16] = {
     [TAPE_AMP - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE | BUSTER_TAPE_LAST_NOT, [TAPE_CARET - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE,
     [TAPE_PIPE - TAPE_STAR] = BUSTER_TAPE_LAST_COMPARE, [TAPE_LT - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL,
     [TAPE_GT - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL, [TAPE_LE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL,
-    [TAPE_GE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL, [TAPE_EQ - TAPE_STAR] = BUSTER_TAPE_LAST_NOT, [TAPE_NE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT,
+    [TAPE_GE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_RELATIONAL, [TAPE_EQ - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_ADDRESS, [TAPE_NE - TAPE_STAR] = BUSTER_TAPE_LAST_NOT | BUSTER_TAPE_LAST_ADDRESS,
 };
 
 // The rules themselves, for operands `left` and `right` of `token`'s shapes: the unit leaves where one holds.
@@ -2137,9 +2137,27 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
     const bool negated = (rules & BUSTER_TAPE_RULE_NOT) != 0 && (left & BUSTER_TAPE_LAST_NOT) != 0 && (right & BUSTER_TAPE_LAST_TRUTH) == 0 &&
                          tape_cc_class(cc, cc->vtop->type) != TAPE_CLASS_BOOL;
     const bool chained = (rules & BUSTER_TAPE_RULE_CHAIN) != 0 && (left & BUSTER_TAPE_LAST_RELATIONAL) != 0;
-    if (questioned || shifted || negated || chained)
+    // (And an address clang knows isn't null compared with a null constant, -Wtautological-pointer-compare.)
+    const TapeValue* const a = cc->vtop - 1;
+    const TapeValue* const b = cc->vtop;
+    const bool null = (token == TAPE_EQ || token == TAPE_NE) && (((left & BUSTER_TAPE_LAST_ADDRESS) != 0 && b->kind == TAPE_VALUE_IMM && b->imm == 0) ||
+                                                                 ((right & BUSTER_TAPE_LAST_ADDRESS) != 0 && a->kind == TAPE_VALUE_IMM && a->imm == 0));
+    if (questioned || shifted || negated || chained || null)
     {
         tape_cc_bail(cc, "an operator's precedence clang questions (-Wparentheses, -Wshift-op-parentheses, -Wlogical-not-parentheses)");
+    }
+}
+
+// An == or != of an array's or a function's designator with a null pointer constant (-Wtautological-pointer-compare,
+// #3820): the operands are the top two values, not yet decayed.
+static inline void tape_cc_null_compare(TapeCC* cc)
+{
+    const TapeValue* const a = cc->vtop - 1;
+    const TapeValue* const b = cc->vtop;
+    if (__builtin_expect(((a->kind == TAPE_VALUE_IMM) & (a->imm == 0)) | ((b->kind == TAPE_VALUE_IMM) & (b->imm == 0)), 0) &&
+        (tape_cc_designator_known(cc, a) || tape_cc_designator_known(cc, b)))
+    {
+        tape_cc_bail(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
     }
 }
 
@@ -2172,6 +2190,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             {
                 tape_cc_precedence_check(cc, op.token, op.a, before);
             }
+            if ((op.token == TAPE_EQ) | (op.token == TAPE_NE))
+            {
+                tape_cc_null_compare(cc);
+            }
             const uint32_t shape = tape_binary_shapes[at] | (op.token == TAPE_EQ ? tape_cc_eq_object(cc, op.a) : 0u);
             tape_cc_binary(cc, op.token, cc->vtop - 1, cc->vtop);
             cc->vtop -= 1;
@@ -2185,7 +2207,17 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             switch (op.token)
             {
                 case TAPE_STAR: tape_cc_deref(cc, cc->vtop); break;
-                case TAPE_AMP: tape_cc_address(cc, cc->vtop); break;
+                case TAPE_AMP:
+                {
+                    // `&x` is an address clang knows isn't null, but an element's or a weak symbol's (#3820).
+                    const TapeValue* const v = cc->vtop;
+                    const bool element = v->kind == TAPE_VALUE_IND && v->index != 0;
+                    const bool symbol = v->kind == TAPE_VALUE_GLOBAL || v->kind == TAPE_VALUE_GLOBAL_GOT || (v->kind == TAPE_VALUE_IND && v->sym != 0);
+                    const bool weak = symbol && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0;
+                    tape_cc_address(cc, cc->vtop);
+                    cc->last = (uint32_t)(!element && !weak) * BUSTER_TAPE_LAST_ADDRESS;
+                    break;
+                }
                 case TAPE_INC:
                 case TAPE_DEC: tape_cc_incdec(cc, op.token, false, true); break;
                 default:
@@ -2193,6 +2225,13 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     // `!x` of a value not known to be a truth is a shape of its own (#3820).
                     const uint32_t truth = ((before & BUSTER_TAPE_LAST_TRUTH) != 0) | (tape_cc_class(cc, cc->vtop->type) == TAPE_CLASS_BOOL);
                     const uint32_t bang = op.token == TAPE_BANG;
+                    // (An address as `!`'s operand is a truth: tape_cc_to_flags reads `&x`'s mark, and a designator
+                    // is looked at here.)
+                    cc->last = before & BUSTER_TAPE_LAST_ADDRESS;
+                    if (__builtin_expect(bang, 0) && tape_cc_designator_known(cc, cc->vtop))
+                    {
+                        tape_cc_bail(cc, "an array or a function as a truth (-Wpointer-bool-conversion)");
+                    }
                     tape_cc_unary(cc, op.token, cc->vtop);
                     // (A comma's parenthesis around it takes the sign bits' mark away: tape_expr_close_paren.)
                     cc->last = (uint32_t)((op.token == TAPE_MINUS) | (op.token == TAPE_TILDE)) * BUSTER_TAPE_LAST_SIGN_BITS |
@@ -2233,9 +2272,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         case TAPE_OP_OROR:
         {
             TapeValue* const b = cc->vtop;
-            const uint32_t cls = tape_cc_decay(cc, b);
+            const uint32_t cls = tape_cc_decay_truth(cc, b);
             const bool is_and = op.kind == TAPE_OP_ANDAND;
-            cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH;
+            // (`&x` as the right operand is a truth: its mark stays for tape_cc_to_flags.)
+            cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH | (before & BUSTER_TAPE_LAST_ADDRESS);
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
                 // 0 && b, 1 || b: the right operand's code isn't kept.
@@ -2310,7 +2350,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 uint32_t cy = tape_cc_decay(cc, y);
                 // Both arms' constants, summarized for the result's conversions (#3820).
                 uint32_t arms = op.c >> 24;
-                if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(y, cy, TAPE_CLASS_VOID), 0))
+                if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(y, cy, TAPE_CLASS_VOID, 0u), 0))
                 {
                     arms = tape_arms_merge(arms, tape_cc_arm_summary(cc, y, cy));
                 }
@@ -2613,7 +2653,7 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         // && and ||: the left operand decides now whether the right one runs.
         tape_cc_spill_before_branch(cc);
         TapeValue* const a = cc->vtop;
-        const uint32_t cls = tape_cc_decay(cc, a);
+        const uint32_t cls = tape_cc_decay_truth(cc, a);
         const bool is_and = token == TAPE_AMPAMP;
         // The left operand's effect, for the value's (#3820); the right one's are its own.
         TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT };
@@ -2668,7 +2708,7 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     }
     tape_cc_spill_before_branch(cc);
     TapeValue* const c = cc->vtop;
-    const uint32_t cls = tape_cc_decay(cc, c);
+    const uint32_t cls = tape_cc_decay_truth(cc, c);
     TapeOp op = { .kind = TAPE_OP_TERNARY, .prec = 0 };
     if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
     {
@@ -2733,7 +2773,7 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
             // The first arm's value into the register the result will have; a jump over the second arm.
             const uint32_t cls = tape_cc_decay(cc, x);
             // Its constant's summary, for the result's conversions (#3820).
-            const uint32_t arms = __builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(x, cls, TAPE_CLASS_VOID), 0) ? tape_cc_arm_summary(cc, x, cls) : 0u;
+            const uint32_t arms = __builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(x, cls, TAPE_CLASS_VOID, 0u), 0) ? tape_cc_arm_summary(cc, x, cls) : 0u;
             uint32_t result_class = cls;
             uint32_t reg = 0;
             if (cls == TAPE_CLASS_VOID)
@@ -3014,7 +3054,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
                 v->kind = TAPE_VALUE_IND;
                 v->reg = (uint8_t)reg;
                 v->index = 0;
-                v->sym = 0;
+                // (A weak symbol's object keeps its symbol, which an IND doesn't read: `&x` of it may be null, #3820.)
+                v->sym = (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) != 0 ? v->sym : 0u;
             }
             break;
         case TAPE_VALUE_TLS:

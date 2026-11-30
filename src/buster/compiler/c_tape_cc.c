@@ -299,11 +299,11 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
 static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
 {
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
-    if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(value, tape_cc_class(cc, value->type), tape_cc_class(cc, type)), 0))
+    if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(value, tape_cc_class(cc, value->type), tape_cc_class(cc, type), cc->last), 0))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
         // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
-        tape_cc_conversion_check(cc, value, type, (cc->last & BUSTER_TAPE_LAST_SIGN_BITS) != 0, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
+        tape_cc_conversion_check(cc, value, type, cc->last, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
     }
     if (!target->is_static)
     {
@@ -836,7 +836,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         {
                             // An int that may not fit the element (#3820).
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
-                            tape_cc_conversion_check(cc, &literal, sub_type, negative, BUSTER_TAPE_GATE_NONE);
+                            tape_cc_conversion_check(cc, &literal, sub_type, (uint32_t)negative * BUSTER_TAPE_LAST_SIGN_BITS, BUSTER_TAPE_GATE_NONE);
                         }
                         const uint32_t size = tape_class_sizes[sub_class];
                         const int64_t stored = sub_class == TAPE_CLASS_BOOL ? value != 0 : value;
@@ -1877,7 +1877,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
         {
             tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
         }
-        const uint32_t cls = tape_cc_decay(cc, v);
+        const uint32_t cls = tape_cc_decay_truth(cc, v);
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
         {
             tape_cc_bail(cc, "a condition of a type that isn't scalar");
@@ -2208,7 +2208,7 @@ static bool tape_cc_declaration(TapeCC* cc)
         return true;
     }
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
-    if (__builtin_expect(!more, 0) && (spec.tagged == 0 || spec.storage != TAPE_STORAGE_NONE ||
+    if (__builtin_expect(!more, 0) && ((spec.flags & (BUSTER_TAPE_SPEC_TAGGED | BUSTER_TAPE_SPEC_ENUMERATORS)) == 0 || spec.storage != TAPE_STORAGE_NONE ||
                                        (spec.flags & (BUSTER_TAPE_SPEC_CONST | BUSTER_TAPE_SPEC_VOLATILE | BUSTER_TAPE_SPEC_RESTRICT | BUSTER_TAPE_SPEC_INLINE)) != 0))
     {
         // A declaration without declarators declares a tag, an enum's constants or nothing; a storage class or a
@@ -2534,7 +2534,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
         tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
     }
     TapeValue* const v = cc->vtop;
-    const uint32_t cls = tape_cc_decay(cc, v);
+    const uint32_t cls = tape_cc_decay_truth(cc, v);
     uint32_t chain = 0;
     if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
     {
@@ -2823,7 +2823,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                     tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
                 }
                 TapeValue* const v = cc->vtop;
-                const uint32_t cls = tape_cc_decay(cc, v);
+                const uint32_t cls = tape_cc_decay_truth(cc, v);
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
                 {
                     tape_cc_bail(cc, "a condition that isn't scalar");
@@ -2972,9 +2972,9 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
         }
-        if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class), 0))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last), 0))
         {
-            tape_cc_conversion_check(cc, v, result_type, false, BUSTER_TAPE_GATE_EVALUATED);
+            tape_cc_conversion_check(cc, v, result_type, cc->last, BUSTER_TAPE_GATE_EVALUATED);
         }
         if (__builtin_expect(from >= TAPE_CLASS_F80, 0) && ((tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP)) || (from == TAPE_CLASS_F80 && tape_class_in(result_class, BUSTER_TAPE_CLASSES_ARITHMETIC))))
         {
@@ -3125,7 +3125,7 @@ static void tape_cc_for_head(TapeCC* cc)
             tape_cc_bail(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
         }
         TapeValue* const v = cc->vtop;
-        const uint32_t cls = tape_cc_decay(cc, v);
+        const uint32_t cls = tape_cc_decay_truth(cc, v);
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
         {
             tape_cc_bail(cc, "a condition that isn't scalar");
