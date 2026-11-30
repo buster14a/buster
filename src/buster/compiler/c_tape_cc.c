@@ -935,6 +935,13 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
+    if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE)) != 0 && sym != 0)
+    {
+        // What the function's calls are to the full pipeline's checks (#3820), from any of its declarations.
+        compiled->sym_calls[sym] |= (uint8_t)(((flags & BUSTER_TAPE_ATTR_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u) |
+                                              ((flags & BUSTER_TAPE_ATTR_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) |
+                                              ((flags & BUSTER_TAPE_ATTR_MUST_USE) != 0 ? BUSTER_TAPE_CALL_MUST_USE : 0u));
+    }
     if ((flags & BUSTER_TAPE_ATTR_WEAK) != 0)
     {
         symbol->flags |= BUSTER_TAPE_SYM_WEAK;
@@ -1494,6 +1501,8 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
 // label) leaves the path.
 static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_next)
 {
+    // A statement's value starts with no operation (#3820).
+    cc->last = 0;
     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
     TapeExprState state = TAPE_EXPR_END;
     bool reading = true;
@@ -1637,6 +1646,8 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             cc->otop -= 1;
             cc->vtop += 1;
             *cc->vtop = (TapeValue){ .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
+            // A statement expression whose last statement is no expression's is no unused value (#3820).
+            cc->last = BUSTER_TAPE_LAST_EFFECT;
             state = TAPE_EXPR_OPERATOR;
             reading = false;
         }
@@ -1774,6 +1785,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
         cc->pos += 1;
         if (s->declaring == 0 && s->control_count == 0 && tape_cc_peek(cc, 0) == TAPE_RBRACE && tape_cc_peek(cc, 1) == TAPE_RPAREN)
         {
+            // (The last statement's value is the expression's: what it discards is the statement around it's to ask.)
             // The last statement: its value is the expression's.
             cc->pos += 2;
             tape_cc_scope_close(cc, s->undo_mark);
@@ -1787,6 +1799,10 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
         }
         else
         {
+            if (s->declaring == 0)
+            {
+                tape_cc_discarded(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+            }
             tape_cc_discard(cc, cc->vtop);
             cc->vtop -= 1;
             state = tape_cc_stmt_expr_completed(cc);
@@ -1799,6 +1815,11 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
     else
     {
         // A comma: the declaration's next declarator, or the comma operator's left value dropped.
+        if (s->declaring == 0)
+        {
+            tape_cc_discarded(cc, "a comma's left operand without an effect (-Wunused-value)");
+            cc->last = 0;
+        }
         tape_cc_discard(cc, cc->vtop);
         cc->vtop -= 1;
         state = s->declaring != 0 ? tape_cc_stmt_expr_statements(cc, true) : TAPE_EXPR_OPERAND;
@@ -2466,7 +2487,11 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
 
 static void tape_cc_expression_statement(TapeCC* cc)
 {
+    cc->last = 0;
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
+    tape_cc_discarded(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+    // A call of a noreturn function as the whole statement: no path goes on (#3820).
+    cc->unreachable |= (uint32_t)((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0);
     tape_cc_discard(cc, cc->vtop);
     cc->vtop -= 1;
 }
@@ -2687,6 +2712,8 @@ static void tape_cc_statement_end(TapeCC* cc)
                 break;
             case TAPE_CONTROL_DO:
             {
+                // Whether the body's end is reached: then the condition is, or by a continue (#3820).
+                const uint32_t body_end = (uint32_t)(cc->unreachable != 0 && control->continue_list == 0);
 #if BUSTER_TAPE_DWARF
                 // The condition's row: its `while`.
                 (void)tape_cc_peek(cc, 0);
@@ -2721,8 +2748,9 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a condition");
                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after a do statement");
                 tape_cc_patch_chain(cc, control->break_list, tape_cc_here(cc));
-                cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) |
-                                  (uint32_t)(((control->flags >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u) == BUSTER_TAPE_CONDITION_TRUE && control->break_list == 0);
+                // Past it where its condition is reached and can be false, or a break leaves it.
+                cc->unreachable = (uint32_t)(control->break_list == 0) &
+                                  (body_end | (uint32_t)(((control->flags >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u) == BUSTER_TAPE_CONDITION_TRUE));
                 cc->control_count -= 1;
                 break;
             }
@@ -2746,11 +2774,16 @@ static void tape_cc_statement_end(TapeCC* cc)
                 cc->control_count -= 1;
                 break;
             case TAPE_CONTROL_SWITCH:
+            {
+                // Past a switch: reached where it was, unless it has a default, its body's end isn't reached and no
+                // break leaves it (#3820).
+                const uint32_t closed = (uint32_t)(control->top != 0 && cc->unreachable != 0 && control->break_list == 0);
                 tape_cc_switch_end(cc, control);
                 cc->locals = (int32_t)control->locals_mark;
-                cc->unreachable = control->flags & BUSTER_TAPE_REACH_ENTRY;
+                cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) | closed;
                 cc->control_count -= 1;
                 break;
+            }
             default:
                 closing = false;
                 break;
@@ -2805,16 +2838,36 @@ static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident)
 }
 
 // return, with its expression if any: the value where the ABI wants it, then the frame's end.
+// A return whose value and function disagree, before its expression: without one in a function that has a result.
+// (With a value in a void function the value's type decides, after it.)
+static __attribute__((cold, noinline)) void tape_cc_return_mismatch(TapeCC* cc, uint32_t result_class)
+{
+    if (result_class != TAPE_CLASS_VOID)
+    {
+        tape_cc_bail(cc, "a return without a value in a function that has one (-Wreturn-mismatch)");
+    }
+}
+
 static void tape_cc_return(TapeCC* cc)
 {
     const uint32_t result_type = cc->types[cc->function_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
     cc->pos += 1;
+    // A return without a value in a function that has one, and one with a non-void value in a void function, are clang's
+    // -Wreturn-mismatch (an error in C99 and after): the unit is the full pipeline's (#3820).
+    if ((tape_cc_peek(cc, 0) == TAPE_SEMI) != (result_class == TAPE_CLASS_VOID))
+    {
+        tape_cc_return_mismatch(cc, result_class);
+    }
     if (tape_cc_peek(cc, 0) != TAPE_SEMI)
     {
         tape_cc_expr(cc, 0);
         TapeValue* const v = cc->vtop;
         uint32_t from = tape_cc_decay(cc, v);
+        if (__builtin_expect(result_class == TAPE_CLASS_VOID && from != TAPE_CLASS_VOID, 0))
+        {
+            tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
+        }
         if (__builtin_expect(from >= TAPE_CLASS_F80, 0) && ((tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP)) || (from == TAPE_CLASS_F80 && tape_class_in(result_class, BUSTER_TAPE_CLASSES_ARITHMETIC))))
         {
             tape_cc_convert(cc, v, from, result_type);
@@ -3645,6 +3698,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         }
     }
 
+    // Control that reaches the end of a function with a result but main is clang's -Wreturn-type (#3820).
+    if (__builtin_expect(cc->unreachable == 0 && result_class != TAPE_CLASS_VOID && name != cc->id_main, 0))
+    {
+        tape_cc_bail(cc, "control that reaches the end of a function with a result (-Wreturn-type)");
+    }
     // The function's end: main returns 0 where control reaches it; then the frame's size, known at last.
     if (name == cc->id_main)
     {

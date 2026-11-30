@@ -210,6 +210,8 @@ static inline void tape_cc_spill_before_branch(TapeCC* cc)
 
 static inline void tape_cc_push_op(TapeCC* cc, TapeOp op)
 {
+    // The operand after an operator, or an expression's first, starts with no operation of its own (#3820).
+    cc->last = 0;
     TapeOp* const top = cc->otop + 1;
     if (__builtin_expect(top >= cc->ops + BUSTER_TAPE_OP_STACK - 1u, 0))
     {
@@ -348,9 +350,10 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
     cc->vtop = place;
 }
 
-// place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place.
+// place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place. An effect (#3820).
 static void tape_cc_assign(TapeCC* cc, uint32_t token)
 {
+    cc->last = BUSTER_TAPE_LAST_EFFECT;
     if (token != TAPE_ASSIGN)
     {
         tape_cc_compound(cc, token - TAPE_STAR_ASSIGN + TAPE_STAR);
@@ -401,9 +404,10 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
     }
 }
 
-// ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register.
+// ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register. An effect (#3820).
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
+    cc->last = BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const place = cc->vtop;
     const uint32_t cls = tape_cc_class(cc, place->type);
     tape_cc_ready(cc, place);
@@ -513,11 +517,45 @@ static void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint
 
 // The call whose frame is on top of the operator stack: the callee at values[op->a], its arguments above it. The
 // result replaces the callee.
+// A function symbol's calls' marks at its first call (#3820): an external function the unit doesn't define may be one
+// of the library's builtins that are const or pure (`abs`, `isalpha`), whose discarded call the full pipeline warns of
+// as of an attributed one, or that don't return (`abort`, `exit`). The driver says (its feature query), once a symbol.
+static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const TapeObjSym* const symbol = compiled->syms + sym;
+    uint32_t calls = compiled->sym_calls[sym] | BUSTER_TAPE_CALL_ASKED;
+    const CDirectRequest* const request = cc->request;
+    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && request != NULL &&
+        request->feature_query != NULL)
+    {
+        const uint32_t marks = request->feature_query(request->feature_context, C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS,
+                                                      (const uint8_t*)tape_ident_text(&cc->tape->idents, symbol->ident), tape_ident_length(&cc->tape->idents, symbol->ident));
+        calls |= ((marks & BUSTER_C_DIRECT_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_DIRECT_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+    }
+    compiled->sym_calls[sym] = (uint8_t)calls;
+    return calls;
+}
+
 static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
 {
     TapeOp* const op = cc->otop;
     cc->otop = op - 1;
     TapeValue* const callee = cc->values + op->a;
+    // What the call is to the full pipeline's checks (#3820): an effect, but for a const or pure function's; and a
+    // noreturn or warn_unused_result function's mark. A builtin's call counts as an effect.
+    uint32_t calls = callee->kind == TAPE_VALUE_GLOBAL ? cc->compiled->sym_calls[callee->sym] : BUSTER_TAPE_CALL_ASKED;
+    if (__builtin_expect((calls & BUSTER_TAPE_CALL_ASKED) == 0, 0))
+    {
+        calls = tape_cc_call_ask(cc, callee->sym);
+    }
+    if (callee->kind == TAPE_VALUE_BUILTIN && (callee->imm == TAPE_BUILTIN_UNREACHABLE || callee->imm == TAPE_BUILTIN_TRAP))
+    {
+        // No path goes on past __builtin_unreachable or __builtin_trap.
+        calls |= BUSTER_TAPE_CALL_NORETURN;
+    }
+    cc->last = ((calls & BUSTER_TAPE_CALL_PURE) != 0 ? 0u : BUSTER_TAPE_LAST_EFFECT) | ((calls & BUSTER_TAPE_CALL_NORETURN) != 0 ? BUSTER_TAPE_LAST_NORETURN : 0u) |
+               ((calls & BUSTER_TAPE_CALL_MUST_USE) != 0 ? BUSTER_TAPE_LAST_MUST_USE : 0u);
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
     tape_cc_dead_check(cc);
@@ -2039,6 +2077,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
     cc->otop -= 1;
+    // An operator's value has no effect of its own (#3820): the ones that have set it again, and && and || and the
+    // conditional take their operands'.
+    const uint32_t before = cc->last;
+    cc->last = 0;
     switch (op.kind)
     {
         case TAPE_OP_BINARY:
@@ -2068,6 +2110,8 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 v->kind = TAPE_VALUE_VOID;
                 v->type = op.a;
                 v->flags = 0;
+                // (A noreturn call's mark stays: `(void)g();` ends what follows it as `g();` does.)
+                cc->last = BUSTER_TAPE_LAST_EFFECT | (before & BUSTER_TAPE_LAST_NORETURN);
             }
             else
             {
@@ -2089,6 +2133,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             TapeValue* const b = cc->vtop;
             const uint32_t cls = tape_cc_decay(cc, b);
             const bool is_and = op.kind == TAPE_OP_ANDAND;
+            cc->last = (before | op.b) & BUSTER_TAPE_LAST_EFFECT;
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
             {
                 // 0 && b, 1 || b: the right operand's code isn't kept.
@@ -2129,6 +2174,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
         }
         case TAPE_OP_TERNARY:
         {
+            cc->last = (before | (op.c >> 16)) & BUSTER_TAPE_LAST_EFFECT;
             if ((op.flags & BUSTER_TAPE_OP_ELSE) == 0)
             {
                 tape_cc_bail(cc, "a conditional without its colon");
@@ -2374,8 +2420,22 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
     return state;
 }
 
-// `,`: an argument ends, or the comma operator drops its left value, or the expression ends before it.
-static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeCC* cc, uint32_t mode)
+// Whether the tokens from AT are the integer literal 0, in parentheses or not, and an operand's end: a comma whose right
+// operand that is has no unused value (`(x = y, 0)`, clang's idiom for hiding an assignment's result, #3820).
+static __attribute__((cold, noinline)) bool tape_cc_literal_zero_at(const TapeCC* cc, uint32_t at)
+{
+    const uint8_t* const k = cc->kinds + at;
+    const uint32_t* const d = cc->data + at;
+    const uint32_t first = k[0] == TAPE_LPAREN ? 1u : 0u;
+    const uint32_t end = k[first + 1u + first];
+    const bool closed = first == 0 || k[2] == TAPE_RPAREN;
+    return k[first] == TAPE_INT && d[first] == 0 && closed &&
+           (end == TAPE_RPAREN || end == TAPE_SEMI || end == TAPE_COMMA || end == TAPE_COLON || end == TAPE_RBRACKET || end == TAPE_RBRACE);
+}
+
+// `,`: an argument ends, or the comma operator drops its left value, or the expression ends before it. The comma is
+// the window's token at `comma`.
+static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeCC* cc, uint32_t mode, uint32_t comma)
 {
     while (cc->otop->prec != 0)
     {
@@ -2407,6 +2467,9 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     else
     {
         tape_cc_dead_check(cc);
+        tape_cc_discarded(cc, "a comma's left operand without an effect (-Wunused-value)");
+        // The right operand's operations are the value's; a literal 0 has none, and hides the left one's.
+        cc->last = __builtin_expect(cc->kinds[comma + 1u] == TAPE_INT || cc->kinds[comma + 1u] == TAPE_LPAREN, 0) && tape_cc_literal_zero_at(cc, comma + 1u) ? BUSTER_TAPE_LAST_EFFECT : 0u;
         tape_cc_discard(cc, cc->vtop);
         cc->vtop -= 1;
     }
@@ -2428,7 +2491,9 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         TapeValue* const a = cc->vtop;
         const uint32_t cls = tape_cc_decay(cc, a);
         const bool is_and = token == TAPE_AMPAMP;
-        TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token };
+        // The left operand's effect, for the value's (#3820); the right one's are its own.
+        TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT };
+        cc->last = 0;
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
         {
             tape_cc_bail(cc, "a logical operator on a value that isn't scalar");
@@ -2500,6 +2565,7 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     }
     cc->vtop -= 1;
     tape_cc_push_op(cc, op);
+    cc->last = 0;
 }
 
 // `:`: a conditional's first arm ends, or the expression does (the colon is a label's or a case's).
@@ -2607,6 +2673,9 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         }
         op->prec = 3;
         op->flags |= BUSTER_TAPE_OP_ELSE;
+        // The first arm's effect beside what op->c holds, for the value's (#3820); the second arm's are its own.
+        op->c |= (cc->last & BUSTER_TAPE_LAST_EFFECT) << 16;
+        cc->last = 0;
     }
     return state;
 }
@@ -3128,6 +3197,8 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             const uint32_t type = tape_cc_type_name(cc);
             tape_cc_expect(cc, TAPE_RPAREN, "expected ) after va_arg's type");
             tape_cc_va_arg(cc, cc->vtop, type);
+            // va_arg is <stdarg.h>'s macro, whose body the full pipeline doesn't question as an unused value (#3820).
+            cc->last = BUSTER_TAPE_LAST_EFFECT;
         }
     }
     else
@@ -3584,7 +3655,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
-                    state = tape_expr_comma(cc, mode);
+                    state = tape_expr_comma(cc, mode, pos + 1u);
                     pos += 1u + (state != TAPE_EXPR_END);
                     if (state == TAPE_EXPR_OPERAND)
                     {
@@ -3711,7 +3782,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
-                    state = tape_expr_comma(cc, mode);
+                    state = tape_expr_comma(cc, mode, pos + 1u);
                     pos += 1u + (state != TAPE_EXPR_END);
                     if (state == TAPE_EXPR_OPERAND)
                     {
@@ -3852,7 +3923,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operator_comma:
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
-                    state = tape_expr_comma(cc, mode);
+                    state = tape_expr_comma(cc, mode, pos);
                     pos += state != TAPE_EXPR_END;
                     if (state == TAPE_EXPR_OPERAND)
                     {

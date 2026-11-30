@@ -1981,7 +1981,7 @@
           "static double takes_double(double d, float f) { return d * 4 + f; }\n"
           "static int whole(long double v) { return v; }\n"
           "static long double wide(int v) { return v; }\n"
-          "static long double silent(long double v) { if (v > 100) return v; }\n"
+          "static long double silent(long double v) { if (v > 100) return v; return 0; }\n"
           "static void out(long double* r, long double v) { *r = v; }\n"
           "static long double (*chosen)(long double, long double) = scale;\n"
           "long run(long x)\n"

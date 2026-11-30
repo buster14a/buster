@@ -514,6 +514,10 @@ struct TapeCC
     // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).
     uint32_t unreachable;
     uint32_t condition;
+    // What the last operation that made a value was (BUSTER_TAPE_LAST_*): an expression statement or a comma's left
+    // operand discards a value that has no effect only where the full pipeline says so (-Wunused-value), and a call of
+    // a noreturn function as a whole statement ends what follows it.
+    uint32_t last;
 
     // An expression's stacks.
     TapeValue* vtop;           // the top operand

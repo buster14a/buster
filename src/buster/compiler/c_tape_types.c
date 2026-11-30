@@ -487,11 +487,14 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_NODEBUG   0x0400u // a static function's body waits for its first use (tape_cc_defer)
 #define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"), which places nothing otherwise (tape_cc_attributes)
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
+#define BUSTER_TAPE_ATTR_PURE      0x0800u // const or pure: a call has no effect, and a discarded one is -Wunused-value's (#3820)
+#define BUSTER_TAPE_ATTR_MUST_USE  0x1000u // warn_unused_result: a discarded call is -Wunused-result's (#3820)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_FALLTHROUGH | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
-                BUSTER_TAPE_ATTR_TRANSPARENT) == (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
-                                                  BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_FALLTHROUGH +
-                                                  BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT),
+                BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE) ==
+                   (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
+                    BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_FALLTHROUGH +
+                    BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT + BUSTER_TAPE_ATTR_PURE + BUSTER_TAPE_ATTR_MUST_USE),
                "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
@@ -526,7 +529,9 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_VECTOR_SIZE,
     TAPE_ATTRIBUTE_SECTION,
     TAPE_ATTRIBUTE_TRANSPARENT_UNION,
-    TAPE_ATTRIBUTE_ALIAS
+    TAPE_ATTRIBUTE_ALIAS,
+    TAPE_ATTRIBUTE_PURE,
+    TAPE_ATTRIBUTE_MUST_USE
 } TapeAttributeAction;
 
 typedef struct TapeAttributeName TapeAttributeName;
@@ -549,12 +554,12 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "fallthrough", TAPE_ATTRIBUTE_FALLTHROUGH },
     { "nothrow", TAPE_ATTRIBUTE_IGNORE },
     { "nonnull", TAPE_ATTRIBUTE_IGNORE },
-    { "const", TAPE_ATTRIBUTE_IGNORE },
-    { "pure", TAPE_ATTRIBUTE_IGNORE },
+    { "const", TAPE_ATTRIBUTE_PURE },
+    { "pure", TAPE_ATTRIBUTE_PURE },
     { "malloc", TAPE_ATTRIBUTE_IGNORE },
     { "format", TAPE_ATTRIBUTE_IGNORE },
     { "format_arg", TAPE_ATTRIBUTE_IGNORE },
-    { "warn_unused_result", TAPE_ATTRIBUTE_IGNORE },
+    { "warn_unused_result", TAPE_ATTRIBUTE_MUST_USE },
     { "deprecated", TAPE_ATTRIBUTE_IGNORE },
     { "unused", TAPE_ATTRIBUTE_IGNORE },
     { "noinline", TAPE_ATTRIBUTE_IGNORE },
@@ -751,6 +756,8 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         {
                             case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; break;
                             case TAPE_ATTRIBUTE_NORETURN: attributes->flags |= BUSTER_TAPE_ATTR_NORETURN; break;
+                            case TAPE_ATTRIBUTE_PURE: attributes->flags |= BUSTER_TAPE_ATTR_PURE; break;
+                            case TAPE_ATTRIBUTE_MUST_USE: attributes->flags |= BUSTER_TAPE_ATTR_MUST_USE; break;
                             case TAPE_ATTRIBUTE_WEAK: attributes->flags |= BUSTER_TAPE_ATTR_WEAK; break;
                             case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED; break;
                             case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE; break;

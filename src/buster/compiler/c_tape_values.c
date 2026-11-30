@@ -32,6 +32,27 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
     return cc->dead == cc->constant && cc->unreachable == 0;
 }
 
+// What the last operation that made a value was (TapeCC.last, #3820): an assignment, ++ or --, a call of a function
+// that is neither const nor pure, or a cast to void has an effect; a call of a warn_unused_result function makes a
+// value that must be used, and one of a noreturn function ends what follows it. An operator that makes a value has
+// none of these, but && and || have an effect where an operand has, a conditional where an arm has, and a comma
+// where its right operand has, as clang's Expr::isUnusedResultAWarning has them.
+#define BUSTER_TAPE_LAST_EFFECT 0x01u
+#define BUSTER_TAPE_LAST_NORETURN 0x02u
+#define BUSTER_TAPE_LAST_MUST_USE 0x04u
+
+// A value an expression statement or a comma's left operand discards: the full pipeline's -Wunused-value (an operation
+// without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves the unit to
+// the full pipeline. (A volatile object's read, which is quiet, and an expression a macro's body wrote, which is too,
+// leave the unit as well: the path keeps neither.)
+static inline void tape_cc_discarded(TapeCC* cc, const char* reason)
+{
+    if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT, 0) && tape_cc_evaluated(cc))
+    {
+        tape_cc_bail(cc, reason);
+    }
+}
+
 // The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
 static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);
 static bool tape_cc_vector_unary(TapeCC* cc, uint32_t token, TapeValue* v);
