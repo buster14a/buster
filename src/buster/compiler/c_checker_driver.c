@@ -197,7 +197,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_LABEL_REDEFINITION: result = "redefinition of label"; break;
         case CHECK_INPUT_LABEL_AMBIGUOUS: result = "reference to label is ambiguous"; break;
         case CHECK_INPUT_AUTO_TYPE_INITIALIZER: result = "declaration with deduced type '__auto_type' requires an initializer"; break;
-        case CHECK_INPUT_AUTO_ATOMIC_POINTER: result = "variable with atomic deduced pointee has incompatible initializer"; break;
+        case CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER: result = "variable with deduced type has incompatible initializer"; break;
         case CHECK_INPUT_GENERIC_NO_MATCH: result = "controlling expression type not compatible with any generic association type"; break;
         case CHECK_INPUT_GENERIC_COMPATIBLE: result = "type in generic association compatible with previously specified type"; break;
         case CHECK_INPUT_GENERIC_DEFAULT: result = "duplicate default generic association"; break;
@@ -1094,9 +1094,8 @@ static uint32_t check_driver_after_corrections(const Parser* parser, const Prepr
 // brace. Required constant evaluation diagnoses immediately instead. Follow only proven parser parents for a
 // sparse warning; no clean unit acquires a token-wide completion column.
 // The end of the file-scope declarator initializer `token` is in (#1447), or BUSTER_CHECK_NONE: the parse tree's climb
-// reaches the declarator's `=` from its right, past a brace initializer's `}` or a scalar one's root, whose graph node's
-// end it is, outside a function body and an enumeration (whose values clang evaluates as constants, warning of no count).
-// An assignment's `=` shares the role; outside a function, one is only in an unevaluated operand, which warns of none.
+// reaches the outermost `=` from its right, past a brace initializer's `}` or a scalar one's root, outside a function body
+// and an enumeration. Inner assignments and designators may have their own `=` before the enclosing declarator's.
 static uint32_t check_driver_file_initializer_end(const Parser* parser, const CheckInput* input, uint32_t token)
 {
     uint32_t end = BUSTER_CHECK_NONE;
@@ -1109,7 +1108,7 @@ static uint32_t check_driver_file_initializer_end(const Parser* parser, const Ch
         outside = role != PARSE_ROLE_CLOSE_BODY && role != PARSE_ROLE_CLOSE_ENUM && role != PARSE_ROLE_OPEN_BODY;
         const uint32_t parent = parser->tree.parents[at];
         const bool top = parent >= parser->tokens.count || parent == at;
-        if (child == BUSTER_CHECK_NONE && !top && at > parent && parser->tokens.kinds[parent] == PARSE_KIND_EQUAL)
+        if (!top && at > parent && parser->tokens.kinds[parent] == PARSE_KIND_EQUAL)
         {
             child = at;
         }
@@ -1118,7 +1117,10 @@ static uint32_t check_driver_file_initializer_end(const Parser* parser, const Ch
     if (outside && child != BUSTER_CHECK_NONE)
     {
         const uint32_t node = child < input->token_count && input->token_nodes != NULL ? input->token_nodes[child] : BUSTER_CHECK_NONE;
-        end = parser->tree.roles[child] == PARSE_ROLE_CLOSE_INITIALIZER ? child + 1u :
+        const uint8_t role = parser->tree.roles[child];
+        // A parenthesized expression's closing token has no node of its own. Its operand's node ends before the
+        // parentheses, while an initializer's queued diagnostics belong after the whole expression.
+        end = role == PARSE_ROLE_CLOSE_INITIALIZER || role == PARSE_ROLE_CLOSE_GROUP ? child + 1u :
               node < input->graph.count && input->graph.source_positions != NULL && input->graph.source_positions[node] <= parser->tokens.count ?
               input->graph.source_positions[node] : BUSTER_CHECK_NONE;
     }
@@ -5907,7 +5909,18 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         else if (!dropped)
                         {
                             const PPDiagnosticRecord* previous = pp->diagnostic_last;
+                            const bool count_shift = (warning_flag & (CHECK_WARNING_SHIFT_COUNT_NEGATIVE | CHECK_WARNING_SHIFT_COUNT_OVERFLOW)) != 0;
+                            const bool highlight_count = phase == PP_DIAGNOSTIC_RUNTIME && count_shift && node < input->graph.count &&
+                                                         input->graph.operand1[node] < input->graph.count;
+                            if (highlight_count)
+                            {
+                                check_semantic_range(parser, pp, input->graph.tokens[input->graph.operand1[node]], true);
+                            }
                             pp_diagnose_output_phase(pp, pp_severity, parse_source_index(&parser->tokens, located), publication, phase, "%s%s", message, suffix);
+                            if (highlight_count)
+                            {
+                                pp_diagnostic_ranges_clear(pp);
+                            }
                             // A file-scope declarator's queue keeps the order clang builds its expressions in, the shift
                             // before a comma that holds it (#1943, check_common_report_comma_left): by its node's end.
                             if (phase == PP_DIAGNOSTIC_RUNTIME && node < input->graph.count && input->graph.source_positions != NULL)
@@ -6635,7 +6648,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
                             // An __auto_type placeholder's (#1844) as clang prints the undeduced type.
                             const bool placeholder = kind == CHECK_INPUT_VECTOR_ELEMENT && check_input_auto_type_level(types, report->type);
-                            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, BUSTER_CHECK_NONE, scratch) :
+                            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, BUSTER_CHECK_NONE, false, scratch) :
                                                  spelled ? check_driver_warning_type(parser, pp, input, types, &spell, scratch, report->type, report->type_spelling) :
                                                            (String8){ 0 };
                             const bool forward = report->note_kind == CHECK_INPUT_NOTE_FORWARD_DECLARATION && report->note_token < count && spelled;
@@ -7457,7 +7470,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 spell.lengths[s] = intern_length(pp->table, s);
                             }
                             const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
-                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, token, scratch);
+                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, token, false, scratch);
                             // Deduction precedes the expression graph. Its recovered initializer now has the graph's
                             // spelling: a conditional preserves a typedef only when both value arms use that typedef.
                             const uint32_t initialize = check_sparse_get(input->initializer_nodes, token);
@@ -7495,7 +7508,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                  "variable '%.*s' declared with deduced type '__auto_type' cannot appear in its own initializer",
                                                  (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
                         }
-                        else if (phase == 0 && (input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_INITIALIZER || input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_SELF) &&
+                        else if (phase == 0 && ((input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_INITIALIZER && input->reports[index].type == 0) ||
+                                                input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_SELF) &&
                                  token < count && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER)
                         {
                             // C23's auto variable's errors name it too (#793).
@@ -7633,7 +7647,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // The variable's name can be a macro argument; clang points to the argument and notes its
                             // parameter's expansion site for the incompatible atomic-pointee initializer (#1844).
                             const bool arguments = pp->diagnostic_arguments;
-                            pp->diagnostic_arguments |= phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
+                            pp->diagnostic_arguments |= phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER;
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s", message);
                             pp->diagnostic_arguments = arguments;
                         }
@@ -9070,7 +9084,7 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
     {
         const bool at = input->reports[i].token == token;
         const bool corrected = input->reports[i].message == CHECK_INPUT_UNDECLARED_CORRECTED && input->reports[i].recovered;
-        const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
+        const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER;
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
         const bool variable_bound = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_VLA_STATIC;
         const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
@@ -16096,6 +16110,18 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
             pure = pure || info->attributes[i] == 'c' || info->attributes[i] == 'U';
         }
         result = info != NULL && pure && pp_library_builtin(options, name, length);
+    }
+    else if (query == C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS)
+    {
+        // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit.
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
+        uint32_t marks = 0;
+        for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+        {
+            marks |= info->attributes[i] == 'c' || info->attributes[i] == 'U' ? BUSTER_C_DIRECT_LIBRARY_PURE : 0u;
+            marks |= info->attributes[i] == 'r' ? BUSTER_C_DIRECT_LIBRARY_NORETURN : 0u;
+        }
+        result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
     }
     else if (query < BUSTER_ARRAY_LENGTH(builtins))
     {

@@ -195,7 +195,8 @@ typedef enum TapeStmtControlKind
 typedef struct TapeStmtControl TapeStmtControl;
 struct TapeStmtControl
 {
-    uint32_t kind;
+    uint16_t kind;
+    uint16_t reach;            // the statements' reachability (#3820), as TapeControl.flags has it
     uint32_t chain;
     uint32_t top;
     uint32_t undo_mark;
@@ -307,6 +308,9 @@ typedef enum TapeValueKind
 #define BUSTER_TAPE_KINDS_MEMORY (BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_LOCAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_GLOBAL) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND) | BUSTER_TAPE_KINDS_BIT(TAPE_VALUE_IND_SLOT))
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
+
+// A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken (#3820).
+#define BUSTER_TAPE_LOCAL_REGISTER 1u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -508,6 +512,15 @@ struct TapeCC
     uint32_t live_gp;          // and the registers free there
     uint32_t live_xmm;
     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+    // What the full pipeline's checks ask of an operation's place (#3820): code no path reaches is quiet where a
+    // statement after a return or a jump, or a branch a constant condition never takes, is (clang's
+    // DiagRuntimeBehavior); a condition's constant, for the statements' reachability (BUSTER_TAPE_CONDITION_*).
+    uint32_t unreachable;
+    uint32_t condition;
+    // What the last operation that made a value was (BUSTER_TAPE_LAST_*): an expression statement or a comma's left
+    // operand discards a value that has no effect only where the full pipeline says so (-Wunused-value), and a call of
+    // a noreturn function as a whole statement ends what follows it.
+    uint32_t last;
 
     // An expression's stacks.
     TapeValue* vtop;           // the top operand
@@ -597,6 +610,11 @@ struct TapeCC
     uint32_t pending_type;
     uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
+    uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
+    uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
+    bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
+                               // there is -Wunevaluated-expression's (#3820)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;
@@ -630,6 +648,7 @@ struct TapeCC
     uint32_t id_constant_p;
     uint32_t id_trap;
     uint32_t id_main;
+    uint32_t id_c11_alignof;   // _Alignof's spelling, which a keyword's token data is
     uint32_t id_memcpy;
     uint32_t id_memset;
     uint32_t attribute_ids[128];

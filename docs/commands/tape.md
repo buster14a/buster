@@ -88,7 +88,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 75 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 76 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -241,7 +241,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 62 units the path must leave (a syntax error, an
+- **Refusals.** 65 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -429,7 +429,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 701 --tape-floor 498 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 299 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -440,9 +440,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 701 and 498 (681 differed on `main` `c4b00fb24`: the ceiling has 20 of room for fixtures
-  other changes add) and c-testsuite's programs at 14 and 199. A change of the path may lower the ceiling and raise
-  the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
+  files") holds `tests/` at 299 and 484 (279 differ after step 1's checks so far, the strictness below: the ceiling
+  has 20 of room for fixtures other changes add) and c-testsuite's programs at 8 and 198. A change of the path may lower
+  the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
@@ -450,3 +450,45 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
 - **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
   compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
+
+## Strictness (#3820)
+
+#3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
+is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
+reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
+is one test where the code is hot, without a branch inside, and a cold function where it isn't:
+
+- **Constants**: a shift's count and a left shift's overflow, a division by zero and a signed overflow, where the
+  operation is evaluated (`tape_cc_evaluated`: not in sizeof, a `_Generic`'s unselected association, an operand a
+  constant skips, or a statement no path reaches), as clang's run-time diagnostics are quiet there.
+- **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
+  `warn_unused_result` call's discarded value (`TapeCC.last`'s effects); control reaching the end of a function with
+  a result (`-Wreturn-type`, from the statements' reachability).
+- **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
+  doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
+  initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+- **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
+  member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
+  parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
+  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, a specifier repeated or
+  that doesn't combine, specifiers without a type, a declaration that declares nothing (or a tag's with a storage
+  class or a qualifier), a register object's address, a weak declaration with internal linkage, an unnamed parameter
+  in a definition before C23, and a noreturn function's return or reachable end.
+- **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
+  string literal's, not a weak symbol's), and a string literal compared or added to.
+- **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
+  condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
+  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
+- **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
+  (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
+  compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
+  constants or a shift of 0 as a truth.
+- **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
+  controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
+  isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
+
+Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
+that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
+forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, a shift's
+count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
+whose macro origin or volatile reads the path doesn't keep.

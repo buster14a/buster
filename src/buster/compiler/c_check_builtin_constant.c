@@ -9,6 +9,14 @@ static bool check_constant_call(CheckConstantInput* input, uint32_t keyword, uin
                                 TypeId destination_type, const CheckValue* arguments, uint32_t count, CheckValue* value)
 {
     CheckInputReader* reader = input->reader;
+    if (builtin == CBUILTIN_VA_ARG)
+    {
+        // va_arg's value (#1844): an rvalue of its type name's type, unqualified as clang's VAArgExpr's, which a
+        // deduction (__auto_type, C23's auto) and typeof read. It is never a constant: it reads and advances its list,
+        // whose checks the walk makes (check_input_vararg_prepare).
+        *value = (CheckValue){ .type = type_unqualified(destination_type), .category = CHECK_RVALUE, .flags = BUSTER_CHECK_SIDE_EFFECT };
+        return count == 1 && destination_type != 0;
+    }
     const CheckContext context = check_input_context(reader, closing + 1, closing, true);
     CheckBuiltinCall evidence = { 0 };
     const uint32_t first = keyword + 2;

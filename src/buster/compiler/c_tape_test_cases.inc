@@ -1,4 +1,14 @@
     {
+        .name = "operands that aren't evaluated",
+        .argument = 5,
+        .expected = INT64_C(29),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    return x + (long)sizeof(({ long y = x; y; })) + (long)__alignof__(x) + (long)sizeof(int[2]);\n"
+          "}\n",
+    },
+    {
         .name = "precedence",
         .argument = 17,
         .expected = INT64_C(195),
@@ -432,7 +442,7 @@
           "    f.b = (int)x;\n"
           "    f.c = (unsigned int)(x * 100);\n"
           "    f.d = (unsigned int)x << 9;\n"
-          "    f.e = 1;\n"
+          "    f.e = -1;\n"
           "    f.c += 5;\n"
           "    f.b -= 3;\n"
           "    return f.a + f.b * 10 + f.c * 1000 + (long)(f.d >> 6) * 10000000 + f.e + (long)sizeof(struct Flags) * 100;\n"
@@ -884,8 +894,9 @@
           "{\n"
           "    _Bool a = x;\n"
           "    _Bool b = x & 0xff;\n"
-          "    _Bool c = 0.5;\n"
-          "    _Bool d = &x;\n"
+          "    _Bool c = 1.0;\n"
+          "    long* p = &x;\n"
+          "    _Bool d = p;\n"
           "    a += 5;\n"
           "    return a + b * 10 + c * 100 + d * 1000 + (long)sizeof(_Bool) * 10000 + (_Bool)(x >> 8) * 100000;\n"
           "}\n",
@@ -1053,7 +1064,7 @@
         .source =
           "long run(long x)\n"
           "{\n"
-          "    long r = 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 2l + 3ul + 4ll + 5ull;\n"
+          "    long r = 2l + 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 3ul + 4ll + 5ull;\n"
           "    r += (long)sizeof(1) + (long)sizeof(1l) * 10 + (long)sizeof(4294967296) * 100 + (long)sizeof(2147483648) * 1000 + (long)sizeof(0x80000000) * 10000;\n"
           "    r += (long)sizeof('a') * 100000 + (long)sizeof(1.0) * 1000000 + (long)sizeof(1.0f) * 10000000;\n"
           "    r += (-2147483647 - 1 < 0) + (0x80000000 > 0) * 2 + (18446744073709551615ull == -1ul) * 4;\n"
@@ -1981,7 +1992,7 @@
           "static double takes_double(double d, float f) { return d * 4 + f; }\n"
           "static int whole(long double v) { return v; }\n"
           "static long double wide(int v) { return v; }\n"
-          "static long double silent(long double v) { if (v > 100) return v; }\n"
+          "static long double silent(long double v) { if (v > 100) return v; return 0; }\n"
           "static void out(long double* r, long double v) { *r = v; }\n"
           "static long double (*chosen)(long double, long double) = scale;\n"
           "long run(long x)\n"
@@ -2025,10 +2036,10 @@
           "static const long double folded = (1.0L + 2) * 3 - 4 / 8.0L + (long double)(int)2.9L + (double)1.1L + -(-2.5L) + (1.0L < 2.0L);\n"
           "static double from_wide = 1.1L;\n"
           "static float from_wide_f = 1.1L;\n"
-          "static int from_wide_i = 2.9L;\n"
-          "static unsigned char from_wide_c = 250.5L;\n"
+          "static int from_wide_i = (int)2.9L;\n"
+          "static unsigned char from_wide_c = (unsigned char)250.5L;\n"
           "static long double from_int = 7, from_float = 1.5f, from_double = 2.25;\n"
-          "static _Bool from_wide_b = 0.1L;\n"
+          "static _Bool from_wide_b = (_Bool)0.1L;\n"
           "static struct point origin = { 1.5L, -2, 3 };\n"
           "static long double grid[2][2] = { { 1, 2 }, { 3, 4.5L } };\n"
           "static long double counter(void) { static long double acc = 0.25L; acc = acc * 2 + 1; return acc; }\n"
