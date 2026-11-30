@@ -75,7 +75,10 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where
-  a window ends.
+  a window ends. The first two of those compiles also take their huge pages
+  a set way each, whatever the system's mode (a span that asks for them, a
+  span mapped afresh that asks for nothing), as the generated unit's two
+  compiles do: an object may not depend on how its tables got their pages.
 - **Orders.** Three units whose functions `first` and `second` have the same
   statements in another order: the object's symbol table must give both the
   same size. A statement's code may not depend on the statement before it; a

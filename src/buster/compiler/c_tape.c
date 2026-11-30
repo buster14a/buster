@@ -62,6 +62,7 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
     {
         struct stat status_of_input;
+        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : tape_huge_way();
         arena.huge = !request->avoid_huge_pages && stat(request->input_path, &status_of_input) == 0 && (uint64_t)status_of_input.st_size >= BUSTER_TAPE_LARGE_UNIT;
         Tape tape = { 0 };
         const char* bail = NULL;
