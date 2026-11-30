@@ -68,8 +68,10 @@ struct Tier1CallFixture
     // Two calls through the first two parameters (with `indirect`), past which the last three live (tier1_call_run_fixture).
     bool run;
     // Two calls in two blocks, a value live past both (tier1_call_carry_fixture): the second's block's one predecessor
-    // first in layout (TIER1_CALL_CARRY), a join, or a later predecessor.
+    // first in layout (TIER1_CALL_CARRY), a join, or a later predecessor; and whether the emission carries the rows and
+    // owed loads along edges (#2610, Tier1EmitOptions.carry).
     uint32_t carry;
+    bool carried_rows;
     // A multi-block fixture's dominator tree, by preorder (IrDominance's enter and leave), which selection needs for a
     // value read outside its block; `dominated` says the fixture has one.
     uint32_t dominance_enter[3];
@@ -585,13 +587,17 @@ static bool tier1_call_run_fixture(Tier1EmitTest* test, Tier1CallFixture* fixtur
 // Two calls through the first two parameters in two blocks (#1116): the first, of the third parameter, in block P, and
 // the second, of the first's result, in block B; then the second's result plus the fourth parameter, which lives past
 // both in its incoming register, a caller-saved one, as the second, P's callee, does past the first. So the first call
-// stores both, and their loads stay owed into B where every way there leaves them so (#2610, tier1_emit_cfg_carry).
-// Whatever B's entry, its call stores nothing again: the row holds the fourth parameter on every path into it.
-// - TIER1_CALL_CARRY: B is P's one successor and P is B's one predecessor, before it in layout (#1270).
+// stores both and P's jump takes them back. Whether B's call stores the fourth parameter again depends on its entry:
+// - TIER1_CALL_CARRY: B is P's one successor and P is B's one predecessor, before it in layout. P's row still holds the
+//   fourth parameter, so B's call stores nothing. Its certificate proves both register and carried row (#1270).
 // - TIER1_CALL_CARRY_JOIN: P branches on the first result to B or to an empty block C that jumps to B, so B has two
-//   predecessors, both before it, which leave the same row (#2610), and its certificate proves it on both edges.
+//   predecessors, both before it, which leave the same row: B's call stores nothing either (#2610), and its
+//   certificate proves the row on both edges.
 // - TIER1_CALL_CARRY_LATER: the entry, with the first call, jumps to P, the last block, which jumps back to B, between
-//   them. B's one predecessor comes after it in layout, which the carried rows' problem solves for all the same.
+//   them. B's one predecessor comes after it in layout, unwritten where B is: B's call stores again.
+// With the rows and owed loads carried along edges (#2610, Tier1EmitOptions.carry), the loads stay owed into B where
+// every way there leaves them so, and whatever B's entry, its call stores nothing again: the row holds the fourth
+// parameter on every path into it, which the carried rows' problem finds past a later predecessor too.
 static bool tier1_call_carry_fixture(Tier1EmitTest* test, Tier1CallFixture* fixture, uint32_t carry)
 {
     const uint32_t count = carry == TIER1_CALL_CARRY ? 9 : carry == TIER1_CALL_CARRY_JOIN ? 12 : 10;
@@ -1229,6 +1235,7 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             .register_mask = fixture->void_return ? 0 : fixture->narrow_return ? 1u << X86_REGISTER_RAX : tier1_liveness_register_mask(),
             .frame_flags = frame_flags,
             .rematerialize = rematerialize,
+            .carry = fixture->carried_rows,
         };
         Tier1EmitResult emitted;
         const uint64_t scratch_mark = test->scratch.length;
@@ -1283,18 +1290,20 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             else if (fixture->run || fixture->carry != 0)
             {
                 // The values that live past both calls are stored at the first (some are, in their incoming caller-saved
-                // registers), and the second stores none of them where every path into its code has the first's rows:
-                // the run's one block, a block whose predecessors all come first (#1270, #2610), and one whose one
-                // predecessor comes later (#2610's carried rows). Each store is loaded back.
+                // registers), and the second stores none of them where its code has the first's rows: the run's one
+                // block, a block whose predecessors all come first (#1270, #2610), and with the carried rows any block
+                // (#2610). Past a later predecessor the second call stores again without them (#1116, #939). Each store
+                // is loaded back.
                 const uint32_t first = tier1_call_record(&emitted, 0);
                 const uint32_t second = tier1_call_record(&emitted, 1);
                 const uint32_t before = tier1_emit_test_save_stores(&emitted, 0, first);
                 const uint32_t between = tier1_emit_test_save_stores(&emitted, first, second);
-                tier1_emit_test_expect(test, emitted.general && second < emitted.code.count && before != 0 && between == 0,
-                                       "a call doesn't store again a row every path into its block stored its value into");
-                if (test->failures < 20 && !(second < emitted.code.count && before != 0 && between == 0))
+                const bool carried = fixture->run || fixture->carried_rows || fixture->carry == TIER1_CALL_CARRY || fixture->carry == TIER1_CALL_CARRY_JOIN;
+                tier1_emit_test_expect(test, emitted.general && second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0),
+                                       "a call doesn't store again a row every path into its block stored its value into, and stores past a later block");
+                if (test->failures < 20 && !(second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0)))
                 {
-                    fprintf(stderr, "  run=%u carry=%u: stores before the first call %u, between the calls %u\n", fixture->run, fixture->carry, before, between);
+                    fprintf(stderr, "  run=%u carry=%u carried=%u: stores before the first call %u, between the calls %u\n", fixture->run, fixture->carry, fixture->carried_rows, before, between);
                 }
             }
             else if (fixture->callee_values != 0)
@@ -1566,9 +1575,11 @@ static void tier1_call_cases(Tier1EmitTest* test)
                            shape < 10 ? tier1_call_return_fixture(test, &fixture) : shape < 12 ? tier1_call_fixed_fixture(test, &fixture) :
                            shape == 12 ? tier1_call_run_fixture(test, &fixture) : shape < 16 ? tier1_call_carry_fixture(test, &fixture, shape - 12) : tier1_call_callee_fixture(test, &fixture, shape == 16 ? 6 : 5);
         tier1_emit_test_expect(test, ready, "construct genuine mixed-width cycle, dirty narrow return or narrow parameter fixture");
-        for (uint32_t frame = 0; ready && frame < 2; frame += 1)
+        // The carries with and without the rows carried along edges (#2610).
+        for (uint32_t variant = 0; ready && variant < (fixture.carry != 0 ? 4u : 2u); variant += 1)
         {
-            tier1_call_compile(test, &fixture, true, frame ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0);
+            fixture.carried_rows = variant >= 2;
+            tier1_call_compile(test, &fixture, true, (variant & 1) != 0 ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0);
         }
         arena_pop_to(&test->input, 0);
     }

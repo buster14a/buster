@@ -114,6 +114,10 @@ struct Tier1EmitOptions
     // (-momit-leaf-frame-pointer's leaf rule, #177; tier1_emit_frame_flags).
     bool omit_leaf_frame_pointer;
     bool rematerialize;
+    // The CFG consumer's call-save rows and owed loads carried along edges (#2610, tier1_emit_cfg_carry), off by default
+    // (--tier1-passes=+carry): on the 9700X it takes speedtest1's and Lua's call saves and loads but none of their cycles
+    // beyond code placement's, for 0.44% more of sqlite3.c's --tier1 compile's instructions (docs/tier1-allocation.md).
+    bool carry;
     // Retain each record's IR origin for source/debug publication, without changing allocation or code generation.
     // The CFG certificate also asks for origins, independently of this opt-in.
     bool sources;

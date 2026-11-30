@@ -4152,6 +4152,9 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
                 }
             }
         }
+        // The owed loads' masks, in a local the facts' stores don't reload (#2610: only a function that carries a load
+        // has them).
+        const uint32_t* const entry_owed = emitted->entry_owed;
         for (uint32_t i = 0; valid && i < cfg->intervals.count; i += 1)
         {
             const uint32_t v = cfg->intervals.values[i];
@@ -4174,9 +4177,8 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
                         valid = tier1_cfg_entry_location_oracle(cfg, v, entry, &where, &kind);
                         // A general register whose load is owed at the block's start (#2610, Tier1EmitResult.entry_owed):
                         // its row holds the value there, and the register may not.
-                        // Only a function that carries a load has them.
-                        const bool owed = emitted->entry_owed != 0 && valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER && where < BUSTER_TIER1_EMIT_GENERAL_REGISTERS &&
-                                          input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && ((emitted->entry_owed[b] >> where) & 1) != 0;
+                        const bool owed = entry_owed != 0 && valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER && where < BUSTER_TIER1_EMIT_GENERAL_REGISTERS &&
+                                          input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && ((entry_owed[b] >> where) & 1) != 0;
                         if (owed)
                         {
                             const X86Instruction save = tier1_emit_call_save(emitted, where, false);

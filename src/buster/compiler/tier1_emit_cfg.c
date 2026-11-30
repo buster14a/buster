@@ -1225,8 +1225,9 @@ static uint32_t tier1_emit_cfg_asm_masks(const Tier1SelectPlan* plan, uint32_t n
 // floating values some call saves (#141). The calls in position order, and each fixed register's sequences', then each
 // fragment's first at or past its start, by halving. And the opmask registers whose masks a machine row of opmask
 // registers (#141, tier1_emit_cfg_row) may borrow where too few are free: those whose fragments cover such a row's
-// definition phase, the masks' alone (a row borrows no other class's), in a list of their own.
-static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* output, Arena* scratch, Tier1EmitResult* emitted)
+// definition phase, the masks' alone (a row borrows no other class's), in a list of their own. With `carry` (#2610,
+// Tier1EmitOptions.carry), the positions stay on the output arena for tier1_emit_cfg_carry.
+static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, bool carry, Arena* output, Arena* scratch, Tier1EmitResult* emitted)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgAllocation* cfg = &emitted->cfg;
@@ -1235,12 +1236,14 @@ static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* o
     const uint32_t count = function->instruction_count;
     const uint32_t columns = emitted->prepared.call_save_columns;
     const uint64_t mark = scratch->length;
-    // The positions stay on the output arena for the rows carried along edges (#2610, tier1_emit_cfg_carry).
     Tier1EmitSavePositions saves;
-    bool ok = tier1_emit_save_positions(plan, columns, base, emitted->prepared.call_count, emitted->fixed_count, output, &saves);
-    emitted->save_positions = ok ? saves.positions : 0;
-    emitted->save_call_count = ok ? saves.call_count : 0;
-    memcpy(emitted->save_offsets, saves.offsets, sizeof(emitted->save_offsets));
+    bool ok = tier1_emit_save_positions(plan, columns, base, emitted->prepared.call_count, emitted->fixed_count, carry ? output : scratch, &saves);
+    if (ok && carry)
+    {
+        emitted->save_positions = saves.positions;
+        emitted->save_call_count = saves.call_count;
+        memcpy(emitted->save_offsets, saves.offsets, sizeof(emitted->save_offsets));
+    }
     const uint32_t* calls = saves.positions;
     const uint32_t call_count = saves.call_count;
     uint32_t row_count = 0;
@@ -4482,7 +4485,8 @@ static void tier1_emit_cfg_join_rows(const Tier1EmitResult* emitted, uint32_t b,
     }
 }
 
-static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted, uint32_t* error_node)
+static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_records_body(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, bool carries, Arena* output, Arena* scratch,
+                                                                                         Tier1EmitResult* emitted, uint32_t* error_node)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
@@ -4704,11 +4708,10 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         const bool selected = !plan->covered[node] && function->op[node] != IR_PHI && !tier1_select_entry_parameter(function, node);
         dropped[node] = selected && v != BUSTER_TIER1_CFG_NONE && tier1_emit_cfg_dead_definition(emitted, v, base + 2 * node + 1, dropped, base);
     }
-    // The rows and loads carried along edges (#2610).
     // The rows and loads carried along edges (#2610), and with certify the loads each block's entry owes, for the code's
     // certificate (a function that carries nothing has none).
     Tier1EmitCfgCarry carry = { 0 };
-    if (error == TIER1_EMIT_OK && call_rows && !tier1_emit_cfg_carry(plan, emitted, scratch, &carry))
+    if (error == TIER1_EMIT_OK && call_rows && carries && !tier1_emit_cfg_carry(plan, emitted, scratch, &carry))
     {
         error = TIER1_EMIT_MEMORY;
     }
@@ -4833,23 +4836,24 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         // Those loads wait, dormant, until the first position any may be needed (`wake`, the problem's first use of one in
         // the block), so that the owed loads' scan (tier1_emit_owed) doesn't run from the block's start. (Waking each alone
         // measured 10 M more instructions in sqlite3.c's compile than it saved: the records' loop is sensitive to its state.)
-        const uint32_t rows_in = carried ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_rows) : 0;
-        const uint32_t owed_in = carried ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_owed) : 0;
-        if (rows_in != 0)
+        uint32_t dormant = 0;
+        uint32_t wake = UINT32_MAX;
+        if (carried)
         {
+            const uint32_t rows_in = tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_rows);
+            dormant = tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_owed);
             const __m512i expected = _mm512_loadu_si512(carry.expected);
-            error = _mm512_mask_cmpneq_epi32_mask((__mmask16)owed_in, _mm512_loadu_si512(transitions.owners), expected) == 0 ? error : TIER1_EMIT_INVALID;
+            error = _mm512_mask_cmpneq_epi32_mask((__mmask16)dormant, _mm512_loadu_si512(transitions.owners), expected) == 0 ? error : TIER1_EMIT_INVALID;
             _mm512_storeu_si512(saves.rows, _mm512_mask_mov_epi32(_mm512_loadu_si512(saves.rows), (__mmask16)rows_in, expected));
+            wake = dormant != 0 && carry.blocks[b].first_use != 0 ? carry.blocks[b].first_use - 1 : UINT32_MAX;
+            if (emitted->entry_owed != 0)
+            {
+                emitted->entry_owed[b] = dormant;
+            }
         }
-        uint32_t dormant = owed_in;
-        const uint32_t wake = owed_in != 0 && carry.blocks[b].first_use != 0 ? carry.blocks[b].first_use - 1 : UINT32_MAX;
         if (emitted->entry_rows != 0)
         {
             memcpy(emitted->entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
-        }
-        if (emitted->entry_owed != 0)
-        {
-            emitted->entry_owed[b] = owed_in;
         }
         // The owed loads its last node may leave for its successors (tier1_emit_cfg_carry_exit).
         uint32_t kept_owed = 0;
@@ -4880,11 +4884,12 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
                 }
                 error = last ? tier1_emit_cfg_carry_exit(emitted, &carry, b, &transitions, &saves, use, &buffer, &kept_owed) : error;
             }
-            if (error == TIER1_EMIT_OK && saves.owed != 0)
+            if (saves.owed != 0 && error == TIER1_EMIT_OK)
             {
                 const bool general = !calls && interval != BUSTER_TIER1_CFG_NONE && tier1_emit_class(&emitted->prepared, node) == BUSTER_TIER1_ALLOCATE_GPR;
                 const uint8_t defined = general ? allocation->registers[allocation->fragment_offsets[interval]] : UINT8_MAX;
-                const uint32_t repaid = tier1_emit_owed(plan, &emitted->prepared, allocation, &transitions, node, use, defined, selected, false, saves.owed) | (last ? saves.owed & ~kept_owed : 0);
+                const uint32_t repaid = tier1_emit_owed(plan, &emitted->prepared, allocation, &transitions, node, use, defined, selected, last && kept_owed == 0, saves.owed) |
+                                        (last ? saves.owed & ~kept_owed : 0);
                 error = repaid != 0 ? tier1_emit_repay(emitted, &saves, repaid, use, &buffer) : error;
             }
             error = error == TIER1_EMIT_OK ? tier1_emit_phase(&emitted->prepared, &view, &emitted->frame, &transitions, use, &buffer, emitted) : error;
@@ -5353,6 +5358,22 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         emitted->transition_scratch_bytes = scratch->length - scratch_mark;
     }
     return error;
+}
+
+// The records with and without #2610's carried rows (Tier1EmitOptions.carry), each its own copy of the body, in which
+// every path of the other folds away. One copy that tested the option took sqlite3.c's --tier1 compile 6.0 M more user
+// instructions than the records without the carry, and with it 35.5 M more; the two copies take 2.3 M fewer and 30.3 M
+// more, together no larger than the one.
+static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_records_plain(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
+                                                                             uint32_t* error_node)
+{
+    return tier1_emit_cfg_records_body(plan, allowed_forms, certify, sources, false, output, scratch, emitted, error_node);
+}
+
+static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_records_carried(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
+                                                                               uint32_t* error_node)
+{
+    return tier1_emit_cfg_records_body(plan, allowed_forms, certify, sources, true, output, scratch, emitted, error_node);
 }
 
 // Whether the speculative callee-saved preference's allocation failure must fail the function. The plain allocation
@@ -6165,7 +6186,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     }
     if (error == TIER1_EMIT_OK)
     {
-        error = tier1_emit_cfg_saves(plan, output, scratch, emitted);
+        error = tier1_emit_cfg_saves(plan, options->carry, output, scratch, emitted);
     }
     if (error == TIER1_EMIT_OK)
     {
@@ -6174,7 +6195,8 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     }
     if (error == TIER1_EMIT_OK)
     {
-        error = tier1_emit_cfg_records(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node);
+        error = options->carry ? tier1_emit_cfg_records_carried(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node) :
+                                 tier1_emit_cfg_records_plain(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node);
     }
     return error;
 }

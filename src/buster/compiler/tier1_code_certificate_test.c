@@ -2023,8 +2023,9 @@ static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refus
 
 // The producer's row owners are assertions, not evidence. Corrupt them without
 // touching the allocation, and corrupt the predecessor's store without changing
-// its metadata: both must be refused even though the register assertion remains.
-static void tier1_code_certificate_carry(Tier1EmitTest* test, bool pointer, bool aggregate)
+// its metadata: both must be refused even though the register assertion remains. With `carried` (#2610,
+// Tier1EmitOptions.carry), the loads that come in owed too.
+static void tier1_code_certificate_carry(Tier1EmitTest* test, bool pointer, bool aggregate, bool carried)
 {
     Tier1CallFixture fixture = { 0 };
     const bool created = tier1_call_carry_fixture(test, &fixture, TIER1_CALL_CARRY);
@@ -2071,6 +2072,7 @@ static void tier1_code_certificate_carry(Tier1EmitTest* test, bool pointer, bool
         .register_mask = tier1_liveness_register_mask(),
         .frame_flags = pointer ? BUSTER_TIER1_FRAME_KEEP_POINTER : 0,
         .certify = true,
+        .carry = carried,
     };
     Tier1EmitResult emitted;
     const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
@@ -2145,7 +2147,7 @@ static void tier1_code_certificate_carry(Tier1EmitTest* test, bool pointer, bool
         emitted.entry_rows = saved;
         emitted.entry_owed = saved_owed;
     }
-    tier1_emit_test_expect(test, rows != 0 && stores != 0 && owed != 0, "carried-row mutants cover actual saved rows and owed loads, not an empty metadata table");
+    tier1_emit_test_expect(test, rows != 0 && stores != 0 && (carried ? owed != 0 : emitted.entry_owed == 0), "carried-row mutants cover actual saved rows and owed loads, not an empty metadata table");
     arena_pop_to(&test->output, 0);
     arena_pop_to(&test->scratch, 0);
     arena_pop_to(&test->input, 0);
@@ -3404,9 +3406,9 @@ static void tier1_code_certificate_tests(Tier1EmitTest* test)
     tier1_code_certificate_aggregate_copy(test);
     tier1_code_certificate_frame_copy(test);
     tier1_code_certificate_asm_result(test);
-    for (uint32_t variant = 0; variant < 4; variant += 1)
+    for (uint32_t variant = 0; variant < 8; variant += 1)
     {
-        tier1_code_certificate_carry(test, (variant & 1) != 0, (variant & 2) != 0);
+        tier1_code_certificate_carry(test, (variant & 1) != 0, (variant & 2) != 0, (variant & 4) != 0);
     }
     for (uint32_t variant = 0; variant < 4; variant += 1)
     {
