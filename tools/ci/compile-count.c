@@ -8,14 +8,15 @@
 //
 //   compile-count sum PROFILE...
 //       Each profile's count and its name, a line each.
-//   compile-count check [--statement FILE]... --base PROFILE... --head PROFILE...
+//   compile-count check [--folder DIRECTORY] [--statement FILE]... --base PROFILE... --head PROFILE...
 //       The verdict on a change (head) against its base. A side's count is the median of its profiles' counts. The
 //       change moves the count by its percentage of the base's. Each FILE is one of the change's statements: a file of
 //       tools/ci/compile-count/ that the change adds or changes (tools/ci/compile-count.sh finds them), whose last line
 //       that isn't empty or a comment is "PERCENT what moved it". The change states the sum of its statements'
 //       percentages, and nothing where it has none. Each change states in a file of its own, not in one line that
 //       every change replaces, so that two changes that state moves don't conflict. The change passes when its move is
-//       within half a percent of what it states, above or below.
+//       within half a percent of what it states, above or below. DIRECTORY (tools/ci/compile-count/ by default) is
+//       where its messages tell a change to state: tools/ci/compile-count/tape/ for the tape path's count (#3818).
 //   compile-count statement FILE
 //       A statement file's percentage and its line, where it has a well-formed one.
 //   compile-count --self-test
@@ -508,11 +509,18 @@ static int command_check(int argument_count, char** arguments)
     CountSide base = { 0 };
     CountSide head = { 0 };
     CountSide* side = NULL;
+    const char* folder = "tools/ci/compile-count/";
     for (int i = 0; i < argument_count && status == COUNT_PASSED; i += 1)
     {
         const char* argument = arguments[i];
         const bool statement = strcmp(argument, "--statement") == 0;
-        if (statement && i + 1 < argument_count && statement_count < BUSTER_COUNT_STATEMENTS)
+        if (strcmp(argument, "--folder") == 0 && i + 1 < argument_count)
+        {
+            folder = arguments[i + 1];
+            side = NULL;
+            i += 1;
+        }
+        else if (statement && i + 1 < argument_count && statement_count < BUSTER_COUNT_STATEMENTS)
         {
             statement_paths[statement_count] = arguments[i + 1];
             statement_count += 1;
@@ -545,7 +553,7 @@ static int command_check(int argument_count, char** arguments)
     }
     if (status == COUNT_PASSED && (!side_reduce(&base) || !side_reduce(&head)))
     {
-        fprintf(stderr, "usage: compile-count check [--statement FILE]... --base PROFILE... --head PROFILE... (at most %u statements, and %u profiles a side)\n", BUSTER_COUNT_STATEMENTS, BUSTER_COUNT_RUNS);
+        fprintf(stderr, "usage: compile-count check [--folder DIRECTORY] [--statement FILE]... --base PROFILE... --head PROFILE... (at most %u statements, and %u profiles a side)\n", BUSTER_COUNT_STATEMENTS, BUSTER_COUNT_RUNS);
         status = COUNT_UNUSABLE;
     }
     CountStatement statements[BUSTER_COUNT_STATEMENTS];
@@ -599,11 +607,11 @@ static int command_check(int argument_count, char** arguments)
         }
         else if (states)
         {
-            printf("compile-count: FAILED: the change states %s and moves the count by %s, more than half a percent from it. Its statements in tools/ci/compile-count/ state its own move against its base, \"%s\", or it has none where it moves the count less than half a percent\n", stated, moved, proposal);
+            printf("compile-count: FAILED: the change states %s and moves the count by %s, more than half a percent from it. Its statements in %s state its own move against its base, \"%s\", or it has none where it moves the count less than half a percent\n", stated, moved, folder, proposal);
         }
         else
         {
-            printf("compile-count: FAILED: the change moves the count by %s and doesn't state it. A change that means to move the compile's work, a feature's cost or a cut's gain, states it in a file of its own, tools/ci/compile-count/NAME.txt, NAME its branch's last part: \"%s\"\n", moved, proposal);
+            printf("compile-count: FAILED: the change moves the count by %s and doesn't state it. A change that means to move the compile's work, a feature's cost or a cut's gain, states it in a file of its own, %sNAME.txt, NAME its branch's last part: \"%s\"\n", moved, folder, proposal);
         }
     }
     return status;
@@ -1028,7 +1036,7 @@ int main(int argument_count, char** arguments)
     }
     else
     {
-        fprintf(stderr, "usage: compile-count sum PROFILE... | check [--statement FILE]... --base PROFILE... --head PROFILE... | statement FILE | --self-test | --fixture FILE COUNT\n");
+        fprintf(stderr, "usage: compile-count sum PROFILE... | check [--folder DIRECTORY] [--statement FILE]... --base PROFILE... --head PROFILE... | statement FILE | --self-test | --fixture FILE COUNT\n");
     }
     return status;
 }

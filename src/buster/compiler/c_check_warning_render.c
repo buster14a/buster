@@ -1222,6 +1222,10 @@ static bool check_driver_atomic_value(const TypeTable* types, TypeId type, TypeI
 // BUSTER_CHECK_NONE prints `__size_t` for a sizeof/alignof operand's own type. The anonymous map prints an
 // unnamed tag's typedef name or its `(unnamed at file:line:col)`. Where the typedef's own type isn't one of the
 // type's levels, a typedef its own declaration spells may be (check_driver_spelling_chain).
+// (A placeholder's spelling, c_check_semantic_diagnostic.c, after this file.)
+static String8 check_semantic_auto_type_spelling(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                CheckWarningSpelling* spell, TypeId type, uint32_t declaration, bool c23, Arena* scratch);
+
 static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
                                             CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
                                             uint32_t declaration, TypeId declared)
@@ -2484,8 +2488,12 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         }
         case CHECK_WARNING_EVENT_FUNCTION_TYPE_ATTRIBUTE:
         {
-            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
-                                                              payload->token, payload->second_type);
+            // A placeholder's type is clang's undeduced one (#1844, BUSTER_CHECK_WARNING_PLACEHOLDER).
+            const bool placeholder = payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 1u || payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u;
+            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, payload->first_type, BUSTER_CHECK_NONE,
+                                                                                 payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u, scratch) :
+                                               check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
             result = type.length != 0 ? check_warning_text(scratch, "'%.*s' only applies to function types; type here is %.*s", (int)name.length, name.pointer,
                                                            (int)type.length, type.pointer) : NULL;
             break;
@@ -2494,8 +2502,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_OBJC_OBJECT_TYPE:
         case CHECK_WARNING_EVENT_OBJC_WEAK_TYPE:
         {
-            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
-                                                              payload->token, payload->second_type);
+            const bool placeholder = payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 1u || payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u;
+            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, payload->first_type, BUSTER_CHECK_NONE,
+                                                                                 payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u, scratch) :
+                                               check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
             uint32_t location = 0;
             uint32_t origin = 0;
             const char* macro = check_warning_objc_macro(parser, pp, event, &location, &origin);

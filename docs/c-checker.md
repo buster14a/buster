@@ -4854,7 +4854,8 @@ What the lowering covers past scalars (#145's programs):
   other than a pointer that clang's Sema takes, a `_Bool`, gets the address's
   low bit, as clang's code passes it (it bit-casts the address to the
   `_Bool`); an `_Atomic _Bool`'s, which clang's instruction selection can't
-  take ("Cannot select: bitcast FrameIndex"), is refused by name. The body's selection references
+  take ("Cannot select: bitcast FrameIndex"), gets the address converted to a
+  `_Bool`, 1, as GCC's code passes it (#1844). The body's selection references
   the function. `test-checker`'s sections (`c_check_cleanup_test.c`) compare
   78 fixtures' acceptance and first errors with clang's, and run programs of
   each exit, each class of returned value, the named return value's cases,
@@ -9936,8 +9937,8 @@ space and its source macro spelling through the shared type printer
 the qualifier order of a prefix or suffix macro and the raw address-space
 spelling when an `_Atomic` specifier rebuilds the type. The note is at the entity's latest
 earlier declaration, "previous definition is here" for a definition or a
-tentative one (`CHECK_REDECLARATION_AUTO_TYPE`). The reader stops there, as at
-other initialized invalid declarations, so clang's later errors aren't given.
+tentative one (`CHECK_REDECLARATION_AUTO_TYPE`). The reader goes on past it, as
+clang does.
 The combination of `_Atomic` and `restrict` among an `__auto_type` declaration's
 specifiers reports "restrict requires a pointer or reference
 ('_Atomic(__auto_type)' is invalid)" at each declarator's name, including later
@@ -9947,16 +9948,33 @@ unqualified placeholder even with const or volatile, as Clang does, and keeps
 the name's macro expansion notes. A missing initializer reports its qualified
 placeholder type after the restrict error, even at the same name. This recovery
 does not permit object emission.
-An `_Atomic __auto_type` pointee through one or more pointer declarators instead
-reports Clang's incompatible-initializer error at each variable's name. Its
-placeholder keeps the written pointer and qualifier levels, and the initializer
+An `_Atomic __auto_type` placeholder through any declarator (pointers, arrays,
+functions) instead reports Clang's incompatible-initializer error at each
+variable's name, as clang's deduction of `_Atomic(__auto_type)` never matches
+there (#1844), and so does any other deduced declarator whose shape its
+initializer's type hasn't (`__auto_type *p = 1;`, `auto (*f)(void) = &g;` of a
+`g` with parameters) or whose levels' qualifiers a qualification conversion
+doesn't give it (`check_input_auto_qualification`: a pointee's or an array
+element's more qualifiers only under const levels, a function's result's the
+same, so `const __auto_type **w = &ip;` and `const __auto_type (*f)(void) = &g;`
+fail as clang's deduction does), C23's auto's naming `auto`
+(`check_input_auto_incompatible`, `CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER`).
+Its placeholder keeps the written pointer and qualifier levels, and the initializer
 keeps its unconverted type, typedef spelling, array or function type and lvalue
 qualifiers. The rejected declaration remains bound with quiet uses; its initializer
 is removed from conversion and emission, and later declarators and independent
 errors still run. Invalid-binding recovery requires the existing source-order
 fallback when a deferred lane encounters it.
-Refused by name: other `_Atomic` declarators, and other type-changing
-attributes besides the handled vector, mode and address-space attributes. An incompatible
+A va_arg initializer's type is its type name's, unqualified, which the cached
+evaluator reads at the call (`check_constant_call`'s `CBUILTIN_VA_ARG`), so a
+deduction from it and typeof of it take it (#1844). A function type's attribute
+(a calling convention, regparm, noreturn) or a pointer type's (objc_gc) that
+clang ignores on the placeholder names the undeduced type in its warning,
+`'const __auto_type'`, `'__auto_type *'`, `'auto'`
+(`BUSTER_CHECK_WARNING_PLACEHOLDER`), and C23's missing initializer's error its
+qualified placeholder (`'const auto'`). Refused by name: type-changing
+attributes besides the handled vector, mode and address-space attributes, where
+they would change the placeholder, which none the checker knows does. An incompatible
 address-space pointee initializer is rejected by the assignment check, whose
 message names the deduced type rather than clang's undeduced placeholder. An
 `_Atomic` placeholder initialized by an atomic value reports the incompatible

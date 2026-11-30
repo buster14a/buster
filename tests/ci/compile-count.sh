@@ -19,7 +19,7 @@ cc -std=c17 -O2 -Wall -Wextra -Werror -o "$tool" "$root/tools/ci/compile-count.c
 pass
 
 # The repository's own statements are ones the check can read.
-for file in "$root"/tools/ci/compile-count/*.txt; do
+for file in "$root"/tools/ci/compile-count/*.txt "$root"/tools/ci/compile-count/tape/*.txt; do
     if [ -e "$file" ]; then
         "$tool" statement "$file" > "$work/statement.log" || fail "${file#"$root"/} has no well-formed statement"
         pass
@@ -59,6 +59,8 @@ verdict 0 'moves the count by +0.500%, within half a percent' --base "$(p 100000
 verdict 1 'FAILED: the change moves the count by +0.500% and doesn'"'"'t state it' --base "$(p 1000000)" --head "$(p 1005001)"
 verdict 1 '"+0.50 what moved it"' --base "$(p 1000000)" --head "$(p 1005001)"
 verdict 1 'tools/ci/compile-count/NAME.txt' --base "$(p 1000000)" --head "$(p 1005001)"
+verdict 1 'tools/ci/compile-count/tape/NAME.txt' --folder tools/ci/compile-count/tape/ --base "$(p 1000000)" --head "$(p 1005001)"
+verdict 1 'Its statements in tools/ci/compile-count/tape/ state' --folder tools/ci/compile-count/tape/ --statement "$work/rise.txt" --base "$(p 1000000)" --head "$(p 1000000)"
 verdict 1 'FAILED: the change moves the count by -0.500% and doesn'"'"'t state it' --base "$(p 1000000)" --head "$(p 994999)"
 verdict 1 'FAILED: the change moves the count by +7.000% and doesn'"'"'t state it' --base "$(p 1000000)" --head "$(p 1070000)"
 verdict 0 'passed: the change states +7.000% and moves the count by +7.000%' --statement "$work/rise.txt" --base "$(p 1000000)" --head "$(p 1070000)"
@@ -115,7 +117,7 @@ case " $* " in
         [ "$*" = "$(cat flags) -O0 -g0 -fprofile-instr-generate" ] || { echo "fixture clang: unexpected flags: $*" >&2; exit 1; }
         [ -f "$source" ] && [ -x ./build.sh ] || { echo "fixture clang: $source isn't in the checkout the compile runs in" >&2; exit 1; }
         if grep -q broken "$source"; then echo "$source:1:1: error: fixture" >&2; exit 1; fi
-        grep -o 'work [0-9]*' "$source" > "$object"
+        grep -o '\(work\|tape\) [0-9]*' "$source" > "$object"
         ;;
     *)
         output= objects=() mode=
@@ -130,7 +132,9 @@ case " $* " in
             shift
         done
         printf '%s\n' "$mode" > "$output.mode"
-        work=$(cat "${objects[@]}" | awk '{ sum += $2 } END { print sum }')
+        work=$(cat "${objects[@]}" | awk '$1 == "work" { sum += $2 } END { print sum }')
+        # The tape path's compile doesn't run the default compile's work: its count is a million and its units' own.
+        tape=$(cat "${objects[@]}" | awk 'BEGIN { sum = 1000000 } $1 == "tape" { sum += $2 } END { print sum }')
         cat > "$output" <<EXECUTABLE
 #!/usr/bin/env bash
 set -euo pipefail
@@ -139,6 +143,7 @@ output= unit= lanes=
 while [ "\$#" -gt 0 ]; do
     case "\$1" in
         -o) output=\$2; shift ;;
+        --tape) count=$tape ;;
         --lanes) lanes=\$2; shift ;;
         --predefines|-isystem) [ -e "\$2" ] || { echo "fixture compiler: no \$2" >&2; exit 1; }; shift ;;
         *.c) unit=\$1 ;;
@@ -191,7 +196,7 @@ BUILD
     chmod +x "$tree/build.sh"
     cp "$root/tools/ci/compile-count.c" "$tree/tools/ci/compile-count.c"
     for statement in "${@:4}"; do
-        mkdir -p "$tree/tools/ci/compile-count"
+        mkdir -p "$(dirname -- "$tree/tools/ci/compile-count/${statement%%=*}")"
         printf '# The statement.\n%s\n' "${statement#*=}" > "$tree/tools/ci/compile-count/${statement%%=*}"
     done
 }
@@ -226,6 +231,16 @@ checkout after 600000 400000 "$earlier" 'feature.txt=+1.00 a feature'
 checkout older 600000 400000
 checkout broken 600000 400000 "$earlier"
 printf '// work 1\n#error broken\n' > "$work/broken/src/b.c"
+# The tape path's count (a million, and its units' own): 2,000 of its own in c.c, then 14,000 (+1.197% of 1,002,000),
+# stated in tools/ci/compile-count/tape/ or not.
+checkout tape-base 600000 400000 "$earlier"
+printf '// work 0\n// tape 2000\n' > "$work/tape-base/src/c.c"
+checkout tape-rise 600000 400000 "$earlier"
+printf '// work 0\n// tape 14000\n' > "$work/tape-rise/src/c.c"
+checkout tape-stated 600000 400000 "$earlier" 'tape/feature.txt=+1.20 a feature of the tape path'
+printf '// work 0\n// tape 14000\n' > "$work/tape-stated/src/c.c"
+checkout tape-misplaced 600000 400000 "$earlier" 'feature.txt=+1.20 a feature of the tape path'
+printf '// work 0\n// tape 14000\n' > "$work/tape-misplaced/src/c.c"
 
 : > "$work/summary"
 run 0 'passed: the change states nothing and moves the count by +0.000%' base same
@@ -253,6 +268,19 @@ run 0 'the change'"'"'s statement earlier.txt: +1.000% ("+1.00 restated")' base 
 run 0 'passed: the change states nothing' base noted
 run 0 'passed: the change states nothing' base older
 run 1 '::error title=The compile'"'"'s count::the change moves the count by -2.000% and doesn'"'"'t state it' base cut
+# The tape path's count is judged apart, by its own statements.
+run 0 'compile-count: with --tape (the tape path, #3818):' base same
+grep -Fq 'a one-function unit counts 1000 at the base and 1000 at the change' "$work/log" || fail "the one-function unit's --tape counts aren't reported"
+grep -Fq "The tape path's count against its base's" "$work/summary" || fail "the tape path's verdict isn't in the step's summary"
+pass
+run 1 "::error title=The tape path's count::the change moves the count by +1.197% and doesn't state it" tape-base tape-rise
+grep -Fq 'tools/ci/compile-count/tape/NAME.txt' "$work/log" || fail "a tape failure doesn't propose the tape folder"
+grep -Fq "compile-count: passed: the change states nothing and moves the count by +0.000%" "$work/log" || fail "the default compile's verdict isn't its own"
+pass
+run 0 'passed: the change states +1.200% and moves the count by +1.197%' tape-base tape-stated
+run 1 "::error title=The compile's count::the change states +1.200% and moves the count by +0.000%" tape-base tape-misplaced
+grep -Fq "::error title=The tape path's count::" "$work/log" || fail "a statement of the tape path's move in the default folder excuses the tape path"
+pass
 # The base's statements don't excuse the change after it: a statement is one change's.
 run 1 'the change moves the count by -0.990% and doesn'"'"'t state it' stated after
 # A base without the directory: every statement the change holds is its own.
