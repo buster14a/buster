@@ -773,6 +773,7 @@ static const CheckAttestedField check_attested_input_fields[] =
     { "ms_pragmas", CHECK_ATTESTED_FIELD_AMBIENT },
     { "ms_struct", CHECK_ATTESTED_FIELD_AMBIENT },
     { "object_visibility", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "private_visibility", CHECK_ATTESTED_FIELD_AMBIENT },
     { "visibility_error", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "loop_diagnostic", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "naked_diagnostic", CHECK_ATTESTED_FIELD_CONSEQUENCE },
@@ -1142,6 +1143,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "declarator_common", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "attribute_completion", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "recovered_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "warning_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "declarator_declarations", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "prototype_depth", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "kr_declarator", CHECK_ATTESTED_FIELD_TRANSIENT },
@@ -1306,6 +1308,11 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "invalid_redefinition_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "typo", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "typo_disabled", CHECK_ATTESTED_FIELD_AMBIENT },
+    // A search for an undeclared attribute argument's name comes with an error, so a reading that makes one isn't
+    // attested; the scopes are the parse's, the same whoever makes them.
+    { "attribute_typo_searches", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "attribute_scopes", CHECK_ATTESTED_FIELD_AMBIENT },
+    { "attribute_scope_parser", CHECK_ATTESTED_FIELD_AMBIENT },
     { "constant_names", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_named", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "constant_missing", CHECK_ATTESTED_FIELD_TRANSIENT },

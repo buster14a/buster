@@ -558,8 +558,16 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
                      (int)literal.length, literal.pointer);
             break;
         case CHECK_ARGUMENT_EXPRESSION_SIZEOF:
-            snprintf(text, capacity, "invalid application of 'sizeof' to an incomplete type %.*s", (int)literal.length, literal.pointer);
+        {
+            // The keyword as clang names it (#1447, the value its name: check_constant_failure_error): `alignof` for _Alignof
+            // and alignof, `__alignof` for GNU's.
+            const uint32_t keyword = (uint32_t)value;
+            const bool aligned = keyword == C_NAME_ALIGNOF_C11 || keyword == C_NAME_ALIGNOF;
+            const bool gnu = keyword == C_NAME_GNU_ALIGNOF || keyword == C_NAME_GNU_ALIGNOF2;
+            snprintf(text, capacity, "invalid application of '%s' to an incomplete type %.*s", aligned ? "alignof" : gnu ? "__alignof" : "sizeof", (int)literal.length,
+                     literal.pointer);
             break;
+        }
         case CHECK_ARGUMENT_EXPRESSION_CALL_COUNT:
         {
             // The value: the count, the variadic bit (32) and the named only parameter's token plus 1 (from 33), whose

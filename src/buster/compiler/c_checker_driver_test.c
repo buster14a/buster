@@ -11335,6 +11335,10 @@ static int run_checker_driver_tests(int argc, char** argv)
             {
                 check_test_driver_unevaluated_strings(&test, clang, executable, directory);
             }
+            if (!lazy && check_test_driver_takes_weighing(400))
+            {
+                check_test_driver_attribute_order(&test, clang, executable, directory);
+            }
             // A long sweep that deals its own units.
             if (!lazy)
             {
