@@ -1205,6 +1205,218 @@ static void ir_interpreter_test_generated(IrInterpreterTestTally* tally, uint64_
 #include "buster/compiler/ir_interpreter_abi_test.c"
 #include "buster/compiler/ir_interpreter_simd_test.c"
 
+// Frozen frame extents around the defined column's eight-byte padding boundary. Verify the input in separate
+// scratch first, so that exact-capacity failures below measure frame storage rather than verifier workspace.
+static void ir_interpreter_test_frame_columns(IrInterpreterTestTally* tally, Arena* memory, Arena* execution)
+{
+    typedef struct FrameCase FrameCase;
+    struct FrameCase
+    {
+        uint32_t instructions;
+        uint32_t phis;
+        uint32_t parameters;
+        uint32_t slots;
+        uint32_t defined_offset;
+        uint32_t arguments_offset;
+        uint32_t slots_offset;
+        uint32_t unchecked_bytes;
+        uint32_t checked_bytes;
+    };
+    const FrameCase cases[] = {
+        {
+            .instructions = 1,
+            .defined_offset = 32,
+            .arguments_offset = 40,
+            .slots_offset = 56,
+            .unchecked_bytes = 64,
+            .checked_bytes = 64,
+        },
+        {
+            .instructions = 5,
+            .phis = 1,
+            .parameters = 1,
+            .defined_offset = 112,
+            .arguments_offset = 120,
+            .slots_offset = 152,
+            .unchecked_bytes = 160,
+            .checked_bytes = 160,
+        },
+        {
+            .instructions = 6,
+            .phis = 1,
+            .parameters = 2,
+            .slots = 1,
+            .defined_offset = 128,
+            .arguments_offset = 136,
+            .slots_offset = 184,
+            .unchecked_bytes = 203,
+            .checked_bytes = 206,
+        },
+        {
+            .instructions = 6,
+            .phis = 2,
+            .parameters = 3,
+            .slots = 2,
+            .defined_offset = 144,
+            .arguments_offset = 160,
+            .slots_offset = 224,
+            .unchecked_bytes = 273,
+            .checked_bytes = 290,
+        },
+    };
+    const uint8_t types[] = { IR_I8, IR_I64, IR_I128 };
+    const InterpreterValue arguments[] = {
+        { .low = UINT64_C(0xfedcba9876543280), .high = UINT64_MAX },
+        { .low = UINT64_C(0x1122334455667788), .high = UINT64_MAX },
+        { .low = UINT64_C(0x123456789abcdef0), .high = UINT64_C(0xfedcba9876543210) },
+    };
+    const InterpreterValue normalized[] = {
+        { .low = 0x80 },
+        { .low = UINT64_C(0x1122334455667788) },
+        { .low = UINT64_C(0x123456789abcdef0), .high = UINT64_C(0xfedcba9876543210) },
+    };
+    for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(cases); c += 1)
+    {
+        const FrameCase test = cases[c];
+        const uint64_t mark = memory->length;
+        const IrSizes sizes = {
+            .instruction_count = test.instructions,
+            .block_count = test.phis == 0 ? 1 : 2,
+            .extra_count = 2 * test.phis,
+            .parameter_count = test.parameters,
+            .slot_count = test.slots,
+        };
+        IrFunction function = { 0 };
+        const bool created = ir_create(memory, &sizes, &function) == IR_OK;
+        ir_interpreter_test_expect(tally, created, "frame-column fixture allocation");
+        if (created)
+        {
+            function.result_type = IR_VOID;
+            for (uint32_t p = 0; p < test.parameters; p += 1)
+            {
+                function.parameter_types[p] = types[p];
+            }
+            for (uint32_t s = 0; s < test.slots; s += 1)
+            {
+                function.slots[s] = ir_interpreter_abi_slot(s == 0 ? 3 : 17, 0);
+                function.slots[s].alignment = s == 0 ? 1 : 8;
+            }
+            for (uint32_t i = 0; i + 1 < test.instructions; i += 1)
+            {
+                ir_interpreter_test_instruction(&function, i, IR_UNDEF, IR_I64, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            }
+            if (test.phis != 0)
+            {
+                const uint32_t join = test.instructions - test.phis - 1;
+                function.block_offsets[1] = join;
+                ir_interpreter_test_instruction(&function, join - 1, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+                for (uint32_t p = 0; p < test.phis; p += 1)
+                {
+                    function.extra[2 * p] = 0;
+                    function.extra[2 * p + 1] = 0;
+                    ir_interpreter_test_instruction(&function, join + p, IR_PHI, IR_I64, 2 * p, 1, BUSTER_IR_NONE);
+                }
+            }
+            function.block_offsets[function.block_count] = test.instructions;
+            ir_interpreter_test_instruction(&function, test.instructions - 1, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            IrInterpreterLayout layout = { 0 };
+            const IrCheck verified = ir_interpreter_verified(&function, &layout, execution);
+            ir_interpreter_test_expect(tally, verified.error == IR_OK && layout.max_phis == test.phis, "frame-column fixture has the expected verified phi prefix");
+            const IrInterpreterFunction code = { .symbol = 71, .function = &function };
+            const IrInterpreterProgram program = { .functions = &code, .function_count = 1 };
+            for (uint32_t checked = 0; verified.error == IR_OK && checked < 2; checked += 1)
+            {
+                InterpreterOptions options = interpreter_default_options();
+                options.check_undefined = checked != 0;
+                for (uint32_t offset = 0; offset < 8; offset += 1)
+                {
+                    _Alignas(64) uint8_t bytes[512];
+                    memset(bytes, 0xa5, sizeof(bytes));
+                    uint8_t global[8] = { 0 };
+                    InterpreterMemory memories[3];
+                    InterpreterRuntime runtime = {
+                        .memories = memories,
+                        .memory_capacity = BUSTER_ARRAY_LENGTH(memories),
+                        .check_memory = true,
+                        .check_undefined = checked != 0,
+                    };
+                    const bool added = interpreter_memory_add(&runtime, global, sizeof(global), 0, false, 0);
+                    ir_interpreter_test_expect(tally, added, "frame-column caller registration");
+                    const uint64_t frame_mark = 8 + offset;
+                    uint8_t* const begin = bytes + (offset == 0 ? 8 : 16);
+                    const uint64_t end = (uint64_t)(begin - bytes) + (checked != 0 ? test.checked_bytes : test.unchecked_bytes);
+                    Arena bounded = {
+                        .base = bytes,
+                        .capacity = end,
+                        .length = frame_mark,
+                    };
+                    for (uint32_t repeat = 0; repeat < 2; repeat += 1)
+                    {
+                        IrInterpreterFrame frame;
+                        const InterpreterStatus status = ir_interpreter_frame(&frame, &program, 0, arguments, test.parameters, 0, 0, 1, &options, 0, 0, &runtime, &layout, &bounded);
+                        ir_interpreter_test_expect(tally, status == INTERPRETER_OK && bounded.length == end && bounded.peak == end, "frame columns fit their exact frozen extent at every starting alignment");
+                        if (status == INTERPRETER_OK)
+                        {
+                            ir_interpreter_test_expect(tally, (uint8_t*)frame.values == begin && frame.defined == begin + test.defined_offset && (uint8_t*)frame.arguments == begin + test.arguments_offset && (uint8_t*)frame.slots == begin + test.slots_offset, "frame columns keep their independently recorded offsets");
+                            ir_interpreter_test_expect(tally, frame.phi_values == frame.values + test.instructions + 1 && frame.phi_defined == frame.defined + test.instructions + 1 && frame.value_charge == test.instructions + test.parameters, "phi tails and value charge retain the instruction sentinel");
+                            memset(frame.values, 0x3c, (uint64_t)(test.instructions + 1) * sizeof(*frame.values));
+                            memset(frame.defined, 0x69, test.instructions + 1);
+                            memset(frame.phi_values, 0x77, (uint64_t)test.phis * sizeof(*frame.phi_values));
+                            memset(frame.phi_defined, 0x28, test.phis);
+                            frame.slots[test.slots] = UINT64_C(0x1122334455667788);
+                            bool independent = true;
+                            for (uint32_t p = 0; p < test.parameters; p += 1)
+                            {
+                                independent = independent && frame.arguments[p].low == normalized[p].low && frame.arguments[p].high == normalized[p].high;
+                            }
+                            ir_interpreter_test_expect(tally, independent, "argument truncation and both i128 words survive writes to every other column");
+                            ir_interpreter_test_expect(tally, frame.values[test.instructions].low == UINT64_C(0x3c3c3c3c3c3c3c3c) && frame.values[test.instructions].high == UINT64_C(0x3c3c3c3c3c3c3c3c) && frame.defined[test.instructions] == 0x69, "phi snapshots do not overlap live values or instruction definedness");
+                            ir_interpreter_test_expect(tally, runtime.memory_count == 1 + test.slots, "packed columns leave each local with its own registration");
+                            for (uint32_t s = 0; s < test.slots; s += 1)
+                            {
+                                const InterpreterMemory* local = &memories[s + 1];
+                                const uint64_t address = frame.slots[s];
+                                ir_interpreter_test_expect(tally, address == (uintptr_t)local->bytes && local->size == (s == 0 ? 3 : 17) && ((uintptr_t)local->bytes & (function.slots[s].alignment - 1)) == 0 && (local->defined != 0) == (checked != 0), "local payloads keep alignment, exact bounds and optional maps after the columns");
+                                ir_interpreter_test_expect(tally, interpreter_memory_access(&runtime, address, 1, false) == (checked != 0 ? INTERPRETER_UNDEFINED : INTERPRETER_OK) && local->bytes[0] == 0, "reused local payload and definedness are cleared after packed columns");
+                                const InterpreterStatus writable = interpreter_memory_access(&runtime, address, local->size, true);
+                                ir_interpreter_test_expect(tally, writable == INTERPRETER_OK, "a packed frame's local remains writable");
+                                memset(local->bytes, 0xfe, local->size);
+                            }
+                        }
+                        bool guards = true;
+                        for (uint32_t i = 0; i < sizeof(bytes); i += 1)
+                        {
+                            if (i < (uint64_t)(begin - bytes) || i >= end)
+                            {
+                                guards = guards && bytes[i] == 0xa5;
+                            }
+                        }
+                        ir_interpreter_test_expect(tally, guards, "frame-column alignment padding and trailing canaries are untouched");
+                        interpreter_memory_remove_owner(&runtime, 1);
+                        arena_pop_to(&bounded, frame_mark);
+                        ir_interpreter_test_expect(tally, runtime.memory_count == 1 && memories[0].bytes == global && bounded.length == frame_mark, "packed frame return retains its caller's memory and arena mark");
+                    }
+                    memset(bytes, 0xa5, sizeof(bytes));
+                    bounded.capacity = end - 1;
+                    IrInterpreterFrame frame;
+                    const InterpreterStatus refused = ir_interpreter_frame(&frame, &program, 0, arguments, test.parameters, 0, 0, 1, &options, 0, 0, &runtime, &layout, &bounded);
+                    ir_interpreter_test_expect(tally, refused == INTERPRETER_RESOURCE && bounded.length == frame_mark && runtime.memory_count == 1 && memories[0].bytes == global, "one-byte-short packed frame rolls back columns and partial local registrations");
+                    bool guards = true;
+                    for (uint32_t i = 0; i < sizeof(bytes); i += 1)
+                    {
+                        if (i < frame_mark || i >= end - 1)
+                        {
+                            guards = guards && bytes[i] == 0xa5;
+                        }
+                    }
+                    ir_interpreter_test_expect(tally, guards, "failed frame admission preserves the caller prefix and bounded arena's suffix");
+                }
+            }
+        }
+        arena_pop_to(memory, mark);
+    }
+}
+
 // Inspect live frame registrations, including a variadic overflow anchor past named stack arguments. Disabling
 // undefined-byte checks must remove their maps while preserving zero payloads, bounds, permissions and rollback.
 static void ir_interpreter_test_frame_maps(IrInterpreterTestTally* tally, Arena* memory, Arena* execution)
@@ -1473,6 +1685,7 @@ static __attribute__((unused)) int run_ir_interpreter_tests(int argc, char** arg
             ir_interpreter_test_eightbytes(&tally, &memory, &execution);
             ir_interpreter_test_native_records(&tally, &memory, &execution);
             ir_interpreter_test_memory(&tally, &memory, &execution);
+            ir_interpreter_test_frame_columns(&tally, &memory, &execution);
             ir_interpreter_test_frame_maps(&tally, &memory, &execution);
             ir_interpreter_test_argument_maps(&tally, &execution);
             ir_interpreter_test_atomic_rmw(&tally, &memory, &execution);

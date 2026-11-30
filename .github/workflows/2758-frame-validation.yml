@@ -1,0 +1,320 @@
+name: Temporary 2758 frame validation
+
+# Temporary evidence only: remove before the final PR handoff. This workflow has no hardware job.
+# Every build and workload uses the exact pinned baseline or triggering head on the same hosted VM.
+# The independent record comparator lives in buster-performance at the reviewed revision below.
+on:
+  push:
+    branches: [codex/2758-interpreter-frame-plan]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 2758-frame-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    uses: ./.github/workflows/prepare-hosted-tools.yml
+    with:
+      fixtures: false
+
+  candidate:
+    name: Frame validation (${{ matrix.sanitizer }}, candidate ${{ matrix.candidate }})
+    needs: prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [none, address, memory, thread]
+        candidate: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FRAME_BASE: cde94d260a91220001ff5bc1470f1a5f4feee0eb
+      FRAME_HEAD: ${{ github.sha }}
+      FRAME_MODE: ${{ matrix.sanitizer }}
+      FRAME_CANDIDATE: ${{ matrix.candidate }}
+      BUSTER_HOST_ARCH: vector
+      BUSTER_DEBUG_INFO: '0'
+      BUSTER_SANITIZER: ${{ matrix.sanitizer }}
+      BUSTER_SANITIZER_OPTIMIZATION: '3'
+      BUSTER_LINKER: ${{ matrix.sanitizer == 'none' && 'auto' || 'lld' }}
+      BUSTER_RELEASE_PARTS: '0'
+      BUSTER_FUZZ_AVAILABLE: '0'
+      BUSTER_FUZZ_ENTRY: ''
+      BUSTER_BUILD_DEFINES: ''
+      BUSTER_PARALLEL_CPUS: '4'
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Create the candidate record and probe the CPU before any compiler execution
+        id: probe
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/2758-frame-record"
+          mkdir -p "$record" "$RUNNER_TEMP/2758-frame-products"
+          printf 'FRAME_RECORD=%s\n' "$record" >> "$GITHUB_ENV"
+          printf 'FRAME_PRODUCTS=%s\n' "$RUNNER_TEMP/2758-frame-products" >> "$GITHUB_ENV"
+          printf 'base\t%s\nhead\t%s\nmode\t%s\ncandidate\t%s\nrun\t%s\nattempt\t%s\n' \
+            "$FRAME_BASE" "$FRAME_HEAD" "$FRAME_MODE" "$FRAME_CANDIDATE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$record/identity.tsv"
+          cp .github/workflows/2758-frame-validation.yml "$record/workflow.yml"
+          cp tools/ci/hosted-tools.lock "$record/hosted-tools.lock"
+          uname -a > "$record/kernel.txt"
+          cat /proc/cpuinfo > "$record/cpuinfo.txt"
+          lscpu > "$record/lscpu.txt"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64-v4 -maes -mgfni -mvaes \
+            -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni \
+            tools/ci/vector-probe.c -o "$RUNNER_TEMP/2758-vector-probe"
+          status=0
+          "$RUNNER_TEMP/2758-vector-probe" > "$record/vector-probe.tsv" 2>&1 || status=$?
+          cat "$record/vector-probe.tsv"
+          case "$status" in
+            0) printf 'qualified=true\n' >> "$GITHUB_OUTPUT" ;;
+            1) printf 'qualified=false\n' >> "$GITHUB_OUTPUT" ;;
+            *) printf 'CPU probe failed unexpectedly: %s\n' "$status" >&2; exit "$status" ;;
+          esac
+
+      - name: Restore the preparation job's verified toolchain and offline inputs
+        if: steps.probe.outputs.qualified == 'true'
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ needs.prepare.outputs.artifact-name }}
+
+      - name: Install the official pinned toolchain
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          bash tools/ci/setup-hosted.sh 2>&1 | tee "$FRAME_RECORD/toolchain-setup.log"
+
+      - name: Fetch the pinned independent comparison harness
+        if: steps.probe.outputs.qualified == 'true'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: buster14a/buster-performance
+          ref: cc38ca9708f522fd26eacab3b5234dbfa71c131b
+          path: evidence-harness
+          sparse-checkout: docs/measurements/2026-11-26-2758-optional-byte-maps/compare-results.c
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record the tools and compile the independent comparator
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git -C evidence-harness rev-parse HEAD)" = cc38ca9708f522fd26eacab3b5234dbfa71c131b
+          git -C evidence-harness rev-parse HEAD > "$FRAME_RECORD/comparator-revision"
+          cp evidence-harness/docs/measurements/2026-11-26-2758-optional-byte-maps/compare-results.c "$FRAME_RECORD/compare.c"
+          clang --version > "$FRAME_RECORD/clang-version.txt"
+          cmake --version > "$FRAME_RECORD/cmake-version.txt"
+          ninja --version > "$FRAME_RECORD/ninja-version.txt"
+          ld.lld --version > "$FRAME_RECORD/lld-version.txt"
+          clang -std=c17 -O2 -Wall -Wextra -Werror "$FRAME_RECORD/compare.c" -o "$RUNNER_TEMP/2758-frame-compare"
+          sha256sum "$FRAME_RECORD/compare.c" "$RUNNER_TEMP/2758-frame-compare" > "$FRAME_RECORD/comparator.sha256"
+          test -x /usr/bin/time
+          /usr/bin/time --version > "$FRAME_RECORD/time-version.txt"
+          bash tools/ci/sanitizers.sh host > "$FRAME_RECORD/sanitizer-host.txt"
+
+      - name: Prove all enabled sanitizer detectors and configure fatal reporting
+        id: detectors
+        if: steps.probe.outputs.qualified == 'true' && matrix.sanitizer != 'none'
+        run: |
+          set -euo pipefail
+          bash tools/ci/sanitizers.sh configure "$FRAME_RECORD/sanitizer-reports"
+          bash tools/ci/sanitizers.sh probe "$FRAME_RECORD/sanitizer-probes" 2>&1 | tee "$FRAME_RECORD/sanitizer-detectors.log"
+
+      - name: Build the exact baseline and then the candidate incrementally
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth 1 origin "$FRAME_BASE" 2>&1 | tee "$FRAME_RECORD/baseline-fetch.log"
+          git cat-file -e "$FRAME_HEAD^{commit}"
+          git diff "$FRAME_BASE" "$FRAME_HEAD" -- src/buster/compiler/ir_interpreter.c \
+            src/buster/compiler/ir_interpreter_test.c docs/ir-tools.md > "$FRAME_RECORD/change.patch"
+          for product in base head; do
+            revision=$FRAME_BASE
+            if [ "$product" = head ]; then revision=$FRAME_HEAD; fi
+            git checkout --detach "$revision"
+            test "$(git rev-parse HEAD)" = "$revision"
+            mkdir -p "$FRAME_RECORD/build-$product"
+            printf '%s\n' "$revision" > "$FRAME_RECORD/build-$product/revision"
+            ./build.sh print-compile-flags --config Release > "$FRAME_RECORD/build-$product/compile-flags.nul"
+            ./build.sh print-sanitizer-flags > "$FRAME_RECORD/build-$product/sanitizer-flags.nul"
+            /usr/bin/time -f 'wall_seconds\t%e\nuser_seconds\t%U\nsystem_seconds\t%S\nmaxrss_kib\t%M\nexit_status\t%x' \
+              -o "$FRAME_RECORD/build-$product/time.tsv" \
+              ./build.sh --config Release --jobs 4 > "$FRAME_RECORD/build-$product/build.log" 2>&1
+            cp --dereference build/compiler "$FRAME_PRODUCTS/$product"
+            sha256sum "$FRAME_PRODUCTS/$product" > "$FRAME_RECORD/build-$product/compiler.sha256"
+            nm -nS "$FRAME_PRODUCTS/$product" > "$FRAME_RECORD/build-$product/symbols.nm"
+            objdump -d -Mintel --disassemble=ir_interpreter_frame "$FRAME_PRODUCTS/$product" \
+              > "$FRAME_RECORD/build-$product/frame.disassembly"
+            git show "$revision:src/buster/compiler/ir_interpreter.c" | sha256sum > "$FRAME_RECORD/build-$product/ir-interpreter-source.sha256"
+            git show "$revision:src/buster/compiler/ir_interpreter_test.c" | sha256sum > "$FRAME_RECORD/build-$product/ir-interpreter-test-source.sha256"
+            tail -n 12 "$FRAME_RECORD/build-$product/build.log"
+          done
+          test "$(git rev-parse HEAD)" = "$FRAME_HEAD"
+          bash tools/ci/fetch-c-testsuite.sh build/c-testsuite 2>&1 | tee "$FRAME_RECORD/c-testsuite-fetch.log"
+          git -C build/c-testsuite rev-parse HEAD > "$FRAME_RECORD/c-testsuite-revision"
+          test "$(cat "$FRAME_RECORD/c-testsuite-revision")" = 5c7275656d751de0e68b2d340a95b5681858ed07
+          cp tests/c-testsuite/subset.txt "$FRAME_RECORD/c-testsuite-subset.txt"
+
+      - name: Run focused checks and retain paired workload records
+        id: validation
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          run_test()
+          {
+            local directory=$1
+            shift
+            mkdir -p "$directory/tmp"
+            printf '%q ' "$@" > "$directory/command.sh"
+            printf '\n' >> "$directory/command.sh"
+            printf '%s\n' "$BUSTER_PARALLEL_CPUS" > "$directory/cpus"
+            local status=0
+            TMPDIR="$directory/tmp" /usr/bin/time \
+              -f 'wall_seconds\t%e\nuser_seconds\t%U\nsystem_seconds\t%S\nmaxrss_kib\t%M\nexit_status\t%x' \
+              -o "$directory/time.tsv" "$@" > "$directory/stdout" 2> "$directory/stderr" || status=$?
+            printf '%s\n' "$status" > "$directory/exit-status"
+            tail -n 8 "$directory/stdout"
+            if [ "$status" -ne 0 ]; then cat "$directory/stderr" >&2; fi
+            return "$status"
+          }
+          compare_pair()
+          {
+            local directory=$1 count=$2
+            local base=("$directory/base/tmp"/ssa-source-*)
+            local head=("$directory/head/tmp"/ssa-source-*)
+            test "${#base[@]}" -eq 1 && test -d "${base[0]}"
+            test "${#head[@]}" -eq 1 && test -d "${head[0]}"
+            "$RUNNER_TEMP/2758-frame-compare" "${base[0]}" "${head[0]}" "$count" \
+              > "$directory/comparison.txt" 2>&1
+            cat "$directory/comparison.txt"
+          }
+          for product in base head; do
+            for suite in test-ir-interpreter test-interpreter test-interpreter-native test-interpreter-link; do
+              run_test "$FRAME_RECORD/focused/$product/$suite" "$FRAME_PRODUCTS/$product" "$suite"
+            done
+            run_test "$FRAME_RECORD/focused/$product/source-self-test" "$FRAME_PRODUCTS/$product" \
+              test-ssa-source --typed --tier1 --self-test --keep
+          done
+          run_test "$FRAME_RECORD/generated" "$FRAME_PRODUCTS/head" \
+            test-ssa-source --typed --tier1 --generate 48 --clang clang --keep
+          run_test "$FRAME_RECORD/lifetimes" "$FRAME_PRODUCTS/head" \
+            test-ssa-source --typed --tier1 --generate 24 --seed 141 --lifetimes --clang clang --keep
+          for pair in 1 2 3; do
+            order=(base head)
+            if [ "$pair" -eq 2 ]; then order=(head base); fi
+            for product in "${order[@]}"; do
+              run_test "$FRAME_RECORD/isolated/$pair/$product" "$FRAME_PRODUCTS/$product" \
+                test-ssa-source --typed --tier1 --keep build/c-testsuite/tests/single-exec/00040.c
+            done
+            compare_pair "$FRAME_RECORD/isolated/$pair" 1
+          done
+          mapfile -t sources < <(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
+          test "${#sources[@]}" -eq 220
+          for product in head base; do
+            run_test "$FRAME_RECORD/full/$product" "$FRAME_PRODUCTS/$product" \
+              test-ssa-source --typed --tier1 --keep "${sources[@]}"
+          done
+          compare_pair "$FRAME_RECORD/full" 220
+
+      - name: Audit sanitizer reports even when a test failed
+        id: audit
+        if: always() && steps.detectors.outcome == 'success' && steps.probe.outputs.qualified == 'true' && matrix.sanitizer != 'none'
+        run: |
+          set -euo pipefail
+          bash tools/ci/sanitizers.sh audit "$FRAME_RECORD/sanitizer-reports" 2>&1 | tee "$FRAME_RECORD/sanitizer-audit.log"
+
+      - name: Record the candidate verdict and omit only generated binaries
+        if: always()
+        env:
+          QUALIFIED: ${{ steps.probe.outputs.qualified }}
+          VALIDATION_OUTCOME: ${{ steps.validation.outcome }}
+          DETECTOR_OUTCOME: ${{ steps.detectors.outcome }}
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/2758-frame-record"
+          mkdir -p "$record"
+          verdict=failed
+          if [ "$QUALIFIED" = false ] && [ "$JOB_STATUS" = success ]; then verdict=unsupported; fi
+          if [ "$QUALIFIED" = true ] && [ "$JOB_STATUS" = success ] && [ "$VALIDATION_OUTCOME" = success ]; then
+            if [ "$FRAME_MODE" = none ] || { [ "$DETECTOR_OUTCOME" = success ] && [ "$AUDIT_OUTCOME" = success ]; }; then
+              verdict=passed
+            fi
+          fi
+          printf '%s\t%s\t%s\n' "$FRAME_MODE" "$FRAME_CANDIDATE" "$verdict" > "$record/candidate.tsv"
+          printf 'qualified\t%s\nvalidation\t%s\ndetectors\t%s\naudit\t%s\njob\t%s\n' \
+            "$QUALIFIED" "$VALIDATION_OUTCOME" "$DETECTOR_OUTCOME" "$AUDIT_OUTCOME" "$JOB_STATUS" > "$record/outcomes.tsv"
+          # Keep every source, output, result record and log. The compiler products are outside this evidence tree.
+          find "$record" -type f \( -name program -o -name '*.o' -o -regex '.*/program_[0-9]+' -o -path '*/sanitizer-probes/probe' \) \
+            -print > "$record/omitted-binaries.txt"
+          while IFS= read -r file; do rm -- "$file"; done < "$record/omitted-binaries.txt"
+          cat "$record/candidate.tsv"
+
+      - name: Upload the complete candidate evidence, including failures and unsupported CPUs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: 2758-frame-${{ matrix.sanitizer }}-${{ matrix.candidate }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/2758-frame-record/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
+
+  verdict:
+    name: Frame validation coverage
+    needs: [prepare, candidate]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Collect all candidate records
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: 2758-frame-*
+          path: ${{ runner.temp }}/2758-frame-results
+          merge-multiple: false
+
+      - name: Require complete accounting and a successful qualified VM for every configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/2758-frame-results"
+          status=0
+          for mode in none address memory thread; do
+            passed=0
+            for candidate in 1 2 3; do
+              file="$root/2758-frame-$mode-$candidate-$GITHUB_RUN_ATTEMPT/candidate.tsv"
+              if [ ! -f "$file" ]; then
+                printf '::error::Missing candidate evidence: %s/%s\n' "$mode" "$candidate"
+                status=1
+                continue
+              fi
+              test "$(wc -l < "$file")" -eq 1
+              IFS=$'\t' read -r recorded_mode recorded_candidate verdict extra < "$file"
+              test "$recorded_mode" = "$mode" && test "$recorded_candidate" = "$candidate" && test -z "$extra"
+              printf '%s/%s: %s\n' "$mode" "$candidate" "$verdict"
+              case "$verdict" in
+                passed) passed=$((passed + 1)) ;;
+                unsupported) ;;
+                *) status=1 ;;
+              esac
+            done
+            if [ "$passed" -eq 0 ]; then
+              printf '::error::%s has no successful qualified execution. Unsupported CPUs are not validation.\n' "$mode"
+              status=1
+            fi
+          done
+          exit "$status"
