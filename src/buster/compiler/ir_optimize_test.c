@@ -1547,10 +1547,34 @@ static uint32_t ir_optimize_test_identities_left(const IrFunction* f)
     return count;
 }
 
-// #2554's identities through every pass mask with and without BUSTER_IR_OPTIMIZE_IDENTITY (both twins, executed), then
-// their shapes: with it, the thirteen identities are gone and their users read their operands (the call's argument and
-// the phi's input from b0 are the first parameter itself, the extension's the second), and the subtraction from zero, the
-// shift by three and the and with one stay; without it, all thirteen are still there.
+static void ir_optimize_test_identity_masks(IrOptimizeTest* test)
+{
+    const long page = sysconf(_SC_PAGESIZE);
+    uint8_t* storage = page > 0 ? mmap(NULL, (uint64_t)page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
+    const bool guarded = storage != MAP_FAILED && mprotect(storage + page, (uint64_t)page, PROT_NONE) == 0;
+    ir_optimize_test_expect(test, guarded, "identity candidate mask guard page setup");
+    if (guarded)
+    {
+        ir_optimize_test_expect(test, ir_optimize_identity_candidates(storage + page, 0) == 0, "an empty identity packet reads no bytes");
+        for (uint32_t width = 1; width <= 64; width += 1)
+        {
+            uint8_t* operations = storage + page - width;
+            const uint64_t active = UINT64_MAX >> (64 - width);
+            for (uint32_t op = 0; op < BUSTER_IR_OP_TABLE; op += 1)
+            {
+                memset(operations, (int)op, width);
+                const uint64_t expected = ir_optimize_identity_kinds[op] != 0 ? active : 0;
+                ir_optimize_test_expect(test, ir_optimize_identity_candidates(operations, width) == expected,
+                                        "identity lookup matches every opcode's descriptor at a guarded packet end");
+            }
+        }
+    }
+    if (storage != MAP_FAILED)
+    {
+        munmap(storage, (uint64_t)page * 2);
+    }
+}
+
 // An identity at each place of a 64-instruction batch of candidates: a chain of additions of a parameter whose link
 // `at` adds a zero instead, which the identities forward and dead-code removal then drops with the zero.
 static void ir_optimize_test_identity_places(IrOptimizeTest* test, Arena* input, Arena* output, Arena* scratch)
@@ -1582,6 +1606,8 @@ static void ir_optimize_test_identity_places(IrOptimizeTest* test, Arena* input,
     }
 }
 
+// Execute #2554's fixtures with and without BUSTER_IR_OPTIMIZE_IDENTITY. With it, thirteen identities forward their
+// operands to the call, phi and extension. The subtraction from zero, shift by three and and with one stay.
 static void ir_optimize_test_identities(IrOptimizeTest* test, Arena* input, Arena* vector, Arena* scalar, Arena* scratch)
 {
     IrFunction f = { 0 };
@@ -2022,6 +2048,7 @@ static void ir_optimize_test_ir(IrOptimizeTest* test)
         ir_optimize_test_records(test, &input, &vector, &scalar, &scratch);
         ir_optimize_test_identities(test, &input, &vector, &scalar, &scratch);
         ir_optimize_test_identity_places(test, &input, &vector, &scratch);
+        ir_optimize_test_identity_masks(test);
         ir_optimize_test_vector_compares(test, &input, &vector, &scratch);
         ir_optimize_test_debug_bindings(test, &input, &vector, &scalar, &scratch);
         ir_optimize_test_debug_blocks(test, &input, &vector, &scalar, &scratch);
