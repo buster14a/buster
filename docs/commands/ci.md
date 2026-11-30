@@ -237,6 +237,12 @@ The verdict:
   2), and neither are a build that fails, an executable that writes no
   profile, and a statement file with no well-formed line. The CI glue
   fixtures check every statement file in the tree is well formed.
+- **The tape path's count** (#3818, #3817's step 0) is taken and judged the
+  same way apart: each executable also compiles the unit three times with
+  `--tape`, and a change that moves that count states it in a file of its own
+  in `tools/ci/compile-count/tape/`. A statement in one folder excuses no move
+  of the other count; either count's failure fails the step, under its own
+  annotation ("The tape path's count").
 - The step is skipped where the change touches none of the compiler's
   sources, its build, the count's own files, the toolchain's pin, the
   corpus's fetch or the row's workflow.
@@ -436,7 +442,9 @@ there at a time, so everything takes one lock:
   sqlite3.c's compile to its instructions' baseline" runs `measure-compile
   --runs 3 --instructions-baseline tools/ci/compile-instructions.txt` on the
   frozen `sqlite3.c`, and fails where the default compile's median user
-  instructions are more than 0.5% from the file's count, above or below. The
+  instructions are more than 0.5% from the file's count, above or below; and
+  the same for `--tape` against `tools/ci/compile-instructions-tape.txt`, the
+  tape path's count (#3818). The
   count repeats to a thousandth on the 9700X, and a day of main's merges once
   moved it 15% unseen (11% of it one merge's regression). No pull request's or
   candidate's run reaches the 9700X, so the step tells after the merge, in the

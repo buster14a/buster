@@ -1,0 +1,6 @@
+# The user instructions of the tape path's compile (--tape -c) of the frozen corpus's sqlite3.c on the 9700X, as its
+# job's build counts them (#3818): "Hold sqlite3.c's compile to its instructions' baseline" fails the run where the
+# median of three compiles is more than half a percent from this count, above or below (docs/commands/ci.md). A change
+# that means to move the count, a feature's cost or a cut's gain, writes the count that step prints here. Read at main
+# 4aeefc81 by a Release build of the job's toolchain on CPU 2 (157,508,886 to 157,509,014 in three compiles).
+157508900

@@ -309,6 +309,35 @@ contract says, `hidden-result-direct-temporary-alignment.c`), and, with the
 record's harness alone, a unit that asks `__has_attribute(overloadable)`,
 which the product answers as the full pipeline does.
 
+## The gates (#3818)
+
+[#3817](https://github.com/buster14a/buster/issues/3817) makes the tape path the only C path, a step at a time. Its
+step 0 holds the path where it stands while it gets there:
+
+```sh
+C=build/corpus    # tools/ci/fetch-corpus.sh's
+H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
+   -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
+./build/compiler test-tape --differential --tape-ceiling 677 --tape-floor 492 --list differences.txt tests -- "${H[@]}"
+```
+
+- **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
+  under the directories with `--tape -c` and with `--no-direct -c`, in pooled worker processes, with the options after
+  `--` on both: the frozen corpus's pinned predefines and headers, so that its counts are every host's. A file
+  differs where the two exit otherwise or print other bytes. The tape path writes a unit where its run exits 0 and its
+  bail log (`BUSTER_TEST_TAPE_BAILS`) names nothing. `--tape-ceiling` is the most files that may differ and
+  `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each differing file.
+  The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
+  files") holds `tests/` at 677 and 492 and c-testsuite's programs at 14 and 199. A change of the path may lower the
+  ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes
+  must print what the full pipeline prints, and one it can't tell yet leaves to the paths behind it. A new fixture
+  under `tests/` that the path writes and the full pipeline diagnoses raises the ceiling by one with it.
+- **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
+  instrumented count of `--tape -c sqlite3.c`, judged against the change's base; a change that moves it states its
+  move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
+- **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
+  compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
+
 ## Measuring
 
 Timings come from the 9700X under the lock, from a Release build, as
