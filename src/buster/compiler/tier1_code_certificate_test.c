@@ -2121,14 +2121,31 @@ static void tier1_code_certificate_carry(Tier1EmitTest* test, bool pointer, bool
             }
         }
     }
+    // A block whose loads come in owed (#2610): its register assertion dropped, the predecessor's call leaves the register
+    // clobbered, which the certificate must find.
+    uint32_t owed = 0;
+    for (uint32_t b = 1; certified && emitted.entry_owed != 0 && b < emitted.cfg_input.block_count; b += 1)
+    {
+        const uint32_t kept = emitted.entry_owed[b];
+        for (uint32_t left = kept; left != 0; left &= left - 1)
+        {
+            emitted.entry_owed[b] = kept & ~(left & (0u - left));
+            owed += 1;
+            tier1_emit_test_expect(test, tier1_code_certificate_refused(test, &plan, &emitted), "a block whose register a predecessor's call clobbered, asserted to hold its value, is refused");
+        }
+        emitted.entry_owed[b] = kept;
+    }
     if (certified)
     {
         uint32_t* const saved = emitted.entry_rows;
+        uint32_t* const saved_owed = emitted.entry_owed;
         emitted.entry_rows = 0;
+        emitted.entry_owed = 0;
         tier1_emit_test_expect(test, tier1_code_certificate_refused(test, &plan, &emitted), "omitting carried-row assertions cannot certify a later reload");
         emitted.entry_rows = saved;
+        emitted.entry_owed = saved_owed;
     }
-    tier1_emit_test_expect(test, rows != 0 && stores != 0, "carried-row mutants cover actual saved rows, not an empty metadata table");
+    tier1_emit_test_expect(test, rows != 0 && stores != 0 && owed != 0, "carried-row mutants cover actual saved rows and owed loads, not an empty metadata table");
     arena_pop_to(&test->output, 0);
     arena_pop_to(&test->scratch, 0);
     arena_pop_to(&test->input, 0);

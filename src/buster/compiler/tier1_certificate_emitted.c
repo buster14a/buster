@@ -4172,7 +4172,17 @@ static Tier1CertEmittedReason tier1_certificate_emitted_records(const Tier1Selec
                         int32_t offset = 0;
                         uint32_t location = BUSTER_CERT_NONE;
                         valid = tier1_cfg_entry_location_oracle(cfg, v, entry, &where, &kind);
-                        if (valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER)
+                        // A general register whose load is owed at the block's start (#2610, Tier1EmitResult.entry_owed):
+                        // its row holds the value there, and the register may not.
+                        const bool owed = valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER && where < BUSTER_TIER1_EMIT_GENERAL_REGISTERS && emitted->entry_owed != 0 &&
+                                          input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && ((emitted->entry_owed[b] >> where) & 1) != 0;
+                        if (owed)
+                        {
+                            const X86Instruction save = tier1_emit_call_save(emitted, where, false);
+                            location = tier1_cert_emitted_frame(&build, save.displacement, tier1_cert_emitted_width(emitted, v));
+                            valid = location != BUSTER_CERT_NONE;
+                        }
+                        else if (valid && kind == BUSTER_TIER1_ALLOCATE_REGISTER)
                         {
                             location = tier1_cert_emitted_register(&build, v, where);
                             valid = location != BUSTER_CERT_NONE;

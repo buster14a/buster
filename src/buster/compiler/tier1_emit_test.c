@@ -483,10 +483,17 @@ static bool tier1_emit_test_general_rows_used(const Tier1EmitResult* emitted)
 // Whether every call-save store is loaded back (#1116), of a general, an xmm or an opmask register: a call owes its
 // general registers' loads until something needs them, and loads the others back right after it, but each value it
 // stores lives past it, so a load of that register from its row follows before the code leaves the straight-line run it
-// is in (a branch, a return, a trap or an indirect jump). A store whose load is lost is the failure owing loads could
-// introduce; this checks each store, not a total.
+// is in (a branch, a return, a trap or an indirect jump), but for a general register some block takes owed (#2610). A
+// store whose load is lost is the failure owing loads could introduce; this checks each store, not a total.
 static bool tier1_emit_test_saves_loaded(const Tier1EmitResult* emitted)
 {
+    // The general registers whose loads some block takes owed (#2610, Tier1EmitResult.entry_owed) may stay owed past a
+    // jump: that block loads them back where it needs them, which the code certificate proves on every edge.
+    uint64_t carried = 0;
+    for (uint32_t b = 0; emitted->general && emitted->entry_owed != 0 && b < emitted->cfg_input.block_count; b += 1)
+    {
+        carried |= emitted->entry_owed[b];
+    }
     uint64_t pending = 0;
     bool loaded = true;
     uint32_t branch = 0;
@@ -498,13 +505,13 @@ static bool tier1_emit_test_saves_loaded(const Tier1EmitResult* emitted)
             branch += 1;
         }
         const bool leaves = form == X86_FORM_RET || form == X86_FORM_UD2 || form == X86_FORM_JMP_RM64 || (branch < emitted->code.branch_count && emitted->code.branches[branch] == r);
-        loaded &= !leaves || pending == 0;
+        loaded &= !leaves || (pending & ~carried) == 0;
         pending = leaves ? 0 : pending;
         bool load = false;
         const uint64_t row = tier1_emit_test_save_row(emitted, r, &load);
         pending = load ? pending & ~row : pending | row;
     }
-    return loaded && pending == 0;
+    return loaded && (pending & ~carried) == 0;
 }
 
 // Every kind that adds space beyond the per-node bound, across a full chunk and a partial one. Two calls use

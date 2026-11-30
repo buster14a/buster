@@ -404,6 +404,10 @@ struct Tier1EmitResult
     // for an unknown row. Null without call-save rows or certification. These are untrusted entry assertions, not
     // proof: the code certificate checks each row's bytes on every incoming edge, alongside the allocated locations.
     uint32_t* entry_rows;
+    // Beside entry_rows, block_count masks of the general registers whose loads are owed at each block's start (#2610,
+    // tier1_emit_cfg_carry): their rows hold their owners, and the registers may not. The code certificate then takes
+    // the row alone as such a value's entry place.
+    uint32_t* entry_owed;
     // Under certify, each block's values whose slots hold them at its start besides the places their intervals put them
     // in (#2870): block b's are entry_slots[entry_slot_offsets[b] .. entry_slot_offsets[b + 1]), the values (the CFG
     // problem's) whose slot stamps a run of blocks carries into b (tier1_emit_phase), or that the allocation's current
