@@ -19484,6 +19484,10 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         input->resource |= reader.memo_pool != NULL && reader.memo_pool->exhausted;
         // Where the reader ended early, its recovered reports are still the unit's.
         check_input_recovered_publish(&reader);
+        if (__builtin_expect(input->report_count != 0 && reader.warning_events.count != 0, 0))
+        {
+            check_input_extern_initializer_warnings(&reader);
+        }
         // A unit whose only reports are recovered ones completes as a valid one does (CheckInput.recovered_valid), but is
         // rejected.
         const bool recovered = input->recovered_published != 0 && input->recovered_published == input->report_count;

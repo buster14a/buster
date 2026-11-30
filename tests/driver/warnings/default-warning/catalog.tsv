@@ -236,6 +236,9 @@ an-enum-base-with-a-declarator	an-enum-base-with-a-declarator.c	2	7	1	-	-	an enu
 an-enum-base-with-a-declarator-demoted	an-enum-base-with-a-declarator.c	6	3	1	-	-Wno-error=elaborated-enum-base -Werror=underlying-cv-qualifier-ignored	an enum base with a declarator demoted
 an-enum-base-with-a-declarator-ignored	an-enum-base-with-a-declarator.c	0	1	1	-	-Wno-elaborated-enum-base -w	an enum base with a declarator ignored
 an-enum-base-with-a-declarator-under-w	an-enum-base-with-a-declarator.c	0	7	1	-	-w	an enum base with a declarator under -w
+# An unresolved name suppresses only its own extern initializer's warning (#1447).
+extern-initializer-missing-name	extern-initializer-missing-name.c	4	7	1	-	-	extern initializers with unresolved names and independent controls
+extern-initializer-missing-name-gnu23	extern-initializer-missing-name.c	4	7	1	-	-std=gnu23	extern initializers with unresolved names and independent controls in GNU23
 # An object left an array of unknown bound by its tentative definitions (#2238): clang's
 # -Wtentative-definition-array once per object, at its last tentative definition, in the order of its first one,
 # before the unit's unused warnings; none for a defined or completed one, an extern one, or under the pragma.
