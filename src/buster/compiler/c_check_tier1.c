@@ -1245,6 +1245,8 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
                            (function->probe_stack ? BUSTER_TIER1_FRAME_PROBE_STACK : 0),
             .omit_leaf_frame_pointer = function->frame_pointer == BUSTER_TIER0_FRAME_POINTER_NON_LEAF,
             .rematerialize = rematerialize,
+            // #2610's carried call-save rows and owed loads, where --tier1-passes=+carry asks for them.
+            .carry = (check_tier1_passes_on(lane) & BUSTER_CHECK_TIER1_PASS_CARRY) != 0,
             .symbol_access = function->symbol_access,
             .symbol_count = function->symbol_count,
             // The optimized function's dominator tree (#2611), current for the planned revision (ir_verified_current).
