@@ -61,15 +61,10 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 #define BUSTER_TAPE_LAST_PAREN_EQ 0x800u
 #define BUSTER_TAPE_LAST_RELATIONAL 0x1000u
 #define BUSTER_TAPE_LAST_CAST 0x2000u    // a cast's value, which no == compares as an object
-// A statement's condition (an if's, a while's, a do's, a for's) that is a plain assignment, or an == in parentheses
+// Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
-static inline void tape_cc_condition_shape(TapeCC* cc)
-{
-    if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0, 0))
-    {
-        tape_cc_bail(cc, "a condition that is an assignment, or an == in parentheses (-Wparentheses, -Wparentheses-equality)");
-    }
-}
+#define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
+#define BUSTER_TAPE_CONDITION_QUESTIONED_REASON "a condition that is an assignment, or an == in parentheses (-Wparentheses, -Wparentheses-equality)"
 
 // What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \

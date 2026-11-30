@@ -356,7 +356,7 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
 // is what made the value (TapeCC.last), for its conversion's check.
 static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before)
 {
-    cc->last = BUSTER_TAPE_LAST_EFFECT | (token == TAPE_ASSIGN ? BUSTER_TAPE_LAST_ASSIGN | (before & BUSTER_TAPE_LAST_TRUTH) : 0u);
+    cc->last = BUSTER_TAPE_LAST_EFFECT | (uint32_t)(token == TAPE_ASSIGN) * (BUSTER_TAPE_LAST_ASSIGN | (before & BUSTER_TAPE_LAST_TRUTH));
     if (token != TAPE_ASSIGN)
     {
         tape_cc_compound(cc, token - TAPE_STAR_ASSIGN + TAPE_STAR);
@@ -3195,7 +3195,7 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
     }
     else
     {
-        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .flags = (uint8_t)(macro ? BUSTER_TAPE_OP_MACRO : 0u) });
+        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .flags = (uint8_t)((uint32_t)macro * BUSTER_TAPE_OP_MACRO) });
     }
 }
 
