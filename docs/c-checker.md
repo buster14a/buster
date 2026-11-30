@@ -5873,8 +5873,15 @@ ignores those warnings there (`check_common_completed_id`). A statement
 expression's earlier statements are full expressions that complete, and keep
 them. Differences left: an argument past a call's parameters whose first token
 is the error's place (`k(1, 2, printf("%d", "s"))`) has its own operands kept,
-not itself, so its `-Wformat` isn't given; and `-Wlogical-op-parentheses` of a
-constant operand (`x && 1 || 2`) isn't given, there as anywhere.
+not itself, so its `-Wformat` isn't given.
+
+`-Wlogical-op-parentheses` is enabled by `-Wall` and `-Wparentheses`. It uses the
+written operand roots of `||`, including with constant operands, and publishes
+at construction of the outer expression, between the operands' diagnostics and
+`||`'s own constant-logical warning. An explicit group around `&&` suppresses
+the warning. An outer operator from a macro expansion and the string-literal
+assertion idioms follow Clang's exclusions. The candidate pass uses the existing
+parse columns and runs only when warning policy can enable the diagnostic.
 
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
