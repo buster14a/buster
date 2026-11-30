@@ -1492,7 +1492,12 @@ order. `restrict-deduced.c`, `restrict-function.c`, `restrict-order.c` and
 declarators, comma groups and file scope, typeof and typedefs of them with type
 attributes, the function-pointer error at each declarator's keyword with its
 order beside the "deduced as" error and the initializer's warnings, and C23's
-`auto restrict`. `test-checker-driver --auto-qualifiers-only` runs these sources alone.
+`auto restrict`. `atomic-declarators.c`, `deduced-shape.c`, `deduced-shape-auto.c`
+and `deduced-qualification.c` check clang's incompatible-initializer error for
+declarators a deduction doesn't fit, `attribute-placeholder.c` and
+`attribute-placeholder-auto.c` the undeduced placeholder in ignored attributes'
+warnings, and `va-arg.c` deductions from va_arg (#1844).
+`test-checker-driver --auto-qualifiers-only` runs these sources alone.
 Their requested lane settings include the existing source-order fallback for
 invalid-binding recovery.
 

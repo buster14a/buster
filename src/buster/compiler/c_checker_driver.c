@@ -197,7 +197,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_LABEL_REDEFINITION: result = "redefinition of label"; break;
         case CHECK_INPUT_LABEL_AMBIGUOUS: result = "reference to label is ambiguous"; break;
         case CHECK_INPUT_AUTO_TYPE_INITIALIZER: result = "declaration with deduced type '__auto_type' requires an initializer"; break;
-        case CHECK_INPUT_AUTO_ATOMIC_POINTER: result = "variable with atomic deduced pointee has incompatible initializer"; break;
+        case CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER: result = "variable with deduced type has incompatible initializer"; break;
         case CHECK_INPUT_GENERIC_NO_MATCH: result = "controlling expression type not compatible with any generic association type"; break;
         case CHECK_INPUT_GENERIC_COMPATIBLE: result = "type in generic association compatible with previously specified type"; break;
         case CHECK_INPUT_GENERIC_DEFAULT: result = "duplicate default generic association"; break;
@@ -6635,7 +6635,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
                             // An __auto_type placeholder's (#1844) as clang prints the undeduced type.
                             const bool placeholder = kind == CHECK_INPUT_VECTOR_ELEMENT && check_input_auto_type_level(types, report->type);
-                            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, BUSTER_CHECK_NONE, scratch) :
+                            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, BUSTER_CHECK_NONE, false, scratch) :
                                                  spelled ? check_driver_warning_type(parser, pp, input, types, &spell, scratch, report->type, report->type_spelling) :
                                                            (String8){ 0 };
                             const bool forward = report->note_kind == CHECK_INPUT_NOTE_FORWARD_DECLARATION && report->note_token < count && spelled;
@@ -7457,7 +7457,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 spell.lengths[s] = intern_length(pp->table, s);
                             }
                             const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
-                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, token, scratch);
+                            const String8 declared = check_semantic_auto_type_spelling(parser, pp, input, types, &spell, report->type, token, false, scratch);
                             // Deduction precedes the expression graph. Its recovered initializer now has the graph's
                             // spelling: a conditional preserves a typedef only when both value arms use that typedef.
                             const uint32_t initialize = check_sparse_get(input->initializer_nodes, token);
@@ -7495,7 +7495,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                  "variable '%.*s' declared with deduced type '__auto_type' cannot appear in its own initializer",
                                                  (int)intern_length(pp->table, name), intern_bytes(pp->table, name));
                         }
-                        else if (phase == 0 && (input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_INITIALIZER || input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_SELF) &&
+                        else if (phase == 0 && ((input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_INITIALIZER && input->reports[index].type == 0) ||
+                                                input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_SELF) &&
                                  token < count && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER)
                         {
                             // C23's auto variable's errors name it too (#793).
@@ -7633,7 +7634,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // The variable's name can be a macro argument; clang points to the argument and notes its
                             // parameter's expansion site for the incompatible atomic-pointee initializer (#1844).
                             const bool arguments = pp->diagnostic_arguments;
-                            pp->diagnostic_arguments |= phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
+                            pp->diagnostic_arguments |= phase == 0 && input->reports[index].message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER;
                             pp_diagnose_output_at(pp, PP_SEVERITY_ERROR, source, publication, "%s", message);
                             pp->diagnostic_arguments = arguments;
                         }
@@ -9070,7 +9071,7 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
     {
         const bool at = input->reports[i].token == token;
         const bool corrected = input->reports[i].message == CHECK_INPUT_UNDECLARED_CORRECTED && input->reports[i].recovered;
-        const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
+        const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER;
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
         const bool variable_bound = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_VLA_STATIC;
         const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;

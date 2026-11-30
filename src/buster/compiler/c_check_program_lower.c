@@ -19598,7 +19598,9 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
 // _Atomic pointer's is the address too, which clang's code passes as the pointer it is (#1844). The one parameter other
 // than a pointer that clang's Sema takes is a _Bool (an address converts to one), which clang's code bit-casts the
 // address to (invalid IR, which leaves the address's low bit): that bit, as its code passes it. An _Atomic _Bool's
-// crashes clang's instruction selection ("Cannot select: bitcast FrameIndex") and is refused by name. A result that comes back in memory or
+// crashes clang's instruction selection ("Cannot select: bitcast FrameIndex"), so no clang code says what it is: it is
+// the address converted to a _Bool, which C's conversion makes 1 for any object's address, as GCC's code passes it
+// (#1844). A result that comes back in memory or
 // in a result object (an aggregate, a 128-bit integer, a vector) lands in a frame object of its own, as a source call's
 // does (check_lower_call_body), which nothing reads; a variadic function takes one parameter and no vector registers.
 static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
@@ -19618,6 +19620,8 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
     const uint8_t parameter_facts = parameters == 1 ? check_lower_facts(writer, parameter_types[0]) : 0;
     const bool pointer = (parameter_facts & BUSTER_CHECK_LOWER_TYPE_POINTER) != 0;
     const bool low_bit = (parameter_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC)) == BUSTER_CHECK_LOWER_TYPE_BOOL;
+    const bool atomic_bool = (parameter_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC)) ==
+                             (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC);
     const bool aggregate = result != 0 && check_lower_aggregate(writer, result);
     const bool object_result = aggregate || (result != 0 && (check_lower_wide(writer, result) || check_lower_vector_of(writer, result) != 0));
     const char* returned = aggregate ? check_lower_by_value(writer, result, true) : class == UINT8_MAX ? "cleanup functions of this result type" : NULL;
@@ -19625,9 +19629,9 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
     }
-    else if (!pointer && !low_bit)
+    else if (!pointer && !low_bit && !atomic_bool)
     {
-        check_lower_unsupported(writer, "cleanup functions of an _Atomic _Bool parameter");
+        check_lower_unsupported(writer, "cleanup functions of this parameter type");
     }
     else if (returned != NULL)
     {
@@ -19650,7 +19654,15 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
             writer->abi->variadic[writer->abi->count - 1] = variadic;
             writer->call_result_objects[call] = object_result ? object + 1 : 0;
             writer->aggregates |= object_result;
-            check_lower_address(writer, variable, 0);
+            if (atomic_bool)
+            {
+                check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
+                check_lower_emit(writer, BUSTER_TYPED_CONVERT, check_lower_class(writer, parameter_types[0]), 0);
+            }
+            else
+            {
+                check_lower_address(writer, variable, 0);
+            }
             if (low_bit)
             {
                 check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
