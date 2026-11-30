@@ -12,7 +12,8 @@
 //   --tape-ceiling N        --tape -c (the tape path, behind it the paths it leaves to): at most N files may differ
 //   --tape-floor N          and the tape path must write N of them itself with the full pipeline's silent output
 //   --jobs N                worker processes (CORES, or the CPUs online, by default)
-//   --list FILE             each file that differs, a line of the path's name and the file's
+//   --list FILE             each file's verdict by each path, a line each: `differs`, `writes` (the path wrote it and
+//                           printed what the full pipeline prints) or `leaves`, the path's name and the file's
 //   -- OPTION...            options of every compile, before -c: a run's environment, such as the frozen corpus's
 //                           predefines and headers, which make its counts the same on every host
 //
@@ -399,9 +400,9 @@ static bool paths_differential_compare(PathsDifferential* differential, uint32_t
         candidate->differ += (uint32_t)!same;
         candidate->written += (uint32_t)written;
         candidate->written_same += (uint32_t)(written && same);
-        if (!same && differential->list != NULL)
+        if (differential->list != NULL)
         {
-            fprintf(differential->list, "%s\t%s\n", candidate->name, path);
+            fprintf(differential->list, "%s\t%s\t%s\n", !same ? "differs" : (written ? "writes" : "leaves"), candidate->name, path);
         }
         if (!same && candidate->reported < BUSTER_PATHS_DIFFERENTIAL_REPORTS)
         {
