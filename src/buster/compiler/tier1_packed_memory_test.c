@@ -245,8 +245,12 @@ static void tier1_packed_memory_native(Tier1EmitTest* test)
                                 for (uint32_t mode = 0; mode < 4; mode += 1)
                                 {
                                     const uint32_t environment = (saved_csr & ~(uint32_t)(_MM_EXCEPT_MASK | _MM_ROUND_MASK)) | _MM_MASK_MASK | mode << 13;
+                                    // The generated code's stores are invisible to MemorySanitizer. Different fills also make
+                                    // a result either function failed to write compare unequal.
                                     uint8_t expected[64];
                                     uint8_t actual[64];
+                                    memset(expected, 0xa5, sizeof(expected));
+                                    memset(actual, 0x5a, sizeof(actual));
                                     _mm_setcsr(environment);
                                     tier1_packed_memory_call(oracle, expected, inputs[0], inputs[1], inputs[2]);
                                     const uint32_t expected_flags = _mm_getcsr() & _MM_EXCEPT_MASK;
