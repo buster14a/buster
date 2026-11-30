@@ -2462,19 +2462,33 @@ static void check_constant_prototype_open(CheckConstantInput* input, uint32_t to
 static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token);
 static void check_typo_suggestion(const CheckInputReader* reader, uint32_t token, uint32_t* detail, uint32_t* subject);
 
-// Whether the walk has reported `token`'s undeclared name already: a declarator may read its constant again.
-static bool check_constant_name_reported(const CheckInput* output, uint32_t token)
+// A declarator may read its constant again. Index both report lists once, then maintain the index as reports arrive.
+static bool check_constant_name_reported(CheckInputReader* reader, uint32_t token)
 {
-    bool reported = false;
-    for (uint32_t i = 0; !reported && i < output->report_count; i += 1)
+    CheckInput* output = reader->output;
+    if (reader->undeclared_report_counts == NULL)
     {
-        reported = output->reports[i].token == token && output->reports[i].message == CHECK_INPUT_UNDECLARED;
+        uint32_t* const counts = BUSTER_ARENA_PUSH_ARRAY(reader->arena, uint32_t, output->token_count);
+        output->resource |= counts == NULL;
+        if (counts != NULL)
+        {
+            memset(counts, 0, (uint64_t)output->token_count * sizeof(*counts));
+            for (uint32_t list = 0; list < 2; list += 1)
+            {
+                const CheckInputReport* reports = list == 0 ? output->reports : output->recovered_reports;
+                const uint32_t count = list == 0 ? output->report_count : output->recovered_count;
+                for (uint32_t r = 0; r < count; r += 1)
+                {
+                    if (reports[r].message == CHECK_INPUT_UNDECLARED && reports[r].token < output->token_count)
+                    {
+                        counts[reports[r].token] += 1;
+                    }
+                }
+            }
+            reader->undeclared_report_counts = counts;
+        }
     }
-    for (uint32_t i = 0; !reported && i < output->recovered_count; i += 1)
-    {
-        reported = output->recovered_reports[i].token == token && output->recovered_reports[i].message == CHECK_INPUT_UNDECLARED;
-    }
-    return reported;
+    return output->resource || reader->undeclared_report_counts[token] != 0;
 }
 
 // The diagnostic reparse marks the original delimiters of the member operand it kept. Match the constant
@@ -2545,7 +2559,7 @@ static void check_constant_literal(CheckConstantInput* input, uint32_t token, Ch
 // it by the declaration's own name, so that the unused declarations' analysis counts it as clang marks it referenced.
 // One with no correction is recovered where the reading's caller recovers the declaration (CHECK_CONSTANT_NAMES_RECOVER),
 // and otherwise ends the walk. None of this is done on a lane or by a deferred reader, whose unit with an undeclared name
-// is read again in source order, nor at a call's callee, whose implicit declaration is the walk's.
+// is read again in source order. Before C23 the walk handles a direct callee as an implicit declaration.
 static void check_constant_name(CheckConstantInput* input, uint32_t token)
 {
     CheckInputReader* reader = input->reader;
@@ -2553,8 +2567,8 @@ static void check_constant_name(CheckConstantInput* input, uint32_t token)
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
     const bool callee = token + 1 < count && parser->tree.roles[token + 1] == PARSE_ROLE_OPEN_CALL;
-    const bool ordered = !reader->lane && reader->deferred == NULL && !callee && !output->resource;
-    if (ordered && output->declarations[token] == BUSTER_CHECK_NONE && !check_constant_name_reported(output, token))
+    const bool ordered = !reader->lane && reader->deferred == NULL && (!callee || parser->language.standard >= 2023) && !output->resource;
+    if (ordered && output->declarations[token] == BUSTER_CHECK_NONE && !check_constant_name_reported(reader, token))
     {
         const uint32_t event = check_typo_walk_value(reader, token);
         const uint32_t declaration = event != BUSTER_CHECK_NONE ? reader->bindings.declaration[event] : BUSTER_CHECK_NONE;

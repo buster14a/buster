@@ -720,7 +720,8 @@ int run_c_tape_tests(int argc, char** argv)
         ordered += passed;
     }
     // A symbol's visibility in the object: `hidden` and `internal` are STV_HIDDEN (as clang writes `internal`), anything
-    // else the default, and all three are global.
+    // else the default, and all three are global. A `nodebug` function that isn't static is compiled where it stands,
+    // with the default (its flag once shared protected's bit).
     if (started)
     {
         static const char source[] =
@@ -733,7 +734,8 @@ int run_c_tape_tests(int argc, char** argv)
             "long relabeled(long v) __asm__(\"relabeled_symbol\");\n"
             "long relabeled(long v) { return v + 5; }\n"
             "__attribute__((alias(\"relabeled_symbol\"))) long by_label(long v);\n"
-            "long run(long x) { return inside(x) + unseen(x) + plain(x) + guarded(x) + also(x) + by_label(x); }\n";
+            "__attribute__((nodebug)) long traced(long v) { return v + 6; }\n"
+            "long run(long x) { return inside(x) + unseen(x) + plain(x) + guarded(x) + also(x) + by_label(x) + traced(x); }\n";
         uint64_t size = 0;
         uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "symbols' visibility", &size) : NULL;
         Elf64_Sym inside;
@@ -743,16 +745,18 @@ int run_c_tape_tests(int argc, char** argv)
         Elf64_Sym also;
         Elf64_Sym relabeled;
         Elf64_Sym by_label;
+        Elf64_Sym traced;
         const bool found = object != NULL && tape_test_function_symbol(object, size, "inside", &inside) && tape_test_function_symbol(object, size, "unseen", &unseen) && tape_test_function_symbol(object, size, "plain", &plain) &&
                            tape_test_function_symbol(object, size, "guarded", &guarded) && tape_test_function_symbol(object, size, "also", &also) && tape_test_function_symbol(object, size, "relabeled_symbol", &relabeled) &&
-                           tape_test_function_symbol(object, size, "by_label", &by_label);
+                           tape_test_function_symbol(object, size, "by_label", &by_label) && tape_test_function_symbol(object, size, "traced", &traced);
         // (An alias is its symbol's place, size and section under another name, weak where it says so; the name it
         // gives is the object's, an asm label's here, and the attribute may stand before the declaration's type.)
         const bool passed = found && ELF64_ST_VISIBILITY(inside.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(unseen.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(plain.st_other) == STV_DEFAULT &&
                             ELF64_ST_VISIBILITY(guarded.st_other) == STV_PROTECTED && ELF64_ST_BIND(inside.st_info) == STB_GLOBAL && ELF64_ST_BIND(unseen.st_info) == STB_GLOBAL &&
                             ELF64_ST_BIND(plain.st_info) == STB_GLOBAL && ELF64_ST_BIND(guarded.st_info) == STB_GLOBAL && ELF64_ST_BIND(also.st_info) == STB_WEAK && also.st_value == plain.st_value &&
                             also.st_size == plain.st_size && also.st_shndx == plain.st_shndx && by_label.st_value == relabeled.st_value && by_label.st_size == relabeled.st_size &&
-                            ELF64_ST_BIND(by_label.st_info) == STB_GLOBAL && tape_test_call(object, size, "symbols' visibility", 10, 78);
+                            ELF64_ST_BIND(by_label.st_info) == STB_GLOBAL && ELF64_ST_VISIBILITY(traced.st_other) == STV_DEFAULT && ELF64_ST_BIND(traced.st_info) == STB_GLOBAL &&
+                            tape_test_call(object, size, "symbols' visibility", 10, 94);
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility, binding or place is not what its attributes say" : "a function has no symbol");

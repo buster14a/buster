@@ -442,6 +442,7 @@ typedef enum CheckInputMessage
     // diagnostic after the field recovers. Only this member's uses are poisoned; its siblings remain checked.
     CHECK_INPUT_BIT_FIELD,
     CHECK_INPUT_FUNCTION_MEMBER,
+    CHECK_INPUT_INCOMPLETE_RESULT,
 } CheckInputMessage;
 
 typedef enum CheckInputBitField
@@ -2638,6 +2639,8 @@ struct CheckInputReader
     uint8_t constant_names;
     uint32_t constant_named;
     uint32_t constant_missing;
+    // Uncorrected name reports, indexed by token on the first failed constant lookup.
+    uint32_t* undeclared_report_counts;
     // Where the next constant reading records its failure's evidence (#1447, CheckConstantFailure), which that reading
     // takes and clears as it does constant_names: a declarator's constant reports its error in clang's words
     // (check_input_constant_failure_report).
@@ -3407,11 +3410,8 @@ static uint32_t check_driver_parameter_source(const Parser* parser, const CheckI
 static uint32_t check_driver_parameter_place(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index);
 static uint32_t check_driver_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t token);
 
-// The typedef that parameter `index` of a direct call's callee, named at `name`, is declared with (#1100): clang prints
-// the argument's conversion to it as the parameter's type, `'N *' (aka 'struct N *')`. The callee's visible
-// declaration's own parameter list gives it, as the driver's conversion notes find it (check_driver_parameter_source);
-// 0 where the callee isn't a function's name or its declaration lists no such parameter.
-static uint32_t check_input_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t name, uint32_t index)
+// The written parameter of a named callee, from its visible declaration or function-pointer typedef.
+static uint32_t check_input_parameter_token(const Parser* parser, const CheckInput* input, uint32_t name, uint32_t index)
 {
     const uint32_t function = name < parser->tokens.count && name < input->token_count && parser->tokens.kinds[name] == PARSE_KIND_IDENTIFIER &&
                               input->declarations != 0 ? input->declarations[name] : BUSTER_CHECK_NONE;
@@ -3422,13 +3422,12 @@ static uint32_t check_input_parameter_spelling(const Parser* parser, const Check
     // A pointer to a function its object's typedef spells (`F *gp` of `typedef void F(N *)`) has that typedef's list.
     const uint32_t spelled = parameter >= input->token_count && kind == C_BINDING_OBJECT ? check_input_typedef_spelling(input, parser, function) : 0;
     parameter = spelled != 0 ? check_driver_parameter_source(parser, input, spelled, index) : parameter;
-    return parameter < input->token_count ? check_driver_parameter_spelling(parser, input, parameter) : 0;
+    return parameter;
 }
 
-// The same for a member's declarator (`void (*m)(N *)`), its own list's.
-static uint32_t check_input_declarator_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t declarator, uint32_t index)
+static uint32_t check_input_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t name, uint32_t index)
 {
-    const uint32_t parameter = check_driver_parameter_source(parser, input, declarator, index);
+    const uint32_t parameter = check_input_parameter_token(parser, input, name, index);
     return parameter < input->token_count ? check_driver_parameter_spelling(parser, input, parameter) : 0;
 }
 
@@ -3436,10 +3435,9 @@ static uint32_t check_input_declarator_parameter_spelling(const Parser* parser, 
 static uint32_t check_semantic_member_of(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types, uint32_t node);
 static uint32_t check_semantic_member_token(const Parser* parser, const CheckInput* input, const TypeTable* types, uint32_t member);
 
-// The typedef of argument `argument`'s parameter in the call node `call` (#1100): its callee's name's
-// (check_input_parameter_spelling), through a function pointer's dereferences, or a member's declarator's.
-static uint32_t check_input_call_parameter_spelling(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
-                                                    uint32_t call, uint32_t argument)
+// The written parameter of a checked callee, through its function pointer dereferences or member declarator.
+static uint32_t check_input_call_parameter_token(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                 uint32_t call, uint32_t argument)
 {
     const CheckGraph* graph = &input->graph;
     uint32_t callee = call < graph->count ? graph->operand0[call] : BUSTER_CHECK_NONE;
@@ -3451,8 +3449,15 @@ static uint32_t check_input_call_parameter_spelling(const Parser* parser, const 
     const bool member = callee < graph->count && (graph->ops[callee] == CHECK_OP_MEMBER || graph->ops[callee] == CHECK_OP_ARROW);
     const uint32_t selected = member ? check_semantic_member_of(parser, input, stream, types, callee) : 0;
     const uint32_t declarator = selected != 0 ? check_semantic_member_token(parser, input, types, selected) : BUSTER_CHECK_NONE;
-    return named ? check_input_parameter_spelling(parser, input, graph->tokens[callee], argument) :
-           declarator < input->token_count ? check_input_declarator_parameter_spelling(parser, input, declarator, argument) : 0;
+    return named ? check_input_parameter_token(parser, input, graph->tokens[callee], argument) :
+           declarator < input->token_count ? check_driver_parameter_source(parser, input, declarator, argument) : BUSTER_CHECK_NONE;
+}
+
+static uint32_t check_input_call_parameter_spelling(const Parser* parser, const CheckInput* input, const CheckStream* stream, const TypeTable* types,
+                                                    uint32_t call, uint32_t argument)
+{
+    const uint32_t parameter = check_input_call_parameter_token(parser, input, stream, types, call, argument);
+    return parameter < input->token_count ? check_driver_parameter_spelling(parser, input, parameter) : 0;
 }
 
 // A null pointer constant warning, with the destination operand's own spelling facts (#992): `printed` is the type clang's message
@@ -3590,11 +3595,42 @@ static void check_input_report(CheckInputReader* reader, uint32_t token, CheckIn
                           reader->parser->tokens.kinds != NULL && reader->parser->tree.roles != NULL &&
                           reader->parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && reader->parser->tree.roles[token] == PARSE_ROLE_OPERAND ? token + 1u : 0,
         };
+        if (message == CHECK_INPUT_UNDECLARED && reader->undeclared_report_counts != NULL && token < input->token_count)
+        {
+            reader->undeclared_report_counts[token] += 1;
+        }
     }
     else
     {
         input->resource = true;
     }
+}
+
+static void check_input_forget_report(CheckInputReader* reader, const CheckInputReport* report)
+{
+    if (reader->undeclared_report_counts != NULL && report->message == CHECK_INPUT_UNDECLARED && report->token < reader->output->token_count)
+    {
+        reader->undeclared_report_counts[report->token] -= 1;
+    }
+}
+
+// Speculative reads discard only their own suffixes. Moving a report between the lists does not change its count.
+static void check_input_discard_reports(CheckInputReader* reader, uint32_t reports, uint32_t recovered)
+{
+    CheckInput* input = reader->output;
+    if (reader->undeclared_report_counts != NULL)
+    {
+        for (uint32_t r = reports; r < input->report_count; r += 1)
+        {
+            check_input_forget_report(reader, input->reports + r);
+        }
+        for (uint32_t r = recovered; r < input->recovered_count; r += 1)
+        {
+            check_input_forget_report(reader, input->recovered_reports + r);
+        }
+    }
+    input->report_count = reports;
+    input->recovered_count = recovered;
 }
 
 // check_input_report of a message that reads `detail` (CheckInputReport.detail), at an attribute's first token. It is
@@ -10429,6 +10465,12 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
             incomplete = !type_is_complete(reader->types, run->parameters[parameter].type);
         }
         uint64_t order = 0;
+        if (__builtin_expect(incomplete && result != 0, 0))
+        {
+            // The definition checks its result before checking the parameters at the same body boundary.
+            const TypeId returned = type_return(reader->types, result);
+            order = check_action_kind(reader->types, returned) != BUSTER_TYPE_KIND_VOID && !type_is_complete(reader->types, returned);
+        }
         for (uint32_t parameter = function->parameter_first; result != 0 && parameter != BUSTER_CHECK_NONE; parameter = run->parameters[parameter].next)
         {
             const CheckDeclaratorParameter* record = run->parameters + parameter;
@@ -13613,10 +13655,21 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     reader->parameter_declarations[i] = parameter_declarations;
                     reader->query_types[i] = type_return(reader->types, type);
                     // A qualified void (const void, which clang only warns about) is void.
-                    valid &= check_action_kind(reader->types, reader->query_types[i]) == BUSTER_TYPE_KIND_VOID || type_is_complete(reader->types, reader->query_types[i]);
+                    const TypeId result = reader->query_types[i];
                     if (!valid)
                     {
                         check_input_report(reader, name, CHECK_INPUT_DECLARATION);
+                    }
+                    else if (__builtin_expect(check_action_kind(reader->types, result) != BUSTER_TYPE_KIND_VOID && !type_is_complete(reader->types, result), 0))
+                    {
+                        const uint32_t before = reader->output->report_count;
+                        check_input_report_typed(reader, name, CHECK_INPUT_INCOMPLETE_RESULT, result, name, 0);
+                        if (reader->output->report_count == before + 1)
+                        {
+                            reader->output->reports[before].completion = i;
+                            reader->output->reports[before].suborder = 1;
+                        }
+                        valid = false;
                     }
                     // An incomplete parameter is clang's CheckParmsForFunctionDef's error (#1447), "variable has incomplete
                     // type", each one's, as the body opens: the parameter is invalid, its uses quiet, and its function
