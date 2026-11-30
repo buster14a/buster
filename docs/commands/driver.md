@@ -186,7 +186,7 @@ requirements. [Command index](README.md).
   that a command of one source file skips what earlier commands learned too
   (opt-in, step 4).
   `./build/compiler parse
-  [-fsyntax-only] [-E's options] [--scalar] file.c` is the parser's driver
+  [-fsyntax-only] [-E's options] file.c` is the parser's driver
   alone (`run_parse_command`, in `c_parser.c`). With no file each prints its
   usage and exits with status 1. It
   includes most of the compiler and all of its tests, and `build.sh` compiles

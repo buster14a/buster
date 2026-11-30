@@ -13328,13 +13328,12 @@ static __attribute__((unused)) int run_parse_command(int count, char** arguments
     const char* input;
     const char* output;
     bool markers;
-    bool scalar = false;
-    // --scalar runs the scalar twins of both the preprocessor and the parser.
-    for (int i = 0; i < count; i += 1)
+    bool parsed = arena.base != 0 && pp_parse_options(count, arguments, &options, &arena, &input, &output, &markers);
+    if (parsed && options.scalar)
     {
-        scalar |= strcmp(arguments[i], "--scalar") == 0;
+        fprintf(stderr, "unknown argument: --scalar\n");
+        parsed = false;
     }
-    const bool parsed = arena.base != 0 && pp_parse_options(count, arguments, &options, &arena, &input, &output, &markers);
     if (arena.base == 0 || (!parsed && arena_failure.bytes != 0))
     {
         arena_report_failure(stderr, "parsing", 1ull << 36);
@@ -13342,14 +13341,14 @@ static __attribute__((unused)) int run_parse_command(int count, char** arguments
     else if (!parsed)
     {
         fprintf(stderr, "usage: compiler [-fsyntax-only] [-I dir] [-isystem dir] [-iquote dir] [-idirafter dir] [-D name[=value]] [-U name] "
-                        "[-include file] [-std=...] [-trigraphs] [-fno-trigraphs] [-ffreestanding] [-O...] [-nostdinc] [--predefines file] [--scalar] file\n");
+                        "[-include file] [-std=...] [-trigraphs] [-fno-trigraphs] [-ffreestanding] [-O...] [-nostdinc] [--predefines file] file\n");
     }
     else
     {
         static InternTable table;
         static Preprocessor pp;
         static Parser parser;
-        const ParseOptions parse_options = { .scalar = scalar, .tree_only = true, .tile_tokens = BUSTER_PARSE_TILE_TOKENS };
+        const ParseOptions parse_options = { .tree_only = true, .tile_tokens = BUSTER_PARSE_TILE_TOKENS };
         // The history only for diagnostics, which record it when there are any (PPOptions.defer_history).
         options.defer_history = true;
         if (!intern_initialize(&table) || !pp_initialize(&pp, &options, &table) || !parse_initialize(&parser, &parse_options, options.language))

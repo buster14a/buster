@@ -170,10 +170,10 @@ static void check_test_driver_fp_evaluation(CheckTest* test, const char* clang, 
     {
         const char* text = fixtures[preprocessed[i]].source;
         const bool written = parse_test_write(source, text, strlen(text));
-        for (uint32_t scalar = 0; written && scalar < 2; scalar += 1)
+        if (written)
         {
             char* output = NULL;
-            char* arguments[] = { (char*)executable, "-E", "-P", source, scalar != 0 ? "--scalar" : NULL, NULL };
+            char* arguments[] = { (char*)executable, "-E", "-P", source, NULL };
             check_test_expect(test, check_test_driver_spawn(arguments, &output) == 0 && check_test_pragma_diagnostics(output, ": error: ") == 0,
                               "preprocess-only expansion does not run semantic evaluation-scope restrictions");
             free(output);

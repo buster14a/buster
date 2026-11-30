@@ -343,7 +343,7 @@ struct PPOptions
     // The target's and the other options' predefined macros (c_predefines.c): -march, the -m feature flags, -O, -f...,
     // -g. All zero is clang's defaults with no option.
     PredefinesOptions predefines;
-    // The driver still accepts the shared --scalar option.
+    // The compile driver includes its scalar option in the prepared request's identity.
     bool scalar;
     bool no_standard_includes;
     // In-memory consumers can refuse every external include/embed lookup,
@@ -7783,7 +7783,7 @@ static bool pp_parse_options_inputs(int count, char** arguments, PPOptions* opti
         {
             options->undefine = true;
         }
-        else if (match.exact == C_OPTION_SCALAR)
+        else if (match.exact == C_OPTION_SCALAR && inputs == NULL)
         {
             options->scalar = true;
         }
