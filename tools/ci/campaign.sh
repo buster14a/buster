@@ -254,7 +254,12 @@ save)
               BUSTER_CHECKER_PLACEMENTS:$placements,BUSTER_CORPUS:$corpus,BUSTER_PAIRED_READER:$reader,
               BUSTER_CAMPAIGN_NATIVE_MODE:$native_mode}}' \
             > "$directory/environment.json"
-        files=("${BUSTER_COMPILER:?}" "${BUSTER_PPF_PRAGMA_ORACLE:?}" "$directory/campaign" "$directory/paired"
+        # Existing recipes invoke the published hard-link path and read the
+        # generated predefines, not only the configuration's native binary.
+        # Bind both names: replacing build/compiler must not leave the saved
+        # configuration binary's unchanged digest as misleading evidence.
+        files=("${BUSTER_COMPILER:?}" "$tree/build/compiler" "$tree/build/predefines.h"
+               "${BUSTER_PPF_PRAGMA_ORACLE:?}" "$directory/campaign" "$directory/paired"
                "$directory/source.sha256" "$directory/source.entries" "$directory/specification.json" "$directory/environment.json"
                tools/performance/plans/checker-sqlite.json
                "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" "$BUSTER_CORPUS/sqlite/sqlite3.c"
