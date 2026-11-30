@@ -23,8 +23,8 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   arena.
 - `c_tape_front.c` is the front: bytes to windows of final tokens (the block
   lexer, names, directives, macros, includes).
-- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_types.c`,
-  `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
+- `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
+  `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
 - `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
 
 ## Compiling with it
@@ -63,7 +63,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 ./build/compiler test-tape
 ```
 
-- **Programs.** 60 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 69 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -106,6 +106,50 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   `typeof` of names (a variable's, an array's, which does not decay, a
   typedef's, with a declarator after it), aliases of a function, of an
   object and of a static function, and a protected function.
+  Six are `long double` (`c_tape_f80.c`): arithmetic with constants in
+  every form (a zero, a one and a negative zero, which load differently, a
+  subnormal, the largest, hexadecimal, folded ones and folded NaNs);
+  the six comparisons and the conditions over zeros, NaNs and infinities;
+  conversions with every arithmetic type from objects, from registers and
+  from constants (truncation toward zero, 2^63 and above for an unsigned
+  one, one rounding where two would differ); arguments on the stack between
+  ones that fill the registers, results, variable arguments past the
+  registers, a parameter of another type; static objects, members, `++`
+  and `--`, compound assignments through pointers, conditionals; and the
+  records that hold a `long double`, whose functions are called a second
+  time through pointers of the types their ABI classes imply (two words in
+  two registers, eight words whose last two are the stack's, a result's
+  address first), so that a class decided wrongly fails where a caller and
+  a callee that agree with each other would not show it. (Such a case's
+  result is clang's for the two halves compiled as two units, the callers
+  with honest declarations of the other types: in one unit the casts are
+  undefined behaviour, and clang at `-O2` gives its static functions other
+  conventions.) 87 faults were
+  planted in that code one at a time (each x87 opcode and operand order,
+  each condition and unordered jump, each conversion's path, the constants'
+  loads and folds, the arguments' and parameters' places, `va_arg`, the
+  literal's range checks, the records' classes): the cases fail on 86, and the
+  other one changes nothing that can be seen (the constants' pool keeps a
+  spare first entry). What a hook costs the units that have no `long
+  double` is counted too: the generator alone on `sqlite3.c`'s tokens
+  under callgrind, by function and by line, and with one hook taken out at
+  a time (the record's `var.py`); the first version cost a million
+  instructions there, in four places that are behind the rare paths now.
+  Count again after a merge with `main`: with the RAD Debugger's frames in
+  the expression loop too, the `++` helper's call cost that loop 0.4 M
+  until the helper was marked cold, though neither side's count had moved.
+  One is packed records probed the same way: two whose
+  members are at their types' alignments (a register, two vector registers),
+  one with a member off its alignment (memory) and a packed union.
+  One is a transparent union of pointers (glibc's `__SOCKADDR_ARG`): a
+  function whose parameter is the typedef's is called with a pointer of each
+  member's type, through a pointer to a function that takes the pointer
+  itself, and passes its parameter on. One is vectors of 32 and 64 bytes,
+  declared as aligned as they are large (`immintrin.h`'s way), passed to and
+  returned from functions: the earlier vector program passes only 16 bytes
+  to a function, and a rule about records aligned past 16 bytes, to which a
+  vector is a record, once took every RAD Debugger unit from the path
+  without a test failing.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -134,7 +178,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Thirty-three units the path must leave (a syntax error, an
+- **Refusals.** 54 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -146,7 +190,29 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   that isn't a local. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
   of a function whose symbol has another. Two are `typeof` of an expression
-  and of a type name that isn't a typedef's; one is `__auto_type`. Two are what a skipped group's scan once missed where a block
+  and of a type name that isn't a typedef's; one is `__auto_type`. Thirteen
+  are `long double`'s: a constant past the type's largest value and one that
+  rounds to zero (clang's warnings); a record that is a `long double` and
+  nothing else as a function's result, defined or called (the ABI returns it
+  on the x87 stack); records whose classes the path doesn't decide (a union
+  with a `float`, one whose integers and doubles share bytes, so that the
+  ABI's merge depends on the members' order, one with integers in its second
+  eightbyte alone, one with a member that is memory's, a record around such
+  a union) as an argument, a parameter and `va_arg`'s type; and a
+  conditional whose second arm alone is a `long double`. Five are
+  transparent unions whose convention the path doesn't have: the attribute
+  on a union's definition, before its body and after it (said there, every
+  use of the union by value passes as its first member: a struct of two
+  floats in a vector register, where the union's own classes take a general
+  one); a typedef whose first member, or whose second, isn't a pointer (the
+  typedef's name is the first member's type to the path, which is the
+  union's convention only where every member is a pointer); and a typedef
+  of a union with a tag. Three are a record aligned past 16 bytes as an
+  argument, a parameter and `va_arg`'s type: its place among the stack's
+  arguments is at a multiple of its alignment, from a stack pointer the
+  caller aligned for it. (Twelve faults planted in those checks each fail a
+  case; [the cross-check](#against-the-checkers-programs) found the
+  shapes.) Two are what a skipped group's scan once missed where a block
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
@@ -157,6 +223,29 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 
 Under MemorySanitizer the called program's result is unpoisoned: the generated
 code is not instrumented.
+
+### Against the checker's programs
+
+`test-tape`'s programs are the path's own. The checker's are a second set it
+was not written against: each unit of `tests/checker/programs` that defines
+`tested()` is run by `test-checker` against clang's build of the same source,
+both linked with a harness of clang's that holds the functions the programs
+call and that calls theirs (`check_test_program_harness`, in
+`c_check_program_test.c`). The record's `xcheck.sh` does the same with the
+path's object in the checked one's place: the harness's text is taken from
+that file, the oracle is the unit with each global the object defines
+renamed `oracle_NAME`, and the harness's status says whether `tested()` and
+`oracle_tested()` agree on its inputs. It is a script of the record, not a
+row of CI: run it after a change to a convention (how an argument, a
+parameter, a result or `va_arg` travels) or to what the path takes, with
+the product (`PRODUCT=1`) and with the record's harness in both of its
+modes, and compile the RAD Debugger's units again (the record's
+`radunits.sh`): a rule that leaves a shape can take a unit that has it. Two
+of its lines are known: a unit whose expected result is not
+clang's by the test's own account (a result's temporary aligned as buster's
+contract says, `hidden-result-direct-temporary-alignment.c`), and, with the
+record's harness alone, a unit that asks `__has_attribute(overloadable)`,
+which the product answers as the full pipeline does.
 
 ## Measuring
 

@@ -142,10 +142,10 @@ tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 # separators, with an inactive group whose lines meet the skipper's blocks at each offset too.
 "$BUSTER_COMPILER" test-direct
 == Test the tape path [1 CPU]
-# #3743: a plain -c's one-core compiler built for throughput (c_tape.c), opt-in with --tape. 42 small programs compiled
+# #3743: a plain -c's one-core compiler built for throughput (c_tape.c), opt-in with --tape. Small programs compiled
 # by it are loaded and run in the test's process against frozen results, clang's for the same sources; each is compiled
-# again at three small window sizes and must be the same bytes; ten units it must leave are left with nothing written;
-# and a generated unit of 1,500 functions crosses the windows of the usual size.
+# again at three small window sizes and must be the same bytes; the units it must leave are left with nothing written;
+# and a generated unit of 1,500 functions crosses the windows of the usual size. (docs/commands/tape.md counts them.)
 "$BUSTER_COMPILER" test-tape
 == Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
 # #3577: every C file under tests/ compiled with -c by default, which the direct path takes where it can and leaves to

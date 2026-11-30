@@ -142,6 +142,90 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
     },
     {
+        .name = "a long double constant past the type's largest value",
+        .source = "long run(long x)\n{\n    long double v = 1e5000L;\n    return x + (v > 1);\n}\n",
+    },
+    {
+        .name = "a long double constant that rounds to zero",
+        .source = "long run(long x)\n{\n    long double v = 1e-5000L;\n    return x + (v > 0);\n}\n",
+    },
+    {
+        .name = "a function that returns a record of one long double",
+        .source = "struct wrapped { long double v; };\nstatic struct wrapped make(long x) { struct wrapped w = { x }; return w; }\nlong run(long x)\n{\n    return (long)make(x).v;\n}\n",
+    },
+    {
+        .name = "a call whose result is a union of long doubles",
+        .source = "union both { long double f; long double g[1]; };\nextern union both elsewhere(long);\nlong run(long x)\n{\n    return (long)elsewhere(x).g[0];\n}\n",
+    },
+    {
+        .name = "a function that returns a record of one long double, uncalled",
+        .source = "struct wrapped { long double v; };\nstruct wrapped make(long x) { struct wrapped w = { x }; return w; }\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "an argument that is a union of a long double and a float",
+        .source = "union mixed { long double f; float g; };\nextern long take(union mixed u);\nlong run(long x)\n{\n    union mixed u;\n    u.g = x;\n    return take(u);\n}\n",
+    },
+    {
+        .name = "a parameter that is a union of a long double and a float",
+        .source = "union mixed { long double f; float g; };\nlong take(union mixed u) { return (long)u.g; }\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "an argument that is a union of a long double, integers and doubles, whose classes follow its members' order",
+        .source = "union mixed { long double f; struct { long a; long b; } s; double d[2]; };\nextern long take(union mixed u);\nlong run(long x)\n{\n    union mixed u;\n    u.s.a = x;\n    return take(u);\n}\n",
+    },
+    {
+        .name = "an argument that is a union of a long double and an integer in its second eightbyte alone",
+        .source = "union late { long double f; struct { int : 32; int : 32; long x; } s; };\nextern long take(union late u);\nlong run(long x)\n{\n    union late u;\n    u.s.x = x;\n    return take(u);\n}\n",
+    },
+    {
+        .name = "an argument that is a record of a union the path doesn't class",
+        .source = "union mixed { long double f; float g; };\nstruct holder { union mixed m; };\nextern long take(struct holder h);\nlong run(long x)\n{\n    struct holder h;\n    h.m.g = x;\n    return take(h);\n}\n",
+    },
+    {
+        .name = "an argument that is a union of a long double, integers and a record that is memory's",
+        .source = "struct __attribute__((packed)) askew { char c; int i; };\nunion mixed { long double f; long a[2]; struct askew s; };\nextern long take(union mixed u);\nlong run(long x)\n{\n    union mixed u;\n    u.a[0] = x;\n    return take(u);\n}\n",
+    },
+    {
+        .name = "va_arg of a union of a long double and a float",
+        .source = "union mixed { long double f; float g; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    union mixed u = __builtin_va_arg(ap, union mixed);\n    __builtin_va_end(ap);\n    return (long)u.g + n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
+    },
+    {
+        .name = "a transparent_union attribute on a union's definition, before its body",
+        .source = "typedef union __attribute__((transparent_union)) { struct { float x, y; } p; struct { int a, b; } q; } Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+    },
+    {
+        .name = "a transparent_union attribute on a union's definition, after its body",
+        .source = "typedef union { struct { float x, y; } p; struct { int a, b; } q; } __attribute__((transparent_union)) Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+    },
+    {
+        .name = "a transparent union's typedef with a member that isn't a pointer",
+        .source = "typedef union { long l; double* d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    double d = x;\n    return take(&d);\n}\n",
+    },
+    {
+        .name = "a transparent union's typedef whose second member isn't a pointer",
+        .source = "typedef union { void* p; double d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    return take((double)x);\n}\n",
+    },
+    {
+        .name = "a transparent union's typedef of a union with a tag, whose first member is a struct of floats",
+        .source = "union pair { struct { float x, y; } p; struct { int a, b; } q; };\ntypedef union pair Pair __attribute__((transparent_union));\nextern long take(union pair p);\nlong run(long x)\n{\n    union pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+    },
+    {
+        .name = "an argument that is a record aligned past 16 bytes",
+        .source = "struct wide { _Alignas(32) long a; int b; };\nextern int take(int n, struct wide w);\nstruct wide g;\nlong run(long x)\n{\n    return take((int)x, g);\n}\n",
+    },
+    {
+        .name = "a parameter that is a record aligned past 16 bytes",
+        .source = "struct wide { _Alignas(32) long a; int b; };\nint take(int n, struct wide w) { return n + w.b; }\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "va_arg of a record aligned past 16 bytes",
+        .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
+    },
+    {
+        .name = "a conditional whose second arm alone is a long double",
+        .source = "long run(long x)\n{\n    long double v = x;\n    return (long)(x > 2 ? x : v);\n}\n",
+    },
+    {
         .name = "an undeclared name",
         .source = "long run(long x)\n{\n    return x + missing;\n}\n",
     },

@@ -33,7 +33,7 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 60 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 69 programs compiled by it against
 clang's results.
 
 At `9eb915459` ([the skipped groups' quiet stretches](#skipped-groups-passed-without-being-followed-3743)) the same
@@ -44,7 +44,7 @@ judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
 
 On units a hundredth of that size the table says little: [Small units](#small-units-lua-and-musl-3743) has Lua's
 33 (41.3 to 41.8 ms for tcc's 61.7 to 62.9 and the direct path's 57.4 to 59.9) and musl's 1,355, of which the path
-takes 409 yet.
+takes 1,191.
 
 That is a compiler that works and has 33% more throughput than the one it stands beside. **It is not the one that
 was asked for**: both of its stages are about three times over the budget below, and the measurements under
@@ -258,12 +258,14 @@ The path is opt-in because of these, each a place to extend it:
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
-- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` values, VLAs,
+- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, VLAs,
   inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
   (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
   jump or a label in it, `typeof` of anything but a name outside a statement expression's declaration, `__auto_type`,
-  digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the bail log
-  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 397 had one of these before the RAD Debugger's work
+  digraphs and trigraphs, a multi-character constant, a function whose result is a record that is a `long double`
+  and nothing else, a transparent union but the typedef of a union of pointers, a record aligned past 16 bytes
+  passed by value, and what `test-tape`'s refusals and the bail log
+  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 164 have one of these
   ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
@@ -311,9 +313,10 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
 - **The rest:** `va_arg` of a record passed in registers; `__func__`; `_Alignas`; a local aligned past the frame's 16
   bytes (its address rounded up at run time and kept in a slot); `#pragma pack(1)` (a token from the front) and
   packed bit-fields across their units; a record packed after its body; designators through anonymous records;
-  `offsetof` with a variable index; `transparent_union`; the bitwise atomics, `cmpxchg16b`, rotates and popcount (a
-  bit count, not `popcnt`, for SSE2); `section(".rodata")`, which places nothing (clang makes the section writable for
-  an object that isn't const, and RAD writes its `read_only` nil objects).
+  `offsetof` with a variable index; `transparent_union` on the typedef of a union of pointers (glibc's
+  `__SOCKADDR_ARG`; [any other leaves](commands/tape.md#against-the-checkers-programs)); the bitwise atomics, `cmpxchg16b`,
+  rotates and popcount (a bit count, not `popcnt`, for SSE2); `section(".rodata")`, which places nothing (clang
+  makes the section writable for an object that isn't const, and RAD writes its `read_only` nil objects).
 
 The programs were run against `build.sh`'s clang 23.1 build of the same commit, each in the same directory:
 `metagen`'s 50 generated files, `radbin --rdi` of `radbin`, `raddbg_server` and `raddbg` (6.5 MB), `radbin
@@ -687,11 +690,109 @@ A `libc.a` of the path's objects (946 of its 1,315, the allocator among them) ru
 checksum. All 1,355 units are still behind tcc, since 397 are compiled two and three times: in that hold tcc read
 0.92 s, the direct path 2.39 to 2.75 s and `--tape` 2.35 to 2.59 s, on a machine with one free 2 MB block, where the
 paths behind this one spent 8 to 10 G cycles in the kernel (an hour before, with memory less in pieces, the direct
-path read 1.22 s). What is left of musl: `long double` and complex values (284 units stop there first: `math.h`'s
-own inline comparisons take `long double`), compound literals (59), `#pragma STDC` (15), a `long double`
+path read 1.22 s). What was left of musl then: `long double` and complex values (284 units stop there first:
+`math.h`'s own inline comparisons take `long double`), compound literals (59), `#pragma STDC` (15), a `long double`
 constant (9), and 30 others. After those, what a small unit costs is the predefined macros' definitions (about
 130 K of an empty unit's 363 K user cycles: the path's user cycles on the 958 are the direct path's, 1.42 M a unit)
 and the kernel (1.06 M cycles a unit, where the executable's own start and end are 0.23 M).
+
+**musl's units, 1,013 taken to 1,191: `long double`** (`c_tape_f80.c`). ([The RAD Debugger's
+constructs](#the-rad-debugger-3743), compound literals first, had taken the 958 to 1,013 in between.) 284 units
+stopped at a `long double` argument first, most with none of their own: `math.h`'s inline comparisons take one, and
+its classification macros (`isnan(x)` and its kin) call `__fpclassifyl(x)` in an arm no `double` reaches, which the
+path compiles, and does not keep, before it knows that.
+
+- **A value is an object in memory or a constant; none stays in a register.** An operation pushes its operands on
+  the x87 stack (`fld` of the ten bytes, of a `double` or a `float`; `fild` of a signed 16, 32 or 64 bits; anything
+  else through a general register and a slot of the frame, with 2^64 added to an unsigned 64-bit value whose top bit
+  is set), computes there (`faddp` and its kin; `fucomip` for the six comparisons, read by the flags and the
+  unordered jumps `ucomisd`'s are read by) and pops the result into a temporary of the frame. The stack is empty
+  between operations, so nothing is saved around a call, a branch or a spill, and its eight places can't run out.
+  A conversion to an integer is `fistp` under a control word that rounds toward zero, with the caller's put back;
+  to an unsigned 64 bits, 2^63 is taken off first where the value is that large.
+- **Calls.** An argument is 16 bytes of the stack, aligned to 16, whatever registers are left; a result comes back
+  in `st(0)` and is popped into the frame at once, used or not; `va_arg` reads the overflow area alone; a
+  function's end leaves a zero where control reaches it, for the caller's pop.
+- **Constants** have 80 bits and a value's word 64: they are in a pool of the generator's (the value holds an
+  index), are folded with the host's own `long double`, which is the same format, and go to `.rodata` where code
+  loads one (a zero and a one are `fldz` and `fld1`). **A literal is converted where it is compiled, not where it
+  is read**: the front keeps its spelling, as a string of the tape's, and the generator calls `strtold` and judges
+  the range as the type's (the front judged it as a `double`'s, so `0x1p-16445L` and `LDBL_MAX` left the path).
+  Every unit's predefined macros spell the type's limits (`__LDBL_MAX__`, `__LDBL_MIN__`, `__LDBL_DENORM_MIN__`,
+  `__LDBL_NORM_MAX__`); `strtold` takes 90 to 190 K instructions for each, and converting them as they were read
+  cost every compile 0.3 M instructions for values next to no unit uses.
+- **A record of 16 bytes with a `long double` in it** was memory's to the path, always. The ABI's merge of classes
+  says otherwise, and clang follows it: a union with integers in both eightbytes (musl's `union ldshape { long
+  double f; struct { uint64_t m; uint16_t se; } i; }`) is passed and returned in two general registers; one with
+  integers in the first eightbyte alone is memory's; one that is the `long double` and nothing else is passed in
+  memory and returned in `st(0)`. The path classes the first two as the ABI does and leaves a unit that returns the
+  third, or that passes a record whose classes depend on its members' order (a floating member beside the `long
+  double`: X87 merged with SSE is memory's, unless an integer came first).
+- **A packed record** was memory's too wherever a member was wider than a byte. The rule is narrower: it is
+  memory's where a member isn't at a multiple of its type's alignment, and a `struct { int a; int b; }` that is
+  packed is one register's. Against code compiled by clang both were wrong, in either direction (a caller by one
+  and a callee by the other read zeros, or crashed); eight shapes with a `long double` and ten packed ones now
+  agree in all four pairings.
+- **A folded invalid operation** (`0.0 / 0.0`, which musl's `log1pl` returns) is the positive NaN, as clang folds
+  it; the host's instruction made the negative one, for `double` and `float` too.
+- **Two conventions the path had wrong, on `main` too,** came out of running its objects against the checker's
+  programs ([the guide](commands/tape.md#against-the-checkers-programs) has the method): a `transparent_union`
+  attribute on a union's definition was read and dropped, so the union passed by its own classes where clang passes
+  its first member's (a struct of two floats in `xmm0`, not a general register), and a typedef's was given the first
+  member's type, which is the union's convention only where every member is a pointer (glibc's `__SOCKADDR_ARG`,
+  what the attribute was learned for); and a record aligned past 16 bytes took the next eight bytes of the stack,
+  where clang aligns the stack for it and puts it at a multiple of its alignment. Programs of one compiler's callers
+  and the other's callees read other values, or crashed. The path leaves those shapes now: 20 of the corpus's units.
+  (A vector of 32 or 64 bytes is a record to the path and as aligned as it is large; it goes in a vector register
+  as before. The rule's first form took it too, and with it every unit of the RAD Debugger, which `test-tape` did
+  not show: it passed no such vector to a function.)
+
+A `libc.a` of the path's objects (1,152 of its 1,315) runs the comparison's workload to its checksum, and prints
+what a musl built by clang prints for its `long double` library (70 functions over 14 arguments), for `strtold`,
+`strtod` and `strtof` on 30 spellings, and for `printf` and `scanf` of them: 907 lines. Of the corpus's 5,162 units
+in two modes, every object the path wrote before and writes now is the same bytes (2,774); the 9 units it newly
+writes have clang's symbols, results where they run, and data byte for byte; and the 76 of the checker's programs
+it compiles that define `tested()` give clang's results through the checker tests' own harness. [The RAD
+Debugger's](#the-rad-debugger-3743) five units compile by the path as before: `raddbg_server`'s and `metagen`'s
+objects are `main`'s bytes, and in the other three the code of five functions that take a packed record by value
+(`coff_reloc_list_push` and four of CodeView's `cv_make_`, which nothing in those units calls) is what differs.
+
+| | tcc | the direct path | the tape path |
+| --- | ---: | ---: | ---: |
+| the 1,191 musl units the path writes now | 0.823 to 0.825 s | 0.824 to 0.826 s (184 of them the full pipeline's) | **0.574 to 0.576 s** |
+| user cycles | 2.96 G | 2.35 G | 1.63 G |
+| the kernel's cycles | 1.35 to 1.36 G | 1.74 G | 1.18 to 1.19 G |
+| all of musl's 1,355 | 0.921 to 0.926 s | 1.147 to 1.148 s | **0.980 to 0.999 s** (4 the direct path's, 160 the full pipeline's) |
+| Lua's 33 units | 61.5 to 63.0 ms | 56.8 to 59.2 ms | 41.3 ms |
+
+(`main` at `580cfc785` in the hold before: all of musl by the path 1.199 to 1.201 s, 1,013 units its own.) On all
+of musl the path is 15% ahead of the direct path now and 7% behind tcc: the 164 units it leaves take 0.40 of its
+0.98 s, 2.4 ms each where a unit it writes takes 0.48. Those 164 three ways: the full pipeline alone (`--no-direct`)
+0.280 s; after the direct path's attempt 0.332 to 0.334 s; after this path's attempt and then the direct path's
+0.393 to 0.399 s. The direct path takes 4 of them: behind this path its attempt costs a unit 0.32 ms and returns
+next to nothing, and without it all of musl would read about 0.93 s.
+
+**What the hooks cost a unit with no `long double`** was measured too, and was not nothing at first: 1.26 M
+instructions more on `sqlite3.c` (0.80%). In the generator the cost was not the new code but four places where a
+hook changed code everything runs (an inlined conversion wrapper that grew and stopped a helper's inlining; the
+condition function's frame; `x++`'s new branch inside a function inlined into the expression loop, 345 K
+instructions of that loop's register moves; a call's result tested for three classes): each is behind a branch that
+was rare already, and the generator alone on `sqlite3.c`'s tokens reads 215.201 M instructions for `main`'s
+215.225 M. In the front it was the literals' conversion above. **Merged with the RAD Debugger's work, whose own
+count was under `main`'s too, the two together read 332 K over**: the `++` helper's call, in the expression loop
+through a function inlined there, cost that loop 398 K instructions of register moves again, until the helper was
+marked cold. A count taken on each side of a merge says nothing of the merge. The product on `sqlite3.c` now:
+157.604 M instructions for `main`'s 157.669 M (`580cfc785`), and 63.15 to 63.20 M user cycles for 63.08 to 63.11 M
+at the one placement a build is; over eight placements the harness reads 63.22 M for `main`'s 63.17 M, where the
+placements themselves span 0.8 M
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29/small-units/long-double)
+has the sweeps, the runs above, the planted faults and the programs).
+
+What is left of musl's 164: `_Complex` results, parameters and objects (59), a record defined inside a type name
+(44: `((union { float f; uint32_t i; }){ x }).i`, the bit casts of musl's `libm.h`), inline assembly the table has
+no row for (19: the x87 instructions of `src/math/x86_64`), `#pragma STDC FENV_ACCESS` (15), a function defined
+through a typedef (9), a compound literal of a scalar (8), a name that isn't a constant in a type's constant (7),
+and wide string literals (3).
 
 ## What is left to take out
 
