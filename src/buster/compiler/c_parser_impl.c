@@ -6438,59 +6438,7 @@ static void parse_classify_declarators(ParseKernels* kernels)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// K2, roles: the rules a token at a time, for the blocks its rounds don't settle
-
-static uint8_t parse_pred_of(uint8_t role, uint8_t vkind)
-{
-    uint8_t result = parse_role_preds[role];
-    if (role == PARSE_ROLE_SPECIFIER && (vkind == PARSE_KIND_TYPE || vkind == PARSE_VKIND_TYPE_NAME))
-    {
-        result = PARSE_PRED_TYPE;
-    }
-    else if (role == PARSE_ROLE_PREFIX && vkind == PARSE_KIND_STAR)
-    {
-        result = PARSE_PRED_STAR;
-    }
-    return result;
-}
-
-// Whether a role is a type specifier, for the typed state of a declaration's specifiers.
-static bool parse_role_is_type_specifier(uint8_t role, uint8_t vkind)
-{
-    return (role == PARSE_ROLE_SPECIFIER && (vkind == PARSE_KIND_TYPE || vkind == PARSE_VKIND_TYPE_NAME)) || role == PARSE_ROLE_TAG ||
-           role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_ENUM || role == PARSE_ROLE_CLOSE_SPECIFIER;
-}
-
-// Whether a role carries a declaration's typed state through: specifiers that aren't type specifiers, the keywords
-// before struct, typeof and attribute groups.
-static bool parse_role_propagates_typed(uint8_t role)
-{
-    return role == PARSE_ROLE_SPECIFIER || role == PARSE_ROLE_LEAF_RIGHT;
-}
-
-// The closer's role for the opener `opener` (whose role is final), and for a cast candidate the opener's final role.
-static uint8_t parse_closer_role(ParseKernels* kernels, uint32_t closer)
-{
-    const uint32_t opener = kernels->enclosing[closer];
-    uint8_t result = PARSE_ROLE_ERROR;
-    if (opener != BUSTER_PARSE_NONE)
-    {
-        const uint8_t opener_role = kernels->roles[opener];
-        result = parse_closer_roles[opener_role];
-        if (opener_role == PARSE_ROLE_OPEN_CAST)
-        {
-            const uint8_t after = kernels->vkinds[closer + 1];
-            const uint8_t role = after == PARSE_KIND_L_BRACE ? PARSE_ROLE_OPEN_COMPOUND : parse_vkind_starts_operand(after) ? PARSE_ROLE_OPEN_CAST : PARSE_ROLE_OPEN_FUNCTION;
-            kernels->roles[opener] = role;
-            result = parse_closer_roles[role];
-        }
-        else if (result == PARSE_ROLE_NONE)
-        {
-            result = PARSE_ROLE_ERROR;
-        }
-    }
-    return result;
-}
+// K2, roles
 
 // The keyword of a tagged type whose body starts after `token`: back over the tag and the attribute groups between them
 // (`struct __attribute__((packed)) S {`), through each group's closer's opener. PARSE_KIND_END if there is none.
@@ -6516,287 +6464,6 @@ static uint8_t parse_tag_keyword(const ParseKernels* kernels, uint32_t token)
             searching = false;
             result = kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM ? kind : PARSE_KIND_END;
         }
-    }
-    return result;
-}
-
-// A unary operator's role where no operand ends before it: a prefix's, but after goto `return`'s, the role of a computed
-// goto's `*`, which takes the whole expression after it (the scalar parser's PARSE_MODE_GOTO; any other operator there is
-// an error, which the checks flag).
-static uint8_t parse_unary_role(uint8_t previous)
-{
-    return previous == PARSE_KIND_GOTO ? PARSE_ROLE_RETURN : PARSE_ROLE_PREFIX;
-}
-
-// The role of token `i` from the rules, given the roles before it. Sets *flag if the rules can't be sure.
-static uint8_t parse_role_rule(ParseKernels* kernels, uint32_t i, bool typed, bool* flag)
-{
-    const uint8_t* vk = kernels->vkinds;
-    const uint8_t kind = vk[i];
-    // The padding's PARSE_KIND_END before token 0 (with a signed index: `i - 1` would wrap past it to 2^32 - 1).
-    const uint8_t previous = vk[(int64_t)i - 1];
-    const uint8_t before = vk[(int64_t)i - 2];
-    const uint8_t next = vk[i + 1];
-    const uint8_t previous_role = i > 0 ? kernels->roles[i - 1] : PARSE_ROLE_NONE;
-    const uint8_t pred = i > 0 ? parse_pred_of(previous_role, previous) : PARSE_PRED_ITEM;
-    const uint8_t before_pred = i > 1 ? parse_pred_of(kernels->roles[i - 2], before) : PARSE_PRED_ITEM;
-    const uint32_t opener = kernels->enclosing[i];
-    const uint8_t group = opener != BUSTER_PARSE_NONE ? kernels->roles[opener] : PARSE_ROLE_NONE;
-    const bool operand = pred == PARSE_PRED_OPERAND;
-    const bool after_asm = previous == PARSE_KIND_ASM || (previous_role == PARSE_ROLE_LEAF_RIGHT && (previous == PARSE_KIND_QUALIFIER || previous == PARSE_KIND_STORAGE ||
-                                                                                                    previous == PARSE_KIND_GOTO));
-    uint8_t result = PARSE_ROLE_ERROR;
-    if (group == PARSE_ROLE_OPEN_ATTRIBUTE_LIST && (kind >= PARSE_KIND_TYPE || kind == PARSE_KIND_IDENTIFIER))
-    {
-        // An attribute's name, whatever its spelling.
-        result = PARSE_ROLE_OPERAND;
-    }
-    else
-    {
-        switch (kind)
-        {
-            case PARSE_KIND_NUMBER:
-            case PARSE_KIND_CHARACTER: result = PARSE_ROLE_OPERAND; break;
-            case PARSE_KIND_STRING: result = previous == PARSE_KIND_STRING ? PARSE_ROLE_STRING_NEXT : PARSE_ROLE_OPERAND; break;
-            case PARSE_KIND_IDENTIFIER:
-                if (previous == PARSE_KIND_PERIOD || previous == PARSE_KIND_ARROW)
-                {
-                    result = PARSE_ROLE_MEMBER;
-                }
-                else if (previous == PARSE_KIND_STRUCT || previous == PARSE_KIND_ENUM || previous_role == PARSE_ROLE_CLOSE_ATTRIBUTE_RIGHT)
-                {
-                    result = next == PARSE_KIND_L_BRACE ? PARSE_ROLE_LEAF_RIGHT : PARSE_ROLE_TAG;
-                }
-                else
-                {
-                    result = PARSE_ROLE_OPERAND;
-                }
-                break;
-            case PARSE_VKIND_TYPE_NAME:
-                if (previous == PARSE_KIND_PERIOD || previous == PARSE_KIND_ARROW)
-                {
-                    result = PARSE_ROLE_MEMBER;
-                }
-                else if (previous == PARSE_KIND_STRUCT || previous == PARSE_KIND_ENUM || previous_role == PARSE_ROLE_CLOSE_ATTRIBUTE_RIGHT)
-                {
-                    result = next == PARSE_KIND_L_BRACE ? PARSE_ROLE_LEAF_RIGHT : PARSE_ROLE_TAG;
-                }
-                else if (previous == PARSE_KIND_GOTO)
-                {
-                    result = PARSE_ROLE_OPERAND;
-                }
-                else if (next == PARSE_KIND_COLON && (pred == PARSE_PRED_ITEM || pred == PARSE_PRED_HEAD) && (group == PARSE_ROLE_OPEN_BLOCK || group == PARSE_ROLE_OPEN_BODY))
-                {
-                    // A label spelled like a type name.
-                    result = PARSE_ROLE_OPERAND;
-                }
-                else if (pred == PARSE_PRED_ITEM || pred == PARSE_PRED_PARAMETER || (pred == PARSE_PRED_SPECIFIER && !typed))
-                {
-                    result = PARSE_ROLE_SPECIFIER;
-                }
-                else
-                {
-                    // A declarator spelled like a type name, or one in an expression: it hides the typedef.
-                    result = PARSE_ROLE_OPERAND;
-                    *flag = true;
-                }
-                break;
-            case PARSE_KIND_TYPE:
-            case PARSE_KIND_TYPEDEF:
-            case PARSE_KIND_LABEL: result = PARSE_ROLE_SPECIFIER; break;
-            case PARSE_KIND_QUALIFIER:
-            case PARSE_KIND_CALLING_CONVENTION:
-                result = after_asm ? PARSE_ROLE_LEAF_RIGHT : pred == PARSE_PRED_STAR ? PARSE_ROLE_QUALIFIER_LEFT : PARSE_ROLE_SPECIFIER;
-                break;
-            case PARSE_KIND_STORAGE: result = after_asm ? PARSE_ROLE_LEAF_RIGHT : PARSE_ROLE_SPECIFIER; break;
-            case PARSE_KIND_ATOMIC:
-                result = next == PARSE_KIND_L_PAREN ? PARSE_ROLE_LEAF_RIGHT : pred == PARSE_PRED_STAR ? PARSE_ROLE_QUALIFIER_LEFT : PARSE_ROLE_SPECIFIER;
-                break;
-            case PARSE_KIND_EXTENSION: result = parse_vkind_starts_declaration(next) ? PARSE_ROLE_SPECIFIER : PARSE_ROLE_PREFIX; break;
-            case PARSE_KIND_GENERIC:
-                result = PARSE_ROLE_LEAF_RIGHT;
-                *flag = true;
-                break;
-            case PARSE_KIND_ATTRIBUTE: result = pred == PARSE_PRED_STAR ? PARSE_ROLE_QUALIFIER_LEFT : PARSE_ROLE_LEAF_RIGHT; break;
-            case PARSE_KIND_STRUCT:
-            case PARSE_KIND_ENUM:
-            case PARSE_KIND_TYPEOF:
-            case PARSE_KIND_ALIGNAS:
-            case PARSE_KIND_ASM:
-            case PARSE_KIND_TYPE_ARGUMENT:
-            case PARSE_KIND_STATIC_ASSERT:
-            case PARSE_KIND_IF:
-            case PARSE_KIND_WHILE:
-            case PARSE_KIND_SWITCH:
-            case PARSE_KIND_FOR: result = PARSE_ROLE_LEAF_RIGHT; break;
-            case PARSE_KIND_SIZEOF:
-            case PARSE_KIND_REAL_IMAG: result = PARSE_ROLE_PREFIX; break;
-            case PARSE_KIND_ELSE: result = PARSE_ROLE_ELSE; break;
-            case PARSE_KIND_DO: result = PARSE_ROLE_DO; break;
-            case PARSE_KIND_CASE:
-            case PARSE_KIND_DEFAULT: result = PARSE_ROLE_OPEN_CASE; break;
-            case PARSE_KIND_GOTO: result = after_asm ? PARSE_ROLE_LEAF_RIGHT : PARSE_ROLE_RETURN; break;
-            case PARSE_KIND_RETURN:
-            case PARSE_KIND_BREAK:
-            case PARSE_KIND_CONTINUE: result = PARSE_ROLE_RETURN; break;
-            case PARSE_KIND_SEMI: result = PARSE_ROLE_TERMINATOR; break;
-            case PARSE_KIND_COMMA:
-                result = group == PARSE_ROLE_NONE || group == PARSE_ROLE_OPEN_BLOCK || group == PARSE_ROLE_OPEN_BODY || group == PARSE_ROLE_OPEN_STRUCT ||
-                         group == PARSE_ROLE_OPEN_FOR ? PARSE_ROLE_COMMA : PARSE_ROLE_SEPARATOR;
-                break;
-            case PARSE_KIND_QUESTION: result = PARSE_ROLE_OPEN_TERNARY; break;
-            case PARSE_KIND_COLON:
-                if (group == PARSE_ROLE_OPEN_ASM)
-                {
-                    result = PARSE_ROLE_ASM_COLON;
-                }
-                else if (group == PARSE_ROLE_OPEN_STRUCT)
-                {
-                    result = PARSE_ROLE_BITFIELD;
-                }
-                else
-                {
-                    // The closer of ? or case, or a label: parse_secondary decides.
-                    result = PARSE_ROLE_CLOSE_TERNARY;
-                }
-                break;
-            case PARSE_KIND_ELLIPSIS:
-                // In a parameter list (a cast candidate may turn out to be one), else a range.
-                result = group == PARSE_ROLE_OPEN_CALL || group == PARSE_ROLE_OPEN_FUNCTION || group == PARSE_ROLE_OPEN_CAST ? PARSE_ROLE_OPERAND : PARSE_ROLE_RANGE;
-                break;
-            case PARSE_KIND_STAR: result = operand ? PARSE_ROLE_MULTIPLICATIVE : parse_unary_role(previous); break;
-            case PARSE_KIND_AMP: result = operand ? PARSE_ROLE_BITWISE_AND : parse_unary_role(previous); break;
-            case PARSE_KIND_PLUS:
-            case PARSE_KIND_MINUS: result = operand ? PARSE_ROLE_ADDITIVE : parse_unary_role(previous); break;
-            case PARSE_KIND_AMPAMP: result = operand ? PARSE_ROLE_LOGICAL_AND : parse_unary_role(previous); break;
-            case PARSE_KIND_PLUSPLUS:
-            case PARSE_KIND_MINUSMINUS: result = operand ? PARSE_ROLE_POSTFIX : parse_unary_role(previous); break;
-            case PARSE_KIND_EXCLAIM:
-            case PARSE_KIND_TILDE: result = PARSE_ROLE_PREFIX; break;
-            case PARSE_KIND_PERIOD:
-            case PARSE_KIND_ARROW: result = PARSE_ROLE_MEMBER_OPERATOR; break;
-            case PARSE_KIND_L_SQUARE: result = PARSE_ROLE_OPEN_SUBSCRIPT; break;
-            case PARSE_KIND_L_PAREN:
-                if (previous == PARSE_KIND_IF || previous == PARSE_KIND_WHILE || previous == PARSE_KIND_SWITCH)
-                {
-                    result = PARSE_ROLE_OPEN_CONDITION;
-                }
-                else if (previous == PARSE_KIND_FOR)
-                {
-                    result = PARSE_ROLE_OPEN_FOR;
-                }
-                else if (previous == PARSE_KIND_SIZEOF && next != PARSE_KIND_L_BRACE)
-                {
-                    result = PARSE_ROLE_OPEN_SIZEOF;
-                }
-                else if (previous == PARSE_KIND_TYPEOF || previous == PARSE_KIND_ALIGNAS || previous == PARSE_KIND_ATOMIC)
-                {
-                    result = PARSE_ROLE_OPEN_SPECIFIER;
-                }
-                else if (previous == PARSE_KIND_ATTRIBUTE)
-                {
-                    // Where the attribute is, by the token before its keyword.
-                    result = before_pred == PARSE_PRED_OPERAND ? PARSE_ROLE_OPEN_ATTRIBUTE : before_pred == PARSE_PRED_STAR ? PARSE_ROLE_OPEN_ATTRIBUTE_LEFT :
-                             before_pred == PARSE_PRED_LEAF ? PARSE_ROLE_OPEN_ATTRIBUTE_RIGHT : PARSE_ROLE_OPEN_ATTRIBUTE_SPECIFIER;
-                }
-                else if (previous == PARSE_KIND_L_PAREN && before == PARSE_KIND_ATTRIBUTE)
-                {
-                    result = PARSE_ROLE_OPEN_ATTRIBUTE_LIST;
-                }
-                else if (previous == PARSE_KIND_ASM)
-                {
-                    // An asm statement at the start of a statement or a file-scope item, else an asm label.
-                    result = before_pred == PARSE_PRED_ITEM || before_pred == PARSE_PRED_HEAD ? PARSE_ROLE_OPEN_ASM : PARSE_ROLE_OPEN_ATTRIBUTE;
-                }
-                else if (after_asm)
-                {
-                    result = PARSE_ROLE_OPEN_ASM;
-                }
-                else if (previous == PARSE_KIND_TYPE_ARGUMENT || previous == PARSE_KIND_GENERIC || previous == PARSE_KIND_STATIC_ASSERT)
-                {
-                    result = PARSE_ROLE_OPEN_KEYWORD;
-                }
-                else if (operand)
-                {
-                    result = PARSE_ROLE_OPEN_CALL;
-                }
-                else if (parse_vkind_starts_type(next))
-                {
-                    // A cast, a compound literal's type or an abstract function declarator, which its closer decides.
-                    result = PARSE_ROLE_OPEN_CAST;
-                }
-                else if ((pred == PARSE_PRED_TYPE || pred == PARSE_PRED_SPECIFIER || pred == PARSE_PRED_STAR) && (next == PARSE_KIND_R_PAREN || next == PARSE_KIND_ELLIPSIS))
-                {
-                    result = PARSE_ROLE_OPEN_FUNCTION;
-                }
-                else
-                {
-                    result = PARSE_ROLE_OPEN_GROUP;
-                }
-                break;
-            case PARSE_KIND_L_BRACE:
-                if (previous == PARSE_KIND_EQUAL)
-                {
-                    result = PARSE_ROLE_OPEN_INITIALIZER;
-                }
-                else if (previous == PARSE_KIND_STRUCT || ((previous == PARSE_KIND_IDENTIFIER || previous == PARSE_VKIND_TYPE_NAME) && before == PARSE_KIND_STRUCT))
-                {
-                    result = PARSE_ROLE_OPEN_STRUCT;
-                }
-                else if (previous == PARSE_KIND_ENUM || ((previous == PARSE_KIND_IDENTIFIER || previous == PARSE_VKIND_TYPE_NAME) && before == PARSE_KIND_ENUM))
-                {
-                    result = PARSE_ROLE_OPEN_ENUM;
-                }
-                else if (previous_role == PARSE_ROLE_CLOSE_ATTRIBUTE_RIGHT || (previous_role == PARSE_ROLE_LEAF_RIGHT && (previous == PARSE_KIND_IDENTIFIER ||
-                                                                                                            previous == PARSE_VKIND_TYPE_NAME)))
-                {
-                    // A tagged type's body after attributes: `struct __attribute__((packed)) S {`.
-                    const uint8_t keyword = parse_tag_keyword(kernels, i - 1);
-                    result = keyword == PARSE_KIND_ENUM ? PARSE_ROLE_OPEN_ENUM : PARSE_ROLE_OPEN_STRUCT;
-                    *flag = keyword == PARSE_KIND_END;
-                }
-                else if (previous_role == PARSE_ROLE_CLOSE_CONDITION || previous_role == PARSE_ROLE_CLOSE_FOR || previous == PARSE_KIND_L_PAREN)
-                {
-                    result = PARSE_ROLE_OPEN_BLOCK;
-                }
-                else if (previous_role == PARSE_ROLE_CLOSE_CALL || previous_role == PARSE_ROLE_CLOSE_FUNCTION)
-                {
-                    result = PARSE_ROLE_OPEN_BODY;
-                }
-                else if (previous_role == PARSE_ROLE_CLOSE_COMPOUND)
-                {
-                    result = PARSE_ROLE_OPEN_COMPOUND_BODY;
-                }
-                else if ((previous == PARSE_KIND_L_BRACE || previous == PARSE_KIND_COMMA) && (group == PARSE_ROLE_OPEN_INITIALIZER || group == PARSE_ROLE_OPEN_COMPOUND_BODY))
-                {
-                    result = PARSE_ROLE_OPEN_INITIALIZER;
-                }
-                else if (pred == PARSE_PRED_ITEM || pred == PARSE_PRED_HEAD)
-                {
-                    result = PARSE_ROLE_OPEN_BLOCK;
-                }
-                else
-                {
-                    result = PARSE_ROLE_OPEN_BLOCK;
-                    *flag = true;
-                }
-                break;
-            case PARSE_KIND_R_PAREN:
-            case PARSE_KIND_R_SQUARE:
-            case PARSE_KIND_R_BRACE: result = parse_closer_role(kernels, i); break;
-            default:
-                result = parse_binary_role(kind);
-                if (result == PARSE_ROLE_NONE)
-                {
-                    result = PARSE_ROLE_ERROR;
-                    *flag = true;
-                }
-                break;
-        }
-    }
-    if (result == PARSE_ROLE_ERROR)
-    {
-        *flag = true;
     }
     return result;
 }
@@ -9402,13 +9069,6 @@ BUSTER_INLINE __m512i parse_features8(__m512i role, __m512i fix_role)
     return _mm512_mask_mov_epi8(parse_table8(t->features, role), _mm512_cmpeq_epi8_mask(role, fix_role), fixed);
 }
 
-// The features of one token's role and kind, as parse_features8 gives them.
-static uint8_t parse_role_features(uint8_t role, uint8_t vkind)
-{
-    const ParseRoleTables* t = &parse_role_tables;
-    return role == t->fix_roles[vkind] ? t->fixed_features[role & 15] : t->features[role];
-}
-
 // The lanes whose role sets the typed state (a type specifier: features of pred TYPE and no named role), and those
 // that carry it (another specifier or LEAF_RIGHT; with an attribute's specifier closer, which the caller leaves out).
 BUSTER_INLINE uint64_t parse_typed_generate8(__m512i features)
@@ -9583,8 +9243,8 @@ BUSTER_INLINE __m512i parse_rules_apply8(__m512i base, __m512i holds, __m512i al
     return role;
 }
 
-// One block of K2 in AVX-512 (see above), in at most `round_limit` rounds. Returns the rounds it took, or 0 if it didn't
-// converge; either way the roles of its last round are in kernels->roles, and its typed states in *typed_out. When it
+// One block of K2 in AVX-512 (see above), until settled or until the nonzero `round_limit` is reached. Returns the
+// rounds it took, or 0 if it didn't converge. Its last roles are in kernels->roles and typed states in *typed_out. When it
 // converges, *context_out gets the block's statement contexts (ParseStatementContext), from the roles it settles on,
 // its flags join K3's, and it puts the block's openers still open at its end onto the group stacks, and the features
 // of its last two tokens into `carry`. The block loop runs one round (parse_roles_rounds_avx512), with no loop around it,
@@ -9666,17 +9326,31 @@ BUSTER_INLINE uint32_t parse_roles_block_avx512(ParseKernels* kernels, uint32_t 
         typed = parse_typed_carries(parse_typed_generate8(features), parse_typed_propagate8(features) & ~parse_equal8(roles, PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER),
                                     carry->typed >> 63, &unused_carry);
     }
+    const uint64_t increments = round_limit == 0 ?
+                                (parse_equal8(vk, PARSE_KIND_PLUSPLUS) | parse_equal8(vk, PARSE_KIND_MINUSMINUS)) & live_mask : 0;
+    const uint64_t followers = increments & (increments << 1);
     __m512i final_group = outside_group;
     __mmask64 flags = 0;
     uint32_t rounds = 0;
     bool converged = false;
-    while (!converged && rounds < round_limit)
+    while (!converged && (round_limit == 0 || rounds < round_limit))
     {
         rounds += 1;
         // The rules that hold, by the features of the token before each lane.
         const __m512i previous_features = _mm512_permutex2var_epi8(features, parse_shifts.up8[0], fill_previous);
         const __m512i holds = _mm512_and_si512(rules, parse_table8(t->dynamic, previous_features));
         __m512i role = parse_rules_apply8(base, holds, alternative, after_leaf);
+        if (followers != 0)
+        {
+            // A postfix increment or decrement leaves an operand; a prefix leaves an operator. Every member of
+            // a consecutive run after the first therefore inherits its prefix/postfix choice.
+            const uint64_t heads = increments & ~followers;
+            const uint64_t post = parse_equal8(role, PARSE_ROLE_POSTFIX) & heads;
+            uint64_t unused;
+            const uint64_t inherited = parse_typed_carries(post, followers, 0, &unused);
+            const __m512i run_roles = _mm512_mask_mov_epi8(_mm512_set1_epi8(PARSE_ROLE_PREFIX), inherited, _mm512_set1_epi8(PARSE_ROLE_POSTFIX));
+            role = _mm512_mask_mov_epi8(role, followers, run_roles);
+        }
         // A typedef name a rule settles: a label's in a block (after an item or a head, before `:`); a specifier where
         // one may start; else a declarator or an operand, which hides the typedef, flagged.
         const __m512i group_features = _mm512_mask_mov_epi8(outside_features, inside, _mm512_permutexvar_epi8(enclosing_lane, features));
@@ -9784,7 +9458,7 @@ BUSTER_INLINE uint32_t parse_roles_block_avx512(ParseKernels* kernels, uint32_t 
         .whiles = parse_equal8(opener_keyword, PARSE_KIND_WHILE) & closers,
     };
     _mm512_storeu_si512(kernels->roles + block, roles);
-    // The flags from K3 stay, and a block that didn't converge adds none: the rounds after, or the twin, set its own.
+    // The flags from K3 stay. Only the converged round adds the block's flags.
     const __m512i old_flags = _mm512_loadu_si512(kernels->flags + block);
     _mm512_storeu_si512(kernels->flags + block, _mm512_mask_mov_epi8(old_flags, converged ? flags & live_mask : 0, _mm512_set1_epi8(1)));
     *typed_out = typed;
@@ -9823,78 +9497,6 @@ BUSTER_INLINE uint32_t parse_roles_block_avx512(ParseKernels* kernels, uint32_t 
     return converged ? rounds : 0;
 }
 
-// The statement contexts of a block the twin's loop took, from its final roles, as a converged block works them out
-// (parse_roles_block_avx512): parse_statement_context_block's, in AVX-512. A token's group is its opener's lane's role,
-// or the group stacks' at the depth below its own, and a closer's context is its opener's group.
-static ParseStatementContext parse_statement_context_avx512(const ParseKernels* kernels, const ParseRoleCarry* carry, uint32_t block, uint32_t live)
-{
-    const ParseRoleTables* t = &parse_role_tables;
-    const __mmask64 live_mask = live == 64 ? ~(__mmask64)0 : (((__mmask64)1 << live) - 1);
-    const ParseBracketBlock* view = &kernels->bracket_blocks[block / 64];
-    const __m512i enclosing_lane = _mm512_load_si512(view->opener_lanes);
-    const __mmask64 inside = _mm512_cmplt_epu8_mask(enclosing_lane, _mm512_set1_epi8(64));
-    const __m512i window_index = _mm512_add_epi8(_mm512_load_si512(view->relative_depths), _mm512_set1_epi8(63));
-    const int64_t depth_base = (int32_t)kernels->bracket_blocks[block / 64].base_depth;
-    const __m512i roles = _mm512_loadu_si512(kernels->roles + block);
-    const __m512i vk = _mm512_loadu_si512(kernels->vkinds + block);
-    const __m512i vk_previous = _mm512_loadu_si512(kernels->vkinds + block - 1);
-    const __mmask64 closers = _mm512_cmplt_epi8_mask(parse_table8((const uint8_t*)parse_kind_deltas, vk), _mm512_setzero_si512()) & live_mask;
-    const __m512i outside_group = _mm512_permutexvar_epi8(window_index, _mm512_loadu_si512(carry->group_roles + depth_base - 64));
-    const __m512i group = _mm512_mask_mov_epi8(outside_group, inside, _mm512_permutexvar_epi8(enclosing_lane, roles));
-    const __m512i outside_outer = _mm512_permutexvar_epi8(window_index, _mm512_loadu_si512(carry->group_roles + depth_base - 65));
-    const __m512i outer_group = _mm512_mask_mov_epi8(outside_outer, inside, _mm512_permutexvar_epi8(enclosing_lane, group));
-    const __m512i context_group = _mm512_mask_mov_epi8(group, closers, outer_group);
-    const __m512i outside_keyword = _mm512_permutexvar_epi8(window_index, _mm512_loadu_si512(carry->group_keywords + depth_base - 64));
-    const __m512i opener_keyword = _mm512_mask_mov_epi8(outside_keyword, inside, _mm512_permutexvar_epi8(enclosing_lane, vk_previous));
-    const ParseStatementContext result = {
-        .blocks = _mm512_test_epi8_mask(parse_table8(t->group_rules, context_group), _mm512_set1_epi8(BUSTER_PARSE_GROUP_RULE_BLOCK)) & live_mask,
-        .ifs = parse_equal8(opener_keyword, PARSE_KIND_IF) & closers,
-        .whiles = parse_equal8(opener_keyword, PARSE_KIND_WHILE) & closers,
-    };
-    return result;
-}
-
-
-// A block K2's rounds didn't settle, through the twin's loop, from its start: its roles, flags and typed states, its
-// statement contexts, and its openers still open at its end (K1's view has them) onto the group stacks, at their
-// depths, for the later blocks that read them. Returns its typed states as a mask. Out of line, so that this rare path
-// leaves the rounds' code alone.
-__attribute__((noinline)) static uint64_t parse_roles_twin_block(ParseKernels* kernels, uint32_t block, uint32_t live, uint8_t* typed, ParseRoleCarry* carry,
-                                                                  ParseStatementContext* context)
-{
-    for (uint32_t i = block; i < block + live; i += 1)
-    {
-        const bool typed_before = i > 0 && typed[i - 1];
-        bool flag = false;
-        const uint8_t role = parse_role_rule(kernels, i, typed_before, &flag);
-        kernels->roles[i] = role;
-        kernels->flags[i] |= flag;
-        const uint32_t opener = kernels->enclosing[i];
-        if (role == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER && opener != BUSTER_PARSE_NONE && opener >= 2)
-        {
-            typed[i] = typed[opener - 2];
-        }
-        else
-        {
-            typed[i] = parse_role_is_type_specifier(role, kernels->vkinds[i]) || (parse_role_propagates_typed(role) && typed_before);
-        }
-    }
-    const uint64_t result = _mm512_test_epi8_mask(_mm512_loadu_si512(typed + block), _mm512_set1_epi8(1));
-    *context = parse_statement_context_avx512(kernels, carry, block, live);
-    uint64_t openers = kernels->bracket_blocks[block / 64].open;
-    while (openers != 0)
-    {
-        const uint32_t i = block + (uint32_t)__builtin_ctzll(openers);
-        openers &= openers - 1;
-        carry->group_roles[(int32_t)parse_bracket_depth(kernels, i)] = kernels->roles[i];
-        carry->group_typed[(int32_t)parse_bracket_depth(kernels, i)] = i >= 2 ? typed[i - 2] : 0;
-        carry->group_keywords[(int32_t)parse_bracket_depth(kernels, i)] = kernels->vkinds[(int64_t)i - 1];
-    }
-    carry->previous_feature = parse_role_features(kernels->roles[block + live - 1], kernels->vkinds[block + live - 1]);
-    carry->before_feature = live >= 2 ? parse_role_features(kernels->roles[block + live - 2], kernels->vkinds[block + live - 2]) : carry->previous_feature;
-    return result;
-}
-
 // What a block the rounds settled leaves besides its roles: its typed states as bytes, the role of each cast
 // candidate's opener that its closer decided, its statement contexts, and the typed states the next block carries.
 BUSTER_INLINE void parse_roles_settled(ParseKernels* kernels, uint8_t* typed, ParseStatementContext* contexts, ParseRoleCarry* carry, uint32_t block, uint32_t live,
@@ -9921,21 +9523,20 @@ BUSTER_INLINE void parse_roles_settled(ParseKernels* kernels, uint8_t* typed, Pa
     carry->typed = live == 64 ? typed_mask : typed_mask << (64 - live);
 }
 
-// K2's first round on the blocks from `block` on, in order, until one doesn't converge in it (or, with `twin_only`, at
-// once): their roles, typed states (into `typed` as bytes too) and statement contexts. Returns the first block they
-// didn't settle, or count; *typed_left gets the typed states its round left, and *windows_io (the group stacks'
+// K2's first round settles blocks in order until one needs another round. Returns that block or count.
+// *typed_left gets the typed states its round left, and *windows_io (the group stacks'
 // windows for `block`'s depth on entry) that block's windows. The loop calls nothing, and keeps the carry and the
 // windows in copies whose addresses never leave it, so that its constants, the carry and the windows stay in registers
 // from block to block. With one round and no loop around it, what the round reads of the block isn't hoisted ahead of
 // it: a loop of rounds kept it all live across the loop, about 20 vectors and 20 masks a block stored to the stack
 // before the round and loaded back in it.
 static uint32_t parse_roles_rounds_avx512(ParseKernels* kernels, uint32_t count, uint8_t* typed, ParseStatementContext* contexts, uint64_t* rounds,
-                                          const uint8_t* starts, bool twin_only, ParseRoleCarry* carry_io, ParseGroupWindows* windows_io, uint32_t block,
+                                          const uint8_t* starts, ParseRoleCarry* carry_io, ParseGroupWindows* windows_io, uint32_t block,
                                           uint64_t* typed_left)
 {
     ParseRoleCarry carry = *carry_io;
     ParseGroupWindows windows = *windows_io;
-    bool converging = !twin_only;
+    bool converging = true;
     uint64_t typed_mask = 0;
     while (block < count && converging)
     {
@@ -9958,27 +9559,23 @@ static uint32_t parse_roles_rounds_avx512(ParseKernels* kernels, uint32_t count,
 
 
 // A block whose first round didn't settle it: the rounds after it, from the roles that round left in kernels->roles and
-// the typed states it left in *typed_io, as the rounds would go on, with the block's windows (in which, if they settle
-// it, the next block's go). Returns the rounds the block took, the first one's included, or 0 if they didn't settle it
-// either. Out of line, so that the first round's loop has no loop of rounds.
+// the typed states it left in *typed_io. Each token's dynamic inputs come from earlier tokens. A round settles at
+// least one more token until no token reads a changed value. Returns the total rounds, including the first. This is
+// out of line so the first round's loop can keep its state in registers.
 __attribute__((noinline)) static uint32_t parse_roles_block_more_avx512(ParseKernels* kernels, uint32_t block, uint32_t live, ParseRoleCarry* carry, ParseGroupWindows* windows,
                                                                          uint64_t* typed_io, ParseStatementContext* context_out)
 {
     const uint64_t typed_start = *typed_io;
     const uint32_t taken = parse_roles_block_avx512(kernels, block, live, carry, windows, kernels->roles, &typed_start,
-                                                    BUSTER_PARSE_ROLE_ROUNDS - BUSTER_PARSE_ROLE_LOOP_ROUNDS, typed_io, context_out);
-    return taken != 0 ? taken + BUSTER_PARSE_ROLE_LOOP_ROUNDS : 0;
+                                                    0, typed_io, context_out);
+    return taken + BUSTER_PARSE_ROLE_LOOP_ROUNDS;
 }
 
-// K2 in AVX-512: the blocks in order, each in rounds; a block the rounds don't settle runs the twin's loop. Each block's
-// enclosing openers and depths come from K1's view of it (kernels->bracket_blocks). `typed` is a byte per token (the
-// twin's array, which the fallback and the group stacks read), and `groups` holds the stacks of an entry per depth.
-// `contexts` gets each block's statement contexts, which the vector K5 reads. `rounds` (BUSTER_PARSE_ROLE_ROUNDS + 1
-// counters) counts the blocks by the rounds they took, index 0 for those the twin did. In a check, `starts` gives every
-// token the role its rounds start from instead of its kind's guess (else 0), and `twin_only` sends every block to the
-// twin's loop.
+// K2 in AVX-512: settle the blocks in order using their opener lanes and depths from K1. Save typed states as
+// bytes, carry each open group's role and typed state by depth, and record every block's statement contexts for K5.
+// The optional test starts supply roles in place of the ordinary guesses.
 static void parse_roles_starting_avx512(ParseKernels* kernels, uint32_t count, uint8_t* typed, const ParseGroupStacks* groups, ParseStatementContext* contexts,
-                                        uint64_t* rounds, const uint8_t* starts, bool twin_only)
+                                        uint64_t* rounds, const uint8_t* starts)
 {
     ParseRoleCarry carry = {
         .previous_feature = 0,
@@ -10001,25 +9598,14 @@ static void parse_roles_starting_avx512(ParseKernels* kernels, uint32_t count, u
             parse_role_statics_avx512(kernels, block, end);
         }
         uint64_t typed_mask = 0;
-        block = parse_roles_rounds_avx512(kernels, end, typed, contexts, rounds, starts, twin_only, &carry, &windows, block, &typed_mask);
+        block = parse_roles_rounds_avx512(kernels, end, typed, contexts, rounds, starts, &carry, &windows, block, &typed_mask);
         if (block < end)
         {
             const uint32_t live = end - block < 64 ? end - block : 64;
             ParseStatementContext context;
-            const uint32_t taken = twin_only ? 0 : parse_roles_block_more_avx512(kernels, block, live, &carry, &windows, &typed_mask, &context);
-            if (taken != 0)
-            {
-                parse_roles_settled(kernels, typed, contexts, &carry, block, live, typed_mask, context);
-            }
-            else
-            {
-                // The twin writes the group stacks a token at a time: the next block's windows come from them.
-                typed_mask = parse_roles_twin_block(kernels, block, live, typed, &carry, &context);
-                contexts[block / 64] = context;
-                carry.typed = live == 64 ? typed_mask : typed_mask << (64 - live);
-                windows = parse_group_windows_load(&carry, block + 64 < count ? kernels->bracket_blocks[block / 64 + 1].base_depth : 0);
-            }
-            rounds[taken] += 1;
+            const uint32_t taken = parse_roles_block_more_avx512(kernels, block, live, &carry, &windows, &typed_mask, &context);
+            parse_roles_settled(kernels, typed, contexts, &carry, block, live, typed_mask, context);
+            rounds[taken < BUSTER_PARSE_ROLE_ROUNDS ? taken : BUSTER_PARSE_ROLE_ROUNDS] += 1;
             block += 64;
         }
     }
@@ -10027,7 +9613,7 @@ static void parse_roles_starting_avx512(ParseKernels* kernels, uint32_t count, u
 
 static void parse_roles_avx512(ParseKernels* kernels, uint32_t count, uint8_t* typed, const ParseGroupStacks* groups, ParseStatementContext* contexts, uint64_t* rounds)
 {
-    parse_roles_starting_avx512(kernels, count, typed, groups, contexts, rounds, 0, false);
+    parse_roles_starting_avx512(kernels, count, typed, groups, contexts, rounds, 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
