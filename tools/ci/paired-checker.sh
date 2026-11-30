@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Collect one bounded #509 session under the existing job lock. The hosted
-# record job evaluates the sealed resource, including partial captures.
+# Collect one indivisible #509 session under the existing job lock. Every
+# resumed attempt starts complete warmups and main/head/main-again observations.
+# The campaign supervisor reaps descendants before this job releases its lock.
 set -euo pipefail
 plan=tools/performance/plans/checker-sqlite.json
 out="${RUNNER_TEMP:?}/paired-checker"
@@ -59,3 +60,13 @@ timeout --kill-after=5s 90s taskset -c 2 ./build/compiler time-runs --runs "$rou
 jq --arg status "$status" --arg sha "$(hash < "$out/observations.txt")" --arg bytes "$(stat -c %s "$out/observations.txt")" \
    '.status=$status | .resources=[{id:"observations",format:"time-runs-v2",path:"observations.txt",sha256:$sha,bytes:$bytes}]' "$manifest" > "$manifest.tmp"
 mv "$manifest.tmp" "$manifest"
+# Keep the acquisition's exact identities and raw observations bound to the
+# campaign's sealed case log, including a partial outcome. The hosted transfer
+# verifies these digests before publishing the resource to the paired reader.
+printf 'BUSTER_PAIRED_RESOURCE %s %s\n' "$(hash < "$manifest")" "$(hash < "$out/observations.txt")"
+test "$status" = complete
+# Completion is distinct from a favorable effect: the reader exits zero for
+# a complete regression or inconclusive result, and nonzero for invalid or
+# incomplete rows. A failed control never produces a passing comparison.
+"${BUSTER_PAIRED_READER:?}" report "$plan" "$manifest" > "$out/acquisition.json"
+cat "$out/acquisition.json"

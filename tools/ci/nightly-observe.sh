@@ -249,7 +249,7 @@ run_facts()
 
 load_attempts()
 {
-    local run=$1 latest sha attempt run_started jobs_status job_id native_started native_finished record_status published count id
+    local run=$1 latest sha attempt run_started jobs_status jobs_file job_id native_started native_finished record_status published count id prior
     if ! read_api "run-$run" "repos/$repository/actions/runs/$run" json; then return; fi
     if ! valid_runs "$output/raw/run-$run.json" false ||
        ! jq -e --argjson run "$run" '.id == $run and (.display_title | startswith("Nightly snapshot ")) and .head_branch == ("nightly/" + .head_sha)' "$output/raw/run-$run.json" > /dev/null; then
@@ -280,20 +280,7 @@ load_attempts()
             jobs_status=unavailable
             unavailable "jobs-$run-$attempt" 'Jobs do not belong to the exact run attempt.'
         fi
-        jq -r --arg run "$run" '.jobs[] | ["job", $run, .status, (.conclusion // "-"), .name] | @tsv' "$output/raw/jobs-$run-$attempt.json" >> "$output/attempts/$run-$attempt.tsv"
-        job_id=0
-        native_started=0
-        native_finished=0
-        count=$(jq '[.jobs[] | select(.name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)")] | length' "$output/raw/jobs-$run-$attempt.json")
-        if [[ "$count" -eq 1 ]]; then
-            if ! read -r job_id native_started native_finished < <(jq -er '.jobs[] | select(.name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)") | [.id, (if .started_at == null then 0 else (.started_at | fromdateiso8601) end), (if .completed_at == null then 0 else (.completed_at | fromdateiso8601) end)] | @tsv' "$output/raw/jobs-$run-$attempt.json"); then
-                jobs_status=unavailable
-                unavailable "jobs-$run-$attempt" 'Native job timestamps are invalid.'
-            fi
-        elif [[ "$count" -gt 1 ]]; then
-            jobs_status=unavailable
-            unavailable "jobs-$run-$attempt" 'More than one native job in an attempt.'
-        fi
+        if [[ "$jobs_status" == complete ]]; then : > "$output/raw/jobs-$run-$attempt.valid"; fi
         record_status=missing
         published=0
         if [[ "$artifacts_status" == unavailable ]]; then
@@ -315,6 +302,53 @@ load_attempts()
             elif jq -e --arg name "coverage-record-$attempt" '.artifacts | any(.[]; .name == $name and .expired == true)' "$output/raw/records-$run.json" > /dev/null; then
                 record_status=expired
             fi
+        fi
+        jobs_file="$output/raw/jobs-$run-$attempt.json"
+        # Rerun-failed-jobs preserves completed jobs and their outputs. Only the v2 campaign protocol may use that
+        # inheritance: read each exact attempt independently, then keep every job at its latest numeric attempt.
+        # Ties remain duplicates and later failures replace earlier passes. C validates the complete record and
+        # the exact native inventory before granting any credit; historical single-job records never take this path.
+        if [[ "$attempt" -gt 1 && "$record_status" == present ]] &&
+           grep -Fx $'format\tbuster-coverage-record-2' "$output/records/$run-$attempt.tsv" > /dev/null &&
+           grep -Fx $'hardware_protocol\tcampaign' "$output/records/$run-$attempt.tsv" > /dev/null; then
+            : > "$output/raw/jobs-$run-$attempt-inherited.jsonl"
+            for (( prior=1; prior<=attempt; prior+=1 )); do
+                if [[ ! -f "$output/raw/jobs-$run-$prior.valid" ]]; then
+                    jobs_status=unavailable
+                    unavailable "jobs-$run-$attempt" 'A campaign rerun lacks independently validated earlier-attempt jobs.'
+                else
+                    cat "$output/raw/jobs-$run-$prior.jsonl" >> "$output/raw/jobs-$run-$attempt-inherited.jsonl"
+                fi
+            done
+            jobs_file="$output/raw/jobs-$run-$attempt-effective.json"
+            jq -s '{jobs: (group_by(.name) | [.[] | (map(.run_attempt) | max) as $latest | .[] | select(.run_attempt == $latest)])}' \
+                "$output/raw/jobs-$run-$attempt-inherited.jsonl" > "$jobs_file"
+        fi
+        jq -r --arg run "$run" '.jobs[] | ["job", $run, .status, (.conclusion // "-"), .name] | @tsv' "$jobs_file" >> "$output/attempts/$run-$attempt.tsv"
+        job_id=0
+        native_started=0
+        native_finished=0
+        count=$(jq '[.jobs[] | select(.name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)")] | length' "$jobs_file")
+        if [[ "$count" -eq 1 ]]; then
+            # A campaign's named aggregate is hosted. Bound actual hardware from the first preparation/block start
+            # through the last block completion; publication may use its separate grace after hardware has yielded.
+            if ! read -r job_id native_started native_finished < <(jq -er '
+                def epoch: if . == null then 0 else fromdateiso8601 end;
+                [.jobs[] | select(.name == "Prepare native campaign on Benchpress (Ryzen 7 9700X)" or (.name | startswith("Native measurement block (")))] as $native |
+                if ($native | length) != 0 then
+                    [($native | sort_by(.started_at | epoch) | .[0].id),
+                     ($native | map(.started_at | epoch) | min),
+                     ($native | map(.completed_at | epoch) | max)]
+                else
+                    .jobs[] | select(.name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)") |
+                    [.id, (.started_at | epoch), (.completed_at | epoch)]
+                end | @tsv' "$jobs_file"); then
+                jobs_status=unavailable
+                unavailable "jobs-$run-$attempt" 'Native job timestamps are invalid.'
+            fi
+        elif [[ "$count" -gt 1 ]]; then
+            jobs_status=unavailable
+            unavailable "jobs-$run-$attempt" 'More than one native job in an attempt.'
         fi
         printf 'attempt\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$attempt" "$run_started" "$job_id" "$native_started" "$native_finished" "$jobs_status" "$record_status" "$published" "$worker_start" "$worker_end" >> "$output/observations.tsv"
     done

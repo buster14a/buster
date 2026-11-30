@@ -77,11 +77,14 @@
 #define BUSTER_NIGHTLY_REPOSITORY 1421805693u
 #define BUSTER_NIGHTLY_WORKFLOW ".github/workflows/9700x.yml"
 #define BUSTER_NIGHTLY_HARDWARE_JOB "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)"
+#define BUSTER_NIGHTLY_PREPARE_JOB "Prepare native campaign on Benchpress (Ryzen 7 9700X)"
+#define BUSTER_NIGHTLY_BLOCK_PREFIX "Native measurement block ("
 // The required aggregate (9700x.yml's `qualification`), which passes a merge-queue candidate after its coverage check.
 #define BUSTER_NIGHTLY_AGGREGATE_JOB "Integration qualification"
 // Its name until #1430 renamed it, which earlier runs' jobs carry (and an alias job's, during the move).
 #define BUSTER_NIGHTLY_AGGREGATE_JOB_BEFORE "Build and execute on Ryzen 7 9700X"
-#define BUSTER_NIGHTLY_RECORD_FORMAT "buster-coverage-record-1"
+#define BUSTER_NIGHTLY_RECORD_FORMAT "buster-coverage-record-2"
+#define BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE "buster-coverage-record-1"
 #define BUSTER_NIGHTLY_LEDGER_FORMAT "# buster-nightly-ledger 1"
 // The window, in Europe/Madrid local time: hardware work starts at or after 02:00 and ends by 08:00 (the owner's choice
 // on 2026-11-05, widened from 04:00-07:00). Spain changes its clocks at 02:00 local time, so the window opens at the
@@ -831,6 +834,71 @@ static const NightlyJob* nightly_find_job(const NightlyFacts* facts, uint64_t ru
     return found;
 }
 
+// The v2 worker's declared block set. Historical v1 workers retain their single-job evidence. The inventory and
+// selector fixtures pin these names: a hosted summary alone, a skipped member, or an unexpected member is no proof.
+static const char* const nightly_campaign_blocks[] = {
+    "machine",
+    "object",
+    "frontend",
+    "paired",
+    "checker-compare",
+    "compiler",
+    "backend",
+    "programs",
+    "vectors",
+    "helpers",
+};
+
+static bool nightly_campaign_job(const char* name)
+{
+    return strcmp(name, BUSTER_NIGHTLY_PREPARE_JOB) == 0 || strncmp(name, BUSTER_NIGHTLY_BLOCK_PREFIX, sizeof(BUSTER_NIGHTLY_BLOCK_PREFIX) - 1) == 0;
+}
+
+static bool nightly_campaign_present(const NightlyFacts* facts, uint64_t run, bool ran)
+{
+    bool present = false;
+    for (uint32_t i = 0; i < facts->job_count; i += 1)
+    {
+        const NightlyJob* job = &facts->jobs[i];
+        const bool executed = job->completed && job->conclusion != NIGHTLY_CONCLUSION_SKIPPED;
+        present |= job->run == run && nightly_campaign_job(job->name) && (!ran || executed);
+    }
+    return present;
+}
+
+static bool nightly_campaign_complete(const NightlyFacts* facts, uint64_t run)
+{
+    const NightlyJob* prepare = nightly_find_job(facts, run, BUSTER_NIGHTLY_PREPARE_JOB);
+    const NightlyJob* aggregate = nightly_find_job(facts, run, BUSTER_NIGHTLY_HARDWARE_JOB);
+    bool valid = prepare != NULL && prepare->completed && prepare->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
+    valid = valid && aggregate != NULL && aggregate->completed && aggregate->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
+    uint32_t seen[BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks)] = { 0 };
+    for (uint32_t i = 0; i < facts->job_count; i += 1)
+    {
+        const NightlyJob* job = &facts->jobs[i];
+        if (job->run == run && strncmp(job->name, BUSTER_NIGHTLY_BLOCK_PREFIX, sizeof(BUSTER_NIGHTLY_BLOCK_PREFIX) - 1) == 0)
+        {
+            bool known = false;
+            for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); j += 1)
+            {
+                char name[128];
+                snprintf(name, sizeof(name), "%s%s)", BUSTER_NIGHTLY_BLOCK_PREFIX, nightly_campaign_blocks[j]);
+                if (strcmp(job->name, name) == 0)
+                {
+                    seen[j] += 1;
+                    known = true;
+                }
+            }
+            valid = valid && known && job->completed && job->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
+        }
+    }
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); i += 1)
+    {
+        valid = valid && seen[i] == 1;
+    }
+    return valid;
+}
+
 // A job's own name: a called workflow's job is named `CALLER / JOB` (each hosted row is hosted-correctness.yml, #2032),
 // and its own is the part after the last ` / `.
 static const char* nightly_job_own_name(const char* name)
@@ -1343,6 +1411,8 @@ enum NightlyField
     NIGHTLY_FIELD_OVERRIDE,
     NIGHTLY_FIELD_COVERAGE,
     NIGHTLY_FIELD_OUTCOME,
+    // Appended in version 2. Version 1 is the original single hardware job, never a partial campaign.
+    NIGHTLY_FIELD_HARDWARE_PROTOCOL,
     NIGHTLY_FIELD_COUNT
 };
 
@@ -1393,6 +1463,7 @@ static const NightlyKey nightly_record_keys[NIGHTLY_FIELD_COUNT] = {
     { "override", NIGHTLY_KIND_TEXT, NULL },
     { "coverage", NIGHTLY_KIND_ENUM, "targeted plain full none" },
     { "outcome", NIGHTLY_KIND_ENUM, "complete not-required deferred pending blocked-hosted blocked-native failed interrupted rejected" },
+    { "hardware_protocol", NIGHTLY_KIND_ENUM, "single campaign" },
 };
 
 typedef struct NightlyRecord NightlyRecord;
@@ -1489,7 +1560,7 @@ static bool nightly_valid_value(const NightlyKey* key, const char* value)
     switch (key->kind)
     {
     case NIGHTLY_KIND_FORMAT:
-        valid = strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT) == 0;
+        valid = strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT) == 0 || strcmp(value, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE) == 0;
         break;
     case NIGHTLY_KIND_REPOSITORY:
         valid = nightly_number(value, UINT64_MAX, &number) && number == BUSTER_NIGHTLY_REPOSITORY;
@@ -1548,12 +1619,18 @@ static bool nightly_record_parse(NightlyText text, NightlyRecord* record)
             field += 1;
         }
     }
-    return valid && field == NIGHTLY_FIELD_COUNT;
+    const bool legacy = valid && field == NIGHTLY_FIELD_HARDWARE_PROTOCOL && nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE);
+    if (legacy)
+    {
+        nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
+    }
+    return valid && (legacy || (field == NIGHTLY_FIELD_COUNT && nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT)));
 }
 
 static void nightly_record_write(FILE* output, const NightlyRecord* record)
 {
-    for (uint32_t i = 0; i < NIGHTLY_FIELD_COUNT; i += 1)
+    const uint32_t count = nightly_is(record, NIGHTLY_FIELD_FORMAT, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE) ? NIGHTLY_FIELD_HARDWARE_PROTOCOL : NIGHTLY_FIELD_COUNT;
+    for (uint32_t i = 0; i < count; i += 1)
     {
         fprintf(output, "%s\t%s\n", nightly_record_keys[i].name, record->values[i]);
     }
@@ -1656,6 +1733,10 @@ static void nightly_record_from_environment(NightlyRecord* record)
         else if (i == NIGHTLY_FIELD_PURPOSE)
         {
             value = purpose;
+        }
+        else if (i == NIGHTLY_FIELD_HARDWARE_PROTOCOL && (value == NULL || value[0] == 0))
+        {
+            value = "single";
         }
         else if (i == NIGHTLY_FIELD_OVERRIDE && value != NULL && value[0] != 0)
         {
@@ -1875,8 +1956,11 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
     };
     nightly_copy(row.commit, sizeof(row.commit), run->head);
     const NightlyJob* hardware = nightly_find_job(facts, run->id, BUSTER_NIGHTLY_HARDWARE_JOB);
-    const bool hardware_ran = hardware != NULL && hardware->completed && hardware->conclusion != NIGHTLY_CONCLUSION_SKIPPED;
-    const bool hardware_success = hardware != NULL && hardware->completed && hardware->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
+    const bool campaign = record != NULL && nightly_is(record, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign");
+    const bool campaign_present = nightly_campaign_present(facts, run->id, false);
+    const bool hardware_ran = campaign || campaign_present ? nightly_campaign_present(facts, run->id, true) : hardware != NULL && hardware->completed && hardware->conclusion != NIGHTLY_CONCLUSION_SKIPPED;
+    const bool summary_success = hardware != NULL && hardware->completed && hardware->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
+    const bool hardware_success = summary_success && (campaign ? nightly_campaign_complete(facts, run->id) : !campaign_present);
     const NightlyJob* renamed = nightly_find_job(facts, run->id, BUSTER_NIGHTLY_AGGREGATE_JOB);
     const NightlyJob* aggregate = renamed != NULL ? renamed : nightly_find_job(facts, run->id, BUSTER_NIGHTLY_AGGREGATE_JOB_BEFORE);
     const bool aggregate_success = aggregate != NULL && aggregate->completed && aggregate->conclusion == NIGHTLY_CONCLUSION_SUCCESS;
@@ -1926,11 +2010,11 @@ static NightlyRow nightly_harvest_row(const NightlyFacts* facts, const NightlyRu
             const bool hosted = strncmp(job->name, "Tests on ", 9) == 0 || strncmp(own, "Tests on ", 9) == 0 || strncmp(job->name, "libFuzzer ", 10) == 0;
             hosted_failed |= job->run == run->id && hosted && job->completed && (job->conclusion == NIGHTLY_CONCLUSION_FAILURE || job->conclusion == NIGHTLY_CONCLUSION_TIMED_OUT);
         }
-        const bool trusted = !run->nightly && !queue && hardware_success;
+        const bool trusted = !run->nightly && !queue && !campaign_present && hardware_success;
         // A candidate passes by the aggregate's success alone, which checked its coverage job by job (a vector draw's
         // candidate may fail where its item passed elsewhere); one the aggregate didn't pass is no pass.
         const NightlyOutcome otherwise = queue && !aggregate_success ? NIGHTLY_OUTCOME_INTERRUPTED : NIGHTLY_OUTCOME_DEFERRED;
-        row.outcome = trusted ? NIGHTLY_OUTCOME_COMPLETE : queue && aggregate_success ? NIGHTLY_OUTCOME_DEFERRED : hardware_ran ? NIGHTLY_OUTCOME_FAILED : run->conclusion == NIGHTLY_CONCLUSION_CANCELLED ? NIGHTLY_OUTCOME_INTERRUPTED : hosted_failed ? NIGHTLY_OUTCOME_BLOCKED_HOSTED : otherwise;
+        row.outcome = trusted ? NIGHTLY_OUTCOME_COMPLETE : queue && aggregate_success ? NIGHTLY_OUTCOME_DEFERRED : campaign_present ? NIGHTLY_OUTCOME_INTERRUPTED : hardware_ran ? NIGHTLY_OUTCOME_FAILED : run->conclusion == NIGHTLY_CONCLUSION_CANCELLED ? NIGHTLY_OUTCOME_INTERRUPTED : hosted_failed ? NIGHTLY_OUTCOME_BLOCKED_HOSTED : otherwise;
     }
     return row;
 }
@@ -3543,6 +3627,7 @@ static void nightly_test_record(NightlyRecord* record, uint64_t run, const char*
         [NIGHTLY_FIELD_OVERRIDE] = "-",
         [NIGHTLY_FIELD_COVERAGE] = "targeted",
         [NIGHTLY_FIELD_OUTCOME] = "complete",
+        [NIGHTLY_FIELD_HARDWARE_PROTOCOL] = "single",
     };
     for (uint32_t i = 0; i < NIGHTLY_FIELD_COUNT; i += 1)
     {
@@ -3578,6 +3663,9 @@ static void nightly_test_records(NightlyTest* test)
     nightly_test_sha(3, c);
     nightly_test_record(record, 5, "pull_request", "pr", a, b, c, a);
     nightly_expect(test, nightly_test_reparse(record, parsed) && memcmp(record, parsed, sizeof(*record)) == 0, "a record round-trips");
+    nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT_BEFORE);
+    nightly_expect(test, nightly_test_reparse(record, parsed) && nightly_is(parsed, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "single"), "historical v1 records remain single-job evidence");
+    nightly_copy(record->values[NIGHTLY_FIELD_FORMAT], BUSTER_NIGHTLY_VALUE, BUSTER_NIGHTLY_RECORD_FORMAT);
     // Each key with a value of another kind is refused.
     static const char* const bad[] = { "x", "0", "-", "zz", "all,", ",,", "a b", "\x01" };
     uint32_t refused = 0;
@@ -3846,6 +3934,63 @@ static void nightly_test_ledger(NightlyTest* test)
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_INTERRUPTED, "a cancelled run was interrupted");
     row = nightly_harvest_row(&facts, &facts.runs[2], NULL);
     nightly_expect(test, row.outcome == NIGHTLY_OUTCOME_DEFERRED, "a run whose 9700X job didn't run, with nothing failed, deferred");
+    nightly_facts_free(&facts);
+    free(record);
+    free(buffer);
+}
+
+static void nightly_test_campaign(NightlyTest* test)
+{
+    char source[41];
+    char tree[41];
+    nightly_test_sha(1, source);
+    nightly_test_sha(2, tree);
+    NightlyBuffer* buffer = nightly_allocate(1, sizeof(NightlyBuffer));
+    nightly_test_run(buffer, 90, "workflow_dispatch", "completed", "success", source, 1, 2, "full campaign");
+    nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_HARDWARE_JOB);
+    nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s\n", BUSTER_NIGHTLY_PREPARE_JOB);
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(nightly_campaign_blocks); i += 1)
+    {
+        nightly_append(buffer, "job\t90\tcompleted\tsuccess\t%s%s)\n", BUSTER_NIGHTLY_BLOCK_PREFIX, nightly_campaign_blocks[i]);
+    }
+    NightlyFacts facts = nightly_facts_new();
+    nightly_expect(test, nightly_facts_parse(&facts, nightly_buffer_text(buffer)), "campaign job facts parse");
+    NightlyRecord* record = nightly_allocate(1, sizeof(NightlyRecord));
+    nightly_test_record(record, 90, "workflow_dispatch", "full", source, tree, tree, "-");
+    nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
+    nightly_expect(test, nightly_campaign_complete(&facts, 90), "every declared block and preparation completed");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome == NIGHTLY_OUTCOME_COMPLETE, "a complete campaign can credit its state");
+    const uint32_t count = facts.job_count;
+    const NightlyConclusion outcomes[] = { NIGHTLY_CONCLUSION_FAILURE, NIGHTLY_CONCLUSION_CANCELLED, NIGHTLY_CONCLUSION_TIMED_OUT, NIGHTLY_CONCLUSION_SKIPPED };
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        for (uint32_t j = 0; j < BUSTER_NIGHTLY_COUNT(outcomes); j += 1)
+        {
+            facts.jobs[i].conclusion = outcomes[j];
+            nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome != NIGHTLY_OUTCOME_COMPLETE, "each unsuccessful campaign job independently prevents coverage");
+        }
+        facts.jobs[i].conclusion = NIGHTLY_CONCLUSION_SUCCESS;
+        facts.jobs[i].completed = false;
+        nightly_expect(test, !nightly_campaign_complete(&facts, 90), "an unfinished block is not complete");
+        facts.jobs[i].completed = true;
+    }
+    facts.job_count = count - 1;
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome != NIGHTLY_OUTCOME_COMPLETE, "a missing matrix member cannot hide behind a successful summary");
+    facts.job_count = count;
+    facts.jobs[count] = facts.jobs[count - 1];
+    facts.job_count += 1;
+    nightly_expect(test, !nightly_campaign_complete(&facts, 90), "a duplicate block is not counted twice");
+    nightly_copy(facts.jobs[count].name, sizeof(facts.jobs[count].name), BUSTER_NIGHTLY_BLOCK_PREFIX "undeclared)");
+    nightly_expect(test, !nightly_campaign_complete(&facts, 90), "an undeclared block is not silently admitted");
+    facts.job_count = count;
+    nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "single");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], record).outcome != NIGHTLY_OUTCOME_COMPLETE, "campaign jobs cannot masquerade as historical single-job evidence");
+    nightly_expect(test, nightly_harvest_row(&facts, &facts.runs[0], NULL).outcome == NIGHTLY_OUTCOME_INTERRUPTED, "missing campaign record leaves incomplete coverage");
+    nightly_copy(record->values[NIGHTLY_FIELD_HARDWARE_PROTOCOL], BUSTER_NIGHTLY_VALUE, "campaign");
+    nightly_copy(record->values[NIGHTLY_FIELD_BENCHMARK_RESULT], BUSTER_NIGHTLY_VALUE, "failure");
+    nightly_copy(record->values[NIGHTLY_FIELD_WINDOW], BUSTER_NIGHTLY_VALUE, "closed");
+    nightly_copy(record->values[NIGHTLY_FIELD_OUTCOME], BUSTER_NIGHTLY_VALUE, "deferred");
+    nightly_expect(test, nightly_record_outcome(record) == NIGHTLY_OUTCOME_DEFERRED && nightly_harvest_row(&facts, &facts.runs[0], record).outcome == NIGHTLY_OUTCOME_DEFERRED, "a campaign whose next block no longer fits stays deferred");
     nightly_facts_free(&facts);
     free(record);
     free(buffer);
@@ -4728,35 +4873,39 @@ static void nightly_test_workflow(NightlyTest* test, const char* root)
         fclose(file);
     }
     NightlyText text = found ? nightly_read(path) : (NightlyText){ 0 };
-    const char* job = found ? strstr(text.data, "\n  benchmarks:\n") : NULL;
-    const char* end = job != NULL ? strstr(job + 1, "\n  policy:\n") : NULL;
-    const char* verify_end = NULL;
-    const char* verify = nightly_step(job, "      - name: Verify benchmark host\n", &verify_end);
-    const char* window = job != NULL ? strstr(job, "      - name: Admit nightly work inside the Europe/Madrid window, holding the lock\n") : NULL;
-    const char* identity_end = NULL;
-    const char* identity = nightly_step(job, "      - name: Record the host identity\n", &identity_end);
-    const char* checkout = job != NULL ? strstr(job, "      - name: Check out triggering commit\n") : NULL;
-    const char* stage = job != NULL ? strstr(job, "      - name: Stage official Clang 23.1.4 in the private runner cache\n") : NULL;
-    const char* first = job != NULL ? strstr(job, "      - name: ") : NULL;
-    const char* after_verify = verify != NULL ? strstr(verify + 8, "\n      - name: ") : NULL;
-    nightly_expect(test, end != NULL && first == verify && after_verify != NULL && after_verify + 1 == window && window < identity && identity < checkout && identity < stage && stage < end, "the 9700X job checks the window right after the host, before the host identity and any setup");
-    // The host's own check, before the window, does none of the identity's work.
-    bool light = verify != NULL;
-    const char* const heavy[] = { "pacman", "sha256sum", "xargs", "ldd", "gcc", "kernel=" };
-    for (size_t i = 0; light && i < sizeof(heavy) / sizeof(heavy[0]); i += 1)
+    const char* const jobs[] = { "\n  benchmark-prepare:\n", "\n  benchmark-blocks:\n" };
+    for (uint32_t index = 0; index < BUSTER_NIGHTLY_COUNT(jobs); index += 1)
     {
-        const char* at = strstr(verify, heavy[i]);
-        light = at == NULL || at >= verify_end;
+        const char* job = found ? strstr(text.data, jobs[index]) : NULL;
+        const char* end = job != NULL ? strstr(job + 1, index == 0 ? "\n  benchmark-blocks:\n" : "\n  benchmarks:\n") : NULL;
+        const char* verify_end = NULL;
+        const char* verify = nightly_step(job, "      - name: Verify benchmark host\n", &verify_end);
+        const char* window = job != NULL ? strstr(job, "      - name: Admit nightly work inside the Europe/Madrid window, holding the lock\n") : NULL;
+        const char* identity_end = NULL;
+        const char* identity = nightly_step(job, "      - name: Record the host identity\n", &identity_end);
+        const char* checkout = job != NULL ? strstr(job, index == 0 ? "      - name: Check out triggering commit\n" : "      - name: Check out the campaign controller\n") : NULL;
+        const char* stage = job != NULL ? strstr(job, index == 0 ? "      - name: Stage official Clang 23.1.4 in the private runner cache\n" : "      - name: Stage the pinned toolchain from its verified cache\n") : NULL;
+        const char* first = job != NULL ? strstr(job, "      - name: ") : NULL;
+        const char* after_verify = verify != NULL ? strstr(verify + 8, "\n      - name: ") : NULL;
+        nightly_expect(test, end != NULL && verify != NULL && identity != NULL && checkout != NULL && stage != NULL && first == verify && after_verify != NULL && after_verify + 1 == window && window < identity && identity < checkout && identity < stage && stage < end, "each 9700X preparation/block job checks the window right after the host, before the host identity and any setup");
+        // The host's own check, before the window, does none of the identity's work.
+        bool light = verify != NULL;
+        const char* const heavy[] = { "pacman", "sha256sum", "xargs", "ldd", "gcc", "kernel=" };
+        for (size_t i = 0; light && i < sizeof(heavy) / sizeof(heavy[0]); i += 1)
+        {
+            const char* at = strstr(verify, heavy[i]);
+            light = at == NULL || at >= verify_end;
+        }
+        nightly_expect(test, light, "the host check before the window queries no package and hashes nothing");
+        // The window step reads no checked-out file: it compares the evidence job's epochs with the clock.
+        const char* window_end = window != NULL ? strstr(window + 8, "\n      - name: ") : NULL;
+        bool reads_checkout = window == NULL || window_end == NULL;
+        for (const char* at = window; !reads_checkout && at != NULL && at < window_end; at = strstr(at + 1, "tools/"))
+        {
+            reads_checkout = at != window && at < window_end;
+        }
+        nightly_expect(test, !reads_checkout, "the window step needs nothing checked out");
     }
-    nightly_expect(test, light, "the host check before the window queries no package and hashes nothing");
-    // The window step reads no checked-out file: it compares the evidence job's epochs with the clock.
-    const char* window_end = window != NULL ? strstr(window + 8, "\n      - name: ") : NULL;
-    bool reads_checkout = window == NULL || window_end == NULL;
-    for (const char* at = window; !reads_checkout && at != NULL && at < window_end; at = strstr(at + 1, "tools/"))
-    {
-        reads_checkout = at != window && at < window_end;
-    }
-    nightly_expect(test, !reads_checkout, "the window step needs nothing checked out");
     // Pull requests run no native correctness (#1272), so no push reuses a pull request's native run: no job but the
     // 9700X job itself takes the host.
     nightly_expect(test, found && strstr(text.data, "\n  host-identity:\n") == NULL, "no host-identity job confirms a pull request's host for a push");
@@ -5097,6 +5246,7 @@ static int nightly_self_test(const char* root)
     nightly_test_facts(&test);
     nightly_test_records(&test);
     nightly_test_ledger(&test);
+    nightly_test_campaign(&test);
     nightly_test_queue(&test);
     nightly_test_states(&test);
     nightly_test_plan(&test);

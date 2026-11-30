@@ -1028,6 +1028,14 @@ repository's retired `docs/measurements` path.
 
 ## Requested and nightly paired checker reports
 
+Native campaigns now use the [bounded, resumable block protocol](../ci-campaigns.md)
+(#2036). Its guide documents the `campaign` C command, fixed 77-case inventory,
+immutable preparation, budgets, cancellation, artifacts and offline replay.
+The hardware preparation runs native correctness once; separate measurement
+jobs release the existing runner-hook lock between complete blocks. The
+optional `campaign_request` dispatch input resumes an unchanged request.
+Failed-job reruns retain accepted blocks and their original observations.
+
 A trusted author can request a SQLite checker comparison by dispatching
 `9700x.yml` on the PR branch with purpose `full` and `paired_base` set to a
 full commit SHA from protected main. The dispatch measures its resolved head

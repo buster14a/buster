@@ -708,18 +708,6 @@ changed=$(identity)
 # The 9700X job's steps from its first to the host identity's, run in order as the runner does (each in the workflow's
 # shell, the job ending at the first that fails): with the window closed when the job took the lock, it refuses
 # before any package query or hash; open, it records the identity after the window's check.
-sequence="$work/sequence"
-mkdir -p "$sequence/bin"
-awk -v out="$sequence" '/^  benchmarks:$/ { job = 1; next } job && /^  [a-z]/ { exit }
-    job && /^      - name: / { body = 0; if ($0 ~ /Use the runner.s private cache/) exit; steps += 1; file = sprintf("%s/step-%02d.sh", out, steps) }
-    job && steps && /^        run: \|$/ { body = 1; next }
-    job && body && /^          / { line = $0; sub(/^          /, "", line); print line > file; next }
-    job && body && /^$/ { print "" > file }' "$root/.github/workflows/9700x.yml"
-test "$(find "$sequence" -name 'step-*.sh' | wc -l)" -eq 3 || fail 'the 9700X job starts with the host check, the window and the host identity'
-for tool in pacman sha256sum; do
-    printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "%s/work.log"\nPATH="%s" exec %s "$@"\n' "$tool" "$sequence" "$work/identity-bin:$PATH" "$tool" > "$sequence/bin/$tool"
-done
-chmod +x "$sequence/bin"/*
 sequence_case()
 {
     : > "$GITHUB_OUTPUT"
@@ -727,18 +715,34 @@ sequence_case()
     local step
     for step in "$sequence"/step-*.sh; do
         sed "s#/proc/cpuinfo#$work/cpuinfo#" "$step" > "$sequence/current.sh"
-        FAKE_NOW=$1 WINDOW_START=$start_epoch WINDOW_DEADLINE=$deadline_epoch WINDOW_OVERRIDE=false BOUND=25 \
+        FAKE_NOW=$1 WINDOW_START=$start_epoch WINDOW_DEADLINE=$deadline_epoch WINDOW_OVERRIDE=false BOUND=$hardware_bound JOB_MINUTES=$((hardware_bound - 5)) \
             PATH="$sequence/bin:$work/clock:$work/identity-bin:$PATH" bash -eo pipefail "$sequence/current.sh" > /dev/null 2>&1 || return 0
     done
 }
-sequence_case $((deadline_epoch + 600))
-expect_line "$GITHUB_OUTPUT" 'window=closed' 'a job that took the lock after 08:00 refuses'
-test ! -s "$sequence/work.log" || { cat "$sequence/work.log" >&2; fail 'and queries no package and hashes nothing first'; }
-expect_no_match "$GITHUB_OUTPUT" '^host=' 'nor records an identity'
-sequence_case $((start_epoch + 600))
-expect_line "$GITHUB_OUTPUT" 'window=open' 'a job inside the window is admitted'
-expect_line "$GITHUB_OUTPUT" "host=$changed" 'and records the host identity after the window'"'"'s check'
-expect_match "$sequence/work.log" '^pacman -Q' 'by the package queries'
+for hardware_job in benchmark-prepare benchmark-blocks; do
+    sequence="$work/sequence-$hardware_job"
+    mkdir -p "$sequence/bin"
+    hardware_bound=25
+    [[ "$hardware_job" != benchmark-blocks ]] || hardware_bound=14
+    awk -v out="$sequence" -v key="  $hardware_job:" '$0 == key { job = 1; next } job && /^  [a-z]/ { exit }
+        job && /^      - name: / { body = 0; steps += 1; if (steps > 3) exit; file = sprintf("%s/step-%02d.sh", out, steps) }
+        job && steps && /^        run: \|$/ { body = 1; next }
+        job && body && /^          / { line = $0; sub(/^          /, "", line); print line > file; next }
+        job && body && /^$/ { print "" > file }' "$root/.github/workflows/9700x.yml"
+    test "$(find "$sequence" -name 'step-*.sh' | wc -l)" -eq 3 || fail "$hardware_job starts with the host check, the window and the host identity"
+    for tool in pacman sha256sum; do
+        printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "%s/work.log"\nPATH="%s" exec %s "$@"\n' "$tool" "$sequence" "$work/identity-bin:$PATH" "$tool" > "$sequence/bin/$tool"
+    done
+    chmod +x "$sequence/bin"/*
+    sequence_case $((deadline_epoch + 600))
+    expect_line "$GITHUB_OUTPUT" 'window=closed' 'a job that took the lock after 08:00 refuses'
+    test ! -s "$sequence/work.log" || { cat "$sequence/work.log" >&2; fail 'and queries no package and hashes nothing first'; }
+    expect_no_match "$GITHUB_OUTPUT" '^host=' 'nor records an identity'
+    sequence_case $((start_epoch + 600))
+    expect_line "$GITHUB_OUTPUT" 'window=open' 'a job inside the window is admitted'
+    expect_line "$GITHUB_OUTPUT" "host=$changed" 'and records the host identity after the window'"'"'s check'
+    expect_match "$sequence/work.log" '^pacman -Q' 'by the package queries'
+done
 # A package's file that can't be read leaves no identity.
 chmod 000 "$work/runtime/crt1.o"
 if [ "$(id -u)" != 0 ]; then
@@ -1272,5 +1276,46 @@ expect_match "$work/worker-late/ledger.tsv" "^run.*$epoch.*targeted.deferred" 's
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9800 NIGHTLY_NOW=$(madrid '2026-11-04 07:36') NIGHTLY_PENDING=$none_pending run_coordinator "$work/worker-cutoff" window run
 expect_no_match "$fixtures/calls.log" '^workflow run .*hardware=admit' 'no new worker bypasses the global bound and 08:00 cutoff'
+
+# A v2 campaign rerun preserves successful jobs from attempt one, while attempt two's result for a repeated name
+# wins regardless of its conclusion. The ordinary harvester must independently reject an incomplete campaign.
+export FIXTURES="$work/campaign-fixtures"
+fixtures=$FIXTURES
+mkdir -p "$fixtures" "$work/campaign-record"
+jq -n --arg head "$head" '{workflow_runs:[{id:9901,run_attempt:2,event:"workflow_dispatch",status:"completed",conclusion:"success",
+    head_sha:$head,path:".github/workflows/9700x.yml",head_branch:("nightly/"+$head),created_at:"2026-11-04T03:12:00Z",updated_at:"2026-11-04T03:30:00Z",
+    head_repository:{id:1421805693},display_title:("Nightly snapshot (admit) of "+$head+" [20261104.9900.1.admit]")}]}' > "$fixtures/runs-workflow_dispatch.json"
+sed -e 's/buster-coverage-record-1/buster-coverage-record-2/' -e $'s/^run\t900$/run\t9901/' -e $'s/^attempt\t1$/attempt\t2/' \
+    -e 's/20261104.9200.1.defer/20261104.9900.1.admit/' -e $'s/^hardware\tskip$/hardware\tadmit/' \
+    -e $'s/^hardware_reason\tdeferred$/hardware_reason\tadmitted/' -e $'s/^test_result\tfailure$/test_result\tsuccess/' \
+    -e $'s/^benchmark_result\tskipped$/benchmark_result\tsuccess/' -e $'s/^window\t-$/window\topen/' -e $'s/^native\t-$/native\tpassed/' \
+    -e $'s/^outcome\tblocked-hosted$/outcome\tcomplete/' "$work/record.tsv" > "$work/campaign-record/record.tsv"
+printf 'hardware_protocol\tcampaign\n' >> "$work/campaign-record/record.tsv"
+(cd "$work/campaign-record" && zip -q "$fixtures/artifact-99011.zip" record.tsv)
+printf '{"artifacts":[{"id":99011,"name":"coverage-record-2","expired":false}]}\n' > "$fixtures/artifacts-9901.json"
+full_jobs | jq '
+    .jobs |= map(if .name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)" then .conclusion="success" else . end) |
+    .jobs += [{name:"Prepare native campaign on Benchpress (Ryzen 7 9700X)",status:"completed",conclusion:"success"}] |
+    .jobs += ["machine","object","frontend","paired","checker-compare","compiler","backend","programs","vectors","helpers"] | .jobs as $mixed |
+    .jobs=[$mixed[] | if type == "string" then {name:("Native measurement block ("+.+")"),status:"completed",conclusion:"success"} else . end] |
+    .jobs |= to_entries | .jobs |= map(.value + {id:(1000+.key),run_id:9901,run_attempt:1}) |
+    .jobs += [.jobs[] | select(.name == "Native measurement block (helpers)" or .name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)") | .id+=1000 | .run_attempt=2] |
+    .total_count=(.jobs|length)' > "$work/campaign-jobs.json"
+for result in complete latest-failed duplicate foreign; do
+    case "$result" in
+        complete) cp "$work/campaign-jobs.json" "$fixtures/jobs-9901.json" ;;
+        latest-failed) jq '(.jobs[] | select(.run_attempt == 2 and .name == "Native measurement block (helpers)").conclusion)="failure"' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
+        duplicate) jq '.jobs += [.jobs[-1] | .id=9999] | .total_count=(.jobs|length)' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
+        foreign) jq '.jobs[-1].run_id=42' "$work/campaign-jobs.json" > "$fixtures/jobs-9901.json" ;;
+    esac
+    : > "$fixtures/calls.log"
+    GITHUB_RUN_ID=9900 NIGHTLY_NOW=$(madrid '2026-11-04 10:00') run_coordinator "$work/campaign-$result" prepare dry-run
+    expect_match "$fixtures/calls.log" 'jobs\?per_page=100&filter=all&page=1' 'v2 campaign harvest reads bounded prior attempts'
+    if [[ "$result" == complete ]]; then
+        expect_match "$work/campaign-$result/ledger.tsv" $'^run\t9901\t2\t.*\tfull\tcomplete\t' 'the harvester credits all retained completed campaign jobs'
+    else
+        expect_no_match "$work/campaign-$result/ledger.tsv" $'^run\t9901\t2\t.*\tcomplete\t' 'later failures, duplicates and foreign jobs cannot inherit a campaign pass'
+    fi
+done
 
 printf 'nightly glue: evidence, merge-queue coverage and stale candidates, records, first-parent states, the ledger, worker windows, the window step, dry and real coordination, overrides, failed polls, refilled preparations, refused, failed and raced branches, pending compaction, the prepare-to-window handoff and a pin that main moved past checked\n'

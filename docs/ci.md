@@ -141,9 +141,9 @@ notices, package provenance and component license texts. Historical paths and
 the old Clang binary hash remain provenance records; the active oracle is the
 installed Clang 23 toolchain. A missing or changed input fails setup.
 
-The `benchmarks` job runs native correctness followed by benchmarks; on a pull
-request, the benchmarks alone (the native correctness step's `if` skips
-`pull_request`, and the selector's oracle policy pins that). It has
+The `benchmark-prepare` job runs native correctness and publishes immutable
+prepared executables for the [bounded measurement campaign](ci-campaigns.md)
+(#2036). It has
 `needs: [changes, evidence, test, fuzz]` and explicitly requires successful
 `test` and `fuzz` results, and the `evidence` job's success and admission.
 GitHub applies these results to their entire matrices. A failure, cancellation
@@ -155,8 +155,11 @@ an admitted snapshot run are in the *plain* scope, as a pull request is: plain
 rows only, and no fuzzing (see "Nightly main measurements"). The hardware job checks out the same `github.sha`, verifies the Ryzen
 7 9700X identity and vector eligibility, and retains the existing host lock,
 CPU placements and benchmark selection. Native tests use eight CPUs under the
-lock, and benchmarks reuse that tested executable. A native test failure stops
-the job before measurements. The benchmarks still check their paths against
+lock, and separate `benchmark-blocks` jobs reuse that tested executable.
+Each block releases the runner-hook lock when its job ends. A native test
+failure prevents the measurement matrix from starting. The hosted `benchmarks`
+collector requires every declared block's complete evidence. The benchmarks
+still check their paths against
 their scalar twins, so a vector-path defect they reach fails them there.
 
 The job stages the current official stable Clang 23.1.4 release and matching
@@ -1249,8 +1252,11 @@ record also holds its pull request's head (`pr_head`). Outcomes are `complete`,
 the aggregate's pass), `pending` (before #1272: a push
 qualified by reuse whose measurements weren't reusable), `blocked-hosted`,
 `blocked-native`, `failed` (a measurement after native correctness),
-`interrupted` (cancelled or timed out) and `rejected`. Only the 9700X job's
-success completes (or, in records from before #1272, a push's evidenced reuse).
+`interrupted` (cancelled or timed out) and `rejected`. Version 2 campaign
+records additionally name `hardware_protocol=campaign`: completion requires
+the preparation, all ten block jobs and the hosted collector to succeed.
+Historical version 1 records retain their single hardware job rule (or, in
+records from before #1272, a push's evidenced reuse).
 
 ### The coordinator (`.github/workflows/nightly-backfill.yml`)
 
@@ -1385,7 +1391,7 @@ unlike the workflow token's, but every workflow's `push` trigger is limited to
 
 - at dispatch, by the coordinator's planner;
 - at admission, by the `evidence` job;
-- after the 9700X job's hook took the lock, by its first step after the host's
+- after each 9700X job's hook took the lock, by its first step after the host's
   own check. That check reads only the operating system, the architecture and
   the CPU model. The window step compares the clock with the cycle's 02:00 and
   08:00, which the `evidence` job computed as instants. It runs before the host
@@ -1402,11 +1408,16 @@ time reaches 02:00. When the clocks go forward, 02:00 doesn't exist, and the
 window opens at 03:00 CEST, five hours before 08:00. When they go back, it
 opens at the first of the two 02:00s, seven hours before 08:00. The pin at
 22:00 is four hours ahead either way. A run is admitted
-only if its whole bound still ends by 08:00: the job's timeout (20 minutes for
-backlog runs, 25 for the snapshot) plus 5 minutes, and the coordinator adds
-the hosted jobs' time. A refusal after the lock fails the job before any work,
-which the record reads as a deferral. The job's timeout ends anything that
-runs over, and the hook then releases the lock. The lock's protocol and its
+only if its preparation bound still ends by 08:00: the job's timeout (20
+minutes for backlog runs, 25 for the snapshot) plus 5 minutes, and the
+coordinator adds the hosted jobs' time. Each subsequent measurement block
+independently requires its own timeout plus 5 minutes to fit before the same
+deadline. A refusal after the lock fails that job before setup, which the
+record reads as a deferral; previously completed blocks remain evidence for
+a resumed campaign. The job's timeout and the campaign process supervisor
+bound execution and reap descendants, then the hook releases the lock. The
+[campaign guide](ci-campaigns.md) specifies the separate cumulative measurement
+budget and per-block limits. The lock's protocol and its
 fairness to agent sessions are unchanged; nightly work is kept out of the day
 rather than given priority.
 
@@ -1485,7 +1496,8 @@ not detect missing past cycles or change admission, retry or recovery policy.
 The independent calendar observer below supplies that historical observation.
 
 **Capacity.** In late October main gained 31 to 82 first-parent commits a day.
-Nightly runs are bounded at 25 minutes, but PR jobs took 4 to 5 minutes. A
+Before the block protocol, nightly hardware jobs were bounded at 25 minutes,
+but historical PR jobs took 4 to 5 minutes. A
 three-hour window holds about 25 to 30 such runs, so the backlog drains only
 where pushes measure most states during the day. The report's alert
 shows when they don't.
@@ -1565,9 +1577,14 @@ record: `purpose=snapshot`, its cycle's `admit` request, the matching pin and
 measured commit, `hardware=admit`, `coverage=full`, a full measurement
 selection, `native_evidence=run`, `native=passed`,
 `measurement_evidence=run` and a successful benchmark result. The matching
-native job must also succeed within the worker's window. Per-attempt job
-evidence and the attempt's start time prevent an inherited successful job from
-a previous attempt from qualifying a rerun. Missing or inconsistent identity
+native jobs must also succeed within the worker's window. Historical
+single-job records require exact-attempt job evidence and the attempt's start
+time, so an inherited successful job cannot qualify a rerun. Version 2
+campaign records explicitly support failed-job reruns: independently validated
+earlier jobs from the same workflow run may be retained, and the latest
+execution of each required job decides. A later failure replaces its earlier
+success. The hardware deadline uses actual preparation/block end times, not
+the later hosted collector's completion. Missing or inconsistent identity
 remains unavailable evidence.
 
 The full selection is `measure=all`, or the existing snapshot convention

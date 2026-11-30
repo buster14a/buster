@@ -23,6 +23,10 @@ on:
         description: 'Optional for full dispatch on a trusted PR branch. Compare this revision with the supplied full base SHA.'
         type: string
         default: ''
+      campaign_request:
+        description: 'Immutable request ID for resuming a campaign (empty starts this run)'
+        type: string
+        default: ''
       hardware:
         description: 'backlog/snapshot: admit (measure in the window) or defer (hosted qualification alone)'
         type: choice
@@ -65,10 +69,12 @@ permissions:
 # Every merge-queue candidate (#1430) gets its own run-id group: the queue builds several at once, and one candidate's
 # run must neither cancel nor replace another's (cancel-in-progress: false alone would still let a later one replace
 # an earlier pending one in GitHub's default single pending slot); the stale job cancels the runs of candidates GitHub
-# dropped. The daily run and manual refs retain their own groups. The runner's job hooks still serialize hardware jobs
+# dropped. Every manual/nightly dispatch has its own run-id group: distinct requests on one branch must not replace
+# a pending campaign. Exact duplicate campaigns are idempotent inside the block ledger. The daily run retains its
+# own group. The runner's job hooks still serialize hardware jobs
 # with the shared host lock (AGENTS.md), not the hosted correctness runs.
 concurrency:
-  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}
+  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'workflow_dispatch' && format('campaign-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -309,6 +315,8 @@ jobs:
           bash tests/ci/nightly.sh
           bash tests/ci/caches.sh
           bash tests/ci/build-benchmarks.sh
+          bash tests/ci/campaign.sh
+          bash tests/ci/campaign-transport.sh
           bash tests/ci/vector-draw.sh
           # The products' packing and refusals (tools/ci/hosted-product.sh), which the x86-64 rows' build job ran
           # before #2924; a fake checkout, toolchain and build, no network.
@@ -485,8 +493,8 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
-  benchmarks:
-    name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)
+  benchmark-prepare:
+    name: Prepare native campaign on Benchpress (Ryzen 7 9700X)
     needs: [changes, evidence, test, fuzz]
     # Both hosted variants must pass before any hardware work. This also covers
     # scheduled/manual runs, whose selector is skipped. The `evidence` job must
@@ -506,13 +514,21 @@ jobs:
     # started and passed, and the host's fingerprint.
     outputs:
       window: ${{ steps.window.outputs.window }}
-      native: ${{ steps.native.outputs.native }}
+      native: ${{ steps.native.outputs.native || steps.campaign_save.outputs.native }}
       host: ${{ steps.host.outputs.host }}
-      paired_artifact: ${{ steps.paired_upload.outputs.artifact-id }}
+      directory: ${{ steps.campaign_save.outputs.directory }}
+      campaign: ${{ steps.campaign_save.outputs.campaign }}
+      matrix: ${{ steps.campaign_save.outputs.matrix }}
     defaults:
       run:
         shell: bash
     env:
+      BUSTER_CAMPAIGN_REQUEST: ${{ inputs.campaign_request }}
+      BUSTER_NIGHTLY_REQUEST: ${{ inputs.request }}
+      BUSTER_CAMPAIGN_PURPOSE: ${{ inputs.purpose }}
+      BUSTER_CAMPAIGN_SNAPSHOT: ${{ inputs.snapshot }}
+      BUSTER_CAMPAIGN_SELECTOR: ${{ toJSON(needs.changes.outputs) }}
+      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}
       BUSTER_HOST_ARCH: znver5
       PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
       # Nothing here reads the executable's debug information (docs/commands/build.md); the inventory's own build.sh
@@ -690,10 +706,18 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Open or resume the immutable campaign preparation
+        id: campaign_tree
+        env:
+          BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
+        run: bash tools/ci/campaign.sh prepare-tree
+
       - name: Stage official Clang 23.1.4 in the private runner cache
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/setup-benchpress.sh
 
       - name: Require the complete native vector feature set
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           # host_isa.h refuses a target without every feature its predicate names (#2924).
           if ! clang -march="$BUSTER_HOST_ARCH" -Isrc -E -include src/buster/compiler/host_isa.h -x c /dev/null -o /dev/null; then
@@ -703,6 +727,7 @@ jobs:
           printf 'Host target: %s\n' "$BUSTER_HOST_ARCH"
 
       - name: Build the external Clang pragma oracle and the Zen 5 executable
+        if: steps.campaign_tree.outputs.prepare != 'false'
         id: compiler_builds
         # The required PR-base compiler and checker placements are prepared here too (#1662). One physical-core
         # budget covers both revisions and the oracle; every process finishes before measurements. See docs/ci-builds.md.
@@ -710,27 +735,36 @@ jobs:
           AB_BASE_SHA: ${{ env.PAIRED_BASE || github.event.pull_request.base.sha }}
           AB_CHECKER: ${{ env.PAIRED_BASE != '' || (github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false') }}
           AB_TIER1: ${{ github.event_name == 'pull_request' && needs.changes.outputs.tier1_programs != 'false' }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/build-benchmarks.sh
 
       - name: Fetch and verify frozen corpus inputs for native correctness
+        if: steps.campaign_tree.outputs.prepare != 'false'
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           corpus="$RUNNER_TEMP/preprocessor-391e729af658"
           bash tools/ci/fetch-corpus.sh "$corpus"
           printf 'BUSTER_CORPUS=%s\n' "$corpus" >> "$GITHUB_ENV"
 
       - name: Fetch c-testsuite at its pinned commit
+        if: steps.campaign_tree.outputs.prepare != 'false'
         # #145's programs, at the commit tests/c-testsuite/subset.txt was declared for: a shallow fetch of that one commit,
         # whose hash fixes the files, without git's sample hooks. The test list below compiles and runs them. The 9700X
         # fetches it from a mirror in its private cache, which Git's pack protocol checks again (fetch-c-testsuite.sh).
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/fetch-c-testsuite.sh build/c-testsuite
 
       - name: Fetch SQLite's sources at their pinned commit
+        if: steps.campaign_tree.outputs.prepare != 'false'
         # #146: SQLite 3.53.2's tree, whose amalgamation and shell are the frozen corpus's, for its tests (test-sqlite in
         # the test list): a shallow fetch of that one commit, whose hash fixes the files, as c-testsuite's above; the 9700X
         # fetches it from a mirror in its private cache (fetch-sqlite.sh).
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/fetch-sqlite.sh build/sqlite
 
       - name: Parse the compiler source on the native vector build
+        if: steps.campaign_tree.outputs.prepare != 'false'
+        shell: bash tools/ci/campaign-step.sh {0}
         run: '"$BUSTER_COMPILER" parse -fsyntax-only -march="$BUSTER_HOST_ARCH" -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c'
 
       - name: Run native vector correctness before benchmarks
@@ -739,7 +773,8 @@ jobs:
         id: native
         # Backlog states with exact full vector evidence run the measured binary's smoke. All other admitted
         # states run the complete inventory. Both must pass before any measurement.
-        if: github.event_name != 'pull_request'
+        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           # The record tells a correctness failure here (started, never passed) from a measurement's after it.
           printf 'native=started\n' >> "$GITHUB_OUTPUT"
@@ -754,27 +789,253 @@ jobs:
               find "$oracle" -mindepth 1 -type d -empty -delete
           fi
 
+      - name: Seal prepared executables and the complete case inventory
+        id: campaign_save
+        env:
+          BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
+          BUSTER_CAMPAIGN_NATIVE: ${{ steps.native.outputs.native }}
+        run: bash tools/ci/campaign.sh save
+
+      - name: Retain immutable campaign preparation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: campaign-prepare-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campaign-prepare/
+          if-no-files-found: warn
+          retention-days: 90
+
+  benchmark-blocks:
+    name: Native measurement block (${{ matrix.block }})
+    needs: [changes, evidence, benchmark-prepare]
+    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}
+    runs-on:
+      group: buster-9700x-service-dispatch
+      labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUSTER_CAMPAIGN_DIRECTORY: ${{ needs.benchmark-prepare.outputs.directory }}
+      BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
+      BUSTER_CAMPAIGN_BLOCK: ${{ matrix.block }}
+      BUSTER_CAMPAIGN_SECONDS: ${{ matrix.seconds }}
+      BUSTER_HOST_ARCH: znver5
+      BUSTER_DEBUG_INFO: '0'
+      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}
+      PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
+      MEASURE: ${{ needs.changes.outputs.measure || 'all' }}
+    steps:
+      - name: Verify benchmark host
+        # The operating system, the architecture and the CPU model, and nothing more: in the 9700X job the window's
+        # check follows at once, so that a job that took the lock too late refuses before any other work.
+        run: |
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo
+          grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
+
+      - name: Admit nightly work inside the Europe/Madrid window, holding the lock
+        # The runner's hook took the shared lock before this job's first step, and a nightly run admitted while queued
+        # may have waited past its window for it: right after the host's own check, before the host identity's package
+        # queries and hashing and before any setup, this block's bound (its timeout and 5 minutes to clean up) must
+        # still end by 08:00 Europe/Madrid, the evidence job's instants for the cycle, unless the dispatch gave an
+        # override's reason. A refusal fails the job here, having done nothing else, which the record reads as a
+        # deferral, not a failure; the job's timeout bounds the rest.
+        id: window
+        if: github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')
+        env:
+          WINDOW_START: ${{ needs.evidence.outputs.window_start }}
+          WINDOW_DEADLINE: ${{ needs.evidence.outputs.window_deadline }}
+          WINDOW_OVERRIDE: ${{ needs.evidence.outputs.window_override }}
+          JOB_MINUTES: ${{ matrix.minutes }}
+        run: |
+          set -euo pipefail
+          BOUND=$((JOB_MINUTES + 5))
+          now=$(date +%s)
+          open=false
+          if [ "$WINDOW_OVERRIDE" = true ]; then
+              open=true
+              printf 'Nightly window: overridden by the dispatch'"'"'s reason (reported in its evidence job)\n'
+          elif [[ "$WINDOW_START" =~ ^[0-9]+$ && "$WINDOW_DEADLINE" =~ ^[0-9]+$ ]] && [ "$now" -ge "$WINDOW_START" ] && [ "$((now + BOUND * 60))" -le "$WINDOW_DEADLINE" ]; then
+              open=true
+              printf 'Nightly window: %s seconds left after this job'"'"'s %s-minute bound\n' "$((WINDOW_DEADLINE - now - BOUND * 60))" "$BOUND"
+          fi
+          if [ "$open" = true ]; then
+              printf 'window=open\n' >> "$GITHUB_OUTPUT"
+          else
+              printf 'window=closed\n' >> "$GITHUB_OUTPUT"
+              printf 'Nightly window: closed at %s for a %s-minute bound (window %s to %s)\n' "$now" "$BOUND" "${WINDOW_START:-unknown}" "${WINDOW_DEADLINE:-unknown}"
+              printf '%s\n' '::notice title=Nightly window::The window closed while this job waited; deferred, not failed.'
+              exit 1
+          fi
+
+      - name: Record the host identity
+        id: host
+        run: |
+          # The coverage record's host identity: what the repository doesn't pin and the native inventory uses: the
+          # kernel, the microcode, glibc, and a digest of the software. The digest covers the package database's every
+          # package and version; each external tool the inventory calls (GCC and its cc1, cc1plus and collect2,
+          # binutils, gdb, perf, valgrind, mold, wild, make, file, the shell) and every shared library it loads; the
+          # runtime GCC links a static program with (test-static's cc -static); and every file of the packages that
+          # own any of those, or of the C toolchain's (gcc, gcc-libs, glibc, binutils, linux-api-headers). Those files
+          # are the headers, static libraries, startup objects, linker scripts and configuration, by content. A tool
+          # or runtime file absent is recorded as absent. A component that can't be read (no package database, a
+          # package query that fails or doesn't answer completely, a file that can't be hashed) leaves no identity at
+          # all, never a placeholder that another unread one would match: no reuse holds. tests/ci/nightly.sh runs the
+          # lines from here to the identity's end against stand-in tools.
+          kernel=$(uname -r 2> /dev/null || true)
+          microcode=$(sed -n 's/^microcode[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1)
+          gcc_version=$(gcc -dumpfullversion 2> /dev/null || true)
+          glibc_version=$(getconf GNU_LIBC_VERSION 2> /dev/null || true)
+          # Each package query must succeed and print nothing on stderr. The ownership query must account for every
+          # file: an owner at the version -Q lists, or pacman's "No package owns" and no other message. The owners'
+          # listing must then contain every file the ownership query attributed to them. Otherwise the database didn't
+          # answer completely, which is not the same as an unowned file: there is no identity.
+          errors=$(mktemp)
+          software=''
+          incomplete=''
+          packages=$(LC_ALL=C pacman -Q 2> "$errors") && [ ! -s "$errors" ] || packages=''
+          if [ -z "$packages" ]; then
+              incomplete='no package database'
+          else
+              tools=(cc gcc g++ as ld ld.bfd readelf objdump objcopy nm ar gdb perf valgrind mold wild make file sh bash env)
+              for program in cc1 cc1plus collect2; do
+                  tools+=("$(gcc -print-prog-name="$program" 2> /dev/null || printf '%s' "$program")")
+              done
+              files=()
+              listing=''
+              for tool in "${tools[@]}"; do
+                  path=$(command -v "$tool" 2> /dev/null || true)
+                  if [ -n "$path" ] && [ -f "$path" ]; then
+                      real=$(readlink -f "$path")
+                      listing+="tool $tool $real"$'\n'
+                      files+=("$real")
+                      while IFS= read -r library; do
+                          files+=("$(readlink -f "$library" 2> /dev/null || printf '%s' "$library")")
+                      done < <(ldd "$real" 2> /dev/null | sed -n -e 's/^.*=> \(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p' -e 's/^[[:space:]]*\(\/[^ ]*\) (0x[0-9a-f]*)$/\1/p')
+                  else
+                      listing+="tool $tool absent"$'\n'
+                  fi
+              done
+              for runtime in libc.a libm.a libpthread.a crt1.o crti.o crtn.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
+                  path=$(gcc -print-file-name="$runtime" 2> /dev/null || true)
+                  if [ -n "$path" ] && [ -f "$path" ]; then
+                      real=$(readlink -f "$path")
+                      listing+="runtime $runtime $real"$'\n'
+                      files+=("$real")
+                  else
+                      listing+="runtime $runtime absent"$'\n'
+                  fi
+              done
+              ownership=$(LC_ALL=C pacman -Qo --color never "${files[@]}" 2> "$errors") && status=0 || status=$?
+              claims=$(sed -n 's/^\(\/.*\) is owned by \([^ ]*\) [^ ]*$/\2 \1/p' <<< "$ownership" | LC_ALL=C sort -u)
+              versions=$(sed -n 's/^\/.* is owned by \([^ ]*\) \([^ ]*\)$/\1 \2/p' <<< "$ownership" | LC_ALL=C sort -u)
+              answered=$(grep -c . <<< "$ownership" || true)
+              attributed=$(grep -c '^/.* is owned by [^ ]* [^ ]*$' <<< "$ownership" || true)
+              unowned=$(grep -c '^error: No package owns /' "$errors" || true)
+              if grep -qv '^error: No package owns /' "$errors" || [ "$attributed" -ne "$answered" ] || [ $((attributed + unowned)) -ne "${#files[@]}" ] || [ $((status == 0)) -ne $((unowned == 0)) ]; then
+                  incomplete+='the ownership query did not account for every file; '
+              fi
+              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$versions") <(LC_ALL=C sort -u <<< "$packages"))" ]; then
+                  incomplete+='an owner at another version than -Q lists; '
+              fi
+              installed=$(cut -d ' ' -f 1 <<< "$packages")
+              owners=$({ for package in gcc gcc-libs glibc binutils linux-api-headers; do
+                      if grep -Fxq -- "$package" <<< "$installed"; then printf '%s\n' "$package"; fi
+                  done
+                  cut -d ' ' -f 1 <<< "$claims"; } | sed '/^$/d' | LC_ALL=C sort -u)
+              listing+="packages $(printf '%s ' $owners)"$'\n'
+              listed=''
+              if [ -n "$owners" ]; then
+                  listed=$(LC_ALL=C pacman -Ql --color never $owners 2> "$errors") && [ ! -s "$errors" ] || incomplete+='the owners file listing failed; '
+              fi
+              if [ -n "$(LC_ALL=C comm -23 <(sed '/^$/d' <<< "$claims") <(LC_ALL=C sort -u <<< "$listed"))" ]; then
+                  incomplete+='the owners file listing omits files attributed to them; '
+              fi
+              while IFS= read -r owned; do
+                  if [ -L "$owned" ]; then
+                      listing+="link $owned $(readlink "$owned")"$'\n'
+                  elif [ -f "$owned" ]; then
+                      files+=("$owned")
+                  fi
+              done < <(sed -n 's/^[^ ]* //p' <<< "$listed")
+              # A file that can't be hashed marks the hashes, whatever the shell's pipefail: then there is no identity.
+              hashes=$(printf '%s\0' "${files[@]}" | LC_ALL=C sort -zu | { xargs -0 -r -n 256 -P 8 sha256sum 2> /dev/null || printf 'unhashable\n'; } | LC_ALL=C sort -k 2)
+              if [[ "$hashes" == *unhashable* ]]; then
+                  incomplete+="a file that can't be hashed; "
+              fi
+              if [ -z "$incomplete" ]; then
+                  software=$(printf '%s\n%s%s\n' "$packages" "$listing" "$hashes" | sha256sum | cut -c 1-16)
+              fi
+          fi
+          rm -f "$errors"
+          if [ -n "$kernel" ] && [ -n "$microcode" ] && [ -n "$gcc_version" ] && [ -n "$glibc_version" ] && [ -n "$software" ]; then
+              host=$(printf '9700X/%s/%s/gcc-%s/%s/sw-%s' "$kernel" "$microcode" "$gcc_version" "$glibc_version" "$software" | tr -c 'A-Za-z0-9._/+-' '_' | cut -c 1-120)
+              printf 'Host identity: %s\n' "$host"
+              printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
+          else
+              printf '::warning title=Host identity::kernel %s, microcode %s, GCC %s, glibc %s, software %s: incomplete, so none is recorded and no reuse can match it%s\n' "${kernel:-?}" "${microcode:-?}" "${gcc_version:-?}" "${glibc_version:-?}" "${software:-?}" "${incomplete:+ (software: ${incomplete%; })}"
+          fi
+          # The identity's end.
+
+      - name: Check out the campaign controller
+        id: campaign_checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Use the runner's verified input cache for this block
+        run: printf 'BUSTER_CI_CACHE=%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/buster/ci" >> "$GITHUB_ENV"
+
+      - name: Stage the pinned toolchain from its verified cache
+        run: bash tools/ci/setup-benchpress.sh
+
+      - name: Verify the prepared tree and begin only an incomplete block
+        id: campaign_begin
+        env:
+          BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
+        run: bash tools/ci/campaign.sh begin "$BUSTER_CAMPAIGN_BLOCK"
+
       - name: Benchmark the C lexer on the repository sources
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')
+        id: c001
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lexer,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c001
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           # Pin to one permitted CPU to avoid migration noise in throughput measurements.
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-lexer src
 
       - name: Reproduce a sample of the Zen 5 model's rows
+        id: c002
         # #181: every eighth row of x86_zen5_rows.c measured again (--check), which fails where a row's columns don't
         # reproduce within the tolerances docs/x86-zen5.md gives; three separate processes, each a different eighth
         # (--offset), where `changes` doesn't rule out the next step. The job hook holds the shared lock.
         # Counter/protocol failures fail the step too.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',x86-zen5,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-zen5,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c002
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sha256sum build/compiler src/buster/compiler/x86_zen5.c src/buster/compiler/x86_zen5_rows.c src/buster/compiler/x86_zen5_measure.c
           echo "Zen 5 observation process 1"
           taskset -c 2 ./build/compiler measure-x86-zen5 --check --sample 8 --offset 0
 
       - name: Reproduce the Zen 5 sample in two more processes
+        id: c003
         # Where `changes` doesn't rule it out (the module's sources): with the process above, three eighths.
-        if: needs.changes.outputs.zen5 != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (needs.changes.outputs.zen5 != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c003
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           for sample in 2 3; do
             echo "Zen 5 observation process $sample"
@@ -782,22 +1043,34 @@ jobs:
           done
 
       - name: Benchmark Zen 5 cost lookup
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',x86-zen5,')
+        id: c004
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-zen5,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c004
+        shell: bash tools/ci/campaign-step.sh {0}
         run: taskset -c 2 ./build/compiler benchmark-x86-zen5
 
       - name: Measure mask spills to memory and to general registers
+        id: c005
         # #179: kmov of each width to a stack slot and back, against to a general register and back, in chains of one
         # mask (a round trip's latency) and of seven (throughput), with and without vector work beside them.
         # Informational; counter and protocol failures fail the step.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',mask-spills,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',mask-spills,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c005
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sha256sum build/compiler src/buster/compiler/mask_spill_measure.c
           taskset -c 2 ./build/compiler measure-mask-spills --passes 21 --iterations 20000
 
       - name: Benchmark Zen 5 cost lookup in isolation and after scalar work
+        id: c006
         # Where `changes` doesn't rule it out (the module's sources): with the plain run above, three processes of each
         # mode.
-        if: needs.changes.outputs.zen5 != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (needs.changes.outputs.zen5 != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c006
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu=2
           for sample in 1 2 3; do
@@ -809,35 +1082,54 @@ jobs:
           done
 
       - name: Benchmark x86-64 disassembly
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',x86-disassembler,')
+        id: c007
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-disassembler,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c007
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-x86-disassembler
 
       - name: Benchmark the x86-64 encoder
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',x86-encoder,')
+        id: c008
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-encoder,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c008
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-x86-encoder
 
       - name: Benchmark assembly phases
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',assembler,')
+        id: c009
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',assembler,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c009
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-assembler
 
       - name: Check out pinned branch-sizing measurement harnesses
-        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false' }}
+        id: c010
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false') }}
         # buster-performance's initial byte-identical measurement import (see its MIGRATION.md), from the private
         # cache's mirror rather than GitHub on every run (tools/ci/fetch-performance.sh, #2629).
+        env:
+          BUSTER_CAMPAIGN_CASE: c010
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/fetch-performance.sh a00d16e47b6f1090b8a0424ab0dd8cb4e6016713 docs/measurements/x86-lengths-2026-10-23 build/performance-evidence
 
       - name: Benchmark branch sizing
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',branch-sizing,') || needs.changes.outputs.branch_sizing == 'true'
+        id: c011
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine' && (env.MEASURE == 'all' || contains(env.MEASURE, ',branch-sizing,') || needs.changes.outputs.branch_sizing == 'true') }}
         timeout-minutes: 3
         env:
+          BUSTER_CAMPAIGN_CASE: c011
           AB_ENABLED: ${{ github.event_name == 'pull_request' && needs.changes.outputs.branch_sizing != 'false' }}
           AB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           set -euo pipefail
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
@@ -997,33 +1289,53 @@ jobs:
           fi
 
       - name: Benchmark the x86 semantics
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',x86-semantics,')
+        id: c012
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',x86-semantics,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c012
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-x86-semantics
 
       - name: Benchmark the lanes
+        id: c013
         # It pins each lane to an allowed CPU of its own.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c013
+        shell: bash tools/ci/campaign-step.sh {0}
         run: ./build/compiler benchmark-lanes
 
       - name: Benchmark dataflow bitsets
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',dataflow,')
+        id: c014
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',dataflow,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c014
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-dataflow
 
       - name: Benchmark local SSA construction on synthetic CFGs
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',ssa,')
+        id: c015
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',ssa,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c015
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ssa
 
       - name: Benchmark dominator analysis on synthetic and exported source CFGs
+        id: c016
         # The --cfg run is #174's real-function importer smoke: test-ir-source --dominators-cfg writes the
         # qualified CFGs of the focused fixture and benchmark-dominators --cfg reads them back and times the
         # analysis by block-count bucket.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',dominators,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',dominators,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c016
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler test-ir-source --dominators-cfg build/dominators-fixture.cfg tests/ir-source/dominators.c
@@ -1031,122 +1343,190 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-dominators --cfg build/dominators-fixture.cfg
 
       - name: Benchmark the preprocessor fuzz harness
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor-fuzz,')
+        id: c017
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor-fuzz,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c017
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor-fuzz
 
       - name: Benchmark the object writer
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',object-writer,')
+        id: c018
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',object-writer,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c018
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-object-writer
 
       - name: Benchmark DWARF validation, sizing, emission and final addresses
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',debug,')
+        id: c019
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',debug,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c019
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-debug
 
       - name: Benchmark the import path
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',import,')
+        id: c020
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',import,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c020
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-import
 
       - name: Benchmark binding
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',bind,')
+        id: c021
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',bind,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c021
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-bind
 
       - name: Benchmark the direct path's executables
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',executable,')
+        id: c022
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',executable,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c022
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-executable
 
       - name: Benchmark the runtime snapshot
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',snapshot,')
+        id: c023
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',snapshot,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c023
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-snapshot
 
       - name: Benchmark the foreign inputs against mold and wild
+        id: c024
         # --linkers also times mold's and wild's reading and resolving on one thread on the same command lines, which no
         # pull request changes: it runs where `changes` doesn't rule it out (foreign_benchmark.c's harness).
-        if: needs.changes.outputs.foreign != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c024
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign --linkers
 
       - name: Benchmark the foreign inputs
+        id: c025
         # Every other pull request's: the resolution's times by the vector path and the exact one.
-        if: needs.changes.outputs.foreign == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign,'))
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.foreign == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign,'))) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c025
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign
 
       - name: Benchmark foreign string pooling through executable output
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',foreign-strings,')
+        id: c026
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign-strings,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c026
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-foreign-strings --counts 64,4096 --runs 3
 
       - name: Benchmark the whole link against GNU ld, lld, mold and wild
+        id: c027
         # Without taskset: it pins its own lane and the linkers' runs on one thread, and the linkers' other runs need
         # every CPU. Its linkers' side, most of the step, times GNU ld, lld, mold and wild, which no pull request
         # changes, and link-foreign on the same command lines: it runs where `changes` doesn't rule it out (its
         # baselines).
-        if: needs.changes.outputs.baselines != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c027
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu"
 
       - name: Benchmark the whole link by the direct path
+        id: c028
         # Every other pull request's: the direct path's times, and its programs must still run as their models predict.
-        if: needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,'))) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c028
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-link --cpus "$cpu" --only direct
 
       - name: Benchmark the floors
+        id: c029
         # Without taskset too: it pins itself, and its writes from several threads take the first CPUs it may use. What
         # the machine and the kernel charge doesn't depend on a pull request either: it runs with the linkers'.
-        if: needs.changes.outputs.baselines != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'object' && (needs.changes.outputs.baselines != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c029
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           ./build/compiler benchmark-floors --cpu "$cpu"
 
       - name: Benchmark token refinement on the repository sources
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',refinement,')
+        id: c030
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',refinement,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c030
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-refinement src
 
       - name: Benchmark the preprocessor on main.c against clang -E
+        id: c031
         # The preprocessor's own predefines follow the options as clang's do (c_predefines.c): -march=native's and
         # -funsigned-char's among them. --clang also times `clang -E` on the same file after each timed pass, about
         # 6 s of the step's 12, which measures clang rather than this compiler: it runs where `changes` doesn't rule
         # it out (c_preprocessor_benchmark.c's harness).
-        if: needs.changes.outputs.preprocessor_clang != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (needs.changes.outputs.preprocessor_clang != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c031
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor --clang -target x86_64-pc-linux-gnu -march=native -Isrc -fwrapv -funsigned-char -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
 
       - name: Benchmark the preprocessor on main.c
+        id: c032
         # Every other pull request's and every push's: the preprocessor's times by the vectorized kernels and their
         # scalar twins, without clang's.
-        if: needs.changes.outputs.preprocessor_clang == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor,'))
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (needs.changes.outputs.preprocessor_clang == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor,'))) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c032
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor -target x86_64-pc-linux-gnu -march=native -Isrc -fwrapv -funsigned-char -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
 
       - name: Benchmark the printer on main.c and the frozen sqlite3.c, with line markers and without
+        id: c033
         # #649: -E -P's and -E's printing (--markers runs and prints as the -E driver does) by pp_print_spellings against
         # the printer's general loop for every chunk (--spelling-cost), with the printer's own copies either way: each
         # row's history is its before. About 13 s.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c033
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
@@ -1158,22 +1538,34 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor --markers --spelling-cost "${sqlite[@]}"
 
       - name: Benchmark the directive tables on the repository sources
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor,')
+        id: c034
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',preprocessor,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c034
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-preprocessor --tables src
 
       - name: Benchmark the per-file jobs on the repository's translation units
+        id: c035
         # With the walk round by round (#262), from the same runs. Without taskset: it pins each lane to an allowed CPU
         # of its own.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',files,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',files,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c035
+        shell: bash tools/ci/campaign-step.sh {0}
         run: ./build/compiler benchmark-files --rounds -target x86_64-pc-linux-gnu -march=native -Isrc -fwrapv -funsigned-char -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c src/buster/compiler/*_benchmark.c
 
       - name: Benchmark the per-file jobs on musl, sqlite3.c and the flat C library corpus
+        id: c036
         # Where `changes` doesn't rule it out (the module's sources): docs/c-files.md's tables, on the preprocessor
         # oracle's frozen corpora (docs/preprocessor-oracle.md), with sqlite3.c's walk round by round. Without taskset:
         # it pins each lane to an allowed CPU of its own.
-        if: needs.changes.outputs.files != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (needs.changes.outputs.files != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c036
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
@@ -1185,28 +1577,44 @@ jobs:
           ./build/compiler benchmark-files --flat "$corpus/libc"
 
       - name: Benchmark the parser on main.c
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',parser,')
+        id: c037
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',parser,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c037
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-parser -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
           taskset -c "$cpu" ./build/compiler benchmark-parser --passes 1 --only vector tests/parser-handoff/pragma-heavy.c
 
       - name: Benchmark selective lowering on synthetic graphs
+        id: c038
         # Includes independent result checks. These unconditioned single-operation samples are informational;
         # source-corpus lowering and conditioned multi-process measurements remain separate acceptance work.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',lowering,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lowering,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c038
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/Cpus_allowed_list/ {split($2,a,/[-,]/); print a[1]}' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-lowering
 
       - name: Benchmark GNU syntax metadata and parser handoff
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',gnu,')
+        id: c039
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',gnu,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c039
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-gnu -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
 
       - name: Benchmark C-source binding production and resolution
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',parser-bindings,')
+        id: c040
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',parser-bindings,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c040
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-parser-bindings -march=native -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c
@@ -1215,8 +1623,12 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-parser-bindings "${system[@]}" "$corpus/sqlite/sqlite3.c"
 
       - name: Benchmark C-source binding resolution in isolation and after scalar work
+        id: c041
         # Where `changes` doesn't rule it out (the module's sources, the parser's among them).
-        if: needs.changes.outputs.parser_bindings != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (needs.changes.outputs.parser_bindings != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c041
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           corpus=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
@@ -1227,21 +1639,33 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-parser-bindings --only batch --after-scalar 200 "${system[@]}" "$corpus/sqlite/sqlite3.c"
 
       - name: Benchmark the C type table
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',types,')
+        id: c042
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',types,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c042
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-types
 
       - name: Benchmark source-position environments
+        id: c043
         # Synthetic environment handoff only; actual deferred checker/corpus acceptance stays with #113.
         # The runner hook already holds the 9700X lock. Isolate both vector states in independent processes.
         # This step also checks every benchmark result against its scalar twin.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',environments,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',environments,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c043
+        shell: bash tools/ci/campaign-step.sh {0}
         run: taskset -c 2 ./build/compiler benchmark-environments
 
       - name: Benchmark source-position environments in isolation and after scalar work
+        id: c044
         # Where `changes` doesn't rule it out (the module's sources).
-        if: needs.changes.outputs.environments != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (needs.changes.outputs.environments != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c044
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           for sample in 1 2 3; do
             echo "Environment observation process $sample"
@@ -1252,20 +1676,32 @@ jobs:
           done
 
       - name: Benchmark the calling convention
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',calling-convention,')
+        id: c045
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',calling-convention,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c045
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-calling-convention
 
       - name: Benchmark typed postorder checking on synthetic graphs
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',checker,')
+        id: c046
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',checker,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c046
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-checker --shape wide
           taskset -c "$cpu" ./build/compiler benchmark-checker --shape chain --nodes 4096
 
       - name: Benchmark typed checking on frozen SQLite bodies
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',checker-source,')
+        id: c047
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',checker-source,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c047
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1274,16 +1710,24 @@ jobs:
           taskset -c 2 ./build/compiler benchmark-checker-source "${source[@]}"
 
       - name: Benchmark what lowering only the referenced definitions saves on c-testsuite's programs
+        id: c048
         # #129: after checking, each program's selection and everything -c does after it, for the referenced definitions
         # and for all of them (--lower-all), with the functions and objects defined, lowered and skipped.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',lowering-source,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',lowering-source,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c048
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-lowering-source build/c-testsuite/tests/single-exec/*.c
 
       - name: Benchmark typed checking on frozen SQLite bodies in isolation and after scalar work
+        id: c049
         # Where `changes` doesn't rule it out (the checker's sources, c_check*.c).
-        if: needs.changes.outputs.checker != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'frontend' && (needs.changes.outputs.checker != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c049
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1320,24 +1764,16 @@ jobs:
           done
 
       - name: Capture the paired checker comparison
-        id: paired_capture
-        if: env.PAIRED_BASE != ''
-        continue-on-error: true
+        id: c050
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'paired' && (env.PAIRED_BASE != '') }}
         env:
+          BUSTER_CAMPAIGN_CASE: c050
           PAIRED_HOST: ${{ steps.host.outputs.host }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/paired-checker.sh
 
-      - name: Retain this paired attempt for hosted analysis
-        continue-on-error: true
-        id: paired_upload
-        if: always() && steps.paired_capture.outcome != 'skipped' && env.PAIRED_BASE != ''
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: paired-checker-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/paired-checker/
-          if-no-files-found: warn
-
       - name: Compare check-expressions with the pull request's base over placements
+        id: c051
         # #1050's measure: sqlite3.c's -c by the base and by this tree, each over four placements of its checker unit
         # (./build.sh shifts) from two fresh copies apiece, with the base's executables again as the comparison's floor
         # (main-again); then each build's stages, counters (with store-to-load forwarding's failures) and checker
@@ -1346,11 +1782,13 @@ jobs:
         # it differs. Other changes warn within the hosted comparison's 10% size limit and fail beyond it (#1572).
         # Both revisions sample the same placements. An older base without checker placements uses the
         # earlier .text sweep in both revisions (#1312).
-        if: github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'checker-compare' && (github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false') }}
         timeout-minutes: 6
         env:
+          BUSTER_CAMPAIGN_CASE: c051
           AB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SQLITE_EXPECT_STABLE: ${{ needs.changes.outputs.sqlite_stable }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           set -euo pipefail
           [[ "$AB_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -1423,22 +1861,29 @@ jobs:
           awk '/%/ && shown++ < 40' "$ab/forwarding-symbols.txt"
 
       - name: Benchmark the C driver's source rows
+        id: c052
         # #395: each pass's vector path against its exact twin (raw rows, lines, kept rows and the unit), and what -g
         # adds to the emission, after both paths agree.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',check-debug,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (env.MEASURE == 'all' || contains(env.MEASURE, ',check-debug,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c052
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           taskset -c 2 ./build/compiler benchmark-check-debug
 
       - name: Benchmark the C driver's source rows in isolation and after scalar work
+        id: c053
         # Where `changes` doesn't rule it out (c_check_debug*.c, the emission and the lowering, debug.c and tier0.c), each
         # path alone and after scalar work, in processes of their own: the passes the rows' producers reach, what the
         # rows add to the emission (the emit pass) and the unit built from the rows it makes (the build pass: their
         # lines, the rows kept and the sections), whose inputs a change to the emission, the lowering or Tier 0 changes.
         # Where the rows' own passes change (`check_debug_rows`: c_check_debug*.c and debug.c), and on the daily and
         # dispatched runs, every pass at once, whose 200 ms of scalar work before each sample is most of the step's 22 s.
-        if: needs.changes.outputs.check_debug != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (needs.changes.outputs.check_debug != 'false') }}
         env:
+          BUSTER_CAMPAIGN_CASE: c053
           ROWS: ${{ needs.changes.outputs.check_debug_rows != 'false' }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           passes=(emit build)
           if [ "$ROWS" = true ]; then
@@ -1455,10 +1900,14 @@ jobs:
           done
 
       - name: Benchmark the deferred bodies' reader on frozen SQLite
+        id: c054
         # #113: source order's reader against the deferred one on one lane and on eight, with its position checks apart,
         # in twice the six orders of its readings (--passes is a multiple of six). The command and lane 0 run on CPU 2,
         # the other lanes on one CPU of each other core the job may use.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',checker-deferred,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (env.MEASURE == 'all' || contains(env.MEASURE, ',checker-deferred,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c054
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1480,12 +1929,16 @@ jobs:
           ./build/compiler benchmark-checker-deferred --passes 12 --lanes 8 --cpus "2,$others" "${source[@]}"
 
       - name: Benchmark the functions' lanes on frozen SQLite
+        id: c055
         # #151: -c's emission of the frozen SQLite source on 1, 2, 3, 4, 6 and 8 lanes and on the rule's, every run one
         # lane's code and each lane count's object one lane's: the rows of docs/function-lanes.md's table (#1069). Lane 0
         # runs on CPU 2, the other lanes on one CPU of each other core the job may use. The driver's own feature answers,
         # not clang's (--clang-features), as -c takes them: with clang's, SQLite takes its atomics' path, which the
         # emission refuses.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',check-lanes,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (env.MEASURE == 'all' || contains(env.MEASURE, ',check-lanes,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c055
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1507,11 +1960,15 @@ jobs:
           ./build/compiler benchmark-check-lanes --passes 11 --lanes 1,2,3,4,6,8 --cpus "2,$others" "${source[@]}"
 
       - name: Benchmark the translation units' lanes
+        id: c056
         # #1128: one command of synth's shape (64 units of 200 functions) by -c, with the frozen corpus's headers and
         # predefines, by --lanes 1, 2, 4 and 8, as processes: each count's wall time and system time against one lane's.
         # Lanes that serialize on the kernel (the address space's lock, which arena reservations, commits and discards
         # take) raise the system time, where the wall time may hide it.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',check-units,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (env.MEASURE == 'all' || contains(env.MEASURE, ',check-units,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c056
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1520,12 +1977,16 @@ jobs:
           ./build/compiler benchmark-check-units --lanes 1,2,4,8 --runs 5 -- "${options[@]}"
 
       - name: Attribute sqlite3.c's compile time to the compiler's stages, against tcc, clang -O0 and gcc -O0
+        id: c057
         # #518 (docs/compile-time.md): `-c` of the frozen corpus's sqlite3.c with the options of #136's speedtest1
         # record, as whole processes in a Williams design's order with tcc's, clang -O0's and gcc -O0's (#146), with
         # --time-stages' report of where the time goes;
         # then perf's counters and a profile by function of the default compile. Where `changes` doesn't rule it out
         # (the stage clock and measure-compile: `compile_time`), and on the daily and dispatched runs.
-        if: needs.changes.outputs.compile_time != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (needs.changes.outputs.compile_time != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c057
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
@@ -1566,6 +2027,7 @@ jobs:
           grep -v '^#' "$out/symbol.txt" | sed -n '/^$/d; 1,80p'
 
       - name: Gauge sqlite3.c's compile at one worker and at eight, by stage
+        id: c058
         # #2536's step 0 (docs/all-core-path.md; docs/commands/all-core.md): -c --lanes 1 of the frozen sqlite3.c as
         # independent processes, one worker on CPU 2 and eight on CPUs 0 to 7 (one a physical core), each worker's
         # compiles one after another. Six rounds counted run by run (both modes' cycles, the peak, the faults), then six
@@ -1573,7 +2035,10 @@ jobs:
         # report): about 30 s. Every main state this job measures (a push, the nightly backlog and snapshot) and never
         # a pull request: the later steps' gates are this table's. It fails when a compile fails, a counter or a sample
         # is missing, or the objects of one worker and of eight differ; its figures don't gate.
-        if: github.event_name != 'pull_request'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (github.event_name != 'pull_request') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c058
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
@@ -1597,9 +2062,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Benchmark the checker's binding handoff
+        id: c059
         # #336: every handoff mode must publish the default's columns, reports and graph on each input before the
         # whole source reader is timed per mode, with the handoff's pieces alone and their memory.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',checker-bindings,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (env.MEASURE == 'all' || contains(env.MEASURE, ',checker-bindings,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c059
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1610,13 +2079,16 @@ jobs:
           taskset -c 2 ./build/compiler benchmark-checker-bindings --passes 5 "${system[@]}" "$corpus/sqlite/sqlite3.c"
 
       - name: Benchmark the checker's binding handoff in repeated processes, in isolation and after scalar work
+        id: c060
         # Where `changes` doesn't rule it out (the handoff's timed path: `checker_bindings`), the default (direct) alone
         # and after 100 ms of the scalar twin's reader. Where the handoffs themselves change (`checker_binding_modes`),
         # and on the daily and dispatched runs, also every mode on the large input and SQLite, and the old default
         # (parser-batch) alone and after the same scalar work: the comparison #336 chose direct by.
-        if: needs.changes.outputs.checker_bindings != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (needs.changes.outputs.checker_bindings != 'false') }}
         env:
+          BUSTER_CAMPAIGN_CASE: c060
           MODES: ${{ needs.changes.outputs.checker_binding_modes != 'false' }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1639,13 +2111,16 @@ jobs:
           done
 
       - name: Benchmark binding handoffs through parsing, checking and cleanup
+        id: c061
         # Where `changes` doesn't rule it out (the handoff's timed path: `checker_bindings`), the default (direct) after
         # 100 ms of the scalar twin's reader. Where the handoffs themselves change (`checker_binding_modes`), and on the
         # daily and dispatched runs, also every mode on each input, and the old default (parser-batch) after the same
         # scalar work.
-        if: needs.changes.outputs.checker_bindings != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'compiler' && (needs.changes.outputs.checker_bindings != 'false') }}
         env:
+          BUSTER_CAMPAIGN_CASE: c061
           MODES: ${{ needs.changes.outputs.checker_binding_modes != 'false' }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1669,14 +2144,22 @@ jobs:
           done
 
       - name: Benchmark the backend (Tier 0, branch sizing and encoding)
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',backend,') || contains(env.MEASURE, ',unwind,')
+        id: c062
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',backend,') || contains(env.MEASURE, ',unwind,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c062
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-backend
           taskset -c "$cpu" ./build/compiler benchmark-unwind --functions 64
 
       - name: Benchmark streaming on distinct physical cores
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',streaming,')
+        id: c063
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',streaming,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c063
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           allowed="$(awk '/^Cpus_allowed_list:/ { print $2 }' /proc/self/status)"
           mapfile -t core_cpus < <(lscpu -p=CPU,CORE,SOCKET,ONLINE | awk -F, -v allowed="$allowed" '
@@ -1701,10 +2184,14 @@ jobs:
           taskset -c "$placement" ./build/compiler benchmark-streaming --units 100 --runs 5 --lanes "${#core_cpus[@]}" "${writer[@]}"
 
       - name: Benchmark the backend on the frozen SQLite source's functions
+        id: c064
         # #136: benchmark-backend's variants on the functions -c compiles of the oracle's frozen sqlite3.c, after every
         # one compiles. The feature queries answer what this compiler implements, as -c's do: with clang's
         # answers (--clang-features), sqlite3.c takes its __atomic_* path, which the producer doesn't lower yet.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',backend-source,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',backend-source,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c064
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1714,31 +2201,47 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-backend-source "${source[@]}"
 
       - name: Benchmark the IR verifier and derived arrays
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',ir,')
+        id: c065
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',ir,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c065
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir
 
       - name: Benchmark the IR verifier alone
+        id: c066
         # Where `changes` doesn't rule it out (the module's sources).
-        if: needs.changes.outputs.ir != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.ir != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c066
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir --only verify
 
       - name: Benchmark typed-stream lowering through IR verification
+        id: c067
         # Also where `changes` doesn't rule it out (the module's sources), as its after-scalar step did before #2924.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',ir-lowering,') || needs.changes.outputs.ir_lowering != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',ir-lowering,') || needs.changes.outputs.ir_lowering != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c067
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir-lowering
 
       - name: Benchmark the IR of the frozen SQLite source's functions
+        id: c068
         # #131: the IR's bytes per source token of the functions -c compiles of the oracle's frozen sqlite3.c, and its
         # largest functions' shares, then lowering, verification, promotion and #866's GVN per typed entry by both
         # paths, after both lowerings agree on every function, both promotions verify and both GVN paths accept it.
         # benchmark-backend-source's options.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',ir-source,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',ir-source,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c068
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1748,8 +2251,12 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-ir-source "${source[@]}"
 
       - name: Benchmark the IR lowering of the frozen SQLite source's functions alone
+        id: c069
         # Where `changes` doesn't rule it out (the lowering's sources).
-        if: needs.changes.outputs.ir_lowering != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.ir_lowering != 'false') }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c069
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1759,11 +2266,15 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-ir-source --only lower "${source[@]}"
 
       - name: Benchmark the allocation certificates of the frozen SQLite source's functions
+        id: c070
         # #939: tier1_cfg.c's allocation of every function -c compiles of the oracle's frozen sqlite3.c, its certificate
         # published (tier1_certificate_cfg) and checked (tier1_certificate_check), per IR instruction, beside the
         # allocation itself and tier1_cfg_verify, with the certificates' sizes, after every certificate is proved.
         # benchmark-backend-source's options.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',tier1-certificate,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',tier1-certificate,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c070
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1773,11 +2284,15 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-tier1-certificate "${source[@]}"
 
       - name: Benchmark the code certificates of the frozen SQLite source's functions
+        id: c071
         # #939: each function -c compiles of the oracle's frozen sqlite3.c, emitted by Tier 1's CFG consumer, its code's
         # certificate decoded from its records (tier1_certificate_emitted) and checked, per IR instruction and record,
         # beside the emission it certifies, with the certificates' sizes and the functions whose shapes the decoding
         # doesn't take yet, after every certificate is proved. benchmark-backend-source's options.
-        if: env.MEASURE == 'all' || contains(env.MEASURE, ',tier1-code-certificate,')
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (env.MEASURE == 'all' || contains(env.MEASURE, ',tier1-code-certificate,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c071
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           export SOURCE_DATE_EPOCH=1792454400
@@ -1787,12 +2302,17 @@ jobs:
           taskset -c "$cpu" ./build/compiler benchmark-tier1-code-certificate "${source[@]}"
 
       - name: Check out the pinned Lua scripts of Tier 1's program measurement
-        if: needs.changes.outputs.tier1_programs != 'false'
+        id: c072
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'programs' && (needs.changes.outputs.tier1_programs != 'false') }}
         # buster-performance's reviewed main with the cc3387f record's five original scripts, from the private cache's
         # mirror rather than GitHub on every run (tools/ci/fetch-performance.sh, #2629).
+        env:
+          BUSTER_CAMPAIGN_CASE: c072
+        shell: bash tools/ci/campaign-step.sh {0}
         run: bash tools/ci/fetch-performance.sh 818cfbbc0be238da287c16d8e2a91fd7275cf228 docs/measurements/tier1-reciprocal-141-2026-11-01/9700x/lua build/tier1-programs-evidence
 
       - name: Time speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc
+        id: c073
         # #138 and #1189: the programs Tier 1 is measured by against clang -O2, each built by this compiler's Tier 0 and
         # --tier1, clang -O0 and -O2 and tcc. Their outputs must agree (speedtest1's verification hash, each script's
         # output clang -O0's); then every build runs every program in each of 11 rounds, each round in a Williams design's order,
@@ -1802,8 +2322,11 @@ jobs:
         # with luac.c included, and #2646 sqlite3.c's, using paired objects rather than linked-executable sizes. The
         # dispatched runs (the nightly's) also time the same builds' compiles in 3 rounds (#138's compile time, about 40 s
         # more); a pull request's run leaves them out, to keep its job short.
-        if: needs.changes.outputs.tier1_programs != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'programs' && (needs.changes.outputs.tier1_programs != 'false') }}
         timeout-minutes: 5
+        env:
+          BUSTER_CAMPAIGN_CASE: c073
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
@@ -1830,16 +2353,19 @@ jobs:
           taskset -c "$cpu" ./build/compiler measure-tier1-programs --check-code-size --runs 11 "${compiles[@]}" --clang clang --tcc "$tcc" --sqlite "$sqlite" --speedtest "$inputs" --lua "$inputs/lua-5.4.8/src" --scripts "$scripts" --directory /tmp
 
       - name: Time vector code by both tiers and the base's Tier 1, with the moves around Tier 1's machine rows
+        id: c074
         # #1283: test-checker-driver's machine rows' unit, a lexer's byte scan and the compiler's own lexer (on
         # c_lexer.c), each built by this compiler's Tier 0 and --tier1, clang -O2 and, on a pull request, its base's
         # --tier1, with each Tier 1 build's records, machine rows and moves around them. Their outputs must agree; then
         # every build runs every program in each of 11 rounds, each round in a Williams design's order, as whole processes on
         # one CPU with their user cycles and instructions (measure-tier1-rows). Where `changes` doesn't rule it out (Tier
         # 1's input and pipeline and the measurement: `tier1_programs`), and on the daily and dispatched runs.
-        if: needs.changes.outputs.tier1_programs != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'vectors' && (needs.changes.outputs.tier1_programs != 'false') }}
         timeout-minutes: 6
         env:
+          BUSTER_CAMPAIGN_CASE: c074
           AB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           set -euo pipefail
           base=()
@@ -1855,6 +2381,7 @@ jobs:
           taskset -c "$cpu" ./build/compiler measure-tier1-rows --runs 11 --clang clang "${base[@]}" --march znver5 --lexer src/buster/compiler/c_lexer.c --directory /tmp
 
       - name: Time the direct forms against their helpers by both tiers
+        id: c075
         # #1059's paired measurements: the primitives' kernels (reference counts, a spin lock, a sequence lock, flags, a
         # running maximum, inline asm) and speedtest1, each built by this compiler's Tier 0 and --tier1 as it lowers them
         # and with --helper-forms=all, which gives every operation of a direct form its helper's call. Every build's output
@@ -1863,8 +2390,11 @@ jobs:
         # object's helper calls, executable bytes and Tier 1's spill and call stores and loads
         # (docs/c-builtins-integration.md has the results). Where `changes` doesn't rule it out (the direct forms' and the
         # helpers' planning, and the measurement: `helpers`), and on the daily and dispatched runs.
-        if: needs.changes.outputs.helpers != 'false'
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'helpers' && (needs.changes.outputs.helpers != 'false') }}
         timeout-minutes: 5
+        env:
+          BUSTER_CAMPAIGN_CASE: c075
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           unset CPATH C_INCLUDE_PATH
           sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
@@ -1880,13 +2410,19 @@ jobs:
           taskset -c "$cpu" ./build/compiler measure-helpers --runs 11 --compiles 5 --sqlite "$sqlite" --speedtest "$inputs" --directory /tmp
 
       - name: Benchmark the verified Tier 1 optimization passes
-        if: needs.changes.outputs.ir_optimize != 'false' || env.MEASURE == 'all' || contains(env.MEASURE, ',ir-optimize,') || contains(env.MEASURE, ',ir-optimize-passes,')
+        id: c076
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (needs.changes.outputs.ir_optimize != 'false' || env.MEASURE == 'all' || contains(env.MEASURE, ',ir-optimize,') || contains(env.MEASURE, ',ir-optimize-passes,')) }}
+        env:
+          BUSTER_CAMPAIGN_CASE: c076
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           cpu="$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)"
           taskset -c "$cpu" ./build/compiler benchmark-ir-optimize
           taskset -c "$cpu" ./build/compiler benchmark-ir-optimize-passes
 
       - name: Hold sqlite3.c's compile to its instructions' baseline
+        id: c077
+        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == 'backend' && (true) }}
         # #2850: the user instructions of `-c` of the frozen corpus's sqlite3.c, the median of three compiles, against
         # the count tools/ci/compile-instructions.txt states, and --tape's against tools/ci/compile-instructions-tape.txt
         # (#3818): the step fails where they are more than half a percent away from it, above or below
@@ -1894,6 +2430,9 @@ jobs:
         # pull request's or candidate's run reaches the 9700X (#2055, #1430), so this is what tells of a merge that moved
         # the compile: the daily, dispatched and backlog runs' check. A change that means to move the count writes the new
         # one in the file. The last of the measurements, so that a count out of its band costs the run none of them.
+        env:
+          BUSTER_CAMPAIGN_CASE: c077
+        shell: bash tools/ci/campaign-step.sh {0}
         run: |
           sqlite=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
           printf '%s  %s\n' 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d "$sqlite/sqlite3.c" | sha256sum --check
@@ -1903,11 +2442,88 @@ jobs:
           taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions-tape.txt -- \
             --tape -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c"
 
-      - name: Remove the comparison build worktree
-        if: ${{ always() && steps.compiler_builds.outputs.directory != '' }}
+      - name: Seal the block or retain its incomplete outcome
+        id: campaign_finish
+        if: always()
         env:
-          BUILD_DIRECTORY: ${{ steps.compiler_builds.outputs.directory }}
-        run: bash tools/ci/build-benchmarks.sh cleanup "$BUILD_DIRECTORY"
+          BUSTER_CAMPAIGN_OUTCOMES: ${{ toJSON(steps) }}
+          BUSTER_CAMPAIGN_WINDOW: ${{ steps.window.outputs.window }}
+          BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
+          BUSTER_CAMPAIGN_CHECKOUT: ${{ steps.campaign_checkout.outcome }}
+        run: |
+          if [ "$BUSTER_CAMPAIGN_CHECKOUT" = success ]; then
+              bash tools/ci/campaign.sh finish "$BUSTER_CAMPAIGN_BLOCK" "$BUSTER_CAMPAIGN_OUTCOMES"
+          else
+              # Window/host refusal precedes checkout. Record it without executing a stale workspace's controller.
+              mkdir -p "$RUNNER_TEMP/campaign-block"
+              printf '%s\n' "$BUSTER_CAMPAIGN_OUTCOMES" > "$RUNNER_TEMP/campaign-block/outcomes.json"
+              jq -n --arg block "$BUSTER_CAMPAIGN_BLOCK" --arg window "${BUSTER_CAMPAIGN_WINDOW:-unknown}" \
+                  --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+                  '{block:$block,window:$window,run:$run,attempt:$attempt}' > "$RUNNER_TEMP/campaign-block/job.json"
+          fi
+
+      - name: Retain the block attempt and raw observations
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: campaign-block-${{ matrix.block }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campaign-block/
+          if-no-files-found: warn
+          retention-days: 90
+
+  benchmarks:
+    # This hosted aggregate preserves the coverage interface. It never acquires the machine;
+    # only a verified exact set of complete block receipts can make it succeed.
+    name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)
+    needs: [evidence, benchmark-prepare, benchmark-blocks]
+    if: ${{ always() && needs.evidence.outputs.hardware == 'admit' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      window: ${{ steps.campaign_collect.outputs.window || needs.benchmark-prepare.outputs.window }}
+      native: ${{ needs.benchmark-prepare.outputs.native }}
+      host: ${{ needs.benchmark-prepare.outputs.host }}
+      paired_artifact: ${{ steps.paired_upload.outputs.artifact-id }}
+    env:
+      BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
+      BUSTER_CAMPAIGN_PREPARE_RESULT: ${{ needs.benchmark-prepare.result }}
+      BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result }}
+    steps:
+      - name: Check out the campaign verifier
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Retrieve every block attempt and the sealed inventory
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: campaign-*
+          path: ${{ runner.temp }}/campaign-evidence
+
+      - name: Verify complete campaign coverage on the hosted runner
+        id: campaign_collect
+        run: bash tools/ci/campaign.sh collect "$RUNNER_TEMP/campaign-evidence"
+
+      - name: Retain the campaign coverage and overhead report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: campaign-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campaign-report/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Retain the complete paired observations for the existing reader
+        id: paired_upload
+        if: always() && steps.campaign_collect.outputs.paired == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: paired-checker-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paired-checker/
+          if-no-files-found: error
+
 
   policy:
     # The repository's policy checks, one job (#2334): every run of this workflow and every push used to start five small
@@ -2322,6 +2938,7 @@ jobs:
           RECORD_MEASUREMENT_SOURCE: ${{ needs.evidence.outputs.measurement_source }}
           # What happened to the 9700X job: a push's reuse that its host didn't confirm ran it after all.
           RECORD_HARDWARE: ${{ needs.evidence.outputs.hardware }}
+          RECORD_HARDWARE_PROTOCOL: campaign
           RECORD_HARDWARE_REASON: ${{ needs.evidence.outputs.hardware_reason }}
           RECORD_TEST_RESULT: ${{ needs.test.result }}
           RECORD_FUZZ_RESULT: ${{ needs.fuzz.result }}
