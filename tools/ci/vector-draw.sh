@@ -119,9 +119,10 @@ next_pause()
 collect_limit=${VECTOR_DRAW_COLLECT_LIMIT:-1500}
 take_limit=${VECTOR_DRAW_TAKE_LIMIT:-1800}
 product_limit=${VECTOR_DRAW_PRODUCT_LIMIT:-5400}
-# An item polls for its product less often than a draw for its assignment: it waits for a build, minutes. A failed
-# listing backs off as a draw's does.
-product_poll=${VECTOR_DRAW_PRODUCT_POLL:-30}
+# An item polls for its product every 10 s: it waits minutes for a build, and every second between the publication and
+# its next poll is on the run's longest path, where the sanitizer rows' items wait (#2658: at 30 s, 15 s on average).
+# The listing is the artifact service's, not the REST quota. A failed listing backs off as a draw's does.
+product_poll=${VECTOR_DRAW_PRODUCT_POLL:-10}
 # Once the listing names the product: how often and how long its download's lookup is asked until it serves it; and
 # how often and how long the verdict's wait lists the run's artifacts until they name the ledgers it requires (settle).
 served_poll=${VECTOR_DRAW_SERVED_POLL:-2}
