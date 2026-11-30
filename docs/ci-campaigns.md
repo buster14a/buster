@@ -83,8 +83,11 @@ earlier pending request merely because both target one branch.
 Nightly backlog and snapshot requests without an explicit campaign ID use
 the existing coordinator's calendar date, purpose, measured first-parent SHA
 and snapshot pin. A retry in that cycle resumes the same state. A new date
-or a different pin creates a new campaign. This consumes the existing
-request identity; it does not change planner admission, snapshot reservation
+or a different pin creates a new campaign. The parsed cycle is also bound
+in the specification when a caller supplies an explicit request ID: reusing
+that ID on another date fails, even when source and snapshot pin repeat.
+Run/sequence changes within the same cycle remain resumable. This consumes
+the existing request identity; it does not change planner admission, snapshot reservation
 or the first-parent backlog.
 
 `specification.json` binds the source and base revisions, request, purpose,

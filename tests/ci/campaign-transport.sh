@@ -169,6 +169,26 @@ export BUSTER_NIGHTLY_REQUEST=20261201.103.1.admit
 bash "$repo/tools/ci/campaign.sh" prepare-tree
 test "$nightly" != "$(sed -n 's/^directory=//p' "$GITHUB_OUTPUT")"
 
+# An explicit request ID must not turn a previous calendar cycle's samples
+# into fresh nightly evidence, even when the source and snapshot pin repeat.
+for purpose in backlog snapshot; do
+    export BUSTER_CAMPAIGN_PURPOSE=$purpose BUSTER_CAMPAIGN_REQUEST="explicit-nightly-$purpose"
+    export BUSTER_NIGHTLY_REQUEST=20261130.201.1.admit
+    : > "$GITHUB_OUTPUT"
+    bash "$repo/tools/ci/campaign.sh" prepare-tree
+    explicit=$(sed -n 's/^directory=//p' "$GITHUB_OUTPUT")
+    jq -e '.cycle=="20261130"' "$explicit/specification.json" > /dev/null
+    export BUSTER_NIGHTLY_REQUEST=20261130.202.2.admit
+    : > "$GITHUB_OUTPUT"
+    bash "$repo/tools/ci/campaign.sh" prepare-tree
+    test "$explicit" = "$(sed -n 's/^directory=//p' "$GITHUB_OUTPUT")"
+    if BUSTER_NIGHTLY_REQUEST=20261201.203.1.admit bash "$repo/tools/ci/campaign.sh" prepare-tree > /dev/null 2>&1; then
+        echo "campaign transport reused explicit $purpose evidence across calendar cycles" >&2
+        exit 1
+    fi
+    jq -e '.cycle=="20261130"' "$explicit/specification.json" > /dev/null
+done
+
 identity=$(printf fixture | hash)
 jq -S -n '{host:"fixture",native:"passed",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:"full"}}' > "$temporary/environment.json"
 digest=$(hash < "$temporary/environment.json")

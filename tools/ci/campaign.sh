@@ -150,12 +150,16 @@ prepare-tree)
     test "$source" = "${GITHUB_SHA:?}"
     request=${BUSTER_CAMPAIGN_REQUEST:-}
     nightly=${BUSTER_NIGHTLY_REQUEST:-}
-    if [ -z "$request" ] && [[ "${BUSTER_CAMPAIGN_PURPOSE:-}" = backlog || "${BUSTER_CAMPAIGN_PURPOSE:-}" = snapshot ]] &&
+    cycle=
+    if [[ "${BUSTER_CAMPAIGN_PURPOSE:-}" = backlog || "${BUSTER_CAMPAIGN_PURPOSE:-}" = snapshot ]] &&
         [[ "$nightly" =~ ^([0-9]{8})\.[0-9]+\.[0-9]+\.(admit|defer)$ ]]; then
+        cycle=${BASH_REMATCH[1]}
         # A retry dispatched by the existing planner continues this exact
         # first-parent state within the same calendar cycle. A new snapshot
         # date or pin is a different campaign, even when its source repeats.
-        request="nightly:${BASH_REMATCH[1]}:$BUSTER_CAMPAIGN_PURPOSE:$source:${BUSTER_CAMPAIGN_SNAPSHOT:-}"
+        if [ -z "$request" ]; then
+            request="nightly:$cycle:$BUSTER_CAMPAIGN_PURPOSE:$source:${BUSTER_CAMPAIGN_SNAPSHOT:-}"
+        fi
     fi
     request=${request:-${GITHUB_RUN_ID:?}}
     [[ -n "$request" && ${#request} -le 256 && "$request" != *$'\n'* && "$request" != *$'\r'* ]]
@@ -175,9 +179,9 @@ prepare-tree)
     jq -S -n --arg request "$key" --arg source "$source" --arg base "${PAIRED_BASE:-}" \
         --arg purpose "${BUSTER_CAMPAIGN_PURPOSE:-full}" --arg snapshot "${BUSTER_CAMPAIGN_SNAPSHOT:-}" \
         --arg measure "${MEASURE:-all}" --arg recipe "$recipe" --arg config "$config" \
-        --argjson selector "$selector" --arg native_mode "$native_mode" \
+        --argjson selector "$selector" --arg native_mode "$native_mode" --arg cycle "$cycle" \
         '{version:1,request:$request,source:$source,base:$base,purpose:$purpose,snapshot:$snapshot,
-          measure:$measure,recipe:$recipe,config:$config,selector:$selector,native_mode:$native_mode,
+          measure:$measure,recipe:$recipe,config:$config,selector:$selector,native_mode:$native_mode,cycle:$cycle,
           host_arch:"znver5",debug_info:"0"}' > "$directory/specification.tmp"
     publish "$directory/specification.tmp" "$directory/specification.json"
     environment BUSTER_CAMPAIGN_DIRECTORY "$directory"
