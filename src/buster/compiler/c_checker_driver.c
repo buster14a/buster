@@ -9058,11 +9058,13 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
         const bool corrected = input->reports[i].message == CHECK_INPUT_UNDECLARED_CORRECTED && input->reports[i].recovered;
         const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
+        const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
         // A rejected atomic-pointee declaration has no initializer conversion, but its expression still contributes
         // warnings, just as the recovered implicit-int initializer does. Its known error is not published again.
-        const bool keeps = corrected || initializer || (!bodied && check_driver_report_keeps_valid(parser, input->reports + i)) ||
-                           (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION);
-        recovered |= at && keeps;
+        // The reader can recover a listless array inside a body too. Dropping its declarator loses its incomplete type.
+        const bool keeps = at && (corrected || initializer || ((!bodied || listless) && check_driver_report_keeps_valid(parser, input->reports + i)) ||
+                                 (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION));
+        recovered |= keeps;
         atomic_initializer |= at && initializer;
         restrict_specifier |= at && restricted;
         stopped |= at && !keeps && !restricted;
@@ -9411,10 +9413,6 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const bool scoped = errors[e] >= count || check_driver_rejected_scoped(unit, first_input, errors[e]);
             error_counts[(at < view_count ? at : view_count) + (dropped ? 0u : 1u)] += scoped && (quiet == NULL || errors[e] >= count || (quiet[errors[e]] & 3) != 1) && (quiet == NULL || errors[e] >= count || (quiet[errors[e]] & 4) == 0) ? 1u : 0u;
         }
-        for (uint32_t t = 1; t < view_count + 2; t += 1)
-        {
-            error_counts[t] += error_counts[t - 1];
-        }
     }
     const TypeCapacity capacity = {
         .types = view_count <= (1u << 27) ? view_count * 4 + 64 : 0,
@@ -9617,6 +9615,23 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         }
         round = valid && *found_count != 0 ? CHECK_DRIVER_ROUND_ERRORS : CHECK_DRIVER_ROUND_FAILED;
         valid = false;
+    }
+    if (valid)
+    {
+        // The first reading may have stopped before reaching this array. A recovered report in the view still
+        // counts in its own scope, so a later unused-variable warning is suppressed as in the original reading.
+        for (uint32_t i = 0; i < input.report_count; i += 1)
+        {
+            const CheckInputReport* report = input.reports + i;
+            if (report->recovered && report->message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY && report->token < view_count)
+            {
+                error_counts[report->token + 1] += error_counts[report->token + 1] == 0;
+            }
+        }
+        for (uint32_t t = 1; t < view_count + 2; t += 1)
+        {
+            error_counts[t] += error_counts[t - 1];
+        }
     }
     // The reader's and the graph's warning events the first reading lacks (#1447): a reader's error that ends its
     // reading leaves the bodies after it without theirs, and every unit without its unused declarations'. The first
