@@ -1431,7 +1431,7 @@ static IrError ir_thread_rewrite(const IrThreadWork* work, Arena* output, Arena*
 
 // One round over `function`: its candidates threaded where their predecessors allow it. `changed` says whether anything
 // was; `result` is the rewritten function then, else `function` itself.
-// With `graph`, the function's verified CFG (ir_verify_retained's), which the round borrows rather than builds.
+// With `graph`, the function's CFG (ssa_ir_promote_graph's), which the round borrows rather than builds.
 static IrCheck ir_thread_round(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrThreadResult* totals, IrFunction* result, bool* changed, uint32_t* deferred)
 {
     const uint64_t sm = scratch->length;
@@ -1578,7 +1578,7 @@ static IrCheck ir_thread_round(const IrFunction* function, const IrCfg* graph, A
 // The function's truth values' blocks threaded (#2554), in up to BUSTER_IR_THREAD_ROUNDS rounds. The caller supplies
 // verified SSA before use lists or a verified-analysis revision exist, and runs the optimizer afterwards, which verifies
 // the result. `result->function` borrows the input's tables where nothing was threaded.
-// ir_thread's, with the function's verified CFG (`graph`, or null), which the first round borrows (#1379).
+// ir_thread's, with the function's CFG (`graph`, or null; ssa_ir_promote_graph's), which the first round borrows (#1379).
 static IrCheck ir_thread_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrThreadResult* result)
 {
     const uint64_t om = output->length;

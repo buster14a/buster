@@ -892,8 +892,11 @@ static IrError ssa_ir_debug_regions(SsaIrWork* work, IrFunction* output)
 
 // `input_verified`: the caller's input is a function a full verification has passed since its last change (the
 // lowering's or GVN's result, #1379), whose verification promotion then doesn't repeat; every other caller's is verified.
-// With `graph`, the output's verification keeps its CFG in `output`, after the function (ssa_ir_verify_output).
-static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified, bool input_verified, IrCfg* graph)
+// With `graph`, the output's verification keeps its CFG in `output`, after the function (ssa_ir_verify_output). Without
+// `check_output` (#1379: a release --tier1 compile's, whose optimizer checks its own result before selection), the output
+// isn't verified; `graph` is then its CFG as ir_cfg_validated builds it, unchecked.
+static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified, bool input_verified, IrCfg* graph,
+                                   bool check_output)
 {
     SsaIrCrossUses uses = { 0 };
     bool dense = false;
@@ -1036,9 +1039,13 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
             }
         }
         check.error = ssa_ir_debug_regions(&work, &candidate);
-        if (check.error == IR_OK)
+        if (check.error == IR_OK && check_output)
         {
             check = ssa_ir_verify_output(&work, &candidate, output, graph);
+        }
+        else if (check.error == IR_OK && graph != 0)
+        {
+            check.error = ir_cfg_validated(&candidate, output, scratch, graph);
         }
     }
     if (check.error == IR_OK)
@@ -1086,24 +1093,26 @@ static __attribute__((unused)) uint32_t ssa_ir_phis(const IrFunction* f, uint32_
 
 static IrCheck ssa_ir_promote(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
 {
-    return ssa_ir_promote_path(input, output, scratch, result, 0, false, 0);
+    return ssa_ir_promote_path(input, output, scratch, result, 0, false, 0, true);
 }
 
 // ssa_ir_promote's, of a function a full verification has passed since its last change (#1379).
 static __attribute__((unused)) IrCheck ssa_ir_promote_verified_input(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
 {
-    return ssa_ir_promote_path(input, output, scratch, result, 0, true, 0);
+    return ssa_ir_promote_path(input, output, scratch, result, 0, true, 0, true);
 }
 
 // ssa_ir_promote's or ssa_ir_promote_verified_input's (`input_verified`), with the result's CFG in `output` too, which
-// the output's verification built: `graph` is the promoted function's while it is unchanged (#1379).
-static __attribute__((unused)) IrCheck ssa_ir_promote_graph(const IrFunction* input, bool input_verified, Arena* output, Arena* scratch, IrFunction* result, IrCfg* graph)
+// the output's verification built: `graph` (or null) is the promoted function's while it is unchanged (#1379). Without
+// `check_output` the output isn't verified, and its graph is built unchecked.
+static __attribute__((unused)) IrCheck ssa_ir_promote_graph(const IrFunction* input, bool input_verified, Arena* output, Arena* scratch, IrFunction* result, IrCfg* graph,
+                                                            bool check_output)
 {
-    return ssa_ir_promote_path(input, output, scratch, result, 0, input_verified, graph);
+    return ssa_ir_promote_path(input, output, scratch, result, 0, input_verified, graph, check_output);
 }
 
 static IrCheck ssa_ir_promote_verified(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified)
 {
     *verified = (SsaCheck){ .error = SSA_OK, .instruction = BUSTER_SSA_NONE };
-    return ssa_ir_promote_path(input, output, scratch, result, verified, false, 0);
+    return ssa_ir_promote_path(input, output, scratch, result, verified, false, 0, true);
 }

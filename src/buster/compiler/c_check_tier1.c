@@ -439,10 +439,10 @@ static CheckTier1Outcome check_tier1_audit_graph(const IrFunction* function, con
 // (SCCP, dead-code removal, CFG cleanup and its merges as --tier1-passes= leaves them), whose function goes to `output`
 // and its verified analysis to `analyses` under `revision`. check_tier1_passes ends with them, and so does a candidate's
 // own code that unrolling or COPY pairing changed after its summary (check_tier1_finish_own).
-// `graph`: the function's verified CFG (check_tier1_passes'), which the optimizer borrows where it takes the function as
-// verified, or null.
-static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunction* function, bool verified, const IrCfg* graph, bool certify, const CheckTier1Fault* fault, Arena* output,
-                                                   Arena* analyses, IrVerifiedRevision* revision, CheckTier1Passes* passes)
+// `graph`: the function's CFG (check_tier1_passes'), which the optimizer borrows where it takes the function as it is, or
+// null.
+static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunction* function, const IrCfg* graph, bool certify, const CheckTier1Fault* fault, Arena* output, Arena* analyses,
+                                                   IrVerifiedRevision* revision, CheckTier1Passes* passes)
 {
     Arena* scratch = &lane->scratch;
     const uint32_t on = check_tier1_passes_on(lane);
@@ -472,11 +472,12 @@ static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunct
         IrOptimizeOptions options = ir_optimize_options();
         options.passes = (on & (BUSTER_IR_OPTIMIZE_SCCP | BUSTER_IR_OPTIMIZE_DCE | BUSTER_IR_OPTIMIZE_CFG | BUSTER_IR_OPTIMIZE_MERGE)) | BUSTER_IR_OPTIMIZE_LAYOUT |
                         BUSTER_IR_OPTIMIZE_IDENTITY | ((on & BUSTER_CHECK_TIER1_PASS_MEMORY) != 0 ? BUSTER_IR_OPTIMIZE_MEMORY : 0);
-        // Promotion checks its result with dominance. Each step either retains a proof of this exact
-        // revision or invalidates it. A new sink order and --verify both require fresh preparation.
-        const bool validated = verified && !certify && passes->sunk == 0;
+        // #1379: a release compile's optimizer takes its input as the passes since promotion left it, unchecked: its own
+        // result's full check before selection is the load-bearing one. With --verify, as in the pipeline's tests, it
+        // checks its input first (shape, rows, CFG, joins and dominance), so that each pass's output is verified.
+        const bool validated = !certify;
         const IrCheck check = ir_optimize_verified_path(function, output, analyses, scratch, options, revision, &passes->optimized, &passes->analysis, validated,
-                                                       validated ? graph : NULL);
+                                                       validated && passes->sunk == 0 ? graph : NULL);
         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
         outcome.dominance_checked = check.dominance_checked;
         outcome.operation = check.instruction < function->instruction_count ? function->op[check.instruction] : IR_OP_COUNT;
@@ -561,10 +562,14 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         }
     }
     IrFunction promoted = { 0 };
-    // #1379: the promoted function's CFG, which its verification built (ssa_ir_promote_graph) in the promotion's arena,
-    // which outlives the optimizer. The passes below borrow it while the function is the promoted one as it was
-    // (`graph`), where each would build the same graph again; a pass that changes its blocks, terminators or labels, or
-    // may, retires it, and with --verify each borrow is checked against a fresh graph first (check_tier1_audit_graph).
+    // #1379: promotion checks its output only with --verify, as the pipeline's tests do. In a release compile the passes
+    // below take the promoted function as promotion left it, and the optimizer's full check of its own result before
+    // selection is the load-bearing one; promotion's input, an inline expansion or store motion's result, is still checked
+    // first. The promoted function's CFG, which promotion builds in its arena (ssa_ir_promote_graph, from its output's
+    // verification with --verify, unchecked otherwise) and which outlives the optimizer: the passes below borrow it while
+    // the function is the promoted one as it was (`graph`), where each would build the same graph again; a pass that
+    // changes its blocks, terminators or labels, or may, retires it, and with --verify each borrow is checked against a
+    // fresh graph first (check_tier1_audit_graph).
     IrCfg promoted_graph = { 0 };
     if (stage == CHECK_TIER1_COMPILED)
     {
@@ -576,7 +581,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         IrCheck check = ir_check(IR_ERROR_UNSUPPORTED, BUSTER_IR_NONE, 0);
         if (moved)
         {
-            check = ssa_ir_promote_graph(&motion.function, false, promotion, scratch, &promoted, &promoted_graph);
+            check = ssa_ir_promote_graph(&motion.function, false, promotion, scratch, &promoted, &promoted_graph, certify);
             moved = check.error == IR_OK;
             if (check.error == IR_ERROR_UNSUPPORTED || check.error == IR_ERROR_LIMIT)
             {
@@ -585,7 +590,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         }
         if (!moved && (check.error == IR_ERROR_UNSUPPORTED || check.error == IR_ERROR_LIMIT))
         {
-            check = ssa_ir_promote_graph(unssa, numbered || input->verified, promotion, scratch, &promoted, &promoted_graph);
+            check = ssa_ir_promote_graph(unssa, numbered || input->verified, promotion, scratch, &promoted, &promoted_graph, certify);
         }
         // The pass's counts: what it looked at, and what it moved where promotion took its function (a dropped one moved
         // nothing).
@@ -615,7 +620,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
             arena_pop_to(promotion, mark);
             unssa = input->unexpanded;
             numbered = false;
-            check = ssa_ir_promote_graph(unssa, true, promotion, scratch, &promoted, &promoted_graph);
+            check = ssa_ir_promote_graph(unssa, true, promotion, scratch, &promoted, &promoted_graph, certify);
         }
         passes->gvn_removed = numbered ? shared.removed : 0;
         outcome = check_tier1_step(CHECK_TIER1_PROMOTION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
@@ -635,7 +640,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         graph = !wide.split && check_tier1_graph_kept(&promoted, &wide.function) ? graph : NULL;
     }
-    bool verified = !certify && !wide.split;
     // The 128-bit integers' frame objects in registers (#3299): the checker gives an __int128 local, parameter and
     // temporary a 16-byte object, which the lowering copies by 8-byte pieces and reads and writes whole, so that promotion
     // keeps it in memory and each operation's value went through its slot. The split makes every access of such an object
@@ -658,7 +662,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         IrFunction halves = { 0 };
         if (check.error == IR_OK && fields.split_slots != 0)
         {
-            check = ssa_ir_promote_verified_input(&fields.function, promotion, scratch, &halves);
+            check = ssa_ir_promote_graph(&fields.function, true, promotion, scratch, &halves, NULL, certify);
             wide.function = check.error == IR_OK ? halves : wide.function;
         }
         // A refusal or a function past a pass's limits goes on as the split left it; any other error is the function's.
@@ -678,14 +682,13 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         graph = !pieces.split && check_tier1_graph_kept(&wide.function, &pieces.function) ? graph : NULL;
         wide.function = stage == CHECK_TIER1_COMPILED ? pieces.function : wide.function;
-        verified &= !pieces.split;
     }
     if (stage == CHECK_TIER1_COMPILED)
     {
         // The lane owns these columns, including the borrowed promoted columns when no wide split was needed.
         // No later consumer reads their old operands and no analysis revision has been published. Simplify before
         // optimizer preparation builds uses, then let its DCE and final SSA verification consume the new operands.
-        ir_truth_simplify_rules(&wide.function, false, &verified);
+        ir_truth_simplify_rules(&wide.function, false, NULL);
     }
     if (stage == CHECK_TIER1_COMPILED)
     {
@@ -706,7 +709,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         if (stage == CHECK_TIER1_COMPILED && threaded.rounds != 0)
         {
-            verified = false;
             graph = NULL;
             wide.function = threaded.function;
             ir_truth_simplify(&wide.function);
@@ -728,7 +730,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         graph = stage == CHECK_TIER1_COMPILED && converted.regions == 0 && check_tier1_graph_kept(&wide.function, &converted.function) ? graph : NULL;
         wide.function = stage == CHECK_TIER1_COMPILED ? converted.function : wide.function;
-        verified &= converted.regions == 0;
     }
     // #3298's switches whose arms only give constants (ir_switch_table.c): the dispatch's jump table holds the constants
     // and the dispatch loads its value, in steps[6] with if-conversion's result, whose arms it then leaves to the
@@ -744,12 +745,12 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         wide.function = stage == CHECK_TIER1_COMPILED ? switched.function : wide.function;
         passes->table_values = stage == CHECK_TIER1_COMPILED ? switched.values : NULL;
         passes->tables_converted = stage == CHECK_TIER1_COMPILED ? switched.converted : 0;
-        verified &= switched.converted == 0;
     }
     // --tier1-passes=+numbering (#2719's measurement): the solver on the promoted function under the pressure policy
     // (IrGvnOptions.pressure), in steps[13], after if-conversion and before LICM, where it sees the values promotion made
-    // of the locals' loads and stores. Promotion verified it, and the passes since take it as verified, as this one does
-    // (IrGvnOptions.validated). A function where nothing merges goes on as it was, borrowed; one it refuses or finds past
+    // of the locals' loads and stores. It takes the function as the passes since promotion left it (IrGvnOptions.validated),
+    // as they do: with --verify, promotion verified it, and the optimizer checks its input (#1379). A function where nothing
+    // merges goes on as it was, borrowed; one it refuses or finds past
     // its limits too; any other error is the function's.
     if (stage == CHECK_TIER1_COMPILED && (on & BUSTER_CHECK_TIER1_PASS_NUMBERING) != 0)
     {
@@ -772,7 +773,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
             graph = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK && !check_tier1_graph_kept(&wide.function, &numbered_ssa.function) ? NULL : graph;
             wide.function = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? numbered_ssa.function : wide.function;
             passes->gvn_removed += check.error == IR_OK ? numbered_ssa.removed : 0;
-            verified |= check.error == IR_OK && check.dominance_checked;
         }
         stage = outcome.stage;
     }
@@ -780,10 +780,9 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
     // verification then take its result: every value's with --tier1-passes=+licm (#139's measurement), or #2781's, the
     // vector and mask values' and their operands', in a function that has such values, or by default (HOIST) #2719's
     // pressure policy in a function that has no such value, where its screen finds a loop that may hold no call
-    // (IrLicmOptions.pressure: what pays for the register it holds, in loops without calls). Promotion verified the
-    // function and the passes since take it as verified, as this one does (IrLicmOptions.validated). Its motion leaves
-    // the function as verified as it was (#2831: the moved values' operands checked, every other instruction in its block
-    // and order), so `verified` stands; the optimizer verifies its own result either way. A function it refuses
+    // (IrLicmOptions.pressure: what pays for the register it holds, in loops without calls). It takes the function as the
+    // passes since promotion left it (IrLicmOptions.validated), as they do; its motion checks the moved values' operands
+    // (#2831), and the optimizer verifies its own result either way. A function it refuses
     // (IR_ERROR_UNSUPPORTED: the constructs ir_optimize_licm.c names) goes on as it was; any other error is the function's.
     const bool everywhere = (on & BUSTER_CHECK_TIER1_PASS_LICM) != 0;
     const bool hoist = stage == CHECK_TIER1_COMPILED && !everywhere && !simd && (on & BUSTER_CHECK_TIER1_PASS_HOIST) != 0 && ir_licm_pressure_screen(&wide.function, scratch);
@@ -825,7 +824,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         graph = vectorized.changed ? NULL : graph;
         wide.function = stage == CHECK_TIER1_COMPILED && vectorized.changed ? vectorized.function : wide.function;
-        verified &= !vectorized.changed;
         const uint32_t counts[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS] = {
             vectorized.loops,
             vectorized.vectorized,
@@ -853,7 +851,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         graph = stage == CHECK_TIER1_COMPILED && check.error == IR_OK && (unrolled.outcomes[IR_UNROLL_UNROLLED] != 0 || !check_tier1_graph_kept(&wide.function, &unrolled.function)) ? NULL : graph;
         wide.function = stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? unrolled.function : wide.function;
-        verified &= unrolled.outcomes[IR_UNROLL_UNROLLED] == 0;
         for (uint32_t k = 0; check.error == IR_OK && k < IR_UNROLL_OUTCOME_COUNT; k += 1)
         {
             passes->unroll_outcomes[k] = (uint16_t)(unrolled.outcomes[k] < UINT16_MAX ? unrolled.outcomes[k] : UINT16_MAX);
@@ -880,7 +877,6 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         stage = outcome.stage;
         passes->pre_blocks = schedule_stats.segments;
         passes->pre_moved = schedule_stats.moved;
-        verified = false;
         graph = NULL;
     }
     // #2818: only pieces that survived SROA/promotion are widened, before the sink and final DCE/verification.
@@ -891,12 +887,11 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
         const IrError error = ir_copy_pair(&wide.function, scratch, &copy_pairs);
         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, BUSTER_IR_NONE, 0, NULL);
         stage = outcome.stage;
-        verified &= copy_pairs == 0;
         graph = copy_pairs == 0 ? graph : NULL;
     }
     if (stage == CHECK_TIER1_COMPILED)
     {
-        outcome = check_tier1_sink_optimize(lane, &wide.function, verified, graph, certify, fault, output, analyses, revision, passes);
+        outcome = check_tier1_sink_optimize(lane, &wide.function, graph, certify, fault, output, analyses, revision, passes);
     }
     return outcome;
 }
@@ -950,7 +945,7 @@ static CheckTier1Outcome check_tier1_finish_own(CheckTier1Lane* lane, bool certi
     if (outcome.stage == CHECK_TIER1_COMPILED && changed)
     {
         *revision = (IrVerifiedRevision){ 0 };
-        outcome = check_tier1_sink_optimize(lane, &function, false, NULL, certify, fault, &lane->steps[2], &lane->steps[3], revision, passes);
+        outcome = check_tier1_sink_optimize(lane, &function, NULL, certify, fault, &lane->steps[2], &lane->steps[3], revision, passes);
     }
     return outcome;
 }

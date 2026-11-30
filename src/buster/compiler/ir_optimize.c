@@ -78,12 +78,13 @@ struct IrOptimizeWork
     // loops (#2719), which would otherwise take the analysis a second time.
     uint32_t dominator_outputs;
     // Set before ir_optimize_prepare where the function needs no verification (#2719: Tier 1's LICM and value numbering on
-    // the promoted function, which promotion verified and the passes since, threading and if-conversion among them, take
-    // as verified, as these two now do; the optimizer after them verifies what reaches it): the preparation builds its
-    // CFG without the structural verifier's shape, row and graph checks and doesn't check its operands' dominance. A
-    // pass's own result is still verified where it rewrites the function.
+    // the promoted function, which the passes since promotion, threading and if-conversion among them, take as it is, as
+    // these two do; #1379: a release compile's optimizer too, whose own result's check before selection is the
+    // load-bearing one, while with --verify promotion checks its output and the optimizer its input): the preparation
+    // builds its CFG without the structural verifier's shape, row and graph checks and doesn't check its operands'
+    // dominance. A pass's own result is still verified where it rewrites the function.
     bool validated;
-    // With `validated`, the function's verified CFG (ir_verify_retained's), which the preparation takes in place of
+    // With `validated`, the function's CFG (ssa_ir_promote_graph's), which the preparation takes in place of
     // building its own (#1379: promotion's output's, borrowed while the function is unchanged); null otherwise.
     const IrCfg* graph;
     // Set before ir_optimize_prepare by a pass that reads no use list (#2719: LICM's pressure policy in a function
