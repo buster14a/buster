@@ -268,9 +268,9 @@ The path is opt-in because of these, each a place to extend it:
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
-- **Output.** No debug information, no `-MD` (the direct path takes those units), `-O0`-style code only. A unit
-  compiled with `-g`, or with any `-W` option but `-w`, goes to the paths behind it without trying this one (the
-  direct path's gate, `check_driver_direct_warnings`, which this path shares).
+- **Output.** No `-MD` (the direct path takes those units), `-O0`-style code only. A unit compiled with any `-W`
+  option but `-w` goes to the paths behind it without trying this one (the direct path's gate,
+  `check_driver_direct_warnings`, which this path shares). `-g` it takes: [Debug information](#debug-information-3743).
 - **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
   type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory. The c-testsuite and SQLite's tests were run through
@@ -321,6 +321,104 @@ The programs were run against `build.sh`'s clang 23.1 build of the same commit, 
 that PDB, and `raddbg --bin`'s conversions are byte for byte clang's; `raddbg`'s window under Xvfb is clang's, pixel
 for pixel. (`radbin --dump`'s text differs from run to run in clang's build too.) The record, with its scripts, is
 [tape-raddebugger-3743-2026-11-30](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-raddebugger-3743-2026-11-30).
+
+## Debug information (#3743)
+
+The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
+writes DWARF 5 that gdb, lldb and `llvm-dwarfdump --verify` read: every function with its parameters, each local in
+the block that declares it, labels, static and thread-local objects, the unit's own objects, every type they name as
+the source spells it (a typedef's name, an enum and its enumerators, qualifiers on every level of a pointer,
+bit-fields, anonymous records, vectors, incomplete records), and a line program with a row for each statement.
+[The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-debug-3743-2026-11-30)
+has the scripts and every reading below.
+
+**Not slower: the unit is compiled twice.** `c_tape_g.c` is `c_tape.c` with `BUSTER_TAPE_DWARF` set, and every
+field, array and hook of `-g` is under that macro. A compile without `-g` runs the unit it ran before: of its 220
+functions each has the instructions and relocations main's has (`scripts/plain-unchanged.sh` compares the two
+objects' disassembly), and on the 9700X the frozen `sqlite3.c` takes 157,672,222 instructions where main's takes 157,672,206, and 63.3 M user cycles and 12.33 ms where main's takes 63.6 M and 12.38 (the medians of twenty rounds of ten runs each, the two in turn; the two objects are the same file). What it costs is seven seconds of the
+build and 435 KB of the executable. A test in a hot loop for "is this a `-g` compile" would have been one compare a
+statement and a token's line carried through the front for nothing; the generator's hot functions are also at the
+size where clang stops inlining them into their one caller, so a hook's call in the shared code would have moved
+them.
+
+**The lines** come from the front, which is the only part that sees the text. A record of the raw sink is a block
+of 64 bytes and the mask of the bytes where its tokens start. The newlines of the block are one compare; its tokens
+and its newlines together are the block's events, and the tokens' lines are the indices of the tokens among the
+events less their indices among the tokens (`_pext_u64` of the newlines by the events, and a compress of 0 to 63
+by the result's zeros), added to the line at the block's start, which is the block before it's line and that
+block's newlines up to here. A token a macro's expansion makes has the line of the name that was expanded, as
+clang's line tables have; `#line` renames and renumbers. The tape carries a line (four bytes) and a file (two) a
+token beside its kind and data.
+
+**The rows.** The generator writes code in the order of the tokens, so the whole of `.text` is one sequence and
+its start one relocation. A row's hook, at a statement's first token, at a call written on a later line than its
+statement, at a loop's third expression and a `do`'s condition where their code is made, at a switch's dispatch
+and at a function's closing brace, compares the token's place with the last row's and notes the place and the
+address. A row that got no code is replaced by the next. The opcodes are made of 1,024 rows at a time, eight rows
+a step without a branch: each row is a lane of eight bytes that holds every piece a row may have
+(`set_prologue_end`; `advance_line` and its one or two bytes; `advance_pc` and its one or two bytes; the special
+opcode), `vpmultishiftqb` picks the bytes out of the row's line and address changes, and the pieces the rows do
+have are compressed together. (The opcodes chosen as each row was made, by four branches on the changes' sizes,
+cost 1.7 M cycles of `sqlite3.c`'s compile; noted and encoded so they cost 0.8 M, of which the encoding is 0.13 M.)
+
+**The types.** The generator's type handles tell apart what code generation needs: they have no typedef names, no
+enums, and no qualifier but a base type's `const`. `-g` carries a second value beside a handle where a declaration
+is read, a "dtype": the handle, or an index into a table of sugar (a typedef's name, an enum, a qualified type, a
+pointer to one of these), found by what it is so that the same spelling is the same entry. A typedef's binding
+holds its sugar, so the scopes' undo log restores it with the binding. A type's entry is written the first time
+something names it, with what it names before it, so a reference is an offset that is known when it is written;
+the walk keeps a stack of its own, not a call's. The one thing waited for is a record that isn't complete yet or
+is being written: the fields that name it are a chain threaded through themselves, as a forward jump's fields are.
+An enum is written where something names its type or one of its enumerators.
+
+**The entries** are written in the order of the compile: a function's when its body starts, its parameters, each
+local where it is declared, a block's when the first object is declared in it (a block that declares nothing has
+none, as clang's has none) and its end where its scope ends; the unit's objects at its end, each where its last
+defining declaration was. A function's or block's address is an index into `.debug_addr`, whose slot has the
+object's one relocation for it. A function that `nodebug` sets aside has no rows and no entries, as clang writes
+none: those bodies are compiled after the sequence's end.
+
+**What `-g` costs.** `sqlite3.c` on the 9700X, whole processes on one CPU, the plain compile and the `-g` one of
+the same binary in turn (the medians of twenty rounds of ten runs each):
+
+| | `-c --tape` | `-c -g --tape` | |
+| --- | ---: | ---: | ---: |
+| a whole process | 12.33 ms | 14.10 ms | +14% |
+| user cycles | 63.3 M | 71.2 M | +12% |
+| the kernel's cycles | 4.96 M | 6.87 M | |
+| instructions | 157.67 M | 175.93 M | +11.6% |
+| page faults | 915 | 1,160 | |
+| the object | 1,449,024 bytes | 2,210,864 bytes | |
+
+The object without its debug sections is the plain one (`llvm-objcopy --strip-debug` of it is that file). Its
+debug sections: 483 KB of `.debug_info` (2,674 functions, 9,264 objects, 7,797 parameters, 2,209 blocks, 2,650
+types), 109 KB of `.debug_line` (51,419 rows), 42 KB of `.debug_addr` and 126 KB of its relocations. The first
+working version cost 25% of instructions and 23% of time; what brought it here, each found by a profile of the
+9700X's: a function's end that looked at every scope depth for a block left open (11 M instructions); the rows'
+opcodes (above); a block's text compared three times for its newlines; a table of sixteen slots a type for the
+types' entries' offsets, of which `sqlite3.c` touched 200 pages for 2,650 entries (now a row of sixteen a type
+that is named, taken when the first is). Where the rest is, in user cycles of the 7.8 M: the tokens' lines in the
+front 1.6 M and their copies into the windows 0.7 M; the rows 0.8 M; the entries of functions, parameters and
+locals 1.3 M; the types' entries 0.7 M; the declarations' second value 1.1 M; and 0.9 M in the lexer and the
+macro table, whose code is the same and whose data shares the caches with six more bytes a token. The kernel's
+share is 245 more page faults and 760 KB more of object to write.
+
+**What reads it** (`test-tape`, [the guide](commands/tape.md#test-tape)): the test's own reader, which checks
+every form, reference and range of every program's object and stops four programs at lines they mark to read
+their frames as a debugger would; `llvm-dwarfdump --verify` on those, on `sqlite3.c`'s object, on c-testsuite's
+213 units the path takes and on the 1,180 of `tests/`'s C files it takes, each also compared with its plain
+object; and gdb 15 on the four programs linked (breakpoints after prologues, `bt`, `finish`, `info locals` in
+nested blocks, bit-fields, enums, thread-locals, a `#line`'s file), whose readings are the frozen texts'. Twenty-two
+faults planted in the writer one at a time (a frame offset, a line, a block's end, a file's number, a row left out
+at a call, at a loop's third expression, at a switch's dispatch, a typedef's name dropped, and so on) each fail the
+test.
+
+**What it does not have.** Macro information (`-g3`'s `.debug_macro`); columns (every row is column 0);
+locations that change (none is needed: every object lives in its frame slot from the function's start, and a
+block's entry starts at its first declaration, so an object reads as garbage before its initializer runs, as at
+clang's `-O0`); an entry for a function the unit only declares; a `long double`'s base type, which arrives with
+the type; split DWARF, type units and compressed sections. A unit the path leaves with `-g` is the full
+pipeline's (the direct path writes no debug information), so it is compiled twice.
 
 ## Where the cycles go
 

@@ -176,8 +176,48 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   bit-field across more than four bytes, a compound literal in a static
   object's initializer, and a `for` inside a statement expression.
 
+- **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
+  `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
+  the plain one with debug sections added (every section of the plain object
+  under its name with the same bytes, each relocation by what it names, the
+  symbols in their order, and nothing new but `.debug_*` sections and their
+  symbols), the same bytes at the three small window sizes, and run to the
+  frozen result. Its debug sections are read by the test's own reader, which
+  takes nothing on trust: every abbreviation, form and attribute is one the
+  path writes, every type reference is the offset of a type's entry, the
+  entries nest and end with the unit, each function's range, name and linkage
+  are its symbol's, a block or a label is inside what is around it, a member
+  inside its record, a declared name is written on the line its entry gives,
+  and the line program's rows rise, have a token on their line, give each
+  function a row at its start and one where its body starts, and end where
+  `.text` does (or where the bodies without debug information begin).
+- **Probes.** Four programs (`c_tape_debug_test_cases.inc`) take the address
+  of the test's probe as `run`'s argument and call it from lines they mark.
+  The test is then a debugger stopped there: from the return address and the
+  frame pointer alone it finds the line (which must be the marked one), the
+  function, the blocks around the address and the objects they declare,
+  reads each from the frame or from its address as its type's entry says
+  (numbers, enumerators by name, bit-fields, records, arrays, strings,
+  pointers followed once), and walks out through the callers' frames. What
+  it reads, with each function's rows' lines, is compared with a frozen
+  text: scopes and shadowing; types; parameters in registers, on the stack,
+  by value in memory, a variable list and a function's static object; and
+  lines (a call over two lines, a macro's lines, a loop's parts, a switch, a
+  label, `#line` with a file's name). Each text was checked against gdb's
+  reading of the same object linked into a program (break in the probe,
+  `up`, `info args`, `info locals`, `bt`). To freeze one again after a
+  change to what a line's code is, `BUSTER_TEST_TAPE_DEBUG_PRINT=1
+  ./build/compiler test-tape` prints every program's reading.
+- **`--cross-check`** has `llvm-dwarfdump --verify` read each of those
+  objects too: no error, and nothing it warns of.
+
+Twenty-two faults planted in the debug information's writer, one at a time,
+each fail the test ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-debug-3743-2026-11-30)
+lists them with what caught each).
+
 Under MemorySanitizer the called program's result is unpoisoned: the generated
-code is not instrumented.
+code is not instrumented; and what the probes read of its frames is copied by
+code no sanitizer instruments.
 
 ## Measuring
 
