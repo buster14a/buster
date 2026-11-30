@@ -1184,9 +1184,11 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   It owes those loads until a node reads the register, or does anything that
   would move or replace its value: its transitions at either phase, its
   definition, or a fixed registers' sequence. The straight-line code's last
-  node, which jumps, also takes them all back (`tier1_emit_owed`). At a return
-  or a trap the owed values are dead, so they are dropped. A value read by none
-  of the calls stays in its row across the run.
+  node, which jumps, also takes them back (`tier1_emit_owed`), but for a CFG
+  block's carried values whose successors all take them owed ("Rows and owed
+  loads carried along edges" below). At a return or a trap the owed values are
+  dead, so they are dropped. A value read by none of the calls stays in its
+  row across the run.
 - **A row isn't stored again while it holds the value.** For each general
   register, the code keeps the owner its row was stored or kept for. A call
   stores a register only where its owner is now another value. A fixed
@@ -1199,7 +1201,9 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   value is defined again, an iteration later.
 - **A CFG block starts with the rows its predecessors leave** where they are
   all written before it: a sole predecessor's (#1270), or at a join the owner
-  every one leaves in each row (#2610, "Call-save rows at joins" below). The
+  every one leaves in each row (#2610, "Call-save rows at joins" below), and
+  with the carried values' rows and owed loads that every path into it leaves
+  ("Rows and owed loads carried along edges" below). The
   code's certificate (#939, `tier1_certificate_emitted.c`) takes each such row
   as an extra entry fact of its value, which every incoming edge must prove
   from the predecessor's records. Before #1270 every block started with none,
@@ -1301,6 +1305,71 @@ live across calls in the switch's cases on about 40% of its 1.23 M calls (20%
 for `pParse`); one store and one load per such path would be about 2.4 M, and
 a callee-saved register costs 1.23 M moves a parameter before the registers
 it takes from other values, all six already pushed.
+
+### Rows and owed loads carried along edges (#2610)
+
+The joins' carry left most of `yy_reduce`'s saves and loads in place: a
+case's first call stored `yypParser`, `yyruleno` and `pParse`, and each
+block's last node loaded them back, though only the switch's tail reads the
+first two. The next call, past a join laid out before one of its
+predecessors (`expr ::= VARIABLE`'s `if`, whose `else` jump threading put
+after it), stored them again. The case ran about 15 of them an entry, where
+one store a value and a load at each read would be 7.
+
+`tier1_emit_cfg_carry` now solves, before the records, a forward problem
+over the reachable blocks for the values defined in a caller-saved register
+that live across blocks (at most 64 a function: a parameter in its incoming
+register, chiefly). A bit a value and a block says whether the block's entry
+finds the value's row holding it on every path, and whether its load is
+still owed there:
+
+- **A row changes only where a call stores it.** The last call of a block
+  that stores the register's row, for whichever value lives past it in the
+  register (each general fragment's calls, as `tier1_emit_fragment_saved`
+  finds them), names the row's value at the block's end; a fixed registers'
+  sequence that takes the register forgets it. A value carried around a
+  block where it leaves its register for a while keeps its row unless another
+  value's is stored there.
+- **A load stays owed in a block that holds the value in its register
+  throughout,** from its last call on, unless a use after that call, any
+  fixed registers' sequence (which loads every owed value back), an edge's
+  move from or into the register or a successor's phi reads it first.
+- **A block's exit leaves a load owed only where every successor the value
+  is live into takes it owed,** else its last node loads it back: a
+  successor that took it owed past one that didn't would load it a second
+  time. Each block's entry is the meet of its predecessors' exits, from every
+  exit being everything, solved again until none changes (32 passes at most,
+  past which nothing is carried).
+
+`tier1_emit_cfg_records` starts each block with those rows and owed loads,
+and its last node loads back only the owed values some successor needs in
+their registers (`tier1_emit_cfg_carry_exit`), storing any row a successor
+takes as held that its own records don't (none where the problem is right).
+The code certificate takes an owed value's row as its entry place
+(`Tier1EmitResult.entry_owed`), which every incoming edge must prove;
+`test-tier1-emit` refuses each owed assertion dropped from the carry
+fixture's blocks, whose register the predecessor's call clobbered.
+
+By callgrind at baseline x86-64 (#1189's tags, [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-carry-2610-2026-11-30)),
+against main `df6b139e`: `speedtest1` runs 16.8 M fewer instructions
+(0.76%) and Lua 5.4.8's strings, closures and tables scripts 17.3 M
+(2.4%), 6.3 M and 4.6 M fewer. Every difference is a call save or load;
+the functions that run more have the same code, their paths' counts
+differing between runs. `yy_reduce`'s saves and loads go from 3.85 M to
+2.95 M, near one store and one load per path that crosses a call (about
+2.4 M, `pParse` reloaded between calls besides): #2610's 0.66 M came from a
+call at the switch's join that `yy_find_reduce_action`'s inlining took
+away, and only callee-saved homes reach it now, at a move an entry.
+
+Two limits stay. A row isn't carried into a loop entered before any call
+stores it: `sqlite3VdbeExec`'s `p` is stored by the first call of each
+handler of its interpreter's loop, 4.07 M times, since the entry's path
+never stored it; a store on the loop's entering edge would serve every
+iteration, but costs loops that leave before calling, and the frequencies
+that would decide are Tier 1's to find. And a join one of whose paths
+stores nothing (`yy_reduce`'s case 102, a `sqlite3DbStrNDup` whose pointer
+is never null) takes no row.
 
 ### Recipes give way to hinted values (#2618)
 
