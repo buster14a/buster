@@ -5533,6 +5533,44 @@ at their declarator's last token (`CheckInputReader.recovered_pending`): after
 the parser's errors in the declarator, before a missing `;`'s at the next
 token, which is clang's order.
 
+clang runs a declaration's handlers in the list's order, so a handler's
+warning in `check_input_attribute_function` after such a waiting error of an
+earlier attribute of the same declarator waits with it
+(`BUSTER_CHECK_WARNING_HELD`, `CheckInputReader.warning_pending`, #1447).
+Only `check_input_declaration`'s declarators hold one: a function, a pointer to
+one through any number of pointers, or a typedef at file or block scope. The error is the declarator's own
+(`check_input_error_waits_before`): one its handlers give there, a shared
+specifier list's included, or one in an attribute list of its own that no
+parameter list, type name or other bracket holds
+(`check_input_declarator_listed`: a dropped attribute's reading's, another
+list's). The warnings are format's unknown kind, alloc_size's, alloc_align's
+and assume_aligned's function that returns no pointer, nonnull's, and format's
+-Wgcc-compat at the name. The subject check that completes the error completes
+the warning too, ordered at its attribute's first token among the errors, so it
+still comes before its own attribute's error. A warning that no completed error
+comes before keeps its own place, as do the warnings ahead of every waiting
+error.
+
+Differences left: a parameter's attributes, in a declaration or a type name,
+keep their order. Its handler's warning comes before its own earlier
+attribute's error (`void h(int (*p)(int, ...) __attribute__((format(printf, 1,
+2), alloc_size(1))));`), and its errors hold none of its function's warnings
+(`int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n)
+__attribute__((alloc_size(2)));`). The subject checks' errors (`format(printf,
+1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
+attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
+every waiting error and the warnings held with them, wherever their attributes
+are. Some handlers' errors complete before every waiting error and held
+warning, as before this hold: weakref's internal linkage, no_builtin's
+definitions only, sentinel's argument count and diagnose_if's diagnostic type
+(`int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2),
+weakref("x")));` gives weakref's error first, where clang gives it last). A shared specifier list's aligned error, given again for a later
+declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
+that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
+g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that
+clang gives with the declarator's type (`format(printf, 1, 2), regparm(9)`)
+waits after the earlier attributes' errors, where clang's comes first.
+
 Once the reader has run, `check_input_recovered_publish` appends the recovered
 reports to `reports`, each marked `recovered`. The unit is rejected. If they are
 its only reports, it is `CheckInput.recovered_valid`: it was checked as a valid
@@ -11866,7 +11904,10 @@ arguments against the function. The checker now gives these as clang does.
   name. A cleanup's name that names nothing is clang's parser's error alone:
   the attribute is dropped, its subject unchecked. Target warnings name the
   decoded string fragment, including permitted escapes, rather than the
-  source literal's escape spelling.
+  source literal's escape spelling. A declaration's warning after an
+  earlier attribute's error of its own lists comes after that error, in the
+  list's order (#1447, `BUSTER_CHECK_WARNING_HELD`, "Semantic error
+  recovery"), compared with clang by `check_test_driver_attribute_order`.
 - **Subject before arguments** (`CheckInputAttribute.deferred`). The
   handlers clang runs once an attribute's subject takes it give their
   arguments' errors only then: tls_model's model, constructor's, destructor's,

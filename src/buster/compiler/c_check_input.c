@@ -2305,6 +2305,10 @@ struct CheckInputReader
     // A parameter's checks, which come first, leave its function's errors waiting. One its reading's parser gives doesn't
     // wait.
     uint32_t recovered_pending;
+    // The first of the warning events that may wait with those errors (#1447, BUSTER_CHECK_WARNING_HELD: a declaration's
+    // attribute handler's warning after an earlier attribute's waiting error of its own lists), or BUSTER_CHECK_NONE: a
+    // mark lowers it, and the subject checks move it past the ones no longer held (to none past the last).
+    uint32_t warning_pending;
     uint32_t declarator_declarations;
     // The prototypes open around the reader's position: a declarator's parameter lists, each a scope a level deeper than
     // the one around it (check_input_declaration_depth).
@@ -9126,7 +9130,7 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         check_input_set_attributes_at(reader->output, token, check_input_merge_attributes(reader, frame->common_attributes, frame->attributes));
         if (check_input_attributes_at(reader->output, token) != 0)
         {
-            valid &= check_input_attribute_function(reader, check_input_attributes_at(reader->output, token), adjusted, token);
+            valid &= check_input_attribute_function(reader, check_input_attributes_at(reader->output, token), adjusted, token, BUSTER_CHECK_NONE);
         }
         check_sparse_set(reader->output->sparse_pool, reader->parameters, token, function->parameter_count - 1);
         check_sparse_set(reader->output->sparse_pool, reader->parameter_next, token, BUSTER_CHECK_NONE);
@@ -13027,7 +13031,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         }
         if (valid && attributes != 0)
         {
-            valid = check_input_attribute_function(reader, attributes, type, name);
+            valid = check_input_attribute_function(reader, attributes, type, name, first);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
@@ -18636,6 +18640,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         .variable_sized_records = { .arena = arena },
         .warning_bound_open = BUSTER_CHECK_NONE,
         .warning_query_arena = arena,
+        .warning_pending = BUSTER_CHECK_NONE,
         .function_body = BUSTER_CHECK_NONE,
         .function_name_body = BUSTER_CHECK_NONE,
         .function_name_ids = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE },

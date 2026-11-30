@@ -1655,6 +1655,121 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     unlink(source);
 }
 
+// The handlers' warnings among their declaration's attributes' errors (#1447, BUSTER_CHECK_WARNING_HELD): clang runs the
+// handlers in the list's order, so a declaration's warning (format's unknown kind, alloc_size's, alloc_align's and
+// assume_aligned's function that returns no pointer, nonnull's, format's -Wgcc-compat) after an earlier attribute's error
+// of its own lists comes after it, that attribute's reading's or its handler's, one dropped from the list, another list's
+// or a shared specifier list's. Each unit's whole output must be clang's by both readers and by -c (the direct path's or
+// the full pipeline's), in GNU C23, with -Werror too: warnings before a later attribute's error, a warning and its own
+// attribute's error, a later declaration's, an undeclared name's error that ends the declaration, and a parameter's or a
+// type name's attributes, which no declaration's error holds, stay as they were.
+typedef struct CheckAttributeOrderUnit CheckAttributeOrderUnit;
+struct CheckAttributeOrderUnit
+{
+    const char* source;
+    const char* option;
+};
+
+static void check_test_driver_attribute_order(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const CheckAttributeOrderUnit units[] = {
+        // An earlier attribute's handler's error, then the warning.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2))) __attribute__((format(bar, 1, 2)));\n", NULL },
+        { "int *f(double, ...) __attribute__((alloc_size(1), format(bar, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_align(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1), alloc_size(1)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 3, 4), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), assume_aligned(4)));\n", NULL },
+        { "int f(int, ...) __attribute__((format_arg(1), format(bar, 1, 2), alloc_align(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(foo, 1, 2), format(printf, 5, 6)));\n", NULL },
+        { "int f(int, int, ...) __attribute__((format(printf, 1, 3), nonnull(1, 2)));\n", NULL },
+        { "int *f(double, int) __attribute__((alloc_size(1), nonnull));\n", NULL },
+        // -Wgcc-compat's at the name, in its attribute's turn, before that attribute's own error.
+        { "int *f(double, const char *, int) __attribute__((alloc_size(1), format(printf, 2, 2)));\n", NULL },
+        { "__attribute__((alloc_size(1), format(printf, 2, 2))) int *f(double, const char *, int);\n", NULL },
+        // An earlier attribute's reading's error, the attribute dropped from the list.
+        { "int f(int, ...) __attribute__((sentinel(-1), alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((sentinel(-1), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((aligned(3), alloc_size(1)));\n", NULL },
+        // The specifiers' list, a shared one, a definition, a block's declaration, a function pointer, a typedef, C23 lists.
+        { "__attribute__((format(printf, 1, 2))) int f(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2))) int f(int, ...), g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))) { return 0; }\n", NULL },
+        { "void g(void) { int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))); }\n", NULL },
+        { "int (*f)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", NULL },
+        { "typedef int T(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)));\n", NULL },
+        { "int f [[gnu::format(printf, 1, 2)]] [[gnu::alloc_size(1)]] (int, ...);\n", NULL },
+        // An undeclared name's error, which ends the declaration, after them and before them.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1), aligned(zzz)));\n", NULL },
+        { "int f(int, ...) __attribute__((aligned(zzz), format(printf, 1, 2), alloc_size(1)));\n", "-Werror" },
+        // Unchanged: a warning alone, before a later attribute's error, its own attribute's, a later declaration's.
+        { "void f(const char *, ...) __attribute__((format(foo, 1, 2)));\n", NULL },
+        { "void f(const char *, ...) __attribute__((format(foo, 1, 2), format(printf, 5, 6)));\n", NULL },
+        { "int f(int, ...) __attribute__((alloc_size(1), format(printf, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((alloc_size(1), sentinel(-1)));\n", "-Werror" },
+        { "int f(int) __attribute__((assume_aligned(3), alloc_size(1)));\n", NULL },
+        { "int f(void) __attribute__((assume_aligned(3)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), target(\"bogus\")));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), visibility(\"bogus\")));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2))); int g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))); int g(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+        // Unchanged: a parameter's warning after the declaration's error, a parameter's or a type name's own lists.
+        { "__attribute__((sentinel(-1))) int f(int (*p)(int, ...) __attribute__((alloc_size(1))), ...);\n", NULL },
+        { "__attribute__((format(printf, 1, 2))) int f(int (*p)(int, ...) __attribute__((format(bar, 1, 2))), ...);\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((unknown_attr_xyz, format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((section(\"x\"), format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*p)(int, ...) __attribute__((format(printf, 1, 2), regparm(9))));\n", NULL },
+        { "void h([[gnu::used, gnu::sentinel(-1)]] int (*p)(int, ...));\n", NULL },
+        { "void h(void *(*p)([[gnu::alloc_align(5), gnu::noescape]] void *(*q)(int, ...), ...));\n", NULL },
+        { "int x = sizeof(void (*)(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1)))));\n", NULL },
+        { "void g(void) { (void)sizeof(void (*)([[gnu::format(printf, 1, 2)]] int (*p)(int, ...) __attribute__((sentinel(-1))))); }\n", NULL },
+    };
+    enum { LINES = 16384 };
+    char* expected_lines = malloc(LINES);
+    char* actual_lines = malloc(LINES);
+    char source[PATH_MAX];
+    snprintf(source, sizeof(source), "%s/attribute-order.c", directory);
+    for (uint32_t unit = 0; expected_lines != NULL && actual_lines != NULL && unit < BUSTER_ARRAY_LENGTH(units); unit += 1)
+    {
+        const CheckAttributeOrderUnit* fixture = units + unit;
+        const bool made = parse_test_write(source, fixture->source, strlen(fixture->source));
+        // The option's place, then the path's: -fsyntax-only's by each reader, and -c's.
+        char* arguments[] = { (char*)clang, "-std=gnu23", "-fno-caret-diagnostics", source, (char*)fixture->option, NULL, NULL, NULL, NULL };
+        const uint32_t path = fixture->option != NULL ? 4 : 3;
+        arguments[path + 1] = "-fsyntax-only";
+        char* expected = NULL;
+        const int oracle = made ? check_test_driver_spawn(arguments, &expected) : -1;
+        const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
+        char description[4096];
+        snprintf(description, sizeof(description), "attribute order %u: clang's lines read", unit);
+        check_test_expect(test, made && lines, description);
+        for (uint32_t way = 0; lines && way < 3; way += 1)
+        {
+            static const char* const ways[] = { "vector", "scalar", "-c" };
+            arguments[0] = (char*)executable;
+            arguments[path + 1] = way == 2 ? "-c" : "-fsyntax-only";
+            arguments[path + 2] = way == 1 ? "--scalar" : way == 2 ? "-o" : NULL;
+            arguments[path + 3] = way == 2 ? "/dev/null" : NULL;
+            char* actual = NULL;
+            const int status = check_test_driver_spawn(arguments, &actual);
+            const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
+            snprintf(description, sizeof(description), "attribute order %u (%s %s), %s: status %d (clang %d), lines\n%s(clang\n%s)", unit, fixture->source,
+                     fixture->option != NULL ? fixture->option : "", ways[way], status, oracle, actual_lines, expected_lines);
+            check_test_expect(test, same && (status != 0) == (oracle != 0), description);
+            free(actual);
+        }
+        free(expected);
+    }
+    free(expected_lines);
+    free(actual_lines);
+    unlink(source);
+}
+
 // Escape sequences in unevaluated string literals (#147, check_literal_unevaluated_escapes): an attribute's string argument,
 // a static assertion's message and a #line directive's file name take only the simple escapes and universal character
 // names. Each unit's whole output must be clang's by both paths, in its language mode and with its warning option: the
