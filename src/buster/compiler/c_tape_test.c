@@ -367,10 +367,10 @@ static void tape_test_unload(TapeTestProgram* program)
     memset(program, 0, sizeof(*program));
 }
 
-// The size the object's symbol table gives the function `name`, or 0 where it has none.
-static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, const char* name)
+// The function `name`'s entry in the object's symbol table: false where it has none.
+static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
 {
-    uint64_t result = 0;
+    bool result = false;
     Elf64_Ehdr header;
     const uint64_t name_bytes = strlen(name) + 1u;
     if (size >= sizeof(header))
@@ -393,13 +393,21 @@ static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, co
                     const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
                     if (ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
                     {
-                        result = symbol.st_size;
+                        *found = symbol;
+                        result = true;
                     }
                 }
             }
         }
     }
     return result;
+}
+
+// The size the object's symbol table gives the function `name`, or 0 where it has none.
+static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, const char* name)
+{
+    Elf64_Sym symbol;
+    return tape_test_function_symbol(object, size, name, &symbol) ? symbol.st_size : 0;
 }
 
 typedef struct TapeTestPaths TapeTestPaths;
@@ -626,6 +634,31 @@ int run_c_tape_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
         ordered += passed;
+    }
+    // A symbol's visibility in the object: `hidden` and `internal` are STV_HIDDEN (as clang writes `internal`), anything
+    // else the default, and all three are global.
+    if (started)
+    {
+        static const char source[] =
+            "__attribute__((visibility(\"internal\"))) extern long inside(long v);\n"
+            "long inside(long v) { return v + 1; }\n"
+            "__attribute__((visibility(\"hidden\"))) long unseen(long v) { return v + 2; }\n"
+            "__attribute__((visibility(\"default\"))) long plain(long v) { return v + 3; }\n"
+            "long run(long x) { return inside(x) + unseen(x) + plain(x); }\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "symbols' visibility", &size) : NULL;
+        Elf64_Sym inside;
+        Elf64_Sym unseen;
+        Elf64_Sym plain;
+        const bool found = object != NULL && tape_test_function_symbol(object, size, "inside", &inside) && tape_test_function_symbol(object, size, "unseen", &unseen) && tape_test_function_symbol(object, size, "plain", &plain);
+        const bool passed = found && ELF64_ST_VISIBILITY(inside.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(unseen.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(plain.st_other) == STV_DEFAULT &&
+                            ELF64_ST_BIND(inside.st_info) == STB_GLOBAL && ELF64_ST_BIND(unseen.st_info) == STB_GLOBAL && ELF64_ST_BIND(plain.st_info) == STB_GLOBAL && tape_test_call(object, size, "symbols' visibility", 10, 36);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility or binding is not what its attribute says" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
     }
     uint32_t generated = 0;
     if (ok)

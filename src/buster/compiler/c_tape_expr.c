@@ -2112,7 +2112,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
         case TAPE_KW_SIZEOF:
         case TAPE_KW_ALIGNOF:
             cc->pos += 1;
-            if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_starts_type_at(cc, 1))
+            if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 1))
             {
                 cc->pos += 1;
                 const uint32_t type = tape_cc_type_name(cc);
@@ -2174,7 +2174,8 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
 static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc)
 {
     const uint32_t next = tape_cc_peek(cc, 0);
-    if (tape_cc_starts_type(cc, next, cc->data[cc->pos]))
+    // (`__extension__` after a parenthesis starts an expression: a type name has none.)
+    if (next != TAPE_KW_EXTENSION && tape_cc_starts_type(cc, next, cc->data[cc->pos]))
     {
         const uint32_t type = tape_cc_type_name(cc);
         tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");

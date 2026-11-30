@@ -1279,3 +1279,25 @@
           "    return x * (A + B + C + D + E + G + H + I + J);\n"
           "}\n",
     },
+    {
+        .name = "__extension__ after a parenthesis, and an internal function",
+        .argument = 7,
+        .expected = 61,
+        .source =
+          "typedef long (*step_t)(long);\n"
+          "__attribute__((visibility(\"internal\"))) extern long inside(long v);\n"
+          "long inside(long v) { return v * 3 + 1; }\n"
+          "__attribute__((visibility(\"hidden\"))) long unseen(long v) { return v - 2; }\n"
+          "static void* pass(void* p) { return p; }\n"
+          "/* Lua's cast_func: the parenthesis is an expression's, not a cast's type. */\n"
+          "#define cast_step(p) (__extension__ (step_t)(p))\n"
+          "long run(long x)\n"
+          "{\n"
+          "    step_t f = cast_step(pass((void*)inside));\n"
+          "    long r = f(x) + unseen(x);\n"
+          "    r += (long)sizeof(__extension__ (x + 1));\n"
+          "    r += (__extension__ (long)(x * 2));\n"
+          "    r += __extension__ (x + 5);\n"
+          "    return r;\n"
+          "}\n",
+    },
