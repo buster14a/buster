@@ -4509,11 +4509,12 @@ static void check_program_object_access(const CheckProgram* program, uint8_t* ac
         const bool internal = !literal && !defined[object] && check_input_linkage(program->input->declaration_bits, declaration) != 2;
         const bool external = internal && program->alias_count != 0 &&
                               (check_program_alias_external(program, object) || check_program_alias_weak_target(program, object));
-        // A hidden private extern reference must resolve in this linkage unit, including when this object
-        // has no definition for it. Its address uses the same direct access as a hidden definition.
-        const bool private = program->private_reference_visibility != NULL &&
-                             program->private_reference_visibility[object] == (BUSTER_LINK_SYMBOL_HIDDEN >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1;
-        const bool own = literal || defined[object] || private || (check_input_linkage(program->input->declaration_bits, declaration) != 2 && !external);
+        // A strong hidden or protected reference in the private-extern visibility table resolves in this linkage unit.
+        // A weak reference carries the weak bit and keeps its GOT access.
+        const uint8_t reference = program->private_reference_visibility != NULL ? program->private_reference_visibility[object] : 0;
+        const bool local = reference == (BUSTER_LINK_SYMBOL_HIDDEN >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1 ||
+                           reference == (BUSTER_LINK_SYMBOL_PROTECTED >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1;
+        const bool own = literal || defined[object] || local || (check_input_linkage(program->input->declaration_bits, declaration) != 2 && !external);
         const bool thread_local = !literal && check_input_bit(program->input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
         // In position-independent code (#2101), a definition another module may preempt is reached as one the unit
         // doesn't define (check_program_preemptible), and a thread-local never by local-exec, which no shared library

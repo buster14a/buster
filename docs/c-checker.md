@@ -81,14 +81,13 @@ Uninitialized variable declarations warn under `-Wprivate-extern` with the sugge
 `visibility("hidden")` attribute as an attached note; initialized variables
 and functions retain hidden visibility without that warning. The
 warning group, `-Werror`, source pragmas and suppression apply to the note
-with its primary. The first declaration that applies a visibility, whether an
-attribute, a pragma or `__private_extern__`, gives the linked entity its symbol's
-visibility for later declarations, with one exception (#1447): a definition
-whose declarations disagree about `__private_extern__` follows clang, which reads
-it as each declaration's storage class rather than as an attribute
+with its primary. The checker records the first applicable attribute or pragma
+on the linked entity. A pragma on a redeclaration can still affect tentative
+and deferred definitions. A definition emitted when it is parsed keeps its visibility.
+The checker tracks `__private_extern__` separately as a storage class
 (`check_input_visibility_private`, the `BUSTER_CHECK_PRIVATE_*` bits of
 `CheckInput.private_visibility`, which the unit's first `__private_extern__`
-declaration makes, read by `check_program_visibility`). Such a definition is
+declaration makes, read by `check_program_visibility`). A definition is
 hidden when its defining declaration (a function's body, an object's
 initialized declaration, else its last tentative definition) says
 `__private_extern__`, or, for a variable, says no storage class after an earlier
@@ -100,36 +99,25 @@ function's plain definition after a `__private_extern__` declaration
 (`__private_extern__ int f(void); int f(void) {...}` defines a default `f`),
 `extern int x = 1;`, and a definition or tentative definition before the
 `__private_extern__` declaration (`int x; __private_extern__ int x;`).
+For C99 inline linkage, only an explicit `extern` counts as such. A definition
+that is inline in every file-scope declaration, including those spelled
+`__private_extern__ inline`, is inline-only unless one spells `extern`.
 
 For an undefined symbol, the storage class of the declaration named by the
 first emitted reference decides whether `__private_extern__` hides it. The
 shared emission walk skips unevaluated uses and dead code and follows deferred
 definitions in emission order. Static data uses the latest declaration at its
 emission point. If the reference names a plain declaration, the symbol takes
-its attribute or pragma visibility, or the default. A strong hidden private
-extern reference uses direct access, including local TLS access. Weak
-addresses retain their GOT access so that an absent symbol can resolve to null.
+its attribute or pragma visibility, or the default. For those entities a
+strong hidden or protected reference uses direct access, including local TLS
+access. Weak addresses retain GOT access so an absent symbol can resolve to null.
 
 Still unlike clang:
 
-- Where every declaration says `__private_extern__`, the first-wins rule
-  stays for definitions, which lets a visibility attribute win over it: `__private_extern__ int a
-  __attribute__((visibility("default"))) = 1;` is hidden in clang, default here.
-- A default or protected visibility attribute after a `__private_extern__`
-  declaration is a conflicting redeclaration here, an error clang doesn't give
-  (`__private_extern__ int x; int x __attribute__((visibility("protected"))) = 1;`).
 - Code reaches an undefined object hidden only by a visibility attribute through its GOT (`R_X86_64_REX_GOTPCRELX`),
   with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
-- A `#pragma GCC visibility push` around a redeclaration after the definition
-  still sets the definition's visibility, as it does without
-  `__private_extern__`; clang ignores it (`__private_extern__ int f(void); int
-  f(void) { return 2; }` then a pragma'd `int f(void);` is default in clang,
-  protected here, hidden before this exception).
-- A function whose file-scope declarations are all inline, some saying
-  `__private_extern__`, has an external definition here (`__private_extern__
-  inline int f(void) {...}`), where clang's C99 inline rule counts only `extern`
-  and defines nothing; with a plain inline declaration too, the definition's
-  visibility follows the rule above.
+- Conflicting visibility attributes on different declarations still have
+  the generic redeclaration diagnostic. Clang points to the attributes.
 
 Units with `__private_extern__` leave the direct path, which doesn't know the
 keyword. The visibility driver fixtures (`c_check_visibility_driver_test.c`,

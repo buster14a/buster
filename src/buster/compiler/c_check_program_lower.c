@@ -20876,8 +20876,8 @@ static void check_program_defined_objects(const CheckProgram* program, uint8_t* 
 // access model, BUSTER_CHECK_LOWER_TLS_GENERAL for a thread-local another module may preempt
 // (check_program_preemptible), BUSTER_CHECK_LOWER_TLS_LOCAL for the unit's own and 0 for any other symbol, as clang's
 // -fPIC chooses general- and local-dynamic accesses; null where the code isn't position-independent or no symbol is a
-// thread-local, and `*count` the thread-locals. Under -fvisibility= (#3576, CheckProgram.visibility), whether the unit
-// defines a thread-local decides its visibility, so its definitions are found (check_program_defined_objects) only then.
+// thread-local, and `*count` the thread-locals. Visibility can depend on whether the unit defines the symbol under
+// -fvisibility= (#3576) or with __private_extern__ declarations (#1447).
 // Returns false for a failed allocation.
 static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, uint8_t** models, uint32_t* count)
 {
@@ -20889,7 +20889,7 @@ static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, 
         found += declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
     }
     uint8_t* made = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->symbol_count + 1) : NULL;
-    const bool visibility = made != NULL && program->visibility != BUSTER_LINK_SYMBOL_DEFAULT;
+    const bool visibility = made != NULL && (program->visibility != BUSTER_LINK_SYMBOL_DEFAULT || input->private_visibility != NULL);
     uint8_t* defined = visibility ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1) : NULL;
     made = !visibility || defined != NULL ? made : NULL;
     if (defined != NULL)
