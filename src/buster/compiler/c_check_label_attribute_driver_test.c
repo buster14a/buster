@@ -355,6 +355,25 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         { "a misplaced fallthrough after a plain label whose address an indirect goto takes",
           "void die(void) __attribute__((noreturn));\n"
           "int f(int x) {\nswitch (x) {\ncase 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: { void *a = &&l; goto *a; }\n}\nreturn 0;\n}\n" },
+        // A switch with a default label of its own whose body never completes, without a break of its own, never completes,
+        // as clang's CFG has no edge past it; a block whose last statement never completes doesn't either, through its
+        // labels (#1844).
+        { "unreachable fallthroughs after switches that never complete",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x, int c, int y) {\nswitch (x) {\n"
+          "case 1: y++; switch (c) { default: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: y++; switch (c) { case 1: return 1; default: die(); } __attribute__((fallthrough)); x++;\n"
+          "case 3: y++; switch (c) { case 1: y++; default: { return 0; } } __attribute__((fallthrough)); x++;\n"
+          "case 4: y++; switch (c) { default: while (y) break; switch (y) { case 1: break; } return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 5: y++; switch (c) { case 1: default: l: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 6: y++; switch (c) default: return 0; __attribute__((fallthrough)); x++;\n"
+          "case 7: y++; { y++; case 8: return 0; } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch whose default breaks",
+          "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { default: if (y) break; return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch of no default",
+          "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { case 1: return 1; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
         // A statement expression's value is its last statement's expression through its labels and its attributes, as clang's
         // ValueStmt gives it through an AttributedStmt (#1844).
         { "fallthroughs after calls through statement expressions whose last statement has attributes",

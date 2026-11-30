@@ -3891,12 +3891,36 @@ static bool check_input_fallthrough_stops(CheckInputReader* reader, uint32_t fir
     return stops;
 }
 
+// Whether switch body `body` (its top token) has a default label of its own among its statements and their labels, as
+// clang's CFG then adds no edge past the switch for an unmatched value (#1844): `switch (c) { case 1: default: ...; }`.
+// A default nested deeper in the body (`switch (c) { { default: ; } }`) isn't looked for, so that each switch's check
+// stays linear in its statements: its switch is taken to complete, as before.
+static bool check_input_fallthrough_defaulted(const CheckInputReader* reader, uint32_t body)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    const bool block = parser->tree.roles[body] == PARSE_ROLE_CLOSE_BLOCK;
+    bool defaulted = false;
+    // A block's statements, or a body of one statement (`switch (c) default: return 0;`).
+    for (uint32_t child = block ? reader->first_child[body] : body; !defaulted && child != BUSTER_CHECK_NONE; child = block ? reader->next_child[child] : BUSTER_CHECK_NONE)
+    {
+        for (uint32_t label = child; !defaulted && label < count && parser->tree.roles[label] == PARSE_ROLE_CLOSE_CASE;
+             label = check_input_fallthrough_labeled(reader, label))
+        {
+            defaulted = parser->tokens.kinds[check_input_fallthrough_first(reader, label)] == PARSE_KIND_DEFAULT;
+        }
+    }
+    return defaulted;
+}
+
 // Whether statement `item` never completes, as clang's CFG has no edge out of it (#1126's review): a return, break,
 // continue or goto; a statement that calls a function that never returns wherever it runs (check_input_fallthrough_stops);
 // a while, do or for loop whose condition is true (check_input_fallthrough_condition, or a for's absent one) without a
 // break of its own; an if, a switch, a while or a for whose condition (or a for's first clause) calls one that never
-// returns, and a do whose condition does, without a break of its own; an if whose known condition's branch never completes, or one whose two branches don't; a block whose
-// last statement doesn't (but a label's, which another jump may reach); and a labeled statement whose statement doesn't.
+// returns, and a do whose condition does, without a break of its own; a switch with a default label of its own whose
+// body never completes, without a break of its own (check_input_fallthrough_defaulted); an if whose known condition's
+// branch never completes, or one whose two branches don't; a block whose last statement doesn't, through its labels; and
+// a labeled statement whose statement doesn't.
 // A stack of pending statements takes the branches: no recursion (the call graph's rule).
 static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t item)
 {
@@ -3958,8 +3982,9 @@ static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t it
                 const bool empty = parser->tokens.kinds[child] == PARSE_KIND_SEMI && (child == 0 || !check_input_fallthrough_within(parser, child - 1, child));
                 last = parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && !empty ? child : last;
             }
-            // A label at the end lets a jump reach the block's end.
-            leaves = last != BUSTER_CHECK_NONE && parser->tree.roles[last] != PARSE_ROLE_LABEL && parser->tree.roles[last] != PARSE_ROLE_CLOSE_CASE;
+            // A labeled last statement is taken through its labels: a jump to them reaches the statement, not the block's
+            // end (`{ case 1: return 1; default: return 0; }`, #1844).
+            leaves = last != BUSTER_CHECK_NONE;
             pending[pending_count] = last;
             pending_count += leaves ? 1 : 0;
         }
@@ -4028,13 +4053,23 @@ static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t it
         }
         else if (keyword_kind == PARSE_KIND_SWITCH)
         {
-            // A switch whose condition calls a function that never returns.
+            // A switch whose condition calls a function that never returns, or one with a default label of its own, whose
+            // body never completes, without a break of its own: clang's CFG has no edge past it (#1844).
             uint32_t open = BUSTER_CHECK_NONE;
+            uint32_t body = BUSTER_CHECK_NONE;
             for (uint32_t child = reader->first_child[node]; child != BUSTER_CHECK_NONE; child = reader->next_child[child])
             {
                 open = parser->tree.roles[child] == PARSE_ROLE_OPEN_CONDITION ? child : open;
+                body = child > node ? child : body;
             }
-            leaves = open != BUSTER_CHECK_NONE && check_input_fallthrough_stops(reader, open + 1, node);
+            const bool stops = open != BUSTER_CHECK_NONE && check_input_fallthrough_stops(reader, open + 1, node);
+            const bool closed = !stops && body != BUSTER_CHECK_NONE && pending_count + 1 <= 16 && check_input_fallthrough_defaulted(reader, body) &&
+                                !check_input_fallthrough_breaks(reader, body);
+            leaves = stops || closed;
+            if (closed)
+            {
+                pending[pending_count++] = body;
+            }
         }
         else
         {
