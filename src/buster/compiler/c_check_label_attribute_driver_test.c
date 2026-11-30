@@ -301,6 +301,17 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 8: (c = ({ int a = c; a < 4 ? a : 4; }), die)(); __attribute__((fallthrough)); x++;\n"
           "case 9: (__builtin_va_arg(ap, int), die)(); __attribute__((fallthrough)); x++;\n"
           "case 10: (x ? (({ c; }) ? die : 0) : (void *)0)(); __attribute__((fallthrough)); x++;\ncase 11: return 1;\n}\n__builtin_va_end(ap);\nreturn 0;\n}\n" },
+        // A call under `__extension__` is one its statement evaluates, as clang's CFG has it; and a cast is a null pointer
+        // constant only to an unqualified `void *` of an integer, as clang's isNullPointerConstant reads one: a conditional of a
+        // function pointer and `(const void *)0`, `(void *)(void *)0` or C23's `(void *)nullptr` is a `void *`, whose call
+        // is clang's error, and an initializer of one discards its qualifiers (#1844).
+        { "fallthroughs after an __extension__ call and calls through conditionals of casts that are no null pointer constant",
+          "void die(void) __attribute__((noreturn));\nvoid go(void);\nint *ip;\n"
+          "int f(int x, int c) {\nswitch (x) {\n"
+          "case 1: __extension__ die(); __attribute__((fallthrough)); x++;\ncase 2: (c ? go : (const void *)0)(); x++;\n"
+          "case 3: (c ? go : (void *)(void *)0)(); x++;\ncase 4: (c ? go : (volatile void *)0)(); x++;\n"
+          "case 5: (c ? go : (void *)(1 - 1))(); x++;\ncase 6: { int *h = (const void *)0; int *k = c ? ip : (const void *)0; (void)h; (void)k; }\n"
+          "case 7: return 1;\n}\nreturn 0;\n}\n" },
         // A statement expression's type is its last expression's, a call's its result's; `__extension__`, a generic selection and
         // __builtin_choose_expr give the type of the operand they select, `__extension__` also the direct callee (#1844).
         { "unreachable fallthroughs after calls through statement expressions, selections and a call's result",

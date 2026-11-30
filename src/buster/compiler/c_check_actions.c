@@ -3086,7 +3086,12 @@ static inline __attribute__((always_inline)) void check_action_cast(TypeTable* t
     {
         const bool ice = check_action_is_integer(table, target) && ((source.flags & BUSTER_CHECK_ICE) != 0 || (source.flags & BUSTER_CHECK_FLOAT_LITERAL) != 0);
         const bool gnu_ice = check_action_is_integer(table, target) && (source.flags & BUSTER_CHECK_GNU_ICE_FORM) != 0;
-        const bool null = target_pointer && check_action_kind(table, type_element(table, target)) == BUSTER_TYPE_KIND_VOID && check_action_null(table, &source, action->context.extensions);
+        // A null pointer constant's cast to `void *` is one, as clang's isNullPointerConstant reads one: of an integer
+        // operand to void with no qualifiers (#1844: `(const void *)0`, `(void *)(void *)0` and `(void *)nullptr` are
+        // none, so a conditional of a function pointer and one of them is a `void *`).
+        const TypeId pointee = target_pointer ? type_element(table, target) : 0;
+        const bool null = target_pointer && pointee == BUSTER_TYPE_VOID && check_action_is_integer(table, type_conversion_operand(table, source.type)) &&
+                          check_action_null(table, &source, action->context.extensions);
         // A cast to void discards its operand: whether clang's evaluator evaluates it, before the conversion makes it void.
         // A constant evaluation's alone (BUSTER_CHECK_DISCARDED_UNEVALUABLE).
         const bool discarded = target_kind != BUSTER_TYPE_KIND_VOID || !action->context.constant_evaluated || check_action_discard_evaluable(table, &source);

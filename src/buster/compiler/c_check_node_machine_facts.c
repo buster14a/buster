@@ -2692,7 +2692,8 @@ static inline __attribute__((always_inline)) bool node_facts_cast(NodeFacts* fac
         const bool gnu_ice = target_integer && (source.flags & BUSTER_CHECK_GNU_ICE_FORM) != 0;
         const bool void_pointer = target_pointer && (uint8_t)(target_row->element_word >> 16) == BUSTER_TYPE_KIND_VOID;
         const bool restricted = (source_pointer || target_pointer) && !(source_pointer && target_pointer && (!other || (pair->flags & BUSTER_NODE_FACTS_PAIR_SAME) != 0));
-        const bool null = void_pointer && (source.flags & BUSTER_CHECK_NULL_POINTER) != 0;
+        // (Of an integer operand to unqualified void alone, as check_action_cast's, #1844.)
+        const bool null = void_pointer && source_integer && target_row->element == BUSTER_TYPE_VOID && (source.flags & BUSTER_CHECK_NULL_POINTER) != 0;
         uint32_t flags = source.flags | (restricted ? BUSTER_CHECK_CONST_READ_RESTRICTED : 0);
         flags &= ~(BUSTER_CHECK_BIT_FIELD | BUSTER_CHECK_REGISTER | BUSTER_CHECK_REGISTER_NAME | BUSTER_CHECK_NULL_POINTER | BUSTER_CHECK_ICE | BUSTER_CHECK_GNU_ICE_FORM |
                    BUSTER_CHECK_FLOAT_LITERAL | BUSTER_CHECK_ICE_UNEVALUATED);

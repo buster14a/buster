@@ -3741,7 +3741,7 @@ static uint32_t check_input_fallthrough_noreturn(CheckInputReader* reader, uint3
 // argument), the left operand of && or || and a conditional's condition, an initializer list's elements, and a
 // declaration's specifiers over its initializers and array bounds. sizeof's, typeof's, a statement expression's, another
 // builtin call's (__builtin_choose_expr's arms, __builtin_constant_p's operand) and a function declarator's parameters
-// aren't taken, nor, where clang's CFG has it, `__extension__`'s operand (`__extension__ die();`).
+// aren't taken. `__extension__`'s operand is, as clang's CFG has it (`__extension__ die();` ends its block, #1844).
 static bool check_input_fallthrough_evaluated(const CheckInputReader* reader, uint32_t close, uint32_t statement)
 {
     const Parser* parser = reader->parser;
@@ -3770,8 +3770,9 @@ static bool check_input_fallthrough_evaluated(const CheckInputReader* reader, ui
         }
         else if (role == PARSE_ROLE_PREFIX)
         {
+            // (`__extension__ die();` evaluates its operand, #1844.)
             evaluated = kind == PARSE_KIND_AMP || kind == PARSE_KIND_STAR || kind == PARSE_KIND_MINUS || kind == PARSE_KIND_PLUS || kind == PARSE_KIND_TILDE ||
-                        kind == PARSE_KIND_EXCLAIM || kind == PARSE_KIND_PLUSPLUS || kind == PARSE_KIND_MINUSMINUS;
+                        kind == PARSE_KIND_EXCLAIM || kind == PARSE_KIND_PLUSPLUS || kind == PARSE_KIND_MINUSMINUS || kind == PARSE_KIND_EXTENSION;
         }
         else if (role == PARSE_ROLE_CLOSE_CALL)
         {
