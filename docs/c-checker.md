@@ -8410,7 +8410,9 @@ declarator, at file scope and for a member), the ungrouped plain `_Complex` assu
 `-Wundefined-internal` at the declaration with its use's note at translation-unit end, and `-Wc23-extensions`
 for an unnamed parameter before C23. Since then (#147), `-Wextern-initializer` warns of a file-scope extern
 variable's initializer at its name, after its attributes' warnings, as clang's `AddInitializerToDecl` does (a block
-scope's is an error). `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
+scope's is an error). If binding replay finds an unresolved name in that initializer, the reader suppresses the
+staged warning before policy and diagnostic ordering. Independent declarators and a valid expression that fails
+the later constant-initializer check retain the warning. `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
 struct's or union's definition without named members at its keyword, as clang's `ActOnFields` does when it
 completes the record: "empty struct is a GNU extension", or "struct without named members is a GNU extension" where
 its members are unnamed bit-fields alone (an anonymous member counts as named).
