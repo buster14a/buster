@@ -288,10 +288,10 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 7: (r ?: die)(); __attribute__((fallthrough)); x++;\ncase 8: (c ? (x ? die : go) : 0)(); __attribute__((fallthrough)); x++;\n"
           "case 9: return 1;\n}\nreturn 0;\n}\n" },
         // A conditional's type is its arms', a comma's its right operand's: a condition or a left operand that the cached
-        // evaluator can't type (a statement expression, an assert's or a MIN macro's, va_arg, a label's address) doesn't make
-        // the call return (#1844).
+        // evaluator can't type (a statement expression, an assert's or a MIN macro's, a label's address), or a va_arg, doesn't
+        // make the call return; nor does an arm that is a va_arg of a noreturn pointer type, which it types (#1844).
         { "unreachable fallthroughs after calls through a conditional or a comma of an untyped condition or left operand",
-          "void die(void) __attribute__((noreturn));\nvoid stop(void) __attribute__((noreturn));\n"
+          "void die(void) __attribute__((noreturn));\nvoid stop(void) __attribute__((noreturn));\ntypedef void (*N)(void) __attribute__((noreturn));\n"
           "int f(int x, int c, ...) {\n__builtin_va_list ap;\n__builtin_va_start(ap, c);\nswitch (x) {\n"
           "case 1: (({ x++; }), die)(); __attribute__((fallthrough)); x++;\ncase 2: (({ c; }) ? die : stop)(); __attribute__((fallthrough)); x++;\n"
           "case 3: (({ if (c) ; else die(); }), die)(); __attribute__((fallthrough)); x++;\n"
@@ -300,7 +300,9 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 7: (({ __asm__ volatile (\"\" ::: \"memory\"); }), die)(); __attribute__((fallthrough)); x++;\n"
           "case 8: (c = ({ int a = c; a < 4 ? a : 4; }), die)(); __attribute__((fallthrough)); x++;\n"
           "case 9: (__builtin_va_arg(ap, int), die)(); __attribute__((fallthrough)); x++;\n"
-          "case 10: (x ? (({ c; }) ? die : 0) : (void *)0)(); __attribute__((fallthrough)); x++;\ncase 11: return 1;\n}\n__builtin_va_end(ap);\nreturn 0;\n}\n" },
+          "case 10: (x ? (({ c; }) ? die : 0) : (void *)0)(); __attribute__((fallthrough)); x++;\n"
+          "case 11: (c ? __builtin_va_arg(ap, N) : 0)(); __attribute__((fallthrough)); x++;\ncase 12: __builtin_va_arg(ap, N)(); __attribute__((fallthrough)); x++;\n"
+          "case 13: return 1;\n}\n__builtin_va_end(ap);\nreturn 0;\n}\n" },
         // A call under `__extension__` is one its statement evaluates, as clang's CFG has it; and a cast is a null pointer
         // constant only to an unqualified `void *` of an integer, as clang's isNullPointerConstant reads one: a conditional of a
         // function pointer and `(const void *)0`, `(void *)(void *)0` or C23's `(void *)nullptr` is a `void *`, whose call
@@ -337,6 +339,22 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         { "a fallthrough after a call of a returning function a generic selection names",
           "_Noreturn void quit(void);\nvoid go(void);\n"
           "int f(int x) {\nswitch (x) {\ncase 1: _Generic(0, int: go, long: quit)(); __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        // A plain label lets control in after a statement that never completes only where a goto names it, or a label's
+        // address does where its function has an indirect goto, as clang's CFG has it; the code after a fallthrough that
+        // can't run reaches a case label out of a label's statement too (#1844).
+        { "unreachable fallthroughs after plain labels no goto names",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x) {\nswitch (x) {\n"
+          "case 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: die(); m: n: x++; __attribute__((fallthrough)); x++;\n"
+          "case 3: die(); { o: x++; __attribute__((fallthrough)); x++; }\ncase 4: die(); p: { x++; __attribute__((fallthrough)); x++; }\n"
+          "case 5: die(); q: r: { __attribute__((fallthrough)); } x++;\ncase 6: die(); s: x++; __attribute__((fallthrough)); x++; { void *a = &&s; (void)a; }\n"
+          "case 7: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a plain label a goto names",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: goto l;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a plain label whose address an indirect goto takes",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: { void *a = &&l; goto *a; }\n}\nreturn 0;\n}\n" },
         // A statement expression's value is its last statement's expression through its labels and its attributes, as clang's
         // ValueStmt gives it through an AttributedStmt (#1844).
         { "fallthroughs after calls through statement expressions whose last statement has attributes",

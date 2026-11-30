@@ -1055,6 +1055,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "fallthrough_block_next", CHECK_ATTESTED_FIELD_OWN },
     { "fallthrough_block_last", CHECK_ATTESTED_FIELD_OWN },
     { "fallthrough_block_state", CHECK_ATTESTED_FIELD_OWN },
+    { "fallthrough_targets", CHECK_ATTESTED_FIELD_OWN },
     { "fallthrough_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deferred_statements", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deferred_statement_count", CHECK_ATTESTED_FIELD_CONSEQUENCE },

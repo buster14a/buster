@@ -3409,7 +3409,7 @@ static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, ui
 // where they hold it (check_input_fallthrough_leaf), and the others by the checker's own actions on their
 // operands' types (check_action_scalar): a conditional's from its arms, not its condition, a comma's from its right
 // operand, not its left one (#1844: `(({ x++; }), die)`, `(va_arg(ap, int) ? die : stop)`). A node's type is known
-// (`typed`) where its operands' are, not where one isn't (`(c ? va_arg(ap, N) : 0)`), but for a subscript's index
+// (`typed`) where its operands' are, not where one isn't, but for a subscript's index
 // beside a pointer or an array, which decides nothing, written before or after it (`(c ? t : u)[va_arg(ap, int)]`,
 // `va_arg(ap, int)[t]`), and not where its action fails: an action's error sets `*erroneous`, and the walk goes on past
 // it, so that every other node is typed as alone (a subscript's operand, check_input_fallthrough_noreturn_value). Each
@@ -4045,9 +4045,11 @@ static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t it
 }
 
 // Whether fallthrough null statement `token` can't run, as clang's CFG has it (#1126's review): a statement before it in
-// its block, or in the blocks around it, never completes (check_input_fallthrough_leaves) with no label or case label
-// after it, which would let control in again. A statement at a case label, or one that starts an if's or a loop's
-// body, a labeled statement's or the function's, may run.
+// its block, or in the blocks around it, never completes (check_input_fallthrough_leaves) with no case label or label a
+// goto names after it, which would let control in again (a plain label no goto names doesn't, #1844). A statement at a
+// case label, or one that starts an if's or a loop's body, a targeted label's statement or the function's, may run.
+static bool check_input_fallthrough_targeted(const CheckInputReader* reader, uint32_t label);
+
 static bool check_input_fallthrough_dead(CheckInputReader* reader, uint32_t token)
 {
     const Parser* parser = reader->parser;
@@ -4077,7 +4079,9 @@ static bool check_input_fallthrough_dead(CheckInputReader* reader, uint32_t toke
                 bool labeled = false;
                 while (inner != BUSTER_CHECK_NONE && (parser->tree.roles[inner] == PARSE_ROLE_LABEL || parser->tree.roles[inner] == PARSE_ROLE_CLOSE_CASE))
                 {
-                    labeled = true;
+                    // A plain label lets control in only where a goto (or a label's address) names it, as clang's CFG
+                    // has it (#1844).
+                    labeled = labeled || parser->tree.roles[inner] == PARSE_ROLE_CLOSE_CASE || check_input_fallthrough_targeted(reader, inner);
                     inner = check_input_fallthrough_labeled(reader, inner);
                 }
                 const bool leaves = parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && check_input_fallthrough_leaves(reader, child);
@@ -4093,9 +4097,14 @@ static bool check_input_fallthrough_dead(CheckInputReader* reader, uint32_t toke
             state = block_state != 2 ? block_state : state;
             statement = parent;
         }
+        else if (parent < count && parser->tree.roles[parent] == PARSE_ROLE_LABEL && !check_input_fallthrough_targeted(reader, parent))
+        {
+            // A plain label's statement, which no goto names, runs where the label's place does (#1844).
+            statement = parent;
+        }
         else
         {
-            // A function's body, a case's or a label's statement, or a control statement's body: it may run.
+            // A function's body, a case's or a targeted label's statement, or a control statement's body: it may run.
             state = 1;
         }
     }
@@ -4203,15 +4212,73 @@ static bool check_input_fallthrough_straight(CheckInputReader* reader, uint32_t 
     return straight;
 }
 
-// Whether a goto (or a label's address) names plain label `label`, anywhere in the unit.
+// The function around token `token`: its top node.
+static uint32_t check_input_fallthrough_function(const Parser* parser, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t top = token;
+    while (top < count && parser->tree.parents[top] < count)
+    {
+        top = parser->tree.parents[top];
+    }
+    return top;
+}
+
+// The plain labels control can enter, as clang's CFG has it (CheckInputReader.fallthrough_targets): a goto's, and a label
+// address's where its function has an indirect goto (`goto *p`), whose block clang makes every taken address's
+// predecessor (#1844); `targets` a byte per token, which this fills.
+static void check_input_fallthrough_targets(const CheckInputReader* reader, uint8_t* targets)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    memset(targets, 0, count);
+    // First the functions with an indirect goto, by their top node's byte (2), which no label's token is.
+    for (uint32_t token = 0; token + 1 < count; token += 1)
+    {
+        const uint32_t top = parser->tokens.kinds[token] == PARSE_KIND_GOTO && parser->tokens.kinds[token + 1] == PARSE_KIND_STAR ?
+                                 check_input_fallthrough_function(parser, token) : count;
+        if (top < count)
+        {
+            targets[top] = 2;
+        }
+    }
+    for (uint32_t token = 0; token < count; token += 1)
+    {
+        const uint8_t kind = parser->tokens.kinds[token];
+        const uint32_t label = kind == PARSE_KIND_GOTO || kind == PARSE_KIND_AMPAMP ? check_sparse_get(reader->output->label_targets, token) : count;
+        const bool entered = label < count && (kind == PARSE_KIND_GOTO || targets[check_input_fallthrough_function(parser, token)] == 2);
+        if (entered)
+        {
+            targets[label] = 1;
+        }
+    }
+}
+
+// Whether control can enter plain label `label`: a goto names it, or a label's address does where its function has an
+// indirect goto (check_input_fallthrough_targets, #1844).
 static bool check_input_fallthrough_targeted(const CheckInputReader* reader, uint32_t label)
 {
     const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
     bool targeted = false;
-    for (uint32_t token = 0; token < parser->tokens.count && !targeted; token += 1)
+    if (reader->fallthrough_targets != NULL)
     {
-        const uint8_t kind = parser->tokens.kinds[token];
-        targeted = (kind == PARSE_KIND_GOTO || kind == PARSE_KIND_AMPAMP) && check_sparse_get(reader->output->label_targets, token) == label;
+        targeted = label < count && reader->fallthrough_targets[label] == 1;
+    }
+    else
+    {
+        const uint32_t function = check_input_fallthrough_function(parser, label);
+        bool indirect = false;
+        for (uint32_t token = 0; token + 1 < count && !indirect; token += 1)
+        {
+            indirect = parser->tokens.kinds[token] == PARSE_KIND_GOTO && parser->tokens.kinds[token + 1] == PARSE_KIND_STAR &&
+                       check_input_fallthrough_function(parser, token) == function;
+        }
+        for (uint32_t token = 0; token < count && !targeted; token += 1)
+        {
+            const uint8_t kind = parser->tokens.kinds[token];
+            targeted = (kind == PARSE_KIND_GOTO || (kind == PARSE_KIND_AMPAMP && indirect)) && check_sparse_get(reader->output->label_targets, token) == label;
+        }
     }
     return targeted;
 }
@@ -4219,8 +4286,8 @@ static bool check_input_fallthrough_targeted(const CheckInputReader* reader, uin
 // Whether the code after a fallthrough that can't run (`token`, check_input_fallthrough_dead) reaches a case or default
 // label in its CFG block, as clang's analysis then takes it, with only a warning (and instead of
 // check_input_fallthrough_placed, which looks through plain labels that clang, for code that can't run, doesn't):
-// statements that don't end a block (check_input_fallthrough_straight), then the label; an if
-// without an else may come last, its false edge the label's. A jump, a loop, an if with an else, another fallthrough (the
+// statements that don't end a block (check_input_fallthrough_straight), out of compound statements and a case label's or
+// a plain label's statement, then the label; an if without an else may come last, its false edge the label's. A jump, a loop, an if with an else, another fallthrough (the
 // last in a block is the one clang takes), a statement expression, and a plain label that a goto doesn't name end it
 // (an empty one that a goto names is looked through, as clang looks through a reachable block of no statements).
 static bool check_input_fallthrough_flows(CheckInputReader* reader, uint32_t token)
@@ -4279,14 +4346,14 @@ static bool check_input_fallthrough_flows(CheckInputReader* reader, uint32_t tok
             result = result == 2 && pending_if ? 0 : result;
             statement = parent;
         }
-        else if (parent_role == PARSE_ROLE_CLOSE_CASE)
+        else if (parent_role == PARSE_ROLE_CLOSE_CASE || parent_role == PARSE_ROLE_LABEL)
         {
-            // A case label's statement: what follows the label.
+            // A case label's or a plain label's statement: what follows the label (`l: { ...; }`, #1844).
             statement = parent;
         }
         else
         {
-            // A function's, a switch's or a control statement's end, a plain label's statement.
+            // A function's, a switch's or a control statement's end.
             result = 0;
         }
     }
@@ -4422,15 +4489,18 @@ static void check_input_fallthrough_placements(CheckInputReader* reader)
     reader->fallthrough_block_next = recorded != 0 ? arena_push_array(reader->scratch, count, sizeof(uint32_t), 64) : NULL;
     reader->fallthrough_block_last = reader->fallthrough_block_next != NULL ? arena_push_array(reader->scratch, count, sizeof(uint32_t), 64) : NULL;
     reader->fallthrough_block_state = reader->fallthrough_block_last != NULL ? arena_push_array(reader->scratch, count, sizeof(uint8_t), 64) : NULL;
-    if (reader->fallthrough_block_state == NULL)
+    reader->fallthrough_targets = reader->fallthrough_block_state != NULL ? arena_push_array(reader->scratch, count, sizeof(uint8_t), 64) : NULL;
+    if (reader->fallthrough_targets == NULL)
     {
         arena_pop_to(reader->scratch, mark);
         reader->fallthrough_block_next = NULL;
         reader->fallthrough_block_last = NULL;
+        reader->fallthrough_block_state = NULL;
     }
     else
     {
         memset(reader->fallthrough_block_next, 0, (uint64_t)count * sizeof(uint32_t));
+        check_input_fallthrough_targets(reader, reader->fallthrough_targets);
     }
     for (uint32_t i = 0; i < recorded; i += 1)
     {
@@ -4454,6 +4524,7 @@ static void check_input_fallthrough_placements(CheckInputReader* reader)
     reader->fallthrough_block_next = NULL;
     reader->fallthrough_block_last = NULL;
     reader->fallthrough_block_state = NULL;
+    reader->fallthrough_targets = NULL;
     arena_pop_to(reader->scratch, mark);
 }
 
