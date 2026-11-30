@@ -108,6 +108,10 @@ typedef enum TapeClass
 #define BUSTER_TAPE_CLASSES_GP (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
 #define BUSTER_TAPE_CLASSES_FLOAT (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F64))
 #define BUSTER_TAPE_CLASSES_SCALAR (BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASSES_FLOAT)
+// The arithmetic classes a register holds, and with long double (an object or a constant: c_tape_f80.c) every class a
+// condition tests.
+#define BUSTER_TAPE_CLASSES_ARITHMETIC (BUSTER_TAPE_CLASSES_INTEGER | BUSTER_TAPE_CLASSES_FLOAT)
+#define BUSTER_TAPE_CLASSES_TRUTH (BUSTER_TAPE_CLASSES_SCALAR | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80))
 #define BUSTER_TAPE_CLASSES_WIDE (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR))
 #define BUSTER_TAPE_CLASSES_SIGNED (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64))
 #define BUSTER_TAPE_CLASSES_NARROW (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16) | \
@@ -154,6 +158,11 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_PACKED    0x08u
 #define BUSTER_TAPE_TYPE_SIGNED    0x10u // a bit-field's
 #define BUSTER_TAPE_TYPE_FLEXIBLE  0x20u // an array without a size
+// A record of 16 bytes with a long double in it (tape_cc_record_x87 has the ABI's cases): one that is long doubles
+// and nothing else, which is passed in memory and returned on the x87 stack; one whose classes the path doesn't
+// decide, which it neither passes nor returns.
+#define BUSTER_TAPE_TYPE_X87       0x40u
+#define BUSTER_TAPE_TYPE_X87_OTHER 0x80u
 
 // The System V classes of a record of 16 bytes or fewer, two bits for each of its four 4-byte quarters.
 #define BUSTER_TAPE_ABI_NONE 0u
@@ -271,7 +280,7 @@ struct TapeMemberSlot
 typedef enum TapeValueKind
 {
     TAPE_VALUE_NONE,           // no binding
-    TAPE_VALUE_IMM,            // a constant: imm (a floating one's bits as a double's)
+    TAPE_VALUE_IMM,            // a constant: imm (a floating one's bits as a double's; a long double's index in TapeCC.f80_values)
     TAPE_VALUE_LOCAL,          // the object at [rbp + disp]
     TAPE_VALUE_GLOBAL,         // the object at sym + disp
     TAPE_VALUE_IND,            // the object at [reg + index * scale + disp]
@@ -464,6 +473,17 @@ struct TapeCase
     uint32_t pad;
 };
 
+// A long double constant: x87's 80 bits, as 16 bytes of an object hold them (c_tape_f80.c).
+typedef struct TapeF80 TapeF80;
+struct TapeF80
+{
+    uint64_t significand;
+    uint16_t exponent;         // with the sign
+    uint16_t zero[3];
+};
+
+_Static_assert(sizeof(TapeF80) == 16u, "a long double constant is a long double object's bytes");
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -538,6 +558,10 @@ struct TapeCC
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;
     uint32_t case_capacity;
+
+    TapeF80* f80_values;       // the long double constants: a constant value's imm is its index here (c_tape_f80.c)
+    uint32_t f80_count;
+    uint32_t f80_capacity;
 
     TapeMember* members;
     uint32_t member_count;

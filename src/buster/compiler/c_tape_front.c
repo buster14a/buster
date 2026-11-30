@@ -1445,6 +1445,78 @@ static const uint8_t* front_number_end(const TapeFront* F, const uint8_t* q)
     return r;
 }
 
+// The floating constant of `length` bytes at `q`: its record's index, or UINT32_MAX for one clang refuses or warns
+// of. Out of line: its copy and its conversion are a frame that no integer needs, and front_number is every number's.
+//
+// A long double's own value is not made here. Every unit's predefined macros spell the type's limits (__LDBL_MAX__,
+// __LDBL_MIN__, __LDBL_DENORM_MIN__, __LDBL_NORM_MAX__), strtold takes 90 to 190 K instructions for each of them,
+// and next to no unit uses one: the record keeps the constant's spelling, as a string of the tape's, and whoever
+// compiles the constant converts it and judges its range (tape_cc_f80_literal).
+static __attribute__((noinline)) uint32_t front_number_floating(TapeFront* F, const uint8_t* q, uint32_t length, bool hex)
+{
+    char copy[208];
+    uint32_t digits = length;
+    uint32_t type = TAPE_NUMBER_DOUBLE;
+    const uint8_t last = q[length - 1u];
+    if (length > 3 && (q[length - 3u] == 'f' || q[length - 3u] == 'F') && q[length - 2u] == '1' && last == '6' && !hex)
+    {
+        type = TAPE_NUMBER_FLOAT16;
+        digits -= 3;
+    }
+    else if (last == 'f' || last == 'F')
+    {
+        type = TAPE_NUMBER_FLOAT;
+        digits -= 1;
+    }
+    else if (last == 'l' || last == 'L')
+    {
+        type = TAPE_NUMBER_LDOUBLE;
+        digits -= 1;
+    }
+    memcpy(copy, q, digits);
+    copy[digits] = 0;
+    char* parsed = copy;
+    uint64_t bits = 0;
+    errno = 0;
+    if (type == TAPE_NUMBER_FLOAT)
+    {
+        const float value = strtof(copy, &parsed);
+        uint32_t narrow;
+        memcpy(&narrow, &value, 4);
+        bits = narrow;
+    }
+    else
+    {
+        const double value = strtod(copy, &parsed);
+        memcpy(&bits, &value, 8);
+    }
+    // A hexadecimal constant needs its exponent; a magnitude that rounds to zero or infinity is clang's warning (a
+    // subnormal value is quiet).
+    const bool ranged = errno == 0 || (bits << 1) != 0;
+    const bool infinite = type == TAPE_NUMBER_FLOAT ? (bits & 0x7fffffffu) == 0x7f800000u : (bits & UINT64_C(0x7fffffffffffffff)) == UINT64_C(0x7ff0000000000000);
+    // (A long double's range isn't a double's: its consumer judges it.)
+    bool ok = digits != 0 && parsed == copy + digits && ((ranged && !infinite) || type == TAPE_NUMBER_LDOUBLE);
+    if (ok && hex)
+    {
+        bool exponent = false;
+        for (uint32_t i = 0; i < digits; i += 1)
+        {
+            exponent = exponent || copy[i] == 'p' || copy[i] == 'P';
+        }
+        ok = exponent;
+    }
+    uint32_t data = UINT32_MAX;
+    if (ok && type == TAPE_NUMBER_LDOUBLE)
+    {
+        data = front_number_add(F, bits, type, front_string_add(F, (const uint8_t*)copy, digits));
+    }
+    else if (ok)
+    {
+        data = front_number_add(F, bits, type, (uint32_t)(q - F->text));
+    }
+    return data;
+}
+
 // The number at `q`, typed as C17 6.4.4 types it: its kind and word, and where it ends. One that clang refuses or
 // warns of, or with a suffix the front doesn't model, is TAPE_FRONT_UNTAKEN.
 static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const uint8_t* q, uint8_t* out_kind, uint32_t* out_data)
@@ -1464,60 +1536,8 @@ static __attribute__((noinline)) const uint8_t* front_number(TapeFront* F, const
     uint32_t data = 0;
     if (ok && floating)
     {
-        char copy[208];
-        uint32_t digits = length;
-        uint32_t type = TAPE_NUMBER_DOUBLE;
-        const uint8_t last = q[length - 1u];
-        if (length > 3 && (q[length - 3u] == 'f' || q[length - 3u] == 'F') && q[length - 2u] == '1' && last == '6' && !hex)
-        {
-            type = TAPE_NUMBER_FLOAT16;
-            digits -= 3;
-        }
-        else if (last == 'f' || last == 'F')
-        {
-            type = TAPE_NUMBER_FLOAT;
-            digits -= 1;
-        }
-        else if (last == 'l' || last == 'L')
-        {
-            type = TAPE_NUMBER_LDOUBLE;
-            digits -= 1;
-        }
-        memcpy(copy, q, digits);
-        copy[digits] = 0;
-        char* parsed = copy;
-        uint64_t bits = 0;
-        errno = 0;
-        if (type == TAPE_NUMBER_FLOAT)
-        {
-            const float value = strtof(copy, &parsed);
-            uint32_t narrow;
-            memcpy(&narrow, &value, 4);
-            bits = narrow;
-        }
-        else
-        {
-            const double value = strtod(copy, &parsed);
-            memcpy(&bits, &value, 8);
-        }
-        // A hexadecimal constant needs its exponent; a magnitude that rounds to zero or infinity is clang's warning (a
-        // subnormal value is quiet).
-        const bool ranged = errno == 0 || (bits << 1) != 0;
-        const bool infinite = type == TAPE_NUMBER_FLOAT ? (bits & 0x7fffffffu) == 0x7f800000u : (bits & UINT64_C(0x7fffffffffffffff)) == UINT64_C(0x7ff0000000000000);
-        ok = digits != 0 && parsed == copy + digits && ranged && !infinite;
-        if (ok && hex)
-        {
-            bool exponent = false;
-            for (uint32_t i = 0; i < digits; i += 1)
-            {
-                exponent = exponent || copy[i] == 'p' || copy[i] == 'P';
-            }
-            ok = exponent;
-        }
-        if (ok)
-        {
-            data = front_number_add(F, bits, type, (uint32_t)(q - F->text));
-        }
+        data = front_number_floating(F, q, length, hex);
+        ok = data != UINT32_MAX;
     }
     else if (ok)
     {

@@ -2586,6 +2586,37 @@ struct TapeRecordFrame
     uint32_t unit_need;        // the size a packed bit-field's unit needs the record to have (tape_cc_packed_bitfield)
 };
 
+// Whether an object of `type` is long doubles and nothing else: one itself, an array of them, or a record marked so.
+static bool tape_cc_type_x87(const TapeCC* cc, uint32_t type)
+{
+    uint32_t element = type;
+    uint32_t cls = tape_cc_class(cc, element);
+    while (cls == TAPE_CLASS_ARRAY)
+    {
+        element = cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        cls = tape_cc_class(cc, element);
+    }
+    return cls == TAPE_CLASS_F80 || (cls == TAPE_CLASS_RECORD && (cc->types[element >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87) != 0);
+}
+
+// Whether a function's result of `type` is one the path doesn't return: a record of 16 bytes that is a long double
+// and nothing else, which the ABI returns on the x87 stack (the path would return it as it passes it, in memory),
+// or one it doesn't class.
+static inline bool tape_cc_result_refused(const TapeCC* cc, uint32_t type, uint32_t cls)
+{
+    return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & (BUSTER_TAPE_TYPE_X87 | BUSTER_TAPE_TYPE_X87_OTHER)) != 0;
+}
+
+// Whether an argument or a parameter of `type` is one the path doesn't pass: a record it doesn't class, or one aligned
+// past 16 bytes, whose place among the stack's arguments is at a multiple of its alignment from a stack pointer the
+// caller aligned for it. (Not a vector of 32 or 64 bytes, which is a record to the path and as aligned as it is
+// large: it travels in a vector register, by c_tape_vector.c's rules.)
+static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uint32_t cls)
+{
+    const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
+}
+
 // A bit-field of a packed record (#pragma pack(1), the packed attribute): at the record's next bit, whatever its type's
 // units, and read and written through the smallest unit of 1, 2 or 4 bytes that ends at its last byte (or starts at
 // the record's start, where it is shorter: the record must then be that long). Its unit's offset; `type` becomes the
@@ -2707,6 +2738,73 @@ static bool tape_cc_abi_merge(const TapeCC* cc, uint8_t* abi, uint32_t type, uin
         }
     }
     return ok;
+}
+
+// The ABI class of a complete record of 16 bytes that a member made memory's, and its flags. Where that member is a
+// long double (at the record's start: it is as large and as aligned as the record), its two classes, X87 and X87UP,
+// meet whatever else the record holds in each eightbyte. As the ABI's merge goes, and clang's:
+//   nothing else                              X87, X87UP: in memory as an argument, on the x87 stack as a result
+//   integers in both eightbytes               INTEGER, INTEGER: two general registers (musl's union ldshape)
+//   integers in the first eightbyte alone     INTEGER, X87UP, which is memory's
+// With a floating member the merge depends on the members' order (X87 with SSE is memory's, unless an integer came
+// first; the quarters, where an integer hides a float under it, don't keep the order), and integers in the second
+// eightbyte alone leave X87 without its X87UP: those the path doesn't class, nor a record that holds such a record.
+// (Rare, so it is here and not in the members' loop: sqlite3.c has no such record.)
+static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, const TapeMember* members, uint32_t count, bool packed, uint8_t* flags)
+{
+    uint8_t others = 0;
+    bool x87 = false;
+    bool mixed = false;
+    bool memory = false;
+    bool other = false;
+    bool sse = false;
+    for (uint32_t m = 0; m < count; m += 1)
+    {
+        // (A bit-field is its unit's bytes, an integer's, to the merge.)
+        const uint32_t type = members[m].type;
+        const uint32_t cls = tape_cc_class(cc, type);
+        const uint32_t offset = members[m].offset;
+        if (tape_cc_type_x87(cc, type))
+        {
+            x87 = true;
+        }
+        else if (tape_cc_size(cc, type) != 0)
+        {
+            uint8_t alone = 0;
+            mixed = true;
+            other = other || (cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0);
+            if (cls == TAPE_CLASS_UNSUPPORTED || (packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &others, type, offset))
+            {
+                memory = true;
+            }
+            else if (tape_cc_abi_merge(cc, &alone, type, offset))
+            {
+                // A floating quarter of the member's own.
+                sse = sse || ((alone & 0xaau) & ~((alone & 0x55u) << 1)) != 0;
+            }
+        }
+    }
+    const bool low = (others & 0x05u) != 0;
+    const bool high = (others & 0x50u) != 0;
+    uint8_t abi = BUSTER_TAPE_ABI_MEMORY;
+    if (!x87)
+    {
+        // Memory's by another member, as it was; a record the path doesn't class makes the one around it another.
+        *flags = (uint8_t)(other ? BUSTER_TAPE_TYPE_X87_OTHER : 0);
+    }
+    else if (!mixed)
+    {
+        *flags = BUSTER_TAPE_TYPE_X87;
+    }
+    else if (memory || other || sse || !low)
+    {
+        *flags = BUSTER_TAPE_TYPE_X87_OTHER;
+    }
+    else if (high)
+    {
+        abi = others;
+    }
+    return abi;
 }
 
 // An anonymous record member's members become the outer record's by name, at their offsets from its start.
@@ -2892,6 +2990,12 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
+            if ((attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+            {
+                // Said of the union itself, every use of it by value passes as its first member: the path has that for
+                // a typedef's name alone (tape_cc_declaration).
+                tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+            }
             uint32_t tag = 0;
             if (tape_cc_peek(cc, 0) == TAPE_IDENT)
             {
@@ -2962,10 +3066,15 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
+                if ((attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+                {
+                    tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+                }
                 if ((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 && !f->packed)
                 {
                     // Packed, said after the body: the same layout where the members left no padding between them
-                    // (a union's never do), with no padding at the end and an alignment of 1.
+                    // (a union's never do), with no padding at the end and an alignment of 1. Its members are where
+                    // their types' alignments put them, so its classes are its members' still.
                     uint64_t bytes = 0;
                     bool plain = true;
                     for (uint32_t m = f->stage_base; m < staged; m += 1)
@@ -2997,7 +3106,6 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     }
                     f->align = 1;
                     f->packed = 1;
-                    f->memory = 1;
                 }
                 if (attributes.aligned > f->align)
                 {
@@ -3034,6 +3142,13 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 record->align = f->align;
                 record->flags |= BUSTER_TAPE_TYPE_COMPLETE | (f->packed ? BUSTER_TAPE_TYPE_PACKED : 0);
                 record->abi = f->memory || size > 16u || size == 0 ? BUSTER_TAPE_ABI_MEMORY : f->abi;
+                if (size == 16u && f->memory && cc->bail == NULL)
+                {
+                    // Memory's by a member: by a long double, perhaps, which the ABI doesn't class so.
+                    uint8_t x87_flags = 0;
+                    record->abi = tape_cc_record_x87(cc, cc->members + record->first, record->count, f->packed != 0, &x87_flags);
+                    record->flags |= x87_flags;
+                }
                 staged = f->stage_base;
                 spec = f->outer;
                 spec.bits |= BUSTER_TAPE_SPEC_OTHER;
@@ -3166,7 +3281,10 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         {
                             f->align = align;
                         }
-                        if (cls == TAPE_CLASS_UNSUPPORTED || (f->packed && size > 1u) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
+                        // (A packed record is memory's where a member isn't at a multiple of its type's alignment,
+                        // as clang classes it; one whose members all are keeps their classes. A long double makes
+                        // its record memory's here: tape_cc_record_x87 looks again at the record's end.)
+                        if (cls == TAPE_CLASS_UNSUPPORTED || (f->packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
                         {
                             f->memory = 1;
                         }

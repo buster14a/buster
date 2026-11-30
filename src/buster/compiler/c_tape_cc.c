@@ -87,13 +87,19 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->label_ref_capacity = BUSTER_TAPE_LABEL_REFS_MAX;
     cc->cases = (TapeCase*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_CASES_MAX * sizeof(TapeCase));
     cc->case_capacity = BUSTER_TAPE_CASES_MAX;
+    // The long double constants: the first entry is zero as the reservation gives it, untouched (a unit without a
+    // long double constant never faults the span's first page in).
+    cc->f80_values = (TapeF80*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_F80_MAX * sizeof(TapeF80));
+    cc->f80_capacity = BUSTER_TAPE_F80_MAX;
+    cc->f80_count = 1;
     cc->replay_kinds = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD);
     cc->replay_data = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u);
     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
-              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
+              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
+              cc->f80_values != NULL;
 #if BUSTER_TAPE_DWARF
     _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
     _Static_assert(BUSTER_TAPE_DWARF_NO_LINES >= (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD, "a line for each token of a set-aside body");
@@ -343,7 +349,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 memcpy(bytes + offset, &unit, field->size);
             }
         }
-        else if (!tape_class_in(to, BUSTER_TAPE_CLASSES_SCALAR) || !tape_class_in(from, BUSTER_TAPE_CLASSES_SCALAR))
+        else if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH) || !tape_class_in(from, BUSTER_TAPE_CLASSES_TRUTH))
         {
             tape_cc_bail(cc, "an initializer of an object that isn't scalar by a constant");
         }
@@ -354,7 +360,11 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 tape_cc_convert(cc, &v, from, type);
             }
             uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + size);
-            if (to == TAPE_CLASS_F32)
+            if (to == TAPE_CLASS_F80)
+            {
+                tape_cc_f80_bytes(cc, &v, bytes + offset);
+            }
+            else if (to == TAPE_CLASS_F32)
             {
                 const float narrow = (float)tape_imm_double(v.imm);
                 memcpy(bytes + offset, &narrow, 4);
@@ -978,9 +988,9 @@ static void tape_cc_define_static(TapeCC* cc, uint32_t sym, uint32_t type, bool 
     TapeCompiled* const compiled = cc->compiled;
     const uint32_t cls = tape_cc_class(cc, type);
     const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
-    if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || (!flexible && !tape_cc_type_complete(cc, type)) || (flexible && !initialized))
+    if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || (!flexible && !tape_cc_type_complete(cc, type)) || (flexible && !initialized))
     {
-        tape_cc_bail(cc, "an object of a type the path doesn't lay out (long double, an incomplete type)");
+        tape_cc_bail(cc, "an object of a type the path doesn't lay out (_Complex, an incomplete type)");
     }
     else if ((compiled->syms[sym].flags & BUSTER_TAPE_SYM_DEFINED) != 0)
     {
@@ -1499,7 +1509,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
                 tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF });
 #endif
             }
-            else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
+            else if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
                      (tape_cc_align(cc, type) > 16u && !tape_cc_is_vector(cc, type)))
             {
                 tape_cc_bail(cc, "a statement expression's object of a type the path doesn't lay out");
@@ -2082,7 +2092,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             else if ((mode & BUSTER_TAPE_MODE_TRANSPARENT) != 0)
             {
                 // A transparent union's typedef (glibc's __SOCKADDR_ARG): a parameter of it takes any of its members
-                // and is passed as its first, whose type the name is given.
+                // and is passed as its first, whose type the name is given. That is the union's convention only
+                // where every member is a pointer: the attribute makes the union itself transparent, under its tag
+                // and its other names too, which the path passes by the union's own classes, and an argument of
+                // another member's type is converted to the first's here, where clang stores it as it is.
                 const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
                 if (spec.storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
                 {
@@ -2090,6 +2103,15 @@ static bool tape_cc_declaration(TapeCC* cc)
                 }
                 else
                 {
+                    bool pointers = true;
+                    for (uint32_t m = 0; m < record->count; m += 1)
+                    {
+                        pointers = pointers && tape_cc_class(cc, cc->members[record->first + m].type) == TAPE_CLASS_PTR;
+                    }
+                    if (!pointers)
+                    {
+                        tape_cc_bail(cc, "a transparent union with a member that isn't a pointer");
+                    }
                     type = cc->members[record->first].type;
                     cls = tape_cc_class(cc, type);
                 }
@@ -2212,9 +2234,9 @@ static bool tape_cc_declaration(TapeCC* cc)
                 type = tape_cc_array_of(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner, elements, false);
 #endif
             }
-            if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type))
+            if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type))
             {
-                tape_cc_bail(cc, "a local object of a type the path doesn't lay out (long double, an incomplete type)");
+                tape_cc_bail(cc, "a local object of a type the path doesn't lay out (_Complex, an incomplete type)");
             }
             else
             {
@@ -2337,7 +2359,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
     TapeValue* const v = cc->vtop;
     const uint32_t cls = tape_cc_decay(cc, v);
     uint32_t chain = 0;
-    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
+    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
     {
         tape_cc_bail(cc, "a condition that isn't scalar");
     }
@@ -2598,7 +2620,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 tape_cc_expr(cc, 0);
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay(cc, v);
-                if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
+                if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
                 {
                     tape_cc_bail(cc, "a condition that isn't scalar");
                 }
@@ -2709,7 +2731,7 @@ static void tape_cc_return(TapeCC* cc)
         tape_cc_expr(cc, 0);
         TapeValue* const v = cc->vtop;
         uint32_t from = tape_cc_decay(cc, v);
-        if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP))
+        if (__builtin_expect(from >= TAPE_CLASS_F80, 0) && ((tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP)) || (from == TAPE_CLASS_F80 && tape_class_in(result_class, BUSTER_TAPE_CLASSES_ARITHMETIC))))
         {
             tape_cc_convert(cc, v, from, result_type);
             from = result_class;
@@ -2717,6 +2739,18 @@ static void tape_cc_return(TapeCC* cc)
         if (result_class == TAPE_CLASS_VOID)
         {
             tape_cc_discard(cc, v);
+        }
+        else if (result_class == TAPE_CLASS_F80)
+        {
+            // A long double is returned on the x87 stack, where the push leaves it.
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_ARITHMETIC | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
+            {
+                tape_cc_bail(cc, "a return of a type the path doesn't return");
+            }
+            else
+            {
+                tape_cc_f80_push(cc, v, from);
+            }
         }
         else if (result_class == TAPE_CLASS_RECORD)
         {
@@ -2841,7 +2875,7 @@ static void tape_cc_for_head(TapeCC* cc)
         tape_cc_expr(cc, 0);
         TapeValue* const v = cc->vtop;
         const uint32_t cls = tape_cc_decay(cc, v);
-        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
+        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
         {
             tape_cc_bail(cc, "a condition that isn't scalar");
         }
@@ -2952,9 +2986,9 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
                     tape_cc_vector_param(cc, type, xmm++, binding.disp);
                 }
             }
-            else if ((record->flags & BUSTER_TAPE_TYPE_COMPLETE) == 0)
+            else if ((record->flags & BUSTER_TAPE_TYPE_COMPLETE) == 0 || tape_cc_argument_refused(cc, type, cls))
             {
-                tape_cc_bail(cc, "a parameter of an incomplete record type");
+                tape_cc_bail(cc, "a parameter of an incomplete record type, or of one the path doesn't class");
             }
             else if (first != 0 && gp + need_gp <= 6u && xmm + need_xmm <= 8u)
             {
@@ -2987,7 +3021,17 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         }
         else if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
         {
-            tape_cc_bail(cc, "a parameter of a type the path doesn't pass (long double, __int128)");
+            if (cls == TAPE_CLASS_F80)
+            {
+                // A long double is where the caller put it: 16 bytes of its stack arguments, aligned to 16.
+                stack = (stack + 15u) & ~15u;
+                binding.disp = (int32_t)stack;
+                stack += 16;
+            }
+            else
+            {
+                tape_cc_bail(cc, "a parameter of a type the path doesn't pass (__int128, _Complex)");
+            }
         }
         else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
         {
@@ -3072,7 +3116,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
         tape_cc_bail(cc, "a function defined twice");
         return;
     }
-    if (result_class == TAPE_CLASS_F80 || result_class == TAPE_CLASS_UNSUPPORTED || (result_class == TAPE_CLASS_RECORD && !tape_cc_type_complete(cc, function->inner)))
+    if (result_class == TAPE_CLASS_UNSUPPORTED || (result_class == TAPE_CLASS_RECORD && !tape_cc_type_complete(cc, function->inner)) || tape_cc_result_refused(cc, function->inner, result_class))
     {
         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
         return;
@@ -3492,6 +3536,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     if (name == cc->id_main)
     {
         tape_x_rr(cc, 0x31, TAPE_RAX, TAPE_RAX);
+    }
+    if (result_class == TAPE_CLASS_F80)
+    {
+        // Control that reaches the end of a function returning a long double leaves a zero for the caller's pop.
+        tape_x_x87(cc, 0xd9, 0xee);
     }
     tape_x_byte(cc, 0xc9);
     tape_x_byte(cc, 0xc3);
