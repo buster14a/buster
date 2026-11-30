@@ -1023,9 +1023,9 @@ static bool check_debug_build_parallel(CheckDebug* debug, const CheckProgram* pr
     return valid;
 }
 
-// Standalone callers exercise the same producer without scheduling or partition joins.
-static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
-                              Arena* arena, Arena* scratch)
+// Standalone tests and benchmarks exercise the same producer without scheduling or partition joins.
+static __attribute__((unused)) bool check_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                                      Arena* arena, Arena* scratch)
 {
     return check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, NULL);
 }
