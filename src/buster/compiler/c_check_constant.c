@@ -3786,6 +3786,7 @@ static bool check_constant_evaluate(CheckConstantInput* input)
 {
     CheckInputReader* reader = input->reader;
     const Parser* parser = reader->parser;
+    const bool array_bound = input->first != 0 && reader->warning_bound_open == input->first - 1;
     uint32_t before = parser->tokens.count;
     uint32_t after = 0;
     for (uint32_t token = input->first; token < input->end; token += 1)
@@ -4159,6 +4160,14 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             else
             {
                 input->values[index] = check_constant_void_statement(input, first);
+                for (uint32_t child = array_bound && declaration ? first : BUSTER_CHECK_NONE;
+                     child != BUSTER_CHECK_NONE; child = input->next_value[child - input->first])
+                {
+                    if (reader->initializers[child] == 1 && !check_action_discard_evaluable(reader->types, &input->values[child - input->first]))
+                    {
+                        input->values[index].flags |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
+                    }
+                }
                 produced = true;
             }
         }
@@ -4178,6 +4187,12 @@ static bool check_constant_evaluate(CheckConstantInput* input)
             {
                 if (child >= input->first && child < input->end && child != opening)
                 {
+                    // In an array bound, retaining the last statement's value still requires evaluating the preceding
+                    // statements. A local initialized from a runtime value makes the bound variable.
+                    if (array_bound && !check_action_discard_evaluable(reader->types, &selected))
+                    {
+                        effects |= BUSTER_CHECK_DISCARDED_UNEVALUABLE;
+                    }
                     selected = input->present[child - input->first] ? input->values[child - input->first] :
                                (CheckValue){ .type = BUSTER_TYPE_VOID, .category = CHECK_RVALUE };
                     selected_proof = input->proof_values != 0 && input->present[child - input->first] ? input->proof_values[child - input->first] : selected;

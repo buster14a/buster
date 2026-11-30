@@ -954,7 +954,10 @@ evaluated.
 A variably modified member's bound is read without a runtime capture. Its
 comma warnings are retained, the field and record are marked invalid, and
 later members and declarations still receive diagnostics (#2252). Ordinary
-references to the invalid field produce no extra error.
+references to the invalid field produce no extra error. Member bounds with
+GNU statement expressions can suspend the tag reader while the source walk
+binds declarations inside the expression. The tag reader then evaluates the
+extent with those bindings.
 
 Other invalid members recover independently too (#1447): a field of void,
 incomplete or function type, and a bit-field with a nonintegral type, negative
@@ -976,9 +979,10 @@ a rejected object compilation must leave an existing output untouched.
 An `offsetof` of a recovered record has its ordinary result type, but it
 cannot supply a constant offset. An enumerator that requires that offset
 reports the constant-expression error and leaves later declarations readable.
-Statement expressions with local declarations in rejected member bounds still
-need the ordered declaration reader. Some constant expressions containing
-uses of invalid fields still lose subsequent warnings. A warning inside a `sizeof` or `typeof`
+When recovery drops an initializer's value, it can retain the comma warnings
+from its checked operands. A rejected static initializer using a recovered
+record's offset can still suppress a following file-scope scalar initializer's
+comma warning. A warning inside a `sizeof` or `typeof`
 operand of variable array type (`sizeof(*(int (*)[(1, n)])v)`'s comma) is given
 once, where clang, which transforms that operand again as potentially
 evaluated, gives it twice.

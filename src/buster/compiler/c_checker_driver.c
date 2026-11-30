@@ -15127,7 +15127,9 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
                     // The identifiers, the target and the predefines are the unit's preprocessor's, as every client's
                     // program takes them (check_request_program_options, #1057).
                     const CheckProgramOptions program_options = check_request_program_options(pp, (CheckProgramOptions){
-                        .initializers = repairing ? NULL : &initializers,
+                        // A quiet use of an invalid field may leave a recovered unit without a runtime
+                        // initializer plan. Its checked expressions and statements can still warn.
+                        .initializers = repairing || (input.recovered_valid && initializers.status == CHECK_INIT_CHECK_FAILED) ? NULL : &initializers,
                         .asms = repairing ? NULL : &asms,
                         .prepared_data = result == 0 && (emit_object || link) && !prefix_only ? &data : NULL,
                         .initializer_references = data.references,

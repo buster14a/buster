@@ -1035,6 +1035,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "specifier_constexpr", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_restrict", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_query_depth", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "tag_run", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_free_standing", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },

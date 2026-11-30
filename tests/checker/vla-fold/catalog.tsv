@@ -11,3 +11,9 @@ brace-comma-before-index.c	2	0	1	A braced initializer diagnoses the discarded co
 variable-bound-overflow.c	2	0	0	Variable bounds suppress overflow diagnostics and retain discarded operands
 recovered-record-offsets.c	5	6	0	An invalid record contributes usable types but cannot prove offsets
 rejected-static-overflow.c	6	6	0	Rejected static bounds keep commas after the storage errors without overflow and shift warnings
+rejected-member-statement.c	8	2	0	Statement-expression member bounds bind local and nested declarations before checking the extent
+rejected-member-statement-initializer.c	5	3	0	An undeclared initializer name keeps the field rejection and later comma warnings
+rejected-member-statement-runtime.c	6	2	0	Runtime initializers and local VLA extents prevent a member bound from folding
+static-pointer-dimensions.c	9	2	0	Only an array with variable storage needs its static declarator folded
+recovered-field-sizeof.c	3	1	0	A recovered field in sizeof leaves the comma and subsequent initializer warnings
+recovered-offset-comma.c	4	2	0	A nonconstant offset still warns when discarded from a comma expression

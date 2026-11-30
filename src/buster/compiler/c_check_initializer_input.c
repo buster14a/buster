@@ -828,11 +828,19 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
         bool eligible = placed && (initialize >= stream->count || complete[initialize]);
         bool empty_compound = false;
         bool poisoned = false;
+        bool invalid_member = false;
+        bool invalid_layout = false;
         // The inner initializers have already completed. An invalid literal gives the containing expression no
         // value, so Clang skips the whole enclosing initializer's conversions while still checking later source
         // expressions. A statement expression can shield its earlier invalid statement from the final value.
         for (uint32_t token = begin; placed && token < end; token += 1)
         {
+            const uint32_t source = input->token_nodes[token];
+            if (source < stream->count)
+            {
+                invalid_member |= stream->diagnostics[source] == CHECK_DIAG_RECOVERED_MEMBER;
+                invalid_layout |= (check_stream_flags(stream, source) & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0;
+            }
             const bool rejected = rejected_compounds != NULL && rejected_compounds[token] && check_init_source_poisons(parser, begin, token);
             const uint32_t recovered = rejected && recovered_void != NULL && parser->tokens.kinds[begin] == PARSE_KIND_L_BRACE ?
                                        check_init_empty_compound_element(input, parser, begin, end, token) : BUSTER_CHECK_NONE;
@@ -1049,6 +1057,24 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
         if (valid && placed && !initialized && discarded && compounds)
         {
             recovered_elements |= check_init_accepted_compound_commas(input, complete, rejected_compounds, declaration, begin, end, rejected_roots);
+        }
+        if (placed && !initialized && discarded && (invalid_member || invalid_layout))
+        {
+            // A recovered field supplies no value, and a recovered layout supplies no constant offset.
+            // Their initializers can still have discarded operands with valid types.
+            for (uint32_t token = begin; token < end; token += 1)
+            {
+                const uint32_t node = input->token_nodes[token];
+                if (node < stream->count && input->graph.ops[node] == CHECK_OP_COMMA && rejected_roots[node] == 0)
+                {
+                    const uint32_t left = input->graph.operand0[node];
+                    if (left < node && complete[left])
+                    {
+                        rejected_roots[node] = end;
+                        recovered_elements = true;
+                    }
+                }
+            }
         }
         if (valid && placed && !initialized && discarded && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_COMPOUND) != 0)
         {
