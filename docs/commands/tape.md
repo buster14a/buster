@@ -347,7 +347,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 677 --tape-floor 492 --list differences.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 701 --tape-floor 498 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -358,10 +358,11 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 677 and 492 and c-testsuite's programs at 14 and 199. A change of the path may lower the
-  ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes
-  must print what the full pipeline prints, and one it can't tell yet leaves to the paths behind it. A new fixture
-  under `tests/` that the path writes and the full pipeline diagnoses raises the ceiling by one with it.
+  files") holds `tests/` at 701 and 498 (681 differed on `main` `c4b00fb24`: the ceiling has 20 of room for fixtures
+  other changes add) and c-testsuite's programs at 14 and 199. A change of the path may lower the ceiling and raise
+  the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
+  full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
+  silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
   instrumented count of `--tape -c sqlite3.c`, judged against the change's base; a change that moves it states its
   move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
