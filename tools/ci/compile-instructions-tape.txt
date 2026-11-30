@@ -2,6 +2,6 @@
 # job's build counts them (#3818): "Hold sqlite3.c's compile to its instructions' baseline" fails the run where the
 # median of three compiles is more than half a percent from this count, above or below (docs/commands/ci.md). A change
 # that means to move the count, a feature's cost or a cut's gain, writes the count that step prints here. Read at
-# #3820's second part (main 8e88dc9f2 read 163,586,879) by a Release build of the job's toolchain on CPU 2: the median
+# #3820's third part (main 500f5bbf8 read 163,182,953) by a Release build of the job's toolchain on CPU 2: the median
 # of three compiles. #3817 holds its step 1's moves to zero or less, so later step 1 changes pay the rest back.
-163182938
+163547366
