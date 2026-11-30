@@ -2052,8 +2052,8 @@ struct ParseParentTables
 // round needs to confirm them. On sqlite3 and the libc corpus nearly every block converges in one round, so the block
 // loop runs one, and a block that needs more leaves it.
 
-// The last histogram bucket includes all rounds past the final possible dependency.
-#define BUSTER_PARSE_ROLE_ROUNDS 65
+// The last histogram bucket counts packets that need eight or more rounds.
+#define BUSTER_PARSE_ROLE_ROUNDS 8
 // The blocks whose statics (parse_role_statics_avx512) are worked out together, before their rounds: 8 KB of them.
 #define BUSTER_PARSE_ROLE_CHUNK 32
 // The rounds the block loop runs (parse_roles_rounds_avx512); a block that needs more leaves it.

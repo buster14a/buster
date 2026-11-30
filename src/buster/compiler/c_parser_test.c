@@ -2285,6 +2285,43 @@ static uint32_t parse_test_check_k6_tables(void)
     return failures;
 }
 
+// Both operator runs cross the packet boundary. Start with the opposite prediction to exercise extra K2 rounds.
+static uint32_t parse_test_check_role_chains(void)
+{
+    const uint32_t count = 129;
+    Arena arena = parse_test_guarded_arena(2ull << 20);
+    ParseKernels kernels;
+    ParseVectorBuffers buffers;
+    bool matches = arena.capacity != 0 && parse_kernels_reserve(&kernels, &arena, count, 64) &&
+                   parse_vector_buffers_reserve(&buffers, &arena, count);
+    for (uint32_t postfix = 0; postfix < 2 && matches; postfix += 1)
+    {
+        const uint8_t expected = postfix ? PARSE_ROLE_POSTFIX : PARSE_ROLE_PREFIX;
+        uint8_t starts[192];
+        memset(starts, postfix ? PARSE_ROLE_PREFIX : PARSE_ROLE_POSTFIX, sizeof(starts));
+        kernels.vkinds[0] = postfix ? PARSE_KIND_IDENTIFIER : PARSE_KIND_RETURN;
+        for (uint32_t i = 1; i + 1 < count; i += 1)
+        {
+            kernels.vkinds[i] = (i & 1) != 0 ? PARSE_KIND_PLUSPLUS : PARSE_KIND_MINUSMINUS;
+        }
+        kernels.vkinds[count - 1] = postfix ? PARSE_KIND_SEMI : PARSE_KIND_IDENTIFIER;
+        matches = parse_brackets_avx512(kernels.vkinds, parse_kind_deltas, count, kernels.enclosing, buffers.open_stack, kernels.bracket_blocks);
+        uint64_t rounds[BUSTER_PARSE_ROLE_ROUNDS + 1] = { 0 };
+        parse_roles_starting_avx512(&kernels, count, buffers.typed, &buffers.groups, buffers.contexts, rounds, starts);
+        matches &= rounds[1] < (count + 63) / 64;
+        for (uint32_t i = 1; i + 1 < count; i += 1)
+        {
+            matches &= kernels.roles[i] == expected;
+        }
+    }
+    parse_test_release_guarded(&arena);
+    if (!matches)
+    {
+        parse_test_report("K2 increment and decrement roles differ across packets\n");
+    }
+    return !matches;
+}
+
 // K5 in AVX-512, from K4's parents in kernels->parents and K2's statement contexts, against parse_statements, which the
 // vector path runs on a unit the vector kernel leaves to it: the same verdict, and when it is true, the same parents.
 // kernels->parents then holds parse_statements' (the vector kernel's, where both are true). A unit the vector kernel
@@ -5249,6 +5286,7 @@ static int run_parser_tests(int argument_count, char** arguments)
             failures += parse_test_diagnostic_places();
             failures += parse_test_clang_places_history();
             failures += parse_test_check_k6_tables();
+            failures += parse_test_check_role_chains();
             failures += parse_test_check_handoff(options.language, seed);
             failures += parse_test_check_snippets(directory, clang);
             failures += clang != 0 ? parse_test_check_oracle(directory, clang) : 0;
