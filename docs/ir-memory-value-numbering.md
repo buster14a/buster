@@ -20,7 +20,7 @@ doesn't, which "Measurements" below decided.
 A plain load or store is an access: not volatile, not atomic and not in a
 segment (`BUSTER_IR_OBSERVABLE`), of a block the dominator tree reaches. Its
 address is read back to a root value through the instructions that make
-addresses in the lowering's IR, each a step of `ir_memory_step`:
+addresses in the lowering's IR, each a step of `ir_memory_address`:
 
 - a copy, a bitcast, an `inttoptr` of an `i64` and a `ptrtoint` to an `i64`
   (the lowering's pointers go through `i64`s: a field's address is
@@ -151,15 +151,18 @@ predecessor's barrier must be at or before D's rank. This excludes D's own
 writes, which the inherited walk state already contains. The ranks increase
 along every dominator chain, so this is exactly the same path test.
 
-The initial barriers account for each block's writes with all entries clear.
-Each reverse-postorder sweep then updates a join's clear bits and propagates
-the new barriers to its dominator descendants. A back edge may read the prior
-sweep's barrier, which can only delay losing a clear bit. When no bit changes,
-the summaries and the original greatest-fixed-point equations agree. A sweep
-visits the reachable blocks and join predecessors once, independent of
-dominator depth; acyclic graphs need one sweep. The summaries cost eight bytes
-per block. CFG-unreachable predecessors are skipped, while CFG-reachable
-blocks that SCCP ruled out still contribute writes, as before.
+The first sweep, in reverse postorder, solves each join's equation as it
+reaches it: its predecessors before it have their barriers, and a back edge's
+predecessor (one of the same or a later rank) counts as clear, the greatest
+fixed point's start (#2826). Without a back edge that is the solution, in one
+pass. With one, further sweeps read every predecessor's last barrier and update
+the joins' clear bits and the barriers of their dominator descendants until no
+bit changes; a back edge may read the prior sweep's barrier, which can only
+delay losing a clear bit. When no bit changes, the summaries and the original
+greatest-fixed-point equations agree. A sweep visits the reachable blocks and
+join predecessors once, independent of dominator depth. The summaries cost
+eight bytes per block. CFG-unreachable predecessors are skipped, while
+CFG-reachable blocks that SCCP ruled out still contribute writes, as before.
 
 ## The phases
 
@@ -167,23 +170,27 @@ Before the walk, the pass reads what a function has of each kind: its blocks,
 its events, its accesses and the values derived from its slots, not every
 instruction (#2826):
 
-- **Scan** (`ir_memory_scan`): each reachable block's operations, 16 at a time,
-  take their kinds from a 128-byte table's `vpermi2b` lookup; an observable
+- **Scan** (`ir_memory_scan`): the function's operations, 64 at a time, take
+  their kinds from a 128-byte table's `vpermi2b` lookup, the unreachable
+  blocks' masked out by a bit per operation where there are any; an observable
   load or store is a write; the events' indices and kinds and the `stack_addr`s
-  are compressed into their lists (`vpcompressd`, `vpcompressb`), and each
-  block's first event is the count before it.
-- **Early exits:** the loads and accesses among the events' kinds, 64 at a
-  time. A function with no load or one access stops there; one whose every key
-  is one access's, with no byte or word load the extension rule may serve,
-  stops after the keys. Neither forwards anything.
+  are compressed in registers (`vpcompressd`, `vpcompressb`) and stored whole
+  past their counts, and each block's first event is its first operation's
+  chunk's count plus the events before it in the chunk (a `popcnt`). The loads
+  and accesses are counted as they go.
+- **Early exits:** a function with no load or one access stops after the scan;
+  one whose every key is one access's, with no byte or word load the extension
+  rule may serve, stops after the keys. Neither forwards anything.
 - **Slots** (`ir_memory_slots`): a walk from each reachable `stack_addr` along
   the uses of the values read through it decides which slots are private.
 - **Keys** (`ir_memory_keys`): one loop over each block's events reads each
-  access's chain of steps to its root (`ir_memory_step`), numbers its family
+  access's chain of steps to its root (`ir_memory_address`), numbers its family
   and key in open-addressed tables comparing whole keys, marks the overlaps of
   a new key with its family's earlier ones, flags the byte and word loads the
   extension rule may serve, and writes each event's record and each block's
-  writes.
+  writes. A chain's step reads the value's operation, type and first operand
+  at once, with that operand's forward, which nearly every step moves to: a
+  step waits on two loads (#2826).
 - **Clear entries** (`ir_memory_clear`) and **the walk** (`ir_memory_walk`),
   above.
 
@@ -228,10 +235,32 @@ key comes, a family of more than 32 keys going to the sort.
 
 In the container's split of the same compile, nearly half the pass's ticks are in
 the inliner's summaries of held callees (1,706 of the 2,714 calls, 47%), whose
-inlined copies each caller's pass reads again, and a call of under 256
-instructions (91 on average) still costs about 5,500 ticks. Both are where a
-further cut would start: the first changes the summaries' sizes the inliner
-decides by.
+inlined copies each caller's pass reads again. That half is not waste: a held
+summary is expanded at several call sites, and skipping its pass moves the
+forwarding into every expansion ("Measurements" below).
+
+A second round (#2826, the 9700X's TSC in one executable that could select each
+old phase, three compiles of speedtest1's unit each) took the pass from 39.4 M
+ticks to 34.8 M, with a keys' variant that the final code doesn't keep (below).
+Each gain is a dependency or a memory form, not fewer loops:
+
+- The scan's `vpcompressd` to memory, 8 uops on Zen 5, was the pass's hottest
+  instruction. Compressing in registers and storing whole vectors past the
+  counts, 64 operations a time over the whole function rather than 16 a block:
+  3.00 M ticks to 1.72 M.
+- A chain's step chose its operand's column by a conditional move on what the
+  operation and type said, then loaded the operand and its forward: five
+  dependent loads a step, about 33 cycles. Reading the first operand and its forward
+  with the operation leaves two: the keys' loop took 15.9 M ticks against 19.1 M
+  (17 M fewer instructions in the compile). A column of each root's family with
+  a walk of the family's keys in place of the two hash tables was 0.6 M ticks
+  slower than the tables, which stay.
+- Clear entries solve each join in the first reverse-postorder sweep: 6.9 M
+  ticks to 6.1 M.
+- The phases are their own functions (`noinline`), each with its registers.
+
+The walk (8.4 M ticks) spills about ten values an event; holding the epochs in
+scalars and reading a load's forward through its record changed nothing.
 
 ## Tests
 
@@ -249,8 +278,12 @@ decides by.
   slot's loads, kept beside a private slot's forwarded one; and a forwarded
   load's value stored and loaded again, which the later load takes as the first
   load's (`memory-stored`, #2826: a stored value is read through the forwards
-  the walk has made by then). Both parsers, both of the optimizer's paths, the
-  canonical bytes and the shared executor on eighteen inputs.
+  the walk has made by then); an address read through an identity's forward
+  (`memory-identities`, `mul x, 1`, with SCCP and the identities before the
+  pass, as Tier 1 runs them); and an unreachable block whose narrow store would
+  make a reachable key overlapped (`memory-unreachable`). Both parsers, both of
+  the optimizer's paths, the canonical bytes and the shared executor on
+  twenty-two inputs.
 - **Generated programs** (`ir_optimize_memory_test.c`): 400 programs of
   straight blocks, diamonds and bounded loops whose loads and stores of `i32`s
   and `i64`s reach a private slot and two escaped ones at constant and indexed
@@ -269,6 +302,12 @@ decides by.
   stores, dropping the extension rule or making a volatile slot's access plain
   each fails `test-ir-optimize` (136, 43, 168, 173, 3 and 3 failures), and
   reading a stored value without the walk's forwards fails `memory-stored`.
+  In the second round's (#2826), a chain that follows no `inttoptr`, takes a
+  left constant's addition through the wrong operand or reads no forward,
+  a scan that keeps the unreachable blocks' events or counts no event before a
+  block's first in its chunk, a first sweep that reads a back edge's barrier,
+  and clear entries with no later sweeps each fail `test-ir-optimize` (8, 2, 4,
+  4, 947, 1 and 2,177 failures).
 - **Real C:** `test-ir-source --passes`'s `memory` and `tier1-memory` rows
   ([the IR guide](commands/ir.md)) run the pass alone and in Tier 1's set by
   both versions on every function of c-testsuite's subset, the frozen
@@ -327,6 +366,33 @@ builds, three runs of seven, the pass added 2.24% to speedtest1's
 (+17.3 M against +25.7 M of 916.9 M). That is still more of the compile than
 the run time it gains (0.8% of speedtest1's, about 1.5% of Lua's), so `--tier1`
 leaves the pass off.
+
+**#2826's held summaries and cheaper phases** (main `df6b139e`, the 9700X,
+2026-11-30; record
+[`memory-value-numbering-phases-2826-2026-11-30`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/memory-value-numbering-phases-2826-2026-11-30)).
+Skipping the pass in held summaries does not pay. In one executable, with the
+pass skipped in each summary the unit stage holds whose cost before the
+optimizer is within its class's limit (so the inliner holds and expands the
+same summaries; 79 of speedtest1's functions changed by a few bytes),
+speedtest1's `--tier1 --lanes 1 -c` took 3,297 M user cycles against 3,300 M
+with the pass everywhere, and 8 M more instructions: the pass's own ticks fell
+15% (39.5 M to 33.7 M), but each expansion then carried the loads through the
+caller's passes and forwarded them again (7,815 forwards against 4,886).
+Skipping it in every held summary also changed 466 functions' inlining and
+needed 415 own-code optimizer reruns (over their class's cost limit, or
+released). A held summary's pass is paid once for its call sites.
+
+The second round's phases forward the same loads (every object of musl,
+`sqlite3.c`, Lua, c-testsuite's subset and speedtest1 by main's compiler and
+this one with `+memory`, and `sqlite3.c` with `+all`, byte for byte). In
+`measure-compile` of znver5 builds, three runs of eleven, the pass added 65.6 M
+user cycles to speedtest1's compile (3,186.4 M with `--tier1`, 2.06%) where
+main's added 71.1 M (2.23%), with 11.5 M fewer instructions (74.1 M against
+85.6 M), and 13.6 M to Lua's build (913.4 M, 1.49%) where main's added 14.8 M
+(1.62%); `--tier1` without the pass took the same cycles by both. Against the run
+time it gains (0.8% of speedtest1's cycles, about 1.5% of Lua's), it now costs
+about as much as it gains on Lua and 2.6 times as much on speedtest1, so
+`--tier1` leaves it off.
 
 The rest of this section is #2718's.
 

@@ -86,6 +86,62 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        .name = "a label's address outside a function",
+        .source = "void* place = &&here;\nlong run(long x)\n{\nhere:\n    return x;\n}\n",
+    },
+    {
+        .name = "a label's address of a label the function doesn't define",
+        .source = "long run(long x)\n{\n    static void* const table[] = { &&missing };\n    return x + (table[0] != 0);\n}\n",
+    },
+    {
+        .name = "a difference of labels' addresses in a static initializer",
+        .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
+    },
+    {
+        .name = "a computed goto of an integer",
+        .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
+    },
+    {
+        .name = "inline assembly of a template the path has no row for",
+        .source = "long run(long x)\n{\n    __asm__(\"nop\");\n    return x;\n}\n",
+    },
+    {
+        .name = "inline assembly whose operands aren't its template's",
+        .source = "long run(long x)\n{\n    unsigned long r;\n    __asm__(\"syscall\" : \"=a\"(r) : \"D\"(x) : \"rcx\", \"r11\");\n    return (long)r;\n}\n",
+    },
+    {
+        .name = "inline assembly with a register output that isn't a local",
+        .source = "long kept;\nlong run(long x)\n{\n    __asm__(\"mov %%fs:0,%0\" : \"=r\"(kept));\n    return x + kept;\n}\n",
+    },
+    {
+        .name = "an alias of a name the unit only declares",
+        .source = "extern long elsewhere(long);\nextern __typeof(elsewhere) here __attribute__((alias(\"elsewhere\")));\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a definition that is also an alias",
+        .source = "long kept(long v) { return v; }\n__attribute__((alias(\"kept\"))) long run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "an alias by the C name of a function whose symbol has another",
+        .source = "long target(long) __asm__(\"renamed_target\");\nlong target(long v) { return v; }\nlong other(long) __attribute__((alias(\"target\")));\nlong run(long x)\n{\n    return other(x);\n}\n",
+    },
+    {
+        .name = "a computed goto in a function that takes no label's address",
+        .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
+    },
+    {
+        .name = "typeof of an expression",
+        .source = "long run(long x)\n{\n    __typeof__(x + 1) y = x;\n    return y;\n}\n",
+    },
+    {
+        .name = "typeof of a type name that isn't a typedef's",
+        .source = "long run(long x)\n{\n    __typeof__(long) y = x;\n    return y;\n}\n",
+    },
+    {
+        .name = "__auto_type",
+        .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
+    },
+    {
         .name = "an undeclared name",
         .source = "long run(long x)\n{\n    return x + missing;\n}\n",
     },
@@ -133,6 +189,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a complex type",
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
+    },
+    {
+        .name = "a vector_size attribute on a member (only a typedef's makes a vector)",
+        .source = "struct S { int v __attribute__((vector_size(16))); };\nlong run(long x)\n{\n    struct S s;\n    (void)s;\n    return x;\n}\n",
+    },
+    {
+        .name = "a vector_size attribute with a mode attribute (the element's type would be the mode's)",
+        .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
+    },
+    {
+        .name = "inline assembly the path doesn't recognize",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
+    },
+    {
+        .name = "a packed bit-field across more than four bytes",
+        .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned v : 32; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned)x;\n    return s.v;\n}\n",
+    },
+    {
+        .name = "a compound literal in a static object's initializer",
+        .source = "static int* p = (int[]){ 1, 2 };\nlong run(long x)\n{\n    return x + p[0];\n}\n",
+    },
+    {
+        .name = "a for statement inside a statement expression",
+        .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
     },
 };
 
@@ -367,10 +447,10 @@ static void tape_test_unload(TapeTestProgram* program)
     memset(program, 0, sizeof(*program));
 }
 
-// The size the object's symbol table gives the function `name`, or 0 where it has none.
-static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, const char* name)
+// The function `name`'s entry in the object's symbol table: false where it has none.
+static bool tape_test_function_symbol(const uint8_t* object, uint64_t size, const char* name, Elf64_Sym* found)
 {
-    uint64_t result = 0;
+    bool result = false;
     Elf64_Ehdr header;
     const uint64_t name_bytes = strlen(name) + 1u;
     if (size >= sizeof(header))
@@ -393,7 +473,8 @@ static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, co
                     const bool fits = symbol.st_name < strings.sh_size && strings.sh_size - symbol.st_name >= name_bytes;
                     if (ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && fits && memcmp(object + strings.sh_offset + symbol.st_name, name, (size_t)name_bytes) == 0)
                     {
-                        result = symbol.st_size;
+                        *found = symbol;
+                        result = true;
                     }
                 }
             }
@@ -402,12 +483,22 @@ static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, co
     return result;
 }
 
+// The size the object's symbol table gives the function `name`, or 0 where it has none.
+static uint64_t tape_test_function_size(const uint8_t* object, uint64_t size, const char* name)
+{
+    Elf64_Sym symbol;
+    return tape_test_function_symbol(object, size, name, &symbol) ? symbol.st_size : 0;
+}
+
 typedef struct TapeTestPaths TapeTestPaths;
 struct TapeTestPaths
 {
     char source[512];
     char object[512];
 };
+
+// Whether the compiles replace trigraphs (-std=c99's way): a unit that has one is left then.
+static bool tape_test_trigraphs;
 
 // One compile of the source file by the path: no predefined macros, no search directories, no PIC.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
@@ -422,6 +513,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .quiet = true,
         .release = true,
         .raw_strings = 1,
+        .trigraphs = tape_test_trigraphs,
         .out_bail_reason = bail,
     };
     *bail = NULL;
@@ -626,6 +718,76 @@ int run_c_tape_tests(int argc, char** argv)
         free(object);
         ok = ok && passed;
         ordered += passed;
+    }
+    // A symbol's visibility in the object: `hidden` and `internal` are STV_HIDDEN (as clang writes `internal`), anything
+    // else the default, and all three are global.
+    if (started)
+    {
+        static const char source[] =
+            "__attribute__((visibility(\"internal\"))) extern long inside(long v);\n"
+            "long inside(long v) { return v + 1; }\n"
+            "__attribute__((visibility(\"hidden\"))) long unseen(long v) { return v + 2; }\n"
+            "__attribute__((visibility(\"default\"))) long plain(long v) { return v + 3; }\n"
+            "__attribute__((visibility(\"protected\"))) long guarded(long v) { return v + 4; }\n"
+            "extern __typeof(plain) also __attribute__((weak, alias(\"plain\")));\n"
+            "long relabeled(long v) __asm__(\"relabeled_symbol\");\n"
+            "long relabeled(long v) { return v + 5; }\n"
+            "__attribute__((alias(\"relabeled_symbol\"))) long by_label(long v);\n"
+            "long run(long x) { return inside(x) + unseen(x) + plain(x) + guarded(x) + also(x) + by_label(x); }\n";
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "symbols' visibility", &size) : NULL;
+        Elf64_Sym inside;
+        Elf64_Sym unseen;
+        Elf64_Sym plain;
+        Elf64_Sym guarded;
+        Elf64_Sym also;
+        Elf64_Sym relabeled;
+        Elf64_Sym by_label;
+        const bool found = object != NULL && tape_test_function_symbol(object, size, "inside", &inside) && tape_test_function_symbol(object, size, "unseen", &unseen) && tape_test_function_symbol(object, size, "plain", &plain) &&
+                           tape_test_function_symbol(object, size, "guarded", &guarded) && tape_test_function_symbol(object, size, "also", &also) && tape_test_function_symbol(object, size, "relabeled_symbol", &relabeled) &&
+                           tape_test_function_symbol(object, size, "by_label", &by_label);
+        // (An alias is its symbol's place, size and section under another name, weak where it says so; the name it
+        // gives is the object's, an asm label's here, and the attribute may stand before the declaration's type.)
+        const bool passed = found && ELF64_ST_VISIBILITY(inside.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(unseen.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(plain.st_other) == STV_DEFAULT &&
+                            ELF64_ST_VISIBILITY(guarded.st_other) == STV_PROTECTED && ELF64_ST_BIND(inside.st_info) == STB_GLOBAL && ELF64_ST_BIND(unseen.st_info) == STB_GLOBAL &&
+                            ELF64_ST_BIND(plain.st_info) == STB_GLOBAL && ELF64_ST_BIND(guarded.st_info) == STB_GLOBAL && ELF64_ST_BIND(also.st_info) == STB_WEAK && also.st_value == plain.st_value &&
+                            also.st_size == plain.st_size && also.st_shndx == plain.st_shndx && by_label.st_value == relabeled.st_value && by_label.st_size == relabeled.st_size &&
+                            ELF64_ST_BIND(by_label.st_info) == STB_GLOBAL && tape_test_call(object, size, "symbols' visibility", 10, 78);
+        if (object != NULL && !passed)
+        {
+            fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility, binding or place is not what its attributes say" : "a function has no symbol");
+        }
+        free(object);
+        ok = ok && passed;
+    }
+    // Trigraphs: where they are replaced a unit with one is left, wherever it lies in a block of 64 bytes and at the
+    // text's last bytes; a `??` that starts none, and any unit where they aren't replaced, is compiled.
+    for (uint32_t k = 0; k < 140 && started && ok; k += 1)
+    {
+        // (Each written as two strings: this file has no trigraph of its own.)
+        static const char* const endings[] = { "?" "?=", "?" "?/", "?" "?'", "?" "?(", "?" "?)", "?" "?!", "?" "?<", "?" "?>", "?" "?-", "?" "?" "?=", "?" "?x", "? ?=", "?=?", "?" "?" };
+        char text[512];
+        const char* const ending = endings[k % (sizeof(endings) / sizeof(endings[0]))];
+        const bool has_one = k % (sizeof(endings) / sizeof(endings[0])) < 10u;
+        // The trigraph in a comment `k` bytes long before it, the unit's code after; and as the text's last bytes.
+        const bool last = k % 5u == 4u;
+        int length = snprintf(text, sizeof(text), last ? "long run(long x) { return x + 1; }\n/*%*s" : "/*%*s", (int)k, "");
+        length += snprintf(text + length, sizeof(text) - (size_t)length, last ? "%s" : "%s */\nlong run(long x) { return x + 1; }\n", ending);
+        for (uint32_t replaced = 0; replaced < 2 && ok; replaced += 1)
+        {
+            const char* bail = NULL;
+            tape_test_trigraphs = replaced != 0;
+            const int status = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+            tape_test_trigraphs = false;
+            // (A comment that the text's end leaves open is refused either way.)
+            const bool left = replaced != 0 && has_one;
+            const bool passed = left ? status == 1 && bail != NULL && strcmp(bail, "a trigraph") == 0 : last ? status == 1 : status == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: trigraphs %s, `%s` after %u bytes%s: the path answered %d (%s)\n", replaced != 0 ? "replaced" : "kept", ending, k, last ? " at the text's end" : "", status, bail != NULL ? bail : "no reason");
+            }
+            ok = ok && passed;
+        }
     }
     uint32_t generated = 0;
     if (ok)

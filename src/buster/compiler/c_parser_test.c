@@ -2442,6 +2442,46 @@ static uint64_t parse_test_vector_digest(Parser* parser, Preprocessor* pp, Parse
 // registers; K5 against its fallback (parse_test_check_statements); and K6 with every second or third block through
 // its block fallback, against every block in AVX-512. Then the vector path's outputs into the unit's digest
 // (parse_test_vector_digest). Returns the number of differences.
+static uint32_t parse_test_deep_bracket_clamps(void)
+{
+    const uint32_t count = 130;
+    uint8_t kinds[192];
+    uint32_t enclosing[192];
+    uint32_t stack[BUSTER_PARSE_DEPTH_PADDING + 192];
+    ParseBracketBlock blocks[4];
+    memset(kinds, PARSE_KIND_END, sizeof(kinds));
+    memset(stack, 0xff, sizeof(stack));
+    // An unmatched closer in the preceding shallow packet can leave an opener in the padding.
+    kinds[43] = PARSE_KIND_R_PAREN;
+    memset(kinds + 44, PARSE_KIND_L_PAREN, 20);
+    memset(kinds + 64, PARSE_KIND_R_PAREN, 22);
+    memset(kinds + 86, PARSE_KIND_L_PAREN, 3);
+    kinds[89] = PARSE_KIND_R_PAREN;
+    kinds[91] = PARSE_KIND_R_PAREN;
+    kinds[128] = PARSE_KIND_R_PAREN;
+    parse_tables_initialize();
+    const bool balanced = parse_brackets_avx512(kinds, parse_kind_deltas, count, enclosing, stack + BUSTER_PARSE_DEPTH_PADDING, blocks);
+    bool matches = !balanced && blocks[1].base_depth == 19 && blocks[1].clamps == (UINT64_C(7) << 19) &&
+                   blocks[1].open == (UINT64_C(1) << 22) && blocks[2].base_depth == 1 && blocks[2].clamps == 0;
+    for (uint32_t i = 64; i < 83; i += 1)
+    {
+        matches &= enclosing[i] == 127 - i;
+    }
+    static const uint32_t restart[] = { BUSTER_PARSE_NONE, BUSTER_PARSE_NONE, BUSTER_PARSE_NONE, BUSTER_PARSE_NONE, 86, 87, 88, 87, 87 };
+    matches &= memcmp(enclosing + 83, restart, sizeof(restart)) == 0;
+    for (uint32_t i = 92; i <= 128; i += 1)
+    {
+        matches &= enclosing[i] == 86;
+    }
+    // The final packet takes the existing shallow lookup, which reads the opener left in the padding.
+    matches &= enclosing[129] == 44;
+    if (!matches)
+    {
+        parse_test_report("K1 deep bracket enclosure or unmatched-closer recovery differs\n");
+    }
+    return !matches;
+}
+
 static uint32_t parse_test_check_kernels(Parser* parser, Preprocessor* pp, const char* name, ParseTestKernelTally* tally)
 {
     uint32_t result = 0;
@@ -4507,7 +4547,7 @@ static const ParseTestDriverCase parse_test_driver_cases[] =
     { PARSE_TEST_DRIVER_TEXT, "", 0, 0, "", false },
     // Each located diagnostic with its source line, caret, highlighted range and fix-it insertion (#2376).
     { PARSE_TEST_DRIVER_TEXT, "int x\n", 0, 1, "%s:1:6: error: expected ';' after top level declarator\n    1 | int x\n      |      ^\n      |      ;\n", false },
-    { PARSE_TEST_DRIVER_TEXT, "int x\n", "--scalar", 1, "%s:1:6: error: expected ';' after top level declarator\n    1 | int x\n      |      ^\n      |      ;\n", false },
+    { PARSE_TEST_DRIVER_TEXT, "int x;\n", "--scalar", 1, "unknown argument: --scalar\nusage: compiler [-fsyntax-only] ", true },
     { PARSE_TEST_DRIVER_TEXT, "#error stop\n", 0, 1, "%s:1:2: error: stop\n    1 | #error stop\n      |  ^\n", false },
     { PARSE_TEST_DRIVER_TEXT, "#include \"driver-none.h\"\n", 0, 1, "%s:1:10: fatal error: 'driver-none.h' file not found\n    1 | #include \"driver-none.h\"\n      |          ^~~~~~~~~~~~~~~\n",
       false },
@@ -5256,6 +5296,7 @@ static int run_parser_tests(int argument_count, char** arguments)
             failures += parse_test_diagnostic_places();
             failures += parse_test_clang_places_history();
             failures += parse_test_check_k6_tables();
+            failures += parse_test_deep_bracket_clamps();
             failures += parse_test_check_handoff(options.language, seed);
             failures += parse_test_check_snippets(directory, clang);
             failures += clang != 0 ? parse_test_check_oracle(directory, clang) : 0;

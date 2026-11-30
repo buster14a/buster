@@ -1473,35 +1473,31 @@ static void asm_test_preprocessed_spacing(AsmTest* test, const char* directory)
     static const uint8_t expected[] = {0xb8, 0x05, 0x00, 0x00, 0x00, 0xeb, 0xfe};
     const bool written = object_write_file(input, (const uint8_t*)source, sizeof(source) - 1) == OBJECT_ERROR_NONE;
     Arena files = arena_reserve(1ull << 24);
-    for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+    char* preprocess[] = {"/proc/self/exe", "-E", "-P", "-x", "assembler-with-cpp", "-o", printed, input, 0};
+    char* assemble[] = {"as", "--64", "-o", object, printed, 0};
+    unlink(object);
+    bool okay = written && object_test_run(preprocess, output, errors) == 0 && oracle_epoch_file(printed) && asm_test_tool(assemble, object, output, errors) == 0;
+    const String8 bytes = okay ? object_test_read_file(&files, object) : (String8){0};
+    ObjectView view;
+    char difference[256] = {0};
+    okay = okay && object_view_open(&view, (const uint8_t*)bytes.pointer, bytes.length, true, difference, sizeof(difference));
+    bool code = false;
+    bool symbol = false;
+    for (uint64_t i = 0; okay && i < view.section_count; i += 1)
     {
-        char* preprocess[] = {"/proc/self/exe", "-E", "-P", "-x", "assembler-with-cpp", "-o", printed, input, scalar ? "--scalar" : 0, 0};
-        char* assemble[] = {"as", "--64", "-o", object, printed, 0};
-        unlink(object);
-        bool okay = written && object_test_run(preprocess, output, errors) == 0 && oracle_epoch_file(printed) && asm_test_tool(assemble, object, output, errors) == 0;
-        const String8 bytes = okay ? object_test_read_file(&files, object) : (String8){0};
-        ObjectView view;
-        char difference[256] = {0};
-        okay = okay && object_view_open(&view, (const uint8_t*)bytes.pointer, bytes.length, true, difference, sizeof(difference));
-        bool code = false;
-        bool symbol = false;
-        for (uint64_t i = 0; okay && i < view.section_count; i += 1)
+        const char* name = object_view_section_name(&view, i);
+        if (name != 0 && strcmp(name, ".text") == 0)
         {
-            const char* name = object_view_section_name(&view, i);
-            if (name != 0 && strcmp(name, ".text") == 0)
-            {
-                const Elf64_Shdr* section = &view.sections[i];
-                code = section->sh_size == sizeof(expected) && memcmp(bytes.pointer + section->sh_offset, expected, sizeof(expected)) == 0;
-            }
+            const Elf64_Shdr* section = &view.sections[i];
+            code = section->sh_size == sizeof(expected) && memcmp(bytes.pointer + section->sh_offset, expected, sizeof(expected)) == 0;
         }
-        for (uint64_t i = 0; okay && i < view.symbol_count; i += 1)
-        {
-            const char* name = object_view_symbol_name(&view, i);
-            symbol |= name != 0 && strcmp(name, "foo$bar") == 0 && view.symbols[i].st_value == 5 && view.symbols[i].st_shndx != SHN_UNDEF;
-        }
-        asm_test_check(test, okay && code && symbol, "-E dollar spacing: GNU as macro arguments, bytes and symbol", difference);
-        arena_pop_to(&files, 0);
     }
+    for (uint64_t i = 0; okay && i < view.symbol_count; i += 1)
+    {
+        const char* name = object_view_symbol_name(&view, i);
+        symbol |= name != 0 && strcmp(name, "foo$bar") == 0 && view.symbols[i].st_value == 5 && view.symbols[i].st_shndx != SHN_UNDEF;
+    }
+    asm_test_check(test, okay && code && symbol, "-E dollar spacing: GNU as macro arguments, bytes and symbol", difference);
     unlink(input);
     unlink(printed);
     unlink(object);

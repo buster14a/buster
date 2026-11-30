@@ -1,0 +1,8 @@
+function (i64) -> i64 {
+  slot $0 size=8 align=8 type=void flags=0x00
+b0:
+  %0 = param.i64 0
+  %1 = stack_addr.ptr $0
+  %2 = store.void %1, %0 align=8
+  %3 = ret.void %0
+}

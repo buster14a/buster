@@ -150,6 +150,8 @@ typedef enum TapeKind
     TAPE_KW_TYPES_COMPATIBLE, // __builtin_types_compatible_p
     TAPE_KW_CHOOSE_EXPR,   // __builtin_choose_expr
     TAPE_KW_LAST = TAPE_KW_CHOOSE_EXPR,
+    TAPE_PRAGMA_PACK,      // #pragma pack, at file scope: data the alignment records' members are packed to from here
+                           // on, 1, or 0 for their own (the front's pragma stack, front_pragma_pack)
 
     TAPE_KIND_COUNT,
     // Kinds from here to 255 are the front's own (a macro's name, `#`, `##`, a placemarker); the generator never sees one.
@@ -268,6 +270,7 @@ static const char* const tape_kind_spellings[TAPE_KIND_COUNT] = {
     [TAPE_KW_OFFSETOF] = "__builtin_offsetof",
     [TAPE_KW_TYPES_COMPATIBLE] = "__builtin_types_compatible_p",
     [TAPE_KW_CHOOSE_EXPR] = "__builtin_choose_expr",
+    [TAPE_PRAGMA_PACK] = "#pragma pack",
 };
 
 // Every spelling of every keyword, in GNU C17: the identifier table starts with them, each slot's kind the keyword's.
@@ -559,6 +562,8 @@ static inline __m128i tape_ident_key(const uint8_t* text, uint32_t length)
     return _mm_maskz_loadu_epi8(keep, text);
 }
 
+#define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
+
 static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity)
 {
     uint32_t capacity = 1024;
@@ -582,6 +587,12 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
         idents->bytes_capacity = BUSTER_TAPE_IDENT_BYTES_MAX;
         idents->id_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
         idents->bytes_used = 16; // offset 0 is no name
+        // The first table's pages in one call. A name's lookup reads its slot before the name is written there, so a
+        // page of the table costs two faults as they come (the zero page's, then the write's), and the smallest unit
+        // reaches every page: the keywords' and the predefined macros' names are some 700, at hashed places. One call
+        // for all of them is a fifth of that on the 9700X. A kernel before Linux 5.14 answers EINVAL, and the pages
+        // come as before.
+        (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
     }
     return ok;
 }

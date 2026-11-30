@@ -78,11 +78,15 @@ struct IrOptimizeWork
     // loops (#2719), which would otherwise take the analysis a second time.
     uint32_t dominator_outputs;
     // Set before ir_optimize_prepare where the function needs no verification (#2719: Tier 1's LICM and value numbering on
-    // the promoted function, which promotion verified and the passes since, threading and if-conversion among them, take
-    // as verified, as these two now do; the optimizer after them verifies what reaches it): the preparation builds its
-    // CFG without the structural verifier's shape, row and graph checks and doesn't check its operands' dominance. A
-    // pass's own result is still verified where it rewrites the function.
+    // the promoted function, which the passes since promotion, threading and if-conversion among them, take as it is, as
+    // these two do; #1379: a release compile's optimizer too, whose own result's check before selection is the
+    // load-bearing one, while with --verify promotion checks its output and the optimizer its input): the preparation
+    // builds its CFG without the structural verifier's shape, row and graph checks and doesn't check its operands'
+    // dominance. A pass's own result is still verified where it rewrites the function.
     bool validated;
+    // With `validated`, the function's CFG (ssa_ir_promote_graph's), which the preparation takes in place of
+    // building its own (#1379: promotion's output's, borrowed while the function is unchanged); null otherwise.
+    const IrCfg* graph;
     // Set before ir_optimize_prepare by a pass that reads no use list (#2719: LICM's pressure policy in a function
     // without an undef, whose taint is all it reads them for): the preparation builds none, and `uses` stays empty.
     bool without_uses;
@@ -1490,7 +1494,13 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* 
     // Retain the CFG built by the structural verifier. No input changes before the optimizer consumes it, so
     // rebuilding the same graph here would repeat its edge enumeration, deduplication and instruction map. A verified
     // function (`validated`) has its CFG built alone.
-    IrCheck check = work->validated ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) : ir_prepare_cfg(function, scratch, output, &work->cfg, false);
+    if (work->validated && work->graph != 0)
+    {
+        work->cfg = *work->graph;
+    }
+    IrCheck check = work->validated && work->graph != 0 ? ir_check(IR_OK, BUSTER_IR_NONE, 0) :
+                    work->validated                     ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) :
+                                                          ir_prepare_cfg(function, scratch, output, &work->cfg, false);
     const bool needs_order = !work->validated && check.error == IR_OK;
     if (check.error == IR_OK && !simd && ir_function_has_simd(function))
     {
@@ -1532,9 +1542,9 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* 
             .enter = work->dominators.preorder,
             .leave = work->dominators.subtree_end,
         };
-        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree).error != IR_OK)
+        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree, scratch).error != IR_OK)
         {
-            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL);
+            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL, NULL);
             if (local.error != IR_OK)
             {
                 check = local;
@@ -2216,7 +2226,7 @@ static IrCheck ir_optimize_verify_result(const IrFunction* function, Arena* outp
         };
         // The unchanged revision's joins and same-block order already passed. Check the new tree and full SSA
         // dominance, including unreachable cross-block uses, without rebuilding or rechecking the graph.
-        check = ir_verify_dominance(function, &cfg, &dominance);
+        check = ir_verify_dominance(function, &cfg, &dominance, scratch);
         if (check.error == IR_ERROR_DOMINANCE && check.instruction != BUSTER_IR_NONE)
         {
             // The former preparation-first verifier reported reachable-use errors before dead-region errors.

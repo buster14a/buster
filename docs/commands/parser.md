@@ -170,7 +170,7 @@ has those runs and the hosted runners' (#2078). On:
   flagged 77 of its tokens, where a fresh parser's K5 sends it whole to the
   scalar parser;
 - the driver, without files: seventeen cases' exit statuses and exact messages
-  (a valid, an empty and an invalid file, the last with `--scalar` too, an
+  (a valid, an empty and an invalid file, a refusal of the retired `--scalar` option, an
   `#error`, a missing header, a missing file, a directory, a sparse file past
   the preprocessor's size limit, no file, an unknown option, GNU's keywords
   turned off two ways, two errors after a macro's expansion, which the

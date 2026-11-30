@@ -15,6 +15,9 @@ requirements. [Command index](README.md).
   (`tier1_cfg_anchors`, exit hints, #2553). With `slot_widths`,
   a phi web's spilled values share one slot where none overlaps another, so an
   edge moves nothing for an operand already in its phi's slot (#1216).
+  A tied operand that dies at its result, defined before it with no hint of its
+  own, takes the result's phi's register where that phi has one before it
+  (`tier1_cfg_ties`, #2553: Lua's `startfunc` loads `pc` in its dispatch's).
   A late non-phi, non-recipe definition with no existing value or register hint
   follows its earlier body range's opening (`tier1_cfg_definition_hints`, #2553);
   the allocator's guarded recipe yielding can keep that register at the definition too.
@@ -36,7 +39,9 @@ requirements. [Command index](README.md).
   three classes with mutants (three generated cases in four share phi webs' slots, and a mutant gives two values whose
   slot fragments overlap one slot), and #2553's two: a join whose dominating critical edge moves nothing, and a phi web
   around a loop that keeps one slot; #2784's loop whose body precedes its header, whose path for a character moves
-  nothing; #2834's loop whose latch lies between its body and its header, whose entry edge moves nothing; #2553's
+  nothing; #2834's loop whose latch lies between its body and its header, whose entry edge moves nothing; #3479's
+  vectorized loop in small, whose phis take their places from the trip test that dominates the scalar loop rather
+  than from the nearer vector exit, so that the short call's edge moves nothing; #2553's
   current slots (`tier1_cfg_current_slots`): a loop whose body reloads a value its header keeps in its slot, whose back
   edge stores nothing, refused by both checkers without the body's assertion and with one the entry doesn't give, and in
   the generated cases a slot asserted current that an edge doesn't bring (a mutant both refuse); every allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals

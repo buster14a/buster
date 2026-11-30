@@ -1177,6 +1177,11 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
                 floats != 0 ? vector_registers : 0,
                 masks != 0 ? BUSTER_TIER1_EMIT_MASK_REGISTERS : 0,
             },
+            .room_registers = {
+                registers,
+                floats != 0 ? vector_registers : 0,
+                masks != 0 ? BUSTER_TIER1_EMIT_MASK_REGISTERS : 0,
+            },
             // xmm15, the vector class's scratch (#141), and k0, the opmask class's: it can't be a write mask.
             .scratch_registers = {
                 BUSTER_TIER1_SELECT_SCRATCH,
@@ -5269,20 +5274,110 @@ static Tier1EmitError tier1_emit_cfg_allocated(Tier1CfgError allocated, const Ti
     return error != TIER1_EMIT_OK || (cfg->split_count == 0 && (cfg->temp_slots & ~((1u << BUSTER_TIER1_ALLOCATE_CLASSES) - 1)) == 0) ? error : TIER1_EMIT_ALLOCATION;
 }
 
+// The values an allocation moves to or from their slots inside a loop (#3479), counted once each: in a block that a
+// backward edge in layout spans, which takes in every block of a loop whose blocks are laid out together. A slot move
+// on an edge between two such blocks or at a split in one, a range evicted to its slot in one, or a use there of a
+// value in its slot. A value that rests in its slot through a loop costs nothing there, and one whose stores and
+// reloads all lie outside loops, as a vectorized loop's guard block's do, costs them at most once on each path through
+// them. UINT32_MAX where the scratch arena is short.
+static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const Tier1CfgAllocation* cfg, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    bool ok = true;
+    uint32_t* covered = ir_allocate(scratch, (uint64_t)input->block_count + 2, 4, &ok);
+    uint8_t* moved = ir_allocate(scratch, (uint64_t)input->value_count + 1, 1, &ok);
+    uint32_t count = ok ? 0 : UINT32_MAX;
+    if (ok)
+    {
+        memset(covered, 0, ((uint64_t)input->block_count + 2) * 4);
+        memset(moved, 0, (uint64_t)input->value_count + 1);
+        for (uint32_t b = 0; b < input->block_count; b += 1)
+        {
+            for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+            {
+                if (input->successors[e] <= b)
+                {
+                    covered[input->successors[e]] += 1;
+                    covered[b + 1] -= 1;
+                }
+            }
+        }
+        uint32_t depth = 0;
+        for (uint32_t b = 0; b <= input->block_count; b += 1)
+        {
+            depth += covered[b];
+            covered[b] = depth != 0 && b < input->block_count;
+        }
+        for (uint32_t b = 0; b < input->block_count; b += 1)
+        {
+            for (uint32_t e = input->successor_offsets[b]; covered[b] && e < input->successor_offsets[b + 1]; e += 1)
+            {
+                for (uint32_t m = cfg->edge_move_offsets[e]; covered[input->successors[e]] && m < cfg->edge_move_offsets[e + 1]; m += 1)
+                {
+                    const uint32_t from = cfg->move_sources[m];
+                    const bool slot = (from >= BUSTER_TIER1_CFG_SPILL && from != BUSTER_TIER1_CFG_REMATERIALIZE) || cfg->move_destinations[m] >= BUSTER_TIER1_CFG_SPILL;
+                    const uint32_t v = cfg->move_values[m];
+                    count += slot && v < input->value_count && moved[v] == 0;
+                    moved[v < input->value_count ? v : input->value_count] |= slot;
+                }
+            }
+        }
+        for (uint32_t k = 0; k < cfg->split_count; k += 1)
+        {
+            for (uint32_t m = cfg->split_move_offsets[k]; covered[tier1_cfg_block_of(input, cfg->split_positions[k])] && m < cfg->split_move_offsets[k + 1]; m += 1)
+            {
+                const uint32_t from = cfg->move_sources[m];
+                const bool slot = (from >= BUSTER_TIER1_CFG_SPILL && from != BUSTER_TIER1_CFG_REMATERIALIZE) || cfg->move_destinations[m] >= BUSTER_TIER1_CFG_SPILL;
+                const uint32_t v = cfg->move_values[m];
+                count += slot && v < input->value_count && moved[v] == 0;
+                moved[v < input->value_count ? v : input->value_count] |= slot;
+            }
+        }
+        const Tier1Allocation* allocation = &cfg->allocation;
+        for (uint32_t i = 0; i < cfg->intervals.count; i += 1)
+        {
+            const uint32_t v = cfg->intervals.values[i];
+            bool slot = false;
+            for (uint32_t f = allocation->fragment_offsets[i]; !slot && moved[v] == 0 && f < allocation->fragment_offsets[i + 1]; f += 1)
+            {
+                const bool resting = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL;
+                const bool evicted = resting && f > allocation->fragment_offsets[i] && allocation->kinds[f - 1] == BUSTER_TIER1_ALLOCATE_REGISTER;
+                slot = evicted && covered[tier1_cfg_block_of(input, allocation->starts[f])];
+                for (uint32_t u = cfg->intervals.use_offsets[i]; resting && !slot && u < cfg->intervals.use_offsets[i + 1]; u += 1)
+                {
+                    const uint32_t q = cfg->intervals.use_positions[u];
+                    slot = q >= allocation->starts[f] && q < allocation->ends[f] && covered[tier1_cfg_block_of(input, q)];
+                }
+            }
+            count += slot;
+            moved[v] |= slot;
+        }
+    }
+    arena_pop_to(scratch, mark);
+    return count;
+}
+
 // A leaf's callee-saved registers (#2819). A function with no call and no asm body prefers no register to another: every
 // value takes the caller-saved ones, which cost it nothing, and where more are live than they hold, some spill, inside a
 // loop on every iteration, while the callee-saved ones stay free. Where the allocation that stands (`cfg`, of `input`)
-// spills and the function has a loop, its general values may take the callee-saved registers the frame doesn't reserve
-// too, each range avoiding them (Tier1CfgInput.avoided_general): it takes one only where no caller-saved register is free.
+// moves spilled values inside a loop (tier1_emit_cfg_looped_spills, #3479), its general ranges in loops may take the
+// callee-saved registers the frame doesn't reserve too (Tier1CfgInput.looped_general), each avoiding them
+// (avoided_general): it takes one only where no caller-saved register is free. The registers the loops took, whose saves
+// are then paid, are open to every general range, and the problem is allocated again (`widened`), which stands where it
+// is taken: a loop's values take them where they are defined before it, rather than spill there and reload at its entry.
 // That allocation replaces the plain one, as the callee-saved preference's does (tier1_cfg_taken), where it spills fewer
 // values by at least as many as the callee-saved registers it takes: a spilled value costs a store and a reload each
-// time its slot is written and read, a saved register a push and a pop each call. Without a loop the two cost about the
-// same, and the plain allocation keeps its red zone and its early returns free of saves. Both orders end with it, so that
-// --verify compares them as they are. `error` is the order's outcome; the result is the function's.
+// time its slot is written and read, a saved register a push and a pop each call. A spill outside every loop costs
+// about what a save does, and only on the paths through it, where saves cost every call: a vectorized clamp_i32 pushed
+// and popped six registers on calls of one element, for spills in its vector loop's guard, which only long calls run,
+// and blend_u8 five more than its scalar loop needs. The plain allocation keeps its red zone and its early returns free
+// of saves. Both orders end with it, so that --verify compares them as they are. `error` is the order's outcome; the
+// result is the function's.
 static Tier1EmitError tier1_emit_cfg_leaf(const Tier1EmitOptions* options, const Tier1EmitResult* emitted, Arena* output, Arena* scratch, Tier1CfgInput* input, Tier1CfgAllocation* cfg, Tier1EmitError error)
 {
     const uint32_t leaf = emitted->leaf_registers;
-    if (error == TIER1_EMIT_OK && leaf != 0 && cfg->allocation.spill_count != 0 && tier1_emit_cfg_cyclic(input))
+    const uint32_t looped = error == TIER1_EMIT_OK && leaf != 0 && cfg->allocation.spill_count != 0 && tier1_emit_cfg_cyclic(input) ? tier1_emit_cfg_looped_spills(input, cfg, scratch) : 0;
+    if (looped != 0)
     {
         const uint64_t output_mark = output->length;
         const uint32_t caller = input->registers[BUSTER_TIER1_ALLOCATE_GPR];
@@ -5297,6 +5392,7 @@ static Tier1EmitError tier1_emit_cfg_leaf(const Tier1EmitOptions* options, const
         problem.allowed_registers = allowed;
         problem.registers[BUSTER_TIER1_ALLOCATE_GPR] = caller | leaf;
         problem.avoided_general = leaf;
+        problem.looped_general = leaf;
         Tier1CfgAllocation second = { 0 };
         const Tier1CfgError preferred = ok ? tier1_cfg_allocate(&problem, output, scratch, &second) : TIER1_CFG_CAPACITY;
         // As the callee-saved preference's: a constraint or an exhausted arena keeps the plain allocation.
@@ -5305,11 +5401,34 @@ static Tier1EmitError tier1_emit_cfg_leaf(const Tier1EmitOptions* options, const
             tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_CFG_ALLOCATION, preferred);
             error = TIER1_EMIT_INVALID;
         }
-        const uint32_t saved = tier1_cfg_taken(preferred, &second) ? (uint32_t)__builtin_popcount(tier1_emit_cfg_callee_used(&second, leaf)) : UINT32_MAX;
-        if (error == TIER1_EMIT_OK && saved != UINT32_MAX && second.allocation.spill_count + saved <= cfg->allocation.spill_count && saved != 0)
+        // The callee-saved registers the loops took, whose saves are then paid, open to every general range: values a loop
+        // carries take them where they are defined, rather than spill before the loop and reload at its entry.
+        const uint32_t used = error == TIER1_EMIT_OK && tier1_cfg_taken(preferred, &second) ? tier1_emit_cfg_callee_used(&second, leaf) : 0;
+        uint32_t* widened_allowed = used != 0 ? ir_allocate(output, (uint64_t)input->value_count + 1, 4, &ok) : 0;
+        for (uint32_t v = 0; widened_allowed != 0 && ok && v < input->value_count; v += 1)
         {
-            *cfg = second;
-            *input = problem;
+            widened_allowed[v] = input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR ? caller | used : input->allowed_registers[v];
+        }
+        Tier1CfgInput widened = problem;
+        widened.allowed_registers = widened_allowed;
+        widened.registers[BUSTER_TIER1_ALLOCATE_GPR] = caller | used;
+        widened.avoided_general = used;
+        widened.looped_general = 0;
+        Tier1CfgAllocation third = { 0 };
+        const Tier1CfgError opened = widened_allowed != 0 && ok ? tier1_cfg_allocate(&widened, output, scratch, &third) : TIER1_CFG_CAPACITY;
+        if (tier1_emit_cfg_preference_fatal(opened) && widened_allowed != 0)
+        {
+            tier1_emit_diagnose(options, TIER1_EMIT_CAUSE_CFG_ALLOCATION, opened);
+            error = TIER1_EMIT_INVALID;
+        }
+        const bool wide = error == TIER1_EMIT_OK && widened_allowed != 0 && tier1_cfg_taken(opened, &third);
+        const Tier1CfgAllocation* chosen = wide ? &third : &second;
+        const Tier1CfgInput* chosen_input = wide ? &widened : &problem;
+        const uint32_t saved = wide || tier1_cfg_taken(preferred, &second) ? (uint32_t)__builtin_popcount(tier1_emit_cfg_callee_used(chosen, leaf)) : UINT32_MAX;
+        if (error == TIER1_EMIT_OK && saved != UINT32_MAX && chosen->allocation.spill_count + saved <= cfg->allocation.spill_count && saved != 0)
+        {
+            *cfg = *chosen;
+            *input = *chosen_input;
         }
         else
         {
@@ -5550,7 +5669,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     // VEX ones, and machine rows their roles below xmm16.
     emitted->prepared.vex = !x86_target_form_allowed(allowed_forms, X86_FORM_VMOVDQA64_X_XM128);
     emitted->prepared.unsigned_dword_memory_forms = tier1_emit_unsigned_dword_memory_forms(allowed_forms);
-    emitted->prepared.unsigned_i64_float_forms = tier1_emit_unsigned_i64_float_forms(allowed_forms);
+    emitted->prepared.unsigned_i64_float_forms = tier1_select_unsigned_qword_forms(allowed_forms);
     emitted->prepared.avx2 = x86_target_form_allowed(allowed_forms, X86_FORM_VPCMPEQD_Y_Y_YM256);
     // A target without AVX (#141's SSE targets) allows no VEX move of an xmm register.
     emitted->prepared.sse = !x86_target_form_allowed(allowed_forms, X86_FORM_VMOVDQU_X_XM128);

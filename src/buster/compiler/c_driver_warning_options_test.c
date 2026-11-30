@@ -88,7 +88,7 @@ static void cc_warning_option_run(CCCompatibilityTest* test, const char* name, c
         {
             fprintf(stderr, "  Clang status %d; expected:\n%s  actual:\n%s", oracle.status, expected, oracle.errors != NULL ? oracle.errors : "(missing)\n");
         }
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
+        for (uint32_t scalar = 0; scalar < (action == 0 ? 1u : 2u); scalar += 1)
         {
             arguments[count] = scalar != 0 ? "--scalar" : NULL;
             arguments[count + 1] = NULL;

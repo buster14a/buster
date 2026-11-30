@@ -175,7 +175,22 @@ struct RuntimeFixtureChange
     bool existed;
     bool changed;
 };
-static RuntimeFixtureChange runtime_changes[6];
+enum
+{
+    RUNTIME_UCN_SOURCE,
+    RUNTIME_UCN_EXPECTED,
+    RUNTIME_UCN_CATALOG,
+    RUNTIME_UCN_ADDED_SOURCE,
+    RUNTIME_UCN_ADDED_EXPECTED,
+    RUNTIME_IR_SOURCE,
+    RUNTIME_IR_EXPECTED,
+    RUNTIME_IR_CATALOG,
+    RUNTIME_CHECKER_SOURCE,
+    RUNTIME_CHECKER_CATALOG,
+    RUNTIME_IR_RUNNER,
+    RUNTIME_CHANGE_COUNT
+};
+static RuntimeFixtureChange runtime_changes[RUNTIME_CHANGE_COUNT];
 static uint32_t runtime_change_count;
 static const char* const runtime_directory = "tests/preprocessor/named-ucns";
 static struct stat runtime_directory_status;
@@ -1891,8 +1906,21 @@ static void runtime_fixture_append(uint32_t index, const char* suffix)
 
 // Check the complete target, not just its C objects: a hidden link, bake or generated-table dependency fails too.
 // A dry run must be empty before running Ninja for real, so a regression cannot silently start a compiler rebuild.
+static void runtime_fixture_digest(const char* compiler, char digest[65])
+{
+    char line[PATH_MAX + 80];
+    char* argv[] = { "sha256sum", "--", (char*)compiler, NULL };
+    capture_line(argv, line, sizeof(line));
+    if (strspn(line, "0123456789abcdef") != 64 || line[64] != ' ')
+    {
+        fail("can't read the SHA-256 of %s", compiler);
+    }
+    memcpy(digest, line, 64);
+    digest[64] = 0;
+}
+
 static void runtime_fixture_no_work(const char* directory, const char* config, const char* compiler, const struct stat* built,
-                                    const Snapshot* before, const char* label)
+                                    const Snapshot* before, const char* expected_digest, const char* label)
 {
     char ninja_file[64];
     snprintf(ninja_file, sizeof(ninja_file), "build-%s.ninja", config);
@@ -1914,40 +1942,53 @@ static void runtime_fixture_no_work(const char* directory, const char* config, c
     char names[8192];
     ran_since(before, names, sizeof(names));
     const struct stat after = status_of(compiler);
-    if (names[0] != 0 || after.st_ino != built->st_ino || after.st_size != built->st_size || !same_time(after, *built))
+    char digest[65];
+    runtime_fixture_digest(compiler, digest);
+    if (names[0] != 0 || strcmp(digest, expected_digest) != 0 ||
+        after.st_ino != built->st_ino || after.st_size != built->st_size || !same_time(after, *built))
     {
         fail("runtime fixture %s changed the compiler or ran %s", label, names);
     }
-    pass("runtime fixture %s: 0 compile, 0 link and 0 bake commands", label);
+    pass("runtime fixture %s: 0 compile, 0 link and 0 bake commands, no rebuilt objects, compiler SHA-256 %s", label, digest);
 }
 
 // This is deliberately separate from --ownership-only: that read-only inventory item can run beside tests.
 // Run this mode only on an exclusive, already-built checkout, as the hosted producer does before packing.
 static void check_runtime_fixture_dependencies(const char* directory, const char* config)
 {
-    static const char* const paths[] = {
-        "tests/preprocessor/named-ucns/0001.c",
-        "tests/preprocessor/named-ucns/0001.expected",
-        "tests/preprocessor/named-ucns/catalog.tsv",
-        "tests/preprocessor/named-ucns/build-dependency-added.c",
-        "tests/preprocessor/named-ucns/build-dependency-added.expected",
-        "src/buster/compiler/ir_parse_test.c",
+    static const char* const paths[RUNTIME_CHANGE_COUNT] = {
+        [RUNTIME_UCN_SOURCE] = "tests/preprocessor/named-ucns/0001.c",
+        [RUNTIME_UCN_EXPECTED] = "tests/preprocessor/named-ucns/0001.expected",
+        [RUNTIME_UCN_CATALOG] = "tests/preprocessor/named-ucns/catalog.tsv",
+        [RUNTIME_UCN_ADDED_SOURCE] = "tests/preprocessor/named-ucns/build-dependency-added.c",
+        [RUNTIME_UCN_ADDED_EXPECTED] = "tests/preprocessor/named-ucns/build-dependency-added.expected",
+        [RUNTIME_IR_SOURCE] = "tests/ir/invalid/0001.ir",
+        [RUNTIME_IR_EXPECTED] = "tests/ir/parser-digest.expected",
+        [RUNTIME_IR_CATALOG] = "tests/ir/invalid/catalog.tsv",
+        [RUNTIME_CHECKER_SOURCE] = "tests/checker/sources/0001.c",
+        [RUNTIME_CHECKER_CATALOG] = "tests/checker/sources/catalog.tsv",
+        [RUNTIME_IR_RUNNER] = "src/buster/compiler/ir_parse_test.c",
     };
     char compiler[PATH_MAX];
     snprintf(compiler, sizeof(compiler), "%s/%s/compiler", directory, config);
     snprintf(ninja_log, sizeof(ninja_log), "%s/.ninja_log", directory);
     const struct stat built = status_of(compiler);
+    char digest[65];
+    runtime_fixture_digest(compiler, digest);
     runtime_probe_time = built.st_mtim;
     runtime_probe_time.tv_sec += 1;
     static Snapshot before;
     snapshot(&before);
-    runtime_fixture_no_work(directory, config, compiler, &built, &before, "unchanged baseline");
+    runtime_fixture_no_work(directory, config, compiler, &built, &before, digest, "unchanged baseline");
     runtime_directory_status = status_of(runtime_directory);
     runtime_directory_saved = true;
     for (uint32_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i += 1)
     {
         RuntimeFixtureChange* change = &runtime_changes[i];
-        *change = (RuntimeFixtureChange){ .path = paths[i], .existed = i != 3 && i != 4 };
+        *change = (RuntimeFixtureChange){
+            .path = paths[i],
+            .existed = i != RUNTIME_UCN_ADDED_SOURCE && i != RUNTIME_UCN_ADDED_EXPECTED,
+        };
         runtime_change_count = i + 1;
         const int status = lstat(change->path, &change->status);
         if (change->existed)
@@ -1963,20 +2004,35 @@ static void check_runtime_fixture_dependencies(const char* directory, const char
             fail("runtime dependency probe will not replace an existing path: %s", change->path);
         }
     }
-    static const char* const labels[] = { "input edit", "expected-output edit", "catalog metadata edit" };
-    for (uint32_t i = 0; i < 3; i += 1)
+    static const struct
     {
-        runtime_fixture_append(i, i == 2 ? "# Build dependency regression: metadata changes remain runtime data.\n" : "\n");
-        runtime_fixture_no_work(directory, config, compiler, &built, &before, labels[i]);
+        uint32_t index;
+        const char* label;
+    } edits[] = {
+        { RUNTIME_UCN_SOURCE, "preprocessor C input edit" },
+        { RUNTIME_UCN_EXPECTED, "preprocessor expected-output edit" },
+        { RUNTIME_UCN_CATALOG, "preprocessor catalog edit" },
+        { RUNTIME_IR_SOURCE, "standalone IR input edit" },
+        { RUNTIME_IR_EXPECTED, "IR expected digest edit" },
+        { RUNTIME_IR_CATALOG, "IR catalog edit" },
+        { RUNTIME_CHECKER_SOURCE, "checker C input edit" },
+        { RUNTIME_CHECKER_CATALOG, "checker catalog edit" },
+    };
+    for (uint32_t i = 0; i < sizeof(edits) / sizeof(edits[0]); i += 1)
+    {
+        runtime_fixture_append(edits[i].index, "\n");
+        runtime_fixture_no_work(directory, config, compiler, &built, &before, digest, edits[i].label);
         if (!restore_runtime_fixtures())
         {
-            fail("can't restore the runtime fixture %s", labels[i]);
+            fail("can't restore the runtime fixture %s", edits[i].label);
         }
     }
-    runtime_fixture_change(3, runtime_changes[0].original.data, runtime_changes[0].original.length);
-    runtime_fixture_change(4, runtime_changes[1].original.data, runtime_changes[1].original.length);
-    runtime_fixture_append(2, "build-dependency-added\tgnu17\t-\t-\tbuild dependency added case\n");
-    runtime_fixture_no_work(directory, config, compiler, &built, &before, "added source, expectation and catalog row");
+    const Text source = runtime_changes[RUNTIME_UCN_SOURCE].original;
+    const Text expected = runtime_changes[RUNTIME_UCN_EXPECTED].original;
+    runtime_fixture_change(RUNTIME_UCN_ADDED_SOURCE, source.data, source.length);
+    runtime_fixture_change(RUNTIME_UCN_ADDED_EXPECTED, expected.data, expected.length);
+    runtime_fixture_append(RUNTIME_UCN_CATALOG, "build-dependency-added\tgnu17\t-\t-\tbuild dependency added case\n");
+    runtime_fixture_no_work(directory, config, compiler, &built, &before, digest, "added source, expectation and catalog row");
     if (!restore_runtime_fixtures())
     {
         fail("can't restore the added runtime case");
@@ -1984,7 +2040,7 @@ static void check_runtime_fixture_dependencies(const char* directory, const char
 
     // Positive control: changing the C runner must schedule its owner, the link and the post-link bake. The source's
     // time is later than the built executable's, so even a coarse filesystem clock cannot hide this edit.
-    runtime_fixture_append(5, "\n/* Runtime fixture dependency regression: runner edit. */\n");
+    runtime_fixture_append(RUNTIME_IR_RUNNER, "\n/* Runtime fixture dependency regression: runner edit. */\n");
     char ninja_file[64];
     snprintf(ninja_file, sizeof(ninja_file), "build-%s.ninja", config);
     char* arguments[] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-n", "-v", "compiler", NULL };
@@ -2019,7 +2075,7 @@ static void check_runtime_fixture_dependencies(const char* directory, const char
              compiled, extra, linked, baked);
     }
     pass("the IR C runner schedules its BACKEND owner, link and bake; the positive control builds nothing");
-    runtime_fixture_no_work(directory, config, compiler, &built, &before, "all bytes and timestamps restored");
+    runtime_fixture_no_work(directory, config, compiler, &built, &before, digest, "all bytes and timestamps restored");
     for (uint32_t i = 0; i < runtime_change_count; i += 1)
     {
         free(runtime_changes[i].original.data);

@@ -515,11 +515,23 @@ at an inaccessible page (native only).
 
 ## Verification work and retained analyses (#1379)
 
-Every first validity boundary remains enabled. `ir_verify_cfg` checks shape,
-rows, phi/switch metadata and same-block operand order, retaining the CFG it
-built for the next consumer of that exact immutable revision. Optimizer
-preparation consumes this CFG, constructs dominators and checks reachable
-cross-block uses. It still permits dead regions that optimization will remove.
+A release `--tier1` compile keeps the load-bearing validity checks: the
+lowering's, promotion's check of its input where that is an inline expansion or
+store motion's result (not a function a full check passed since its last
+change), the optimizer's full check of its result before selection reads it, and
+the liveness plan's. Promotion's output and the optimizer's input after
+threading, if-conversion, the operand sink and the other passes since promotion
+are checked only with `--verify`, which c-testsuite's harness, the pipeline's
+tests and CI's `--tier1 --verify` compiles use: a release compile takes them as
+the passes left them, and the final check reports what they leave malformed,
+unless a pass between fails on it first. The issue's six verifier functions
+went from 4.38% to 3.33% of a `--tier1` compile of sqlite3.c on the 9700X, and
+the compile from 2,923.6 M to 2,872.0 M user cycles (-1.77%), with the same
+objects. `ir_verify_cfg` checks shape, rows, phi/switch metadata and same-block
+operand order, retaining the CFG it built for the next consumer of that exact
+immutable revision. With `--verify`, optimizer preparation consumes this CFG,
+constructs dominators and checks reachable cross-block uses. It still permits
+dead regions that optimization will remove.
 
 Final verification constructs one CFG and one dominator tree. After the
 structural check, `ir_verify_dominance` validates the new tree view and every
@@ -529,15 +541,17 @@ optimizer-to-selector product and allocates no optimizer use lists, lattice,
 liveness or work queues. Its failure path preserves the former priority of
 reachable-use diagnostics over dead-region diagnostics.
 
-The remaining boundaries in the ordinary C `--tier1` path are:
+The boundaries in the ordinary C `--tier1` path are:
 
-| Boundary | Row checks | CFG builds | Phi/switch scans | Operand-order/dominance scans |
-| --- | ---: | ---: | ---: | ---: |
-| Lowered output | 1 | 1 | 1 | 1 |
-| Promotion preparation | 0 | 1 | 0 | 1 reachable-use scan |
-| Promoted output | 1 | 1 | 1 | 1 |
-| Optimizer preparation | 1 | 1 | 1 | 1 order scan and 1 reachable-use scan |
-| Final retained verification | 1 | 1 | 1 | 1 order scan and 1 strict dominance scan |
+| Boundary | Release | With `--verify` |
+| --- | --- | --- |
+| Lowered output | shape and rows; CFG, joins and order where its uses aren't in order | the same |
+| Promotion's input, an expansion or store motion's result | shape, rows, CFG, joins, order and dominance | the same |
+| Promotion's input, a checked lowering or GVN result | its CFG alone | the same |
+| Promoted output | its CFG alone, unchecked, which the passes after it borrow | shape, rows, CFG, joins and dominance |
+| Optimizer preparation | the borrowed or a built CFG, unchecked | shape, rows, CFG, joins, order and reachable-use scans |
+| Final retained verification | shape, rows, CFG, joins, dominators and strict dominance | the same |
+| Liveness plan | validated | the same |
 
 Compared with `b7a95eed`, optimizer preparation builds one CFG instead of two;
 final retained verification scans phi/switch metadata once instead of twice.
@@ -547,13 +561,33 @@ The current inline-summary pipeline passes its verified lowering or expansion
 result through the existing verified-input promotion API. Candidate transforms
 can build additional CFGs; optional passes add their own validity boundaries.
 
-There is no cross-mutation cache. New descriptors, in-place rewrites, shared
-side-table edits and arena retirement still follow the existing revision and
-ownership rules. Failed CFG validation publishes nothing and restores both
+The C driver's passes after promotion borrow the promoted function's CFG, which
+promotion builds in its arena (`ssa_ir_promote_graph`: its output check's,
+`ir_verify_retained`, with `--verify`, and unchecked otherwise): threading's and if-conversion's first
+rounds, LICM's preparation and the optimizer's, where they would build the same
+graph of the same function again. `check_tier1_passes` lends it only while the
+function is the promoted one as it was: a pass that changes its blocks,
+terminators or labels, or may, or returns a function with other columns,
+retires it. A borrower reads it alone; threading, which reused its CFG's
+successors for its phi inputs' positions, writes a copy of them. With
+`--verify`, each borrow is first compared with a freshly built graph
+(`ir_cfg_current`), and a stale or written one fails the function as an
+internal error; `test-ir` checks that the kept graph's verdicts are the
+verifier's and that the audit refuses a graph with any array written. Lending
+saved 13.5 M of sqlite3.c's 6,638 M instructions and a fifth of
+`ir_cfg_validated`'s cycles. Against the same compiler keeping the graph without
+lending it, the compile's cycles read +0.02% on sqlite3.c and +0.25% on lvm.c,
+whose instructions were the same; keeping it alone had read -0.24% and -0.61%:
+the 9700X's spread between such builds, not the lending's cost (#1379).
+
+There is no other cross-mutation cache. New descriptors, in-place rewrites,
+shared side-table edits and arena retirement still follow the existing revision
+and ownership rules. Failed CFG validation publishes nothing and restores both
 arena marks. Retained-final counters distinguish one structural `graph_checks`
 from one `dominance_checks`; the latter is a separate operand walk. `--verify`
-continues to enable the driver's allocation/code certificates and scheduler
-cross-checks; these IR validity checks run with or without it.
+also enables the driver's allocation/code certificates and scheduler
+cross-checks, and the checks of promotion's output and the optimizer's input
+above.
 
 `test-ir-optimize` compares retained and ordinary results with a fresh scalar
 full verifier and independently rebuilt CFG/dominators. Its boundary fixtures

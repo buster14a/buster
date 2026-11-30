@@ -38,6 +38,9 @@ struct IrLicmOptions
     // the loops without verifying it again, and with `pressure` and no undef, no use lists. Either way the pass checks
     // the operands of the values it moves (ir_licm_place); the rest of its result is the input's, as valid as it was.
     bool validated;
+    // With `validated`, the function's CFG (ssa_ir_promote_graph's), which the preparation borrows (#1379), or
+    // null.
+    const IrCfg* graph;
 };
 
 // IrLicmOptions.pressure's register budget: the general registers Tier 1 allocates past rsp, rbp and its scratch ones,
@@ -933,6 +936,7 @@ static __attribute__((unused)) IrCheck ir_optimize_licm(const IrFunction* functi
     // analysis' limits is refused (IR_ERROR_UNSUPPORTED), and goes on as it was.
     work.ir.dominator_outputs = BUSTER_DOMINATOR_LOOPS;
     work.ir.validated = options.validated;
+    work.ir.graph = options.validated ? options.graph : 0;
     // IrLicmOptions.pressure reads the use lists only to taint what an undef reaches (ir_licm_classify): a verified
     // function without one builds none.
     work.ir.without_uses = options.validated && options.pressure && !options.vectors && !ir_licm_has_undef(function);

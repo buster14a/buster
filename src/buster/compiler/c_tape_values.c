@@ -22,6 +22,27 @@
 
 #include "buster/compiler/c_tape_types.c"
 
+// The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
+static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);
+static bool tape_cc_vector_unary(TapeCC* cc, uint32_t token, TapeValue* v);
+static bool tape_cc_vector_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t ci);
+static bool tape_cc_vector_cast(TapeCC* cc, TapeValue* v, uint32_t to_type);
+static void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg);
+static void tape_cc_vector_result(TapeCC* cc, uint32_t type, int32_t slot);
+static void tape_cc_vector_param(TapeCC* cc, uint32_t type, uint32_t reg, int32_t slot);
+static void tape_cc_vector_return(TapeCC* cc, TapeValue* v);
+static TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc);
+static void tape_cc_vector_builtins_bind(TapeCC* cc);
+static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes);
+static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
+
+// Whether a record holds a vector (tape_cc_record_holds_vector_walk), at once false in a unit that has made no vector
+// type.
+static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
+{
+    return __builtin_expect(cc->vectors_made != 0, 0) && tape_cc_record_holds_vector_walk(cc, type);
+}
+
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
 // A 128-bit integer in a register or a constant is a 64-bit value extended: by its sign with this flag, else by zeros.
 #define BUSTER_TAPE_VALUE_WIDE_SIGNED 0x02u
@@ -955,6 +976,10 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
     }
     else if (from == TAPE_CLASS_RECORD && to == TAPE_CLASS_RECORD)
     {
+        if (tape_cc_size(cc, v->type) != tape_cc_size(cc, to_type))
+        {
+            tape_cc_bail(cc, "a conversion between records of different sizes");
+        }
         v->type = to_type;
     }
     else if (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) || tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE128))
@@ -2097,7 +2122,7 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
         {
             tape_cc_binary_float(cc, token, a, b, ca, cb);
         }
-        else
+        else if (!tape_cc_vector_binary(cc, token, a, b))
         {
             tape_cc_bail(cc, "an operator on operands that aren't scalar");
         }
@@ -2281,7 +2306,10 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
     }
     else if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        tape_cc_bail(cc, "a unary operator on a value that isn't arithmetic");
+        if (cls != TAPE_CLASS_RECORD || !tape_cc_vector_unary(cc, token, v))
+        {
+            tape_cc_bail(cc, "a unary operator on a value that isn't arithmetic");
+        }
     }
     else
     {
@@ -2432,7 +2460,10 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i)
     }
     if (ca != TAPE_CLASS_PTR || !tape_class_in(ci, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        tape_cc_bail(cc, "a subscript whose operands aren't a pointer and an integer");
+        if (ca != TAPE_CLASS_RECORD || !tape_cc_vector_index(cc, a, i, ci))
+        {
+            tape_cc_bail(cc, "a subscript whose operands aren't a pointer and an integer");
+        }
     }
     else
     {

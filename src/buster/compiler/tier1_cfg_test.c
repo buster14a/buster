@@ -426,6 +426,11 @@ static bool tier1_cfg_test_build(const Tier1CfgTestBuilder* builder, Arena* aren
                 builder->registers[BUSTER_TIER1_ALLOCATE_VECTOR],
                 builder->registers[BUSTER_TIER1_ALLOCATE_MASK],
             },
+            .room_registers = {
+                builder->registers[BUSTER_TIER1_ALLOCATE_GPR],
+                builder->registers[BUSTER_TIER1_ALLOCATE_VECTOR],
+                builder->registers[BUSTER_TIER1_ALLOCATE_MASK],
+            },
             .scratch_registers = {
                 builder->scratch[BUSTER_TIER1_ALLOCATE_GPR],
                 builder->scratch[BUSTER_TIER1_ALLOCATE_VECTOR],
@@ -2979,7 +2984,7 @@ static void tier1_cfg_test_anchors(Tier1CfgTestTally* tally, const Tier1CfgInput
     const uint64_t scratch_mark = scratch->length;
     uint32_t* anchors = arena_push_array(scratch, (uint64_t)input->block_count + 1, sizeof(uint32_t), _Alignof(uint32_t));
     uint32_t* chosen = arena_push_array(scratch, (uint64_t)input->block_count + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    bool same = anchors != 0 && chosen != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen) && output->length == output_mark;
+    bool same = anchors != 0 && chosen != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, 0, 0) && output->length == output_mark;
     for (uint32_t b = 0; same && b < input->block_count; b += 1)
     {
         // The chosen predecessor as a block, to compare it with the expected one.
@@ -2992,7 +2997,8 @@ static void tier1_cfg_test_anchors(Tier1CfgTestTally* tally, const Tier1CfgInput
 
 // #2611: tier1_cfg_anchors reads a given dominator tree as it reads its own analysis. The input's CFG's tree, given with no
 // shift, and that tree given to the CFG with an entry added before it (shift 1, as the CFG consumer's machine CFG is the
-// IR's with an added entry), each give the anchors and chosen predecessors the analysis of that CFG gives.
+// IR's with an added entry), each give the anchors, chosen predecessors and dominating predecessors (#3479) the analysis
+// of that CFG gives.
 static void tier1_cfg_test_given_tree(Tier1CfgTestTally* tally, const Tier1CfgInput* input, Arena* output, Arena* scratch)
 {
     const uint64_t output_mark = output->length;
@@ -3021,7 +3027,9 @@ static void tier1_cfg_test_given_tree(Tier1CfgTestTally* tally, const Tier1CfgIn
     uint32_t* chosen = arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t));
     uint32_t* given_anchors = arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t));
     uint32_t* given_chosen = arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t));
-    same = same && successor_offsets != 0 && successors != 0 && predecessor_offsets != 0 && predecessors != 0 && anchors != 0 && chosen != 0 && given_anchors != 0 && given_chosen != 0;
+    uint32_t* entries = arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t));
+    uint32_t* given_entries = arena_push_array(output, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t));
+    same = same && successor_offsets != 0 && successors != 0 && predecessor_offsets != 0 && predecessors != 0 && anchors != 0 && chosen != 0 && given_anchors != 0 && given_chosen != 0 && entries != 0 && given_entries != 0;
     if (same)
     {
         successor_offsets[0] = 0;
@@ -3058,10 +3066,13 @@ static void tier1_cfg_test_given_tree(Tier1CfgTestTally* tally, const Tier1CfgIn
         Tier1CfgInput given = plain;
         given.dominators = &tree;
         given.dominator_shift = shift;
-        same = tier1_cfg_anchors(&plain, output, scratch, anchors, chosen) && tier1_cfg_anchors(&given, output, scratch, given_anchors, given_chosen);
+        same = tier1_cfg_anchors(&plain, output, scratch, anchors, chosen, entries, 0) && tier1_cfg_anchors(&given, output, scratch, given_anchors, given_chosen, given_entries, 0);
         for (uint32_t b = 0; same && b < plain.block_count; b += 1)
         {
-            same = anchors[b] == given_anchors[b] && chosen[b] == given_chosen[b];
+            // A dominating predecessor is one laid out before its block, and its block's immediate dominator.
+            const uint32_t entry = entries[b] != BUSTER_TIER1_CFG_NONE ? plain.predecessors[plain.predecessor_offsets[b] + entries[b]] : BUSTER_TIER1_CFG_NONE;
+            const uint32_t dominator = shift == 0 && b != 0 ? tree.idom[b] : BUSTER_TIER1_CFG_NONE;
+            same = anchors[b] == given_anchors[b] && chosen[b] == given_chosen[b] && entries[b] == given_entries[b] && (shift != 0 || entry == BUSTER_TIER1_CFG_NONE || (entry < b && entry == dominator));
             // A chosen predecessor laid out before its block that the block dominates: a latch, which the tree's dominance
             // test chose.
             const uint32_t j = chosen[b];
@@ -3110,10 +3121,10 @@ static void tier1_cfg_test_tree_read(Tier1CfgTestTally* tally, const Tier1CfgInp
     Tier1CfgInput given = *input;
     given.dominators = &trees[0];
     given.dominator_shift = 0;
-    const bool read = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen) && anchors[2] == 1 && anchors[1] == 0;
+    const bool read = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen, 0, 0) && anchors[2] == 1 && anchors[1] == 0;
     tier1_cfg_test_expect(tally, read, "the anchors read the given tree (#2611)");
     given.dominators = &trees[1];
-    const bool other = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen) && anchors[2] == 0 && anchors[1] == 0;
+    const bool other = given.block_count == 3 && tier1_cfg_anchors(&given, output, scratch, anchors, chosen, 0, 0) && anchors[2] == 0 && anchors[1] == 0;
     tier1_cfg_test_expect(tally, other, "a given tree of another size leaves the anchors to the analysis (#2611)");
     arena_pop_to(output, output_mark);
     arena_pop_to(scratch, scratch_mark);
@@ -3467,6 +3478,212 @@ static void tier1_cfg_test_latch_chain(Tier1CfgTestTally* tally, Arena* output, 
         tier1_cfg_test_case(tally, &input, output, scratch, "a latch between a loop's body and its header", true, 0, 0, true);
     }
     arena_pop_to(output, saved);
+}
+
+// #3479's fixture, a vectorized loop's scalar remainder in small: 0 -> 1, 0 -> 5, 1 -> 2, 2 -> 2, 2 -> 3, 3 -> 5,
+// 4 -> 5, 5 -> 4, 5 -> 6. The trip test 0 defines i0 in r0 and s0 in r1 and enters the vector loop 2 through 1, or the
+// scalar header 5 directly, the short call's edge; 1 defines the vector end v in r1, and the vector exit 3 the reduction
+// r in r0. The header, laid out after its body 4, takes i = phi(i0, v, i1) and s = phi(s0, r, s1); 4 reads both and
+// defines i1 and s1, 5 reads i and 6 reads s. The phis' first ranges, in 4, take their operands' registers at the exit
+// of the header's dominator 0 rather than at the nearer vector exit's (tier1_cfg_body_hints), so that the critical edge
+// 0 -> 5 moves nothing, and the vector exit's edge, its block's only one, swaps v and r.
+static void tier1_cfg_test_dominating_entry(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 7;
+    const uint32_t instructions[] = { 3, 2, 1, 2, 3, 1, 1 };
+    for (uint32_t b = 0; b < builder.block_count; b += 1)
+    {
+        builder.instructions[b] = instructions[b];
+    }
+    builder.registers[0] = 0x000f;
+    builder.scratch[0] = 11;
+    const uint32_t edges[][2] = {
+        { 0, 1 },
+        { 0, 5 },
+        { 1, 2 },
+        { 2, 2 },
+        { 2, 3 },
+        { 3, 5 },
+        { 4, 5 },
+        { 5, 4 },
+        { 5, 6 },
+    };
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(edges); k += 1)
+    {
+        tier1_cfg_test_edge(&builder, edges[k][0], edges[k][1]);
+    }
+    const uint32_t i0 = tier1_cfg_test_value(&builder, 0, 0, 0, 0x0001);
+    const uint32_t s0 = tier1_cfg_test_value(&builder, 0, 1, 0, 0x0002);
+    const uint32_t v = tier1_cfg_test_value(&builder, 1, 0, 0, 0x0002);
+    const uint32_t r = tier1_cfg_test_value(&builder, 3, 0, 0, 0x0001);
+    const uint32_t i1 = tier1_cfg_test_value(&builder, 4, 1, 0, 0x000f);
+    const uint32_t s1 = tier1_cfg_test_value(&builder, 4, 2, 0, 0x000f);
+    tier1_cfg_test_definition_use(&builder, i0);
+    tier1_cfg_test_definition_use(&builder, s0);
+    tier1_cfg_test_definition_use(&builder, v);
+    tier1_cfg_test_definition_use(&builder, r);
+    tier1_cfg_test_definition_use(&builder, i1);
+    tier1_cfg_test_definition_use(&builder, s1);
+    // Block 5's predecessors are 0, 3 and 4, in the edges' order.
+    const uint32_t header_i[] = {
+        i0,
+        v,
+        i1,
+    };
+    const uint32_t header_s[] = {
+        s0,
+        r,
+        s1,
+    };
+    const uint32_t i = tier1_cfg_test_phi(&builder, 5, 0, header_i);
+    const uint32_t s = tier1_cfg_test_phi(&builder, 5, 0, header_s);
+    tier1_cfg_test_use(&builder, i, 4, 0, true);
+    tier1_cfg_test_use(&builder, s, 4, 0, true);
+    tier1_cfg_test_use(&builder, i, 5, 0, true);
+    tier1_cfg_test_use(&builder, s, 6, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input;
+    const bool built = tier1_cfg_test_build(&builder, output, &input);
+    tier1_cfg_test_expect(tally, built, "a loop entered from its dominator and from a nearer block: built");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        Tier1CfgCheck check;
+        const bool allocated = error == TIER1_CFG_OK && tier1_cfg_verify(&input, &result, scratch, &check);
+        tier1_cfg_test_expect(tally, allocated, "a loop entered from its dominator and from a nearer block: allocated");
+        const uint32_t short_moves = allocated ? tier1_cfg_test_edge_moves(&input, &result, 0, 5) : UINT32_MAX;
+        const uint32_t loop_moves = allocated ? tier1_cfg_test_edge_moves(&input, &result, 4, 5) + tier1_cfg_test_edge_moves(&input, &result, 5, 4) : UINT32_MAX;
+        const uint32_t exit_moves = allocated ? tier1_cfg_test_edge_moves(&input, &result, 3, 5) : 0;
+        tier1_cfg_test_expect(tally, short_moves == 0 && loop_moves == 0, "a loop's phis take their operands' places at its dominator's exit: the short edge and the loop's edges move nothing");
+        tier1_cfg_test_expect(tally, exit_moves != 0, "a loop's phis take their operands' places at its dominator's exit: the vector exit's edge moves v and r");
+        arena_pop_to(output, mark);
+    }
+    if (built)
+    {
+        tier1_cfg_test_case(tally, &input, output, scratch, "a loop entered from its dominator and from a nearer block", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
+// #3479's second fixture, rgb_to_gray's scalar loop in small: 0 -> 1, 0 -> 3, 1 -> 3, 2 -> 3, 3 -> 2, 3 -> 4. The trip
+// test 0 defines the bound n and i0 and enters the guard 1 or the header 3; 1 defines four values it reads together,
+// which with n are more than the four registers hold, so that n, read only after the loop's header, goes to its slot
+// there, and g, the header's operand from 1. The header, laid out after its body 2, takes i = phi(i0, g, i1) and reads i
+// and n; 2 reads i and defines i1. n's range in 2, which has no anchor, takes n's place at the exit of the header's
+// dominating predecessor 0, its register, where it took its slot (tier1_cfg_loop_entries): the loop's edges then store
+// and reload nothing, and the trip test's edge moves nothing. With three more values live through the loop, more than
+// its registers hold, n's range in 2 keeps resting in its slot.
+static void tier1_cfg_test_loop_entry(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
+{
+    for (uint32_t crowded = 0; crowded < 2; crowded += 1)
+    {
+        static Tier1CfgTestBuilder builder;
+        memset(&builder, 0, sizeof(builder));
+        builder.block_count = 5;
+        const uint32_t instructions[] = { 6, 6, 2, 2, 1 };
+        for (uint32_t b = 0; b < builder.block_count; b += 1)
+        {
+            builder.instructions[b] = instructions[b];
+        }
+        builder.registers[0] = 0x000f;
+        builder.scratch[0] = 11;
+        const uint32_t edges[][2] = {
+            { 0, 1 },
+            { 0, 3 },
+            { 1, 3 },
+            { 2, 3 },
+            { 3, 2 },
+            { 3, 4 },
+        };
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(edges); k += 1)
+        {
+            tier1_cfg_test_edge(&builder, edges[k][0], edges[k][1]);
+        }
+        const uint32_t n = tier1_cfg_test_value(&builder, 0, 0, 0, 0x000f);
+        const uint32_t i0 = tier1_cfg_test_value(&builder, 0, 1, 0, 0x000f);
+        // With `crowded`, three more values the loop's every block holds, defined before the guard and read after the loop.
+        uint32_t crowd[3] = { BUSTER_TIER1_CFG_NONE, BUSTER_TIER1_CFG_NONE, BUSTER_TIER1_CFG_NONE };
+        for (uint32_t k = 0; crowded != 0 && k < 3; k += 1)
+        {
+            crowd[k] = tier1_cfg_test_value(&builder, 0, 2 + k, 0, 0x000f);
+        }
+        uint32_t guard[4];
+        for (uint32_t k = 0; k < 4; k += 1)
+        {
+            guard[k] = tier1_cfg_test_value(&builder, 1, k, 0, 0x000f);
+        }
+        const uint32_t g = tier1_cfg_test_value(&builder, 1, 4, 0, 0x000f);
+        const uint32_t i1 = tier1_cfg_test_value(&builder, 2, 1, 0, 0x000f);
+        tier1_cfg_test_definition_use(&builder, n);
+        tier1_cfg_test_definition_use(&builder, i0);
+        for (uint32_t k = 0; k < 4; k += 1)
+        {
+            tier1_cfg_test_definition_use(&builder, guard[k]);
+            tier1_cfg_test_use(&builder, guard[k], 1, 5, true);
+        }
+        tier1_cfg_test_definition_use(&builder, g);
+        tier1_cfg_test_definition_use(&builder, i1);
+        // Block 3's predecessors are 0, 1 and 2, in the edges' order.
+        const uint32_t header_i[] = {
+            i0,
+            g,
+            i1,
+        };
+        const uint32_t i = tier1_cfg_test_phi(&builder, 3, 0, header_i);
+        tier1_cfg_test_use(&builder, i, 2, 0, true);
+        tier1_cfg_test_use(&builder, i, 3, 0, true);
+        tier1_cfg_test_use(&builder, n, 3, 0, true);
+        for (uint32_t k = 0; crowded != 0 && k < 3; k += 1)
+        {
+            tier1_cfg_test_definition_use(&builder, crowd[k]);
+            tier1_cfg_test_use(&builder, crowd[k], 2, 0, true);
+            tier1_cfg_test_use(&builder, crowd[k], 4, 0, true);
+        }
+        const uint64_t saved = output->length;
+        Tier1CfgInput input;
+        const bool built = tier1_cfg_test_build(&builder, output, &input);
+        tier1_cfg_test_expect(tally, built, "a loop's bound spilled before it: built");
+        if (built)
+        {
+            const uint64_t mark = output->length;
+            Tier1CfgAllocation result = { 0 };
+            const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+            Tier1CfgCheck check;
+            const bool allocated = error == TIER1_CFG_OK && tier1_cfg_verify(&input, &result, scratch, &check);
+            tier1_cfg_test_expect(tally, allocated, "a loop's bound spilled before it: allocated");
+            // n's slot holds it somewhere: the guard spilled it. Its range in the body: in a register, or in its slot.
+            bool spilled = false;
+            uint8_t body_kind = UINT8_MAX;
+            for (uint32_t k = result.value_interval_offsets[n]; allocated && k < result.value_interval_offsets[n + 1]; k += 1)
+            {
+                for (uint32_t f = result.allocation.fragment_offsets[k]; f < result.allocation.fragment_offsets[k + 1]; f += 1)
+                {
+                    spilled |= result.allocation.kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL;
+                    body_kind = result.allocation.starts[f] == input.block_starts[2] ? result.allocation.kinds[f] : body_kind;
+                }
+            }
+            const uint32_t loop_moves = allocated ? tier1_cfg_test_edge_moves(&input, &result, 3, 2) + tier1_cfg_test_edge_moves(&input, &result, 2, 3) : UINT32_MAX;
+            const uint32_t short_moves = allocated ? tier1_cfg_test_edge_moves(&input, &result, 0, 3) : UINT32_MAX;
+            if (crowded == 0)
+            {
+                tier1_cfg_test_expect(tally, spilled && body_kind == BUSTER_TIER1_ALLOCATE_REGISTER && loop_moves == 0 && short_moves == 0, "a loop's bound spilled before it keeps the trip test's register through the loop: its edges move nothing");
+            }
+            else
+            {
+                tier1_cfg_test_expect(tally, spilled && body_kind == BUSTER_TIER1_ALLOCATE_SPILL, "a loop without room for its bound keeps it in its slot");
+            }
+            arena_pop_to(output, mark);
+        }
+        if (built)
+        {
+            tier1_cfg_test_case(tally, &input, output, scratch, crowded != 0 ? "a loop without room for its bound" : "a loop's bound spilled before it", true, 0, 0, true);
+        }
+        arena_pop_to(output, saved);
+    }
 }
 
 // A late definition before a loop in control flow, after it in layout. Entry 0 defines a recipe and enters 3;
@@ -4335,6 +4552,102 @@ static void tier1_cfg_test_phi_ties(Tier1CfgTestTally* tally, Arena* output, Are
     arena_pop_to(output, saved);
 }
 
+// A tied operand defined where nothing hints it takes its result's phi's register (#2553), as Lua's `startfunc` loads pc
+// from the call's frame, and its first fetch's pc + 4, sunk past the load of i, adds in place. Block 0 defines z, bound to
+// r0, so that the scan allocates, and jumps to block 2, laid out after the loop's block 1, which it enters. Block 1 has
+// phis pb (r0 alone) and p (r1 alone), of their own values along its back edge and of block 2's b and q, reads both and
+// leaves to block 3, which reads them. Block 2 defines s, which nothing hints, then b, then q, a two-address result tied to
+// s, whose last use is there. s takes p's register, b pb's and q s's, so that block 2's edge moves nothing. Without
+// `tied`, s takes the free r0 first, and the edge moves (the fixture's control).
+static void tier1_cfg_test_tie_sources(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool tied)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 4;
+    builder.instructions[0] = 1;
+    builder.instructions[1] = 1;
+    builder.instructions[2] = 3;
+    builder.instructions[3] = 1;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = 0x003f;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    tier1_cfg_test_edge(&builder, 0, 2);
+    tier1_cfg_test_edge(&builder, 1, 1);
+    tier1_cfg_test_edge(&builder, 1, 3);
+    tier1_cfg_test_edge(&builder, 2, 1);
+    const uint32_t all = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    const uint32_t z = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, 1u << 0);
+    const uint32_t s = tier1_cfg_test_value(&builder, 2, 0, BUSTER_TIER1_ALLOCATE_GPR, all);
+    const uint32_t b = tier1_cfg_test_value(&builder, 2, 1, BUSTER_TIER1_ALLOCATE_GPR, all);
+    const uint32_t q = tier1_cfg_test_value(&builder, 2, 2, BUSTER_TIER1_ALLOCATE_GPR, all);
+    tier1_cfg_test_definition_use(&builder, z);
+    tier1_cfg_test_definition_use(&builder, s);
+    tier1_cfg_test_use(&builder, s, 2, 2, true);
+    tier1_cfg_test_definition_use(&builder, b);
+    tier1_cfg_test_definition_use(&builder, q);
+    // Phi operands by block 1's predecessors in edge order: block 1 itself, then block 2.
+    const uint32_t pb = builder.value_count;
+    const uint32_t pb_operands[] = {
+        pb,
+        b,
+    };
+    tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, pb_operands);
+    builder.allowed[pb] = 1u << 0;
+    const uint32_t p = builder.value_count;
+    const uint32_t p_operands[] = {
+        p,
+        q,
+    };
+    tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, p_operands);
+    builder.allowed[p] = 1u << 1;
+    tier1_cfg_test_use(&builder, pb, 1, 0, true);
+    tier1_cfg_test_use(&builder, p, 1, 0, true);
+    tier1_cfg_test_use(&builder, pb, 3, 0, true);
+    tier1_cfg_test_use(&builder, p, 3, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    bool built = tier1_cfg_test_build(&builder, output, &input);
+    uint32_t* ties = built && tied ? arena_push_array(output, 2 * (uint64_t)input.value_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    built = built && (!tied || ties != 0);
+    for (uint32_t k = 0; ties != 0 && k < 2 * input.value_count; k += 1)
+    {
+        ties[k] = k == 2 * q ? s : BUSTER_TIER1_CFG_NONE;
+    }
+    input.ties = ties;
+    tier1_cfg_test_expect(tally, built, "tie sources: built");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        Tier1CfgCheck check;
+        const bool allocated = error == TIER1_CFG_OK && tier1_cfg_verify(&input, &result, scratch, &check);
+        tier1_cfg_test_expect(tally, allocated, "tie sources: allocated");
+        uint32_t locations[3] = { 0 };
+        uint8_t kinds[3] = { 0 };
+        const bool found = allocated && tier1_cfg_location(&result, s, input.definitions[s], &locations[0], &kinds[0]) &&
+                           tier1_cfg_location(&result, b, input.definitions[b], &locations[1], &kinds[1]) &&
+                           tier1_cfg_location(&result, q, input.definitions[q], &locations[2], &kinds[2]);
+        const bool registers = found && kinds[0] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[1] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[2] == BUSTER_TIER1_ALLOCATE_REGISTER;
+        uint32_t moves = 0;
+        for (uint32_t e = input.successor_offsets[2]; allocated && e < input.successor_offsets[3]; e += 1)
+        {
+            moves += result.edge_move_offsets[e + 1] - result.edge_move_offsets[e];
+        }
+        if (tied)
+        {
+            tier1_cfg_test_expect(tally, registers && locations[0] == 1 && locations[1] == 0 && locations[2] == 1, "tie sources: s takes its result's phi's register, b its own phi's");
+            tier1_cfg_test_expect(tally, allocated && moves == 0, "tie sources: block 2's edge moves nothing");
+        }
+        else
+        {
+            tier1_cfg_test_expect(tally, registers && locations[0] == 0 && moves != 0, "tie sources, untied: s takes the free r0 and the edge moves");
+        }
+        arena_pop_to(output, mark);
+        tier1_cfg_test_case(tally, &input, output, scratch, tied ? "tie sources" : "tie sources, untied", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
 static void tier1_cfg_test_fixtures(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     static Tier1CfgTestBuilder builders[11];
@@ -4796,6 +5109,8 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_dominance(&tally, &output, &scratch);
             tier1_cfg_test_body_hints(&tally, &output, &scratch);
             tier1_cfg_test_latch_chain(&tally, &output, &scratch);
+            tier1_cfg_test_dominating_entry(&tally, &output, &scratch);
+            tier1_cfg_test_loop_entry(&tally, &output, &scratch);
             tier1_cfg_test_local_phis(&tally, &output, &scratch);
             tier1_cfg_test_dispatch_entry(&tally, &output, &scratch);
             tier1_cfg_test_definition_body(&tally, &output, &scratch);
@@ -4811,6 +5126,8 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_argument_exclusions(&tally, &output, &scratch, true);
             tier1_cfg_test_phi_ties(&tally, &output, &scratch, false);
             tier1_cfg_test_phi_ties(&tally, &output, &scratch, true);
+            tier1_cfg_test_tie_sources(&tally, &output, &scratch, false);
+            tier1_cfg_test_tie_sources(&tally, &output, &scratch, true);
             tier1_cfg_test_phi_storage(&tally, &output, &scratch);
             tier1_cfg_test_nonlocal_storage(&tally, &output, &scratch);
             tier1_cfg_test_scoped_loops(&tally, &output, &scratch);

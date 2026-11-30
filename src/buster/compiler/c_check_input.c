@@ -760,6 +760,11 @@ struct CheckInputReport
     // A token to order this report by instead of `token`, or 0: an alias definition's error is clang's after the
     // multiversioning error at the function's name, though its attribute is earlier.
     uint32_t sort;
+    // A statement attribute's Sema error on a return or an expression statement whose whole expression is one name, in
+    // parentheses or not (check_input_statement_attributes): that name's token plus one, else 0. clang's parser drops the
+    // statement where the name names nothing, and Sema never gives its attributes' errors (#1844,
+    // check_input_statement_dropped).
+    uint32_t dropped_name;
     // Keep this report even when another at its token comes first: clang's multiversioning check repeats the earlier
     // declaration's error when a later declaration makes it a version.
     bool repeated;
@@ -996,6 +1001,21 @@ struct CheckInputWindowSummary
     uint32_t count;
 };
 
+// CheckInput.private_visibility's byte (#1447). __private_extern__ is no attribute but a declaration's storage class:
+// clang hides a definition's symbol by the defining declaration's (its own, or for a variable's declaration without a
+// storage class after any __private_extern__ one, inherited), whatever the attributes and pragmas say. The rest take
+// the checker's first-wins visibility of the attributes and pragmas (object_visibility folds __private_extern__ in),
+// which also counts a pragma over a redeclaration after the definition, where clang ignores it.
+// The visibility the attributes and pragmas alone give the object (0 for none, else ELF's STV_ value plus one).
+#define BUSTER_CHECK_PRIVATE_GIVEN 0x07u
+// A declaration of the object read so far said __private_extern__.
+#define BUSTER_CHECK_PRIVATE_SEEN 0x08u
+// Its declarations disagree about __private_extern__: one said it and another, before or after, didn't.
+#define BUSTER_CHECK_PRIVATE_MIXED 0x10u
+// The declaration that defines the object (its body's, its initialized one's, else its last tentative definition's) is
+// hidden by __private_extern__.
+#define BUSTER_CHECK_PRIVATE_HIDDEN 0x20u
+
 struct CheckInput
 {
     CheckGraph graph;
@@ -1017,6 +1037,10 @@ struct CheckInput
     CheckInputMsPragmas* ms_pragmas;
     uint8_t* ms_struct;
     uint8_t* object_visibility;
+    // Per object, as object_visibility, made by the unit's first __private_extern__ declaration (#1447): the
+    // BUSTER_CHECK_PRIVATE_* state that decides the visibility of a definition whose declarations disagree about it
+    // (check_input_visibility_private).
+    uint8_t* private_visibility;
     bool visibility_error;
     // Only a rejected loop-hint statement retains this cold diagnostic, with its completion and spelling apart.
     CheckInputLoopDiagnostic* loop_diagnostic;
@@ -1224,6 +1248,8 @@ struct CheckInput
     uint32_t availability_text_count;
     uint32_t availability_text_capacity;
     CheckWarningEvents warning_events;
+    // Source-shaped && operands of ||, verified against the checked graph before warning publication.
+    CheckWarningEvents logical_parentheses;
     // Directive-only warnings survive parser recovery independently of expression facts.
     CheckWarningEvents pragma_warnings;
     CheckConstValues const_values;
@@ -2051,6 +2077,9 @@ union CheckInputMemo
     const CheckInputMemoBlocks* sparse;
 };
 
+// clang's limit on a unit's typo corrections (-fspell-checking-limit), c_check_typo.c's.
+#define BUSTER_CHECK_TYPO_LIMIT 50
+
 struct CheckInputReader
 {
     CheckInput* output;
@@ -2286,6 +2315,10 @@ struct CheckInputReader
     // A parameter's checks, which come first, leave its function's errors waiting. One its reading's parser gives doesn't
     // wait.
     uint32_t recovered_pending;
+    // The first of the warning events that may wait with those errors (#1447, BUSTER_CHECK_WARNING_HELD: a declaration's
+    // attribute handler's warning after an earlier attribute's waiting error of its own lists), or BUSTER_CHECK_NONE: a
+    // mark lowers it, and the subject checks move it past the ones no longer held (to none past the last).
+    uint32_t warning_pending;
     uint32_t declarator_declarations;
     // The prototypes open around the reader's position: a declarator's parameter lists, each a scope a level deeper than
     // the one around it (check_input_declaration_depth).
@@ -2592,6 +2625,13 @@ struct CheckInputReader
     // source order.
     CheckTypo* typo;
     bool typo_disabled;
+    // The searches check_input_attribute_correctable has made for an undeclared name in an attribute's argument (#1447):
+    // past clang's limit on them (BUSTER_CHECK_TYPO_LIMIT) the reading gives up without one.
+    uint32_t attribute_typo_searches;
+    // By token of attribute_scope_parser's unit, made at check_input_attribute_record_scope's first question (#1447):
+    // bit 0 where clang's lookup may find a record's member, bit 1 at a `)` that closes a GNU list after a record's `}`.
+    uint8_t* attribute_scopes;
+    const Parser* attribute_scope_parser;
     // The next constant reading's undeclared names (#1447, check_constant_name): CHECK_CONSTANT_NAMES_*, which that reading
     // takes and clears. The names reported so far, and those of them no correction took: a declarator's reading that
     // reported one has its errors.
@@ -9107,7 +9147,7 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         check_input_set_attributes_at(reader->output, token, check_input_merge_attributes(reader, frame->common_attributes, frame->attributes));
         if (check_input_attributes_at(reader->output, token) != 0)
         {
-            valid &= check_input_attribute_function(reader, check_input_attributes_at(reader->output, token), adjusted, token);
+            valid &= check_input_attribute_function(reader, check_input_attributes_at(reader->output, token), adjusted, token, BUSTER_CHECK_NONE);
         }
         check_sparse_set(reader->output->sparse_pool, reader->parameters, token, function->parameter_count - 1);
         check_sparse_set(reader->output->sparse_pool, reader->parameter_next, token, BUSTER_CHECK_NONE);
@@ -13008,7 +13048,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         }
         if (valid && attributes != 0)
         {
-            valid = check_input_attribute_function(reader, attributes, type, name);
+            valid = check_input_attribute_function(reader, attributes, type, name, first);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
@@ -14552,9 +14592,10 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
         check_input_attribute_after_kinds(reader, check_input_attributes_at(reader->output, token), reader->late_attribute_kinds + 2 * (uint64_t)reader->objects[token]);
     }
     // (The storage class is a rare column, read through BUSTER_CHECK_RARE, #628: a plain read at every declaration
-    // touched nearly every page of its 4 bytes a token, though few are written, 536 of sqlite3.c's faults, #1489.)
+    // touched nearly every page of its 4 bytes a token, though few are written, 536 of sqlite3.c's faults, #1489. After
+    // the unit's first __private_extern__ declaration, every declaration has its say in its entity's state, #1447.)
     if (reader->output->visibility_pragmas != NULL || (reader->declaration_storage != NULL && BUSTER_CHECK_RARE(reader, declaration_storage, token) == C_NAME_PRIVATE_EXTERN) ||
-        (check_sparse_wide_present(reader->output->attributes) && check_input_attributes_at(reader->output, token) != NULL))
+        reader->output->private_visibility != NULL || (check_sparse_wide_present(reader->output->attributes) && check_input_attributes_at(reader->output, token) != NULL))
     {
         check_input_visibility_declare(reader, token, point);
     }
@@ -18459,6 +18500,103 @@ static Arena check_input_sparse_arena(uint64_t bytes, uint64_t small_bytes, bool
 static void check_input_warning_policy(CheckInput* input, const PPOptions* options);
 static bool check_diagnostic_may_report(const PPOptions* options, const CheckInputDiagnosticPragmas* history, uint32_t id, bool default_ignored, bool default_error);
 
+static uint32_t check_input_logical_begin(const CheckInputReader* reader, uint32_t token)
+{
+    return reader->ends[token] + 1 - reader->subtree_sizes[reader->postorder_positions[token]];
+}
+
+static bool check_input_logical_string(const CheckInputReader* reader, uint32_t token)
+{
+    const Parser* parser = reader->parser;
+    bool string = false;
+    if (token < parser->tokens.count)
+    {
+        uint32_t first = check_input_logical_begin(reader, token);
+        uint32_t end = reader->ends[token] + 1;
+        // Only strip matched groups around this operand. Their tokens cannot also wrap another && operand.
+        while (first + 1 < end && parser->tree.roles[first] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[first] == end - 1)
+        {
+            first += 1;
+            end -= 1;
+        }
+        const uint32_t root = check_input_range_root(reader, first, end);
+        string = root < parser->tokens.count && parser->tokens.kinds[root] == PARSE_KIND_STRING;
+    }
+    return string;
+}
+
+static void check_input_logical_parentheses_candidate(CheckInputReader* reader, CheckWarningBuffer* candidates, uint32_t and_token, uint32_t or_token)
+{
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES,
+        .kind = CHECK_WARNING_EVENT_LOGICAL_OP_PARENTHESES,
+        .token = and_token,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .flags = BUSTER_CHECK_WARNING_DEFAULT_IGNORED,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = reader->ends[or_token] + 1,
+        .suborder = 2,
+        .payload = { .token = or_token },
+        .range_begin = check_input_logical_begin(reader, and_token),
+        .range_end = reader->ends[and_token] + 1,
+    };
+    reader->output->resource |= !check_warning_append(candidates, &event, NULL, 0);
+}
+
+// Precedence depends on the immediate written operands, before implicit conversions or folding.
+// Compact only || tokens. Reuse the reader's tree columns for operand roots, bounds and completion.
+static void check_input_logical_parentheses(CheckInputReader* reader)
+{
+    const Parser* parser = reader->parser;
+    CheckInput* input = reader->output;
+    const uint32_t count = parser->tokens.count;
+    const uint8_t* roles = parser->tree.roles;
+    const uint8_t* flags = parser->tokens.flags;
+    const uint32_t* child = reader->first_child;
+    const uint32_t* sibling = reader->next_child;
+    CheckWarningBuffer candidates = { .arena = reader->arena };
+    for (uint32_t first = 0; !input->resource && first < count;)
+    {
+        const uint32_t width = count - first < 64 ? count - first : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i group = _mm512_maskz_loadu_epi8(live, roles + first);
+        uint64_t selected = _mm512_mask_cmpeq_epi8_mask(live, group, _mm512_set1_epi8(PARSE_ROLE_LOGICAL_OR));
+        for (; !input->resource && selected != 0; selected &= selected - 1)
+        {
+            const uint32_t token = first + (uint32_t)__builtin_ctzll(selected);
+            if ((flags == NULL || (flags[token] & BUSTER_PP_FROM_MACRO) == 0) &&
+                reader->ends[token] < check_input_expression_limit(reader, token))
+            {
+                const uint32_t left = child[token];
+                const uint32_t right = left < count ? sibling[left] : BUSTER_CHECK_NONE;
+                if (left < count && roles[left] == PARSE_ROLE_LOGICAL_AND && !check_input_logical_string(reader, child[left]))
+                {
+                    check_input_logical_parentheses_candidate(reader, &candidates, left, token);
+                }
+                else if (left < count && roles[left] == PARSE_ROLE_LOGICAL_OR)
+                {
+                    // Clang suppresses a string as the right operand of a right-hand &&, unless a later || sees it.
+                    const uint32_t left_child = child[left];
+                    const uint32_t inner = left_child < count ? sibling[left_child] : BUSTER_CHECK_NONE;
+                    const uint32_t inner_child = inner < count && roles[inner] == PARSE_ROLE_LOGICAL_AND ? child[inner] : BUSTER_CHECK_NONE;
+                    if (inner_child < count && check_input_logical_string(reader, sibling[inner_child]))
+                    {
+                        check_input_logical_parentheses_candidate(reader, &candidates, inner, token);
+                    }
+                }
+                const uint32_t right_child = right < count && roles[right] == PARSE_ROLE_LOGICAL_AND ? child[right] : BUSTER_CHECK_NONE;
+                if (right_child < count && !check_input_logical_string(reader, sibling[right_child]))
+                {
+                    check_input_logical_parentheses_candidate(reader, &candidates, right, token);
+                }
+            }
+        }
+        first += width;
+    }
+    input->logical_parentheses = check_warning_view(&candidates);
+}
+
 // The target's facts a reading's table carries, which every phase after the reader reads from the table too: plain char's
 // signedness, and whether the target inlines 16-byte atomics (cx16), which the lock-free queries read. check_input_run
 // sets them on the table it reads with, and #113's deferred reader on the caller's, into which it merges (#1403's review).
@@ -18616,6 +18754,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         .variable_sized_records = { .arena = arena },
         .warning_bound_open = BUSTER_CHECK_NONE,
         .warning_query_arena = arena,
+        .warning_pending = BUSTER_CHECK_NONE,
         .function_body = BUSTER_CHECK_NONE,
         .function_name_body = BUSTER_CHECK_NONE,
         .function_name_ids = { BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE },
@@ -19272,6 +19411,11 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             {
                 check_input_invalid_calls(&reader);
             }
+            // With the missing names known, the attributes' errors of the statements clang's parser drops for them (#1844).
+            if (input->recovered_count != 0 && !input->resource)
+            {
+                check_input_statement_dropped(&reader);
+            }
             input->typo_searched = reader.typo != NULL;
             if (reader.fallthrough_count != 0 && !input->resource)
             {
@@ -19439,6 +19583,15 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         input->resource |= reader.memo_pool != NULL && reader.memo_pool->exhausted;
         // Where the reader ended early, its recovered reports are still the unit's.
         check_input_recovered_publish(&reader);
+        if (__builtin_expect(input->report_count != 0 && reader.warning_events.count != 0, 0))
+        {
+            check_input_extern_initializer_warnings(&reader);
+        }
+        if (!input->resource && (pp->options.semantic_warning_option_count != 0 || input->diagnostic_pragmas != NULL) &&
+            check_diagnostic_may_report(&pp->options, input->diagnostic_pragmas, CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES, true, false))
+        {
+            check_input_logical_parentheses(&reader);
+        }
         // A unit whose only reports are recovered ones completes as a valid one does (CheckInput.recovered_valid), but is
         // rejected.
         const bool recovered = input->recovered_published != 0 && input->recovered_published == input->report_count;

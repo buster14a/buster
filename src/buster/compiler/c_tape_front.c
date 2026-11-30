@@ -475,6 +475,9 @@ struct TapeFront
     uint64_t segments;         // counts for reports
     uint64_t expansions;
     uint64_t fast_expansions;
+    uint32_t pack;             // #pragma pack's alignment (0: none) and its push stack (front_pragma_pack)
+    uint32_t pack_depth;
+    uint8_t pack_stack[16];
 };
 
 // A measuring build's clock (BUSTER_FRONT_CLOCK): the time-stamp counter's ticks by what the front is doing, each
@@ -5430,6 +5433,56 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
 
 static void front_include(TapeFront* F, FrontFile* file, const uint8_t* at, bool next);
 
+// #pragma pack's forms the generator lays out: push, pop, a packing of 1 (as the packed attribute lays a record out) or
+// none. Each change is a TAPE_PRAGMA_PACK token with the packing from there on; any other form leaves the unit.
+static __attribute__((noinline, cold)) void front_pragma_pack(TapeFront* F, const FrontSink* sink)
+{
+    const uint32_t n = sink->count;
+    const TapeIdents* const idents = &F->tape->idents;
+    const char* const verb = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
+    const bool push = strcmp(verb, "push") == 0;
+    const bool pop = strcmp(verb, "pop") == 0;
+    // The packing the line names: after `(`, or after `push ,`; UINT32_MAX for none named.
+    uint32_t value = UINT32_MAX;
+    bool ok = n >= 3 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[n - 1u] == TAPE_RPAREN;
+    if (ok && n == 4 && sink->kinds[2] == TAPE_INT)
+    {
+        value = sink->data[2];
+    }
+    else if (ok && n == 6 && push && sink->kinds[3] == TAPE_COMMA && sink->kinds[4] == TAPE_INT)
+    {
+        value = sink->data[4];
+    }
+    else
+    {
+        ok = ok && (n == 3 || (n == 4 && (push || pop)));
+    }
+    ok = ok && (value == UINT32_MAX || value == 1u) && !(push && F->pack_depth >= sizeof(F->pack_stack)) && !(pop && F->pack_depth == 0);
+    if (!ok)
+    {
+        front_bail(F, "a #pragma pack the generator doesn't lay out (a packing but 1)");
+    }
+    else
+    {
+        if (push)
+        {
+            F->pack_stack[F->pack_depth] = (uint8_t)F->pack;
+            F->pack_depth += 1;
+        }
+        if (pop)
+        {
+            F->pack_depth -= 1;
+            F->pack = F->pack_stack[F->pack_depth];
+        }
+        else if (value != UINT32_MAX || n == 3)
+        {
+            F->pack = value != UINT32_MAX ? value : 0u;
+        }
+        const FrontTok tok = { .kind = TAPE_PRAGMA_PACK, .data = F->pack };
+        front_emit(F, &tok);
+    }
+}
+
 // A #pragma's tokens (the line's after `pragma`, or _Pragma's string lexed): what changes no token and no meaning is
 // taken, everything else leaves the unit.
 static void front_pragma(TapeFront* F, const FrontSink* sink)
@@ -5527,6 +5580,10 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
         {
             front_macro_pop(F, id);
         }
+    }
+    else if (strcmp(first, "pack") == 0)
+    {
+        front_pragma_pack(F, sink);
     }
     else if (!F->any_pragma)
     {
@@ -5864,6 +5921,25 @@ static int front_directory_fd(TapeFront* F, uint32_t directory)
     return F->directory_fds[directory];
 }
 
+// Whether a text has a trigraph: `??` and one of nine characters. Sixty-four bytes at a step; the text's padding makes
+// the bytes after its end readable.
+static bool front_has_trigraph(const uint8_t* start, const uint8_t* end)
+{
+    const __m512i question = _mm512_set1_epi8('?');
+    bool found = false;
+    for (const uint8_t* p = start; p < end && !found; p += 64)
+    {
+        uint64_t pairs = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), question) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 1), question);
+        while (pairs != 0 && !found)
+        {
+            const uint8_t* const at = p + _tzcnt_u64(pairs);
+            found = at + 2 < end && memchr("=/'()!<>-", at[2], 9) != NULL;
+            pairs = _blsr_u64(pairs);
+        }
+    }
+    return found;
+}
+
 // A file entered: its text is the top of the stack, read from its first byte.
 static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
 {
@@ -5887,22 +5963,10 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
         file->line_anchor = file->cursor.start;
         file->line_number = 1;
         F->file_depth += 1;
-        if (F->request->trigraphs)
+        if (F->request->trigraphs && front_has_trigraph(file->cursor.start, file->cursor.end))
         {
-            // Where trigraphs are replaced, a file that has one isn't this front's: `??` and one of nine characters.
-            const uint8_t* at = file->cursor.start;
-            const uint8_t* const end = file->cursor.end;
-            bool found = false;
-            while (!found && at != NULL && at + 2 < end)
-            {
-                at = (const uint8_t*)memmem(at, (size_t)(end - at), "??", 2);
-                found = at != NULL && at + 2 < end && memchr("=/'()!<>-", at[2], 9) != NULL;
-                at = at != NULL ? at + 1 : NULL;
-            }
-            if (found)
-            {
-                front_bail(F, "a trigraph");
-            }
+            // Where trigraphs are replaced, a file that has one isn't this front's.
+            front_bail(F, "a trigraph");
         }
     }
 }

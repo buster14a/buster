@@ -4585,14 +4585,22 @@ static void tier0_count_references_vector(const Tier0Function* function, uint32_
 #define BUSTER_TIER0_HOME_CANDIDATES 16u
 _Static_assert(BUSTER_TIER0_CALLER_SAVED_DEPTHS + BUSTER_TIER0_CALLEE_SAVED <= BUSTER_TIER0_HOME_CANDIDATES, "the bounded prefix covers every general home");
 
+typedef struct Tier0RegisterOrder Tier0RegisterOrder;
+struct Tier0RegisterOrder
+{
+    uint32_t count;
+    uint32_t integers;
+    uint32_t frequent_integers;
+};
+
 // The same bounded prefixes, with 16-local eligibility and threshold masks and register-resident insertion. Locals
 // arrive by index, so a new key precedes only strictly smaller counts: equal keys retain their original index order.
 // Every insertion moves at most 16 lanes, independent of the function's local count. Loads honor the logical tails.
-static uint32_t tier0_register_locals_vector(const Tier0Function* function, const Tier0Home* homes, const uint32_t* references, uint32_t* order)
+static Tier0RegisterOrder tier0_register_locals_vector(const Tier0Function* function, const Tier0Home* homes, const uint32_t* references, uint32_t* order)
 {
     const __m512i previous = _mm512_set_epi32(14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 0);
     const __m512i is_register = _mm512_set1_epi64((int64_t)(0xffull << (8 * offsetof(Tier0Home, is_register))));
-    uint32_t count = 0;
+    Tier0RegisterOrder result = { 0 };
     for (uint32_t kind = 0; kind < 2; kind += 1)
     {
         __m512i best = _mm512_setzero_si512();
@@ -4627,10 +4635,66 @@ static uint32_t tier0_register_locals_vector(const Tier0Function* function, cons
             }
         }
         const __mmask16 kept = _mm512_test_epi32_mask(best, best);
-        _mm512_mask_compressstoreu_epi32(order + count, kept, indices);
-        count += (uint32_t)__builtin_popcount(kept);
+        _mm512_mask_compressstoreu_epi32(order + result.count, kept, indices);
+        result.count += (uint32_t)__builtin_popcount(kept);
+        if (kind == 0)
+        {
+            result.integers = result.count;
+            result.frequent_integers = (uint32_t)__builtin_popcount(_mm512_cmpge_epu32_mask(best, _mm512_set1_epi32(2)));
+        }
     }
-    return count;
+    return result;
+}
+
+// The selected registers are in home order before any writes. Store one complete home at each local's index.
+static inline void tier0_set_homes(Tier0Home* homes, const uint32_t* order, uint32_t count, __m128i ids, uint32_t selected)
+{
+    const __m128i registers = _mm_maskz_compress_epi8((__mmask16)selected, ids);
+    uint8_t assigned[16];
+    _mm_storeu_si128((void*)assigned, registers);
+    #pragma clang loop unroll(disable)
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        homes[order[i]] = (Tier0Home){ .reg = assigned[i], .is_register = 1 };
+    }
+}
+
+// Select whole ordered register banks from the taken mask. Only the prefix referenced at least twice can use
+// the callee-saved bank. Compression preserves the order of both register tables.
+static __attribute__((cold, noinline)) uint32_t tier0_assign_ordered_registers(Tier0Home* homes, const uint32_t* order, Tier0RegisterOrder counts, uint32_t taken)
+{
+    uint32_t saved = 0;
+    if (counts.integers != 0)
+    {
+        const __mmask16 caller_lanes = (__mmask16)((1u << BUSTER_TIER0_CALLER_SAVED_DEPTHS) - 1);
+        const __m128i occupied = _mm_set1_epi64x((int64_t)taken);
+        const __m128i caller_ids = _mm_maskz_loadu_epi8(caller_lanes, tier0_integer_depths);
+        const uint32_t free_caller = caller_lanes & ~_mm_bitshuffle_epi64_mask(occupied, caller_ids);
+        const uint32_t available = (uint32_t)__builtin_popcount(free_caller);
+        const uint32_t callers = counts.integers < available ? counts.integers : available;
+        tier0_set_homes(homes, order, callers, caller_ids, free_caller);
+        if (counts.frequent_integers > callers)
+        {
+            const __mmask16 callee_lanes = (__mmask16)((1u << BUSTER_TIER0_CALLEE_SAVED) - 1);
+            const __m128i callee_ids = _mm_maskz_loadu_epi8(callee_lanes, tier0_callee_saved);
+            const uint32_t free_callee = callee_lanes & ~_mm_bitshuffle_epi64_mask(occupied, callee_ids);
+            const uint32_t frequent = counts.frequent_integers - callers;
+            const uint32_t chosen_callee = _pdep_u32(_bzhi_u32(UINT32_MAX, frequent), free_callee);
+            const uint32_t callees = (uint32_t)__builtin_popcount(chosen_callee);
+            tier0_set_homes(homes, order + callers, callees, callee_ids, chosen_callee);
+            saved = chosen_callee;
+        }
+    }
+    if (counts.count != counts.integers)
+    {
+        const uint32_t free_xmm = ~taken >> BUSTER_TIER0_XMM(0);
+        const uint32_t available = (uint32_t)__builtin_popcount(free_xmm);
+        const uint32_t count = counts.count - counts.integers;
+        const uint32_t xmms = count < available ? count : available;
+        const __m128i xmm_ids = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        tier0_set_homes(homes, order + counts.integers, xmms, xmm_ids, free_xmm);
+    }
+    return saved;
 }
 
 // The greedy loop of tier0_assign_homes for the vector path, for up to 64 locals, without the order: the loop gives the
@@ -4824,61 +4888,16 @@ static void tier0_assign_homes(const Tier0Function* function, Tier0Frame* frame,
     }
     // The eligible prefixes by references, most first (`order`); for up to 64 locals, by their ranks
     // (tier0_assign_registers_vector).
-    const bool ranked = locals <= 64;
-    uint32_t candidates = 0;
-    if (ranked)
+    if (locals <= 64)
     {
         frame->saved |= tier0_assign_registers_vector(function, homes, references, taken);
     }
     else
     {
-        candidates = tier0_register_locals_vector(function, homes, references, order);
-    }
-    for (uint32_t k = 0; k < candidates; k += 1)
-    {
-        const uint32_t local = order[k];
-        const bool address_taken = (function->local_flags[local] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0;
-        const bool floating = tier0_class_floating(function->local_classes[local]);
-        if (!homes[local].is_register && !address_taken && references[local] != 0)
+        const Tier0RegisterOrder counts = tier0_register_locals_vector(function, homes, references, order);
+        if (counts.count != 0)
         {
-            uint32_t chosen = UINT32_MAX;
-            if (floating)
-            {
-                for (uint32_t x = 0; x < 16 && chosen == UINT32_MAX; x += 1)
-                {
-                    chosen = (taken & 1u << BUSTER_TIER0_XMM(x)) == 0 ? x : UINT32_MAX;
-                }
-                if (chosen != UINT32_MAX)
-                {
-                    taken |= 1u << BUSTER_TIER0_XMM(chosen);
-                }
-            }
-            else
-            {
-                for (uint32_t d = 0; d < BUSTER_TIER0_CALLER_SAVED_DEPTHS && chosen == UINT32_MAX; d += 1)
-                {
-                    const uint32_t reg = tier0_integer_depths[d];
-                    chosen = (taken & 1u << reg) == 0 ? reg : UINT32_MAX;
-                }
-                for (uint32_t c = 0; c < BUSTER_TIER0_CALLEE_SAVED && chosen == UINT32_MAX && references[local] >= 2; c += 1)
-                {
-                    const uint32_t reg = tier0_callee_saved[c];
-                    if ((taken & 1u << reg) == 0)
-                    {
-                        chosen = reg;
-                        frame->saved |= 1u << c;
-                    }
-                }
-                if (chosen != UINT32_MAX)
-                {
-                    taken |= 1u << chosen;
-                }
-            }
-            if (chosen != UINT32_MAX)
-            {
-                homes[local].reg = (uint8_t)chosen;
-                homes[local].is_register = 1;
-            }
+            frame->saved |= tier0_assign_ordered_registers(homes, order, counts, taken);
         }
     }
     // The callee-saved registers the depths reach are saved too (never rbp with a frame pointer, whose depth is refused),

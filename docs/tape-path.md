@@ -33,7 +33,7 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 48 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 60 programs compiled by it against
 clang's results.
 
 At `9eb915459` ([the skipped groups' quiet stretches](#skipped-groups-passed-without-being-followed-3743)) the same
@@ -41,6 +41,10 @@ run reads 157.29 M instructions and 762 K mispredictions for the tape path, 4.15
 night read 63.2 to 64.6 M user cycles and 12.4 to 12.6 ms, on a machine whose memory was in pieces (the kernel's
 share was between 5.3 and 8.9 M, with huge pages not to be had), so the table stays as it is and the change is
 judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
+
+On units a hundredth of that size the table says little: [Small units](#small-units-lua-and-musl-3743) has Lua's
+33 (41.3 to 41.8 ms for tcc's 61.7 to 62.9 and the direct path's 57.4 to 59.9) and musl's 1,355, of which the path
+takes 409 yet.
 
 That is a compiler that works and has 33% more throughput than the one it stands beside. **It is not the one that
 was asked for**: both of its stages are about three times over the budget below, and the measurements under
@@ -254,15 +258,69 @@ The path is opt-in because of these, each a place to extend it:
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
-- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` arithmetic, vectors,
-  inline assembly, VLAs, digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the
-  bail log (`BUSTER_TEST_TAPE_BAILS`) name.
+- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` values, VLAs,
+  inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
+  (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
+  jump or a label in it, `typeof` of anything but a name outside a statement expression's declaration, `__auto_type`,
+  digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the bail log
+  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 397 had one of these before the RAD Debugger's work
+  ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
-- **Output.** No debug information, no `-MD` (the direct path takes those units), `-O0`-style code only.
+- **Output.** No debug information, no `-MD` (the direct path takes those units), `-O0`-style code only. A unit
+  compiled with `-g`, or with any `-W` option but `-w`, goes to the paths behind it without trying this one (the
+  direct path's gate, `check_driver_direct_warnings`, which this path shares).
+- **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
+  type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory. The c-testsuite and SQLite's tests were run through
   the path's harness during development; they are not CI rows for it yet.
+
+## The RAD Debugger (#3743)
+
+The owner asked on 2026-11-30 that the path compile the RAD Debugger. At
+[EpicGamesExt/raddebugger `5b0d5f6`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103)
+its five Linux unity units (`raddbg_main.c`, `radbin_main.c`, `raddbg_server_main.c`, `lnk.c`, `metagen_main.c`)
+compile by `-c --tape -w` with `build.sh`'s options but `-g`, and link as `build.sh` links them. What it took, each
+on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for byte main's; on the 9700X its
+compile runs 157.66 M instructions against main's 157.95 M, and the same cycles over 40 alternating rounds):
+
+- **The intrinsic headers.** RAD's base layer includes `<immintrin.h>` with every AVX-512 feature macro defined:
+  5,509 `static` functions, each `nodebug`. A static `nodebug` function's body is set aside as tokens at its
+  definition and compiled at the unit's end only where something referred to its symbol (`tape_cc_defer`); the
+  units use some seventy of them. The headers' attributes (`target`, `min_vector_width`, `vector_size` and the rest)
+  are read; the vector builtins' names are bound once a unit defers a body, so a unit without the headers interns
+  none.
+- **Vectors** (`c_tape_vector.c`). A `vector_size` type of 16, 32 or 64 bytes is a record-class object whose members
+  are its elements (so an initializer list fills it as a record's), with operators, casts, elements,
+  `__builtin_shufflevector` and the System V convention (xmm, ymm, zmm 0 to 7). An operation loads its operands into
+  vector registers no value of the expression holds and stores its result to a new temporary: SSE in its legacy
+  encoding for 16 bytes (the code runs where SSE2 is all there is), VEX for 32, EVEX for 64. The ia32 builtins are
+  the ones the units' intrinsics reach: SSE2 to SSSE3, SHA, AVX2, AVX-512BW and VBMI's byte permutes and masked
+  loads, BMI. A record that holds a vector, passed or returned by value, leaves (its convention isn't clang's here).
+- **Compound literals and statement expressions** are frames of the expression engine (`TAPE_OP_PAREN` with token
+  `{` or `;`): an element's or a statement's expression is read by the same engine at the same depth, so nothing
+  recurses ([the call-graph check](commands/call-graph.md)). A statement expression takes declarations (with
+  `typeof`), blocks, `if` and `do`; its value is its last statement's at its outermost level. glibc's `assert` in
+  GNU's modes (651 of them in Zydis, which `raddbg` and `radbin` include) is one, and RAD's EINTR retry another.
+- **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
+  unit without one writes the sections every object has, as before.
+- **Inline assembly:** `cpuid` (plain, or `cpuid.h`'s form that keeps `rbx`) and `xgetbv`, statements of their own
+  beside musl's table of templates (`c_tape_asm.c`), whose outputs may be any object (`cpuid.h` writes `*__eax` and
+  `info[0]`); the empty template of a barrier is the table's.
+- **The rest:** `va_arg` of a record passed in registers; `__func__`; `_Alignas`; a local aligned past the frame's 16
+  bytes (its address rounded up at run time and kept in a slot); `#pragma pack(1)` (a token from the front) and
+  packed bit-fields across their units; a record packed after its body; designators through anonymous records;
+  `offsetof` with a variable index; `transparent_union`; the bitwise atomics, `cmpxchg16b`, rotates and popcount (a
+  bit count, not `popcnt`, for SSE2); `section(".rodata")`, which places nothing (clang makes the section writable for
+  an object that isn't const, and RAD writes its `read_only` nil objects).
+
+The programs were run against `build.sh`'s clang 23.1 build of the same commit, each in the same directory:
+`metagen`'s 50 generated files, `radbin --rdi` of `radbin`, `raddbg_server` and `raddbg` (6.5 MB), `radbin
+--breakpad`, `radlink /BREPRO` of a seven-object Windows program (its PE, PDB and RDI) with `radbin`'s conversion of
+that PDB, and `raddbg --bin`'s conversions are byte for byte clang's; `raddbg`'s window under Xvfb is clang's, pixel
+for pixel. (`radbin --dump`'s text differs from run to run in clang's build too.) The record, with its scripts, is
+[tape-raddebugger-3743-2026-11-30](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-raddebugger-3743-2026-11-30).
 
 ## Where the cycles go
 
@@ -560,6 +618,80 @@ Built after it and not kept, each with the tokens unchanged:
   the cycles the same** over eight placements (62.946 M before, 62.982 M after). A short loop's exit, guessed wrong,
   has a few instructions of wrong path behind it and the right ones already fetched: the same finding as the
   selects' above, in the front this time. Counting mispredictions says where a predictor fails, not what it costs.
+
+## Small units: Lua and musl (#3743)
+
+`sqlite3.c` is one unit of 9.5 MB. A comparison of tcc, clang, gcc and buster on Lua 5.4.8's 33 units and musl's
+1,355 (a process a unit, one core of the 9700X) read the path **behind the direct path and behind tcc** on both:
+Lua tcc 61.5 ms, direct 72 ms, `--tape` 93 to 99 ms; musl tcc 0.92 s, direct 1.45 to 1.52 s, `--tape` 1.95 to
+1.97 s. [The record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29/small-units)
+has every run; what it found:
+
+- **The path left most of the units, and a unit it leaves is compiled again** by the direct path, and by the full
+  pipeline where that leaves it too. Of Lua's 33 it left 21: 20 for `visibility("internal")`, which clang writes as
+  hidden, and one for `(__extension__ (lua_CFunction)(p))`, read as a cast's type name. Of musl's 1,355 it left
+  946: 535 for inline assembly (the `static inline` system calls and atomics of its headers), 283 for a `long
+  double` or complex argument, 76 for `typeof`, 52 for a dozen other things.
+- **A process's start is not the cause**: an empty unit is 0.32 ms by the path, 0.23 ms by the direct path and
+  0.38 ms by tcc. Nor are huge pages: with them off for the processes the lists read the same.
+- **Where it did take a unit it was ahead of tcc and behind the direct path**, on 56% more instructions: 11% of its
+  user cycles on musl were a `memmem` for `??` over every file entered under `-std=c99`, and about a third the 414
+  predefined macros, defined for every unit at some 300 cycles each where the direct path's take 50.
+- **An empty unit took 213 page faults, 126 of them two instructions'**: the identifiers' first table, 64 pages,
+  each read by a name's lookup (the zero page) and then written by its insert, the keywords' and the predefined
+  macros' 700 names reaching every page.
+
+Four changes: `internal` is `hidden`, and `__extension__` after a parenthesis starts an expression; the trigraph
+check reads 64 bytes at a step; **labels' addresses and computed gotos** (`&&name` in a static table is a
+relocation against `.text` whose addend the function's end fills in, in code a `lea` whose field is a link of the
+label's chain as a forward jump's is, and `goto *` takes the whole expression after it), which Lua's interpreter
+loop is written with; and the identifiers' first table is populated by one `MADV_POPULATE_WRITE`. With them:
+
+| | tcc | the direct path | the tape path before | now |
+| --- | ---: | ---: | ---: | ---: |
+| Lua's 33 units | 61.7 to 62.9 ms | 57.4 to 59.9 ms | 76.5 to 78.8 ms (12 units its own) | **41.3 to 41.8 ms** (all 33) |
+| user cycles | 267 M | 211 M | 299 M | 158 M |
+| the kernel's cycles | 67 M | 88 to 98 M | 111 to 116 M | 55 to 57 M |
+| the 409 musl units the path takes | 218.5 to 222.3 ms | 164.0 to 176.1 ms | 177.2 to 179.3 ms | **160.8 to 161.9 ms** |
+| all of musl's 1,355 | 0.920 to 0.925 s | 1.215 to 1.227 s | 1.777 s (in a hold where tcc read 0.957 s) | 1.561 to 1.566 s |
+| an empty unit | 0.379 ms, 169 faults | 0.225 ms, 104 | 0.316 ms, 209 | 0.293 ms, 85 |
+
+The interpreter linked from the path's 33 objects gives clang's output on the comparison's five scripts.
+
+**musl's units, 409 taken to 958.** What stopped the other 946 first was inline assembly, then `typeof` and a
+visibility:
+
+- **Inline assembly is a table of templates** (`c_tape_asm.c`), not an assembler: the fifteen that musl's x86-64
+  headers are written with (`syscall` with its register operands and its `register long r10 __asm__("r10")` locals,
+  the atomics' `lock ; cmpxchg`, `xchg`, `lock ; xadd`, `lock ; and`, `lock ; or`, `lock ; incl`, `lock ; decl` and
+  the store with its barrier, `bsf`, `bsr`, `pause`, `hlt`, the thread pointer's `mov %%fs:0,%0`, and the empty
+  template). A statement's operands are evaluated into slots of the frame, in the order written (an input's value,
+  a memory operand's address), so that none meets a register another waits in; then each is loaded into the register
+  its row sets, the instruction's bytes are written, and a register output is stored to its local. Any other
+  template, constraint or operand leaves the unit.
+- **`typeof`** takes a declared name alone (a variable's or a function's type as declared, an array's the array's,
+  or a typedef's): an expression or a type name there would have the specifiers' reader call the expression's or
+  the declarator's, which read specifiers themselves, and the style has no recursion; **`alias("name")`**
+  makes the declared symbol another name of one the unit defines, found by the symbol's name (an asm label's where
+  it has one) when the object is written, where a definition that is also an alias, or a name the unit doesn't
+  define, leaves the unit as clang's error would; **`visibility("protected")`** is `STV_PROTECTED`. `weak_alias` is
+  the three together.
+
+| the 958 musl units the path writes now | wall | user cycles | the kernel's cycles |
+| --- | ---: | ---: | ---: |
+| tcc | 0.664 to 0.665 s | 2.383 G | 1.10 G |
+| the direct path (923 its own, 35 the full pipeline's) | 0.621 to 0.623 s | 1.364 G | 1.75 to 1.77 G |
+| the tape path | **0.484 to 0.489 s** | 1.358 G | 1.01 to 1.02 G |
+
+A `libc.a` of the path's objects (946 of its 1,315, the allocator among them) runs the comparison's workload to its
+checksum. All 1,355 units are still behind tcc, since 397 are compiled two and three times: in that hold tcc read
+0.92 s, the direct path 2.39 to 2.75 s and `--tape` 2.35 to 2.59 s, on a machine with one free 2 MB block, where the
+paths behind this one spent 8 to 10 G cycles in the kernel (an hour before, with memory less in pieces, the direct
+path read 1.22 s). What is left of musl: `long double` and complex values (284 units stop there first: `math.h`'s
+own inline comparisons take `long double`), compound literals (59), `#pragma STDC` (15), a `long double`
+constant (9), and 30 others. After those, what a small unit costs is the predefined macros' definitions (about
+130 K of an empty unit's 363 K user cycles: the path's user cycles on the 958 are the direct path's, 1.42 M a unit)
+and the kernel (1.06 M cycles a unit, where the executable's own start and end are 0.23 M).
 
 ## What is left to take out
 

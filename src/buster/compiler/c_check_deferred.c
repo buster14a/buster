@@ -1105,6 +1105,8 @@ static void check_deferred_body(CheckDeferred* deferred, CheckDeferredLane* lane
     input->recovered_count = 0;
     input->recovered_capacity = 0;
     reader->recovered_pending = 0;
+    // Its warnings' cursor over the held ones (CheckInputReader.warning_pending), its own from none too.
+    reader->warning_pending = BUSTER_CHECK_NONE;
     input->resource = false;
     input->string_count = top_input->string_count;
     input->region_count = top_input->region_count;
@@ -2469,6 +2471,8 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
             input->intrinsic_call_count = call_total;
         }
         reader->warning_events = warnings;
+        // The held warnings' cursor (CheckInputReader.warning_pending), from the merged list's first.
+        reader->warning_pending = 0;
         reader->const_values = const_values;
         input->const_values = check_const_view(&const_values);
         input->warning_events = check_warning_view(&warnings);

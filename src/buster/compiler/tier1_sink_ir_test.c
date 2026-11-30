@@ -7,8 +7,10 @@
 // SSA, its expressions where the fixture says (each root right after its anchor, its expression's instructions before
 // it), and the function executed against its input on every parameter below 256 and a few past it. A join of pc's own
 // values (Lua's `l_tforloop`), a join of joins (OP_TFORLOOP's fetch) and a join sharing a phi with pc's (OP_TFORCALL's)
-// are of its family. The refusals keep their order:
-// a list's `pp = &p->next` beside `p = p->next`, whose load wants p's register, and an increment whose last reader is a
+// are of its family, and so are a jump's address with an index of a dispatch's phi (Lua's OP_JMP) and a pointer loaded
+// where no phi takes it, for a dispatch's phi (`startfunc`'s pc, #2553). The refusals keep their order: such an address of
+// a loop's phi, such a pointer that a phi takes too or for a loop's phi, a list's
+// `pp = &p->next` beside `p = p->next`, whose load wants p's register, and an increment whose last reader is a
 // comparison its branch takes from right before it.
 
 #include "tier1_schedule_ir.c"
@@ -419,6 +421,266 @@ static const Tier1SinkIrTestFixture tier1_sink_ir_test_fixtures[] = {
                 "  %44 = br.void b1\n"
                 "b7:\n"
                 "  %45 = ret.void %19\n"
+                "}\n",
+        .trees = 0,
+        .moved = 0,
+        .root = BUSTER_IR_NONE,
+        .anchor = BUSTER_IR_NONE,
+    },
+    {
+        // Lua's OP_JMP, `pc += sJ; i = *(pc++)`: the jump's pc is an address with an index of a dispatch's join, here of
+        // three values, defined in a block before the fetch's, as OP_JMP's trap test puts it (#2553). It comes from the
+        // phi through the address's base: the increment moves past the load.
+        .name = "jump",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=64 align=8 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = store.void %1, %0 align=1\n"
+                "  %3 = address.ptr %1 offset=8\n"
+                "  %4 = not.i64 %0\n"
+                "  %5 = store.void %3, %4 align=1\n"
+                "  %6 = address.ptr %1 offset=16\n"
+                "  %7 = store.void %6, %0 align=1\n"
+                "  %8 = address.ptr %1 offset=24\n"
+                "  %9 = store.void %8, %4 align=1\n"
+                "  %10 = ptrtoint.i64 %8\n"
+                "  %11 = const.i64 " BUSTER_TIER1_SINK_TEST_C("00") "\n"
+                "  %12 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
+                "  %13 = br.void b1\n"
+                "b1:\n"
+                "  %14 = phi.ptr [%1, b0], [%22, b3], [%31, b5]\n"
+                "  %15 = phi.i64 [%11, b0], [%26, b3], [%26, b5]\n"
+                "  %16 = ptrtoint.i64 %14\n"
+                "  %17 = icmp.i1 %16, %10 ult\n"
+                "  %18 = cbr.void %17, b2, b4\n"
+                "b2:\n"
+                "  %19 = and.i64 %15, %12\n"
+                "  %20 = address.ptr %14 + %19 * 4 offset=0\n"
+                "  %21 = br.void b3\n"
+                "b3:\n"
+                "  %22 = address.ptr %20 offset=4\n"
+                "  %23 = load.i32 %20 align=1\n"
+                "  %24 = zext.i64 %23\n"
+                "  %25 = add.i64 %15, %12\n"
+                "  %26 = add.i64 %25, %24\n"
+                "  %27 = and.i64 %26, %12\n"
+                "  %28 = icmp.i1 %27, %11 ne\n"
+                "  %29 = cbr.void %28, b1, b5\n"
+                "b4:\n"
+                "  %30 = ret.void %15\n"
+                "b5:\n"
+                "  %31 = address.ptr %14 offset=8\n"
+                "  %32 = br.void b1\n"
+                "}\n",
+        .trees = 1,
+        .moved = 1,
+        .root = 22,
+        .anchor = 23,
+    },
+    {
+        // A loop's pointer advanced by a variable amount, its phi a join of two values: the address stays its own, and
+        // nothing moves (speedtest1's `zHdr` and `bufpt` spilled other values where it did).
+        .name = "stride",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=64 align=8 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = store.void %1, %0 align=1\n"
+                "  %3 = address.ptr %1 offset=8\n"
+                "  %4 = not.i64 %0\n"
+                "  %5 = store.void %3, %4 align=1\n"
+                "  %6 = address.ptr %1 offset=16\n"
+                "  %7 = store.void %6, %0 align=1\n"
+                "  %8 = address.ptr %1 offset=24\n"
+                "  %9 = store.void %8, %4 align=1\n"
+                "  %10 = ptrtoint.i64 %8\n"
+                "  %11 = const.i64 " BUSTER_TIER1_SINK_TEST_C("00") "\n"
+                "  %12 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
+                "  %13 = br.void b1\n"
+                "b1:\n"
+                "  %14 = phi.ptr [%1, b0], [%22, b3]\n"
+                "  %15 = phi.i64 [%11, b0], [%26, b3]\n"
+                "  %16 = ptrtoint.i64 %14\n"
+                "  %17 = icmp.i1 %16, %10 ult\n"
+                "  %18 = cbr.void %17, b2, b4\n"
+                "b2:\n"
+                "  %19 = and.i64 %15, %12\n"
+                "  %20 = address.ptr %14 + %19 * 4 offset=0\n"
+                "  %21 = br.void b3\n"
+                "b3:\n"
+                "  %22 = address.ptr %20 offset=4\n"
+                "  %23 = load.i32 %20 align=1\n"
+                "  %24 = zext.i64 %23\n"
+                "  %25 = add.i64 %15, %12\n"
+                "  %26 = add.i64 %25, %24\n"
+                "  %27 = br.void b1\n"
+                "b4:\n"
+                "  %28 = ret.void %15\n"
+                "}\n",
+        .trees = 0,
+        .moved = 0,
+        .root = BUSTER_IR_NONE,
+        .anchor = BUSTER_IR_NONE,
+    },
+    {
+        // Lua's `startfunc`, laid out after the dispatch loop, which it enters: its pc is loaded from the call's frame, no
+        // phi takes that pc, and the loop's phi is a dispatch's join, here of three values (#2553). The first fetch's
+        // increment moves past the load of i. The loop's own fetch already loads before it adds.
+        .name = "frame",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=64 align=8 type=void flags=0x01\n"
+                "  slot $1 size=8 align=8 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = store.void %1, %0 align=1\n"
+                "  %3 = address.ptr %1 offset=8\n"
+                "  %4 = not.i64 %0\n"
+                "  %5 = store.void %3, %4 align=1\n"
+                "  %6 = address.ptr %1 offset=16\n"
+                "  %7 = store.void %6, %0 align=1\n"
+                "  %8 = address.ptr %1 offset=24\n"
+                "  %9 = store.void %8, %4 align=1\n"
+                "  %10 = stack_addr.ptr $1\n"
+                "  %11 = store.void %10, %1 align=1\n"
+                "  %12 = ptrtoint.i64 %8\n"
+                "  %13 = br.void b2\n"
+                "b1:\n"
+                "  %14 = phi.ptr [%26, b2], [%21, b1], [%34, b4]\n"
+                "  %15 = phi.i64 [%28, b2], [%20, b1], [%28, b4]\n"
+                "  %16 = load.i32 %14 align=1\n"
+                "  %17 = zext.i64 %16\n"
+                "  %18 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
+                "  %19 = mul.i64 %15, %18\n"
+                "  %20 = add.i64 %19, %17\n"
+                "  %21 = address.ptr %14 offset=4\n"
+                "  %22 = ptrtoint.i64 %21\n"
+                "  %23 = icmp.i1 %22, %12 ult\n"
+                "  %24 = cbr.void %23, b1, b3\n"
+                "b2:\n"
+                "  %25 = load.ptr %10 align=1\n"
+                "  %26 = address.ptr %25 offset=4\n"
+                "  %27 = load.i32 %25 align=1\n"
+                "  %28 = zext.i64 %27\n"
+                "  %29 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
+                "  %30 = and.i64 %28, %29\n"
+                "  %31 = icmp.i1 %30, %29 ne\n"
+                "  %32 = cbr.void %31, b1, b4\n"
+                "b3:\n"
+                "  %33 = ret.void %20\n"
+                "b4:\n"
+                "  %34 = address.ptr %1 offset=8\n"
+                "  %35 = br.void b1\n"
+                "}\n",
+        .trees = 1,
+        .moved = 1,
+        .root = 26,
+        .anchor = 27,
+    },
+    {
+        // `startfunc`'s shape, but a phi takes the loaded pc too (the loop's start, read at its exit): pc has a successor
+        // that wants its register, and nothing moves.
+        .name = "passed",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=64 align=8 type=void flags=0x01\n"
+                "  slot $1 size=8 align=8 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = store.void %1, %0 align=1\n"
+                "  %3 = address.ptr %1 offset=8\n"
+                "  %4 = not.i64 %0\n"
+                "  %5 = store.void %3, %4 align=1\n"
+                "  %6 = address.ptr %1 offset=16\n"
+                "  %7 = store.void %6, %0 align=1\n"
+                "  %8 = address.ptr %1 offset=24\n"
+                "  %9 = store.void %8, %4 align=1\n"
+                "  %10 = stack_addr.ptr $1\n"
+                "  %11 = store.void %10, %1 align=1\n"
+                "  %12 = ptrtoint.i64 %8\n"
+                "  %13 = br.void b2\n"
+                "b1:\n"
+                "  %14 = phi.ptr [%27, b2], [%22, b1], [%38, b4]\n"
+                "  %15 = phi.i64 [%29, b2], [%21, b1], [%29, b4]\n"
+                "  %16 = phi.ptr [%26, b2], [%16, b1], [%26, b4]\n"
+                "  %17 = load.i32 %14 align=1\n"
+                "  %18 = zext.i64 %17\n"
+                "  %19 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
+                "  %20 = mul.i64 %15, %19\n"
+                "  %21 = add.i64 %20, %18\n"
+                "  %22 = address.ptr %14 offset=4\n"
+                "  %23 = ptrtoint.i64 %22\n"
+                "  %24 = icmp.i1 %23, %12 ult\n"
+                "  %25 = cbr.void %24, b1, b3\n"
+                "b2:\n"
+                "  %26 = load.ptr %10 align=1\n"
+                "  %27 = address.ptr %26 offset=4\n"
+                "  %28 = load.i32 %26 align=1\n"
+                "  %29 = zext.i64 %28\n"
+                "  %30 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
+                "  %31 = and.i64 %29, %30\n"
+                "  %32 = icmp.i1 %31, %30 ne\n"
+                "  %33 = cbr.void %32, b1, b4\n"
+                "b3:\n"
+                "  %34 = load.i32 %16 align=1\n"
+                "  %35 = zext.i64 %34\n"
+                "  %36 = add.i64 %21, %35\n"
+                "  %37 = ret.void %36\n"
+                "b4:\n"
+                "  %38 = address.ptr %1 offset=8\n"
+                "  %39 = br.void b1\n"
+                "}\n",
+        .trees = 0,
+        .moved = 0,
+        .root = BUSTER_IR_NONE,
+        .anchor = BUSTER_IR_NONE,
+    },
+    {
+        // A pointer loaded before a loop whose phi joins two values, no dispatch's: no register of the phi is known where
+        // the pointer is defined, and nothing moves (speedtest1's sqlite3GenerateColumnNames swapped a count at its loop's
+        // exit).
+        .name = "later",
+        .text = "function (i64) -> i64 {\n"
+                "  slot $0 size=64 align=8 type=void flags=0x01\n"
+                "  slot $1 size=8 align=8 type=void flags=0x01\n"
+                "b0:\n"
+                "  %0 = param.i64 0\n"
+                "  %1 = stack_addr.ptr $0\n"
+                "  %2 = store.void %1, %0 align=1\n"
+                "  %3 = address.ptr %1 offset=8\n"
+                "  %4 = not.i64 %0\n"
+                "  %5 = store.void %3, %4 align=1\n"
+                "  %6 = address.ptr %1 offset=16\n"
+                "  %7 = store.void %6, %0 align=1\n"
+                "  %8 = address.ptr %1 offset=24\n"
+                "  %9 = store.void %8, %4 align=1\n"
+                "  %10 = stack_addr.ptr $1\n"
+                "  %11 = store.void %10, %1 align=1\n"
+                "  %12 = ptrtoint.i64 %8\n"
+                "  %13 = load.ptr %10 align=1\n"
+                "  %14 = address.ptr %13 offset=4\n"
+                "  %15 = load.i32 %13 align=1\n"
+                "  %16 = zext.i64 %15\n"
+                "  %17 = br.void b1\n"
+                "b1:\n"
+                "  %18 = phi.ptr [%14, b0], [%27, b2]\n"
+                "  %19 = phi.i64 [%16, b0], [%28, b2]\n"
+                "  %20 = ptrtoint.i64 %18\n"
+                "  %21 = icmp.i1 %20, %12 ult\n"
+                "  %22 = cbr.void %21, b2, b3\n"
+                "b2:\n"
+                "  %23 = load.i32 %18 align=1\n"
+                "  %24 = zext.i64 %23\n"
+                "  %25 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
+                "  %26 = mul.i64 %19, %25\n"
+                "  %27 = address.ptr %18 offset=4\n"
+                "  %28 = add.i64 %26, %24\n"
+                "  %29 = br.void b1\n"
+                "b3:\n"
+                "  %30 = ret.void %19\n"
                 "}\n",
         .trees = 0,
         .moved = 0,

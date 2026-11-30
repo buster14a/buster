@@ -66,7 +66,7 @@ static bool check_warning_option(uint32_t id, String8 option)
                       id == CHECK_WARNING_ID_UNINITIALIZED || id == CHECK_WARNING_ID_SWITCH || id == CHECK_WARNING_ID_DANGLING_ELSE ||
                       id == CHECK_WARNING_ID_SELF_ASSIGN || id == CHECK_WARNING_ID_EMPTY_BODY || id == CHECK_WARNING_ID_FORMAT_SECURITY ||
                       id == CHECK_WARNING_ID_SHIFT_OP_PARENTHESES || id == CHECK_WARNING_ID_PARENTHESES_EQUALITY ||
-                      id == CHECK_WARNING_ID_LOGICAL_NOT_PARENTHESES || id == CHECK_WARNING_ID_SWITCH_BOOL;
+                      id == CHECK_WARNING_ID_LOGICAL_NOT_PARENTHESES || id == CHECK_WARNING_ID_LOGICAL_OP_PARENTHESES || id == CHECK_WARNING_ID_SWITCH_BOOL;
     const bool wextra = id == CHECK_WARNING_ID_UNUSED_PARAMETER || id == CHECK_WARNING_ID_SIGN_COMPARE ||
                         id == CHECK_WARNING_ID_UNUSED_BUT_SET_PARAMETER;
     matches |= wall && check_diagnostic_option(option, "-Wall");

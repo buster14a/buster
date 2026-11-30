@@ -88,8 +88,8 @@ static __attribute__((unused)) bool check_warning_constant_logical_event(TypeTab
                     .source = BUSTER_CHECK_WARNING_NO_SOURCE,
                     .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
                     .completion = completion,
-                    // Building the logical expression precedes an enclosing assertion's failure at the same boundary.
-                    .suborder = 1,
+                    // A right-hand && is built before the || precedence check, which precedes building ||.
+                    .suborder = action->op == CHECK_OP_LOGICAL_OR ? 3 : 1,
                     .payload =
                     {
                         .data = action->op == CHECK_OP_LOGICAL_OR,

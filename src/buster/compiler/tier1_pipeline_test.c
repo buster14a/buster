@@ -1423,7 +1423,7 @@ static void tier1_pipeline_supported(Tier1PipelineTest* test)
                     {
                         // As the driver's --tier1 plans the optimizer's verified result, without verifying it again: the
                         // plan tier1_select_plan's verification gives (#141).
-                        const Tier1SelectError error = tier1_select_plan_verified(&function, &dominance, 0, 0, &test->arenas[TIER1_PIPELINE_SELECTED], &test->arenas[TIER1_PIPELINE_SCRATCH], &plan, &node);
+                        const Tier1SelectError error = tier1_select_plan_verified(&function, &dominance, 0, 0, 0, &test->arenas[TIER1_PIPELINE_SELECTED], &test->arenas[TIER1_PIPELINE_SCRATCH], &plan, &node);
                         ok = tier1_pipeline_expect(test, error == TIER1_SELECT_OK, "select the actual optimized SSA function");
                         if (!ok)
                         {
@@ -1518,9 +1518,11 @@ static void tier1_pipeline_supported(Tier1PipelineTest* test)
                         if (shape == 13 && !test->rematerialize)
                         {
                             // Without a frame pointer, the leaf's callee-saved registers hold what its five caller-saved
-                            // ones can't (#2819, tier1_emit_cfg_leaf): no slot, and the prologue saves each one it took.
-                            tier1_pipeline_expect(test, emitted->general && emitted->allocation.spill_count == 0 && emitted->callee_used != 0 &&
-                                                            (emitted->frame.saved_registers & emitted->callee_used) == emitted->callee_used,
+                            // ones can't (#2819, tier1_emit_cfg_leaf): no value moves to or from its slot inside the loop
+                            // (#3479: the registers the loop needs, open to every range, may leave one value spilled
+                            // before or after it), and the prologue saves each one it took.
+                            tier1_pipeline_expect(test, emitted->general && tier1_emit_cfg_looped_spills(&emitted->cfg_input, &emitted->cfg, &test->arenas[TIER1_PIPELINE_SCRATCH]) == 0 &&
+                                                            emitted->callee_used != 0 && (emitted->frame.saved_registers & emitted->callee_used) == emitted->callee_used,
                                                   "a leaf's values carried around a loop past the caller-saved registers take callee-saved ones, which its prologue saves");
                         }
                         test->stores += emitted->spill_stores;
