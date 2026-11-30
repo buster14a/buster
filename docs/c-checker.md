@@ -6852,8 +6852,13 @@ The later phases are left:
   redefinition, `check_driver_report_keeps_valid`) needs no part left out, and
   a definition such an error made invalid isn't left out for its name
   (`check_driver_rejected_definition_kept`): the readings read its body as
-  clang does. A conflicting redefinition's (`int f(void); long f(void) {
-  ... }`) still is. The view puts a `;` at a left-out declaration's place, so
+  clang does. A rejected definition (`int f(void); long f(void) { ... }`)
+  also keeps its body. The reader checks its written signature, and a
+  conflicting declaration leaves lookup unchanged. A compatible second
+  definition stays bound as an invalid redeclaration. These bodies still
+  diagnose their expressions, with unused-variable and unused-parameter
+  warnings suppressed as in clang. The view puts a `;` at a left-out
+  declaration's place, so
   the deferred warnings of the body before it, which clang gives at the token
   after the body, still come before the declaration's errors. Clang instead
   keeps such a declaration bound and invalid, its uses quiet: the reader does

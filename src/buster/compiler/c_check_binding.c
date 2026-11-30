@@ -167,12 +167,42 @@ static bool check_input_parameter_marks(const CheckInput* input, const Parser* p
     bool valid = parser != NULL && marks != NULL && check_sparse_present(input->body_declarations) &&
                  check_sparse_present(input->parameters) && check_sparse_present(input->parameter_next);
     const uint32_t count = valid ? parser->tokens.count : 0;
+    // A conflicting definition can have a checked body without entering lookup as an invalid declaration.
+    // Reuse the marks at those function names until the body walk reaches their parameters.
+    bool rejected_body = false;
+    for (uint32_t i = 0; valid && i < input->report_count; i += 1)
+    {
+        const CheckInputReport* report = input->reports + i;
+        if (report->keeps_body && report->token < count)
+        {
+            marks[report->token] = 2;
+            rejected_body = true;
+        }
+    }
+    for (uint32_t i = 0; valid && i < input->recovered_count; i += 1)
+    {
+        const CheckInputReport* report = input->recovered_reports + i;
+        if (report->keeps_body && report->token < count)
+        {
+            marks[report->token] = 2;
+            rejected_body = true;
+        }
+    }
     for (uint32_t opening = check_sparse_next(input->body_declarations, 0, count); valid && opening < count;
          opening = check_sparse_next(input->body_declarations, opening + 1, count))
     {
         const uint32_t declaration = check_sparse_get(input->body_declarations, opening);
         valid = declaration == BUSTER_CHECK_NONE || declaration < parser->tokens.count;
-        const uint8_t mark = valid && declaration != BUSTER_CHECK_NONE && input->invalid_declarations != NULL && input->invalid_declarations[declaration] != 0 ? 2 : 1;
+        uint8_t mark = 1;
+        if (valid && declaration != BUSTER_CHECK_NONE)
+        {
+            const bool rejected = rejected_body && marks[declaration] == 2;
+            if (rejected)
+            {
+                marks[declaration] = 0;
+            }
+            mark = rejected || (input->invalid_declarations != NULL && input->invalid_declarations[declaration] != 0) ? 2 : 1;
+        }
         for (uint32_t parameter = declaration != BUSTER_CHECK_NONE ? check_sparse_get(input->parameters, opening) : BUSTER_CHECK_NONE, steps = 0;
              valid && parameter != BUSTER_CHECK_NONE && steps < parser->tokens.count; steps += 1)
         {
