@@ -441,11 +441,40 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
 // long's past INT64_MAX.
 #define BUSTER_TAPE_CLASSES_UNREAD (BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64))
 
+// The classes a conversion from each class can be questioned at (tape_cc_conversion_check): a narrower integer, a floating
+// type an integer may not be exact in, an integer from a floating value, a _Bool from an address or a floating value,
+// and a bit-field from anything. A conversion to the same class, to a wider integer, or between integers of one width
+// never is: each site tests its pair's bit before BUSTER_TAPE_CONVERSION_SUSPECT, one load and a shift (#3820).
+#define BUSTER_TAPE_TARGETS(...) (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITFIELD) | __VA_ARGS__)
+#define BUSTER_TAPE_TARGETS_8 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8))
+#define BUSTER_TAPE_TARGETS_16 (BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16))
+#define BUSTER_TAPE_TARGETS_32 (BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U32))
+#define BUSTER_TAPE_TARGETS_64 (BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64))
+static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_I8] = BUSTER_TAPE_TARGETS(0u),
+    [TAPE_CLASS_U8] = BUSTER_TAPE_TARGETS(0u),
+    [TAPE_CLASS_I16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8),
+    [TAPE_CLASS_U16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8),
+    [TAPE_CLASS_I32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32)),
+    [TAPE_CLASS_U32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32)),
+    [TAPE_CLASS_I64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT),
+    [TAPE_CLASS_U64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT),
+    [TAPE_CLASS_PTR] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_BOOL] = BUSTER_TAPE_TARGETS(0u),
+    [TAPE_CLASS_F32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_F64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_F80] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_ARRAY] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_FUNCTION] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_BITFIELD] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64),
+    [TAPE_CLASS_I128] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT),
+    [TAPE_CLASS_U128] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT),
+};
+#define BUSTER_TAPE_CONVERSION_TARGET(from, to) (((tape_conversion_targets[(from)] >> (to)) & 1u) != 0)
+
 // Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant out of
 // the range the target holds whatever its type (or whose bits the range can't read), or a conditional with constant
-// arms. Each site tests it behind `from != to` alone: every case it finds changes the class (a bit-field's place is
-// never a constant), and two classes that differ are a conversion's rare path, so the test costs the common
-// conversion, a class to itself, one compare.
+// arms.
 #define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
@@ -2601,7 +2630,33 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
     cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
 }
 
+// The value range of each integer class, for a comparison's operand of that type (a bit-field's: its declared type's).
+static const int64_t tape_class_low[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_I8] = -128, [TAPE_CLASS_I16] = -32768, [TAPE_CLASS_I32] = INT32_MIN, [TAPE_CLASS_I64] = INT64_MIN,
+};
+static const int64_t tape_class_high[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_I8] = 127, [TAPE_CLASS_U8] = 255, [TAPE_CLASS_I16] = 32767, [TAPE_CLASS_U16] = 65535, [TAPE_CLASS_I32] = INT32_MAX,
+    [TAPE_CLASS_U32] = UINT32_MAX, [TAPE_CLASS_I64] = INT64_MAX, [TAPE_CLASS_BOOL] = 1,
+};
+
+static __attribute__((noinline, cold)) void tape_cc_compare_questioned(TapeCC* cc, uint32_t token, const TapeValue* other, const TapeValue* constant);
+
 // a = a op b for a binary operator that isn't && or ||. Both values have decayed; b is consumed.
+// An == or != of an array's or a function's designator with a null pointer constant (-Wtautological-pointer-compare,
+// #3820): the operands not yet decayed, `ca` and `cb` their classes. On the decay's rare path alone.
+static __attribute__((noinline, cold)) void tape_cc_binary_designators(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb)
+{
+    const bool equality = token == TAPE_EQ || token == TAPE_NE;
+    const bool a_null = a->kind == TAPE_VALUE_IMM && a->imm == 0;
+    const bool b_null = b->kind == TAPE_VALUE_IMM && b->imm == 0;
+    const bool a_designator = (ca == TAPE_CLASS_ARRAY || ca == TAPE_CLASS_FUNCTION) && tape_cc_designator_known(cc, a);
+    const bool b_designator = (cb == TAPE_CLASS_ARRAY || cb == TAPE_CLASS_FUNCTION) && tape_cc_designator_known(cc, b);
+    if (equality && ((a_designator && b_null) || (b_designator && a_null)))
+    {
+        tape_cc_bail(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
+    }
+}
+
 static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b)
 {
     // A condition with jumps waiting is made a value before any other code (the left one was when the operator came).
@@ -2609,8 +2664,16 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
     {
         tape_cc_flags_to_reg(cc, b);
     }
-    uint32_t ca = tape_cc_decay(cc, a);
-    uint32_t cb = tape_cc_decay(cc, b);
+    // tape_cc_decay's two tests as one: an array, a function, a long double, a bit-field or a record takes the rare
+    // path, where an array's or a function's designator compared with a null pointer constant is looked at first.
+    uint32_t ca = tape_cc_class(cc, a->type);
+    uint32_t cb = tape_cc_class(cc, b->type);
+    if (__builtin_expect((ca >= TAPE_CLASS_F80) | (cb >= TAPE_CLASS_F80), 0))
+    {
+        tape_cc_binary_designators(cc, token, a, b, ca, cb);
+        ca = ca >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, a, ca) : ca;
+        cb = cb >= TAPE_CLASS_F80 ? tape_cc_decay_slow(cc, b, cb) : cb;
+    }
     if (__builtin_expect(!tape_class_in(ca, BUSTER_TAPE_CLASSES_INTEGER) || !tape_class_in(cb, BUSTER_TAPE_CLASSES_INTEGER), 0))
     {
         if (ca == TAPE_CLASS_F80 || cb == TAPE_CLASS_F80)
@@ -2667,6 +2730,16 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
                 ca = cb;
                 cb = c;
                 token = tape_token_swapped[token];
+            }
+            // A constant outside the other operand's range (its type's: a bit-field's is its declared type's), or an
+            // unsigned long past INT64_MAX, whose 64 bits aren't its value, is looked at further:
+            // -Wtautological-constant-out-of-range-compare (#3820). An array's or a function's designator against
+            // null takes the pointer's path, which asks.
+            if (__builtin_expect((b->kind == TAPE_VALUE_IMM) &
+                                 (((uint64_t)b->imm - (uint64_t)tape_class_low[ca] > (uint64_t)tape_class_high[ca] - (uint64_t)tape_class_low[ca]) |
+                                  ((cb == TAPE_CLASS_U64) & (b->imm < 0))), 0))
+            {
+                tape_cc_compare_questioned(cc, token, a, b);
             }
             const bool wide = tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE);
             const bool is_signed = tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED);

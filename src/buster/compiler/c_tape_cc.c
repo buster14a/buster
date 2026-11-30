@@ -302,7 +302,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     const uint32_t from = tape_cc_class(cc, value->type);
     const uint32_t to = tape_cc_class(cc, type);
-    if (__builtin_expect(from != to, 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last))
+    if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
         // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
@@ -2979,7 +2979,7 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
         }
-        if (__builtin_expect(from != result_class, 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, result_class), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
         {
             tape_cc_conversion_check(cc, v, result_type, cc->last, BUSTER_TAPE_GATE_EVALUATED);
         }

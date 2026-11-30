@@ -329,6 +329,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x + (long)__alignof__(({ x++; 1; }));\n}\n",
     },
     {
+        .name = "an extern array compared with null, its address loaded through the GOT (-Wtautological-pointer-compare)",
+        .source = "extern int table[];\nlong run(long x)\n{\n    return x + (table != 0);\n}\n",
+    },
+    {
+        .name = "a char compared with a constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    signed char c = (signed char)x;\n    return c == 300;\n}\n",
+    },
+    {
+        .name = "an int constant made a short (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

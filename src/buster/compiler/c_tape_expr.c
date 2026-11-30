@@ -384,7 +384,7 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         const uint32_t from = tape_cc_class(cc, value->type);
         const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
         const int64_t imm = value->imm;
-        if (__builtin_expect(from != to, 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before))
         {
             tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
         }
@@ -650,7 +650,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             TapeValue* const v = args + i;
             const uint32_t from = tape_cc_decay(cc, v);
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
-            if (__builtin_expect(from != to, 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
             {
                 tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
             }
@@ -765,7 +765,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             to_type = BUSTER_TAPE_T_DOUBLE;
         }
         uint32_t to = tape_cc_class(cc, to_type);
-        if (__builtin_expect(from != to, 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
         {
             tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
         }
@@ -2168,24 +2168,11 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
     }
 }
 
-// The value range of each integer class, for a comparison's operand of that type (a bit-field's: its declared type's).
-static const int64_t tape_class_low[TAPE_CLASS_COUNT] = {
-    [TAPE_CLASS_I8] = -128, [TAPE_CLASS_I16] = -32768, [TAPE_CLASS_I32] = INT32_MIN, [TAPE_CLASS_I64] = INT64_MIN,
-};
-static const int64_t tape_class_high[TAPE_CLASS_COUNT] = {
-    [TAPE_CLASS_I8] = 127, [TAPE_CLASS_U8] = 255, [TAPE_CLASS_I16] = 32767, [TAPE_CLASS_U16] = 65535, [TAPE_CLASS_I32] = INT32_MAX,
-    [TAPE_CLASS_U32] = UINT32_MAX, [TAPE_CLASS_I64] = INT64_MAX, [TAPE_CLASS_BOOL] = 1,
-};
-
 // A comparison of an operand with a constant its type's range doesn't hold, the constant converted as the comparison
 // converts it (-Wtautological-constant-out-of-range-compare, quiet where it isn't evaluated), and of an object with itself
 // (-Wtautological-compare: the same place, not a floating one) (#3820). The operands are the top two, not yet promoted.
 static __attribute__((noinline, cold)) void tape_cc_compare_questioned(TapeCC* cc, uint32_t token, const TapeValue* other, const TapeValue* constant)
 {
-    if (constant->imm == 0 && (token == TAPE_EQ || token == TAPE_NE) && tape_cc_designator_known(cc, other))
-    {
-        tape_cc_bail(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
-    }
     uint32_t to = tape_cc_class(cc, other->type);
     if (to == TAPE_CLASS_BITFIELD)
     {
@@ -2237,11 +2224,10 @@ static inline uint32_t tape_cc_eq_object(const TapeCC* cc, uint32_t left)
     return object * BUSTER_TAPE_LAST_EQ_OBJECT;
 }
 
-// A comparison's or a shift's operands, the top two values, not yet decayed (#3820): a comparison with a constant out of
-// the other operand's promoted range, an array's or a function's designator compared with a null pointer constant
-// (-Wtautological-pointer-compare), an object compared with itself, and a shift of the constant 0. Only those operators
-// come here, by one bit of a table (tape_cc_reduce). What it returns is the result's shape beside its operator's: a
-// shift of 0 is a truth clang knows, and an == of a modifiable object is -Wparentheses-equality's.
+// A comparison's or a shift's operands, the top two values, not yet decayed (#3820): an object compared with itself, and a
+// shift of the constant 0. Only those operators come here, by one bit of a table (tape_cc_reduce); a comparison with a
+// constant is looked at in tape_cc_binary's path for it. What this returns is the result's shape beside its
+// operator's: a shift of 0 is a truth clang knows, and an == of a modifiable object is -Wparentheses-equality's.
 static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32_t left)
 {
     const TapeValue* const a = cc->vtop - 1;
@@ -2250,18 +2236,6 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     if (__builtin_expect(token == TAPE_SHL, 0))
     {
         shape = (uint32_t)((a->kind == TAPE_VALUE_IMM) & (a->imm == 0)) * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
-    }
-    else if (__builtin_expect((a->kind == TAPE_VALUE_IMM) != (b->kind == TAPE_VALUE_IMM), 0))
-    {
-        const TapeValue* const constant = a->kind == TAPE_VALUE_IMM ? a : b;
-        const TapeValue* const other = a->kind == TAPE_VALUE_IMM ? b : a;
-        const uint32_t cls = tape_cc_class(cc, other->type);
-        // (Outside [low, high] in one unsigned compare: past high - low once low is taken away.)
-        if (__builtin_expect(((uint64_t)constant->imm - (uint64_t)tape_class_low[cls] > (uint64_t)tape_class_high[cls] - (uint64_t)tape_class_low[cls]) | (cls == TAPE_CLASS_BITFIELD) |
-                             (((BUSTER_TAPE_CLASSES_UNREAD >> tape_cc_class(cc, constant->type)) & 1u) != 0) | ((cls >= TAPE_CLASS_ARRAY) & (constant->imm == 0)), 0))
-        {
-            tape_cc_compare_questioned(cc, token, other, constant);
-        }
     }
     else if (__builtin_expect(a->kind == b->kind && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0 && a->disp == b->disp && a->sym == b->sym &&
                               (a->reg == b->reg || (a->kind == TAPE_VALUE_IND && a->sym != 0)) && a->index == b->index && a->type == b->type &&
