@@ -9,14 +9,16 @@
 //   read     each such object's debug sections read by the reader here, which takes nothing on trust: every
 //            abbreviation, form and attribute is one it knows, every reference is to a type's entry, the entries nest
 //            and end with the unit, each function's range is its symbol's, each block's is inside the entry's around
-//            it, a member is inside its record, a name is written on the line it is said to be declared on; the line
-//            program's addresses only rise, each function has a row at its start and a row where its body starts,
-//            each row's line has a token, and the sequence ends where .text does.
+//            it, a member is inside its record, a record's other children are the types without a tag that the
+//            members before them name, a name is written on the line it is said to be declared on; the line
+//            program lists a file once, its addresses only rise, each function has a row at its start and a row
+//            where its body starts, each row's line has a token, and the sequence ends where .text does.
 //   probes   programs that call back into the test from lines they mark. The test is then a debugger stopped there:
 //            from the return address and the frame pointer alone it finds the line (which must be the calling one),
 //            the function, the blocks around the address and the objects they declare, reads each object from the
 //            frame or from its address as its type says, and walks out through the callers. What it reads is a text
-//            that is frozen with the program (c_tape_debug_test_cases.inc).
+//            that is frozen with the program (c_tape_debug_test_cases.inc); one program's text has the unit's
+//            typedefs, records and enums as well, each record with what its entry holds.
 //
 // With --cross-check, llvm-dwarfdump --verify reads every object too and must find no error and nothing to warn of.
 
@@ -380,6 +382,7 @@ struct TapeDebugEntry
     bool external;
     bool declaration;
     bool vector;
+    bool declared;             // it says what line it is declared on
 };
 
 typedef struct TapeDebugRow TapeDebugRow;
@@ -585,7 +588,7 @@ static bool tape_debug_read_fields(TapeDebugInfo* info, TapeDebugCursor* cursor,
             case 0x03: entry->name = text; ok = form == 0x08; break;
             case 0x49: entry->type = (uint32_t)number; ok = form == 0x13 && number != 0; break;
             case 0x3a: entry->file = (uint32_t)number; ok = form == 0x0f; break;
-            case 0x3b: entry->line = (uint32_t)number; ok = form == 0x0f; break;
+            case 0x3b: entry->line = (uint32_t)number; entry->declared = true; ok = form == 0x0f; break;
             case 0x11: entry->low = number; entry->has_low = true; ok = form == 0x1b; break;
             case 0x12: entry->high = number; ok = form == 0x06; break;
             case 0x0b: entry->size = number; ok = form == 0x0b || form == 0x0f; break;
@@ -983,6 +986,15 @@ static bool tape_debug_check(TapeDebugInfo* info, const uint8_t* object, uint64_
     bool ok = tape_debug_elf(object, size, &elf);
     const TapeDebugEntry* const unit = &info->entries[0];
     ok = ok && ((unit->has_low && unit->low == info->text && unit->high == info->text_size && unit->name != NULL) || tape_debug_fail(info, "the unit's entry is not all of .text's"));
+    // The line program lists a file once: an entry's or a row's file is a number, and a file with two would say that
+    // something took another's for its own.
+    for (uint32_t i = 0; i < info->file_count && ok; i += 1)
+    {
+        for (uint32_t k = i + 1u; k < info->file_count && ok; k += 1)
+        {
+            ok = strcmp(info->files[i], info->files[k]) != 0 || tape_debug_fail(info, "the line program lists a file twice");
+        }
+    }
     uint32_t functions = 0;
     for (uint32_t i = 1; i < info->entry_count && ok; i += 1)
     {
@@ -998,6 +1010,25 @@ static bool tape_debug_check(TapeDebugInfo* info, const uint8_t* object, uint64_
             uint64_t length = 0;
             ok = (entry->file == 0 && tape_debug_source_line(source, entry->line, &start, &length) && tape_debug_line_names(start, length, entry->name)) ||
                  tape_debug_fail(info, "a name is not written on the line its entry says it is declared on");
+        }
+        // A record's child is a member, or a type without a name that a member before it names: the record or the
+        // enum that member's declaration defined, under the pointers, arrays and qualifiers its declarator put around.
+        if (ok && (parent->tag == TAPE_DEBUG_STRUCTURE || parent->tag == TAPE_DEBUG_UNION) && entry->tag != TAPE_DEBUG_MEMBER)
+        {
+            bool named = false;
+            for (uint32_t k = entry->parent + 1u; k < i && !named; k = info->entries[k].after)
+            {
+                const TapeDebugEntry* const member = &info->entries[k];
+                const TapeDebugEntry* at = member->tag == TAPE_DEBUG_MEMBER && member->type != 0 ? tape_debug_entry_at(info, member->type) : NULL;
+                for (uint32_t steps = 0; at != NULL && at != entry && steps < 64 && (at->tag == TAPE_DEBUG_POINTER || at->tag == TAPE_DEBUG_CONST || at->tag == TAPE_DEBUG_VOLATILE || at->tag == TAPE_DEBUG_RESTRICT ||
+                                                                                      at->tag == TAPE_DEBUG_ARRAY || at->tag == TAPE_DEBUG_SUBROUTINE); steps += 1)
+                {
+                    at = at->type != 0 ? tape_debug_entry_at(info, at->type) : NULL;
+                }
+                named = at == entry;
+            }
+            ok = ((entry->tag == TAPE_DEBUG_STRUCTURE || entry->tag == TAPE_DEBUG_UNION || entry->tag == TAPE_DEBUG_ENUMERATION) && entry->name == NULL && named) ||
+                 tape_debug_fail(info, "a record's child is neither a member nor a type without a tag that a member before it names");
         }
         switch (ok ? entry->tag : 0u)
         {
@@ -1333,6 +1364,20 @@ static void tape_debug_print_number(TapeDebugText* text, const TapeDebugInfo* in
         long double value = 0;
         memcpy(&value, bytes, 10);
         tape_debug_print(text, "%Lg", value);
+    }
+    else if (entry->tag == TAPE_DEBUG_BASE && (entry->encoding == 0x05 || entry->encoding == 0x07) && size == 16 && tape_debug_peek(bytes, address, 16))
+    {
+        // A 128-bit integer: its low half where that is all of it, else both in hexadecimal.
+        uint64_t halves[2];
+        memcpy(halves, bytes, 16);
+        if (halves[1] == 0)
+        {
+            tape_debug_print(text, "%llu", (unsigned long long)halves[0]);
+        }
+        else
+        {
+            tape_debug_print(text, "0x%llx%016llx", (unsigned long long)halves[1], (unsigned long long)halves[0]);
+        }
     }
     else if (size == 0 || size > 8 || !tape_debug_peek(bytes, address, size))
     {
@@ -1699,14 +1744,74 @@ static void tape_debug_print_rows(TapeDebugText* text, const TapeDebugInfo* info
     }
 }
 
+// The unit's typedefs, records and enums as its entries have them, a line each, a child under its parent: a typedef
+// with what it names, a record with its members and with the types its members' declarations defined inside it, an
+// enum with its enumerators. (What a reader that takes a record's members from its entry's subtree sees.)
+static void tape_debug_print_types(TapeDebugText* text, const TapeDebugInfo* info)
+{
+    tape_debug_print(text, "types:\n");
+    uint32_t i = 1;
+    while (i < info->entry_count)
+    {
+        const TapeDebugEntry* const entry = &info->entries[i];
+        uint32_t depth = 1;
+        for (uint32_t parent = entry->parent; parent != 0; parent = info->entries[parent].parent)
+        {
+            depth += 1;
+        }
+        bool inside = false;
+        switch (entry->tag)
+        {
+            case TAPE_DEBUG_TYPEDEF:
+                tape_debug_print(text, "%*stypedef %s = ", (int)(depth * 2u), "", entry->name != NULL ? entry->name : "?");
+                tape_debug_print_items(text, info, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = entry->type });
+                // (One of the compiler's own is declared nowhere, and its entry says nothing of where.)
+                if (entry->declared)
+                {
+                    tape_debug_print(text, ", line %u", entry->line);
+                }
+                tape_debug_print(text, "\n");
+                break;
+            case TAPE_DEBUG_STRUCTURE:
+            case TAPE_DEBUG_UNION:
+            case TAPE_DEBUG_ENUMERATION:
+                tape_debug_print(text, "%*s", (int)(depth * 2u), "");
+                tape_debug_print_items(text, info, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = entry->offset });
+                tape_debug_print(text, entry->declaration ? ", declared\n" : ", %llu bytes\n", (unsigned long long)entry->size);
+                inside = true;
+                break;
+            case TAPE_DEBUG_MEMBER:
+                tape_debug_print(text, "%*s%s: ", (int)(depth * 2u), "", entry->name != NULL ? entry->name : "<anonymous>");
+                tape_debug_print_items(text, info, (TapeDebugItem){ .kind = TAPE_DEBUG_ITEM_TYPE, .type = entry->type });
+                if (entry->bits != 0)
+                {
+                    tape_debug_print(text, " at bit %llu, %llu bits\n", (unsigned long long)entry->at, (unsigned long long)entry->bits);
+                }
+                else
+                {
+                    tape_debug_print(text, " at %llu\n", (unsigned long long)entry->at);
+                }
+                break;
+            case TAPE_DEBUG_ENUMERATOR:
+                tape_debug_print(text, "%*s%s = %lld\n", (int)(depth * 2u), "", entry->name != NULL ? entry->name : "?", (long long)entry->value);
+                break;
+            default:
+                break;
+        }
+        // (Anything else is passed with what is under it: a function's objects, an array's bounds.)
+        i = inside ? i + 1u : entry->after;
+    }
+}
+
 typedef struct TapeDebugCase TapeDebugCase;
 struct TapeDebugCase
 {
     const char* name;
     bool own_lines;            // the unit's lines are the file's own: tape_debug_check's `source`
+    bool types;                // the frozen text has the unit's types too (tape_debug_print_types)
     int64_t expected;          // what run returns
     const char* source;
-    const char* seen;          // what the probes must read, then each function's rows
+    const char* seen;          // what the probes must read, then each function's rows, then the types where asked
 };
 
 static const TapeDebugCase tape_debug_cases[] = {
@@ -1889,6 +1994,10 @@ static __attribute__((no_sanitize("function"))) uint32_t tape_debug_tests(const 
             BUSTER_TAPE_TEST_UNPOISON(&result, sizeof(result));
             tape_debug_stopped = NULL;
             tape_debug_print_rows(&tape_debug_seen, &info);
+            if (test->types)
+            {
+                tape_debug_print_types(&tape_debug_seen, &info);
+            }
             seen[tape_debug_seen.used] = '\0';
             if (tape_debug_probe_why != NULL || result != test->expected)
             {
