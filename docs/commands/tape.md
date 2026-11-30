@@ -88,7 +88,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 73 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 74 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -193,6 +193,14 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   twice, with the arm's call made and then without it, so that a spill made
   in the arm alone leaves the first run's value in the slot and the result
   is wrong without a crash.
+  One is fixed registers evicted in a row (a 128-bit multiplication's `rax`
+  and `rdx`, a record copy's `rdi`, `rsi` and `rcx`, a clear's `rdi`, `rcx`
+  and `rax`): twelve shapes, each an initializer of its own so that what
+  waits in registers is its own operands alone (a remainder in `rdx`, four
+  to seven sums before a compound literal of 256 bytes or a record's
+  assignment, an operand's own address in a register the routine evicts). A
+  value moved out of one of the registers must not land in one evicted a
+  moment before.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -376,6 +384,23 @@ its shell by `-c --tape` with `EXTRA=-DSQLITE_DEBUG` (SQLite's assertions,
 `ALWAYS` and `NEVER` among them, which put an `assert` in a conditional's
 arm), and the repository's `tests/sqlite` scripts by that shell against
 clang's build of the same.
+
+### Random functions against clang
+
+The record's `exrun.sh SEED COUNT COMPILER` writes `COUNT` functions with
+`exgen.py` (or `GEN=exgen2.py`, which adds bit-fields, a union, 128-bit
+integers, `long double`, records copied, function pointers, builtins and
+gotos; `exgen3.py`, records of every class of the ABI by value; `exgen4.py`,
+expressions under register pressure), builds them by clang with `-fwrapv` at `-O0`, at `-O2`
+and under its sanitizers, and by `COMPILER -c --tape -fwrapv`, and runs each
+function in a process of its own over eight inputs. A function on which
+clang's three builds disagree is set aside (the generator's own fault); the
+object must be the tape path's, or the script prints what the path left the
+unit for, which is how the generator is kept inside what the path takes.
+Nothing in a function depends on the order its operands are evaluated in.
+Run a few seeds after a change to the generator's values, registers or
+calls: its second form found the evictions `test-tape`'s case is for on its
+first seed, after every other check had passed.
 
 ## Measuring
 

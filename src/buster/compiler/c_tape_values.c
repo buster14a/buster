@@ -1064,10 +1064,15 @@ static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue*
     }
     else
     {
-        // rep movsb with rdi, rsi and rcx: whatever else holds them moves out first.
+        // rep movsb with rdi, rsi and rcx: whatever else holds them moves out first. Each is taken as it is evicted:
+        // the next eviction, or an operand's reload, would otherwise move a value into a register just freed, which
+        // the copy then overwrites.
         tape_cc_gp_evict(cc, TAPE_RDI);
+        tape_cc_gp_take(cc, TAPE_RDI);
         tape_cc_gp_evict(cc, TAPE_RSI);
+        tape_cc_gp_take(cc, TAPE_RSI);
         tape_cc_gp_evict(cc, TAPE_RCX);
+        tape_cc_gp_take(cc, TAPE_RCX);
         tape_cc_ready(cc, target);
         tape_cc_ready(cc, source);
         // The source first into r11: the target's lea may then overwrite a register the source used.
@@ -1077,6 +1082,7 @@ static __attribute__((noinline)) void tape_cc_copy_record(TapeCC* cc, TapeValue*
         tape_x_mov_ri(cc, TAPE_RCX, size, true);
         tape_x_byte(cc, 0xf3);
         tape_x_byte(cc, 0xa4);
+        cc->gp_free |= (1u << TAPE_RDI) | (1u << TAPE_RSI) | (1u << TAPE_RCX);
     }
 }
 
@@ -1098,14 +1104,18 @@ static void tape_cc_zero(TapeCC* cc, const TapeValue* target, uint32_t size)
     }
     else
     {
+        // rep stosb with rdi, rcx and rax, each taken as it is evicted (as tape_cc_copy_record's).
         tape_cc_gp_evict(cc, TAPE_RDI);
+        tape_cc_gp_take(cc, TAPE_RDI);
         tape_cc_gp_evict(cc, TAPE_RCX);
+        tape_cc_gp_take(cc, TAPE_RCX);
         tape_cc_gp_evict(cc, TAPE_RAX);
         tape_x_rm(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_RDI, target, 0);
         tape_x_rr(cc, 0x31, TAPE_RAX, TAPE_RAX);
         tape_x_mov_ri(cc, TAPE_RCX, size, true);
         tape_x_byte(cc, 0xf3);
         tape_x_byte(cc, 0xaa);
+        cc->gp_free |= (1u << TAPE_RDI) | (1u << TAPE_RCX);
     }
 }
 
@@ -2085,8 +2095,12 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
             const bool no_cross = tape_cc_wide_high_zero(a) && tape_cc_wide_high_zero(b);
             tape_cc_wide_to_memory(cc, a);
             tape_cc_wide_to_memory(cc, b);
+            // rax and rdx are the multiplication's, each taken as it is evicted: what the second eviction or an
+            // operand's reload moves must go to neither (a remainder waiting in rdx went to rax, free a moment before).
             tape_cc_gp_evict(cc, TAPE_RAX);
+            tape_cc_gp_take(cc, TAPE_RAX);
             tape_cc_gp_evict(cc, TAPE_RDX);
+            tape_cc_gp_take(cc, TAPE_RDX);
             tape_cc_ready(cc, a);
             tape_cc_ready(cc, b);
             TapeValue a_high = *a;
@@ -2109,6 +2123,7 @@ static __attribute__((noinline)) void tape_cc_binary_wide(TapeCC* cc, uint32_t t
             const int32_t slot = tape_cc_temp_slot(cc, 16, 16);
             tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RBP, slot);
             tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDX, TAPE_RBP, slot + 8);
+            cc->gp_free |= (1u << TAPE_RAX) | (1u << TAPE_RDX);
             *a = (TapeValue){ .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = slot };
         }
         else
