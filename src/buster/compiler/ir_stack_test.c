@@ -201,15 +201,18 @@ static void ir_stack_test_memory(IrLowerTestTally* tally)
 
 static void ir_stack_test_chain(IrLowerTestTally* tally, const IrFunction* function, uint64_t argument, uint64_t expected, Arena* scratch, Arena* execution)
 {
-    Arena storage[2] = { arena_reserve(8ull << 20), arena_reserve(8ull << 20) };
+    // Each pass's result goes after the earlier ones, which stay until the chain ends: a result may be its input or
+    // borrow its tables (LICM's, #2831, as threading's and if-conversion's do), so no earlier result is released while
+    // a later one is read.
+    Arena storage = arena_reserve(40ull << 20);
     for (uint32_t scalar = 0; scalar < 2; scalar += 1)
     {
         IrFunction current = *function;
-        bool ok = storage[0].base != 0 && storage[1].base != 0;
+        bool ok = storage.base != 0;
+        arena_pop_to(&storage, 0);
         for (uint32_t pass = 0; ok && pass < 5; pass += 1)
         {
-            Arena* output = &storage[pass % 2];
-            arena_pop_to(output, 0);
+            Arena* output = &storage;
             IrFunction next = { 0 };
             IrCheck check = { 0 };
             switch (pass)
@@ -259,8 +262,7 @@ static void ir_stack_test_chain(IrLowerTestTally* tally, const IrFunction* funct
             }
         }
     }
-    arena_release(&storage[0]);
-    arena_release(&storage[1]);
+    arena_release(&storage);
 }
 
 static const char ir_stack_test_loop[] =
