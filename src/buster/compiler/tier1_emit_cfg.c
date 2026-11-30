@@ -4030,6 +4030,41 @@ static void tier1_emit_cfg_x87_transfers(const Tier1SelectPlan* plan, Tier1EmitR
     arena_pop_to(scratch, mark);
 }
 
+// A join's call-save rows (#2610, tier1_emit_cfg_records): the owner every predecessor, all earlier in layout and so
+// emitted, leaves in each row, a vector of 16 lanes each compared lane by lane, unknown where two differ; every row
+// unknown where a predecessor comes later (a loop's back edge), whose exit isn't written yet. A row keeps only a value
+// not defined in the block: a phi of its own, or a definition a loop reaches again, is a new incarnation of its name,
+// which no row holds yet, and every path to a definition passes its block's entry. A value dead in the block may keep
+// its row: no register holds it again without that definition.
+static void tier1_emit_cfg_join_rows(const Tier1EmitResult* emitted, uint32_t b, const uint32_t* exit_rows, uint32_t* rows)
+{
+    const Tier1CfgInput* input = &emitted->cfg_input;
+    const __m512i unknown = _mm512_set1_epi32((int)BUSTER_IR_NONE);
+    const uint32_t first = input->predecessor_offsets[b];
+    const uint32_t past = input->predecessor_offsets[b + 1];
+    bool earlier = first < past;
+    for (uint32_t p = first; p < past; p += 1)
+    {
+        earlier = earlier && input->predecessors[p] < b;
+    }
+    __m512i meet = earlier ? _mm512_loadu_si512(exit_rows + (uint64_t)input->predecessors[first] * BUSTER_TIER1_EMIT_GENERAL_REGISTERS) : unknown;
+    for (uint32_t p = first + 1; earlier && p < past; p += 1)
+    {
+        const __m512i other = _mm512_loadu_si512(exit_rows + (uint64_t)input->predecessors[p] * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
+        meet = _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, other), meet);
+    }
+    _mm512_storeu_si512(rows, meet);
+    const uint32_t start = input->block_starts[b];
+    const uint32_t end = input->block_starts[b + 1];
+    for (uint32_t left = _mm512_cmpneq_epi32_mask(meet, unknown); left != 0; left &= left - 1)
+    {
+        const uint32_t reg = (uint32_t)__builtin_ctz(left);
+        const uint32_t v = emitted->node_values[rows[reg]];
+        const uint32_t defined = v != BUSTER_TIER1_CFG_NONE ? input->definitions[v] : start;
+        rows[reg] = v != BUSTER_TIER1_CFG_NONE && (defined < start || defined >= end) ? rows[reg] : BUSTER_IR_NONE;
+    }
+}
+
 static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted, uint32_t* error_node)
 {
     const IrFunction* function = plan->function;
@@ -4348,16 +4383,22 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         }
         const uint32_t first = b < added ? 0 : function->block_offsets[b - added];
         const uint32_t end = b < added ? 0 : function->block_offsets[b - added + 1];
-        // No load is owed at entry. Carry private call-save rows only from the sole predecessor already emitted.
-        // Joins and backward layout edges start unknown, so a loop cannot carry an earlier incarnation of a name.
-        // A carried-in name cannot be defined here: this block would then dominate its own sole predecessor.
-        // Edge moves use allocation slots, not call-save rows. With certify, publish these untrusted extra homes;
-        // each is proved from the predecessor's actual records, not from this carry heuristic (#1270).
+        // No load is owed at entry. Carry private call-save rows from the predecessors already emitted: the sole
+        // predecessor's (#1270), or at a join whose predecessors all come earlier in layout the owner every one leaves
+        // in each row (#2610, tier1_emit_cfg_join_rows). A block with a predecessor later in layout (a loop's back edge)
+        // starts unknown, so a loop cannot carry an earlier incarnation of a name. A carried-in name cannot be defined in
+        // a sole predecessor's successor: that block would then dominate its own predecessor; a join drops the rows of
+        // the values it defines. Edge moves use allocation slots, not call-save rows. With certify, publish these
+        // untrusted extra homes; each is proved from every predecessor's actual records, not from this carry.
         Tier1EmitSaves saves;
         tier1_emit_saves_reset(&saves);
         if (exit_rows != 0 && only < b)
         {
             memcpy(saves.rows, exit_rows + (uint64_t)only * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, sizeof(saves.rows));
+        }
+        else if (exit_rows != 0 && degree > 1)
+        {
+            tier1_emit_cfg_join_rows(emitted, b, exit_rows, saves.rows);
         }
         if (emitted->entry_rows != 0)
         {

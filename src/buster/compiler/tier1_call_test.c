@@ -589,9 +589,10 @@ static bool tier1_call_run_fixture(Tier1EmitTest* test, Tier1CallFixture* fixtur
 // - TIER1_CALL_CARRY: B is P's one successor and P is B's one predecessor, before it in layout. P's row still holds the
 //   fourth parameter, so B's call stores nothing. Its certificate proves both register and carried row (#1270).
 // - TIER1_CALL_CARRY_JOIN: P branches on the first result to B or to an empty block C that jumps to B, so B has two
-//   predecessors.
+//   predecessors, both before it, which leave the same row: B's call stores nothing either (#2610), and its
+//   certificate proves the row on both edges.
 // - TIER1_CALL_CARRY_LATER: the entry, with the first call, jumps to P, the last block, which jumps back to B, between
-//   them. B's one predecessor comes after it in layout.
+//   them. B's one predecessor comes after it in layout, unwritten where B is: B's call stores again.
 static bool tier1_call_carry_fixture(Tier1EmitTest* test, Tier1CallFixture* fixture, uint32_t carry)
 {
     const uint32_t count = carry == TIER1_CALL_CARRY ? 9 : carry == TIER1_CALL_CARRY_JOIN ? 12 : 10;
@@ -1284,15 +1285,15 @@ static void tier1_call_compile(Tier1EmitTest* test, const Tier1CallFixture* fixt
             {
                 // The values that live past both calls are stored at the first (some are, in their incoming caller-saved
                 // registers), and the second stores none of them where its code has the first's rows: the run's one
-                // block. In another block, the carry's, the second call stores again (#1116, #939). Each store is loaded
-                // back.
+                // block, a block whose predecessors all come first (#1270, #2610). Past a later predecessor the second
+                // call stores again (#1116, #939). Each store is loaded back.
                 const uint32_t first = tier1_call_record(&emitted, 0);
                 const uint32_t second = tier1_call_record(&emitted, 1);
                 const uint32_t before = tier1_emit_test_save_stores(&emitted, 0, first);
                 const uint32_t between = tier1_emit_test_save_stores(&emitted, first, second);
-                const bool carried = fixture->run || fixture->carry == TIER1_CALL_CARRY;
+                const bool carried = fixture->run || fixture->carry == TIER1_CALL_CARRY || fixture->carry == TIER1_CALL_CARRY_JOIN;
                 tier1_emit_test_expect(test, emitted.general && second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0),
-                                       "a call doesn't store again a row its block stored its value into, and stores in another block");
+                                       "a call doesn't store again a row every path into its block stored its value into, and stores past a later block");
                 if (test->failures < 20 && !(second < emitted.code.count && before != 0 && (carried ? between == 0 : between != 0)))
                 {
                     fprintf(stderr, "  run=%u carry=%u: stores before the first call %u, between the calls %u\n", fixture->run, fixture->carry, before, between);

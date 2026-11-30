@@ -1190,22 +1190,23 @@ chain, or a block of a CFG (`Tier1EmitSaves`).
   against their definitions on random rows. A row stays its owner's
   while that SSA value's bits don't change, and they change only where the
   value is defined again, an iteration later.
-- **Every CFG block starts with no rows.** A row that a block's one
-  predecessor stored would still hold its value where that predecessor comes
-  first in layout. But the code's certificate (#939,
-  `tier1_certificate_emitted.c`) proves each block from its entry facts, which
-  hold each value in one place, the allocation's, so it can't know the row's.
-  The first call of a block stores again what it saves. On Lua 5.4.8, carrying
-  rows into such blocks stored 3,163 values where this stores 4,253, in 255,363
-  bytes of `.text` against 260,821.
+- **A CFG block starts with the rows its predecessors leave** where they are
+  all written before it: a sole predecessor's (#1270), or at a join the owner
+  every one leaves in each row (#2610, "Call-save rows at joins" below). The
+  code's certificate (#939, `tier1_certificate_emitted.c`) takes each such row
+  as an extra entry fact of its value, which every incoming edge must prove
+  from the predecessor's records. Before #1270 every block started with none,
+  and its first call stored again what it saved: on Lua 5.4.8, carrying rows
+  stored 3,163 values where that stored 4,253, in 255,363 bytes of `.text`
+  against 260,821.
 
 `test-tier1-emit`'s call fixtures check this natively, against hostile helpers
 that poison every caller-saved register (`tier1_call_test.c`):
 
 - **A run of calls in one block**, where the second call stores none of the
-  values live past both, and **two blocks**: the second call stores them again
-  in a block whose one predecessor comes first, at a join and past a later
-  predecessor.
+  values live past both, and **two blocks**: the second call stores none of
+  them in a block whose one predecessor comes first, nor at a join whose two
+  predecessors come first, and stores them again past a later predecessor.
 - **Values live past a call** take the callee-saved registers the frame
   leaves. Six take all six, `rbp` among them, without a frame pointer. With
   one, five take exactly `rbx` and `r12` to `r15`, the frame pushing them and
@@ -1242,6 +1243,57 @@ An owed register's owner never changes while the load is owed: whatever would
 change it takes the value back first. So the emitter's view of where each value
 is stays the allocation's, which `tier1_cfg_verify` checks unchanged. The cost is a scan of each node's uses and transitions while some
 load is owed, scalar work bounded by the node's own uses.
+
+### Call-save rows at joins (#2610)
+
+#2553's places along dominators left `speedtest1`'s parameters in their
+incoming caller-saved registers past their definitions' blocks, as the
+preference allows (above): `yy_reduce`'s `yypParser`, `yyruleno` and
+`pParse` in `rdi`, `rsi` and `r9`, and `sqlite3VdbeExec`'s `p` in `rdi`
+through its interpreter loop, whose 77,634 calls stored it 4.07 M times and
+loaded it 4.43 M. Giving such a parameter a callee-saved register costs a move
+at every entry, and the callee-saved registers its intervals take from other
+values: every rule of that kind measured worse (#2553's record, #2610's
+experiments). What remained was where the saves go. A block whose
+predecessors were all written before it, each leaving a row holding the same
+value, stored it again at its first call wherever it had more than one.
+
+`tier1_emit_cfg_records` now starts such a join with the meet of its
+predecessors' exit rows, lane by lane (`tier1_emit_cfg_join_rows`), keeping
+only values the block doesn't define, so that no row carries an earlier
+incarnation of a name past its definition: every path to a definition passes
+its block's entry. A dead value's row is harmless, since no register holds it
+again without that definition. A block with a predecessor later in layout
+still starts unknown.
+
+By callgrind, `speedtest1`'s `--size 5` mix and Lua 5.4.8's five scripts at
+baseline x86-64 (#1189's tagging; [the
+record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-call-rows-2610-2026-11-29)),
+against main `c1a22346`: `speedtest1` runs 2.75 M fewer instructions, all of
+them call-save stores, and Lua's tables, strings and closures 0.61 M, 1.04 M
+and 2.13 M fewer; no function runs more. `--tier1 -c sqlite3.c` takes 0.05%
+fewer user instructions on the 9700X, its records fewer.
+
+Carrying the rows around loops measured more and cost more. A fixed point of
+the rows over every block, from each block's calls (which leave the rows of
+the caller-saved registers whose fragments cover their definition phase
+holding those fragments' values) and fixed registers' sequences, took
+`speedtest1` 13.04 M fewer instructions (0.58%) and Lua's strings 5.77 M,
+with saves moved to loops' entering edges where every way out of the header
+passes a saving call. But on the 9700X `speedtest1`'s cycles didn't move
+beyond layout (median 1.0009 over four paddings), and the solution cost the
+`--tier1` compile of `sqlite3.c` 0.37% more user instructions and 0.47% more
+cycles: about 30 M instructions over its 566 functions with a call on a
+cycle, a pass over their intervals and a worklist over their blocks. Moving
+saves into every loop's entering edges saved more (`speedtest1` 3.35 M, Lua's
+closures 5.0 M) and cost loops that often leave before calling (Lua's tables
+0.36 M); the counts that would decide are frequencies Tier 1 doesn't have.
+
+`yy_reduce`'s saves and loads go from 3.92 M to 3.85 M. Its parameters are
+live across calls in the switch's cases on about 40% of its 1.23 M calls (20%
+for `pParse`); one store and one load per such path would be about 2.4 M, and
+a callee-saved register costs 1.23 M moves a parameter before the registers
+it takes from other values, all six already pushed.
 
 ### Recipes give way to hinted values (#2618)
 
