@@ -2451,7 +2451,9 @@ static uint32_t parse_test_deep_bracket_clamps(void)
     ParseBracketBlock blocks[4];
     memset(kinds, PARSE_KIND_END, sizeof(kinds));
     memset(stack, 0xff, sizeof(stack));
-    memset(kinds + 45, PARSE_KIND_L_PAREN, 19);
+    // An unmatched closer in the preceding shallow packet can leave an opener in the padding.
+    kinds[43] = PARSE_KIND_R_PAREN;
+    memset(kinds + 44, PARSE_KIND_L_PAREN, 20);
     memset(kinds + 64, PARSE_KIND_R_PAREN, 22);
     memset(kinds + 86, PARSE_KIND_L_PAREN, 3);
     kinds[89] = PARSE_KIND_R_PAREN;
