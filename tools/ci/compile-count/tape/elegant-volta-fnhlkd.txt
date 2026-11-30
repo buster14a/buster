@@ -1,0 +1,1 @@
++0.76 #3820, step 1's first strictness checks: each conversion, condition, expression statement and binary operator tests one expression without a branch inside (a constant's range, the operands' shapes, the effects); #3817 holds step 1's stated moves to zero or less, so later step 1 changes pay this back

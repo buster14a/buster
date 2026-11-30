@@ -423,7 +423,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 701 --tape-floor 498 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 377 --tape-floor 486 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -434,8 +434,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 701 and 498 (681 differed on `main` `c4b00fb24`: the ceiling has 20 of room for fixtures
-  other changes add) and c-testsuite's programs at 14 and 199. A change of the path may lower the ceiling and raise
+  files") holds `tests/` at 377 and 486 (357 differed after step 1's first checks, the strictness below: the ceiling
+  has 20 of room for fixtures other changes add) and c-testsuite's programs at 8 and 198. A change of the path may lower
+  the ceiling and raise
   the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
@@ -444,3 +445,32 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
 - **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
   compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
+
+## Strictness (#3820)
+
+#3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
+is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
+reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
+is one test where the code is hot, without a branch inside, and a cold function where it isn't:
+
+- **Constants**: a shift's count and a left shift's overflow, a division by zero and a signed overflow, where the
+  operation is evaluated (`tape_cc_evaluated`: not in sizeof, a `_Generic`'s unselected association, an operand a
+  constant skips, or a statement no path reaches), as clang's run-time diagnostics are quiet there.
+- **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
+  `warn_unused_result` call's discarded value (`TapeCC.last`'s effects); control reaching the end of a function with
+  a result (`-Wreturn-type`, from the statements' reachability).
+- **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
+  doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
+  initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+- **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
+  member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
+  parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
+  on anything but a pointer to an object, `main`'s parameters, and `#pragma STDC FP_CONTRACT`.
+- **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
+  condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
+  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
+
+Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
+that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
+forward enum declarations, multiversioned functions, and the expressions whose macro origin or volatile reads the
+path doesn't keep.
