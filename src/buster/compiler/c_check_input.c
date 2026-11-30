@@ -14336,7 +14336,8 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                                               CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
             const uint32_t before = reader->output->report_count;
             check_input_redeclaration_report(reader, token, previous, judged, repeatable, parameter_conflict, true, message);
-            if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION)
+            if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION &&
+                check_sparse_present(reader->output->body_declarations))
             {
                 reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
             }
@@ -14483,7 +14484,8 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                 const CheckInputMessage message = kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind && compatible == TYPE_ANSWER_NO && !library_redeclaration ?
                                                   CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
                 check_input_redeclaration_report(reader, token, previous, judged, true, parameter_conflict, !thread_local_checked && !thread_local_alone, message);
-                if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION && (mismatch || redefined))
+                if (reader->output->report_count == before + 1 && kind == C_BINDING_FUNCTION && (mismatch || redefined) &&
+                    check_sparse_present(reader->output->body_declarations))
                 {
                     reader->output->reports[before].keeps_body = check_sparse_get(reader->output->body_declarations, point) == token;
                 }
