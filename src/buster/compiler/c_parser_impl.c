@@ -8970,26 +8970,64 @@ BUSTER_INLINE __m512i parse_prefix_sum8(__m512i x)
 }
 
 
-// One block of K1 a token at a time, for a block whose enclosing openers reach further back than the vector path's 16 depths. Out
-// of line, so that this rare path leaves the block loop's code alone. Returns false if a closer has no opener.
-__attribute__((noinline)) static bool parse_brackets_block_scalar(const uint8_t* codes, const int8_t* deltas, uint32_t begin, uint32_t end, uint64_t* clamps, uint32_t* enclosing,
-                                        uint32_t* open_stack, int64_t* depth)
+// A block can reach 64 entries below its starting depth. Padding permits the wide loads. Explicitly select no
+// outside opener at or below depth zero, since an earlier malformed packet may have written into the padding.
+// After a clamp, any lane above zero has an opener in this block. Count new minima below the floor for K2 and
+// for the stack writes: all clamps precede the first opener that survives the block.
+__attribute__((cold, noinline)) static bool parse_brackets_deep(__m512i before, __m512i after, __m512i previous, __mmask64 found,
+                                                        uint32_t begin, uint32_t live, ParseBracketBlock* view, uint32_t* enclosing,
+                                                        uint32_t* open_stack, int64_t* depth)
 {
-    bool balanced = true;
-    for (uint32_t i = begin; i < end; i += 1)
+    const __m512i zero = _mm512_setzero_si512();
+    const __mmask64 active = _bzhi_u64(UINT64_MAX, live);
+    const int64_t base = *depth;
+    const __m512i floor = _mm512_set1_epi8((char)-(base < 64 ? base : 64));
+    if (_mm512_mask_cmplt_epi8_mask(active, after, floor) != 0)
     {
-        const int8_t delta = deltas[codes[i]];
-        enclosing[i] = *depth > 0 ? open_stack[*depth - 1] : BUSTER_PARSE_NONE;
-        if (delta > 0)
+        __m512i minimum = _mm512_min_epi8(before, zero);
+        for (uint32_t k = 0; k < 6; k += 1)
         {
-            open_stack[*depth] = i;
+            minimum = _mm512_min_epi8(minimum, parse_up8(minimum, k, zero));
         }
-        *depth += delta;
-        balanced &= *depth >= 0;
-        *clamps |= (uint64_t)(*depth < 0) << (i - begin);
-        *depth = *depth < 0 ? 0 : *depth;
+        view->clamps = _mm512_mask_cmplt_epi8_mask(active, after, floor) & _mm512_cmplt_epi8_mask(after, minimum);
     }
-    return balanced;
+    const int32_t clamped = __builtin_popcountll(view->clamps);
+    const __m512i first = _mm512_set1_epi32((int)begin);
+    const __m512i none = _mm512_set1_epi32((int)BUSTER_PARSE_NONE);
+    const __mmask64 above_floor = _mm512_cmpgt_epi8_mask(before, floor);
+    const __m512i bottom0 = _mm512_loadu_si512(open_stack + base - 64);
+    const __m512i bottom1 = _mm512_loadu_si512(open_stack + base - 48);
+    const __m512i top0 = _mm512_loadu_si512(open_stack + base - 32);
+    const __m512i top1 = _mm512_loadu_si512(open_stack + base - 16);
+    uint32_t* pushed = open_stack + base;
+    if (view->open != 0)
+    {
+        const uint32_t earliest = (uint32_t)__builtin_ctzll(view->open);
+        const __m128i byte = _mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_set1_epi8((char)earliest), before));
+        pushed += (int8_t)_mm_cvtsi128_si32(byte) + clamped;
+    }
+    for (uint32_t q = 0; 16 * q < live; q += 1)
+    {
+        const uint32_t lane = 16 * q;
+        const __m128i offsets = q == 0 ? _mm512_castsi512_si128(before) : q == 1 ? _mm512_extracti32x4_epi32(before, 1) :
+                                q == 2 ? _mm512_extracti32x4_epi32(before, 2) : _mm512_extracti32x4_epi32(before, 3);
+        const __m128i local = q == 0 ? _mm512_castsi512_si128(previous) : q == 1 ? _mm512_extracti32x4_epi32(previous, 1) :
+                              q == 2 ? _mm512_extracti32x4_epi32(previous, 2) : _mm512_extracti32x4_epi32(previous, 3);
+        const __m512i index = _mm512_add_epi32(_mm512_cvtepi8_epi32(offsets), _mm512_set1_epi32(63));
+        const __mmask16 top = _mm512_cmpge_epi32_mask(index, _mm512_set1_epi32(32));
+        const __m512i bottom = _mm512_permutex2var_epi32(bottom0, index, bottom1);
+        const __m512i parent = _mm512_mask_mov_epi32(bottom, top, _mm512_permutex2var_epi32(top0, index, top1));
+        const __m512i outside = _mm512_mask_mov_epi32(none, (__mmask16)(above_floor >> lane), parent);
+        const __m512i result = _mm512_mask_add_epi32(outside, (__mmask16)(found >> lane), first, _mm512_cvtepu8_epi32(local));
+        _mm512_mask_storeu_epi32(enclosing + begin + lane, (__mmask16)(active >> lane), result);
+        const __mmask16 open = (__mmask16)(view->open >> lane);
+        const __m512i positions = _mm512_add_epi32(_mm512_set1_epi32((int)(begin + lane)), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+        _mm512_mask_compressstoreu_epi32(pushed, open, positions);
+        pushed += __builtin_popcount(open);
+    }
+    const __m128i last = _mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_set1_epi8((char)(live - 1)), after));
+    *depth = base + (int8_t)_mm_cvtsi128_si32(last) + clamped;
+    return view->clamps == 0;
 }
 
 // K1 in AVX-512, 64 tokens a block in byte lanes. The depth is a prefix sum of the deltas; a token's enclosing opener is
@@ -9038,9 +9076,9 @@ static bool parse_brackets_avx512(const uint8_t* codes, const int8_t* deltas, ui
         // Tokens whose opener is before the block are at or below its starting depth; at most 15 depths below it the
         // vector path handles them.
         const __mmask64 deep = _mm512_mask_cmplt_epi8_mask(~found & live_mask, before, _mm512_set1_epi8(-15));
-        if (deep != 0)
+        if (BUSTER_UNLIKELY(deep != 0))
         {
-            balanced &= parse_brackets_block_scalar(codes, deltas, block, block + live, &view->clamps, enclosing, open_stack, &base);
+            balanced &= parse_brackets_deep(before, after, p, found, block, live, view, enclosing, open_stack, &base);
         }
         else
         {
