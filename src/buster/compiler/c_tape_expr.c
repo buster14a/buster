@@ -2657,7 +2657,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
         case TAPE_VALUE_NONE:
             if (ident == cc->id_func || ident == cc->id_function || ident == cc->id_pretty_function)
             {
-                // The function's name, a string literal of its own (clang's __PRETTY_FUNCTION__ in C is the same).
+                // The function's name, a string literal of its own. (__PRETTY_FUNCTION__ too, as GCC spells it in C:
+                // clang's spells the function's type with it, `long f(int)`, which only an assertion's message shows.)
                 if (cc->scope_depth == 0)
                 {
                     tape_cc_bail(cc, "__func__ outside a function");
@@ -2670,8 +2671,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
             else
             {
                 tape_cc_bail(cc, "a name that isn't declared");
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
             }
-            *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
             break;
         default:
             tape_cc_bail(cc, "a type's name where an expression is expected");
