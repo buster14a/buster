@@ -466,7 +466,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_MODE      0x0020u // a mode attribute: fine only on a type the path refuses anyway
 #define BUSTER_TAPE_ATTR_FALLTHROUGH 0x0040u
 #define BUSTER_TAPE_ATTR_NODEBUG   0x0080u // a static function's body waits for its first use (tape_cc_defer)
-#define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"): the object is placed as a const one is
+#define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"), which places nothing otherwise (tape_cc_attributes)
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
@@ -725,7 +725,9 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         }
                         else if (action == TAPE_ATTRIBUTE_SECTION)
                         {
-                            // A section by name: ".rodata" alone, which places an object as a const one is.
+                            // A section by name: ".rodata" alone, which changes nothing the path places: clang makes
+                            // the section writable for an object that isn't const (the RAD Debugger's read_only nil
+                            // objects are written), and a const one is read-only anyway.
                             cc->pos += arguments;
                             if (!arguments || tape_cc_peek(cc, 0) != TAPE_STRING)
                             {

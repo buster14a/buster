@@ -2373,7 +2373,7 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .sym = sym });
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
-                tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type) || ((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0, initialized, wanted_align);
+                tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
             }
         }
@@ -2396,7 +2396,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                         const bool tentative_again = !initialized && (cc->compiled->syms[sym].flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) != 0;
                         if (!tentative_again)
                         {
-                            tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type) || ((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0, initialized, wanted_align);
+                            tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
                         }
                         cc->bindings[name].type = cc->compiled->syms[sym].type;
                     }
