@@ -448,6 +448,11 @@ full_jobs()
     printf '{"name":"Auxiliary (selfhost.yml) / Self-host bootstrap and probe equivalence (native) / Vector row verdict (bootstrap)","status":"completed","conclusion":"%s"},' "$( [ "$odd" = selfhost-failed ] && echo failure || echo success )"
     printf '{"name":"Build and execute on Ryzen 7 9700X","status":"in_progress","conclusion":null}]}\n'
 }
+coverage_jobs()
+{
+    jq --argjson run "$1" '.total_count = (.jobs | length) |
+        .jobs |= (to_entries | map(.value + {id: (.key + 1), run_id: $run}))'
+}
 coverage_case()
 {
     local run=$1 expected=$2 status=0
@@ -457,7 +462,7 @@ coverage_case()
     AUXILIARY=${3-,selfhost,} GITHUB_RUN_ID=$run NIGHTLY_SLEEP=0 NIGHTLY_COVERAGE_TRIES=2 bash tools/ci/nightly.sh coverage "$work/coverage-$run" > "$work/coverage.log" 2>&1 || status=$?
     [ "$status" -eq "$expected" ] || { cat "$work/coverage.log" >&2; fail "coverage of run $run: expected $expected, got $status"; }
 }
-full_jobs > "$fixtures/jobs-9100.json"
+full_jobs | coverage_jobs 9100 > "$fixtures/jobs-9100.json"
 coverage_case 9100 0
 expect_line "$work/coverage.log" $'coverage\tcomplete' 'a full candidate'"'"'s coverage is complete'
 expect_line "$work/coverage.log" $'native\tnone\tok' 'the native plain row, by its verdict'
@@ -469,7 +474,7 @@ expect_match "$GITHUB_STEP_SUMMARY" 'Merge-queue coverage' 'and the summary says
 test "$(grep -c 'actions/runs/9100/jobs' "$fixtures/calls.log")" -eq 1 || fail 'a complete set is read once'
 # Each way a candidate's coverage falls short fails it, after asking again.
 for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'selfhost-failed:'; do
-    full_jobs "${odd%%:*}" "${odd#*:}" > "$fixtures/jobs-9101.json"
+    full_jobs "${odd%%:*}" "${odd#*:}" | coverage_jobs 9101 > "$fixtures/jobs-9101.json"
     coverage_case 9101 1
     expect_line "$work/coverage.log" $'coverage\tincomplete' "a candidate with $odd is incomplete"
     expect_match "$work/coverage.log" '::error title=Merge-queue coverage' 'and says so'
@@ -477,7 +482,7 @@ for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'selfho
 done
 # The selector's auxiliary list against the jobs: one it names that ran nothing, one that ran though it doesn't name it,
 # and no list at all (the selector didn't run).
-full_jobs > "$fixtures/jobs-9101.json"
+full_jobs | coverage_jobs 9101 > "$fixtures/jobs-9101.json"
 coverage_case 9101 1 ,build,selfhost,
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\tmissing\t0' 'a called auxiliary workflow that ran nothing'
 coverage_case 9101 1 ,
@@ -485,18 +490,65 @@ expect_line "$work/coverage.log" $'auxiliary\tselfhost\tnot called\tran although
 coverage_case 9101 1 ''
 expect_line "$work/coverage.log" $'auxiliary\t\tnot the selector\'s list' 'no selector list'
 # A shard beyond the row's count, or a row whose shards disagree.
-full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (native, none, O3) \/ Vector row verdict (Clang 24, none, O3)","status":"completed","conclusion":"success"},&/' > "$fixtures/jobs-9101.json"
+full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (native, none, O3) \/ Vector row verdict (Clang 24, none, O3)","status":"completed","conclusion":"success"},&/' | coverage_jobs 9101 > "$fixtures/jobs-9101.json"
 coverage_case 9101 1
 expect_line "$work/coverage.log" $'native\tnone\tmore than one verdict' 'two native verdicts are no coverage'
 # A run without the x86-64 rows (#2924) and an x86-64 shard that fails beside it: no row of the contract, no gap.
-full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (x86-64, none, O3) \/ Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)","status":"completed","conclusion":"failure"},&/' > "$fixtures/jobs-9103.json"
+full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (x86-64, none, O3) \/ Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)","status":"completed","conclusion":"failure"},&/' | coverage_jobs 9103 > "$fixtures/jobs-9103.json"
 coverage_case 9103 0
 expect_line "$work/coverage.log" $'coverage\tcomplete' 'a retired x86-64 row counts for nothing'
 # A failed API call, then the full set: the second read passes it.
-full_jobs > "$fixtures/jobs-9102.json"
+full_jobs | coverage_jobs 9102 > "$fixtures/jobs-9102.json"
 touch "$fixtures/jobs-9102.json.1.fail"
 coverage_case 9102 0
 test "$(grep -c 'actions/runs/9102/jobs' "$fixtures/calls.log")" -eq 2 || fail 'a failed read is asked for again'
+
+# The paginated response's total and identities must agree before it emits any facts. Every page repeats the total;
+# jobs are split across pages, not separate lists that can each qualify on their own.
+full_jobs | coverage_jobs 9104 > "$work/coverage-valid.json"
+jq -c 'range(0; .total_count; 8) as $first | .jobs = .jobs[$first:$first + 8]' "$work/coverage-valid.json" > "$fixtures/jobs-9104.json"
+coverage_case 9104 0
+expect_line "$work/coverage.log" $'coverage\tcomplete' 'a complete two-page response qualifies'
+test "$(wc -l < "$work/coverage-9104/coverage-facts.tsv")" -eq "$(jq -r .total_count "$work/coverage-valid.json")" || fail 'every page reaches the predicate'
+for mutation in \
+    'del(.total_count)' \
+    '.total_count |= tostring' \
+    '.total_count = -1' \
+    '.total_count += 0.5' \
+    '.total_count = 65537' \
+    'del(.jobs)' \
+    '.jobs = {}' \
+    '.jobs[0].run_id = 42' \
+    '.jobs[0].id = .jobs[1].id' \
+    '.jobs[0].id |= tostring' \
+    '.jobs[0].name = 1' \
+    '.jobs[0].status = null' \
+    '.jobs[0].conclusion = false' \
+    '., {total_count: .total_count}' \
+    '(.jobs = .jobs[:8]), (.jobs = .jobs[8:] | .total_count += 1)'; do
+    jq -c "$mutation" "$work/coverage-valid.json" > "$fixtures/jobs-9104.json"
+    coverage_case 9104 1
+    test ! -s "$work/coverage-9104/coverage-facts.tsv" || fail "malformed pages emitted facts: $mutation"
+    expect_match "$work/coverage.log" '(malformed|incomplete or inconsistent) coverage job pages' "malformed pages rejected: $mutation"
+done
+: > "$fixtures/jobs-9104.json"
+coverage_case 9104 1
+test ! -s "$work/coverage-9104/coverage-facts.tsv" || fail 'an empty page stream emitted facts'
+
+# Removing the failed independent build.sh locale job used to pass: the drawn regressions verdict and every other
+# required verdict survive. Its declared count now exposes the missing job, and no partial facts can qualify.
+full_jobs | jq '.jobs += [
+    {name: "Auxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)", status: "completed", conclusion: "success"},
+    {name: "Auxiliary (build.yml) / build.sh\u0027s now() under decimal points other than a period", status: "completed", conclusion: "failure"}]' |
+    coverage_jobs 9105 > "$work/coverage-failed.json"
+cp "$work/coverage-failed.json" "$fixtures/jobs-9105.json"
+coverage_case 9105 1 ,build,selfhost,
+expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\ta job did not succeed\t2' 'the complete listing exposes the failed auxiliary job'
+jq '.jobs |= .[:-1]' "$work/coverage-failed.json" > "$fixtures/jobs-9105.json"
+coverage_case 9105 1 ,build,selfhost,
+expect_match "$work/coverage.log" 'incomplete or inconsistent coverage job pages' 'the omitted failed job cannot pass as a complete candidate'
+test ! -s "$work/coverage-9105/coverage-facts.tsv" || fail 'a truncated listing emitted qualifying facts'
+test "$(grep -c 'actions/runs/9105/jobs' "$fixtures/calls.log")" -eq 2 || fail 'an inconsistent listing is asked for again'
 
 # --- The stale job: invalidated merge-queue candidates' runs (#1430) ---
 

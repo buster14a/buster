@@ -32,7 +32,7 @@ on:
         required: false
         default: ''
       compare-sqlite:
-        description: Compare the frozen sqlite3.c object against the checker PR's base
+        description: Compare the frozen sqlite3.c object against the tested PR or merge-queue candidate's first parent
         type: boolean
         default: false
       sqlite-stable:
@@ -286,12 +286,12 @@ jobs:
 
       # Build the tested merge's first parent on plain shard 2 while shard 1 builds the merge.
       # The event's base SHA can lag behind the base GitHub used to create the merge commit.
-      - name: Build the checker PR base for the SQLite object comparison
-        if: inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2'
+      - name: Build the tested merge's base for the SQLite object comparison
+        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'
         run: |
           if ! base="$(git rev-parse --verify 'HEAD^1^{commit}')" ||
              ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then
-            printf '%s\n' '::error::The SQLite comparison needs both parents of the checked-out pull request merge.'
+            printf '%s\n' '::error::The SQLite comparison needs both parents of the checked-out merge.'
             exit 1
           fi
           printf 'SQLite comparison base %s (first parent of %s)\n' "$base" "$(git rev-parse HEAD)"
@@ -373,8 +373,8 @@ jobs:
           DIGEST: ${{ steps.product.outputs.digest }}
         run: bash tools/ci/hosted-product.sh install "$RUNNER_TEMP/vector-product-download" "$DIGEST"
 
-      - name: Compare the checker PR's frozen sqlite3.c object against its base
-        if: inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2'
+      - name: Compare the tested merge's frozen sqlite3.c object against its base
+        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'
         env:
           SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}
         run: |

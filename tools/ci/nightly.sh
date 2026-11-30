@@ -255,7 +255,26 @@ coverage()
     local run=${GITHUB_RUN_ID:?} tries=${NIGHTLY_COVERAGE_TRIES:-3} try verdict=1
     for (( try = 1; try <= tries; try += 1 )); do
         : > "$work/coverage.tsv"
-        if fetch_jobs "$run" > "$work/coverage-facts.tsv" && "$tool" coverage --run "$run" --auxiliary "${AUXILIARY:-}" < "$work/coverage-facts.tsv" > "$work/coverage.tsv"; then
+        : > "$work/coverage-facts.tsv"
+        # A partial page stream can retain every drawn verdict but omit a failed independent auxiliary job. Check
+        # the complete API envelope and identities before dropping them to C facts; 65536 is nightly.c's job bound.
+        if "$gh" api --paginate "repos/$repository/actions/runs/$run/jobs?per_page=100&filter=latest" > "$work/coverage-jobs.json" &&
+            jq -e -s --argjson run "$run" '
+                def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
+                def id: whole(9007199254740991) and . > 0;
+                if length > 0 and all(.[];
+                    type == "object" and (.total_count | whole(65536)) and (.jobs | type == "array") and
+                    all(.jobs[]; type == "object" and (.id | id) and .run_id == $run and
+                        (.name | type == "string") and (.status | type == "string") and
+                        (.conclusion == null or (.conclusion | type == "string")))) then
+                    .[0].total_count as $expected | [.[].jobs[]] as $jobs |
+                    if all(.[]; .total_count == $expected) and ($jobs | length) == $expected and
+                        ($jobs | map(.id) | unique | length) == $expected then true
+                    else error("incomplete or inconsistent coverage job pages") end
+                else error("malformed coverage job pages") end
+            ' "$work/coverage-jobs.json" > /dev/null &&
+            jobs_facts "$run" < "$work/coverage-jobs.json" > "$work/coverage-facts.tsv" &&
+            "$tool" coverage --run "$run" --auxiliary "${AUXILIARY:-}" < "$work/coverage-facts.tsv" > "$work/coverage.tsv"; then
             verdict=0
             break
         fi
