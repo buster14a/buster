@@ -998,6 +998,48 @@ The fix is one line (every value leaves its registers before the branch, by the 
 - Of the RAD Debugger's five units the fix changes that one function (its jump back lands after the spill now; the
   size is the same); musl's, Lua's and SQLite's objects and the corpus's are byte for byte the ones before.
 
+### Random functions against clang, and fixed registers evicted in a row
+
+Lua's suite found a fault no other check had, so a second kind of check followed it: functions of random
+expressions and statements, compiled by the path and by clang (the record's `exgen.py` to `exgen4.py` and
+`exrun.sh`). Every function has the same locals (integers of each width and sign, a `double`, a `float`, a
+record and a pointer to it, a pointer into an array) and a few statements over them, and returns a checksum of all
+of them. Nothing in one depends on the order its operands are evaluated in (one assignment a statement; calls that
+add to one counter and return what their arguments give), signed arithmetic wraps on both sides (`-fwrapv`), and
+clang must agree with itself at `-O0`, at `-O2` and under its sanitizers before the path's result counts. The
+second form adds bit-fields, a union, 128-bit integers, `long double`, records copied, function pointers,
+builtins and gotos; the third, records of every class of the ABI passed and returned by value (in registers, on
+the stack once the registers are spent, between other arguments), `long double` arguments, variadic doubles,
+strings, packed and aligned records, and loops left early; the fourth puts an inner expression to the right of
+three to eleven operators whose left operands wait in registers while it is computed (general registers, vector
+registers, or both by turns), which is the condition both of the faults below needed.
+
+2,400 functions of the first form agreed with clang. The second form's first seed had one that did not:
+`(x % d) + (long)(big * 3)`, a remainder added to a 128-bit product, read 1800 where clang reads 902.
+
+`tape_cc_gp_evict` moves whatever holds a register to another free one. Three routines evicted two or three
+registers in a row without taking the ones already evicted, so a later eviction could move its value into a
+register evicted a moment before, which the routine then overwrote:
+
+- **a 128-bit multiplication** (`rax`, then `rdx`): the remainder waited in `rdx` with `rax` free, was moved to
+  `rax`, and the multiplication loaded its operand there;
+- **a record copy of more than 64 bytes** (`rdi`, `rsi`, `rcx`), with six values waiting in registers;
+- **a clear of more than 128 bytes** (`rdi`, `rcx`, `rax`), with four:
+  `h5(x + 1, x + 2, x + 3, x + 4, ((struct Big){ .a = y }).a)` passed a wrong first argument.
+
+Each register is taken as it is evicted now and given back after the operation, so that neither the next eviction
+nor an operand's reload lands in it. What checks it:
+
+- `test-tape`'s program: twelve shapes of the three, each an initializer of its own so that what waits in
+  registers is its own operands alone, three of them with an operand's own address in a register the routine
+  evicts. Of ten faults planted, the seven that leave a register untaken fail it; the three that only keep a
+  register from the allocator until the statement ends change no result.
+- The random functions: 6,000 of the second form, 2,600 of the third and 2,600 of the fourth agree with clang with
+  the fix. Before it 8 of the second form's 6,000 did not, and 3 of the fourth's first 200.
+- The corpus's objects, musl's, Lua's, SQLite's (with its assertions too) and the RAD Debugger's are byte for byte
+  the ones before: none had the shapes. Lua's suite passes in both modes, and the 516 statement-expression shapes
+  agree with clang.
+
 ## What is left to take out
 
 In the order of what the measurements above say each is worth; cycles of a compile on the 9700X at the generator's
