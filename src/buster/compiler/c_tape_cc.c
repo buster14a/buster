@@ -298,6 +298,13 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
 // The top value stored into the sub-object of `type` at `offset` of the target, and popped.
 static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
 {
+    const TapeValue* const value = target->is_static ? constant : cc->vtop;
+    if (__builtin_expect(tape_cc_conversion_suspect(value, tape_cc_class(cc, value->type), tape_cc_class(cc, type)), 0))
+    {
+        // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
+        // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
+        tape_cc_conversion_check(cc, value, type, (cc->last & BUSTER_TAPE_LAST_SIGN_BITS) != 0, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
+    }
     if (!target->is_static)
     {
         TapeValue place = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = target->base + (int32_t)offset };
@@ -825,6 +832,12 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // A table's entry, most of them: an integer constant for an integer, written as it is read.
                         const bool negative = token == TAPE_MINUS;
                         const int64_t value = negative ? -(int64_t)cc->data[cc->pos + 1u] : (int64_t)cc->data[cc->pos];
+                        if (__builtin_expect((uint64_t)value + 128u >= 256u, 0))
+                        {
+                            // An int that may not fit the element (#3820).
+                            const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
+                            tape_cc_conversion_check(cc, &literal, sub_type, negative, BUSTER_TAPE_GATE_NONE);
+                        }
                         const uint32_t size = tape_class_sizes[sub_class];
                         const int64_t stored = sub_class == TAPE_CLASS_BOOL ? value != 0 : value;
                         uint8_t* const bytes = tape_cc_static_bytes(cc, target, sub_offset + size);
@@ -2867,6 +2880,10 @@ static void tape_cc_return(TapeCC* cc)
         if (__builtin_expect(result_class == TAPE_CLASS_VOID && from != TAPE_CLASS_VOID, 0))
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
+        }
+        if (__builtin_expect(tape_cc_conversion_suspect(v, from, result_class), 0))
+        {
+            tape_cc_conversion_check(cc, v, result_type, false, BUSTER_TAPE_GATE_EVALUATED);
         }
         if (__builtin_expect(from >= TAPE_CLASS_F80, 0) && ((tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP)) || (from == TAPE_CLASS_F80 && tape_class_in(result_class, BUSTER_TAPE_CLASSES_ARITHMETIC))))
         {

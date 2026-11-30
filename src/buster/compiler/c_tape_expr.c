@@ -35,6 +35,7 @@
 #define BUSTER_TAPE_OP_GENERIC_CONTROL 0x20u // _Generic's frame while its controlling expression is read
 #define BUSTER_TAPE_OP_GENERIC_DEAD 0x40u    // ... while an association that isn't the chosen one is read
 #define BUSTER_TAPE_OP_HIGH_ARM 0x80u  // a conditional's constant first arm whose upper 32 bits aren't zero (a negative one)
+#define BUSTER_TAPE_OP_COMMA 0x01u     // a parenthesis's frame or an expression's bottom: a comma operator at its level (#3820)
 
 typedef enum TapeBuiltin
 {
@@ -350,8 +351,9 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
     cc->vtop = place;
 }
 
-// place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place. An effect (#3820).
-static void tape_cc_assign(TapeCC* cc, uint32_t token)
+// place = value. The place is vtop[-1], the value vtop[0]; the result replaces the place. An effect (#3820). `before`
+// is what made the value (TapeCC.last), for its conversion's check.
+static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before)
 {
     cc->last = BUSTER_TAPE_LAST_EFFECT;
     if (token != TAPE_ASSIGN)
@@ -362,9 +364,14 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token)
     {
         TapeValue* const place = cc->vtop - 1;
         TapeValue* const value = cc->vtop;
-        const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(tape_cc_class(cc, place->type), BUSTER_TAPE_CLASSES_GP) &&
-                              tape_class_in(tape_cc_class(cc, value->type), BUSTER_TAPE_CLASSES_INTEGER);
+        const uint32_t to = tape_cc_class(cc, place->type);
+        const uint32_t from = tape_cc_class(cc, value->type);
+        const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
         const int64_t imm = value->imm;
+        if (__builtin_expect(tape_cc_conversion_suspect(value, from, to), 0))
+        {
+            tape_cc_conversion_check(cc, value, place->type, (before & BUSTER_TAPE_LAST_SIGN_BITS) != 0, BUSTER_TAPE_GATE_EVALUATED);
+        }
         tape_cc_store(cc, place, value);
         if (constant)
         {
@@ -625,6 +632,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             TapeValue* const v = args + i;
             const uint32_t from = tape_cc_decay(cc, v);
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
+            if (__builtin_expect(i < param_count && tape_cc_conversion_suspect(v, from, to), 0))
+            {
+                tape_cc_conversion_check(cc, v, params[i], false, BUSTER_TAPE_GATE_EVALUATED);
+            }
             simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
             to_classes[i] = (uint8_t)tape_class_promote(to);
@@ -736,6 +747,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             to_type = BUSTER_TAPE_T_DOUBLE;
         }
         uint32_t to = tape_cc_class(cc, to_type);
+        if (__builtin_expect(i < param_count && tape_cc_conversion_suspect(v, from, to), 0))
+        {
+            tape_cc_conversion_check(cc, v, to_type, false, BUSTER_TAPE_GATE_EVALUATED);
+        }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
             tape_cc_flags_to_reg(cc, v);
@@ -2073,6 +2088,21 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
 }
 
 // The top operator applied to the values on top.
+// Whether a comma operator's value encloses the operator just reduced: a comma at the level of a parenthesis around
+// it, or of the expression's bottom (#3820). Its unary - or ~ is then no outermost one (tape_cc_conversion_check).
+static bool tape_cc_comma_encloses(const TapeCC* cc)
+{
+    bool found = false;
+    bool done = false;
+    for (const TapeOp* op = cc->otop; op >= cc->ops && !done; op -= 1)
+    {
+        const bool frame = (op->kind == TAPE_OP_PAREN && op->token == 0) || op->kind == TAPE_OP_BASE;
+        found = frame && (op->flags & BUSTER_TAPE_OP_COMMA) != 0;
+        done = found || !frame || op->kind == TAPE_OP_BASE;
+    }
+    return found;
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -2088,7 +2118,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             cc->vtop -= 1;
             break;
         case TAPE_OP_ASSIGN:
-            tape_cc_assign(cc, op.token);
+            tape_cc_assign(cc, op.token, before);
             break;
         case TAPE_OP_UNARY:
             switch (op.token)
@@ -2097,7 +2127,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 case TAPE_AMP: tape_cc_address(cc, cc->vtop); break;
                 case TAPE_INC:
                 case TAPE_DEC: tape_cc_incdec(cc, op.token, false, true); break;
-                default: tape_cc_unary(cc, op.token, cc->vtop); break;
+                default:
+                    tape_cc_unary(cc, op.token, cc->vtop);
+                    cc->last = (op.token == TAPE_MINUS || op.token == TAPE_TILDE) && !tape_cc_comma_encloses(cc) ? BUSTER_TAPE_LAST_SIGN_BITS : 0u;
+                    break;
             }
             break;
         case TAPE_OP_CAST:
@@ -2206,6 +2239,12 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                 const uint32_t cx = (op.c >> 8) & 0xffu;
                 const uint32_t x_type = x->type;
                 uint32_t cy = tape_cc_decay(cc, y);
+                // Both arms' constants, summarized for the result's conversions (#3820).
+                uint32_t arms = op.c >> 24;
+                if (__builtin_expect(tape_cc_conversion_suspect(y, cy, TAPE_CLASS_VOID), 0))
+                {
+                    arms = tape_arms_merge(arms, tape_cc_arm_summary(cc, y, cy));
+                }
                 if (cx == TAPE_CLASS_VOID || cy == TAPE_CLASS_VOID)
                 {
                     tape_cc_discard(cc, y);
@@ -2297,7 +2336,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     {
                         tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     }
-                    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_REG, .reg = (uint8_t)xr, .flags = (uint8_t)(dirty ? BUSTER_TAPE_VALUE_DIRTY : 0) };
+                    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_REG, .reg = (uint8_t)xr, .flags = (uint8_t)((dirty ? BUSTER_TAPE_VALUE_DIRTY : 0u) | (cls == TAPE_CLASS_PTR ? 0u : arms)) };
                 }
                 else if (tape_class_in(cx, BUSTER_TAPE_CLASSES_SCALAR) && tape_class_in(cy, BUSTER_TAPE_CLASSES_SCALAR))
                 {
@@ -2348,7 +2387,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     {
                         tape_cc_patch_chain(cc, op.b, tape_cc_here(cc));
                     }
-                    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_XMM, .reg = (uint8_t)result };
+                    *x = (TapeValue){ .type = type, .kind = TAPE_VALUE_XMM, .reg = (uint8_t)result, .flags = (uint8_t)arms };
                 }
                 else
                 {
@@ -2468,6 +2507,10 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
     {
         tape_cc_dead_check(cc);
         tape_cc_discarded(cc, "a comma's left operand without an effect (-Wunused-value)");
+        if (kind == TAPE_OP_PAREN || kind == TAPE_OP_BASE)
+        {
+            cc->otop->flags |= BUSTER_TAPE_OP_COMMA;
+        }
         // The right operand's operations are the value's; a literal 0 has none, and hides the left one's.
         cc->last = __builtin_expect(cc->kinds[comma + 1u] == TAPE_INT || cc->kinds[comma + 1u] == TAPE_LPAREN, 0) && tape_cc_literal_zero_at(cc, comma + 1u) ? BUSTER_TAPE_LAST_EFFECT : 0u;
         tape_cc_discard(cc, cc->vtop);
@@ -2607,6 +2650,8 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
         {
             // The first arm's value into the register the result will have; a jump over the second arm.
             const uint32_t cls = tape_cc_decay(cc, x);
+            // Its constant's summary, for the result's conversions (#3820).
+            const uint32_t arms = __builtin_expect(tape_cc_conversion_suspect(x, cls, TAPE_CLASS_VOID), 0) ? tape_cc_arm_summary(cc, x, cls) : 0u;
             uint32_t result_class = cls;
             uint32_t reg = 0;
             if (cls == TAPE_CLASS_VOID)
@@ -2662,7 +2707,7 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
             {
                 tape_cc_bail(cc, "a conditional whose arm's type the path doesn't join");
             }
-            op->c = reg | (result_class << 8);
+            op->c = reg | (result_class << 8) | (arms << 24);
             op->b = tape_cc_jump(cc, 0);
             tape_cc_patch_chain(cc, op->a, tape_cc_here(cc));
             // On the second arm's path the register holds nothing: it is free for that arm's code, and the first
