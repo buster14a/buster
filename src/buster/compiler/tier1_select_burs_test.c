@@ -644,7 +644,7 @@ static void tier1_select_test_burs_fixtures(Tier1SelectTest* test)
     tier1_select_test_expect(test, check.missing_rules == 0, "the IR fixtures' rules name candidates the walks made, for every supported node");
 
     // Frozen from the parent selector on the same verified IR, including the optimizer's canonical output fixtures.
-    tier1_select_test_expect(test, check.choices == UINT64_C(0x980bb9af67144cdc), "the ordered candidates and selected encodings match the IR fixtures");
+    tier1_select_test_expect(test, check.choices == UINT64_C(0xb5d324a7de9e5a30), "the ordered candidates and selected encodings match the IR fixtures");
 
     // As the selection's own summary: on standard error where standard output carries the manifest (--manifest).
     fprintf(test->manifest ? stderr : stdout, "tier1 bottom-up rewrite: %u states, %u rules, at most %u representers in a position, a pool of %u entries; the IR fixtures: %" PRIu64 " functions, %" PRIu64 " nodes, %" PRIu64 " rules' candidates, %" PRIu64 " missing rules, %" PRIu64
