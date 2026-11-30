@@ -491,7 +491,7 @@ static __attribute__((noinline, cold)) bool tape_cc_vector_cast(TapeCC* cc, Tape
 // the first. A record that holds a vector, or a vector past the eighth register, leaves the path.
 
 // An argument into its register.
-static void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
+static __attribute__((noinline, cold)) void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
 {
     const uint32_t bytes = tape_cc_size(cc, v->type);
     tape_v_address(cc, v);
@@ -500,21 +500,21 @@ static void tape_cc_vector_arg_load(TapeCC* cc, TapeValue* v, uint32_t reg)
 }
 
 // A call's result from its first register to its slot.
-static void tape_cc_vector_result(TapeCC* cc, uint32_t type, int32_t slot)
+static __attribute__((noinline, cold)) void tape_cc_vector_result(TapeCC* cc, uint32_t type, int32_t slot)
 {
     tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
     tape_v_move(cc, 0, tape_cc_size(cc, type), true);
 }
 
 // A parameter from its register to its slot.
-static void tape_cc_vector_param(TapeCC* cc, uint32_t type, uint32_t reg, int32_t slot)
+static __attribute__((noinline, cold)) void tape_cc_vector_param(TapeCC* cc, uint32_t type, uint32_t reg, int32_t slot)
 {
     tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_R11, TAPE_RBP, slot);
     tape_v_move(cc, reg, tape_cc_size(cc, type), true);
 }
 
 // A return's value into the first register.
-static void tape_cc_vector_return(TapeCC* cc, TapeValue* v)
+static __attribute__((noinline, cold)) void tape_cc_vector_return(TapeCC* cc, TapeValue* v)
 {
     tape_cc_vector_arg_load(cc, v, 0);
 }
@@ -592,7 +592,7 @@ static const char* const tape_vector_builtin_names[TAPE_VB_COUNT] = {
 
 // The vector builtins' names bound, once a unit has the intrinsic headers (tape_cc_defer): a unit without them interns
 // none. Their TapeBuiltin is TAPE_BUILTIN_VECTOR + their TapeVectorBuiltin.
-static void tape_cc_vector_builtins_bind(TapeCC* cc)
+static __attribute__((noinline, cold)) void tape_cc_vector_builtins_bind(TapeCC* cc)
 {
     for (uint32_t i = 0; i < TAPE_VB_COUNT; i += 1)
     {
