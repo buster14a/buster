@@ -4090,12 +4090,26 @@ struct Tier1EmitCfgCarryBlock
 typedef struct Tier1EmitCfgCarry Tier1EmitCfgCarry;
 struct Tier1EmitCfgCarry
 {
+    // Each general register's carried value's node, BUSTER_IR_NONE for the others: the lanes a block's rows and owners
+    // are compared with, as Tier1EmitSaves' rows are.
+    uint32_t expected[BUSTER_TIER1_EMIT_GENERAL_REGISTERS];
     const Tier1EmitCfgCarryBlock* blocks;
     uint32_t nodes[BUSTER_TIER1_EMIT_CFG_CARRIED];
     uint32_t values[BUSTER_TIER1_EMIT_CFG_CARRIED];
     uint8_t lanes[BUSTER_TIER1_EMIT_CFG_CARRIED];
     uint32_t count;
 };
+
+// The registers of a set of carried values, a bit each.
+static uint32_t tier1_emit_cfg_carry_registers(const Tier1EmitCfgCarry* carry, uint32_t carried)
+{
+    uint32_t registers = 0;
+    for (uint32_t left = carried; left != 0; left &= left - 1)
+    {
+        registers |= 1u << carry->lanes[__builtin_ctz(left)];
+    }
+    return registers;
+}
 
 // The blocks' edges for the problem's steps, in locals: the build doesn't assume that a store into a block's state leaves
 // the input's columns alone (-fno-strict-aliasing).
@@ -4362,6 +4376,14 @@ static bool tier1_emit_cfg_carry(const Tier1SelectPlan* plan, const Tier1EmitRes
     {
         carry->blocks = states;
         carry->count = count;
+        for (uint32_t reg = 0; reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
+        {
+            carry->expected[reg] = BUSTER_IR_NONE;
+        }
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            carry->expected[carry->lanes[k]] = carry->nodes[k];
+        }
     }
     return ok;
 }
@@ -4400,31 +4422,30 @@ static Tier1EmitError tier1_emit_cfg_carry_exit(Tier1EmitResult* emitted, const 
 {
     const Tier1CfgInput* input = &emitted->cfg_input;
     Tier1EmitError error = TIER1_EMIT_OK;
-    uint32_t keep = 0;
-    // The problem's exits already take only the successors' owed entries (tier1_emit_cfg_carry).
-    for (uint32_t left = carry->blocks[b].exits; left != 0; left &= left - 1)
+    const __m512i expected = _mm512_loadu_si512(carry->expected);
+    // The problem's exits already take only the successors' owed entries (tier1_emit_cfg_carry); a register keeps its
+    // load owed where it still holds its carried value.
+    const uint32_t exits = tier1_emit_cfg_carry_registers(carry, carry->blocks[b].exits);
+    const uint32_t keep = _mm512_mask_cmpeq_epi32_mask((__mmask16)exits, _mm512_loadu_si512(transitions->owners), expected);
+    uint32_t taken = 0;
+    for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
     {
-        const uint32_t k = (uint32_t)__builtin_ctz(left);
-        const uint32_t reg = carry->lanes[k];
-        keep |= transitions->owners[reg] == carry->nodes[k] ? 1u << reg : 0;
+        taken |= carry->blocks[input->successors[e]].in_rows;
     }
-    for (uint32_t e = input->successor_offsets[b]; error == TIER1_EMIT_OK && e < input->successor_offsets[b + 1]; e += 1)
+    // The rows some successor takes as holding their values that this block's don't hold yet.
+    const uint32_t missing = _mm512_mask_cmpneq_epi32_mask((__mmask16)tier1_emit_cfg_carry_registers(carry, taken), _mm512_loadu_si512(saves->rows), expected);
+    for (uint32_t left = missing; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
     {
-        for (uint32_t left = carry->blocks[input->successors[e]].in_rows; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
-        {
-            const uint32_t k = (uint32_t)__builtin_ctz(left);
-            const uint32_t reg = carry->lanes[k];
-            const uint32_t node = carry->nodes[k];
-            const bool stored = saves->rows[reg] == node;
-            error = stored || (transitions->owners[reg] == node && transitions->registers[node] == reg && ((saves->owed >> reg) & 1) == 0) ? error : TIER1_EMIT_INVALID;
-            if (error == TIER1_EMIT_OK && !stored)
-            {
-                error = tier1_emit_append(buffer, tier1_emit_call_save(emitted, reg, false)) ? error : TIER1_EMIT_MEMORY;
-                emitted->call_stores += 1;
-                saves->rows[reg] = node;
-                tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, use), BUSTER_IR_NONE);
-            }
-        }
+        const uint32_t reg = (uint32_t)__builtin_ctz(left);
+        const uint32_t node = carry->expected[reg];
+        error = transitions->owners[reg] == node && transitions->registers[node] == reg && ((saves->owed >> reg) & 1) == 0 ? error : TIER1_EMIT_INVALID;
+        error = error != TIER1_EMIT_OK || tier1_emit_append(buffer, tier1_emit_call_save(emitted, reg, false)) ? error : TIER1_EMIT_MEMORY;
+        emitted->call_stores += error == TIER1_EMIT_OK ? 1u : 0u;
+        saves->rows[reg] = error == TIER1_EMIT_OK ? node : saves->rows[reg];
+    }
+    if (error == TIER1_EMIT_OK && missing != 0)
+    {
+        tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, use), BUSTER_IR_NONE);
     }
     *kept = keep;
     return error;
@@ -4809,24 +4830,29 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         }
         // The carried values' rows that hold them on every path in, and their loads still owed (#2610): every predecessor
         // leaves them so (tier1_emit_cfg_carry_exit), and a value whose load is owed is its register's owner here.
-        // Those loads wait, dormant, until the first position any may be needed (`wake`, tier1_emit_cfg_carry_wake).
-        uint32_t dormant = 0;
+        // Those loads wait, dormant, until the first position any may be needed (`wake`, tier1_emit_cfg_carry_wake), so that
+        // the owed loads' scan (tier1_emit_owed) doesn't run from the block's start. (Waking each alone measured 10 M more
+        // instructions in sqlite3.c's compile than it saved: the records' loop is sensitive to its state.)
+        const uint32_t rows_in = carry.blocks != 0 ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_rows) : 0;
+        const uint32_t owed_in = carry.blocks != 0 ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_owed) : 0;
+        if (rows_in != 0)
+        {
+            const __m512i expected = _mm512_loadu_si512(carry.expected);
+            error = _mm512_mask_cmpneq_epi32_mask((__mmask16)owed_in, _mm512_loadu_si512(transitions.owners), expected) == 0 ? error : TIER1_EMIT_INVALID;
+            _mm512_storeu_si512(saves.rows, _mm512_mask_mov_epi32(_mm512_loadu_si512(saves.rows), (__mmask16)rows_in, expected));
+        }
+        uint32_t dormant = owed_in;
         uint32_t wake = UINT32_MAX;
-        for (uint32_t left = carry.blocks != 0 ? carry.blocks[b].in_rows : 0; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
+        for (uint32_t left = owed_in != 0 ? carry.blocks[b].in_owed : 0; left != 0; left &= left - 1)
         {
             const uint32_t k = (uint32_t)__builtin_ctz(left);
-            const uint32_t reg = carry.lanes[k];
-            const bool owed = ((carry.blocks[b].in_owed >> k) & 1) != 0;
-            error = !owed || transitions.owners[reg] == carry.nodes[k] ? error : TIER1_EMIT_INVALID;
-            saves.rows[reg] = carry.nodes[k];
-            dormant |= owed ? 1u << reg : 0;
-            const uint32_t due = owed ? tier1_emit_cfg_carry_wake(emitted, carry.values[k], entry) : UINT32_MAX;
+            const uint32_t due = tier1_emit_cfg_carry_wake(emitted, carry.values[k], entry);
             wake = due < wake ? due : wake;
         }
         if (emitted->entry_rows != 0)
         {
             memcpy(emitted->entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
-            emitted->entry_owed[b] = dormant;
+            emitted->entry_owed[b] = owed_in;
         }
         // The owed loads its last node may leave for its successors (tier1_emit_cfg_carry_exit).
         uint32_t kept_owed = 0;
@@ -4847,6 +4873,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
             // The last node takes every owed value back but those its successors take owed, and stores the rows they take
             // as holding their values (#2610).
             const bool last = node + 1 == end && !leaves;
+            // The first node that may need one, a call, a fixed registers' sequence and the last node wake them.
             if (dormant != 0 && (use + 1 >= wake || calls || last || leaves || (selected && tier1_select_node_fixed(function, &plan->patterns[node]) != 0)))
             {
                 saves.owed |= dormant;
