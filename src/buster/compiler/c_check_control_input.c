@@ -3316,8 +3316,8 @@ struct CheckInputFallthroughEntry
 // The operands of callee expression node `node` that decide its type, written to `operands`, and their count: a group's
 // and `__extension__`'s operand, `*`'s and `&`'s, a subscript's two, either of which may be its pointer (`0[table]`), a
 // conditional's arms (its condition for GNU's `?:` of no middle operand), a comma's right operand and a statement
-// expression's last statement's expression, through its labels (`({ out: die; })`, as clang's ValueStmt has it), as
-// clang's Sema types them, from those operands alone. 0 for another node, which the cached evaluator types whole.
+// expression's last statement's expression, through its labels and its attributes (`({ out: die; })`,
+// `({ [[]] die; })`, as clang's ValueStmt has it), as clang's Sema types them, from those operands alone. 0 for another node, which the cached evaluator types whole.
 static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, uint32_t node, uint32_t operands[2])
 {
     const Parser* parser = reader->parser;
@@ -3382,9 +3382,22 @@ static uint32_t check_input_fallthrough_spine(const CheckInputReader* reader, ui
             }
             last = statement;
         }
-        const uint32_t expression = last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR ? reader->first_child[last] : BUSTER_CHECK_NONE;
+        uint32_t expression = last < count && parser->tree.roles[last] == PARSE_ROLE_TERMINATOR ? reader->first_child[last] : BUSTER_CHECK_NONE;
+        bool single = expression < count && reader->next_child[expression] == BUSTER_CHECK_NONE;
+        // Past the statement's attributes, whose closer the parser makes the parent of what follows them (`({ [[]] die; })`,
+        // `({ l: __attribute__((unused)) die; })`): clang's ValueStmt gives the value through an AttributedStmt (#1844).
+        for (uint32_t steps = 0; single && parser->tree.roles[expression] == PARSE_ROLE_CLOSE_ATTRIBUTE_SPECIFIER && steps < count; steps += 1)
+        {
+            uint32_t attributed = BUSTER_CHECK_NONE;
+            for (uint32_t child = reader->first_child[expression]; child != BUSTER_CHECK_NONE; child = reader->next_child[child])
+            {
+                attributed = child > expression ? child : attributed;
+            }
+            single = attributed < count;
+            expression = attributed;
+        }
         operands[0] = expression;
-        found = expression < count && reader->next_child[expression] == BUSTER_CHECK_NONE ? 1 : 0;
+        found = single ? 1 : 0;
     }
     return found;
 }
@@ -3630,12 +3643,69 @@ static void check_input_fallthrough_nodes_ready(CheckInputReader* reader, CheckC
 // after a dead fallthrough (check_input_fallthrough_straight). One whose type isn't known returns. A reader without a
 // preprocessor (a synthetic control walk's) has no evaluator. The leaves it types are the statement's `nodes`
 // (check_input_fallthrough_leaf), whose room it makes first, below its own entries.
+// The callee expression a selection (a _Generic or a __builtin_choose_expr) at its `)`, `callee`, takes, which clang's
+// IgnoreParens sees through to name a direct callee (`_Generic(0, int: quit)()`, `__builtin_choose_expr(1, quit, f)()`):
+// its arm's root, as a reading of the selection by the cached evaluator records it (check_input_fallthrough_read,
+// CheckInputReader.selection_arms), past what check_input_fallthrough_strip strips; `callee` itself where it is no
+// selection or its arm isn't known. A bounded walk through nested selections (#1844).
+static uint32_t check_input_fallthrough_selected(CheckInputReader* reader, uint32_t callee)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    bool selecting = true;
+    for (uint32_t steps = 0; selecting && steps < 16; steps += 1)
+    {
+        uint32_t open = BUSTER_CHECK_NONE;
+        for (uint32_t child = callee < count && parser->tree.roles[callee] == PARSE_ROLE_CLOSE_KEYWORD ? reader->first_child[callee] : BUSTER_CHECK_NONE;
+             child != BUSTER_CHECK_NONE; child = reader->next_child[child])
+        {
+            open = parser->tree.roles[child] == PARSE_ROLE_OPEN_KEYWORD ? child : open;
+        }
+        const uint32_t keyword = open < count && open != 0 ? open - 1 : BUSTER_CHECK_NONE;
+        const uint32_t name = keyword < count ? parser->tokens.names[keyword] : 0;
+        selecting = name == C_NAME_GENERIC || name == C_NAME_BUILTIN_CHOOSE_EXPR;
+        const uint32_t span = selecting ? callee + 1 - keyword : 0;
+        uint32_t* const saved = reader->selection_arms;
+        const uint32_t saved_base = reader->selection_arm_base;
+        const uint32_t saved_end = reader->selection_arm_end;
+        const uint64_t mark = reader->scratch->length;
+        uint32_t* arms = selecting ? BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint32_t, 2 * (uint64_t)span) : NULL;
+        selecting = arms != NULL;
+        uint32_t arm_first = 0;
+        uint32_t arm_end = 0;
+        if (selecting)
+        {
+            memset(arms, 0, 2 * (uint64_t)span * sizeof(uint32_t));
+            reader->selection_arms = arms;
+            reader->selection_arm_base = keyword;
+            reader->selection_arm_end = callee + 1;
+            CheckValue value = { 0 };
+            selecting = check_input_fallthrough_read(reader, keyword, callee + 1, &value, NULL, NULL) &&
+                        check_input_selected_arm(reader, keyword, callee, false, &arm_first, &arm_end) && arm_first < arm_end;
+        }
+        reader->selection_arms = saved;
+        reader->selection_arm_base = saved_base;
+        reader->selection_arm_end = saved_end;
+        arena_pop_to(reader->scratch, mark);
+        const uint32_t root = selecting ? check_input_range_root(reader, arm_first, arm_end) : BUSTER_CHECK_NONE;
+        selecting = root < count;
+        callee = selecting ? check_input_fallthrough_strip(reader, root, false) : callee;
+    }
+    return callee;
+}
+
 static uint32_t check_input_fallthrough_noreturn_value(CheckInputReader* reader, uint32_t root, CheckConstantNodes* nodes)
 {
     const Parser* parser = reader->parser;
     const TypeTable* types = reader->types;
     const uint32_t count = parser->tokens.count;
-    uint32_t callee = check_input_fallthrough_strip(reader, root, false);
+    const uint32_t stripped = check_input_fallthrough_strip(reader, root, false);
+    // A selection's arm that names its callee is the call's direct callee, as clang's IgnoreParens takes it.
+    const uint32_t selected = reader->pp != NULL ? check_input_fallthrough_selected(reader, stripped) : stripped;
+    const bool selected_named = selected != stripped && selected < count &&
+                                (parser->tokens.kinds[selected] == PARSE_KIND_IDENTIFIER || parser->tree.roles[selected] == PARSE_ROLE_CLOSE_CAST ||
+                                 parser->tree.roles[selected] == PARSE_ROLE_MEMBER_OPERATOR);
+    uint32_t callee = selected_named ? selected : stripped;
     bool subscript = callee < count && parser->tree.roles[callee] == PARSE_ROLE_CLOSE_SUBSCRIPT;
     const bool named = callee < count && (parser->tokens.kinds[callee] == PARSE_KIND_IDENTIFIER || parser->tree.roles[callee] == PARSE_ROLE_CLOSE_CAST ||
                                           parser->tree.roles[callee] == PARSE_ROLE_MEMBER_OPERATOR);

@@ -324,6 +324,27 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 9: ({ die; })(); __attribute__((fallthrough)); x++;\ncase 10: (__extension__ quit)(); __attribute__((fallthrough)); x++;\n"
           "case 11: (c ? get() : 0)(); __attribute__((fallthrough)); x++;\ncase 12: (c ? ({ int k = x; k ? die : p; }) : 0)(); __attribute__((fallthrough)); x++;\n"
           "case 13: return 1;\n}\nreturn 0;\n}\n" },
+        // A generic selection or a __builtin_choose_expr whose selected operand names a function is the call's direct callee,
+        // as clang's IgnoreParens sees through it: one only `_Noreturn` marks ends the block; a returning one doesn't (#1844).
+        { "fallthroughs after calls of functions that selections name",
+          "_Noreturn void quit(void);\nvoid go(void);\n"
+          "int f(int x) {\nswitch (x) {\n"
+          "case 1: _Generic(0, int: quit)(); __attribute__((fallthrough)); x++;\ncase 2: __builtin_choose_expr(1, quit, go)(); __attribute__((fallthrough)); x++;\n"
+          "case 3: (_Generic(0L, int: go, long: (quit)))(); __attribute__((fallthrough)); x++;\ncase 4: (*_Generic(0, default: &quit))(); __attribute__((fallthrough)); x++;\n"
+          "case 5: __builtin_choose_expr(1, _Generic(0, int: quit), go)(); __attribute__((fallthrough)); x++;\n"
+          "case 6: __builtin_choose_expr(0, quit, go)(); __attribute__((fallthrough)); x++;\ncase 7: return 1;\n}\nreturn 0;\n}\n" },
+        // One misplaced fallthrough a function: clang orders several by its SmallPtrSet's hashing.
+        { "a fallthrough after a call of a returning function a generic selection names",
+          "_Noreturn void quit(void);\nvoid go(void);\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: _Generic(0, int: go, long: quit)(); __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        // A statement expression's value is its last statement's expression through its labels and its attributes, as clang's
+        // ValueStmt gives it through an AttributedStmt (#1844).
+        { "fallthroughs after calls through statement expressions whose last statement has attributes",
+          "void die(void) __attribute__((noreturn));\nvoid go(void);\n"
+          "int f(int x, int c) {\nswitch (x) {\n"
+          "case 1: ({ l: __attribute__((unused)) die; })(); __attribute__((fallthrough)); x++;\ncase 2: ({ [[]] die; })(); __attribute__((fallthrough)); x++;\n"
+          "case 3: ({ m: [[]] [[]] die; })(); __attribute__((fallthrough)); x++;\ncase 4: (c ? ({ [[]] die; }) : 0)(); __attribute__((fallthrough)); x++;\n"
+          "case 5: ({ [[]] go; })(); __attribute__((fallthrough)); x++;\ncase 6: return 1;\n}\nreturn 0;\n}\n" },
         // But not where that type returns.
         { "reachable fallthroughs after calls through returning statement expressions and call results",
           "void die(void) __attribute__((noreturn));\nvoid go(void);\n_Noreturn void quit(void);\nvoid (*getr(void))(void);\n"
