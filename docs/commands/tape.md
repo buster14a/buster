@@ -25,7 +25,14 @@ yet](../tape-path.md) are in its own document; this guide has the commands.
   lexer, names, directives, macros, includes).
 - `c_tape_cc.c` with `c_tape_expr.c`, `c_tape_asm.c`, `c_tape_values.c`, `c_tape_f80.c`,
   `c_tape_types.c`, `c_tape_x86.c` and `c_tape_elf.c` is the generator and the object's writer.
-- `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`.
+- `c_tape_g.c` is the same unit compiled a second time with
+  `BUSTER_TAPE_DWARF` set: the path with `-g`, entered by
+  `c_tape_try_compile_g`. `c_tape_dwarf.c` is its debug information's
+  writer, and every hook that calls it is under that macro, so the unit a
+  compile without `-g` runs has none of it
+  ([Debug information](../tape-path.md#debug-information-3743)).
+- `c_tape_test.c` and `c_tape_test_cases.inc` are `test-tape`;
+  `c_tape_debug_test.c` and `c_tape_debug_test_cases.inc` are its `-g` half.
 
 ## Compiling with it
 
@@ -48,12 +55,25 @@ each unit the path leaves. **The path prints no warnings yet**, and it accepts
 some programs the full pipeline rejects; it is not a default for that reason.
 With `-MD` and its kin, a dependency rule's records being something this path
 doesn't write, it does not read the unit and the direct path tries it first;
-`-g`, and any `-W` option but `-w`, send a unit to the full pipeline before
-this path is tried.
+any `-W` option but `-w` sends a unit to the full pipeline before this path
+is tried.
+
+With `-g` (any option that asks for source lines) the path writes DWARF 5:
+
+```sh
+./build/compiler -c -g --tape file.c -o file.o
+llvm-dwarfdump --verify file.o
+```
+
+The object is the one without `-g` with `.debug_abbrev`, `.debug_info`,
+`.debug_line` and `.debug_addr` added (`llvm-objcopy --strip-debug` of it is
+that file). A unit the path leaves with `-g` goes to the full pipeline (the
+direct path writes no debug information).
+[What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
 The RAD Debugger's five Linux unity units compile by the path
 ([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
-from its `build/` directory with `build.sh`'s options but `-g`:
+from its `build/` directory with `build.sh`'s options (with `-g` or without):
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
@@ -65,6 +85,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 
 ```sh
 ./build/compiler test-tape
+./build/compiler test-tape --cross-check
 ```
 
 - **Programs.** 72 small programs, each a `long run(long)`, are compiled by
@@ -250,8 +271,49 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   bit-field across more than four bytes, a compound literal in a static
   object's initializer, and a `for` inside a statement expression.
 
+- **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
+  `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
+  the plain one with debug sections added (every section of the plain object
+  under its name with the same bytes, each relocation by what it names, the
+  symbols in their order, and nothing new but `.debug_*` sections and their
+  symbols), the same bytes at the three small window sizes, and run to the
+  frozen result. Its debug sections are read by the test's own reader, which
+  takes nothing on trust: every abbreviation, form and attribute is one the
+  path writes, every type reference is the offset of a type's entry, the
+  entries nest and end with the unit, each function's range, name and linkage
+  are its symbol's, a block or a label is inside what is around it, a member
+  inside its record, a declared name is written on the line its entry gives,
+  and the line program's rows rise, have a token on their line, give each
+  function a row at its start and one where its body starts, and end where
+  `.text` does (or where the bodies without debug information begin).
+- **Probes.** Five programs (`c_tape_debug_test_cases.inc`) take the address
+  of the test's probe as `run`'s argument and call it from lines they mark.
+  The test is then a debugger stopped there: from the return address and the
+  frame pointer alone it finds the line (which must be the marked one), the
+  function, the blocks around the address and the objects they declare,
+  reads each from the frame or from its address as its type's entry says
+  (numbers, enumerators by name, bit-fields, records, arrays, strings,
+  pointers followed once), and walks out through the callers' frames. What
+  it reads, with each function's rows' lines, is compared with a frozen
+  text: scopes and shadowing; types; parameters in registers, on the stack,
+  by value in memory, a variable list and a function's static object; lines
+  (a call over two lines, a macro's lines, a loop's parts, a switch, a
+  label, `#line` with a file's name); and `long double` (a parameter on the
+  stack, a local, a record's member, the unit's own). Each text was checked against gdb's
+  reading of the same object linked into a program (break in the probe,
+  `up`, `info args`, `info locals`, `bt`). To freeze one again after a
+  change to what a line's code is, `BUSTER_TEST_TAPE_DEBUG_PRINT=1
+  ./build/compiler test-tape` prints every program's reading.
+- **`--cross-check`** has `llvm-dwarfdump --verify` read each of those
+  objects too: no error, and nothing it warns of.
+
+Twenty-two faults planted in the debug information's writer, one at a time,
+each fail the test ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-debug-3743-2026-11-30)
+lists them with what caught each).
+
 Under MemorySanitizer the called program's result is unpoisoned: the generated
-code is not instrumented.
+code is not instrumented; and what the probes read of its frames is copied by
+code no sanitizer instruments.
 
 ### Against the checker's programs
 

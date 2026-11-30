@@ -7,6 +7,9 @@
 //
 // Entry point: c_tape_try_compile, which takes the direct path's request and answers as c_direct_try_compile does.
 // docs/tape-path.md has the design and its measurements.
+//
+// c_tape_g.c is this unit again with BUSTER_TAPE_DWARF set: the path with its debug information's hooks compiled in,
+// whose entry is c_tape_try_compile_g. This unit, which every compile without -g runs, has none of them.
 
 #define _GNU_SOURCE
 
@@ -45,7 +48,11 @@ static bool c_tape_default_output_path(const char* input_path, char* buffer, siz
 
 // The compile. `window_tokens` and `segment_tokens` are the tests' (0: the front's own sizes): a unit's object must
 // not depend on where its tokens fall in the windows.
+#if BUSTER_TAPE_DWARF
+int c_tape_compile_g(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+#else
 static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens, uint32_t segment_tokens)
+#endif
 {
     int status = 1;
     char default_output[1024];
@@ -125,9 +132,16 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
     return status;
 }
 
+#if BUSTER_TAPE_DWARF
+int c_tape_try_compile_g(const CDirectRequest* request)
+{
+    return c_tape_compile_g(request, 0, 0);
+}
+#else
 int c_tape_try_compile(const CDirectRequest* request)
 {
     return c_tape_compile(request, 0, 0);
 }
 
 #include "buster/compiler/c_tape_test.c"
+#endif

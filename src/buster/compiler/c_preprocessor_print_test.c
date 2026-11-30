@@ -647,7 +647,7 @@ static bool pp_test_print_spellings(void)
 // pp_print_unspliced against its rule, and the rule against the splices themselves. Random spellings of 1 to 200 bytes
 // of letters, backslashes, every blank, '?', '/', '=' and quotes, each ending at a PROT_NONE page, with and without
 // trigraphs, in groups of 1 to 64 of which a random subset is checked: the answer must be that no checked spelling has
-// a backslash before a blank, at its end or in the last lane of one of its 64-byte blocks, nor with trigraphs a '?';
+// a backslash before a blank, at its end or in the last lane of one of its 64-byte blocks, nor with trigraphs a '?' in a spelling of at least three bytes;
 // and every spelling the check passes must be what pp_remove_splices leaves as it is, for each kind it treats apart.
 // Then splices placed at every position from 60 to 132 of spellings of 64 to 200 bytes, which must all be refused.
 static bool pp_test_print_unspliced(void)
@@ -693,7 +693,7 @@ static bool pp_test_print_unspliced(void)
             possible[k] = false;
             for (uint32_t b = 0; b < length; b += 1)
             {
-                possible[k] = possible[k] || (spelling[b] == '\\' && (b + 1 == length || spelling[b + 1] <= ' ' || b % 64 == 63)) || (trigraphs && spelling[b] == '?');
+                possible[k] = possible[k] || (spelling[b] == '\\' && (b + 1 == length || spelling[b + 1] <= ' ' || b % 64 == 63)) || (trigraphs && length >= 3 && spelling[b] == '?');
             }
         }
         const uint64_t others = _bzhi_u64(pp_print_test_random(&state) | 1, count);

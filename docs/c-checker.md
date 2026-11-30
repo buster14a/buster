@@ -101,20 +101,24 @@ function's plain definition after a `__private_extern__` declaration
 `extern int x = 1;`, and a definition or tentative definition before the
 `__private_extern__` declaration (`int x; __private_extern__ int x;`).
 
-Still unlike clang (the first four exactly as before this exception):
+For an undefined symbol, the storage class of the declaration named by the
+first emitted reference decides whether `__private_extern__` hides it. The
+shared emission walk skips unevaluated uses and dead code and follows deferred
+definitions in emission order. Static data uses the latest declaration at its
+emission point. If the reference names a plain declaration, the symbol takes
+its attribute or pragma visibility, or the default. A strong hidden private
+extern reference uses direct access, including local TLS access. Weak
+addresses retain their GOT access so that an absent symbol can resolve to null.
 
-- A symbol the unit only references is hidden when any of its declarations says
-  `__private_extern__`, where clang takes the storage class of the declaration
-  its first emitted reference names: `extern int x; int f(void) { return x; }
-  __private_extern__ int x;` leaves `x` default in clang and hidden here, and so
-  does `__private_extern__ int k; extern int k;` with `k` referenced.
+Still unlike clang:
+
 - Where every declaration says `__private_extern__`, the first-wins rule
-  stays, which lets a visibility attribute win over it: `__private_extern__ int a
+  stays for definitions, which lets a visibility attribute win over it: `__private_extern__ int a
   __attribute__((visibility("default"))) = 1;` is hidden in clang, default here.
 - A default or protected visibility attribute after a `__private_extern__`
   declaration is a conflicting redeclaration here, an error clang doesn't give
   (`__private_extern__ int x; int x __attribute__((visibility("protected"))) = 1;`).
-- Code reaches a hidden undefined object through its GOT (`R_X86_64_REX_GOTPCRELX`),
+- Code reaches an undefined object hidden only by a visibility attribute through its GOT (`R_X86_64_REX_GOTPCRELX`),
   with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
 - A `#pragma GCC visibility push` around a redeclaration after the definition
   still sets the definition's visibility, as it does without

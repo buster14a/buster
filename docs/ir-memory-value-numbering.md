@@ -394,6 +394,24 @@ time it gains (0.8% of speedtest1's cycles, about 1.5% of Lua's), it now costs
 about as much as it gains on Lua and 2.6 times as much on speedtest1, so
 `--tier1` leaves it off.
 
+**The decision** (#2826, main `7764f117`, the 9700X, 2026-11-30; record
+[`memory-value-numbering-main-2826-2026-11-30`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/memory-value-numbering-main-2826-2026-11-30)).
+One executable that could stop the pass after each part split its cost in
+speedtest1's `--tier1 --lanes 1 -c` (66.5 M user cycles, 2.2%): 15.1 M for the
+forward column alone (the optimizer's later stages read every operand through
+it), 19.0 M for the scan, the slots and the keys, 10.8 M for the clear entries
+and 21.7 M for the walk and its forwards' effect downstream; Lua's build paid
+14.3 M (1.6%). Making the column only where the walk forwards a load saved 7.6 M
+instructions and no cycles. Over eight placements, `+memory` took 0.95% fewer of
+speedtest1's cycles than `--tier1` and 0.24% fewer of Lua's five scripts'
+(arithmetic.lua −4.75%, closures.lua +2.96%). #2826's criterion, fewer cycles
+beyond placement noise for less of the compile than they gain, holds on neither
+program, and no cut of the pass's parts reaches it: Lua's would need the pass
+about seven times cheaper. `--tier1` leaves the pass off; `--tier1-passes=+memory`
+(or `+all`) runs it. Folding `inttoptr(ptrtoint(x))` in the identities would
+shorten each field access's chain by two of its five steps, but changes
+`--tier1`'s code everywhere.
+
 The rest of this section is #2718's.
 
 **Run time decides the default.** On the final code (`566770b`, against main
