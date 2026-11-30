@@ -27,9 +27,11 @@
 // skips, or a statement no path reaches; a constant expression's own operations count (tape_cc_constant enters
 // dead code once for its whole expression). The full pipeline's run-time diagnostics (a shift's count, a division
 // by zero) are quiet where this is false, as clang's DiagRuntimeBehavior is.
+#define BUSTER_TAPE_EVALUATED(cc) (((cc)->dead == (cc)->constant) & ((cc)->unreachable == 0))
+
 static inline bool tape_cc_evaluated(const TapeCC* cc)
 {
-    return cc->dead == cc->constant && cc->unreachable == 0;
+    return BUSTER_TAPE_EVALUATED(cc);
 }
 
 // What the last operation that made a value was (TapeCC.last, #3820): an assignment, ++ or --, a call of a function
@@ -44,17 +46,11 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 // bits then count (tape_cc_conversion_check).
 #define BUSTER_TAPE_LAST_SIGN_BITS 0x08u
 
-// A value an expression statement or a comma's left operand discards: the full pipeline's -Wunused-value (an operation
-// without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves the unit to
-// the full pipeline. (A volatile object's read, which is quiet, and an expression a macro's body wrote, which is too,
-// leave the unit as well: the path keeps neither.)
-static inline void tape_cc_discarded(TapeCC* cc, const char* reason)
-{
-    if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT, 0) && tape_cc_evaluated(cc))
-    {
-        tape_cc_bail(cc, reason);
-    }
-}
+// Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
+// operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
+// the unit to the full pipeline: one test at each, without a branch inside. (A volatile object's read, which is quiet,
+// and an expression a macro's body wrote, which is too, leave the unit as well: the path keeps neither.)
+#define BUSTER_TAPE_DISCARDED(cc) ((((cc)->last & (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_MUST_USE)) != BUSTER_TAPE_LAST_EFFECT) & BUSTER_TAPE_EVALUATED(cc))
 
 // The vectors' (c_tape_vector.c, later in the unit): each is reached from a branch that refused a vector before.
 static bool tape_cc_vector_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b);
@@ -100,11 +96,9 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 #define BUSTER_TAPE_REACH_CONDITION_SHIFT 1u
 #define BUSTER_TAPE_REACH_THEN 8u
 
-// The constant a condition's value is, as tape_cc_to_flags left it.
-static inline uint32_t tape_cc_condition_constant(const TapeValue* v)
-{
-    return v->reg == BUSTER_TAPE_CC_TRUE ? BUSTER_TAPE_CONDITION_TRUE : (v->reg == BUSTER_TAPE_CC_FALSE ? BUSTER_TAPE_CONDITION_FALSE : BUSTER_TAPE_CONDITION_NONE);
-}
+// The constant a condition's value is, as tape_cc_to_flags left it (BUSTER_TAPE_CONDITION_*).
+#define BUSTER_TAPE_CONDITION_CONSTANT(v) ((uint32_t)((v)->reg == BUSTER_TAPE_CC_TRUE) | ((uint32_t)((v)->reg == BUSTER_TAPE_CC_FALSE) << 1))
+_Static_assert(BUSTER_TAPE_CONDITION_TRUE == 1u && BUSTER_TAPE_CONDITION_FALSE == 2u, "a condition's constant is its two tests' bits");
 
 
 static inline int64_t tape_imm_normalize(uint32_t cls, int64_t value)
@@ -372,14 +366,34 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     }
 }
 
-// Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant other
-// than a small integer, any constant into a bit-field, or a conditional with constant arms. Every other target holds
-// a small integer.
-static inline bool tape_cc_conversion_suspect(const TapeValue* v, uint32_t from, uint32_t to)
-{
-    return v->kind == TAPE_VALUE_IMM ? ((uint64_t)v->imm + 128u >= 256u || !tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) || to == TAPE_CLASS_BITFIELD)
-                                     : (v->flags & BUSTER_TAPE_VALUE_ARMS) != 0;
-}
+// The integer constants each target class holds quietly whatever the constant's type: a range that IntRange's rule
+// keeps (an unsigned target takes a negative value its width's signed bits hold), a floating type's exact integers, every
+// value for the targets the check doesn't read (a pointer's null conversions aren't checked here), and none for a
+// bit-field, whose width the check reads. TAPE_CLASS_VOID is a conditional's arm: the small ones, which need no summary.
+static const int64_t tape_conversion_low[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_VOID] = -128, [TAPE_CLASS_I8] = -128, [TAPE_CLASS_U8] = -128, [TAPE_CLASS_I16] = -32768, [TAPE_CLASS_U16] = -32768,
+    [TAPE_CLASS_I32] = INT32_MIN, [TAPE_CLASS_U32] = INT32_MIN, [TAPE_CLASS_I64] = INT64_MIN, [TAPE_CLASS_U64] = INT64_MIN, [TAPE_CLASS_PTR] = INT64_MIN,
+    [TAPE_CLASS_BOOL] = INT64_MIN, [TAPE_CLASS_F32] = -(INT64_C(1) << 24), [TAPE_CLASS_F64] = -(INT64_C(1) << 53), [TAPE_CLASS_F80] = INT64_MIN,
+    [TAPE_CLASS_RECORD] = INT64_MIN, [TAPE_CLASS_ARRAY] = INT64_MIN, [TAPE_CLASS_FUNCTION] = INT64_MIN, [TAPE_CLASS_BITFIELD] = 1,
+    [TAPE_CLASS_UNSUPPORTED] = INT64_MIN, [TAPE_CLASS_I128] = INT64_MIN, [TAPE_CLASS_U128] = INT64_MIN,
+};
+static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
+    [TAPE_CLASS_VOID] = 127, [TAPE_CLASS_I8] = 127, [TAPE_CLASS_U8] = 255, [TAPE_CLASS_I16] = 32767, [TAPE_CLASS_U16] = 65535,
+    [TAPE_CLASS_I32] = INT32_MAX, [TAPE_CLASS_U32] = UINT32_MAX, [TAPE_CLASS_I64] = INT64_MAX, [TAPE_CLASS_U64] = INT64_MAX, [TAPE_CLASS_PTR] = INT64_MAX,
+    [TAPE_CLASS_BOOL] = INT64_MAX, [TAPE_CLASS_F32] = INT64_C(1) << 24, [TAPE_CLASS_F64] = INT64_C(1) << 53, [TAPE_CLASS_F80] = INT64_MAX,
+    [TAPE_CLASS_RECORD] = INT64_MAX, [TAPE_CLASS_ARRAY] = INT64_MAX, [TAPE_CLASS_FUNCTION] = INT64_MAX, [TAPE_CLASS_BITFIELD] = 0,
+    [TAPE_CLASS_UNSUPPORTED] = INT64_MAX, [TAPE_CLASS_I128] = INT64_MAX, [TAPE_CLASS_U128] = INT64_MAX,
+};
+// The constants' classes whose 64 bits aren't their value: a floating one's, a 128-bit one's extension, and an unsigned
+// long's past INT64_MAX.
+#define BUSTER_TAPE_CLASSES_UNREAD (BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80) | BUSTER_TAPE_CLASSES_WIDE128 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64))
+
+// Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant out of
+// the range the target holds whatever its type (or whose bits the range can't read), or a conditional with constant
+// arms. One test at each conversion, without a branch inside.
+#define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to) \
+    ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
+     (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)))
 
 // Long double (c_tape_f80.c, included at this file's end).
 static void tape_cc_convert_f80(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);

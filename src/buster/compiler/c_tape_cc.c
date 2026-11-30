@@ -299,7 +299,7 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
 static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
 {
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
-    if (__builtin_expect(tape_cc_conversion_suspect(value, tape_cc_class(cc, value->type), tape_cc_class(cc, type)), 0))
+    if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(value, tape_cc_class(cc, value->type), tape_cc_class(cc, type)), 0))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
         // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
@@ -832,7 +832,7 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         // A table's entry, most of them: an integer constant for an integer, written as it is read.
                         const bool negative = token == TAPE_MINUS;
                         const int64_t value = negative ? -(int64_t)cc->data[cc->pos + 1u] : (int64_t)cc->data[cc->pos];
-                        if (__builtin_expect((uint64_t)value + 128u >= 256u, 0))
+                        if (__builtin_expect((value < tape_conversion_low[sub_class]) | (value > tape_conversion_high[sub_class]), 0))
                         {
                             // An int that may not fit the element (#3820).
                             const TapeValue literal = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = value };
@@ -1814,7 +1814,10 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
         {
             if (s->declaring == 0)
             {
-                tape_cc_discarded(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+                if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+                {
+                    tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+                }
             }
             tape_cc_discard(cc, cc->vtop);
             cc->vtop -= 1;
@@ -1830,7 +1833,10 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
         // A comma: the declaration's next declarator, or the comma operator's left value dropped.
         if (s->declaring == 0)
         {
-            tape_cc_discarded(cc, "a comma's left operand without an effect (-Wunused-value)");
+            if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+            {
+                tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
+            }
             cc->last = 0;
         }
         tape_cc_discard(cc, cc->vtop);
@@ -1872,7 +1878,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
             tape_cc_to_flags(cc, v, cls);
             if (frame == TAPE_KW_IF)
             {
-                const uint32_t constant = tape_cc_condition_constant(v);
+                const uint32_t constant = BUSTER_TAPE_CONDITION_CONSTANT(v);
                 const uint32_t chain = tape_cc_flags_branch_false(cc, v);
                 cc->vtop -= 1;
                 s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_IF_THEN, .chain = chain,
@@ -2506,7 +2512,7 @@ static uint32_t tape_cc_condition(TapeCC* cc)
     else
     {
         tape_cc_to_flags(cc, v, cls);
-        cc->condition = tape_cc_condition_constant(v);
+        cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
         chain = tape_cc_flags_branch_false(cc, v);
     }
     cc->vtop -= 1;
@@ -2544,7 +2550,10 @@ static void tape_cc_expression_statement(TapeCC* cc)
 {
     cc->last = 0;
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
-    tape_cc_discarded(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+    if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+    {
+        tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+    }
     // A call of a noreturn function as the whole statement: no path goes on (#3820).
     cc->unreachable |= (uint32_t)((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0);
     tape_cc_discard(cc, cc->vtop);
@@ -2787,7 +2796,7 @@ static void tape_cc_statement_end(TapeCC* cc)
                 else
                 {
                     tape_cc_to_flags(cc, v, cls);
-                    control->flags = (uint8_t)(control->flags | (tape_cc_condition_constant(v) << BUSTER_TAPE_REACH_CONDITION_SHIFT));
+                    control->flags = (uint8_t)(control->flags | (BUSTER_TAPE_CONDITION_CONSTANT(v) << BUSTER_TAPE_REACH_CONDITION_SHIFT));
                     if (v->reg == BUSTER_TAPE_CC_TRUE)
                     {
                         tape_cc_jump_back(cc, control->top);
@@ -2923,7 +2932,7 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
         }
-        if (__builtin_expect(tape_cc_conversion_suspect(v, from, result_class), 0))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class), 0))
         {
             tape_cc_conversion_check(cc, v, result_type, false, BUSTER_TAPE_GATE_EVALUATED);
         }
@@ -3080,7 +3089,7 @@ static void tape_cc_for_head(TapeCC* cc)
         else
         {
             tape_cc_to_flags(cc, v, cls);
-            cc->condition = tape_cc_condition_constant(v);
+            cc->condition = BUSTER_TAPE_CONDITION_CONSTANT(v);
             control->break_list = tape_cc_flags_branch_false(cc, v);
         }
         cc->vtop -= 1;
