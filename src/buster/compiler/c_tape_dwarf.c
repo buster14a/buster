@@ -361,6 +361,7 @@ struct TapeDwarf
     uint64_t function_place;   // where its name was declared (the declaration's reader leaves it)
     uint64_t* param_places;    // its parameters' names' places (BUSTER_TAPE_PARAM_NAMES of them)
     uint32_t scope_blocks[BUSTER_TAPE_DWARF_SCOPES]; // by scope depth: where its open block's high_pc is, plus one, or 0
+    uint32_t open_blocks;      // how many of them are open
 
     // The unit's objects, by symbol: where each was defined, and its type as spelled.
     uint64_t* sym_places;
@@ -1380,6 +1381,7 @@ static __attribute__((noinline)) void tape_dwarf_block_open(TapeCC* cc, uint32_t
     p = tape_dwarf_uleb(p + 1, tape_dwarf_code_address(cc, start));
     memcpy(p, &start, 4);
     dw->scope_blocks[depth] = (uint32_t)(p - dw->entries) + 1u;
+    dw->open_blocks += 1;
     dw->entry = p + 4;
 }
 
@@ -1395,6 +1397,7 @@ static __attribute__((noinline)) void tape_dwarf_block_close(TapeCC* cc, uint32_
     dw->entry[0] = 0;
     dw->entry += 1;
     dw->scope_blocks[depth] = 0;
+    dw->open_blocks -= 1;
 }
 
 // A scope ends (before TapeCC.scope_depth goes down): its block, if it has one.
@@ -1464,7 +1467,7 @@ static void tape_dwarf_function_end(TapeCC* cc)
     TapeDwarf* const dw = cc->dwarf;
     if (!dw->silent && dw->function_high != 0)
     {
-        for (uint32_t depth = BUSTER_TAPE_DWARF_SCOPES; depth != 0; depth -= 1)
+        for (uint32_t depth = BUSTER_TAPE_DWARF_SCOPES; depth != 0 && dw->open_blocks != 0; depth -= 1)
         {
             if (dw->scope_blocks[depth - 1u] != 0)
             {

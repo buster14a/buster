@@ -2879,13 +2879,13 @@ static void tape_cc_for_head(TapeCC* cc)
         }
     }
 #if BUSTER_TAPE_DWARF
-    // (The closing parenthesis and the end after it, which a reader may look at, are where the parenthesis is.)
+    // (The closing parenthesis and the end after it, where an empty expression's row is looked for, are where the
+    // parenthesis is. The arrays have the window's pad past what they hold.)
     (void)tape_cc_peek(cc, 0);
-    for (uint32_t i = 0; i < 2u + BUSTER_TAPE_WINDOW_PAD && cc->replay_used + i < cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD; i += 1)
-    {
-        cc->replay_lines[cc->replay_used + i] = cc->lines[cc->pos];
-        cc->replay_files[cc->replay_used + i] = cc->line_files[cc->pos];
-    }
+    cc->replay_lines[cc->replay_used] = cc->lines[cc->pos];
+    cc->replay_files[cc->replay_used] = cc->line_files[cc->pos];
+    cc->replay_lines[cc->replay_used + 1u] = cc->lines[cc->pos];
+    cc->replay_files[cc->replay_used + 1u] = cc->line_files[cc->pos];
 #endif
     cc->pos += 1;
     cc->replay_kinds[cc->replay_used] = TAPE_RPAREN;
