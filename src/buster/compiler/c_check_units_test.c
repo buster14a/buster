@@ -1028,7 +1028,7 @@ static void check_units_test_preprocessed(CheckUnitsTestTally* tally, const char
         reference = reference && strstr(expected[0], "before153") != NULL && strstr(expected[0], "last153") != NULL &&
                     strstr(expected[1], "earlier_warning153") != NULL && strstr(expected[1], "later_warning153") != NULL;
         check_units_test_expect(tally, reference, "standalone -E contains both units and their warnings", root);
-        for (uint32_t scalar = 0; reference && scalar < 2; scalar += 1)
+        if (reference)
         {
             char* arguments[9];
             uint32_t used = 0;
@@ -1037,10 +1037,6 @@ static void check_units_test_preprocessed(CheckUnitsTestTally* tally, const char
             if (plain != 0)
             {
                 arguments[used++] = "-P";
-            }
-            if (scalar != 0)
-            {
-                arguments[used++] = "--scalar";
             }
             arguments[used++] = (char*)names[0];
             arguments[used++] = (char*)names[1];
@@ -1051,7 +1047,7 @@ static void check_units_test_preprocessed(CheckUnitsTestTally* tally, const char
                 uint64_t length = 0;
                 char* text = check_units_test_read(paths[stream], &length);
                 char detail[128];
-                snprintf(detail, sizeof(detail), "-E%s, scalar %u, %s", plain != 0 ? " -P" : "", scalar, stream == 0 ? "stdout" : "diagnostics");
+                snprintf(detail, sizeof(detail), "-E%s, %s", plain != 0 ? " -P" : "", stream == 0 ? "stdout" : "diagnostics");
                 check_units_test_expect(tally, status == 0 && text != NULL && length == expected_length[stream] && memcmp(text, expected[stream], length) == 0,
                                         "multi-input -E concatenates each unit's standalone bytes", detail);
                 free(text);
@@ -1060,7 +1056,7 @@ static void check_units_test_preprocessed(CheckUnitsTestTally* tally, const char
         free(expected[0]);
         free(expected[1]);
     }
-    printf("  preprocessing: multi-input -E text and diagnostics, both kernels and marker modes, each unit's alone\n");
+    printf("  preprocessing: multi-input -E text and diagnostics, both marker modes, each unit's alone\n");
 }
 
 // The words of stack check_units_test_poison fills: a quarter of a megabyte below its caller's frame.

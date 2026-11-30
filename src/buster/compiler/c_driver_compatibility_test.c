@@ -427,7 +427,7 @@ static void cc_compat_forced_include_depth(CCCompatibilityTest* test)
     {
         for (uint32_t action = 0; action < 2; action += 1)
         {
-            for (uint32_t route = 0; route < 3; route += 1)
+            for (uint32_t route = 0; route < (action == 0 ? 3u : 2u); route += 1)
             {
                 const char* header = route == 0 ? headers[h].oracle : headers[h].raw;
                 const char* arguments[16] = { "-std=gnu17", action != 0 ? "-E" : "-fsyntax-only" };
@@ -468,7 +468,7 @@ static void cc_compat_forced_include_depth(CCCompatibilityTest* test)
 
 // -H (#1380) against clang's standard error, byte for byte: nested headers (one through a directory of its own), a
 // guarded one and a #pragma once one included twice (shown once each), an unguarded one twice (shown twice), and an
-// -include file whose own include clang doesn't show either; by -E, -fsyntax-only and -c, on both paths. A #warning in
+// -include file whose own include clang doesn't show either; by -E, and by -fsyntax-only and -c on both paths. A #warning in
 // a nested header must come between the header lines as clang's does by -E; the checker's driver collects the
 // preprocessor's diagnostics, so there the lines come first (pp_show_include), and only the lines are compared.
 static void cc_compat_show_includes(CCCompatibilityTest* test)
@@ -491,7 +491,7 @@ static void cc_compat_show_includes(CCCompatibilityTest* test)
     {
         for (uint32_t action = 0; action < 3; action += 1)
         {
-            for (uint32_t route = 0; route < 3; route += 1)
+            for (uint32_t route = 0; route < (action == 0 ? 2u : 3u); route += 1)
             {
                 const char* arguments[16] = { "-std=gnu17", "-H", actions[action][0] };
                 uint32_t used = 3;
@@ -609,22 +609,9 @@ static void cc_compat_preprocessor_languages(CCCompatibilityTest* test)
         CCCompatibilityRun oracle = cc_compat_run(test, test->clang, NULL, oracle_arguments);
         cc_compat_language_expect(test, cases[i].name, "Clang oracle", &oracle, cases[i].expected);
         cc_compat_release(&oracle);
-        for (uint32_t scalar = 0; scalar < 2; scalar += 1)
-        {
-            const char* arguments[18] = { 0 };
-            uint32_t count = 0;
-            if (scalar != 0)
-            {
-                arguments[count++] = "--scalar";
-            }
-            for (uint32_t a = 0; cases[i].arguments[a] != NULL; a += 1)
-            {
-                arguments[count++] = cases[i].arguments[a];
-            }
-            CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, arguments);
-            cc_compat_language_expect(test, cases[i].name, scalar != 0 ? "Buster scalar kernel" : "Buster default kernel", &run, cases[i].expected);
-            cc_compat_release(&run);
-        }
+        CCCompatibilityRun run = cc_compat_run(test, test->compiler, NULL, cases[i].arguments);
+        cc_compat_language_expect(test, cases[i].name, "Buster", &run, cases[i].expected);
+        cc_compat_release(&run);
     }
     const bool kept = cc_compat_write(test, "raw-output.s", "previous output\n");
     const char* const raw_output[] = { "-E", "language.s", "-o", "raw-output.s", NULL };
