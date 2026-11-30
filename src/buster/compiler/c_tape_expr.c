@@ -645,9 +645,14 @@ static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uin
     const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
     for (uint32_t i = 0; i < argc && i < 32u && nonnull != 0 && prototyped; i += 1)
     {
-        const bool null = args[i].kind == TAPE_VALUE_IMM && args[i].imm == 0 && (tape_class_in(tape_cc_class(cc, args[i].type), BUSTER_TAPE_CLASSES_INTEGER) || tape_cc_class(cc, args[i].type) == TAPE_CLASS_PTR);
+        // (A constant 0 first: most arguments aren't one, and their types aren't looked at.)
+        if (args[i].kind != TAPE_VALUE_IMM || args[i].imm != 0 || ((nonnull >> i) & 1u) == 0)
+        {
+            continue;
+        }
+        const bool null = tape_class_in(tape_cc_class(cc, args[i].type), BUSTER_TAPE_CLASSES_INTEGER) || tape_cc_class(cc, args[i].type) == TAPE_CLASS_PTR;
         const bool pointer = i < function->count && tape_cc_class(cc, cc->params[function->first + i]) == TAPE_CLASS_PTR;
-        if (((nonnull >> i) & 1u) != 0 && null && (pointer || nonnull != UINT32_MAX))
+        if (null && (pointer || nonnull != UINT32_MAX))
         {
             tape_cc_bail(cc, "a null pointer constant for a nonnull parameter (-Wnonnull)");
         }
