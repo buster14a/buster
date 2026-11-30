@@ -5864,6 +5864,25 @@ static int front_directory_fd(TapeFront* F, uint32_t directory)
     return F->directory_fds[directory];
 }
 
+// Whether a text has a trigraph: `??` and one of nine characters. Sixty-four bytes at a step; the text's padding makes
+// the bytes after its end readable.
+static bool front_has_trigraph(const uint8_t* start, const uint8_t* end)
+{
+    const __m512i question = _mm512_set1_epi8('?');
+    bool found = false;
+    for (const uint8_t* p = start; p < end && !found; p += 64)
+    {
+        uint64_t pairs = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p), question) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(p + 1), question);
+        while (pairs != 0 && !found)
+        {
+            const uint8_t* const at = p + _tzcnt_u64(pairs);
+            found = at + 2 < end && memchr("=/'()!<>-", at[2], 9) != NULL;
+            pairs = _blsr_u64(pairs);
+        }
+    }
+    return found;
+}
+
 // A file entered: its text is the top of the stack, read from its first byte.
 static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
 {
@@ -5887,22 +5906,10 @@ static void front_file_enter(TapeFront* F, uint32_t info_index, bool synthetic)
         file->line_anchor = file->cursor.start;
         file->line_number = 1;
         F->file_depth += 1;
-        if (F->request->trigraphs)
+        if (F->request->trigraphs && front_has_trigraph(file->cursor.start, file->cursor.end))
         {
-            // Where trigraphs are replaced, a file that has one isn't this front's: `??` and one of nine characters.
-            const uint8_t* at = file->cursor.start;
-            const uint8_t* const end = file->cursor.end;
-            bool found = false;
-            while (!found && at != NULL && at + 2 < end)
-            {
-                at = (const uint8_t*)memmem(at, (size_t)(end - at), "??", 2);
-                found = at != NULL && at + 2 < end && memchr("=/'()!<>-", at[2], 9) != NULL;
-                at = at != NULL ? at + 1 : NULL;
-            }
-            if (found)
-            {
-                front_bail(F, "a trigraph");
-            }
+            // Where trigraphs are replaced, a file that has one isn't this front's.
+            front_bail(F, "a trigraph");
         }
     }
 }

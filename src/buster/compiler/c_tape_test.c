@@ -417,6 +417,9 @@ struct TapeTestPaths
     char object[512];
 };
 
+// Whether the compiles replace trigraphs (-std=c99's way): a unit that has one is left then.
+static bool tape_test_trigraphs;
+
 // One compile of the source file by the path: no predefined macros, no search directories, no PIC.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
@@ -430,6 +433,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .quiet = true,
         .release = true,
         .raw_strings = 1,
+        .trigraphs = tape_test_trigraphs,
         .out_bail_reason = bail,
     };
     *bail = NULL;
@@ -659,6 +663,35 @@ int run_c_tape_tests(int argc, char** argv)
         }
         free(object);
         ok = ok && passed;
+    }
+    // Trigraphs: where they are replaced a unit with one is left, wherever it lies in a block of 64 bytes and at the
+    // text's last bytes; a `??` that starts none, and any unit where they aren't replaced, is compiled.
+    for (uint32_t k = 0; k < 140 && started && ok; k += 1)
+    {
+        // (Each written as two strings: this file has no trigraph of its own.)
+        static const char* const endings[] = { "?" "?=", "?" "?/", "?" "?'", "?" "?(", "?" "?)", "?" "?!", "?" "?<", "?" "?>", "?" "?-", "?" "?" "?=", "?" "?x", "? ?=", "?=?", "?" "?" };
+        char text[512];
+        const char* const ending = endings[k % (sizeof(endings) / sizeof(endings[0]))];
+        const bool has_one = k % (sizeof(endings) / sizeof(endings[0])) < 10u;
+        // The trigraph in a comment `k` bytes long before it, the unit's code after; and as the text's last bytes.
+        const bool last = k % 5u == 4u;
+        int length = snprintf(text, sizeof(text), last ? "long run(long x) { return x + 1; }\n/*%*s" : "/*%*s", (int)k, "");
+        length += snprintf(text + length, sizeof(text) - (size_t)length, last ? "%s" : "%s */\nlong run(long x) { return x + 1; }\n", ending);
+        for (uint32_t replaced = 0; replaced < 2 && ok; replaced += 1)
+        {
+            const char* bail = NULL;
+            tape_test_trigraphs = replaced != 0;
+            const int status = tape_test_write(paths.source, text, (uint64_t)length) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+            tape_test_trigraphs = false;
+            // (A comment that the text's end leaves open is refused either way.)
+            const bool left = replaced != 0 && has_one;
+            const bool passed = left ? status == 1 && bail != NULL && strcmp(bail, "a trigraph") == 0 : last ? status == 1 : status == 0;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: trigraphs %s, `%s` after %u bytes%s: the path answered %d (%s)\n", replaced != 0 ? "replaced" : "kept", ending, k, last ? " at the text's end" : "", status, bail != NULL ? bail : "no reason");
+            }
+            ok = ok && passed;
+        }
     }
     uint32_t generated = 0;
     if (ok)
