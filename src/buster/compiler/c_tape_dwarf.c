@@ -272,6 +272,7 @@ struct TapeDwarfFrame
 #define BUSTER_TAPE_DWARF_ENUMERATORS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_DWARF_FRAMES_MAX (UINT32_C(1) << 16)
 #define BUSTER_TAPE_DWARF_WAITING_MAX (UINT32_C(1) << 20)
+#define BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX (UINT32_C(1) << 16)
 #define BUSTER_TAPE_DWARF_SCOPES 1024u
 #define BUSTER_TAPE_DWARF_HEAD_MAX 16384u
 // What c_tape_cc.c's tables hold (it checks these against its own): a function's parameters' names, and the tokens of
@@ -348,9 +349,11 @@ struct TapeDwarf
     uint64_t declarator_place;
     uint32_t enum_open;        // the enum whose enumerators are being read
 
-    // Addresses.
+    // Addresses. And the thread-local objects' offsets in the thread's block, fields in the entries themselves.
     TapeReloc* addresses;
     uint32_t address_count;
+    TapeReloc* thread_offsets;
+    uint32_t thread_offset_count;
 
     // The function being compiled.
     uint32_t function_high;    // where its high_pc is, in the entries, plus one (0: no function's entry is open)
@@ -366,6 +369,12 @@ struct TapeDwarf
     // A set-aside body's tokens have no place: what TapeCC.lines and .line_files point at while one is compiled.
     uint32_t* no_lines;
     uint16_t* no_files;
+
+    // The line table's files: the ones a row or an entry names, in the order of their first naming. By the tape's
+    // file: its number plus one, or 0 while nothing names it; and by number, the tape's file.
+    uint32_t* file_numbers;
+    uint16_t* file_order;
+    uint32_t file_count;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -415,11 +424,27 @@ static inline uint8_t* tape_dwarf_text(uint8_t* p, const char* text)
     return p + length;
 }
 
-// A place's file and line as an entry has them. The line table's files are the tape's, in their order: the unit's
-// own is file 0 (where nothing is known the line is 0).
-static inline uint8_t* tape_dwarf_declared(uint8_t* p, uint64_t place)
+// A file's number in the line table: the unit's own is file 0 (tape_dwarf_init names it), the others follow as
+// they are first named. (A unit's headers are many more than the files its rows and entries are in.)
+static __attribute__((noinline)) uint32_t tape_dwarf_file_new(TapeDwarf* dw, uint32_t file)
 {
-    p = tape_dwarf_uleb(p, place >> 32);
+    const uint32_t number = dw->file_count;
+    dw->file_order[number] = (uint16_t)file;
+    dw->file_numbers[file] = number + 1u;
+    dw->file_count = number + 1u;
+    return number;
+}
+
+static inline uint32_t tape_dwarf_file(TapeDwarf* dw, uint32_t file)
+{
+    const uint32_t numbered = dw->file_numbers[file];
+    return __builtin_expect(numbered != 0, 1) ? numbered - 1u : tape_dwarf_file_new(dw, file);
+}
+
+// A place's file and line as an entry has them (where nothing is known both are 0: the unit's own file, no line).
+static inline uint8_t* tape_dwarf_declared(TapeDwarf* dw, uint8_t* p, uint64_t place)
+{
+    p = tape_dwarf_uleb(p, tape_dwarf_file(dw, (uint32_t)(place >> 32)));
     return tape_dwarf_uleb(p, (uint32_t)place);
 }
 
@@ -446,6 +471,39 @@ static inline uint32_t tape_dwarf_code_address(TapeCC* cc, uint32_t offset)
     return tape_dwarf_address(cc, cc->compiled->section_syms[TAPE_SECTION_TEXT], offset, R_X86_64_64);
 }
 
+// A static object's location, in the entries: its address by index. A thread-local one's is its offset in the
+// thread's block, made an address: the offset is a field of the entry itself that a linker fills, as clang writes it
+// (gdb reads no DW_OP_constx, so the offset can't be one of the indexed addresses).
+static uint8_t* tape_dwarf_static_location(TapeCC* cc, uint8_t* p, uint32_t symbol, bool thread)
+{
+    TapeDwarf* const dw = cc->dwarf;
+    if (!thread)
+    {
+        uint8_t* const q = tape_dwarf_uleb(p + 2, tape_dwarf_address(cc, symbol, 0, R_X86_64_64));
+        p[0] = (uint8_t)(q - (p + 1));
+        p[1] = 0xa1; // DW_OP_addrx
+        p = q;
+    }
+    else
+    {
+        p[0] = 10;
+        p[1] = 0x0e;  // DW_OP_const8u
+        memset(p + 2, 0, 8);
+        p[10] = 0xe0; // DW_OP_GNU_push_tls_address
+        if (dw->thread_offset_count < BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX)
+        {
+            dw->thread_offsets[dw->thread_offset_count] = (TapeReloc){ .offset = (uint32_t)(p + 2 - dw->entries), .sym = symbol, .addend = 0, .type = R_X86_64_DTPOFF64 };
+            dw->thread_offset_count += 1;
+        }
+        else
+        {
+            dw->full = true;
+        }
+        p += 11;
+    }
+    return p;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The line program. Its header's numbers (tape_dwarf_finish writes it): a line's change from -5 to 8 and an address's
 // of up to 16 bytes are one opcode.
@@ -466,7 +524,7 @@ static void tape_dwarf_row_write(TapeDwarf* dw)
         if ((place >> 32) != (dw->row_place >> 32))
         {
             p[0] = 4; // DW_LNS_set_file
-            p = tape_dwarf_uleb(p + 1, place >> 32);
+            p = tape_dwarf_uleb(p + 1, tape_dwarf_file(dw, (uint32_t)(place >> 32)));
         }
         p[0] = 10; // DW_LNS_set_prologue_end
         p += dw->open_body;
@@ -899,7 +957,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
             case TAPE_SUGAR_TYPEDEF:
                 p[0] = (uint8_t)(sugar->target != BUSTER_TAPE_T_VOID ? TAPE_DW_TYPEDEF : TAPE_DW_TYPEDEF_VOID);
                 p = tape_dwarf_name(cc, p + 1, sugar->name);
-                p = tape_dwarf_declared(p, sugar->place);
+                p = tape_dwarf_declared(dw, p, sugar->place);
                 p = sugar->target != BUSTER_TAPE_T_VOID ? tape_dwarf_reference(cc, p, sugar->target) : p;
                 break;
             case TAPE_SUGAR_POINTER:
@@ -944,7 +1002,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                 p = e->tag != 0 ? tape_dwarf_name(cc, p + 1, e->tag) : p + 1;
                 p = tape_dwarf_reference(cc, p, e->type);
                 p[0] = (uint8_t)tape_cc_size(cc, e->type);
-                p = tape_dwarf_declared(p + 1, e->place);
+                p = tape_dwarf_declared(dw, p + 1, e->place);
                 for (uint32_t i = 0; i < e->count; i += 1)
                 {
                     const TapeDwarfEnumerator* const enumerator = dw->enumerators + e->first + i;
@@ -1018,7 +1076,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                     // Never completed (the unit's end, or an object of it named before its definition): a declaration.
                     // One without a tag can't be named again: an empty record.
                     p[0] = (uint8_t)(type->tag != 0 ? (is_union ? TAPE_DW_UNION_DECLARED : TAPE_DW_STRUCT_DECLARED) : (is_union ? TAPE_DW_UNION_ANONYMOUS_CHILDLESS : TAPE_DW_STRUCT_ANONYMOUS_CHILDLESS));
-                    p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : tape_dwarf_declared(tape_dwarf_uleb(p + 1, 0), 0);
+                    p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : tape_dwarf_declared(dw, tape_dwarf_uleb(p + 1, 0), 0);
                 }
                 else
                 {
@@ -1026,7 +1084,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                     p[0] = (uint8_t)(type->count != 0 ? code : tape_dwarf_childless(code));
                     p = type->tag != 0 ? tape_dwarf_name(cc, p + 1, type->tag) : p + 1;
                     p = tape_dwarf_uleb(p, type->size);
-                    p = tape_dwarf_declared(p, dw->type_places[base]);
+                    p = tape_dwarf_declared(dw, p, dw->type_places[base]);
                     for (uint32_t i = 0; i < type->count; i += 1)
                     {
                         const TapeMember* const member = cc->members + type->first + i;
@@ -1042,7 +1100,7 @@ static void tape_dwarf_type_write(TapeCC* cc, uint32_t dtype)
                         {
                             p[0] = (uint8_t)(bits ? TAPE_DW_MEMBER_BITS : TAPE_DW_MEMBER);
                             p = tape_dwarf_name(cc, p + 1, member->name);
-                            p = tape_dwarf_declared(p, dw->member_places[type->first + i]);
+                            p = tape_dwarf_declared(dw, p, dw->member_places[type->first + i]);
                             p = tape_dwarf_reference(cc, p, named);
                             if (bits)
                             {
@@ -1246,7 +1304,7 @@ static void tape_dwarf_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, u
         dw->function_entry = (uint32_t)(p - dw->entries);
         p[0] = (uint8_t)(result != 0 ? TAPE_DW_SUBPROGRAM : TAPE_DW_SUBPROGRAM_VOID);
         p = tape_dwarf_name(cc, p + 1, name);
-        p = tape_dwarf_declared(p, dw->function_place);
+        p = tape_dwarf_declared(dw, p, dw->function_place);
         memcpy(p, &result, 4);
         p += result != 0 ? 4 : 0;
         p = tape_dwarf_uleb(p, tape_dwarf_code_address(cc, start));
@@ -1289,7 +1347,7 @@ static void tape_dwarf_parameter(TapeCC* cc, const TapeType* function, uint32_t 
             if (name != 0)
             {
                 p = tape_dwarf_name(cc, p + 1, name);
-                p = tape_dwarf_declared(p, index < BUSTER_TAPE_DWARF_PARAM_PLACES ? dw->param_places[index] : 0u);
+                p = tape_dwarf_declared(dw, p, index < BUSTER_TAPE_DWARF_PARAM_PLACES ? dw->param_places[index] : 0u);
             }
             else
             {
@@ -1366,7 +1424,7 @@ static void tape_dwarf_local(TapeCC* cc, uint32_t name, uint32_t dtype, uint64_t
             uint8_t* p = dw->entry;
             p[0] = TAPE_DW_VARIABLE;
             p = tape_dwarf_name(cc, p + 1, name);
-            p = tape_dwarf_declared(p, place);
+            p = tape_dwarf_declared(dw, p, place);
             memcpy(p, &type, 4);
             p += 4;
             if (binding->kind == TAPE_VALUE_LOCAL)
@@ -1379,13 +1437,7 @@ static void tape_dwarf_local(TapeCC* cc, uint32_t name, uint32_t dtype, uint64_t
             }
             else
             {
-                // A static object: its address by index; a thread-local one's offset in its block, made an address.
-                const bool thread = binding->kind == TAPE_VALUE_TLS;
-                uint8_t* const q = tape_dwarf_uleb(p + 2, tape_dwarf_address(cc, binding->sym, 0, thread ? R_X86_64_DTPOFF64 : R_X86_64_64));
-                p[1] = (uint8_t)(thread ? 0xa2 : 0xa1); // DW_OP_constx, DW_OP_addrx
-                q[0] = 0x9b; // DW_OP_form_tls_address
-                p[0] = (uint8_t)((uint32_t)(q - (p + 1)) + (thread ? 1u : 0u));
-                p = q + (thread ? 1 : 0);
+                p = tape_dwarf_static_location(cc, p, binding->sym, binding->kind == TAPE_VALUE_TLS);
             }
             dw->entry = p;
         }
@@ -1401,7 +1453,7 @@ static void tape_dwarf_label(TapeCC* cc, uint32_t name, uint64_t place)
         uint8_t* p = dw->entry;
         p[0] = TAPE_DW_LABEL;
         p = tape_dwarf_name(cc, p + 1, name);
-        p = tape_dwarf_declared(p, place);
+        p = tape_dwarf_declared(dw, p, place);
         dw->entry = tape_dwarf_uleb(p, tape_dwarf_code_address(cc, tape_cc_here(cc)));
     }
 }
@@ -1491,17 +1543,21 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->frames = (TapeDwarfFrame*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_FRAMES_MAX * sizeof(TapeDwarfFrame));
         dw->waiting = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_WAITING_MAX * 4u);
         dw->addresses = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_ADDRESSES_MAX * sizeof(TapeReloc));
+        dw->thread_offsets = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX * sizeof(TapeReloc));
         dw->param_places = (uint64_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_PARAM_PLACES * 8u);
         dw->sym_places = (uint64_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * 8u);
         dw->sym_dtypes = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * 4u);
         dw->no_lines = (uint32_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_NO_LINES * 4u);
         dw->no_files = (uint16_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_NO_LINES * 2u);
+        dw->file_numbers = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SOURCE_FILES_MAX * 4u);
+        dw->file_order = (uint16_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SOURCE_FILES_MAX * 2u);
         cc->replay_lines = (uint32_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 4u);
         cc->replay_files = (uint16_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 2u);
         ok = dw->rows != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
              dw->sugar_slots_other != NULL && dw->enums != NULL && dw->enumerators != NULL && dw->tag_enums != NULL && dw->ident_enums != NULL && dw->inners != NULL && dw->params != NULL &&
-             dw->type_places != NULL && dw->member_places != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
-             dw->sym_dtypes != NULL && dw->no_lines != NULL && dw->no_files != NULL && cc->replay_lines != NULL && cc->replay_files != NULL;
+             dw->type_places != NULL && dw->member_places != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->thread_offsets != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
+             dw->sym_dtypes != NULL && dw->no_lines != NULL && dw->no_files != NULL && dw->file_numbers != NULL && dw->file_order != NULL && cc->replay_lines != NULL &&
+             cc->replay_files != NULL;
     }
     if (ok)
     {
@@ -1509,6 +1565,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
         dw->type = dw->types;
         dw->entry = dw->entries;
         dw->row_place = 1; // the unit's own file, line 1: the line program's first state
+        (void)tape_dwarf_file_new(dw, 0);
         dw->sugar_count = 1;
         dw->enum_count = 1;
         dw->sugar_slot_mask = BUSTER_TAPE_DWARF_SUGAR_SLOTS_FIRST - 1u;
@@ -1569,19 +1626,13 @@ static bool tape_dwarf_finish(TapeCC* cc)
             const uint32_t type = tape_dwarf_type(cc, dtype);
             if (type != 0)
             {
-                const bool thread = sym->tls != 0;
                 uint8_t* p = dw->entry;
                 p[0] = TAPE_DW_OBJECT;
                 p = tape_dwarf_name(cc, p + 1, sym->ident);
-                p = tape_dwarf_declared(p, dw->sym_places[i]);
+                p = tape_dwarf_declared(dw, p, dw->sym_places[i]);
                 memcpy(p, &type, 4);
                 p[4] = (uint8_t)((sym->flags & BUSTER_TAPE_SYM_STATIC) == 0);
-                p += 5;
-                uint8_t* const q = tape_dwarf_uleb(p + 2, tape_dwarf_address(cc, i, 0, thread ? R_X86_64_DTPOFF64 : R_X86_64_64));
-                p[1] = (uint8_t)(thread ? 0xa2 : 0xa1); // DW_OP_constx, DW_OP_addrx
-                q[0] = 0x9b; // DW_OP_form_tls_address
-                p[0] = (uint8_t)((uint32_t)(q - (p + 1)) + (thread ? 1u : 0u));
-                dw->entry = q + (thread ? 1 : 0);
+                dw->entry = tape_dwarf_static_location(cc, p + 5, i, sym->tls != 0);
             }
         }
     }
@@ -1598,15 +1649,15 @@ static bool tape_dwarf_finish(TapeCC* cc)
         (void)tape_dwarf_type(cc, dw->waiting[i]);
     }
 
-    // The line program's header: the directory, the files (the tape's: the first is the unit's own), and the
-    // sequence's start: its address, a relocation, and its file (the first, where the program's state starts at the
-    // second).
+    // The line program's header: the directory, the files some row or entry named (the first is the unit's own), and
+    // the sequence's start: its address, a relocation, and its file (the first, where the program's state starts at
+    // the second).
     const char* const input = (const char*)dw->head + 13u + 7u + 2u;
     const char* const directory = input + strlen(input) + 1u;
     uint64_t head_bound = 128u + strlen(directory) + 16u;
-    for (uint32_t i = 0; i < tape->file_count; i += 1)
+    for (uint32_t i = 0; i < dw->file_count; i += 1)
     {
-        head_bound += (uint64_t)tape->files[i].length + 2u;
+        head_bound += (uint64_t)tape->files[dw->file_order[i]].length + 2u;
     }
     uint8_t* const line_head = (uint8_t*)tape_arena_span(compiled->arena, head_bound);
     const uint32_t address_bytes = 8u + dw->address_count * 8u;
@@ -1644,11 +1695,12 @@ static bool tape_dwarf_finish(TapeCC* cc)
         p[2] = 0x08; // a string;
         p[3] = 2;    // DW_LNCT_directory_index,
         p[4] = 0x0f; // an unsigned LEB128
-        p = tape_dwarf_uleb(p + 5, tape->file_count);
-        for (uint32_t i = 0; i < tape->file_count; i += 1)
+        p = tape_dwarf_uleb(p + 5, dw->file_count);
+        for (uint32_t i = 0; i < dw->file_count; i += 1)
         {
-            memcpy(p, tape->file_names + tape->files[i].name, (size_t)tape->files[i].length + 1u);
-            p += tape->files[i].length + 1u;
+            const TapeSourceFile* const file = tape->files + dw->file_order[i];
+            memcpy(p, tape->file_names + file->name, (size_t)file->length + 1u);
+            p += file->length + 1u;
             p[0] = 0;
             p += 1;
         }
@@ -1694,6 +1746,8 @@ static bool tape_dwarf_finish(TapeCC* cc)
             .addresses_size = address_bytes,
             .address_relocs = dw->addresses,
             .address_count = dw->address_count,
+            .thread_relocs = dw->thread_offsets,
+            .thread_count = dw->thread_offset_count,
         };
         compiled->debug = out;
     }

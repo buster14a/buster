@@ -6511,7 +6511,8 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
         {
             const FrontRecord* const record = raw->records + r;
             const uint8_t* const at = F->text + record->text;
-            if (at >= anchor)
+            uint64_t ends = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(at), newline);
+            if (__builtin_expect(at >= anchor, 1))
             {
                 while (anchor + 64 <= at)
                 {
@@ -6521,10 +6522,16 @@ static void front_source_lines(TapeFront* F, FrontFile* file)
                 line += (uint32_t)_mm_popcnt_u64(_bzhi_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(anchor), newline), (uint32_t)(at - anchor)));
                 anchor = at;
             }
+            else
+            {
+                // A #line's anchor is the start of the line after it, and the lexer goes on from the directive's own
+                // end: the block's newlines before the anchor are not among the lines counted from it.
+                const uint64_t ahead = (uint64_t)(anchor - at);
+                ends &= ~_bzhi_u64(~UINT64_C(0), ahead < 64u ? (uint32_t)ahead : 64u);
+            }
             // The newlines up to each byte of the block: within its eighth by one multiplication (a byte of the
             // product is the sum of the bytes at and below it), and the eighths before it from the mask's own bytes'
             // counts, summed the same way and spread over each eighth's bytes.
-            const uint64_t ends = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(at), newline);
             const __m512i within = _mm512_mullo_epi64(_mm512_maskz_set1_epi8(ends, 1), spread);
             const uint64_t counts = (uint64_t)_mm_cvtsi128_si64(_mm_popcnt_epi8(_mm_cvtsi64_si128((long long)ends)));
             const __m512i before = _mm512_permutexvar_epi8(eighths, _mm512_castsi128_si512(_mm_cvtsi64_si128((long long)(counts * UINT64_C(0x0101010101010100)))));
