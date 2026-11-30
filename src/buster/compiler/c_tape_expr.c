@@ -2566,6 +2566,34 @@ static __attribute__((noinline, cold)) void tape_cc_function_name_operand(TapeCC
     }
 }
 
+// A thread-local object's binding made its address: its offset from the thread pointer, from the GOT (initial-exec,
+// which a linker relaxes to the offset itself in an executable), plus the thread pointer.
+static __attribute__((noinline, cold)) void tape_cc_tls_address(TapeCC* cc, TapeValue* v)
+{
+    if (cc->constant != 0)
+    {
+        tape_cc_bail(cc, "a thread-local object's address where a constant is needed");
+    }
+    else
+    {
+        const uint32_t reg = tape_cc_gp_alloc(cc);
+        tape_x_global(cc, 0x8b | BUSTER_TAPE_X_W, reg, v->sym, -4, R_X86_64_GOTTPOFF);
+        uint8_t* const p = cc->cp;
+        p[0] = 0x64;
+        p[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
+        p[2] = 0x03;
+        p[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
+        p[4] = 0x25;
+        memset(p + 5, 0, 4);
+        cc->cp = p + 9;
+        v->kind = TAPE_VALUE_IND;
+        v->reg = (uint8_t)reg;
+        v->index = 0;
+        v->disp = 0;
+        v->sym = 0;
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, TapeValue* v, uint32_t ident);
 
 // GNU's offsetof with an index that is a name (tape_cc_offsetof): the name's value as a long, times its element's
@@ -2629,30 +2657,7 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
             }
             break;
         case TAPE_VALUE_TLS:
-            if (cc->constant != 0)
-            {
-                tape_cc_bail(cc, "a thread-local object's address where a constant is needed");
-            }
-            else
-            {
-                // Its address: its offset from the thread pointer, from the GOT (initial-exec, which a linker
-                // relaxes to the offset itself in an executable), plus the thread pointer.
-                const uint32_t reg = tape_cc_gp_alloc(cc);
-                tape_x_global(cc, 0x8b | BUSTER_TAPE_X_W, reg, v->sym, -4, R_X86_64_GOTTPOFF);
-                uint8_t* const p = cc->cp;
-                p[0] = 0x64;
-                p[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
-                p[2] = 0x03;
-                p[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
-                p[4] = 0x25;
-                memset(p + 5, 0, 4);
-                cc->cp = p + 9;
-                v->kind = TAPE_VALUE_IND;
-                v->reg = (uint8_t)reg;
-                v->index = 0;
-                v->disp = 0;
-                v->sym = 0;
-            }
+            tape_cc_tls_address(cc, v);
             break;
         case TAPE_VALUE_NONE:
             if (ident == cc->id_func || ident == cc->id_function || ident == cc->id_pretty_function)

@@ -470,9 +470,10 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
-// of its mode finds them all.
+// of its mode finds them all; a vector_size's bytes are in its bits from BUSTER_TAPE_MODE_VECTOR_SHIFT.
 #define BUSTER_TAPE_MODE_VECTOR 0x100u
 #define BUSTER_TAPE_MODE_TRANSPARENT 0x200u
+#define BUSTER_TAPE_MODE_VECTOR_SHIFT 16u
 
 typedef struct TapeAttributes TapeAttributes;
 struct TapeAttributes
@@ -480,8 +481,8 @@ struct TapeAttributes
     uint32_t flags;
     uint32_t aligned;          // 0, or the alignment asked
     uint32_t asm_name;         // 0, or an asm label's name (TapeCompiled.names)
-    uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for)
-    uint32_t vector_size;      // 0, or a vector_size attribute's bytes: a typedef's alone (tape_cc_declaration)
+    uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for), and
+                               // BUSTER_TAPE_MODE_*
 };
 
 typedef enum TapeAttributeAction
@@ -719,8 +720,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             {
                                 tape_cc_bail(cc, "a vector size the path doesn't make");
                             }
-                            attributes->vector_size = (uint32_t)value;
-                            attributes->mode |= BUSTER_TAPE_MODE_VECTOR;
+                            attributes->mode = (attributes->mode & 0xffffu) | BUSTER_TAPE_MODE_VECTOR | ((uint32_t)value << BUSTER_TAPE_MODE_VECTOR_SHIFT);
                             cc->vector_pending += 1;
                         }
                         else if (action == TAPE_ATTRIBUTE_SECTION)

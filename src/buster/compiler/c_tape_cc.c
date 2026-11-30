@@ -2123,9 +2123,10 @@ static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* c
 // and leaves the path where its value is used). A vector_size on anything but a typedef leaves the path.
 static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* cc, uint32_t type, const TapeSpec* spec, const TapeDeclarator* declarator)
 {
-    const uint32_t declared = declarator->attributes.vector_size;
-    const uint32_t bytes = declared != 0 ? declared : spec->attributes.vector_size;
-    const uint32_t applied = (declared != 0) + (spec->attributes.vector_size != 0);
+    const uint32_t declared = declarator->attributes.mode >> BUSTER_TAPE_MODE_VECTOR_SHIFT;
+    const uint32_t specified = spec->attributes.mode >> BUSTER_TAPE_MODE_VECTOR_SHIFT;
+    const uint32_t bytes = declared != 0 ? declared : specified;
+    const uint32_t applied = (declared != 0) + (specified != 0);
     cc->vector_pending -= applied < cc->vector_pending ? applied : cc->vector_pending;
     uint32_t result = BUSTER_TAPE_T_UNSUPPORTED;
     const uint32_t cls = tape_cc_class(cc, type);
@@ -2133,6 +2134,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* c
     if (spec->storage != TAPE_STORAGE_TYPEDEF)
     {
         tape_cc_bail(cc, "a vector_size attribute on anything but a typedef");
+    }
+    else if (((declarator->attributes.mode | spec->attributes.mode) & 0xffu) != 0)
+    {
+        tape_cc_bail(cc, "a vector_size attribute with a mode attribute");
     }
     else if (cls != TAPE_CLASS_UNSUPPORTED && (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR || cls == TAPE_CLASS_BOOL || bytes % element_size != 0))
     {
@@ -2244,39 +2249,42 @@ static bool tape_cc_declaration(TapeCC* cc)
         uint32_t cls = tape_cc_class(cc, type);
         const uint32_t wanted_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
         const uint32_t mode = declarator.attributes.mode != 0 ? declarator.attributes.mode : spec.attributes.mode;
-        if (__builtin_expect((mode & BUSTER_TAPE_MODE_VECTOR) != 0, 0))
+        if (__builtin_expect(mode != 0, 0))
         {
-            type = tape_cc_vector_typedef(cc, type, &spec, &declarator);
-            cls = tape_cc_class(cc, type);
-        }
-        else if (__builtin_expect((mode & BUSTER_TAPE_MODE_TRANSPARENT) != 0, 0))
-        {
-            // A transparent union's typedef (glibc's __SOCKADDR_ARG): a parameter of it takes any of its members and
-            // is passed as its first, whose type the name is given.
-            const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-            if (spec.storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
+            if ((mode & BUSTER_TAPE_MODE_VECTOR) != 0)
             {
-                tape_cc_bail(cc, "a transparent_union attribute on anything but a union's typedef");
-            }
-            else
-            {
-                type = cc->members[record->first].type;
+                type = tape_cc_vector_typedef(cc, type, &spec, &declarator);
                 cls = tape_cc_class(cc, type);
             }
-        }
-        else if (mode != 0 && cls != TAPE_CLASS_UNSUPPORTED)
-        {
-            // A mode attribute: the integer of that size with the declared type's signedness.
-            static const uint8_t signed_basics[9] = { 0, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, 0, TAPE_BASIC_INT, 0, 0, 0, TAPE_BASIC_LONG };
-            if (mode > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
+            else if ((mode & BUSTER_TAPE_MODE_TRANSPARENT) != 0)
             {
-                type = BUSTER_TAPE_T_UNSUPPORTED;
+                // A transparent union's typedef (glibc's __SOCKADDR_ARG): a parameter of it takes any of its members
+                // and is passed as its first, whose type the name is given.
+                const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+                if (spec.storage != TAPE_STORAGE_TYPEDEF || cls != TAPE_CLASS_RECORD || record->kind != TAPE_TYPE_UNION || record->count == 0)
+                {
+                    tape_cc_bail(cc, "a transparent_union attribute on anything but a union's typedef");
+                }
+                else
+                {
+                    type = cc->members[record->first].type;
+                    cls = tape_cc_class(cc, type);
+                }
             }
-            else
+            else if (cls != TAPE_CLASS_UNSUPPORTED)
             {
-                type = BUSTER_TAPE_TYPE(signed_basics[mode] + (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? 0u : 1u));
+                // A mode attribute: the integer of that size with the declared type's signedness.
+                static const uint8_t signed_basics[9] = { 0, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, 0, TAPE_BASIC_INT, 0, 0, 0, TAPE_BASIC_LONG };
+                if (mode > 8u || !tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || cls == TAPE_CLASS_BOOL)
+                {
+                    type = BUSTER_TAPE_T_UNSUPPORTED;
+                }
+                else
+                {
+                    type = BUSTER_TAPE_TYPE(signed_basics[mode] + (tape_class_in(cls, BUSTER_TAPE_CLASSES_SIGNED) ? 0u : 1u));
+                }
+                cls = tape_cc_class(cc, type);
             }
-            cls = tape_cc_class(cc, type);
         }
         if (name == 0)
         {

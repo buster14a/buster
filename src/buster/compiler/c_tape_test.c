@@ -155,6 +155,10 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct S { int v __attribute__((vector_size(16))); };\nlong run(long x)\n{\n    struct S s;\n    (void)s;\n    return x;\n}\n",
     },
     {
+        .name = "a vector_size attribute with a mode attribute (the element's type would be the mode's)",
+        .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
+    },
+    {
         .name = "inline assembly the path doesn't recognize",
         .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
     },
