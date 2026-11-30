@@ -1,0 +1,280 @@
+name: Temporary 2758 fixture sanitizer check
+
+# Temporary evidence only: remove before the final PR handoff. This workflow has no hardware job.
+# Prepared fallback only: do not run before the performance decision selects this reviewed fixtures-only head.
+# Build one product per qualified VM and run only the four focused suites; this checks fixture safety.
+# No baseline build, performance workload, comparator checkout, hardware access or publication step.
+on:
+  push:
+    branches: [codex/2758-frame-fixture-gate]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 2758-frame-fixture-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    uses: ./.github/workflows/prepare-hosted-tools.yml
+    with:
+      fixtures: false
+
+  candidate:
+    name: Fixture sanitizer check (${{ matrix.sanitizer }}, candidate ${{ matrix.candidate }})
+    needs: prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, thread]
+        candidate: [1, 2]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FRAME_BASE: cde94d260a91220001ff5bc1470f1a5f4feee0eb
+      FRAME_HEAD: c60fdad7b34ecd6c1017e31e3d9a07c5083d3e78
+      FRAME_TREE: 9ab381069bf7afecc403445767d158161437631a
+      FRAME_TEST_BLOB: 79228a0459f3bdec30b06d271dc7d23ee89ef49d
+      FRAME_TESTED_CONTROL: 8175a6882eac35a0e48e50a9292bc0b70f127c5d
+      FRAME_TESTED_CONTROL_TEST_BLOB: 5e641887339039c95a3dab85cb5d80bb2550ad36
+      FRAME_WORKFLOW: ${{ github.sha }}
+      FRAME_MODE: ${{ matrix.sanitizer }}
+      FRAME_CANDIDATE: ${{ matrix.candidate }}
+      BUSTER_HOST_ARCH: vector
+      BUSTER_DEBUG_INFO: '0'
+      BUSTER_SANITIZER: ${{ matrix.sanitizer }}
+      BUSTER_SANITIZER_OPTIMIZATION: '3'
+      BUSTER_LINKER: ${{ matrix.sanitizer == 'none' && 'auto' || 'lld' }}
+      BUSTER_RELEASE_PARTS: '0'
+      BUSTER_FUZZ_AVAILABLE: '0'
+      BUSTER_FUZZ_ENTRY: ''
+      BUSTER_BUILD_DEFINES: ''
+      BUSTER_PARALLEL_CPUS: '4'
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create the candidate record and probe the CPU before any compiler execution
+        id: probe
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/2758-frame-record"
+          mkdir -p "$record"
+          printf 'FRAME_RECORD=%s\n' "$record" >> "$GITHUB_ENV"
+          printf 'base\t%s\nhead\t%s\nmode\t%s\ncandidate\t%s\nrun\t%s\nattempt\t%s\n' \
+            "$FRAME_BASE" "$FRAME_HEAD" "$FRAME_MODE" "$FRAME_CANDIDATE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$record/identity.tsv"
+          cp .github/workflows/2758-frame-fixture-gate.yml "$record/workflow.yml"
+          cp tools/ci/hosted-tools.lock "$record/hosted-tools.lock"
+          uname -a > "$record/kernel.txt"
+          cat /proc/cpuinfo > "$record/cpuinfo.txt"
+          lscpu > "$record/lscpu.txt"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64-v4 -maes -mgfni -mvaes \
+            -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni \
+            tools/ci/vector-probe.c -o "$RUNNER_TEMP/2758-vector-probe"
+          status=0
+          "$RUNNER_TEMP/2758-vector-probe" > "$record/vector-probe.tsv" 2>&1 || status=$?
+          cat "$record/vector-probe.tsv"
+          case "$status" in
+            0) printf 'qualified=true\n' >> "$GITHUB_OUTPUT" ;;
+            1) printf 'qualified=false\n' >> "$GITHUB_OUTPUT" ;;
+            *) printf 'CPU probe failed unexpectedly: %s\n' "$status" >&2; exit "$status" ;;
+          esac
+
+      - name: Restore the preparation job's verified toolchain and offline inputs
+        if: steps.probe.outputs.qualified == 'true'
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ needs.prepare.outputs.artifact-name }}
+
+      - name: Install the official pinned toolchain
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          bash tools/ci/setup-hosted.sh 2>&1 | tee "$FRAME_RECORD/toolchain-setup.log"
+
+      - name: Record the official tools and sanitizer host
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          clang --version > "$FRAME_RECORD/clang-version.txt"
+          cmake --version > "$FRAME_RECORD/cmake-version.txt"
+          ninja --version > "$FRAME_RECORD/ninja-version.txt"
+          ld.lld --version > "$FRAME_RECORD/lld-version.txt"
+          bash tools/ci/sanitizers.sh host > "$FRAME_RECORD/sanitizer-host.txt"
+
+      - name: Prove all enabled sanitizer detectors and configure fatal reporting
+        id: detectors
+        if: steps.probe.outputs.qualified == 'true' && matrix.sanitizer != 'none'
+        run: |
+          set -euo pipefail
+          bash tools/ci/sanitizers.sh configure "$FRAME_RECORD/sanitizer-reports"
+          bash tools/ci/sanitizers.sh probe "$FRAME_RECORD/sanitizer-probes" 2>&1 | tee "$FRAME_RECORD/sanitizer-detectors.log"
+
+      - name: Verify the exact fixtures-only source and signed history
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git cat-file -e "$FRAME_HEAD^{commit}"
+          test "$(git rev-parse "$FRAME_HEAD^{tree}")" = "$FRAME_TREE"
+          git merge-base --is-ancestor "$FRAME_BASE" "$FRAME_HEAD"
+          test "$(git rev-parse "$FRAME_BASE:src/buster/compiler/ir_interpreter.c")" = \
+            "$(git rev-parse "$FRAME_HEAD:src/buster/compiler/ir_interpreter.c")"
+          git diff --name-only "$FRAME_HEAD" "$FRAME_WORKFLOW" > "$FRAME_RECORD/workflow-difference.txt"
+          test "$(cat "$FRAME_RECORD/workflow-difference.txt")" = .github/workflows/2758-frame-fixture-gate.yml
+          git diff --name-only "$FRAME_BASE" "$FRAME_HEAD" > "$FRAME_RECORD/candidate-paths.txt"
+          while IFS= read -r path; do
+            case "$path" in
+              src/buster/compiler/ir_interpreter_test.c) ;;
+              *) printf 'Unexpected fixtures-only difference: %s\n' "$path" >&2; exit 1 ;;
+            esac
+          done < "$FRAME_RECORD/candidate-paths.txt"
+          git diff "$FRAME_BASE" "$FRAME_HEAD" > "$FRAME_RECORD/change.patch"
+          test "$(git rev-parse "$FRAME_HEAD:src/buster/compiler/ir_interpreter_test.c")" = "$FRAME_TEST_BLOB"
+          test "$(git rev-parse "$FRAME_TESTED_CONTROL:src/buster/compiler/ir_interpreter_test.c")" = "$FRAME_TESTED_CONTROL_TEST_BLOB"
+          # Exact reviewed blob identity pins all assertions/counters; retain its wording-only diff from the tested control.
+          git diff "$FRAME_TESTED_CONTROL" "$FRAME_HEAD" -- src/buster/compiler/ir_interpreter_test.c \
+            > "$FRAME_RECORD/reviewed-wording-only.patch"
+          git show "$FRAME_TESTED_CONTROL:src/buster/compiler/ir_interpreter_test.c" > "$FRAME_RECORD/tested-control-ir_interpreter_test.c"
+          git rev-parse "$FRAME_HEAD" "$FRAME_HEAD^{tree}" "$FRAME_HEAD:src/buster/compiler/ir_interpreter.c" \
+            "$FRAME_HEAD:src/buster/compiler/ir_interpreter_test.c" > "$FRAME_RECORD/source-identities.txt"
+          git show "$FRAME_HEAD:src/buster/compiler/ir_interpreter.c" > "$FRAME_RECORD/ir_interpreter.c"
+          git show "$FRAME_HEAD:src/buster/compiler/ir_interpreter_test.c" > "$FRAME_RECORD/ir_interpreter_test.c"
+          mkdir -p build "$FRAME_RECORD/dco"
+          cc -O2 -o build/dco tools/dco/dco.c
+          build/dco audit --base "$FRAME_BASE" --head "$FRAME_HEAD" > "$FRAME_RECORD/dco/candidate-audit.txt" 2>&1
+          build/dco audit --base "$FRAME_BASE" --head "$FRAME_WORKFLOW" > "$FRAME_RECORD/dco/workflow-audit.txt" 2>&1
+          git log --format=fuller "$FRAME_BASE..$FRAME_WORKFLOW" > "$FRAME_RECORD/dco/commits.txt"
+          cat "$FRAME_RECORD/dco/candidate-audit.txt"
+          cat "$FRAME_RECORD/dco/workflow-audit.txt"
+
+      - name: Build the exact final fixtures-only head once
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          git checkout --detach "$FRAME_HEAD"
+          test "$(git rev-parse HEAD)" = "$FRAME_HEAD"
+          mkdir -p "$FRAME_RECORD/build"
+          ./build.sh print-compile-flags --config Release > "$FRAME_RECORD/build/compile-flags.nul"
+          ./build.sh print-sanitizer-flags > "$FRAME_RECORD/build/sanitizer-flags.nul"
+          ./build.sh --config Release --jobs 4 > "$FRAME_RECORD/build/build.log" 2>&1
+          sha256sum build/compiler > "$FRAME_RECORD/build/compiler.sha256"
+          tail -n 12 "$FRAME_RECORD/build/build.log"
+
+      - name: Run the four focused suites and retain their exact outputs
+        id: validation
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          compiler="$GITHUB_WORKSPACE/build/compiler"
+          for suite in test-ir-interpreter test-interpreter test-interpreter-native test-interpreter-link; do
+            directory="$FRAME_RECORD/focused/$suite"
+            mkdir -p "$directory/tmp"
+            printf '%q ' "$compiler" "$suite" > "$directory/command.sh"
+            printf '\n' >> "$directory/command.sh"
+            printf '%s\n' "$BUSTER_PARALLEL_CPUS" > "$directory/cpus"
+            status=0
+            TMPDIR="$directory/tmp" "$compiler" "$suite" > "$directory/stdout" 2> "$directory/stderr" || status=$?
+            printf '%s\n' "$status" > "$directory/exit-status"
+            tail -n 8 "$directory/stdout"
+            if [ "$status" -ne 0 ]; then cat "$directory/stderr" >&2; exit "$status"; fi
+          done
+
+      - name: Audit sanitizer reports even when a test failed
+        id: audit
+        if: always() && steps.detectors.outcome == 'success' && steps.probe.outputs.qualified == 'true' && matrix.sanitizer != 'none'
+        run: |
+          set -euo pipefail
+          bash tools/ci/sanitizers.sh audit "$FRAME_RECORD/sanitizer-reports" 2>&1 | tee "$FRAME_RECORD/sanitizer-audit.log"
+
+      - name: Record the candidate verdict and omit only generated binaries
+        if: always()
+        env:
+          QUALIFIED: ${{ steps.probe.outputs.qualified }}
+          VALIDATION_OUTCOME: ${{ steps.validation.outcome }}
+          DETECTOR_OUTCOME: ${{ steps.detectors.outcome }}
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/2758-frame-record"
+          mkdir -p "$record"
+          verdict=failed
+          if [ "$QUALIFIED" = false ] && [ "$JOB_STATUS" = success ]; then verdict=unsupported; fi
+          if [ "$QUALIFIED" = true ] && [ "$JOB_STATUS" = success ] && [ "$VALIDATION_OUTCOME" = success ]; then
+            if [ "$FRAME_MODE" = none ] || { [ "$DETECTOR_OUTCOME" = success ] && [ "$AUDIT_OUTCOME" = success ]; }; then
+              verdict=passed
+            fi
+          fi
+          printf '%s\t%s\t%s\n' "$FRAME_MODE" "$FRAME_CANDIDATE" "$verdict" > "$record/candidate.tsv"
+          printf 'qualified\t%s\nvalidation\t%s\ndetectors\t%s\naudit\t%s\njob\t%s\n' \
+            "$QUALIFIED" "$VALIDATION_OUTCOME" "$DETECTOR_OUTCOME" "$AUDIT_OUTCOME" "$JOB_STATUS" > "$record/outcomes.tsv"
+          # Keep source identities, all suite outputs and logs. Build products are outside this evidence tree.
+          find "$record" -type f \( -name program -o -name '*.o' -o -regex '.*/program_[0-9]+' -o -path '*/sanitizer-probes/probe' \) \
+            -print > "$record/omitted-binaries.txt"
+          while IFS= read -r file; do rm -- "$file"; done < "$record/omitted-binaries.txt"
+          cat "$record/candidate.tsv"
+
+      - name: Upload the complete candidate evidence, including failures and unsupported CPUs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: 2758-fixture-gate-${{ matrix.sanitizer }}-${{ matrix.candidate }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/2758-frame-record/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
+
+  verdict:
+    name: Fixture sanitizer coverage
+    needs: [prepare, candidate]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Collect all candidate records
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: 2758-fixture-gate-*
+          path: ${{ runner.temp }}/2758-frame-results
+          merge-multiple: false
+
+      - name: Require complete accounting and a successful qualified VM for every configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/2758-frame-results"
+          status=0
+          for mode in address thread; do
+            passed=0
+            for candidate in 1 2; do
+              file="$root/2758-fixture-gate-$mode-$candidate-$GITHUB_RUN_ATTEMPT/candidate.tsv"
+              if [ ! -f "$file" ]; then
+                printf '::error::Missing candidate evidence: %s/%s\n' "$mode" "$candidate"
+                status=1
+                continue
+              fi
+              test "$(wc -l < "$file")" -eq 1
+              IFS=$'\t' read -r recorded_mode recorded_candidate verdict extra < "$file"
+              test "$recorded_mode" = "$mode" && test "$recorded_candidate" = "$candidate" && test -z "$extra"
+              printf '%s/%s: %s\n' "$mode" "$candidate" "$verdict"
+              case "$verdict" in
+                passed) passed=$((passed + 1)) ;;
+                unsupported) ;;
+                *) status=1 ;;
+              esac
+            done
+            if [ "$passed" -eq 0 ]; then
+              printf '::error::%s has no successful qualified execution. Unsupported CPUs are not validation.\n' "$mode"
+              status=1
+            fi
+          done
+          exit "$status"
