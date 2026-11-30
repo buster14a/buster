@@ -336,6 +336,7 @@ static void check_input_visibility_private(CheckInputReader* reader, uint32_t to
             state |= hidden ? BUSTER_CHECK_PRIVATE_HIDDEN : 0;
         }
         input->private_visibility[object] = state;
+        input->private_visibility[token + 1] |= private_extern ? BUSTER_CHECK_PRIVATE_DECL : 0;
     }
 }
 

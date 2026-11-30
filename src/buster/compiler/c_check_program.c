@@ -589,6 +589,10 @@ struct CheckProgram
     SymbolId* object_symbols;
     uint32_t* symbol_objects;
     uint32_t* object_declarations;
+    // Visibility plus one for a referenced undefined entity whose declarations include __private_extern__,
+    // with BUSTER_CHECK_PRIVATE_REFERENCE_WEAK if the reference may resolve to null.
+    // Zero where the ordinary symbol visibility rule applies.
+    uint8_t* private_reference_visibility;
     // Per object, its first declaration with GNU's naked attribute (not ignored), which any declaration of a function may
     // hold, and BUSTER_CHECK_NONE for the others; null in a unit without one, the usual one. A function is naked when that
     // declaration is at or before its definition, as clang takes it (check_program_asm_naked).
