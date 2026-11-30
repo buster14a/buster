@@ -41,7 +41,9 @@ requirements. [Command index](README.md).
   around a loop that keeps one slot; #2784's loop whose body precedes its header, whose path for a character moves
   nothing; #2834's loop whose latch lies between its body and its header, whose entry edge moves nothing; #3479's
   vectorized loop in small, whose phis take their places from the trip test that dominates the scalar loop rather
-  than from the nearer vector exit, so that the short call's edge moves nothing; #2553's
+  than from the nearer vector exit, so that the short call's edge moves nothing, and its loop whose bound a guard
+  spilled, whose body keeps the trip test's register where the loop has room (`tier1_cfg_loop_entries`) and rests
+  in its slot where it hasn't; #2553's
   current slots (`tier1_cfg_current_slots`): a loop whose body reloads a value its header keeps in its slot, whose back
   edge stores nothing, refused by both checkers without the body's assertion and with one the entry doesn't give, and in
   the generated cases a slot asserted current that an edge doesn't bring (a mutant both refuse); every allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
