@@ -48,19 +48,21 @@ facts say otherwise:
 
 - **One family, bytes apart.** Two keys of one family whose byte ranges
   `[offset, offset + size)` don't meet are apart: their addresses differ by a
-  constant. A key that another key of its family meets is *overlapped*
-  (`ir_memory_overlaps`, by a sort of the keys and a sweep of each family), and
+  constant. A key that another key of its family meets is *overlapped*, and
   any store of its family but its own key writes it. A store to a key that isn't
-  overlapped writes no other key of its family.
+  overlapped writes no other key of its family. Each new key is checked against
+  its family's earlier keys as it is numbered (`ir_memory_keys`); a family past
+  32 keys is left to `ir_memory_overlaps`' sort of the keys and sweep of each
+  family.
 - **Private slots.** A slot is private where its address goes nowhere but into
   loads' and stores' addresses: every value read from its `stack_addr`s through
-  the steps above (`IrMemoryWork.derived`) is used only as a plain access's
-  address or by the step that reads an address through it
-  (`ir_memory_kept`). A call, a return, a phi, a select, a comparison, a stored
-  value, an index or any other use makes it escape, and so do the volatile and
-  variadic frames' slot flags. Only a private slot's own stores and its
-  `lifetime` markers write it; it is a class of its own, and every other access
-  is of general memory.
+  the steps above is used only as a plain access's address or by the step that
+  reads an address through it. `ir_memory_slots` walks from each reachable
+  `stack_addr` along those uses. A call, a return, a phi, a select, a
+  comparison, a stored value, an index or any other use makes it escape, and so
+  do the volatile and variadic frames' slot flags. Only a private slot's own
+  stores and its `lifetime` markers write it; it is a class of its own, and
+  every other access is of general memory.
 - **Volatile slots.** A volatile or `_Atomic` declaration's local keeps its
   accesses: the checker's lowering marks it `BUSTER_TYPED_LOCAL_VOLATILE` (with
   `ADDRESS_TAKEN`), and the IR's lowering makes its slot
@@ -92,8 +94,9 @@ under the load's ordinary key so later reads can reuse it by the usual rules.
 
 ## The walk
 
-`ir_memory_walk` visits the dominator tree in preorder, each block's
-instructions in order, with each key's last access: its value, its class's and
+`ir_memory_walk` visits the dominator tree in preorder, each block's events in
+order, by their records (`ir_memory_keys`: an access's key, family and class,
+and its value operand), with each key's last access: its value, its class's and
 its family's write counts after it, and the epoch of its class's kind (general
 memory or the private slots). A write adds to its class's count, a store to its
 family's too, and either enters its key. A load whose key's entry has the
@@ -117,7 +120,16 @@ restores all its changes. This preserves the traversal and forwarding order.
 On the x86-64 host an undo record is 24 bytes, replacing the old 32-byte record
 per counter or entry change: a store needs 24 bytes instead of 96. The bound
 is the event count, without the old two extra records per block for epochs.
-Single-block functions and dominator chains write no undo records.
+Single-block functions and dominator chains keep no undo records.
+
+An event's update is made by selects rather than branches (#2826): a write's
+record names a spare key and family past the last, whose entry and count
+nothing reads; a load that takes a value writes its entry to the spare key; and
+every event writes its undo record, which the log keeps only where the frame
+restores and the event changed something. A store's stored value, and the
+operand a byte or word load takes from a wider store's extension, are read
+through the forwards the walk has made when it reaches them, as before #2826:
+a load that an earlier load forwarded is never another load's value.
 
 Across a block boundary an entry survives where no path from the block's
 immediate dominator D to the block, without D again, may write that kind's
@@ -149,83 +161,77 @@ dominator depth; acyclic graphs need one sweep. The summaries cost eight bytes
 per block. CFG-unreachable predecessors are skipped, while CFG-reachable
 blocks that SCCP ruled out still contribute writes, as before.
 
-## The vector phases
+## The phases
 
-The data-parallel phases before the walk are vector code, whatever the
-optimizer's AUTO size bound (`IrOptimizeWork.scalar`): they have no set-up that
-a small function doesn't repay, as the verifier's don't (#786). Their exact
-scalar twins went in #2924 (C9f): under `--tier1-passes=+all`, the optimizer's
-ticks with the vector phases were 0.95 to 0.96 of those with the twins, in every
-size bin. The scalar versions stay only for a function whose value spaces the
-gathers can't index (below).
+Before the walk, the pass reads what a function has of each kind: its blocks,
+its events, its accesses and the values derived from its slots, not every
+instruction (#2826):
 
-- **Classification:** each instruction's kind by a 128-byte table's
-  `vpermi2b` lookup, refined by its flags and type, and the operand its address
-  is read through, by gathers of its operands' info words (`info`, a dword per
-  instruction: kind, type, SCCP's constant and reachability).
-- **Derivation:** the slot each value's chain starts at, by pointer jumping
-  along those operands until no jump moves (the scalar fallback: reverse
-  postorder). The jumps run over a compressed list of the values that have an
-  operand to follow, and a value leaves it once its jump reaches a chain's
-  start (#2826): an address step is a small part of a function's values.
-- **Escapes:** the values derived from a slot, found 16 at a time by a mask,
-  and their uses (the use lists the optimizer built).
-- **Events:** each block's accesses, writes and markers, compressed into one
-  list 16 instructions at a time (`vpcompressd`), and the accesses into
-  another; the walk and the blocks' summaries read these, not every
-  instruction.
-- **Early exits (#2826):** the accesses' loads, and their byte and word loads,
-  counted 16 at a time from their info words. A function with no load or one
-  access stops there; one whose every key is one access's, with no byte or
-  word load, stops after the grouping. Neither forwards anything.
-- **Hashes:** the families' and keys' 64-bit hashes 8 at a time; the grouping
-  (an open-addressed table numbering them in access order, comparing whole
-  keys) is shared.
+- **Scan** (`ir_memory_scan`): each reachable block's operations, 16 at a time,
+  take their kinds from a 128-byte table's `vpermi2b` lookup; an observable
+  load or store is a write; the events' indices and kinds and the `stack_addr`s
+  are compressed into their lists (`vpcompressd`, `vpcompressb`), and each
+  block's first event is the count before it.
+- **Early exits:** the loads and accesses among the events' kinds, 64 at a
+  time. A function with no load or one access stops there; one whose every key
+  is one access's, with no byte or word load the extension rule may serve,
+  stops after the keys. Neither forwards anything.
+- **Slots** (`ir_memory_slots`): a walk from each reachable `stack_addr` along
+  the uses of the values read through it decides which slots are private.
+- **Keys** (`ir_memory_keys`): one loop over each block's events reads each
+  access's chain of steps to its root (`ir_memory_step`), numbers its family
+  and key in open-addressed tables comparing whole keys, marks the overlaps of
+  a new key with its family's earlier ones, flags the byte and word loads the
+  extension rule may serve, and writes each event's record and each block's
+  writes.
+- **Clear entries** (`ir_memory_clear`) and **the walk** (`ir_memory_walk`),
+  above.
 
-One code for both: the addresses' chains, the grouping, the overlaps (a
-counting sort of the keys by family, then each family's few keys by offset),
-the blocks' writes and clear entries, and the walk. The walk is the ordered
-part: each block's state is its dominator's, and a key's chain of entries
-follows the tree. Value spaces past 2^30 (instructions or address rows) take
-the scalar phases, since the gathers' indices are signed dwords: a fallback no
-test can reach, which #2924's phase D removes.
+No phase has a scalar twin or a fallback for large value spaces: the scan
+compresses 32-bit indices and gathers nothing.
 
 ### SIMD: what pays
 
-The 9700X's phases of the pass while it had its twins, read by the TSC (a
-patch over `5a4e56b`, in the record below), over `sqlite3.c`'s 2,602 functions in `test-ir-source
---passes`'s `memory` and `tier1-memory` rows, 5,204 calls of each version, in
-millions of ticks:
+#2718's phases before the walk ran over every instruction, 16 at a time:
+classification by the same table and gathers of the operands' info words,
+derivation of each value's slot by pointer jumping, the escapes from the
+derived values' uses, the events' compression, then a search for each block's
+first event. In the C driver, where they meet inlined bodies and the inliner's
+summaries, they cost more than the work they found. #2826 measured the phases on
+the 9700X by the TSC (a patch over `3c81242b`, in the record below) in
+`--tier1 --tier1-passes=+memory --lanes 1 -c` of speedtest1's unit
+(`sqlite3.c` and `speedtest1.c`): 2,714 calls of the pass over 1.05 M IR
+instructions, 107 K blocks, 122 K events and 100 K accesses. Of three compiles
+by each version, the one with the median total, in millions of ticks:
 
-| Phase | Vector | Scalar |
-| --- | ---: | ---: |
-| Classification | 4.38 | 13.59 |
-| Derivation | 6.32 | 6.73 |
-| Escapes | 1.22 | 2.50 |
-| Events | 0.77 | 5.56 |
-| Addresses (shared) | 3.42 | 2.46 |
-| Hashes and grouping | 4.13 | 3.68 |
-| Overlaps (shared) | 1.89 | 1.17 |
-| Blocks' clear entries (shared) | 3.91 | 2.65 |
-| Walk (shared) | 6.81 | 4.22 |
-| Set-up, classes, dirty bits, event offsets, end | 5.80 | 4.15 |
-| Total | 38.65 | 46.71 |
+| #2718's phases | M ticks | #2826's phases | M ticks |
+| --- | ---: | --- | ---: |
+| Classification, derivation, escapes, events, first events | 19.02 | Scan and slots | 3.29 |
+| Classes, addresses, symbols, hashes and grouping | 11.03 | Keys | 14.55 |
+| Overlaps | 3.39 | Overlaps (then still the sort) | 3.32 |
+| Dirty bits, clear entries, the walk's columns | 8.71 | Clear entries, the walk's columns | 6.93 |
+| Walk | 10.05 | Walk | 9.20 |
+| Set-up, early exits, columns, identities, end | 3.20 | The same | 2.06 |
+| Total | 55.39 | Total | 39.36 |
 
-The test runs each function's vector version first, so the scalar one finds the
-function in the caches: the shared phases, the same code in both columns, took
-1.4 to 1.6 times longer in the vector column. The table understates the vector
-phases: classification is 3.1 times faster, the events 7.2 times and the escapes
-2.0 times even so, and derivation and the hashes are within that bias.
+The scan and the slots' walk replace 19.0 M ticks with 3.3 M. The keys' loop
+costs 3.5 M ticks more than the phases it replaces, whose steps read a
+precomputed info word where it reads the operations themselves: about 26 ticks
+a step in the cloud container, at 4.2 steps an access. The addresses' chains stay
+scalar. Eight chains in lockstep, each step's rules selected without branches,
+took 2.3 times the scalar loop's ticks in the container (38.8 M against 17 M),
+and #2718's vector version that gathered a round of eight chains' next steps
+took 3.5 times on the 9700X: a chain is a dependent walk of a few steps (a
+field's address is an `inttoptr` of a `ptrtoint` of an `address`), whose few
+shapes the branch predictor follows. The keys' overlaps are now found as each
+key comes, a family of more than 32 keys going to the sort.
 
-The addresses' chains stay scalar. With a vector version that gathers a round of
-eight chains' next steps, the same phase in the same position took 12.08 M
-ticks, against the scalar walk's 3.42 M: 3.5 times. A chain is a dependent walk
-of a few steps (a field's address is an `inttoptr` of an addition to a
-`ptrtoint`), and each round waits for its gathers' latency with most lanes
-done.
-
-The whole pass by each version, each over the corpus in runs of its own
-(`benchmark-ir-source --passes --only memory`), is in "Measurements" below.
+In the container's split of the same compile, nearly half the pass's ticks are in
+the inliner's summaries of held callees (1,706 of the 2,714 calls, 47%), whose
+inlined copies each caller's pass reads again, and a call of under 256
+instructions (91 on average) still costs about 5,500 ticks. Both are where a
+further cut would start: the first changes the summaries' sizes the inliner
+decides by.
 
 ## Tests
 
@@ -239,23 +245,30 @@ The whole pass by each version, each over the corpus in runs of its own
   and through a stored address, markers, an indexed store of the same slot);
   blocks (a diamond's clean and written arms, a loop's header, latch and exit);
   addresses (an index's family, a constant index, a constant out of
-  `int32_t`'s range, a second index, an `inttoptr` of an `i32`); and a volatile
-  slot's loads, kept beside a private slot's forwarded one. Both parsers, both
-  of the optimizer's paths, the canonical bytes and the shared executor on
-  eighteen inputs.
+  `int32_t`'s range, a second index, an `inttoptr` of an `i32`); a volatile
+  slot's loads, kept beside a private slot's forwarded one; and a forwarded
+  load's value stored and loaded again, which the later load takes as the first
+  load's (`memory-stored`, #2826: a stored value is read through the forwards
+  the walk has made by then). Both parsers, both of the optimizer's paths, the
+  canonical bytes and the shared executor on eighteen inputs.
 - **Generated programs** (`ir_optimize_memory_test.c`): 400 programs of
   straight blocks, diamonds and bounded loops whose loads and stores of `i32`s
   and `i64`s reach a private slot and two escaped ones at constant and indexed
   places, some through addresses that wrap around `int64_t`'s range, with calls
   and fences. With dead-code removal alone and in the optimizer's whole set,
-  every result folds into a digest frozen where the pass's vector phases and
-  their scalar twins agreed (`test-ir-optimize`, default seed), the optimizer's
+  every result folds into a digest frozen where #2718's vector phases and their
+  scalar twins agreed, which #2826's phases give unchanged
+  (`test-ir-optimize`, default seed), the optimizer's
   two paths (whose other passes keep their twins) must give the same function,
   and an independent interpreter whose calls rewrite every escaped byte must
   return the same values before and after. An overflow fixture checks where the
   arithmetic stops. Breaking the calls'
-  writes, the clear entries, the overlap rule or the escapes each fails it
-  (150, 3,324, 27 and 211 failures).
+  writes, the clear entries, the overlap rule or the escapes each failed
+  #2718's phases (150, 3,324, 27 and 211 failures). In #2826's, counting no
+  write, marking no overlap, letting no slot escape, ignoring a key's family's
+  stores, dropping the extension rule or making a volatile slot's access plain
+  each fails `test-ir-optimize` (136, 43, 168, 173, 3 and 3 failures), and
+  reading a stored value without the walk's forwards fails `memory-stored`.
 - **Real C:** `test-ir-source --passes`'s `memory` and `tier1-memory` rows
   ([the IR guide](commands/ir.md)) run the pass alone and in Tier 1's set by
   both versions on every function of c-testsuite's subset, the frozen
@@ -279,6 +292,41 @@ fold, across a call; only stores' values; only within a block) did no better,
 and the last two lost Lua's gain. The pass keeps its rules and stays opt-in.
 With one root per symbol, #3309's kernel of two globals ran in 137.6 M cycles
 by `+memory` against 200.2 M without it (clang -O2: 187.8 M).
+
+**#2826's run time over placements, the issue's policy, and a cheaper pass**
+(main `3c81242b`, the 9700X, 2026-11-30; record
+[`memory-value-numbering-2826-2026-11-30`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/memory-value-numbering-2826-2026-11-30)).
+Each program was linked at eight placements (a pad of 0 to 112 bytes before its
+code, #1435), and every placement of every build ran in each round of
+`time-runs` on CPU 2. In two runs, `+memory` took 0.52% to 1.15% fewer of
+speedtest1's cycles than `--tier1` (eight chunks of two rounds, −0.78% on
+average) and 1.47% and 1.63% fewer of Lua's five scripts' (eight rounds each);
+arithmetic.lua took 4.98% and 4.89% fewer, at every placement (−6.3% to −3.7%).
+
+Its programs run more instructions (Lua's +1.8%, arithmetic.lua's +5.9%,
+speedtest1's +1.2%). A forwarded byte load whose only user was a comparison
+(Lua's type tags: `ttisinteger`, then `ttisfloat` of the same value) or an
+extension (a `char`'s `*p`, SQLite's opcode) turns Tier 1's
+`cmp byte [mem], imm` or `movsx r, byte [mem]` into a load, a copy and the
+operation. Refusing such forwards (from a load whose one user dead-code
+removal keeps folds it, through an extension) gave back `--tier1`'s instructions
+and its cycles with them: arithmetic.lua +0.04%, Lua −0.72%, speedtest1 −0.39%.
+Giving a forwarded load's extensions its source's own (no copy) took half the
+added instructions and nothing measurable of the cycles (speedtest1 −0.60%, Lua
+−1.47%). The pass keeps its rules.
+
+The compile's whole cost is the pass's own work: with every forward refused,
+speedtest1's `--tier1 --lanes 1 -c` took the same cycles as with them (+102 M,
+3.2%), and the forwards' 49 M fewer instructions downstream changed none.
+#2826's phases (above) take the same forwards (every object of musl,
+`sqlite3.c`, c-testsuite's subset, Lua and speedtest1, byte for byte, with
+`+memory` and `+all`) for about a third less: in `measure-compile` of znver5
+builds, three runs of seven, the pass added 2.24% to speedtest1's
+`--tier1 --lanes 1 -c` user cycles where main's added 3.26% (+71.7 M against
++104.2 M of 3,195.7 M), and 1.89% to Lua's build where main's added 2.81%
+(+17.3 M against +25.7 M of 916.9 M). That is still more of the compile than
+the run time it gains (0.8% of speedtest1's, about 1.5% of Lua's), so `--tier1`
+leaves the pass off.
 
 The rest of this section is #2718's.
 
