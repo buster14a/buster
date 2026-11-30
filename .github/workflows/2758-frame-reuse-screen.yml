@@ -1,0 +1,469 @@
+name: Temporary 2758 frame reuse screen
+
+# Temporary evidence only: remove before the final PR handoff. This workflow has no hardware job.
+# Each VM builds four pinned products; the triggering workflow commit is never substituted for a product.
+# Identical candidate tests isolate the production comparison; a clean workflow result is not performance acceptance.
+# The independent record comparator lives in buster-performance at the reviewed revision below.
+on:
+  push:
+    branches: [codex/2758-frame-reuse-screen]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 2758-frame-reuse-screen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    uses: ./.github/workflows/prepare-hosted-tools.yml
+    with:
+      fixtures: false
+
+  candidate:
+    name: Reuse screen (${{ matrix.sanitizer }}, candidate ${{ matrix.candidate }})
+    needs: prepare
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [none, memory]
+        candidate: [1, 2]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FRAME_BASE: cde94d260a91220001ff5bc1470f1a5f4feee0eb
+      FRAME_HEAD: ${{ github.sha }}
+      FRAME_REUSE: c3a6d41fb44bd1af03269e43bdec189b2d5ff999
+      FRAME_REUSE_TREE: 5c6ce1190b505b9afa42d440dc69513262e9ecae
+      FRAME_TESTS: 8175a6882eac35a0e48e50a9292bc0b70f127c5d
+      FRAME_TESTS_TREE: 60780e78e9d4d21ea6b9f3393158306f27d84721
+      FRAME_PACKED: a1fbdeb1049f4a5a5ed95e5a2c847b575677281a
+      FRAME_PACKED_TREE: 9596cf9366b7f1cb814c8156a30dace5a64166c3
+      FRAME_PACKED_BASE: adf299a45b773d2d3b65c0061cba59279633c7c8
+      FRAME_MODE: ${{ matrix.sanitizer }}
+      FRAME_CANDIDATE: ${{ matrix.candidate }}
+      BUSTER_HOST_ARCH: vector
+      BUSTER_DEBUG_INFO: '0'
+      BUSTER_SANITIZER: ${{ matrix.sanitizer }}
+      BUSTER_SANITIZER_OPTIMIZATION: '3'
+      BUSTER_LINKER: ${{ matrix.sanitizer == 'none' && 'auto' || 'lld' }}
+      BUSTER_RELEASE_PARTS: '0'
+      BUSTER_FUZZ_AVAILABLE: '0'
+      BUSTER_FUZZ_ENTRY: ''
+      BUSTER_BUILD_DEFINES: ''
+      BUSTER_PARALLEL_CPUS: '4'
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create the candidate record and probe the CPU before any compiler execution
+        id: probe
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/2758-frame-record"
+          mkdir -p "$record" "$RUNNER_TEMP/2758-frame-products"
+          printf 'FRAME_RECORD=%s\n' "$record" >> "$GITHUB_ENV"
+          printf 'FRAME_PRODUCTS=%s\n' "$RUNNER_TEMP/2758-frame-products" >> "$GITHUB_ENV"
+          printf 'base\t%s\nhead\t%s\nmode\t%s\ncandidate\t%s\nrun\t%s\nattempt\t%s\n' \
+            "$FRAME_BASE" "$FRAME_HEAD" "$FRAME_MODE" "$FRAME_CANDIDATE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$record/identity.tsv"
+          cp .github/workflows/2758-frame-reuse-screen.yml "$record/workflow.yml"
+          cp tools/ci/hosted-tools.lock "$record/hosted-tools.lock"
+          uname -a > "$record/kernel.txt"
+          cat /proc/cpuinfo > "$record/cpuinfo.txt"
+          lscpu > "$record/lscpu.txt"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64-v4 -maes -mgfni -mvaes \
+            -mavx512vbmi -mavx512vbmi2 -mavx512vpopcntdq -mavx512bitalg -mavx512vnni \
+            tools/ci/vector-probe.c -o "$RUNNER_TEMP/2758-vector-probe"
+          status=0
+          "$RUNNER_TEMP/2758-vector-probe" > "$record/vector-probe.tsv" 2>&1 || status=$?
+          cat "$record/vector-probe.tsv"
+          case "$status" in
+            0) printf 'qualified=true\n' >> "$GITHUB_OUTPUT" ;;
+            1) printf 'qualified=false\n' >> "$GITHUB_OUTPUT" ;;
+            *) printf 'CPU probe failed unexpectedly: %s\n' "$status" >&2; exit "$status" ;;
+          esac
+
+      - name: Restore the preparation job's verified toolchain and offline inputs
+        if: steps.probe.outputs.qualified == 'true'
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ${{ needs.prepare.outputs.artifact-name }}
+
+      - name: Install the official pinned toolchain
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          bash tools/ci/setup-hosted.sh 2>&1 | tee "$FRAME_RECORD/toolchain-setup.log"
+
+      - name: Fetch the pinned independent comparison harness
+        if: steps.probe.outputs.qualified == 'true'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: buster14a/buster-performance
+          ref: cc38ca9708f522fd26eacab3b5234dbfa71c131b
+          path: evidence-harness
+          sparse-checkout: docs/measurements/2026-11-26-2758-optional-byte-maps/compare-results.c
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record the tools and compile the independent comparator
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git -C evidence-harness rev-parse HEAD)" = cc38ca9708f522fd26eacab3b5234dbfa71c131b
+          git -C evidence-harness rev-parse HEAD > "$FRAME_RECORD/comparator-revision"
+          cp evidence-harness/docs/measurements/2026-11-26-2758-optional-byte-maps/compare-results.c "$FRAME_RECORD/compare.c"
+          clang --version > "$FRAME_RECORD/clang-version.txt"
+          cmake --version > "$FRAME_RECORD/cmake-version.txt"
+          ninja --version > "$FRAME_RECORD/ninja-version.txt"
+          ld.lld --version > "$FRAME_RECORD/lld-version.txt"
+          clang -std=c17 -O2 -Wall -Wextra -Werror "$FRAME_RECORD/compare.c" -o "$RUNNER_TEMP/2758-frame-compare"
+          sha256sum "$FRAME_RECORD/compare.c" "$RUNNER_TEMP/2758-frame-compare" > "$FRAME_RECORD/comparator.sha256"
+          test -x /usr/bin/time
+          /usr/bin/time --version > "$FRAME_RECORD/time-version.txt"
+          nm --version > "$FRAME_RECORD/nm-version.txt"
+          objdump --version > "$FRAME_RECORD/objdump-version.txt"
+          bash tools/ci/sanitizers.sh host > "$FRAME_RECORD/sanitizer-host.txt"
+
+      - name: Prove all enabled sanitizer detectors and configure fatal reporting
+        id: detectors
+        if: steps.probe.outputs.qualified == 'true' && matrix.sanitizer != 'none'
+        run: |
+          set -euo pipefail
+          bash tools/ci/sanitizers.sh configure "$FRAME_RECORD/sanitizer-reports"
+          bash tools/ci/sanitizers.sh probe "$FRAME_RECORD/sanitizer-probes" 2>&1 | tee "$FRAME_RECORD/sanitizer-detectors.log"
+
+      - name: Prove source identities, control isolation, ancestry and signed commits
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git fetch --no-tags origin "$FRAME_REUSE" "$FRAME_TESTS" "$FRAME_PACKED" "$FRAME_BASE" "$FRAME_PACKED_BASE" \
+            > "$FRAME_RECORD/source-fetch.log" 2>&1
+          test "$(git rev-parse "$FRAME_REUSE^{tree}")" = "$FRAME_REUSE_TREE"
+          test "$(git rev-parse "$FRAME_TESTS^{tree}")" = "$FRAME_TESTS_TREE"
+          test "$(git rev-parse "$FRAME_PACKED^{tree}")" = "$FRAME_PACKED_TREE"
+          production=src/buster/compiler/ir_interpreter.c
+          fixture=src/buster/compiler/ir_interpreter_test.c
+          test "$(git rev-parse "$FRAME_BASE:$production")" = "$(git rev-parse "$FRAME_TESTS:$production")"
+          test "$(git rev-parse "$FRAME_PACKED_BASE:$production")" = "$(git rev-parse "$FRAME_PACKED:$production")"
+          test "$(git rev-parse "$FRAME_REUSE:$fixture")" = "$(git rev-parse "$FRAME_TESTS:$fixture")"
+          test "$(git rev-parse "$FRAME_REUSE:$fixture")" = "$(git rev-parse "$FRAME_PACKED:$fixture")"
+          test "$(git rev-parse "$FRAME_REUSE:$production")" != "$(git rev-parse "$FRAME_BASE:$production")"
+          # The workflow is the only file allowed to differ from the candidate in the dispatched tree.
+          git diff --name-only "$FRAME_REUSE" "$FRAME_HEAD" > "$FRAME_RECORD/workflow-difference.txt"
+          test "$(cat "$FRAME_RECORD/workflow-difference.txt")" = .github/workflows/2758-frame-reuse-screen.yml
+          printf 'product\tcommit\ttree\tproduction_blob\ttest_blob\n' > "$FRAME_RECORD/source-identities.tsv"
+          mkdir -p "$FRAME_RECORD/source-proof" "$FRAME_RECORD/dco" build
+          cc -O2 -o build/dco tools/dco/dco.c
+          cc --version > "$FRAME_RECORD/dco/cc-version.txt"
+          for product in reuse tests packed base; do
+            case "$product" in
+              reuse) revision=$FRAME_REUSE ;;
+              tests) revision=$FRAME_TESTS ;;
+              packed) revision=$FRAME_PACKED ;;
+              base) revision=$FRAME_BASE ;;
+            esac
+            git merge-base --is-ancestor "$FRAME_BASE" "$revision"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$product" "$revision" "$(git rev-parse "$revision^{tree}")" \
+              "$(git rev-parse "$revision:$production")" "$(git rev-parse "$revision:$fixture")" >> "$FRAME_RECORD/source-identities.tsv"
+            git diff --name-only "$FRAME_BASE" "$revision" > "$FRAME_RECORD/source-proof/$product-paths.txt"
+            while IFS= read -r path; do
+              case "$path" in
+                src/buster/compiler/ir_interpreter.c|src/buster/compiler/ir_interpreter_test.c|docs/ir-tools.md) ;;
+                *) printf 'Unexpected control/source difference: %s %s\n' "$product" "$path" >&2; exit 1 ;;
+              esac
+            done < "$FRAME_RECORD/source-proof/$product-paths.txt"
+            git diff "$FRAME_BASE" "$revision" > "$FRAME_RECORD/source-proof/$product.patch"
+            git ls-tree -r "$revision" src tests cmake tools build.sh CMakeLists.txt CMakePresets.json \
+              > "$FRAME_RECORD/source-proof/$product-input-tree.txt"
+            git show "$revision:$production" > "$FRAME_RECORD/source-proof/$product-ir-interpreter.c"
+            git show "$revision:$fixture" > "$FRAME_RECORD/source-proof/$product-ir-interpreter-test.c"
+            if [ "$product" != base ]; then
+              git log --format=fuller "$FRAME_BASE..$revision" > "$FRAME_RECORD/dco/$product-commits.txt"
+              build/dco audit --base "$FRAME_BASE" --head "$revision" > "$FRAME_RECORD/dco/$product-audit.txt" 2>&1
+              cat "$FRAME_RECORD/dco/$product-audit.txt"
+            fi
+          done
+          build/dco audit --base "$FRAME_BASE" --head "$FRAME_HEAD" > "$FRAME_RECORD/dco/workflow-audit.txt" 2>&1
+          git log --format=fuller "$FRAME_BASE..$FRAME_HEAD" > "$FRAME_RECORD/dco/workflow-commits.txt"
+          cat "$FRAME_RECORD/source-identities.tsv"
+          cat "$FRAME_RECORD/dco/workflow-audit.txt"
+
+      - name: Build the reuse candidate first and then the three exact controls
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          for product in reuse tests packed base; do
+            case "$product" in
+              reuse) revision=$FRAME_REUSE ;;
+              tests) revision=$FRAME_TESTS ;;
+              packed) revision=$FRAME_PACKED ;;
+              base) revision=$FRAME_BASE ;;
+            esac
+            git checkout --detach "$revision"
+            test "$(git rev-parse HEAD)" = "$revision"
+            directory="$FRAME_RECORD/build-$product"
+            mkdir -p "$directory/assembly"
+            printf '%s\n' "$revision" > "$directory/revision"
+            ./build.sh print-compile-flags --config Release > "$directory/compile-flags.nul"
+            ./build.sh print-sanitizer-flags > "$directory/sanitizer-flags.nul"
+            ./build.sh print-host-flags > "$directory/host-flags.nul"
+            /usr/bin/time -f 'wall_seconds\t%e\nuser_seconds\t%U\nsystem_seconds\t%S\nmaxrss_kib\t%M\nexit_status\t%x' \
+              -o "$directory/time.tsv" ./build.sh --config Release --jobs 4 > "$directory/build.log" 2>&1
+            cp --dereference build/compiler "$FRAME_PRODUCTS/$product"
+            cp build/compile_commands.json "$directory/compile_commands.json"
+            sha256sum "$FRAME_PRODUCTS/$product" > "$directory/compiler.sha256"
+            nm -nS --defined-only "$FRAME_PRODUCTS/$product" > "$directory/symbols.nm"
+            readelf -W -S "$FRAME_PRODUCTS/$product" > "$directory/sections.txt"
+            # Names can occur twice in separate unity units. Dump each exact address/size, not one name lookup.
+            awk 'NF == 4 && ($3 == "t" || $3 == "T") &&
+              ($4 ~ /^ir_interpret([.]|$)/ ||
+               $4 ~ /^ir_interpreter_(frame|arguments|operation|verified|max_phis|enter_block)([.]|$)/) { print }' \
+              "$directory/symbols.nm" > "$directory/interpreter-symbols.nm"
+            while read -r address size kind name; do
+              [[ "$address" =~ ^[0-9a-fA-F]+$ && "$size" =~ ^[0-9a-fA-F]+$ ]]
+              end=$((16#$address + 16#$size))
+              printf -v stop '0x%x' "$end"
+              objdump -d -Mintel --start-address="0x$address" --stop-address="$stop" "$FRAME_PRODUCTS/$product" \
+                > "$directory/assembly/$name-$address.s"
+            done < "$directory/interpreter-symbols.nm"
+            for name in ir_interpret ir_interpreter_frame ir_interpreter_arguments ir_interpreter_operation \
+              ir_interpreter_verified ir_interpreter_max_phis ir_interpreter_enter_block; do
+              count=$(awk -v name="$name" '$4 == name || index($4, name ".") == 1 { n += 1 } END { print n + 0 }' "$directory/interpreter-symbols.nm")
+              printf '%s\t%s\n' "$name" "$count"
+            done > "$directory/outlined-symbol-counts.tsv"
+            tail -n 12 "$directory/build.log"
+            if [ "$product" = reuse ]; then
+              # Fail the new candidate before paying for any control build.
+              focus="$FRAME_RECORD/focused/reuse/test-ir-interpreter"
+              mkdir -p "$focus/tmp"
+              printf '%q ' "$FRAME_PRODUCTS/reuse" test-ir-interpreter > "$focus/command.sh"
+              printf '\n' >> "$focus/command.sh"
+              status=0
+              TMPDIR="$focus/tmp" /usr/bin/time \
+                -f 'wall_seconds\t%e\nuser_seconds\t%U\nsystem_seconds\t%S\nmaxrss_kib\t%M\nexit_status\t%x' \
+                -o "$focus/time.tsv" "$FRAME_PRODUCTS/reuse" test-ir-interpreter > "$focus/stdout" 2> "$focus/stderr" || status=$?
+              printf '%s\n' "$status" > "$focus/exit-status"
+              tail -n 8 "$focus/stdout"
+              if [ "$status" -ne 0 ]; then cat "$focus/stderr" >&2; exit "$status"; fi
+            fi
+          done
+          git checkout --detach "$FRAME_REUSE"
+          test "$(git rev-parse HEAD)" = "$FRAME_REUSE"
+          bash tools/ci/fetch-c-testsuite.sh build/c-testsuite > "$FRAME_RECORD/c-testsuite-fetch.log" 2>&1
+          git -C build/c-testsuite rev-parse HEAD > "$FRAME_RECORD/c-testsuite-revision"
+          test "$(cat "$FRAME_RECORD/c-testsuite-revision")" = 5c7275656d751de0e68b2d340a95b5681858ed07
+          cp tests/c-testsuite/subset.txt "$FRAME_RECORD/c-testsuite-subset.txt"
+          sha256sum build/c-testsuite/tests/single-exec/00040.c > "$FRAME_RECORD/00040-inputs.sha256"
+          if [ -f build/c-testsuite/tests/single-exec/00040.c.expected ]; then
+            sha256sum build/c-testsuite/tests/single-exec/00040.c.expected >> "$FRAME_RECORD/00040-inputs.sha256"
+            printf 'present\n' > "$FRAME_RECORD/00040-expected-presence.txt"
+          else
+            printf 'absent\n' > "$FRAME_RECORD/00040-expected-presence.txt"
+          fi
+
+      - name: Run semantic checks and the bounded four-product decision screen
+        id: validation
+        if: steps.probe.outputs.qualified == 'true'
+        run: |
+          set -euo pipefail
+          run_test()
+          {
+            local directory=$1
+            shift
+            mkdir -p "$directory/tmp"
+            printf '%q ' "$@" > "$directory/command.sh"
+            printf '\n' >> "$directory/command.sh"
+            printf '%s\n' "$BUSTER_PARALLEL_CPUS" > "$directory/cpus"
+            local status=0
+            TMPDIR="$directory/tmp" /usr/bin/time \
+              -f 'wall_seconds\t%e\nuser_seconds\t%U\nsystem_seconds\t%S\nmaxrss_kib\t%M\nexit_status\t%x' \
+              -o "$directory/time.tsv" "$@" > "$directory/stdout" 2> "$directory/stderr" || status=$?
+            printf '%s\n' "$status" > "$directory/exit-status"
+            tail -n 8 "$directory/stdout"
+            if [ "$status" -ne 0 ]; then cat "$directory/stderr" >&2; fi
+            return "$status"
+          }
+          compare_outputs()
+          {
+            local left=$1 right=$2 count=$3 output=$4
+            local left_work=("$left/tmp"/ssa-source-*)
+            local right_work=("$right/tmp"/ssa-source-*)
+            test "${#left_work[@]}" -eq 1 && test -d "${left_work[0]}"
+            test "${#right_work[@]}" -eq 1 && test -d "${right_work[0]}"
+            "$RUNNER_TEMP/2758-frame-compare" "${left_work[0]}" "${right_work[0]}" "$count" > "$output" 2>&1
+            cat "$output"
+          }
+          compare_four()
+          {
+            local directory=$1 count=$2 control
+            for control in base tests packed; do
+              compare_outputs "$directory/$control" "$directory/reuse" "$count" "$directory/compare-$control-vs-reuse.txt"
+            done
+          }
+          sequence=0
+          printf 'sequence\tphase\tproduct\tcommit\toutput_directory\n' > "$FRAME_RECORD/workload-manifest.tsv"
+          workload()
+          {
+            local phase=$1 product=$2 revision directory
+            shift 2
+            case "$product" in
+              reuse) revision=$FRAME_REUSE ;;
+              tests) revision=$FRAME_TESTS ;;
+              packed) revision=$FRAME_PACKED ;;
+              base) revision=$FRAME_BASE ;;
+            esac
+            directory="$FRAME_RECORD/workloads/$phase/$product"
+            sequence=$((sequence + 1))
+            printf '%s\t%s\t%s\t%s\t%s\n' "$sequence" "$phase" "$product" "$revision" "$directory" >> "$FRAME_RECORD/workload-manifest.tsv"
+            run_test "$directory" "$FRAME_PRODUCTS/$product" "$@"
+          }
+          for product in reuse tests packed base; do
+            for suite in test-ir-interpreter test-interpreter test-interpreter-native test-interpreter-link; do
+              if [ "$product/$suite" = reuse/test-ir-interpreter ]; then
+                test "$(cat "$FRAME_RECORD/focused/reuse/test-ir-interpreter/exit-status")" = 0
+              else
+                run_test "$FRAME_RECORD/focused/$product/$suite" "$FRAME_PRODUCTS/$product" "$suite"
+              fi
+            done
+          done
+          run_test "$FRAME_RECORD/focused/reuse/source-self-test" "$FRAME_PRODUCTS/reuse" \
+            test-ssa-source --typed --tier1 --self-test --keep
+          run_test "$FRAME_RECORD/generated" "$FRAME_PRODUCTS/reuse" \
+            test-ssa-source --typed --tier1 --generate 48 --clang clang --keep
+          run_test "$FRAME_RECORD/lifetimes" "$FRAME_PRODUCTS/reuse" \
+            test-ssa-source --typed --tier1 --generate 24 --seed 141 --lifetimes --clang clang --keep
+          for block in 1 2; do
+            order=(base tests reuse packed)
+            if [ "$((block + FRAME_CANDIDATE))" -eq 3 ]; then order=(packed reuse tests base); fi
+            for product in "${order[@]}"; do
+              workload "isolated/$block" "$product" test-ssa-source --typed --tier1 --keep \
+                build/c-testsuite/tests/single-exec/00040.c
+            done
+            compare_four "$FRAME_RECORD/workloads/isolated/$block" 1
+          done
+          order=(tests reuse)
+          if [ "$FRAME_CANDIDATE" -eq 2 ]; then order=(reuse tests); fi
+          for product in "${order[@]}"; do
+            workload extra "$product" test-ssa-source --typed --tier1 --keep \
+              build/c-testsuite/tests/single-exec/00040.c
+          done
+          compare_outputs "$FRAME_RECORD/workloads/extra/tests" "$FRAME_RECORD/workloads/extra/reuse" 1 \
+            "$FRAME_RECORD/workloads/extra/compare-tests-vs-reuse.txt"
+          mapfile -t sources < <(sed -n 's|^\([0-9][0-9]*\)$|build/c-testsuite/tests/single-exec/\1.c|p' tests/c-testsuite/subset.txt)
+          test "${#sources[@]}" -eq 220
+          products=(base tests reuse packed)
+          offset=$((FRAME_CANDIDATE - 1))
+          if [ "$FRAME_MODE" = memory ]; then offset=$((offset + 2)); fi
+          for ((index = 0; index < 4; index += 1)); do
+            product=${products[$(((index + offset) % 4))]}
+            workload full "$product" test-ssa-source --typed --tier1 --keep "${sources[@]}"
+          done
+          compare_four "$FRAME_RECORD/workloads/full" 220
+          test "$sequence" -eq 14
+          test "$(find "$FRAME_RECORD/workloads" -name exit-status -type f | wc -l)" -eq 14
+          # Successful execution proves semantics and complete evidence, never automatic performance acceptance.
+          printf 'semantic_validation\tpassed\nworkload_executions\t14\nperformance_verdict\tpending_review\n' \
+            > "$FRAME_RECORD/screen-status.tsv"
+
+      - name: Audit sanitizer reports even when a test failed
+        id: audit
+        if: always() && steps.detectors.outcome == 'success' && steps.probe.outputs.qualified == 'true' && matrix.sanitizer != 'none'
+        run: |
+          set -euo pipefail
+          bash tools/ci/sanitizers.sh audit "$FRAME_RECORD/sanitizer-reports" 2>&1 | tee "$FRAME_RECORD/sanitizer-audit.log"
+
+      - name: Record the candidate verdict and omit only generated binaries
+        if: always()
+        env:
+          QUALIFIED: ${{ steps.probe.outputs.qualified }}
+          VALIDATION_OUTCOME: ${{ steps.validation.outcome }}
+          DETECTOR_OUTCOME: ${{ steps.detectors.outcome }}
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/2758-frame-record"
+          mkdir -p "$record"
+          verdict=failed
+          if [ "$QUALIFIED" = false ] && [ "$JOB_STATUS" = success ]; then verdict=unsupported; fi
+          if [ "$QUALIFIED" = true ] && [ "$JOB_STATUS" = success ] && [ "$VALIDATION_OUTCOME" = success ]; then
+            if [ "$FRAME_MODE" = none ] || { [ "$DETECTOR_OUTCOME" = success ] && [ "$AUDIT_OUTCOME" = success ]; }; then
+              verdict=passed
+            fi
+          fi
+          printf '%s\t%s\t%s\n' "$FRAME_MODE" "$FRAME_CANDIDATE" "$verdict" > "$record/candidate.tsv"
+          printf 'qualified\t%s\nvalidation\t%s\ndetectors\t%s\naudit\t%s\njob\t%s\n' \
+            "$QUALIFIED" "$VALIDATION_OUTCOME" "$DETECTOR_OUTCOME" "$AUDIT_OUTCOME" "$JOB_STATUS" > "$record/outcomes.tsv"
+          # Keep every source, output, result record and log. The compiler products are outside this evidence tree.
+          find "$record" -type f \( -name program -o -name '*.o' -o -regex '.*/program_[0-9]+' -o -path '*/sanitizer-probes/probe' \) \
+            -print > "$record/omitted-binaries.txt"
+          while IFS= read -r file; do rm -- "$file"; done < "$record/omitted-binaries.txt"
+          cat "$record/candidate.tsv"
+
+      - name: Upload the complete candidate evidence, including failures and unsupported CPUs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: 2758-reuse-${{ matrix.sanitizer }}-${{ matrix.candidate }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/2758-frame-record/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
+
+  verdict:
+    name: Reuse screen semantic coverage
+    needs: [prepare, candidate]
+    if: always()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Collect all candidate records
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: 2758-reuse-*
+          path: ${{ runner.temp }}/2758-frame-results
+          merge-multiple: false
+
+      - name: Require complete accounting and a successful qualified VM for every configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/2758-frame-results"
+          status=0
+          for mode in none memory; do
+            passed=0
+            for candidate in 1 2; do
+              file="$root/2758-reuse-$mode-$candidate-$GITHUB_RUN_ATTEMPT/candidate.tsv"
+              if [ ! -f "$file" ]; then
+                printf '::error::Missing candidate evidence: %s/%s\n' "$mode" "$candidate"
+                status=1
+                continue
+              fi
+              test "$(wc -l < "$file")" -eq 1
+              IFS=$'\t' read -r recorded_mode recorded_candidate verdict extra < "$file"
+              test "$recorded_mode" = "$mode" && test "$recorded_candidate" = "$candidate" && test -z "$extra"
+              printf '%s/%s: %s\n' "$mode" "$candidate" "$verdict"
+              case "$verdict" in
+                passed) passed=$((passed + 1)) ;;
+                unsupported) ;;
+                *) status=1 ;;
+              esac
+            done
+            if [ "$passed" -eq 0 ]; then
+              printf '::error::%s has no successful qualified execution. Unsupported CPUs are not validation.\n' "$mode"
+              status=1
+            fi
+          done
+          printf 'Performance acceptance remains pending review of every retained timing and control.\n' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
