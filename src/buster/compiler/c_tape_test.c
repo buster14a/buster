@@ -190,6 +190,30 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a complex type",
         .source = "long run(long x)\n{\n    double _Complex z = x;\n    return (long)__real__ z;\n}\n",
     },
+    {
+        .name = "a vector_size attribute on a member (only a typedef's makes a vector)",
+        .source = "struct S { int v __attribute__((vector_size(16))); };\nlong run(long x)\n{\n    struct S s;\n    (void)s;\n    return x;\n}\n",
+    },
+    {
+        .name = "a vector_size attribute with a mode attribute (the element's type would be the mode's)",
+        .source = "typedef int v4qi __attribute__((mode(QI), vector_size(4)));\nlong run(long x)\n{\n    return x + (long)sizeof(v4qi);\n}\n",
+    },
+    {
+        .name = "inline assembly the path doesn't recognize",
+        .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
+    },
+    {
+        .name = "a packed bit-field across more than four bytes",
+        .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned v : 32; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned)x;\n    return s.v;\n}\n",
+    },
+    {
+        .name = "a compound literal in a static object's initializer",
+        .source = "static int* p = (int[]){ 1, 2 };\nlong run(long x)\n{\n    return x + p[0];\n}\n",
+    },
+    {
+        .name = "a for statement inside a statement expression",
+        .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.

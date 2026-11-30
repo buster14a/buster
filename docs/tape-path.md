@@ -33,7 +33,7 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 52 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 60 programs compiled by it against
 clang's results.
 
 At `9eb915459` ([the skipped groups' quiet stretches](#skipped-groups-passed-without-being-followed-3743)) the same
@@ -258,18 +258,69 @@ The path is opt-in because of these, each a place to extend it:
   doesn't know leaves for the paths behind it, which report; but it does not check everything the full pipeline
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
-- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` values, vectors,
-  inline assembly but the templates musl's headers are written with, VLAs, compound literals, `typeof` of anything
-  but a name, `__auto_type`, `_Alignas`, digraphs and trigraphs, a multi-character constant, and what `test-tape`'s
-  refusals and the bail log
-  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 397 have one of these
+- **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` values, VLAs,
+  inline assembly but the templates musl's headers are written with and [the RAD Debugger's](#the-rad-debugger-3743)
+  (`cpuid`, `xgetbv`), a vector operation or builtin it doesn't make, a statement expression with a loop but `do`, a
+  jump or a label in it, `typeof` of anything but a name outside a statement expression's declaration, `__auto_type`,
+  digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the bail log
+  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 397 had one of these before the RAD Debugger's work
   ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
-- **Output.** No debug information, no `-MD` (the direct path takes those units), `-O0`-style code only.
+- **Output.** No debug information, no `-MD` (the direct path takes those units), `-O0`-style code only. A unit
+  compiled with `-g`, or with any `-W` option but `-w`, goes to the paths behind it without trying this one (the
+  direct path's gate, `check_driver_direct_warnings`, which this path shares).
+- **Spellings.** `__PRETTY_FUNCTION__` is the function's name, as GCC spells it in C; clang's has the function's
+  type too (`long f(int)`), which an assertion's message shows.
 - **Tests in CI.** `test-tape` runs in the correctness inventory. The c-testsuite and SQLite's tests were run through
   the path's harness during development; they are not CI rows for it yet.
+
+## The RAD Debugger (#3743)
+
+The owner asked on 2026-11-30 that the path compile the RAD Debugger. At
+[EpicGamesExt/raddebugger `5b0d5f6`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103)
+its five Linux unity units (`raddbg_main.c`, `radbin_main.c`, `raddbg_server_main.c`, `lnk.c`, `metagen_main.c`)
+compile by `-c --tape -w` with `build.sh`'s options but `-g`, and link as `build.sh` links them. What it took, each
+on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for byte main's; on the 9700X its
+compile runs 157.66 M instructions against main's 157.95 M, and the same cycles over 40 alternating rounds):
+
+- **The intrinsic headers.** RAD's base layer includes `<immintrin.h>` with every AVX-512 feature macro defined:
+  5,509 `static` functions, each `nodebug`. A static `nodebug` function's body is set aside as tokens at its
+  definition and compiled at the unit's end only where something referred to its symbol (`tape_cc_defer`); the
+  units use some seventy of them. The headers' attributes (`target`, `min_vector_width`, `vector_size` and the rest)
+  are read; the vector builtins' names are bound once a unit defers a body, so a unit without the headers interns
+  none.
+- **Vectors** (`c_tape_vector.c`). A `vector_size` type of 16, 32 or 64 bytes is a record-class object whose members
+  are its elements (so an initializer list fills it as a record's), with operators, casts, elements,
+  `__builtin_shufflevector` and the System V convention (xmm, ymm, zmm 0 to 7). An operation loads its operands into
+  vector registers no value of the expression holds and stores its result to a new temporary: SSE in its legacy
+  encoding for 16 bytes (the code runs where SSE2 is all there is), VEX for 32, EVEX for 64. The ia32 builtins are
+  the ones the units' intrinsics reach: SSE2 to SSSE3, SHA, AVX2, AVX-512BW and VBMI's byte permutes and masked
+  loads, BMI. A record that holds a vector, passed or returned by value, leaves (its convention isn't clang's here).
+- **Compound literals and statement expressions** are frames of the expression engine (`TAPE_OP_PAREN` with token
+  `{` or `;`): an element's or a statement's expression is read by the same engine at the same depth, so nothing
+  recurses ([the call-graph check](commands/call-graph.md)). A statement expression takes declarations (with
+  `typeof`), blocks, `if` and `do`; its value is its last statement's at its outermost level. glibc's `assert` in
+  GNU's modes (651 of them in Zydis, which `raddbg` and `radbin` include) is one, and RAD's EINTR retry another.
+- **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
+  unit without one writes the sections every object has, as before.
+- **Inline assembly:** `cpuid` (plain, or `cpuid.h`'s form that keeps `rbx`) and `xgetbv`, statements of their own
+  beside musl's table of templates (`c_tape_asm.c`), whose outputs may be any object (`cpuid.h` writes `*__eax` and
+  `info[0]`); the empty template of a barrier is the table's.
+- **The rest:** `va_arg` of a record passed in registers; `__func__`; `_Alignas`; a local aligned past the frame's 16
+  bytes (its address rounded up at run time and kept in a slot); `#pragma pack(1)` (a token from the front) and
+  packed bit-fields across their units; a record packed after its body; designators through anonymous records;
+  `offsetof` with a variable index; `transparent_union`; the bitwise atomics, `cmpxchg16b`, rotates and popcount (a
+  bit count, not `popcnt`, for SSE2); `section(".rodata")`, which places nothing (clang makes the section writable for
+  an object that isn't const, and RAD writes its `read_only` nil objects).
+
+The programs were run against `build.sh`'s clang 23.1 build of the same commit, each in the same directory:
+`metagen`'s 50 generated files, `radbin --rdi` of `radbin`, `raddbg_server` and `raddbg` (6.5 MB), `radbin
+--breakpad`, `radlink /BREPRO` of a seven-object Windows program (its PE, PDB and RDI) with `radbin`'s conversion of
+that PDB, and `raddbg --bin`'s conversions are byte for byte clang's; `raddbg`'s window under Xvfb is clang's, pixel
+for pixel. (`radbin --dump`'s text differs from run to run in clang's build too.) The record, with its scripts, is
+[tape-raddebugger-3743-2026-11-30](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-raddebugger-3743-2026-11-30).
 
 ## Where the cycles go
 

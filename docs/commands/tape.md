@@ -44,7 +44,18 @@ BUSTER_TEST_TAPE_BAILS=bails.txt ./build/compiler -c --tape file.c -o file.o
 `BUSTER_TEST_TAPE_BAILS=FILE` appends a line, the reason and the input, for
 each unit the path leaves. **The path prints no warnings yet**, and it accepts
 some programs the full pipeline rejects; it is not a default for that reason.
-`-MD` and its kin leave for the direct path.
+`-MD` and its kin leave for the direct path; `-g`, and any `-W` option but
+`-w`, send a unit to the full pipeline before this path is tried.
+
+The RAD Debugger's five Linux unity units compile by the path
+([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
+from its `build/` directory with `build.sh`'s options but `-g`:
+
+```sh
+F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
+./build/compiler -c --tape -w $F -DLNX_WM_ICON=1 $(pkg-config --cflags freetype2) ../src/raddbg/raddbg_main.c -o raddbg.o
+./build/compiler -c --tape -w $F ../src/radbin/radbin_main.c -o radbin.o
+```
 
 ## `test-tape`
 
@@ -52,7 +63,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 52 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 60 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -72,6 +83,14 @@ some programs the full pipeline rejects; it is not a default for that reason.
   a stretch without following it and reads its state off the bytes before the
   line): it fails with a `/*` nearest the line taken for no comment, and with
   a stretch started inside a comment.
+  Eight are what the RAD Debugger needed (#3743): vectors of 16, 32 and 64
+  bytes through `nodebug` functions set aside (operators, casts, elements,
+  `__builtin_shufflevector`, SSE to AVX-512 builtins), compound literals,
+  statement expressions (`typeof`, `if`, `do`, a compare-exchange), `va_arg`
+  of records in registers, atomics of 1, 8 and 16 bytes with rotates and
+  popcounts, `#pragma pack(1)` with packed bit-fields, `_Alignas` and locals
+  aligned past the frame, and `offsetof` with a variable index with
+  `__func__` and empty asm barriers.
   One is GNU C's labels as values: a static table of labels' addresses and one
   that isn't constant, a forward and a backward label's address in code, and
   computed gotos whose operand is a conditional, a sum, a comma and an
@@ -115,7 +134,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Twenty-seven units the path must leave (a syntax error, an
+- **Refusals.** Thirty-three units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -131,7 +150,10 @@ some programs the full pipeline rejects; it is not a default for that reason.
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
-  on, as GNU C does).
+  on, as GNU C does). Five are where the RAD Debugger's features stop: a
+  `vector_size` on a member, an asm statement it doesn't recognize, a packed
+  bit-field across more than four bytes, a compound literal in a static
+  object's initializer, and a `for` inside a statement expression.
 
 Under MemorySanitizer the called program's result is unpoisoned: the generated
 code is not instrumented.
