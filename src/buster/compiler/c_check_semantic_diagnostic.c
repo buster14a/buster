@@ -2595,22 +2595,31 @@ static uint32_t check_semantic_conditional_question(const Parser* parser, uint32
            parser->tree.parents[question] == token ? question : token;
 }
 
-// `note`, where the message has one (its message NULL where not): a const variable's "declared const here" (#147).
-// Clang's "forward declaration of 'struct S'" note of an incomplete tag (`bare`, unqualified), at the tag's declaring
-// name: its first token that declares a tag of this type. None for a type of no such name.
+// Find the first written declaration of this tag identity in the diagnostic pass's shared spelling table.
+static uint32_t check_semantic_forward_declaration(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                   CheckWarningSpelling* spell, TypeId bare, Arena* scratch)
+{
+    uint32_t result = BUSTER_CHECK_NONE;
+    const uint8_t kind = type_kind(types, bare);
+    if (kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM)
+    {
+        const bool ready = check_driver_spelling_tags(parser, pp, input, types, spell, scratch);
+        pp->diagnostic_collection_failed |= !ready;
+        const uint32_t tag = types->types.index[type_index(bare)];
+        if (ready && tag < spell->anonymous_count && spell->tag_places[tag].declaration != 0)
+        {
+            result = spell->tag_places[tag].declaration - 1;
+        }
+    }
+    return result;
+}
+
+// Clang's forward-declaration note names the canonical tag at its first declaration.
 static PPOutputDiagnosticNote check_semantic_forward_note(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
                                                           CheckWarningSpelling* spell, TypeId bare, Arena* scratch)
 {
     PPOutputDiagnosticNote result = { 0 };
-    const uint8_t kind = bare != 0 ? type_kind(types, bare) : BUSTER_TYPE_KIND_VOID;
-    const bool tag = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM;
-    const uint32_t name = tag ? types->tags.name[types->types.index[type_index(bare)]] : 0;
-    uint32_t declared = BUSTER_CHECK_NONE;
-    for (uint32_t t = 0; name != 0 && declared == BUSTER_CHECK_NONE && t < input->token_count; t += 1)
-    {
-        declared = parser->tokens.names[t] == name && input->declarations[t] == t && input->declaration_kinds[t] == C_BINDING_TAG_KIND &&
-                   type_unqualified(input->declared_types[t]) == bare ? t : BUSTER_CHECK_NONE;
-    }
+    const uint32_t declared = check_semantic_forward_declaration(parser, pp, input, types, spell, bare, scratch);
     const String8 named = declared != BUSTER_CHECK_NONE ? check_driver_warning_type(parser, pp, input, types, spell, scratch, bare, 0) : (String8){ "", 0 };
     if (named.length != 0)
     {

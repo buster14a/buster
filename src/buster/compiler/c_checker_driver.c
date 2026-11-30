@@ -161,6 +161,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_BIT_FIELD: result = "invalid bit-field"; break;
         case CHECK_INPUT_FUNCTION_MEMBER: result = "field declared as a function"; break;
         case CHECK_INPUT_INCOMPLETE_OBJECT: result = "object has incomplete type"; break;
+        case CHECK_INPUT_INCOMPLETE_RESULT: result = "function definition has an incomplete result type"; break;
         case CHECK_INPUT_LOOP_HINT: result = "invalid '#pragma clang loop' directive"; break;
         case CHECK_INPUT_LOOP_PLACEMENT: result = "expected a for, while, or do-while loop to follow '#pragma clang loop'"; break;
         case CHECK_INPUT_LOOP_MISSING: result = "missing argument; expected an integer value"; break;
@@ -3298,22 +3299,37 @@ static bool check_driver_error_scoped(const Parser* parser, const CheckInput* in
 
 // Each parameter has its own specifiers. Unlike a declaration's comma-separated declarators, a parameter cannot
 // inherit a typedef spelling from the preceding parameter or the function's return type.
-static uint32_t check_driver_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t token)
+static uint32_t check_driver_parameter_specifiers(const Parser* parser, const CheckInput* input, uint32_t token, uint32_t* qualifiers)
 {
     uint32_t result = 0;
     bool scanning = token < input->token_count;
-    while (scanning && result == 0 && token != 0)
+    while (scanning && (qualifiers != NULL || result == 0) && token != 0)
     {
         token -= 1;
         const uint8_t role = parser->tree.roles[token];
         scanning = role != PARSE_ROLE_SEPARATOR && role != PARSE_ROLE_OPEN_FUNCTION && !check_input_declaration_boundary(role);
-        if (scanning && role == PARSE_ROLE_SPECIFIER && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && input->declarations != NULL)
+        if (scanning && qualifiers != NULL)
+        {
+            const uint32_t attribute = parser->tokens.kinds[token] == PARSE_KIND_R_PAREN ? check_input_attribute_list_open(parser, token) : BUSTER_CHECK_NONE;
+            token = attribute != BUSTER_CHECK_NONE ? attribute : token;
+            check_input_qualifier(parser, token, qualifiers);
+        }
+        if (scanning && result == 0 && role == PARSE_ROLE_SPECIFIER && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && input->declarations != NULL)
         {
             const uint32_t declaration = input->declarations[token];
             result = declaration < input->token_count && input->declaration_kinds[declaration] == C_BINDING_TYPEDEF ? declaration : 0;
         }
     }
+    if (qualifiers != NULL && result != 0)
+    {
+        *qualifiers |= type_qualifiers(input->declared_types[result]);
+    }
     return result;
+}
+
+static uint32_t check_driver_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t token)
+{
+    return check_driver_parameter_specifiers(parser, input, token, NULL);
 }
 
 // Whether `token`, below `end`, starts a parameter's declarator rather than continuing its declaration's specifiers: a
@@ -4157,15 +4173,21 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
     const TypeId library = op == CHECK_OP_BUILTIN_X86 ? check_driver_library_call_type(graph, types, node) : 0;
     const bool call = op == CHECK_OP_CALL || library != 0;
     uint32_t argument_index = call ? stream->diagnostic_operands[node] : 0;
-    for (uint32_t i = 0; call && graph->argument_tokens != NULL && i < graph->argument_counts[node]; i += 1)
+    const bool located_argument = call && argument_index != 0 && graph->argument_tokens != NULL &&
+                                  argument_index <= graph->argument_counts[node] &&
+                                  graph->argument_tokens[graph->argument_offsets[node] + argument_index - 1] == token;
+    for (uint32_t i = 0; call && !located_argument && graph->argument_tokens != NULL && i < graph->argument_counts[node]; i += 1)
     {
         argument_index = graph->argument_tokens[graph->argument_offsets[node] + i] == token ? i + 1 : argument_index;
     }
     const bool passing = call && argument_index != 0 && graph->argument_counts != NULL && argument_index <= graph->argument_counts[node];
-    const bool applies = report->message == CHECK_MESSAGE_ACTION && report->diagnostic == CHECK_DIAG_INCOMPATIBLE &&
-                         (op == CHECK_OP_INITIALIZE || op == CHECK_OP_ASSIGN || returning || passing);
+    const bool applies = report->message == CHECK_MESSAGE_ACTION &&
+                         ((report->diagnostic == CHECK_DIAG_INCOMPATIBLE && (op == CHECK_OP_INITIALIZE || op == CHECK_OP_ASSIGN || returning || passing)) ||
+                          (report->diagnostic == CHECK_DIAG_INCOMPLETE && op == CHECK_OP_CALL && passing));
     uint32_t source = BUSTER_CHECK_NONE;
     TypeId target = 0;
+    TypeId incomplete = 0;
+    bool incomplete_range = false;
     uint32_t target_spelling = 0;
     uint32_t target_sugar = 0;
     uint32_t target_declaration = BUSTER_CHECK_NONE;
@@ -4232,6 +4254,8 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         uint32_t parameter_count = 0;
         const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
         target = parameters != NULL && index < parameter_count ? parameters[index] : 0;
+        const CheckContext context = check_graph_context(graph, node, false);
+        const bool incomplete_parameter = op == CHECK_OP_CALL && target != 0 && !check_context_source_complete(types, target, &context);
         const uint32_t named = callee < stream->count && graph->ops[callee] == CHECK_OP_ADDRESS ? graph->operand0[callee] : callee;
         const uint32_t name = named < stream->count ? graph->tokens[named] : BUSTER_CHECK_NONE;
         const uint32_t declaration = chosen != NULL ? chosen->selected.declaration : check_driver_callee_declaration(input, name);
@@ -4242,7 +4266,7 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         uint32_t parameter = direct && target != 0 && check_action_kind(types, target) == BUSTER_TYPE_KIND_POINTER ?
                              check_driver_parameter_source(parser, input, declaration, index) : BUSTER_CHECK_NONE;
         parameter = parameter < input->token_count ? parameter : direct ? check_driver_parameter_place(parser, input, declaration, index) : BUSTER_CHECK_NONE;
-        if (parameter < input->token_count)
+        if (parameter < input->token_count && !incomplete_parameter)
         {
             const bool named = parser->tokens.kinds[parameter] == PARSE_KIND_IDENTIFIER && input->declarations[parameter] == parameter &&
                                input->declaration_kinds[parameter] == C_BINDING_OBJECT;
@@ -4253,17 +4277,79 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
             target_spelling = check_driver_parameter_spelling(parser, input, parameter);
             target_declaration = parameter;
         }
+        if (op == CHECK_OP_CALL && source < stream->count)
+        {
+            // Clang requires the written parameter type to be complete before copy-initialization. A default-
+            // promoted argument instead needs its own value type to be complete, and has no parameter note.
+            if (incomplete_parameter)
+            {
+                const uint32_t written = parameter < input->token_count ? parameter :
+                                         check_input_call_parameter_token(parser, input, stream, types, node, index);
+                uint32_t qualifiers = 0;
+                target_spelling = check_driver_parameter_specifiers(parser, input, written, &qualifiers);
+                incomplete = target | qualifiers;
+                incomplete_range = true;
+            }
+            else if (target == 0)
+            {
+                const TypeId value = check_driver_conversion_source(types, stream, source);
+                if (report->diagnostic == CHECK_DIAG_INCOMPLETE || check_action_kind(types, value) == BUSTER_TYPE_KIND_VOID)
+                {
+                    incomplete = value;
+                    incomplete_range = (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0;
+                    if (!incomplete_range)
+                    {
+                        // The variadic promotion's ExprLoc, rather than the start used for a fixed argument.
+                        at = check_warning_expression_location(parser, types, stream, source, at, graph->source_positions[source]);
+                    }
+                }
+            }
+        }
     }
     const uint8_t action = op == CHECK_OP_INITIALIZE ? 0 : op == CHECK_OP_ASSIGN ? 1 : returning ? 2 : 3;
-    const char* result = applies ? check_driver_conversion_words(parser, pp, input, stream, types, spell, source, 0, target, target_spelling, target_sugar,
+    const char* result = NULL;
+    if (incomplete != 0)
+    {
+        *note = NULL;
+        const TypeId bare = type_unqualified(type_strip_aligned(types, incomplete));
+        *note_token = check_semantic_forward_declaration(parser, pp, input, types, spell, bare, scratch);
+        if (*note_token < input->token_count)
+        {
+            const String8 tag = check_driver_warning_type(parser, pp, input, types, spell, scratch, bare, 0);
+            *note = check_warning_text(scratch, "forward declaration of %.*s", (int)tag.length, tag.pointer);
+        }
+        const String8 type = target != 0 ? check_driver_warning_type(parser, pp, input, types, spell, scratch, incomplete, target_spelling) :
+                             check_driver_operand_type(parser, pp, input, stream, types, spell, scratch, incomplete, source,
+                                                       check_driver_pointer_spelling(parser, input, stream, types, source));
+        result = check_warning_text(scratch, "argument type %.*s is incomplete", (int)type.length, type.pointer);
+    }
+    else if (applies)
+    {
+        result = check_driver_conversion_words(parser, pp, input, stream, types, spell, source, 0, target, target_spelling, target_sugar,
                                                                  target_declaration, target_node, 0, action,
-                                                                 scratch) : NULL;
+                                                                 scratch);
+    }
     *located = result != NULL ? at : *located;
     // The source expression highlighted (#2376), clang's SrcExpr->getSourceRange() in DiagnoseAssignmentResult.
     if (result != NULL && source < stream->count)
     {
-        check_semantic_range(parser, pp, graph->tokens[source], true);
-        check_driver_conversion_fixit(parser, pp, stream, source, check_driver_conversion_hint(types, stream, source, check_stream_type(stream, source), target));
+        if (incomplete == 0)
+        {
+            check_semantic_range(parser, pp, graph->tokens[source], true);
+            check_driver_conversion_fixit(parser, pp, stream, source, check_driver_conversion_hint(types, stream, source, check_stream_type(stream, source), target));
+        }
+        else if (incomplete_range && at < parser->tokens.count)
+        {
+            uint32_t end = graph->source_positions[source];
+            if (parser->tree.roles[at] == PARSE_ROLE_OPEN_GROUP && parser->tree.parents[at] >= end && parser->tree.parents[at] < parser->tokens.count)
+            {
+                end = parser->tree.parents[at] + 1;
+            }
+            if (at < end && end <= parser->tokens.count)
+            {
+                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, at), parse_source_index(&parser->tokens, end - 1));
+            }
+        }
     }
     return result;
 }
@@ -6504,6 +6590,15 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                       (int)type.length, type.pointer);
                             }
                             arena_pop_to(scratch, type_mark);
+                        }
+                        else if (phase == 0 && kind == CHECK_INPUT_INCOMPLETE_RESULT)
+                        {
+                            const CheckInputReport* report = input->reports + index;
+                            const String8 type = check_driver_warning_type(parser, pp, input, types, &spell, scratch, report->type, report->type_spelling);
+                            const TypeId bare = type_unqualified(type_strip_aligned(types, report->type));
+                            const PPOutputDiagnosticNote note = check_semantic_forward_note(parser, pp, input, types, &spell, bare, scratch);
+                            pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, note.message != NULL ? 1 : 0,
+                                                        "incomplete result type %.*s in function definition", (int)type.length, type.pointer);
                         }
                         else if (phase == 0 && (kind == CHECK_INPUT_VECTOR_ELEMENT || kind == CHECK_INPUT_FUNCTION_RETURN || kind == CHECK_INPUT_ARRAY_FUNCTIONS ||
                                  kind == CHECK_INPUT_ARRAY_INCOMPLETE || kind == CHECK_INPUT_ARRAY_NEGATIVE || kind == CHECK_INPUT_ARRAY_TOO_LARGE ||
