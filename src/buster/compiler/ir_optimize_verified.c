@@ -107,12 +107,12 @@ static IrCheck ir_verified_build(const IrFunction* function, Arena* analyses, Ar
             .block_count = candidate.dominators.block_count,
         };
         candidate.dominance_checks += 1;
-        check = ir_verify_dominance(function, &candidate.cfg, &dominance);
+        check = ir_verify_dominance(function, &candidate.cfg, &dominance, scratch);
     }
     if (check.error != IR_OK && have_graph)
     {
         // The structural verifier reported same-block use-order errors before tree or cross-block errors.
-        const IrCheck order = ir_check_dominance(function, &candidate.cfg, NULL);
+        const IrCheck order = ir_check_dominance(function, &candidate.cfg, NULL, NULL);
         if (order.error != IR_OK)
         {
             check = order;

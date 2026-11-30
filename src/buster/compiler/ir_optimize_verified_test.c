@@ -308,8 +308,12 @@ static void ir_verified_test_boundaries(IrOptimizeTest* test, const IrFunction* 
                             "verification reuse: retained CFG preserves full structural diagnosis and scratch");
     if (retained_cfg.error == IR_OK)
     {
-        const IrCheck remaining = ir_verify_dominance(function, &cfg, dominance);
-        ir_optimize_test_expect(test, ir_verified_test_diagnosis(remaining, expected), "verification reuse: remaining dominance matches fresh full verifier");
+        const IrCheck remaining = ir_verify_dominance(function, &cfg, dominance, scratch);
+        ir_optimize_test_expect(test, ir_verified_test_diagnosis(remaining, expected) && scratch->length == scratch_mark,
+                                "verification reuse: remaining dominance matches fresh full verifier");
+        // #1379: the batches' gathers of each block's interval, without the packed intervals' scratch, decide the same.
+        const IrCheck gathered = ir_verify_dominance(function, &cfg, dominance, NULL);
+        ir_optimize_test_expect(test, ir_verified_test_diagnosis(gathered, expected), "verification reuse: block-interval gathers match packed intervals");
     }
     else
     {
@@ -641,7 +645,7 @@ static void ir_verified_test_dominance_views(IrOptimizeTest* test, Arena* input,
                 default: break;
             }
             const IrCheck expected = ir_verify(&function, scratch, &dominance);
-            const IrCheck actual = ir_verify_dominance(&function, &cfg, &dominance);
+            const IrCheck actual = ir_verify_dominance(&function, &cfg, &dominance, scratch);
             ir_optimize_test_expect(test, expected.error == (kind == 0 ? IR_OK : IR_ERROR_DOMINANCE) && ir_verified_test_diagnosis(actual, expected),
                                     "verification reuse: bad dominance views cannot bypass the full verifier's checks");
         }

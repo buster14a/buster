@@ -1532,9 +1532,9 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork* 
             .enter = work->dominators.preorder,
             .leave = work->dominators.subtree_end,
         };
-        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree).error != IR_OK)
+        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree, scratch).error != IR_OK)
         {
-            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL);
+            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL, NULL);
             if (local.error != IR_OK)
             {
                 check = local;
@@ -2216,7 +2216,7 @@ static IrCheck ir_optimize_verify_result(const IrFunction* function, Arena* outp
         };
         // The unchanged revision's joins and same-block order already passed. Check the new tree and full SSA
         // dominance, including unreachable cross-block uses, without rebuilding or rechecking the graph.
-        check = ir_verify_dominance(function, &cfg, &dominance);
+        check = ir_verify_dominance(function, &cfg, &dominance, scratch);
         if (check.error == IR_ERROR_DOMINANCE && check.instruction != BUSTER_IR_NONE)
         {
             // The former preparation-first verifier reported reachable-use errors before dead-region errors.

@@ -945,9 +945,9 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
             .enter = work.work.dominators.preorder,
             .leave = work.work.dominators.subtree_end,
         };
-        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree).error != IR_OK)
+        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree, scratch).error != IR_OK)
         {
-            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
+            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
             if (local.error != IR_OK)
             {
                 check = local;

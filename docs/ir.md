@@ -361,7 +361,14 @@ path checks 16 instructions' operand columns at a time (`ir_dominance_batch`,
 #786): a use of an earlier value of its own block, the common case, needs nothing
 more, and its batch's blocks, at most 16 consecutive ones, give each lane's block
 start and interval by a permute of one load. With the view, an earlier block's
-definition has its block and interval gathered. A use at or after its own
+definition has its interval gathered: each batch stores its instructions'
+intervals, entry and subtree end in 16 bits each, in scratch before it reads its
+earlier values', all of them earlier instructions. A gather of the definition's
+block and then two of that block's interval made a dependent chain that held a
+quarter of the check's cycles; one gather took the check from 250 M to 188 M
+cycles over five sqlite3.c `--tier1` compiles on the 9700X (#1379). A caller
+without scratch, or a tree whose intervals don't fit 16 bits, keeps the block
+gathers. A use at or after its own
 instruction, a phi's and a call's operands, and a failing lane go to the exact
 per-instruction check (`ir_check_operands`), in order, so the first error is
 reported. Proving phis' and calls' operands by the vector rules over their
