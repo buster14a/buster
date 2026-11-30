@@ -8,7 +8,8 @@
 // sweeps it replaced took 1.07 to 3.00 times its ticks and their worklist twin 1.35 to 1.85, in every size bin
 // (buster-performance's scalar-paths-removal-2924-2026-11-17/c-licm-2979). A function where nothing moves is returned as
 // it was given, under every policy: *result's function is the input's, and nothing is written to the output. One where
-// values move is written once (ir_licm_place, #2831), borrowing the input's tables.
+// values move is written once (ir_licm_place, #2831), borrowing the input's tables. Either way the input's arena stays
+// alive while the result is read, as with ir_thread's and ir_if_convert's results.
 
 typedef struct IrLicmOptions IrLicmOptions;
 struct IrLicmOptions
