@@ -2063,6 +2063,8 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
     }
 }
 
+static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident);
+
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
 {
@@ -2161,6 +2163,23 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             tape_cc_expect(cc, TAPE_LPAREN, "expected ( after va_arg");
             tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_VA_ARG });
             state = TAPE_EXPR_OPERAND;
+            break;
+        case TAPE_AMPAMP:
+            // A label's address (GNU): `&&name`, in a function's code. (A static object's initializer has its own way.)
+            if (tape_cc_peek(cc, 1) != TAPE_IDENT || cc->scope_depth == 0 || cc->constant != 0)
+            {
+                tape_cc_bail(cc, cc->constant != 0 ? "a label's address in a constant expression the path doesn't fold" : "an expression the path doesn't read (&& where an operand should be)");
+                state = TAPE_EXPR_END;
+            }
+            else
+            {
+                TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos + 1u]);
+                cc->pos += 2;
+                const uint32_t reg = tape_cc_gp_alloc(cc);
+                tape_cc_label_address(cc, reg, label);
+                *v = (TapeValue){ .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };
+                cc->vtop = v;
+            }
             break;
         default:
             tape_cc_bail(cc, kind == TAPE_EOF ? "the unit ends inside an expression" : "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");

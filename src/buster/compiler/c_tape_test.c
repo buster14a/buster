@@ -86,6 +86,22 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        .name = "a label's address outside a function",
+        .source = "void* place = &&here;\nlong run(long x)\n{\nhere:\n    return x;\n}\n",
+    },
+    {
+        .name = "a label's address of a label the function doesn't define",
+        .source = "long run(long x)\n{\n    static void* const table[] = { &&missing };\n    return x + (table[0] != 0);\n}\n",
+    },
+    {
+        .name = "a difference of labels' addresses in a static initializer",
+        .source = "long run(long x)\n{\n    static const long gap = &&second - &&first;\nfirst:\n    x += 1;\nsecond:\n    return x + gap;\n}\n",
+    },
+    {
+        .name = "a computed goto of an integer",
+        .source = "long run(long x)\n{\n    goto *x;\n    return x;\n}\n",
+    },
+    {
         .name = "an undeclared name",
         .source = "long run(long x)\n{\n    return x + missing;\n}\n",
     },

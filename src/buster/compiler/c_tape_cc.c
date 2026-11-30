@@ -31,6 +31,7 @@
 #define BUSTER_TAPE_PARAMS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_UNDO_MAX (UINT32_C(1) << 18)
 #define BUSTER_TAPE_LABELS_MAX (UINT32_C(1) << 14)
+#define BUSTER_TAPE_LABEL_REFS_MAX (UINT32_C(1) << 14)
 #define BUSTER_TAPE_CASES_MAX (UINT32_C(1) << 20)
 #define BUSTER_TAPE_REPLAY_MAX (UINT32_C(1) << 20)
 #define BUSTER_TAPE_PARAM_NAMES 256u
@@ -76,6 +77,8 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->controls = (TapeControl*)tape_arena_span(arena, BUSTER_TAPE_CONTROL_STACK * sizeof(TapeControl));
     cc->labels = (TapeLabel*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABELS_MAX * sizeof(TapeLabel));
     cc->label_capacity = BUSTER_TAPE_LABELS_MAX;
+    cc->label_refs = (TapeLabelRef*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_LABEL_REFS_MAX * sizeof(TapeLabelRef));
+    cc->label_ref_capacity = BUSTER_TAPE_LABEL_REFS_MAX;
     cc->cases = (TapeCase*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_CASES_MAX * sizeof(TapeCase));
     cc->case_capacity = BUSTER_TAPE_CASES_MAX;
     cc->replay_kinds = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD);
@@ -84,7 +87,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
-              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
+              cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
     if (ok)
     {
         cc->tape = tape;
@@ -448,6 +451,38 @@ static void tape_cc_init_cursor(const TapeCC* cc, const TapeInitFrame* frame, ui
 
 // The initializer at the current token (after the `=`) for an object of `type`. For an array without a size,
 // `*count` receives its element count.
+// `&&name` as a whole initializer of a static object in a function (GNU: a label's address, a table of them most
+// often): the tokens taken and the address written, a relocation against .text whose addend is the label's place,
+// known at the function's end. False, with nothing taken, for any other initializer.
+static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset)
+{
+    const uint32_t after = tape_cc_peek(cc, 0) == TAPE_AMPAMP && tape_cc_peek(cc, 1) == TAPE_IDENT ? tape_cc_peek(cc, 2) : TAPE_EOF;
+    const bool taken = target->is_static && cc->scope_depth != 0 && (after == TAPE_COMMA || after == TAPE_RBRACE || after == TAPE_SEMI);
+    if (taken)
+    {
+        const uint32_t label = (uint32_t)(tape_cc_label(cc, cc->data[cc->pos + 1u]) - cc->labels);
+        cc->pos += 2;
+        const TapeValue address = { .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_ADDR_GLOBAL, .sym = cc->compiled->section_syms[TAPE_SECTION_TEXT] };
+        const uint32_t relocs_before = cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + cc->compiled->reloc_counts[target->section];
+        tape_cc_init_store(cc, target, type, offset, &address);
+        // (The store may have moved a constant object to .data.rel.ro: the relocation is the last of the section it is in now.)
+        const uint32_t count = cc->compiled->reloc_counts[target->section];
+        if (cc->bail == NULL && cc->compiled->bail == NULL && count != 0 && cc->compiled->reloc_counts[TAPE_SECTION_RELRO] + count != relocs_before)
+        {
+            if (cc->label_ref_count >= cc->label_ref_capacity)
+            {
+                tape_cc_bail(cc, "a function with too many labels' addresses for the path");
+            }
+            else
+            {
+                cc->label_refs[cc->label_ref_count] = (TapeLabelRef){ .section = target->section, .reloc = count - 1u, .label = label };
+                cc->label_ref_count += 1;
+            }
+        }
+    }
+    return taken;
+}
+
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
 {
     const uint32_t cls = tape_cc_class(cc, type);
@@ -477,7 +512,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         // One expression, in braces or not.
         const bool braced = first == TAPE_LBRACE;
         cc->pos += braced;
-        if (target->is_static)
+        if (tape_cc_init_label(cc, target, type, 0))
+        {
+        }
+        else if (target->is_static)
         {
             TapeValue constant;
             if (tape_cc_constant(cc, &constant))
@@ -708,6 +746,15 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                             f->high = f->index;
                         }
                         (void)tape_cc_init_string(cc, target, sub_type, sub_offset);
+                    }
+                    else if (token == TAPE_AMPAMP && sub_class == TAPE_CLASS_PTR && tape_cc_init_label(cc, target, sub_type, sub_offset))
+                    {
+                        // A table's entry: a label's address.
+                        f->index += 1;
+                        if (f->index > f->high)
+                        {
+                            f->high = f->index;
+                        }
                     }
                     else if (target->is_static && tape_class_in(sub_class, BUSTER_TAPE_CLASSES_INTEGER) && (token == TAPE_INT || (token == TAPE_MINUS && tape_cc_peek(cc, 1) == TAPE_INT)) &&
                              (tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_COMMA || tape_cc_peek(cc, 1u + (token == TAPE_MINUS)) == TAPE_RBRACE))
@@ -1921,6 +1968,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
     cc->return_slot = 0;
     cc->va_save = 0;
     cc->label_count = 0;
+    cc->label_ref_count = 0;
     cc->case_count = 0;
     cc->replay_used = 0;
     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
@@ -2146,9 +2194,29 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             case TAPE_KW_GOTO:
             {
                 cc->pos += 1;
-                if (tape_cc_peek(cc, 0) != TAPE_IDENT)
+                if (tape_cc_peek(cc, 0) == TAPE_STAR)
                 {
-                    tape_cc_bail(cc, "a goto without a label's name (a computed goto?)");
+                    // A computed goto (GNU): the address in a register, and a jump through it.
+                    cc->pos += 1;
+                    tape_cc_expr(cc, 0);
+                    if (cc->bail == NULL)
+                    {
+                        if (tape_cc_class(cc, cc->vtop->type) != TAPE_CLASS_PTR)
+                        {
+                            tape_cc_bail(cc, "a computed goto whose operand isn't a pointer");
+                        }
+                        else
+                        {
+                            tape_cc_to_reg(cc, cc->vtop, TAPE_CLASS_PTR);
+                            tape_cc_jump_reg(cc, cc->vtop->reg);
+                        }
+                        tape_cc_release(cc, cc->vtop);
+                        cc->vtop -= 1;
+                    }
+                }
+                else if (tape_cc_peek(cc, 0) != TAPE_IDENT)
+                {
+                    tape_cc_bail(cc, "a goto without a label's name");
                 }
                 else
                 {
@@ -2269,6 +2337,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
             tape_cc_bail(cc, "a goto to a label the function doesn't define");
         }
     }
+    for (uint32_t i = 0; i < cc->label_ref_count && cc->bail == NULL; i += 1)
+    {
+        const TapeLabelRef* const ref = cc->label_refs + i;
+        compiled->relocs[ref->section][ref->reloc].addend = (int32_t)cc->labels[ref->label].offset;
+    }
+    cc->label_ref_count = 0;
     cc->scope_depth = 0;
     cc->control_count = 0;
     const uint32_t end = tape_cc_here(cc);
