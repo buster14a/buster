@@ -88,7 +88,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 72 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 73 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -185,6 +185,14 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   a function's name in parentheses (`int (getc_unlocked)(FILE* f)`, written
   so where a macro of that name takes arguments), with a parenthesized
   array and pointers to functions beside it, which must stay what they are.
+  One is a statement expression's `if` or `do` under a value the expression
+  around holds in a register (glibc's `assert` in a store's right side, a
+  retry loop's value added to a product, a call's earlier argument, its
+  callee, a `double`, an arm that runs out of registers): the value must
+  leave its register before the branch, on every path. Each `if`'s shape runs
+  twice, with the arm's call made and then without it, so that a spill made
+  in the arm alone leaves the first run's value in the slot and the result
+  is wrong without a crash.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -337,6 +345,20 @@ clang's by the test's own account (a result's temporary aligned as buster's
 contract says, `hidden-result-direct-temporary-alignment.c`), and, with the
 record's harness alone, a unit that asks `__has_attribute(overloadable)`,
 which the product answers as the full pipeline does.
+
+### Lua's test suite
+
+Lua 5.4.8's own tests (`lua-5.4.8-tests`, not in this repository) run an
+interpreter the path built through far more of it than the comparison's
+scripts do. The record's `luafull.sh NAME COMPILER...` builds Lua with the
+suite's `ltests.c`, `LUA_USER_H="ltests.h"` and readline, and the suite's five
+C libraries, each unit by `COMPILER... -c`, and runs `all.lua` in its complete
+mode in a copy of the suite; it says which path wrote each object. Run it
+with `build/compiler --tape` and with clang after a change to the generator's
+values, branches or calls: the complete mode turns every `lua_assert` on,
+which is glibc's `assert` inside expressions, and found the statement
+expression's branch that `test-tape`'s case is for. Give it a pipe for
+standard input (the script does): `files.lua` expects a seek on it to fail.
 
 ## Measuring
 
