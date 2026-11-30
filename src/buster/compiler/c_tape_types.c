@@ -2421,10 +2421,14 @@ static inline bool tape_cc_result_refused(const TapeCC* cc, uint32_t type, uint3
     return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & (BUSTER_TAPE_TYPE_X87 | BUSTER_TAPE_TYPE_X87_OTHER)) != 0;
 }
 
-// Whether an argument or a parameter of `type` is one the path doesn't pass: a record it doesn't class.
+// Whether an argument or a parameter of `type` is one the path doesn't pass: a record it doesn't class, or one aligned
+// past 16 bytes, whose place among the stack's arguments is at a multiple of its alignment from a stack pointer the
+// caller aligned for it. (Not a vector of 32 or 64 bytes, which is a record to the path and as aligned as it is
+// large: it travels in a vector register, by c_tape_vector.c's rules.)
 static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uint32_t cls)
 {
-    return cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0;
+    const TapeType* const record = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
 }
 
 // A bit-field of a packed record (#pragma pack(1), the packed attribute): at the record's next bit, whatever its type's
@@ -2770,6 +2774,12 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             any = true;
             TapeAttributes attributes = { 0 };
             tape_cc_attributes(cc, &attributes);
+            if ((attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+            {
+                // Said of the union itself, every use of it by value passes as its first member: the path has that for
+                // a typedef's name alone (tape_cc_declaration).
+                tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+            }
             uint32_t tag = 0;
             if (tape_cc_peek(cc, 0) == TAPE_IDENT)
             {
@@ -2834,6 +2844,10 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 cc->pos += 1;
                 TapeAttributes attributes = { 0 };
                 tape_cc_attributes(cc, &attributes);
+                if ((attributes.flags & BUSTER_TAPE_ATTR_TRANSPARENT) != 0)
+                {
+                    tape_cc_bail(cc, "a transparent_union attribute on a union's definition");
+                }
                 if ((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 && !f->packed)
                 {
                     // Packed, said after the body: the same layout where the members left no padding between them

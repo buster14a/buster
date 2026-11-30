@@ -190,6 +190,38 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "union mixed { long double f; float g; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    union mixed u = __builtin_va_arg(ap, union mixed);\n    __builtin_va_end(ap);\n    return (long)u.g + n;\n}\nlong run(long x)\n{\n    return take((int)x);\n}\n",
     },
     {
+        .name = "a transparent_union attribute on a union's definition, before its body",
+        .source = "typedef union __attribute__((transparent_union)) { struct { float x, y; } p; struct { int a, b; } q; } Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+    },
+    {
+        .name = "a transparent_union attribute on a union's definition, after its body",
+        .source = "typedef union { struct { float x, y; } p; struct { int a, b; } q; } __attribute__((transparent_union)) Pair;\nextern long take(Pair p);\nlong run(long x)\n{\n    Pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+    },
+    {
+        .name = "a transparent union's typedef with a member that isn't a pointer",
+        .source = "typedef union { long l; double* d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    double d = x;\n    return take(&d);\n}\n",
+    },
+    {
+        .name = "a transparent union's typedef whose second member isn't a pointer",
+        .source = "typedef union { void* p; double d; } Either __attribute__((transparent_union));\nextern long take(Either e);\nlong run(long x)\n{\n    return take((double)x);\n}\n",
+    },
+    {
+        .name = "a transparent union's typedef of a union with a tag, whose first member is a struct of floats",
+        .source = "union pair { struct { float x, y; } p; struct { int a, b; } q; };\ntypedef union pair Pair __attribute__((transparent_union));\nextern long take(union pair p);\nlong run(long x)\n{\n    union pair p = { .q = { (int)x, 2 } };\n    return take(p);\n}\n",
+    },
+    {
+        .name = "an argument that is a record aligned past 16 bytes",
+        .source = "struct wide { _Alignas(32) long a; int b; };\nextern int take(int n, struct wide w);\nstruct wide g;\nlong run(long x)\n{\n    return take((int)x, g);\n}\n",
+    },
+    {
+        .name = "a parameter that is a record aligned past 16 bytes",
+        .source = "struct wide { _Alignas(32) long a; int b; };\nint take(int n, struct wide w) { return n + w.b; }\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "va_arg of a record aligned past 16 bytes",
+        .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
+    },
+    {
         .name = "a conditional whose second arm alone is a long double",
         .source = "long run(long x)\n{\n    long double v = x;\n    return (long)(x > 2 ? x : v);\n}\n",
     },

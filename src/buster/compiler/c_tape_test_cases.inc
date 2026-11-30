@@ -2176,3 +2176,49 @@
           "    return (long)r;\n"
           "}\n",
     },
+    {
+        .name = "a transparent union of pointers, passed as its first member",
+        .argument = 5,
+        .expected = INT64_C(40576),
+        .source =
+          "/* glibc's __SOCKADDR_ARG: a parameter of the typedef's type takes a pointer of any member's type, in the\n"
+          "   register a pointer takes. */\n"
+          "struct in4 { int family; int address; };\n"
+          "struct in6 { int family; long address[2]; };\n"
+          "typedef union { struct in4* restrict v4; struct in6* restrict v6; const void* any; } Address __attribute__((__transparent_union__));\n"
+          "typedef long (*TakeAddress)(Address, int);\n"
+          "static long family_of(void* p, int k) { return *(int*)p * 100 + k; }\n"
+          "extern long elsewhere(Address a, int k);\n"
+          "long run(long x)\n"
+          "{\n"
+          "    TakeAddress volatile take = (TakeAddress)family_of;\n"
+          "    struct in4 a = { (int)x, 7 };\n"
+          "    struct in6 b = { (int)x + 2, { 1, 2 } };\n"
+          "    return take(&a, 1) + take(&b, 20) * 3 + take((const void*)&b, 300) * 5 + elsewhere(&b, 4000) * 7 + (long)sizeof(Address);\n"
+          "}\n"
+          "long elsewhere(Address a, int k) { TakeAddress volatile take = (TakeAddress)family_of; return take(a, k + 1); }\n",
+    },
+    {
+        .name = "vectors of 32 and 64 bytes, as aligned as they are large, passed and returned by value",
+        .argument = 6,
+        .expected = INT64_C(905),
+        .source =
+          "/* immintrin.h's types: a vector is as aligned as it is large, and goes to a function in a vector register\n"
+          "   (a record aligned past 16 bytes, which the path leaves, is another thing). */\n"
+          "typedef long long v4di __attribute__((__vector_size__(32), __aligned__(32)));\n"
+          "typedef double v4df __attribute__((__vector_size__(32), __aligned__(32)));\n"
+          "typedef long long v8di __attribute__((__vector_size__(64), __aligned__(64)));\n"
+          "static inline v4di __attribute__((__always_inline__, __nodebug__)) add4(v4di a, v4di b) { return a + b; }\n"
+          "static v4di mix4(long k, v4di a, v4di b, double scale, v4df f) { v4di r = a - b; return r + (v4di){ k, 0, 0, (long)(f[1] * scale) }; }\n"
+          "static v8di twice8(v8di a, int k) { v8di r = a + a; return r - (v8di){ 0, 0, 0, 0, 0, 0, 0, k }; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    v4di a = { x, 2, 3, 4 };\n"
+          "    v4di b = { 10, 20, 30, x * 3 };\n"
+          "    v4di c = add4(a, b);\n"
+          "    v4di d = mix4(x, c, a, 2.5, (v4df){ 1.5, (double)x, 3.5, 4.5 });\n"
+          "    v8di z = { x, 1, 2, 3, 4, 5, 6, 7 };\n"
+          "    v8di w = twice8(z, (int)x);\n"
+          "    return c[0] + c[3] * 3 + d[0] * 5 + d[2] * 7 + d[3] * 9 + w[0] * 11 + w[7] * 13;\n"
+          "}\n",
+    },
