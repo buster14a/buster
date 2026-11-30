@@ -607,6 +607,7 @@ struct TapeCC
     uint32_t pending_type;
     uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
+    uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
 
     // Identifiers the generator knows by name.
     uint32_t id_va_start;

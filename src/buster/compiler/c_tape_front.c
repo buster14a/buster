@@ -5604,11 +5604,6 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // Optimization is not this path's.
     }
-    else if (strcmp(first, "STDC") == 0 && strcmp(second, "FP_CONTRACT") == 0 && n == 3 && front_kind_is_name(sink->kinds[2]) &&
-             (strcmp(tape_ident_text(idents, sink->data[2]), "ON") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "OFF") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "DEFAULT") == 0))
-    {
-        // Contraction is allowed or not: a generator that never contracts obeys each.
-    }
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
         const TapeString string = F->tape->strings[sink->data[2]];

@@ -2127,6 +2127,39 @@ static __attribute__((noinline, cold)) void tape_cc_defer(TapeCC* cc, uint32_t s
     }
 }
 
+// A declaration of main, as the full pipeline checks it in GNU's modes too (#3820): an inline one, and parameters other
+// than int and two char **, whose pointers may be const, are refused. A volatile, which a handle doesn't keep, and a
+// typedef's name, which could hide one, are found in the parameter list's tokens: the last `main (` before the
+// declarator's end. A main that returns other than int is refused without GNU's extensions.
+static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint32_t type, bool is_inline)
+{
+    const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    bool valid = !is_inline && (!cc->request->strict_iso || (function->inner & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_T_INT) && function->count <= 3u;
+    for (uint32_t i = 0; i < function->count && valid; i += 1)
+    {
+        const uint32_t param = cc->params[function->first + i] & ~BUSTER_TAPE_TYPE_CONST;
+        valid = param == (i == 0 ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_CHAR + 2u);
+    }
+    uint32_t at = cc->pos;
+    bool found = false;
+    while (valid && !found && at != 0 && cc->pos - at < 256u)
+    {
+        at -= 1;
+        found = cc->kinds[at] == TAPE_IDENT && cc->data[at] == cc->id_main && cc->kinds[at + 1u] == TAPE_LPAREN;
+    }
+    uint32_t depth = 1;
+    for (uint32_t i = at + 2u; found && valid && depth != 0 && i < cc->pos; i += 1)
+    {
+        const uint32_t kind = cc->kinds[i];
+        depth += (kind == TAPE_LPAREN) - (kind == TAPE_RPAREN);
+        valid = kind != TAPE_KW_VOLATILE && !(kind == TAPE_IDENT && cc->bindings[cc->data[i]].kind == TAPE_VALUE_TYPEDEF);
+    }
+    if (!valid || !found)
+    {
+        tape_cc_bail(cc, "a main the full pipeline checks: inline, of another result, or with other parameters");
+    }
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -2164,6 +2197,7 @@ static bool tape_cc_declaration(TapeCC* cc)
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
+        const uint32_t star_arrays = cc->star_arrays;
         tape_cc_declarator(cc, spec.type, &declarator);
         const uint32_t name = declarator.name;
         uint32_t type = declarator.type;
@@ -2249,6 +2283,10 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (cls == TAPE_CLASS_FUNCTION)
         {
+            if (__builtin_expect(name == cc->id_main, 0))
+            {
+                tape_cc_check_main(cc, type, (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0);
+            }
             const uint32_t sym = tape_cc_global_symbol(cc, name, type, &spec, &declarator.attributes, true);
             if (cc->bail == NULL)
             {
@@ -2258,6 +2296,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                     if (local || !declarator.function_params)
                     {
                         tape_cc_bail(cc, "a function defined inside a function, or through a typedef");
+                    }
+                    else if (cc->star_arrays != star_arrays)
+                    {
+                        tape_cc_bail(cc, "a function definition with a [*] parameter");
                     }
                     else if ((spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 && spec.storage == TAPE_STORAGE_NONE && (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) == 0)
                     {
@@ -3653,13 +3695,14 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
             case TAPE_KW_ATTRIBUTE:
             {
-                // A statement attribute (fallthrough) with its semicolon, or a declaration's.
-                TapeAttributes attributes = { 0 };
+                // A statement attribute (fallthrough alone) with its semicolon, or a declaration's, where fallthrough
+                // leaves the path (tape_cc_attributes).
                 const uint32_t hold = cc->hold;
                 if (tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN && tape_cc_peek(cc, 3) == TAPE_IDENT &&
-                    (cc->data[cc->pos + 3u] == cc->attribute_ids[14] || cc->data[cc->pos + 3u] == cc->attribute_ids[15]))
+                    (cc->data[cc->pos + 3u] == cc->attribute_ids[14] || cc->data[cc->pos + 3u] == cc->attribute_ids[15]) &&
+                    tape_cc_peek(cc, 4) == TAPE_RPAREN && tape_cc_peek(cc, 5) == TAPE_RPAREN)
                 {
-                    tape_cc_attributes(cc, &attributes);
+                    cc->pos += 6;
                     tape_cc_expect(cc, TAPE_SEMI, "expected ; after a statement attribute");
                 }
                 else
