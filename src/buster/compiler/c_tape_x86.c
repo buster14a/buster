@@ -144,7 +144,8 @@ typedef enum TapeTypeKind
     TAPE_TYPE_UNION,
     TAPE_TYPE_ARRAY,
     TAPE_TYPE_FUNCTION,
-    TAPE_TYPE_BITFIELD
+    TAPE_TYPE_BITFIELD,
+    TAPE_TYPE_VECTOR       // a vector_size typedef's: `inner` its element, `count` its elements
 } TapeTypeKind;
 
 #define BUSTER_TAPE_TYPE_COMPLETE  0x01u
@@ -159,6 +160,20 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_ABI_INTEGER 1u
 #define BUSTER_TAPE_ABI_SSE 2u
 #define BUSTER_TAPE_ABI_MEMORY 0xffu
+
+// A static nodebug function's body, waiting for a use (TapeCC.deferred).
+typedef struct TapeDeferred TapeDeferred;
+struct TapeDeferred
+{
+    uint32_t sym;
+    uint32_t type;
+    uint32_t name;
+    uint32_t first;            // its tokens (TapeCC.deferred_kinds), from its { to its }
+    uint32_t count;
+    uint32_t names_first;      // its parameters' names (TapeCC.deferred_names)
+    uint32_t name_count;
+    uint32_t compiled;
+};
 
 typedef struct TapeType TapeType;
 struct TapeType
@@ -220,7 +235,8 @@ typedef enum TapeValueKind
     TAPE_VALUE_VOID,           // nothing: a void call's result
     TAPE_VALUE_TYPEDEF,        // a binding only: the name is a type's
     TAPE_VALUE_GLOBAL_GOT,     // a binding only: an object another module may define, reached through the GOT
-    TAPE_VALUE_BUILTIN         // a builtin function: imm is its TapeBuiltin
+    TAPE_VALUE_BUILTIN,        // a builtin function: imm is its TapeBuiltin
+    TAPE_VALUE_TLS             // a binding only: a thread-local object, reached by its offset from the thread pointer
 } TapeValueKind;
 
 #define BUSTER_TAPE_KINDS_BIT(k) (1u << (k))
@@ -513,6 +529,25 @@ struct TapeCC
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
     TapeOp ops[BUSTER_TAPE_OP_STACK];
+
+    // What a unit that uses none of it never touches, after everything else so that nothing above moves.
+    TapeArena* arena;
+    uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+    uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+    // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
+    // where something used them (tape_cc_defer, tape_cc_deferred_run): clang's intrinsic headers define thousands.
+    TapeDeferred* deferred;
+    uint32_t deferred_count;
+    uint32_t deferred_capacity;
+    uint8_t* deferred_kinds;   // the bodies' tokens, one after another
+    uint32_t* deferred_data;
+    uint32_t deferred_used;
+    uint32_t deferred_token_capacity;
+    uint32_t* deferred_names;  // their parameters' names, one after another
+    uint32_t deferred_names_used;
+    uint8_t* deferred_body_kinds; // the body being compiled, with its end (TAPE_EOF) and the window's padding
+    uint32_t* deferred_body_data;
+    uint8_t* deferred_body_pairs;
 };
 
 #ifdef BUSTER_TAPE_DEBUG_BAIL

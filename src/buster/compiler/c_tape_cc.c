@@ -34,6 +34,10 @@
 #define BUSTER_TAPE_CASES_MAX (UINT32_C(1) << 20)
 #define BUSTER_TAPE_REPLAY_MAX (UINT32_C(1) << 20)
 #define BUSTER_TAPE_PARAM_NAMES 256u
+// The deferred bodies' tables (tape_cc_defer): address space alone until a unit defers one.
+#define BUSTER_TAPE_DEFERRED_MAX (UINT32_C(1) << 17)
+#define BUSTER_TAPE_DEFERRED_TOKENS (UINT32_C(1) << 25)
+#define BUSTER_TAPE_DEFERRED_NAMES (UINT32_C(1) << 20)
 // A function gives up when its code comes this close to .text's end.
 #define BUSTER_TAPE_TEXT_MARGIN (UINT64_C(1) << 24)
 
@@ -99,6 +103,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
         cc->ops[0] = (TapeOp){ .kind = TAPE_OP_BASE, .prec = 0 };
         cc->gp_free = BUSTER_TAPE_GP_TEMPS;
         cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
+        cc->arena = arena;
 
         // The basic types, at their indices.
         static const struct
@@ -980,6 +985,209 @@ static uint32_t tape_cc_count_initializers(TapeCC* cc)
 
 // A declaration at the current token, at file scope or in a block. Returns false where the token starts none. A
 // function's definition is read up to its body's brace and left in cc->pending_function.
+// A function's static object's symbol: local, named after the object and a number the unit's others don't have.
+// 0, with the path left, when the table is full.
+static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
+{
+    char unique[96];
+    const char* const text = tape_ident_text(&cc->tape->idents, name);
+    uint32_t length = tape_ident_length(&cc->tape->idents, name);
+    if (length > 64u)
+    {
+        length = 64;
+    }
+    memcpy(unique, text, length);
+    unique[length++] = '.';
+    uint32_t number = cc->static_counter++;
+    char digits[12];
+    uint32_t digit_count = 0;
+    do
+    {
+        digits[digit_count++] = (char)('0' + number % 10u);
+        number /= 10u;
+    } while (number != 0);
+    while (digit_count != 0)
+    {
+        unique[length++] = digits[--digit_count];
+    }
+    const uint32_t sym = tape_object_symbol(cc->compiled, 0, type, BUSTER_TAPE_SYM_STATIC);
+    if (sym == 0)
+    {
+        tape_cc_bail(cc, "the symbol table is full");
+    }
+    else
+    {
+        cc->compiled->syms[sym].name = tape_object_name(cc->compiled, unique, length);
+    }
+    return sym;
+}
+
+// A thread-local object defined: .tdata with its initializer, .tbss without one.
+static void tape_cc_define_thread(TapeCC* cc, uint32_t sym, uint32_t type, bool initialized, uint32_t wanted_align)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    const uint32_t cls = tape_cc_class(cc, type);
+    if (cls == TAPE_CLASS_UNSUPPORTED || cls == TAPE_CLASS_F80 || cls == TAPE_CLASS_FUNCTION || cls == TAPE_CLASS_VOID || !tape_cc_type_complete(cc, type) ||
+        (cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
+    {
+        tape_cc_bail(cc, "a thread-local object of a type the path doesn't lay out");
+    }
+    else if ((compiled->syms[sym].flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+    {
+        tape_cc_bail(cc, "an object defined twice");
+    }
+    else
+    {
+        uint32_t align = tape_cc_align(cc, type);
+        align = wanted_align > align ? wanted_align : align;
+        const uint64_t size = tape_cc_size(cc, type);
+        const uint32_t section = initialized ? TAPE_SECTION_TDATA : TAPE_SECTION_TBSS;
+        const uint64_t at = tape_object_reserve(compiled, section, initialized ? 0u : size, align);
+        if (at != UINT64_MAX)
+        {
+            if (initialized)
+            {
+                TapeInitTarget target = { .is_static = true, .movable = false, .section = section, .offset = at, .size = 0 };
+                (void)tape_cc_static_bytes(cc, &target, size);
+                tape_cc_initializer(cc, &target, type, NULL);
+            }
+            TapeObjSym* const symbol = compiled->syms + sym;
+            symbol->section = (uint8_t)section;
+            symbol->value = at;
+            symbol->size = (uint32_t)size;
+            symbol->type = type;
+            symbol->flags |= BUSTER_TAPE_SYM_DEFINED;
+        }
+    }
+}
+
+// A declaration with _Thread_local (or __thread): objects with linkage at file scope or a block's extern ones, and a
+// function's static ones. Each is bound as TAPE_VALUE_TLS, whose uses compute its address from the thread pointer
+// (tape_cc_operand_ident_slow).
+static __attribute__((noinline, cold)) void tape_cc_thread_declaration(TapeCC* cc, const TapeSpec* spec, bool local)
+{
+    bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
+    while (more && cc->bail == NULL)
+    {
+        TapeDeclarator declarator;
+        tape_cc_declarator(cc, spec->type, &declarator);
+        const uint32_t name = declarator.name;
+        const uint32_t type = declarator.type;
+        const uint32_t wanted_align = declarator.attributes.aligned > spec->attributes.aligned ? declarator.attributes.aligned : spec->attributes.aligned;
+        if (name == 0 || tape_cc_class(cc, type) == TAPE_CLASS_FUNCTION || spec->storage == TAPE_STORAGE_TYPEDEF || (local && spec->storage == TAPE_STORAGE_NONE) ||
+            ((declarator.attributes.mode | spec->attributes.mode) != 0) || ((declarator.attributes.flags | spec->attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0)
+        {
+            tape_cc_bail(cc, "a thread-local declaration the path doesn't make");
+        }
+        else
+        {
+            const bool local_static = local && spec->storage == TAPE_STORAGE_STATIC;
+            const uint32_t sym = local_static ? tape_cc_local_static_symbol(cc, name, type) : tape_cc_global_symbol(cc, name, type, spec, &declarator.attributes, false);
+            if (cc->bail == NULL)
+            {
+                cc->compiled->syms[sym].tls = 1;
+                cc->compiled->tls = true;
+                tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TLS, .sym = sym });
+                const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
+                if (local && !local_static && initialized)
+                {
+                    tape_cc_bail(cc, "an object with linkage defined in a block");
+                }
+                else if (initialized || (spec->storage != TAPE_STORAGE_EXTERN && (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_DEFINED) == 0))
+                {
+                    tape_cc_define_thread(cc, sym, type, initialized, wanted_align);
+                    cc->bindings[name].type = cc->compiled->syms[sym].type;
+                }
+            }
+        }
+        more = cc->bail == NULL && tape_cc_accept(cc, TAPE_COMMA);
+    }
+    tape_cc_expect(cc, TAPE_SEMI, "expected ; after a declaration");
+}
+
+// A typedef with a vector_size attribute: a vector of that many bytes of the declared type's elements. Its objects are
+// laid out (its bytes their size and alignment), but its class is TAPE_CLASS_UNSUPPORTED: the path makes no vector code
+// yet, so whatever uses a vector's value leaves it. A vector_size on anything but a typedef leaves the path too.
+static __attribute__((noinline, cold)) uint32_t tape_cc_vector_typedef(TapeCC* cc, uint32_t type, const TapeSpec* spec, const TapeDeclarator* declarator)
+{
+    const uint32_t declared = declarator->attributes.vector_size;
+    const uint32_t bytes = declared != 0 ? declared : spec->attributes.vector_size;
+    const uint32_t applied = (declared != 0) + (spec->attributes.vector_size != 0);
+    cc->vector_pending -= applied < cc->vector_pending ? applied : cc->vector_pending;
+    uint32_t result = BUSTER_TAPE_T_UNSUPPORTED;
+    const uint32_t cls = tape_cc_class(cc, type);
+    const uint32_t element_size = tape_cc_size(cc, type);
+    if (spec->storage != TAPE_STORAGE_TYPEDEF)
+    {
+        tape_cc_bail(cc, "a vector_size attribute on anything but a typedef");
+    }
+    else if (cls != TAPE_CLASS_UNSUPPORTED && (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_PTR || cls == TAPE_CLASS_BOOL || bytes % element_size != 0))
+    {
+        tape_cc_bail(cc, "a vector of elements the path doesn't make");
+    }
+    else
+    {
+        const uint32_t count = cls == TAPE_CLASS_UNSUPPORTED ? 0u : bytes / element_size;
+        result = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_VECTOR, .flags = BUSTER_TAPE_TYPE_COMPLETE, .abi = BUSTER_TAPE_ABI_MEMORY, .size = bytes, .align = bytes < 64u ? bytes : 64u, .inner = type, .count = count },
+                                  TAPE_CLASS_UNSUPPORTED);
+    }
+    return result;
+}
+
+// A static nodebug function's body (clang's intrinsic headers' functions are), set aside for its first use: its tokens from the { at the current token to
+// its }, and its parameters' names (cc->param_names, the declarator's). tape_cc_deferred_run compiles it at the unit's
+// end if anything referred to its symbol; clang's intrinsic headers define thousands, and a unit uses a few.
+static __attribute__((noinline, cold)) void tape_cc_defer(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
+{
+    if (cc->deferred == NULL)
+    {
+        cc->deferred = (TapeDeferred*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_MAX * sizeof(TapeDeferred));
+        cc->deferred_kinds = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS);
+        cc->deferred_data = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS * 4u);
+        cc->deferred_names = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_DEFERRED_NAMES * 4u);
+        cc->deferred_body_kinds = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD);
+        cc->deferred_body_data = (uint32_t*)tape_arena_span(cc->arena, ((uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD) * 4u);
+        cc->deferred_body_pairs = (uint8_t*)tape_arena_span(cc->arena, BUSTER_TAPE_DEFERRED_TOKENS + 3u * BUSTER_TAPE_WINDOW_PAD);
+        const bool ready = cc->deferred != NULL && cc->deferred_kinds != NULL && cc->deferred_data != NULL && cc->deferred_names != NULL && cc->deferred_body_kinds != NULL &&
+                           cc->deferred_body_data != NULL && cc->deferred_body_pairs != NULL;
+        cc->deferred_capacity = ready ? BUSTER_TAPE_DEFERRED_MAX : 0u;
+        cc->deferred_token_capacity = ready ? BUSTER_TAPE_DEFERRED_TOKENS : 0u;
+    }
+    if (cc->deferred_count >= cc->deferred_capacity || cc->deferred_names_used + cc->param_name_count > BUSTER_TAPE_DEFERRED_NAMES)
+    {
+        tape_cc_bail(cc, "more inline functions than the path sets aside");
+    }
+    else
+    {
+        TapeDeferred* const deferred = cc->deferred + cc->deferred_count;
+        *deferred = (TapeDeferred){ .sym = sym, .type = type, .name = name, .first = cc->deferred_used, .names_first = cc->deferred_names_used, .name_count = cc->param_name_count };
+        memcpy(cc->deferred_names + cc->deferred_names_used, cc->param_names, (size_t)cc->param_name_count * 4u);
+        cc->deferred_names_used += cc->param_name_count;
+        cc->deferred_count += 1;
+        uint32_t depth = 0;
+        bool copying = true;
+        while (copying && cc->bail == NULL)
+        {
+            const uint32_t kind = tape_cc_peek(cc, 0);
+            if (kind == TAPE_EOF || cc->deferred_used >= cc->deferred_token_capacity)
+            {
+                tape_cc_bail(cc, kind == TAPE_EOF ? "the unit ends inside a function" : "inline functions too long for the path to set aside");
+            }
+            else
+            {
+                depth += kind == TAPE_LBRACE;
+                depth -= kind == TAPE_RBRACE;
+                cc->deferred_kinds[cc->deferred_used] = (uint8_t)kind;
+                cc->deferred_data[cc->deferred_used] = cc->data[cc->pos];
+                cc->deferred_used += 1;
+                cc->pos += 1;
+                copying = depth != 0;
+            }
+        }
+        deferred->count = cc->deferred_used - deferred->first;
+    }
+}
+
 static bool tape_cc_declaration(TapeCC* cc)
 {
     TapeSpec spec;
@@ -1009,7 +1217,8 @@ static bool tape_cc_declaration(TapeCC* cc)
     }
     if ((spec.flags & BUSTER_TAPE_SPEC_THREAD) != 0)
     {
-        tape_cc_bail(cc, "a thread-local object");
+        tape_cc_thread_declaration(cc, &spec, local);
+        return true;
     }
     bool more = tape_cc_peek(cc, 0) != TAPE_SEMI;
     bool was_function = false;
@@ -1022,7 +1231,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         uint32_t cls = tape_cc_class(cc, type);
         const uint32_t wanted_align = declarator.attributes.aligned > spec.attributes.aligned ? declarator.attributes.aligned : spec.attributes.aligned;
         const uint32_t mode = declarator.attributes.mode != 0 ? declarator.attributes.mode : spec.attributes.mode;
-        if (mode != 0 && cls != TAPE_CLASS_UNSUPPORTED)
+        if (__builtin_expect((mode & BUSTER_TAPE_MODE_VECTOR) != 0, 0))
+        {
+            type = tape_cc_vector_typedef(cc, type, &spec, &declarator);
+            cls = tape_cc_class(cc, type);
+        }
+        else if (mode != 0 && cls != TAPE_CLASS_UNSUPPORTED)
         {
             // A mode attribute: the integer of that size with the declared type's signedness.
             static const uint8_t signed_basics[9] = { 0, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, 0, TAPE_BASIC_INT, 0, 0, 0, TAPE_BASIC_LONG };
@@ -1074,6 +1288,10 @@ static bool tape_cc_declaration(TapeCC* cc)
                     else if ((spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 && spec.storage == TAPE_STORAGE_NONE)
                     {
                         tape_cc_bail(cc, "an inline definition without static or extern");
+                    }
+                    else if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_NODEBUG) != 0, 0) && spec.storage == TAPE_STORAGE_STATIC)
+                    {
+                        tape_cc_defer(cc, sym, type, name);
                     }
                     else
                     {
@@ -1155,38 +1373,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         else if (local && spec.storage == TAPE_STORAGE_STATIC)
         {
             // A function's static object: a symbol of its own, named after it.
-            char unique[96];
-            const char* const text = tape_ident_text(&cc->tape->idents, name);
-            uint32_t length = tape_ident_length(&cc->tape->idents, name);
-            if (length > 64u)
+            const uint32_t sym = tape_cc_local_static_symbol(cc, name, type);
+            if (sym != 0)
             {
-                length = 64;
-            }
-            memcpy(unique, text, length);
-            unique[length++] = '.';
-            uint32_t number = cc->static_counter++;
-            char digits[12];
-            uint32_t digit_count = 0;
-            do
-            {
-                digits[digit_count++] = (char)('0' + number % 10u);
-                number /= 10u;
-            } while (number != 0);
-            while (digit_count != 0)
-            {
-                unique[length++] = digits[--digit_count];
-            }
-            const uint32_t sym = tape_object_symbol(cc->compiled, 0, type, BUSTER_TAPE_SYM_STATIC);
-            if (sym == 0)
-            {
-                tape_cc_bail(cc, "the symbol table is full");
-            }
-            else
-            {
-                cc->compiled->syms[sym].name = tape_object_name(cc->compiled, unique, length);
                 tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .sym = sym });
                 const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
-                tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
+                tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type) || ((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0, initialized, wanted_align);
                 cc->bindings[name].type = cc->compiled->syms[sym].type;
             }
         }
@@ -1209,7 +1401,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                         const bool tentative_again = !initialized && (cc->compiled->syms[sym].flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) != 0;
                         if (!tentative_again)
                         {
-                            tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type), initialized, wanted_align);
+                            tape_cc_define_static(cc, sym, type, tape_cc_object_const(cc, type) || ((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_RODATA) != 0, initialized, wanted_align);
                         }
                         cc->bindings[name].type = cc->compiled->syms[sym].type;
                     }
@@ -2293,6 +2485,61 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 static const TapeCC* tape_cc_debug_last;   // a harness's view of the tables' sizes after a compile
 #endif
 
+// A deferred body compiled (tape_cc_defer): its tokens, with the unit's end after them, read in place of the window's.
+static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
+{
+    uint8_t* const kinds = cc->deferred_body_kinds;
+    uint32_t* const data = cc->deferred_body_data;
+    memcpy(kinds, cc->deferred_kinds + deferred->first, deferred->count);
+    memcpy(data, cc->deferred_data + deferred->first, (size_t)deferred->count * 4u);
+    kinds[deferred->count] = TAPE_EOF;
+    data[deferred->count] = 0;
+    memset(kinds + deferred->count + 1u, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
+    tape_cc_pairs_of(kinds, cc->deferred_body_pairs, deferred->count + 1u);
+    const uint8_t* const window_kinds = cc->kinds;
+    const uint32_t* const window_data = cc->data;
+    const uint8_t* const window_pairs = cc->pairs;
+    const uint32_t pos = cc->pos;
+    const uint32_t hold = cc->hold;
+    cc->kinds = kinds;
+    cc->data = data;
+    cc->pairs = cc->deferred_body_pairs;
+    cc->pos = 0;
+    cc->hold = UINT32_MAX;
+    memcpy(cc->param_names, cc->deferred_names + deferred->names_first, (size_t)deferred->name_count * 4u);
+    cc->param_name_count = deferred->name_count;
+    tape_cc_function(cc, deferred->sym, deferred->type, deferred->name);
+    if (cc->bail == NULL && cc->kinds[cc->pos] != TAPE_EOF)
+    {
+        tape_cc_bail(cc, "an inline function's body the path didn't read to its end");
+    }
+    cc->kinds = window_kinds;
+    cc->data = window_data;
+    cc->pairs = window_pairs;
+    cc->pos = pos;
+    cc->hold = hold;
+}
+
+// The unit's end: every deferred body whose symbol something referred to, until the ones compiled refer to no more.
+static __attribute__((noinline, cold)) void tape_cc_deferred_run(TapeCC* cc)
+{
+    bool more = true;
+    while (more && cc->bail == NULL)
+    {
+        more = false;
+        for (uint32_t i = 0; i < cc->deferred_count && cc->bail == NULL; i += 1)
+        {
+            TapeDeferred* const deferred = cc->deferred + i;
+            if (deferred->compiled == 0 && (cc->compiled->syms[deferred->sym].flags & BUSTER_TAPE_SYM_REFERENCED) != 0)
+            {
+                deferred->compiled = 1;
+                more = true;
+                tape_cc_deferred_compile(cc, deferred);
+            }
+        }
+    }
+}
+
 static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* request, TapeCompiled* compiled)
 {
     TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
@@ -2313,6 +2560,14 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
             if (kind == TAPE_EOF)
             {
                 running = false;
+                if (cc->deferred_count != 0)
+                {
+                    tape_cc_deferred_run(cc);
+                }
+                if (cc->vector_pending != 0)
+                {
+                    tape_cc_bail(cc, "a vector_size attribute the path doesn't apply (on anything but a typedef)");
+                }
             }
             else if (kind == TAPE_SEMI)
             {
@@ -2324,7 +2579,15 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
             }
             else if (!tape_cc_declaration(cc))
             {
-                tape_cc_bail(cc, "expected a declaration at file scope");
+                if (kind == TAPE_PRAGMA_PACK)
+                {
+                    cc->pack = cc->data[cc->pos];
+                    cc->pos += 1;
+                }
+                else
+                {
+                    tape_cc_bail(cc, "expected a declaration at file scope");
+                }
             }
             else if (cc->pending_function)
             {

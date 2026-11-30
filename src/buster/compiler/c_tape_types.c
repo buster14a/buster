@@ -465,6 +465,12 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_USED      0x0010u
 #define BUSTER_TAPE_ATTR_MODE      0x0020u // a mode attribute: fine only on a type the path refuses anyway
 #define BUSTER_TAPE_ATTR_FALLTHROUGH 0x0040u
+#define BUSTER_TAPE_ATTR_NODEBUG   0x0080u // a static function's body waits for its first use (tape_cc_defer)
+#define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"): the object is placed as a const one is
+#define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
+
+// TapeAttributes.mode's bit for a vector_size attribute, so that a declaration's one test of its mode finds both.
+#define BUSTER_TAPE_MODE_VECTOR 0x100u
 
 typedef struct TapeAttributes TapeAttributes;
 struct TapeAttributes
@@ -473,6 +479,7 @@ struct TapeAttributes
     uint32_t aligned;          // 0, or the alignment asked
     uint32_t asm_name;         // 0, or an asm label's name (TapeCompiled.names)
     uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for)
+    uint32_t vector_size;      // 0, or a vector_size attribute's bytes: a typedef's alone (tape_cc_declaration)
 };
 
 typedef enum TapeAttributeAction
@@ -485,7 +492,11 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_VISIBILITY,
     TAPE_ATTRIBUTE_USED,
     TAPE_ATTRIBUTE_MODE,
-    TAPE_ATTRIBUTE_FALLTHROUGH
+    TAPE_ATTRIBUTE_FALLTHROUGH,
+    TAPE_ATTRIBUTE_NODEBUG,
+    TAPE_ATTRIBUTE_VECTOR_SIZE,
+    TAPE_ATTRIBUTE_SECTION,
+    TAPE_ATTRIBUTE_TRANSPARENT_UNION
 } TapeAttributeAction;
 
 typedef struct TapeAttributeName TapeAttributeName;
@@ -544,6 +555,14 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "stdcall", TAPE_ATTRIBUTE_IGNORE },
     { "cdecl", TAPE_ATTRIBUTE_IGNORE },
     { "optimize", TAPE_ATTRIBUTE_IGNORE },
+    // The intrinsic headers' (clang's immintrin.h): their functions, each static and nodebug, wait for a use.
+    { "nodebug", TAPE_ATTRIBUTE_NODEBUG },
+    { "min_vector_width", TAPE_ATTRIBUTE_IGNORE },
+    { "target", TAPE_ATTRIBUTE_IGNORE },
+    { "align_value", TAPE_ATTRIBUTE_IGNORE },
+    { "vector_size", TAPE_ATTRIBUTE_VECTOR_SIZE },
+    { "section", TAPE_ATTRIBUTE_SECTION },
+    { "transparent_union", TAPE_ATTRIBUTE_TRANSPARENT_UNION },
 };
 
 #define BUSTER_TAPE_ATTRIBUTE_NAMES ((uint32_t)(sizeof(tape_attribute_names) / sizeof(tape_attribute_names[0])))
@@ -632,6 +651,8 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             case TAPE_ATTRIBUTE_USED: attributes->flags |= BUSTER_TAPE_ATTR_USED; break;
                             case TAPE_ATTRIBUTE_MODE: attributes->flags |= BUSTER_TAPE_ATTR_MODE; break;
                             case TAPE_ATTRIBUTE_FALLTHROUGH: attributes->flags |= BUSTER_TAPE_ATTR_FALLTHROUGH; break;
+                            case TAPE_ATTRIBUTE_NODEBUG: attributes->flags |= BUSTER_TAPE_ATTR_NODEBUG; break;
+                            case TAPE_ATTRIBUTE_TRANSPARENT_UNION: attributes->flags |= BUSTER_TAPE_ATTR_TRANSPARENT; break;
                             default: break;
                         }
                         if (action == TAPE_ATTRIBUTE_MODE)
@@ -674,6 +695,49 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             else if (attributes->aligned < 16u)
                             {
                                 attributes->aligned = 16;
+                            }
+                        }
+                        else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE)
+                        {
+                            // The vector's bytes. Only a typedef applies one (tape_cc_declaration, which takes it
+                            // from cc->vector_pending): one read anywhere else is left unapplied and leaves the path.
+                            int64_t value = 0;
+                            if (arguments)
+                            {
+                                cc->pos += 1;
+                                value = tape_cc_const_int_value(cc);
+                                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a vector's size");
+                            }
+                            if (value <= 0 || value > 1024 || (value & (value - 1)) != 0)
+                            {
+                                tape_cc_bail(cc, "a vector size the path doesn't make");
+                            }
+                            attributes->vector_size = (uint32_t)value;
+                            attributes->mode |= BUSTER_TAPE_MODE_VECTOR;
+                            cc->vector_pending += 1;
+                        }
+                        else if (action == TAPE_ATTRIBUTE_SECTION)
+                        {
+                            // A section by name: ".rodata" alone, which places an object as a const one is.
+                            cc->pos += arguments;
+                            if (!arguments || tape_cc_peek(cc, 0) != TAPE_STRING)
+                            {
+                                tape_cc_bail(cc, "a section attribute without its string");
+                            }
+                            else
+                            {
+                                const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+                                const char* const text = (const char*)cc->tape->string_bytes + string->offset;
+                                if (string->length == 7u && memcmp(text, ".rodata", 7) == 0)
+                                {
+                                    attributes->flags |= BUSTER_TAPE_ATTR_RODATA;
+                                }
+                                else
+                                {
+                                    tape_cc_bail(cc, "a section the path doesn't place an object in");
+                                }
+                                cc->pos += 1;
+                                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a section");
                             }
                         }
                         else if (action == TAPE_ATTRIBUTE_VISIBILITY)
@@ -1285,10 +1349,24 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     uint32_t parens = 0;
     uint32_t stars = 0;
     bool prefix = true;
+    uint32_t cast = 0;
     while (prefix)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
-        if (kind == TAPE_LPAREN)
+        if (kind == TAPE_LPAREN && stars == 0 && tape_cc_starts_type_at(cc, 1))
+        {
+            // A cast of an integer constant to a pointer type, as offsetof's old spelling has one: `((T *)0)->m`.
+            cc->pos += 1;
+            cast = tape_cc_simple_type_name(cc);
+            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
+            if (!tape_cc_is_pointer(cast) || tape_cc_peek(cc, 0) != TAPE_INT)
+            {
+                tape_cc_bail(cc, "sizeof of a cast inside a type's constant that isn't a constant's to a pointer");
+            }
+            cc->pos += 1;
+            prefix = false;
+        }
+        else if (kind == TAPE_LPAREN)
         {
             parens += 1;
             cc->pos += 1;
@@ -1304,7 +1382,11 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
         }
     }
     uint32_t type = BUSTER_TAPE_T_INT;
-    if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0)
+    if (cast != 0)
+    {
+        type = cast;
+    }
+    else if (tape_cc_peek(cc, 0) == TAPE_STRING && stars == 0)
     {
         const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
         type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR, (uint64_t)string->length + 1u, false);
@@ -2377,7 +2459,7 @@ static bool tape_cc_specifiers(TapeCC* cc, TapeSpec* out)
                     f->stage_base = staged;
                     f->align = 1;
                     f->is_union = (uint8_t)is_union;
-                    f->packed = (uint8_t)((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0);
+                    f->packed = (uint8_t)((attributes.flags & BUSTER_TAPE_ATTR_PACKED) != 0 || cc->pack == 1u);
                     f->outer = spec;
                     depth += 1;
                     memset(&spec, 0, sizeof(spec));
@@ -2421,7 +2503,24 @@ static bool tape_cc_specifiers(TapeCC* cc, TapeSpec* out)
                     }
                     if (!plain)
                     {
-                        tape_cc_bail(cc, "a packed attribute after a record's body whose layout it changes");
+                        // Its members laid out again end to end (glibc's struct epoll_event): their places in the
+                        // stage and in the members' table move. A bit-field or an anonymous record's members leave.
+                        uint64_t end = 0;
+                        for (uint32_t m = f->stage_base; m < staged && cc->bail == NULL; m += 1)
+                        {
+                            TapeMemberSlot* const slot = stage[m].name != 0 ? (TapeMemberSlot*)tape_cc_member_find(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, stage[m].name) : NULL;
+                            if (slot == NULL || tape_cc_class(cc, stage[m].type) == TAPE_CLASS_BITFIELD)
+                            {
+                                tape_cc_bail(cc, "a packed attribute after a record's body whose layout it changes");
+                            }
+                            else
+                            {
+                                stage[m].offset = (uint32_t)end;
+                                slot->offset = (uint32_t)end;
+                                end += tape_cc_size(cc, stage[m].type);
+                            }
+                        }
+                        f->bits = end * 8u;
                     }
                     f->align = 1;
                     f->packed = 1;
