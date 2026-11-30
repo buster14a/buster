@@ -141,7 +141,7 @@ static IrCheck ir_verified_build(const IrFunction* function, Arena* analyses, Ar
 // descriptors outside their storage. The revision belongs to this function's scope, not a process-wide cache.
 // Publication is atomic at the C API boundary: result and analysis are unchanged on failure, and the old revision
 // is invalidated even on failure. No pass currently preserves this product across a mutation.
-// `graph`, with `validated`: the function's verified CFG (ir_verify_retained's), which the preparation borrows (#1379).
+// `graph`, with `validated`: the function's CFG (ssa_ir_promote_graph's), which the preparation borrows (#1379).
 static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis, bool validated, const IrCfg* graph)
 {
     const uint64_t output_mark = output->length;
