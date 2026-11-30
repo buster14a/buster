@@ -321,6 +321,7 @@ static const char* check_driver_input_message(CheckInputMessage message)
         case CHECK_INPUT_ATTRIBUTE_INDEX_BOUNDS: result = "attribute parameter is out of bounds"; break;
         case CHECK_INPUT_ATTRIBUTE_ARGUMENT: result = "invalid attribute argument"; break;
         case CHECK_INPUT_RESTRICT_NOT_POINTER: result = "restrict requires a pointer or reference"; break;
+        case CHECK_INPUT_RESTRICT_FUNCTION_POINTEE: result = "pointer to function type may not be 'restrict' qualified"; break;
         case CHECK_INPUT_INLINE_NOT_FUNCTION: result = "'inline' can only appear on functions"; break;
         case CHECK_INPUT_NORETURN_NOT_FUNCTION: result = "'_Noreturn' can only appear on functions"; break;
         case CHECK_INPUT_MS_STRUCT_ALIGNMENT: result = "ms_struct bit-field storage with non-power-of-two size is not supported"; break;
@@ -3245,7 +3246,8 @@ static bool check_driver_parameter_declarator_error(const CheckInputReport* repo
 // constant may read. A rejected unit's rounds read past it (check_driver_rejected_common). So they do a recovered
 // parameter's (#1447): a `void` one's, an `int` in its place, an incomplete one's in a definition, and its own declarator's
 // error or its name's redefinition, which leave the function bound and invalid, its body read as clang reads it
-// (check_driver_error_scoped's `declarator`); and an array's initializer that is no list.
+// (check_driver_error_scoped's `declarator`); an array's initializer that is no list; and a rejected definition whose
+// body is checked with its own signature and existing lookup rules.
 static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3261,7 +3263,8 @@ static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInp
     // An array of unknown size whose initializer is no list (#1447, CHECK_INPUT_DIRECT_INITIALIZER_ARRAY): it keeps its
     // incomplete type and no initializer, as clang's does, its uses read.
     const bool listless = message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
-    return report->recovered && (specifier || list || name || literal || parameter || listless || check_input_attribute_recoverable(report));
+    return report->recovered && (specifier || list || name || literal || parameter || listless || report->keeps_body ||
+                                 check_input_attribute_recoverable(report));
 }
 
 // Whether a reader's report counts in the scopes around it (check_driver_rejected_warnings). Clang opens a definition's
@@ -9358,10 +9361,11 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
                                                    uint64_t parse_error, CheckCommonShiftWarnings* shifts,
                                                    const CheckWarningEvents* first, const CheckWarningEvents* first_graph, uint32_t stop,
                                                    uint32_t publication_end, uint32_t* found, uint32_t found_capacity, uint32_t* found_count,
-                                                   const uint8_t* quiet, Arena* arena, Arena* scratch)
+                                                   uint8_t** quiet_marks, Arena* arena, Arena* scratch)
 {
     CheckDriverRound round = CHECK_DRIVER_ROUND_FAILED;
     *found_count = 0;
+    const uint8_t* quiet = *quiet_marks;
     const Parser* parser = unit;
     const uint32_t count = unit->tokens.count;
     // The first reading's stop in the unit's tokens, past which the driver gives each literal's own errors (#1447,
@@ -9444,7 +9448,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     const bool selected = valid && check_input_selected(&input, parser, pp, &types, arena, scratch, mask);
     // A recovered reading (#1447, an invalid declaration's error, CheckInput.recovered_valid) that meets an error the unit's
     // earlier readings don't hold has errors of its own too: an edited view reaches a definition's head error past the
-    // left-out one before it, which the next round leaves out with its definition.
+    // left-out one before it, which the next round leaves out with its definition unless the reader checked its body.
     // Only an error that made its declaration invalid (CheckInput.invalid_declarations in its top-level declaration): one that
     // leaves its declaration valid (an attribute's) clang may not give past the round's earlier errors.
     bool fresh_recovered = false;
@@ -9453,7 +9457,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     {
         const uint32_t token = input.reports[i].token;
         const uint32_t at = token < view_count && edited ? view.to_original[token] : token;
-        const bool fresh = input.reports[i].message != CHECK_INPUT_INVALID_USE && at < count && !check_driver_rejected_known(errors, error_count, at) &&
+        const bool fresh = !input.reports[i].keeps_body && input.reports[i].message != CHECK_INPUT_INVALID_USE && at < count && !check_driver_rejected_known(errors, error_count, at) &&
                            (!edited || !check_driver_rejected_top_known(unit, errors, error_count, at));
         uint32_t top = fresh && token < view_count ? token : BUSTER_CHECK_NONE;
         for (uint32_t steps = 0; top < view_count && parser->tree.parents[top] < view_count && steps < view_count; steps += 1)
@@ -9619,6 +9623,28 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         published.pack_pragmas = NULL;
         published.packed_member_count = 0;
         published.pragma_warnings.count = 0;
+        // A newly reached invalid declaration's quiet use still needs an edit, but must not count as its scope's error.
+        for (uint32_t i = 0; valid && i < published.report_count; i += 1)
+        {
+            const CheckInputReport* report = published.reports + i;
+            if (report->message == CHECK_INPUT_INVALID_USE)
+            {
+                if (*quiet_marks == NULL)
+                {
+                    *quiet_marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, count);
+                    valid = *quiet_marks != NULL;
+                    if (valid)
+                    {
+                        memset(*quiet_marks, 0, count);
+                    }
+                }
+                if (valid)
+                {
+                    const uint32_t at = report->token < view_count && edited ? view.to_original[report->token] : report->token;
+                    (*quiet_marks)[at] = 1;
+                }
+            }
+        }
         if (valid && *found_count != 0)
         {
             check_driver_reports_from(parser, original, pp, publication_end, &published, &published_stream, &types, NULL, NULL, extra, extra_count, NULL, 0, true,
@@ -9629,12 +9655,12 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     }
     if (valid)
     {
-        // The first reading may have stopped before reaching this array. A recovered report in the view still
-        // counts in its own scope, so a later unused-variable warning is suppressed as in the original reading.
+        // The first reading may have stopped before reaching the rejected array or function definition. The view's
+        // recovered report counts in its own scope, suppressing unused-variable diagnostics there.
         for (uint32_t i = 0; i < input.report_count; i += 1)
         {
             const CheckInputReport* report = input.reports + i;
-            if (report->recovered && report->message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY && report->token < view_count)
+            if (report->recovered && (report->message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY || report->keeps_body) && report->token < view_count)
             {
                 error_counts[report->token + 1] += error_counts[report->token + 1] == 0;
             }
@@ -10155,7 +10181,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
                                                              skipped, false,
                                                              scalar,
                                                              return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh,
-                                                             fresh_capacity, &added, quiet, arena, scratch) :
+                                                             fresh_capacity, &added, &quiet, arena, scratch) :
                                   CHECK_DRIVER_ROUND_FAILED;
         if (operands && round == CHECK_DRIVER_ROUND_FAILED)
         {
@@ -10168,7 +10194,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             round = check_driver_rejected_read(unit, original, pp, first_input, known, known_count, ranges, body_count, bodies, mask, edits, casts, incomplete, skipped,
                                                false, scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity, &added,
-                                               quiet, arena, scratch);
+                                               &quiet, arena, scratch);
         }
         uint8_t* fallback = !edited ? mask : fallback_ready ? fallback_mask : NULL;
         const uint8_t* fallback_view = edited && fallback_edited ? fallback_edits : NULL;
@@ -10201,7 +10227,7 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
                                                whole,
                                                scalar,
                                                return_warning, return_baseline, parse_error, shifts, first, first_graph, stop, publication_end, fresh, fresh_capacity,
-                                               &added, quiet, arena, scratch);
+                                               &added, &quiet, arena, scratch);
         }
         known_count += added;
     }
@@ -17174,6 +17200,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // Fused AVX-512 direct-to-ELF64 fast path (#2850) for clean single-TU -c object builds.
         // Bails out cleanly (writing nothing) on any diagnostic, warning-sensitive construct, or unsupported flag/extension.
         int direct_status = 1;
+        bool direct_tried = false;
         CheckDriverDirectDependencies direct_dependencies = { 0 };
         const bool direct_eligible =
             emit_object && !link && !emit_assembly && !no_direct &&
@@ -17275,8 +17302,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .dependencies = options.dependencies.enabled ? check_driver_direct_dependencies : NULL,
                     .dependency_context = &direct_dependencies,
                 };
-                // Where asked, the tape path first (#3743); a unit it leaves goes on to the direct path, which states
-                // its own reason where it leaves too.
+                // Where asked, the tape path first (#3743). A unit it read and left goes to the full pipeline: the
+                // direct path takes few of those (4 of the 164 of musl's units the tape path leaves) and its attempt
+                // costs each of them a third of a millisecond. One it never tried, a dependency rule's records being
+                // wanted, is the direct path's, which states its own reason where it leaves too.
                 if (tape_path)
                 {
                     // With -g, the path compiled with its debug information (c_tape_g.c), and nothing else of this
@@ -17295,9 +17324,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                         }
                     }
                 }
-                if (direct_status == 1 && !source_rows)
+                if (direct_status == 1 && !source_rows && (!tape_path || direct_req.dependencies != NULL))
                 {
                     direct_status = c_direct_try_compile(&direct_req);
+                    direct_tried = true;
                 }
                 if (direct_status == 0 && stage_clock != NULL)
                 {
@@ -17326,8 +17356,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     stage_clock->pages_medium = arena_pages_medium;
                 }
                 // Why the direct path refused, where a test asks (#3577): a line of the rule and the input in the file
-                // BUSTER_TEST_DIRECT_BAILS names. Read on this fallback alone, so a direct compile never reads it.
-                const char* direct_bails = getenv("BUSTER_TEST_DIRECT_BAILS");
+                // BUSTER_TEST_DIRECT_BAILS names. Read on this fallback alone, so a direct compile never reads it, and
+                // only where the direct path was the one that left (the tape path's reason has its own file).
+                const char* direct_bails = direct_tried ? getenv("BUSTER_TEST_DIRECT_BAILS") : NULL;
                 if (direct_bails != NULL && direct_bails[0] != 0)
                 {
                     FILE* file = fopen(direct_bails, "a");

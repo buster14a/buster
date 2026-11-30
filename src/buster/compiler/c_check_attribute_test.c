@@ -437,7 +437,7 @@ static void check_test_attribute_fixture(CheckTest* test, const CheckAttributeFi
         }
         if (valid && result != 0)
         {
-            result = check_input_attribute_type(&reader, &attributes, result, fixture->is_typedef, false);
+            result = check_input_attribute_type(&reader, &attributes, result, fixture->is_typedef, false, false);
             valid = result != 0 && check_input_attribute_function(&reader, &attributes, result, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
             // Calling conventions meet the function, which checks that they agree (#147).
             result = valid ? check_input_attribute_abi(&reader, &attributes, result) : 0;

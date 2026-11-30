@@ -33,6 +33,8 @@ struct IrOptimizeTest
     uint64_t memory_digest;
     // test-ir-licm's: every fixture's moved function and counts by LICM's per-loop walk (ir_licm_test_fold), in order,
     // frozen where the walk and its whole-function oracle agreed (#2979): with the default seed, which generates the chains.
+    // Refrozen for #3479's merge of equal values moved to one preheader (ir_licm_merge): without it the result is the
+    // earlier digest's, and only the generated loops of repeated values merge any (eight results), each verifying whole.
     uint64_t licm_digest;
     // The verified optimizer's results by ir_optimize_test_compare, in order, by its scalar passes, the ones #2924 kept:
     // frozen while the vector passes were still beside them, with the default seed.
@@ -47,7 +49,7 @@ struct IrOptimizeTest
 #define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0x2973ec359d5b4b06)
 #define BUSTER_IR_OPTIMIZE_TEST_SEED UINT64_C(139)
 #define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x74c13bdafd078a9f)
-#define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0x05d94a1d9d454a10)
+#define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0x1634a695908084f9)
 #define BUSTER_IR_OPTIMIZE_TEST_GVN_DIGEST UINT64_C(0x1a6c715c7d33b026)
 #define BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST UINT64_C(0x292b130a5600b0e5)
 

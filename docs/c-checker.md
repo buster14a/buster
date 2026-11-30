@@ -6859,8 +6859,13 @@ The later phases are left:
   redefinition, `check_driver_report_keeps_valid`) needs no part left out, and
   a definition such an error made invalid isn't left out for its name
   (`check_driver_rejected_definition_kept`): the readings read its body as
-  clang does. A conflicting redefinition's (`int f(void); long f(void) {
-  ... }`) still is. The view puts a `;` at a left-out declaration's place, so
+  clang does. A rejected definition (`int f(void); long f(void) { ... }`)
+  also keeps its body. The reader checks its written signature, and a
+  conflicting declaration leaves lookup unchanged. A compatible second
+  definition stays bound as an invalid redeclaration. These bodies still
+  diagnose their expressions, with unused-variable and unused-parameter
+  warnings suppressed as in clang. The view puts a `;` at a left-out
+  declaration's place, so
   the deferred warnings of the body before it, which clang gives at the token
   after the body, still come before the declaration's errors. Clang instead
   keeps such a declaration bound and invalid, its uses quiet: the reader does
@@ -9812,13 +9817,31 @@ initializer's type converted as an lvalue's (its qualifiers dropped, but not
 `_Atomic`, a kind), an array's and a function's decayed, with the specifiers'
 `const` and `volatile`. Until the walk has read the initializer, the
 declaration's type is a placeholder, `restrict int` with the specifiers'
-qualifiers (`BUSTER_CHECK_AUTO_TYPE`), which no specifiers give otherwise; the
+qualifiers (`BUSTER_CHECK_AUTO_TYPE`); the
 specifiers' `_Atomic` and `restrict`, which clang applies to the deduced type
 (#1844), make it `restrict unsigned int` or `restrict long` instead
 (`check_input_auto_type_qualifiers`), so `_Atomic __auto_type a = 1;` is an
 `_Atomic(int)`, `const _Atomic` of an array's value a `const _Atomic(int *)`,
 and `__auto_type restrict q = p;` an `int *restrict`; a pointer declarator's own
-`restrict` is its pointer's (`__auto_type *restrict p`). Its
+`restrict` is its pointer's (`__auto_type *restrict p`). The specifiers'
+`restrict` qualifies whatever the deduction meets, as clang's does without a
+word: `__auto_type restrict c = 1;` is a `restrict int`,
+`const __auto_type restrict *r = &x;` a `const restrict int *`, and C23's
+`auto restrict` the same (#1844). So the markers are real types too, which
+`typeof (c)` and a typedef of it name: a type is a placeholder only where its
+declaration's specifiers made one (`CheckInputReader.specifier_placeholder`, a
+later declarator's comma's `BUSTER_CHECK_DECLARATION_PLACEHOLDER_GROUP`, the
+deduced declaration's `BUSTER_CHECK_DECLARATION_DEDUCED`), never by its TypeId
+alone, and a typedef's `restrict int` takes a vector's, a mode's and cleanup's
+attributes as any type does, in a declaration's, a parameter's, a member's and
+a type name's declarators too (`check_input_attribute_type`'s `placeholder`,
+`CheckDeclaratorFrame.placeholder`). A deduced pointer to a function is clang's
+error at the `__auto_type` or `auto` keyword, for each declarator: "pointer to
+function type 'void (void)' may not be 'restrict' qualified", the function type
+as the initializer spells it (`'F' (aka 'void (void)')`), after the initializer's
+diagnostics and before a "deduced as" error at the same keyword. Clang then drops
+the `restrict` and goes on, the declaration valid and its uses not quiet, as
+the deduction does (`check_input_c23_auto_deduce`'s `restricted_function`). Its
 initializer registers a finish event (`check_input_initializer_prepare`), so
 that the initializer's uses capture their declarations as an incomplete array's
 do (`inference_end`). The finish (`check_input_auto_type_finish`) types the
@@ -9861,7 +9884,8 @@ specifiers (a parameter's, a member's, a type name's) at the keyword
 keyword; a variable without an initializer at its name; an initializer list and
 an array at the initializer; a use of the variable in its initializer at the
 use, an outer variable of its name notwithstanding; a bit-field's value at the
-member's name; a void or incomplete type at the variable's name; an `_Alignas`
+member's name; a void or incomplete type at the variable's name, the deduced
+type printed (`'restrict void'`, not the placeholder's marker, #1844); an `_Alignas`
 below the deduced type's alignment at the `_Alignas`, which the specifiers and
 the declarator leave to the deduction rather than check against the
 placeholder's `int` (`check_input_attribute_type`'s `deduced`); and its clashes
@@ -9928,10 +9952,8 @@ qualifiers. The rejected declaration remains bound with quiet uses; its initiali
 is removed from conversion and emission, and later declarators and independent
 errors still run. Invalid-binding recovery requires the existing source-order
 fallback when a deferred lane encounters it.
-Refused by name: other `_Atomic` and `restrict` declarators, `restrict` of a
-value that is no pointer to an object (clang's `restrict int`, which the
-placeholder can't be told from), and other type-changing attributes besides
-the handled vector, mode and address-space attributes. An incompatible
+Refused by name: other `_Atomic` declarators, and other type-changing
+attributes besides the handled vector, mode and address-space attributes. An incompatible
 address-space pointee initializer is rejected by the assignment check, whose
 message names the deduced type rather than clang's undeduced placeholder. An
 `_Atomic` placeholder initialized by an atomic value reports the incompatible

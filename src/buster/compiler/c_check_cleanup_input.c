@@ -173,6 +173,9 @@ static bool check_input_cleanup_declaration(CheckInputReader* reader, const Chec
             applied = attribute;
         }
     }
+    // An __auto_type or C23 auto variable's placeholder, whose marker is a real type too (#1844: a typedef's `restrict int`).
+    const bool placeholder = check_input_auto_type(reader->types, type) &&
+                             (BUSTER_CHECK_RARE(reader, declaration_flags, name) & BUSTER_CHECK_DECLARATION_DEDUCED) != 0;
     if (valid && applied != NULL)
     {
         // The schema bound every argument where parsed, including ignored subjects and duplicate attributes.
@@ -186,7 +189,7 @@ static bool check_input_cleanup_declaration(CheckInputReader* reader, const Chec
         const bool prototype = function_type != 0 && (reader->types->types.flags[type_index(function_type)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
         // The call's alignment warning comes before the parameter's type's error, where the function takes one parameter.
         if (applies && !applied->cleanup_expression && function != BUSTER_CHECK_NONE && parameter_types != NULL && prototype && parameters == 1 &&
-            !check_input_auto_type(reader->types, type))
+            !placeholder)
         {
             check_input_cleanup_alignment(reader, argument, function, parameter_types[0], type);
         }
@@ -200,7 +203,7 @@ static bool check_input_cleanup_declaration(CheckInputReader* reader, const Chec
             check_input_report(reader, argument, CHECK_INPUT_CLEANUP_PARAMETERS);
             valid = false;
         }
-        else if (applies && function != BUSTER_CHECK_NONE && !check_input_auto_type(reader->types, type) &&
+        else if (applies && function != BUSTER_CHECK_NONE && !placeholder &&
                  !check_input_cleanup_parameter(reader, parameter_types[0], type))
         {
             check_input_cleanup_type_error(reader, argument, function, parameter_types[0], name, type);

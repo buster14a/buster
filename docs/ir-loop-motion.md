@@ -116,7 +116,10 @@ seed; it was recorded where the walk and the whole-function oracle agreed.
 #2831's placement froze it again: with the old motion's final rewrite (the
 optimizer's, which drops unreachable blocks and lays the extra array out in
 instruction order) applied to each moved result and the new fixture left out,
-the results reproduced the earlier digest exactly.
+the results reproduced the earlier digest exactly. #3479's merge (below) froze
+it again: without the merge the results give the earlier digest, and only the
+long-loop fixtures of repeated values merge any. `ir_licm_test_merged`, past the
+digest, merges an outer and an inner loop body's product under both policies.
 `test-ir-source --passes` gives LICM's result on every function of its
 corpora back to LICM, which must move nothing: each loop's one walk reaches
 the fixed point. The current motion policy has no profitability model, and its
@@ -343,6 +346,28 @@ objects are byte for byte main's: `sqlite3.c` under the default, `+licm`,
 `-vectorize` and `+licm,+unroll` at znver5 and x86-64, with and without `-g`;
 the compiler's `main.c`; c-testsuite's subset; and every musl source with and
 without `+licm`.
+
+### Equal values in one preheader (#3479)
+
+Values moved to one preheader that repeat one before them in its group are
+merged there (`ir_licm_merge`): the same operation, type, flags and alignment
+and the same operands, each read at its new place, so the same bits. Every user
+then reads the first, and the repeat stays where it was moved, without users,
+for the optimizer's dead-code removal. Value numbering, which runs before
+LICM, keeps a value of an inner loop apart from the same value of an outer one,
+whose register would then live through the inner loop; once LICM moves both to
+the outer loop's preheader, two registers hold one value through the loop.
+`matmul_f32`'s `i * n`, read by `a[i * n + k]` in its middle loop and
+`c[i * n + j]` in its inner one, was the case: its loops held one register
+more than its vector guard left them. A value with operands past its direct
+ones (a phi's, a call's, an intrinsic's) is never merged. Each value is
+compared with the 64 before it in its group, 16 at a time per key column, so a
+group of thousands (`test-ir-licm`'s long loops) costs a few vectors a value.
+
+By callgrind (#1189's inputs, baseline x86-64), speedtest1 and Lua's scripts
+with the merge, #3479's conversion rule and its guard order run within 0.25 M
+instructions of main's (speedtest1 −0.011%); no function grows by 0.05 M, and the
+largest change is `sqlite3IdListAppend`'s −0.10 M.
 
 The implementation is original. LLVM's [loop terminology](
 https://llvm.org/docs/LoopTerminology.html) was consulted for the preheader,

@@ -6222,11 +6222,15 @@ static bool check_input_attribute_auto_type(CheckInputReader* reader, CheckInput
 // An object's/member's alignment is declaration metadata: applying ALIGNED to its type would incorrectly alter
 // pointer/array compatibility. The caller feeds the alignment to the layout/storage consumer instead. Of `deduced`
 // specifiers, __auto_type's, an _Alignas waits for the deduced type (check_input_auto_type_finish), which `base` isn't.
-static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced)
+// `placeholder`: whether `base` may be an __auto_type or C23 auto placeholder's type, as its caller's specifiers made it.
+// A placeholder's marker is a real type too (`restrict int`, the type of `__auto_type restrict c = 1;`, #1844), which a
+// typedef or typeof names: that one's attributes are a type's.
+static TypeId check_input_attribute_type(CheckInputReader* reader, CheckInputAttributes* attributes, TypeId base, bool is_typedef, bool deduced,
+                                         bool placeholder)
 {
     TypeId result = base;
     bool valid = base != 0 && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE &&
-                 !(check_input_auto_type_level(reader->types, base) && check_input_attribute_auto_type(reader, attributes, base));
+                 !(placeholder && check_input_auto_type_level(reader->types, base) && check_input_attribute_auto_type(reader, attributes, base));
     for (uint32_t i = 0; valid && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = &attributes->records[i];

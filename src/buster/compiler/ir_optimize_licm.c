@@ -65,6 +65,8 @@ struct IrLicmResult
     uint32_t skipped_loops;
     // IrLicmOptions.pressure and .vectors: the eligible loops passed over because they hold a call.
     uint32_t called_loops;
+    // The moved values merged into an equal one moved to the same preheader (ir_licm_merge).
+    uint32_t merged;
     // The instructions the loop walks visited.
     uint64_t visits;
     uint64_t scratch_bytes;
@@ -700,6 +702,56 @@ static void ir_licm_copy_extra(const IrFunction* f, IrFunction* view, const uint
     }
 }
 
+// Merges the values moved to one preheader that repeat one before them in its group (#3479): the same operation, type,
+// flags and alignment, and the same operands, each read through `values` where it is in [lo, hi) (a moved value's
+// place, or the place of the one it repeats), and so the same bits. Each repeat's entry in `values` becomes the earlier
+// one's place; returns how many. GVN, which runs before LICM, keeps a value of an inner loop apart from the same value
+// of an outer one, whose register would then live through the inner loop. Once both move to the outer loop's preheader
+// that reason is gone, and two registers hold one value through the loop: matmul_f32's `i * n`, for a[i * n + k] in its
+// middle loop and c[i * n + j] in its inner one. A value with operands past its direct ones (a phi's, a call's, an
+// intrinsic's) is never merged. Each value's keys are compared with those of the BUSTER_IR_LICM_MERGE_WINDOW values
+// before it, 16 at a time, in `keys` (four columns of `count`): a group of thousands (test-ir-licm's generated loops)
+// costs a few vectors a value, not one per earlier value.
+#define BUSTER_IR_LICM_MERGE_WINDOW 64
+static uint32_t ir_licm_merge(const IrFunction* f, const uint32_t* group, uint32_t count, uint32_t* values, uint32_t lo, uint32_t hi, uint32_t* keys)
+{
+    uint32_t merged = 0;
+    uint32_t* const columns[4] = { keys, keys + count, keys + 2 * (uint64_t)count, keys + 3 * (uint64_t)count };
+    for (uint32_t g = 0; g < count; g += 1)
+    {
+        const uint32_t v = group[g];
+        const uint32_t op = f->op[v];
+        const uint32_t mask = ir_value_mask(f, v);
+        const uint32_t operands[3] = { f->a[v], f->b[v], f->c[v] };
+        uint32_t key[4] = { op | (uint32_t)f->type[v] << 8 | (uint32_t)f->flags[v] << 16 | (uint32_t)f->alignment_log2[v] << 24, 0, 0, 0 };
+        for (uint32_t k = 0; k < 3; k += 1)
+        {
+            const uint32_t operand = operands[k];
+            key[k + 1] = ((mask >> k) & 1) != 0 && operand - lo < hi - lo ? values[operand] : operand;
+        }
+        // Never equal to another key: an operation with more operands.
+        key[0] = ir_operand_more[op] != 0 ? UINT32_MAX - g : key[0];
+        uint32_t match = BUSTER_IR_NONE;
+        for (uint32_t first = g > BUSTER_IR_LICM_MERGE_WINDOW ? g - BUSTER_IR_LICM_MERGE_WINDOW : 0; match == BUSTER_IR_NONE && first < g; first += 16)
+        {
+            const uint32_t lanes = g - first < 16 ? g - first : 16;
+            __mmask16 equal = (__mmask16)((UINT32_C(1) << lanes) - 1);
+            for (uint32_t k = 0; k < 4; k += 1)
+            {
+                equal = _mm512_mask_cmpeq_epi32_mask(equal, _mm512_maskz_loadu_epi32(equal, columns[k] + first), _mm512_set1_epi32((int32_t)key[k]));
+            }
+            match = equal != 0 ? first + (uint32_t)__builtin_ctz(equal) : match;
+        }
+        for (uint32_t k = 0; k < 4; k += 1)
+        {
+            columns[k][g] = key[k];
+        }
+        values[v] = match != BUSTER_IR_NONE ? values[group[match]] : values[v];
+        merged += match != BUSTER_IR_NONE;
+    }
+    return merged;
+}
+
 // LICM's result where values moved (#2831), written once into `output`: each moved value at its preheader's end, before
 // its terminator, after the values moved there from blocks earlier in reverse postorder (and earlier in their block), so
 // that each comes after its operands; every other instruction stays in its block and order. Only the positions between
@@ -734,6 +786,9 @@ static IrCheck ir_licm_place(IrLicmWork* work, Arena* output, Arena* scratch, Ir
     uint32_t* values = ir_licm_reserve(scratch, n, 4, &ok);
     // Each run of unmoved instructions in the range: its first input index, its first result index and its length.
     uint32_t* runs = ir_licm_reserve(scratch, ((uint64_t)work->moves * 2 + 1) * 3, 4, &ok);
+    // Each moved value's place, and its group's keys (ir_licm_merge).
+    uint32_t* places = ir_licm_reserve(scratch, work->moves, 4, &ok);
+    uint32_t* keys = ir_licm_reserve(scratch, (uint64_t)work->moves * 4, 4, &ok);
     IrFunction view = *f;
     view.op = ir_licm_reserve(output, n, 1, &ok);
     view.type = ir_licm_reserve(output, n, 1, &ok);
@@ -850,7 +905,18 @@ static IrCheck ir_licm_place(IrLicmWork* work, Arena* output, Arena* scratch, Ir
                 at = end + at_mover;
             }
         }
-        // The columns: before the range, each run in it, each moved value and after the range.
+        // The columns: before the range, each run in it, each moved value and after the range. A moved value that
+        // repeats one before it in its preheader is read as that one (ir_licm_merge), and stays where it was moved,
+        // without users, for the optimizer's dead-code removal.
+        for (uint32_t k = 0; k < moved; k += 1)
+        {
+            places[k] = values[movers[k]];
+        }
+        for (uint32_t p = 0; p < preheaders; p += 1)
+        {
+            const uint32_t count = incoming[targets[p]];
+            work->statistics.merged += ir_licm_merge(f, groups + starts[targets[p]] - count, count, values, lo, hi, keys);
+        }
         ir_licm_copy(f, &view, 0, 0, lo, values, lo, hi);
         for (uint32_t run = 0; run < run_count; run += 1)
         {
@@ -858,10 +924,14 @@ static IrCheck ir_licm_place(IrLicmWork* work, Arena* output, Arena* scratch, Ir
         }
         for (uint32_t k = 0; k < moved; k += 1)
         {
-            ir_licm_copy(f, &view, movers[k], values[movers[k]], 1, values, lo, hi);
+            ir_licm_copy(f, &view, movers[k], places[k], 1, values, lo, hi);
         }
         ir_licm_copy(f, &view, hi, hi, n - hi, values, lo, hi);
         ir_licm_copy_extra(f, &view, values, lo, hi);
+        for (uint32_t k = 0; k < moved; k += 1)
+        {
+            values[movers[k]] = places[k];
+        }
         for (uint32_t first = 0; first <= blocks; first += 16)
         {
             const uint32_t count = blocks + 1 - first < 16 ? blocks + 1 - first : 16;

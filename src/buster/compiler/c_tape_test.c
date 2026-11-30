@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #if defined(__has_feature)
@@ -221,6 +222,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "va_arg of a record aligned past 16 bytes",
         .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
+    },
+    {
+        .name = "a designator in a scalar's compound literal",
+        .source = "long run(long x)\n{\n    return (int){ [0] = (int)x };\n}\n",
+    },
+    {
+        .name = "a second element in a scalar's compound literal",
+        .source = "long run(long x)\n{\n    return (int){ (int)x, 2 };\n}\n",
+    },
+    {
+        .name = "a storage class after a record defined in a type name",
+        .source = "long run(long x)\n{\n    return (long)sizeof(struct { int a; } static) + x;\n}\n",
+    },
+    {
+        .name = "a record defined in a parameter's type",
+        .source = "static long first(struct inner { long a; } p) { return p.a; }\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a record defined in a type name after a qualifier",
+        .source = "long run(long x)\n{\n    return ((const struct { long a; }){ x }).a;\n}\n",
     },
     {
         .name = "a conditional whose second arm alone is a long double",
@@ -749,6 +770,49 @@ static uint64_t tape_test_generate(char* text, uint64_t capacity, int64_t argume
     return length;
 }
 
+// The driver's entry (main.c), where this unit is the compiler's: a harness that builds the unit alone has none, and
+// the driver's check below is not run there.
+int main_source_command_pooled(int argc, char** argv) __attribute__((weak));
+
+// One command line by the driver, in a child of the test's whose environment names the two paths' logs of what they
+// left (BUSTER_TEST_TAPE_BAILS, BUSTER_TEST_DIRECT_BAILS): its exit status, or -1.
+static int tape_test_driver(char* const* arguments, int count, const char* tape_log, const char* direct_log)
+{
+    int status = -1;
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const bool ready = setenv("BUSTER_TEST_TAPE_BAILS", tape_log, 1) == 0 && setenv("BUSTER_TEST_DIRECT_BAILS", direct_log, 1) == 0 && unsetenv("BUSTER_NO_DIRECT") == 0 &&
+                           unsetenv("SOURCE_DATE_EPOCH") == 0 && unsetenv("BUSTER_TAPE") == 0;
+        const int code = ready ? main_source_command_pooled(count, (char**)arguments) : 127;
+        fflush(NULL);
+        _exit(code & 0xff);
+    }
+    int waited = 0;
+    if (child > 0 && waitpid(child, &waited, 0) == child && WIFEXITED(waited))
+    {
+        status = WEXITSTATUS(waited);
+    }
+    return status;
+}
+
+// A log's lines, and whether its text has `word` (true for none asked); the log is removed.
+static uint32_t tape_test_log_lines(const char* path, const char* word, bool* has_word)
+{
+    uint64_t size = 0;
+    uint8_t* const text = tape_test_read(path, &size);
+    uint32_t lines = 0;
+    for (uint64_t i = 0; text != NULL && i < size; i += 1)
+    {
+        lines += text[i] == '\n';
+    }
+    *has_word = word == NULL || (text != NULL && memmem(text, (size_t)size, word, strlen(word)) != NULL);
+    free(text);
+    (void)unlink(path);
+    return lines;
+}
+
 #include "buster/compiler/c_tape_debug_test.c"
 
 int run_c_tape_tests(int argc, char** argv)
@@ -936,6 +1000,80 @@ int run_c_tape_tests(int argc, char** argv)
         }
         free(text);
     }
+    // The driver's order (c_checker_driver.c). A unit the path reads and leaves goes to the full pipeline without the
+    // direct path's attempt; without --tape the direct path tries it; and where a dependency rule is wanted, which this
+    // path doesn't write, the path does not read the unit and the direct path tries it first. The unit is one both
+    // paths leave and the full pipeline compiles: an asm statement that is no template of this path's table.
+    bool driver = false;
+    if (ok && main_source_command_pooled != NULL)
+    {
+        static const char source[] = "long run(long x)\n{\n    __asm__ volatile(\"nop; xchg %r11, %r11; nop\");\n    return x + 1;\n}\n";
+        static const struct
+        {
+            const char* name;
+            bool tape;
+            bool rule;
+            uint32_t tape_lines;
+            uint32_t direct_lines;
+            const char* tape_word;
+        } runs[] = {
+            { "--tape", true, false, 1, 0, "inline assembly" },
+            { "without --tape", false, false, 0, 1, NULL },
+            { "--tape with -MD", true, true, 1, 1, "dependency" },
+        };
+        char tape_log[sizeof(paths.source) + 16];
+        char direct_log[sizeof(paths.source) + 16];
+        char rule[sizeof(paths.source) + 16];
+        snprintf(tape_log, sizeof(tape_log), "%s.tape.log", paths.source);
+        snprintf(direct_log, sizeof(direct_log), "%s.direct.log", paths.source);
+        snprintf(rule, sizeof(rule), "%s.d", paths.source);
+        driver = tape_test_write(paths.source, source, sizeof(source) - 1u);
+        for (uint32_t r = 0; r < sizeof(runs) / sizeof(runs[0]) && driver; r += 1)
+        {
+            char* arguments[12];
+            int count = 0;
+            arguments[count++] = (char*)"buster";
+            arguments[count++] = (char*)"-c";
+            arguments[count++] = (char*)"-w";
+            if (runs[r].tape)
+            {
+                arguments[count++] = (char*)"--tape";
+            }
+            if (runs[r].rule)
+            {
+                arguments[count++] = (char*)"-MD";
+                arguments[count++] = (char*)"-MF";
+                arguments[count++] = rule;
+            }
+            arguments[count++] = paths.source;
+            arguments[count++] = (char*)"-o";
+            arguments[count++] = paths.object;
+            arguments[count] = NULL;
+            (void)unlink(paths.object);
+            (void)unlink(tape_log);
+            (void)unlink(direct_log);
+            const int status = tape_test_driver(arguments, count, tape_log, direct_log);
+            uint64_t size = 0;
+            uint8_t* const object = tape_test_read(paths.object, &size);
+            const bool by_full = object != NULL && memmem(object, (size_t)size, "buster tape", 11) == NULL && memmem(object, (size_t)size, "buster direct", 13) == NULL;
+            bool tape_word = false;
+            bool direct_word = false;
+            const uint32_t tape_lines = tape_test_log_lines(tape_log, runs[r].tape_word, &tape_word);
+            const uint32_t direct_lines = tape_test_log_lines(direct_log, NULL, &direct_word);
+            const bool rule_written = !runs[r].rule || access(rule, F_OK) == 0;
+            const bool passed = status == 0 && by_full && tape_lines == runs[r].tape_lines && direct_lines == runs[r].direct_lines && tape_word && rule_written;
+            if (!passed)
+            {
+                fprintf(stderr, "test-tape: the driver, %s: status %d, the object %s, %u lines of the tape path's reasons (expected %u%s), %u of the direct path's (expected %u)%s\n", runs[r].name, status,
+                        object == NULL ? "is missing" : by_full ? "is the full pipeline's" : "is a fast path's", tape_lines, runs[r].tape_lines, tape_word ? "" : ", with another reason", direct_lines,
+                        runs[r].direct_lines, rule_written ? "" : ", no dependency rule");
+            }
+            free(object);
+            driver = passed;
+        }
+        (void)unlink(rule);
+        ok = ok && driver;
+    }
     // -g: the same programs with debug information, and the programs that stop at lines they mark.
     uint32_t debugged = 0;
     if (ok)
@@ -947,8 +1085,9 @@ int run_c_tape_tests(int argc, char** argv)
     (void)unlink(paths.object);
     if (ok)
     {
-        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran\n",
-               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS);
+        printf("test-tape: %u programs ran with their frozen results at %u window sizes, %u units were refused, %u pairs of functions kept their size in another order, %u generated units of %u functions ran%s\n",
+               ran, (uint32_t)(sizeof(tape_test_windows) / sizeof(tape_test_windows[0])) + 1u, refused, ordered, generated, BUSTER_TAPE_TEST_FUNCTIONS,
+               driver ? ", the driver sent what the path left where it should" : "");
         printf("test-tape: -g: %u programs' objects are the plain ones with debug sections that read as they must%s, %u of them stopped at their marked lines with the frozen objects in scope\n", debugged,
                cross_check ? " (and llvm-dwarfdump --verify agrees)" : "", (uint32_t)(sizeof(tape_debug_cases) / sizeof(tape_debug_cases[0])));
     }

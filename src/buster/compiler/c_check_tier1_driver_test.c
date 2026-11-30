@@ -197,7 +197,11 @@ static const char check_test_tier1_divide_main[] =
 // and it takes them; tier1_leaf_guarded, a vectorized loop's shape (#3479): only a guarded block, which the loop's
 // entry skips for a short call, holds more values than the caller-saved registers, and the loop has room for its own,
 // so that its spills' stores and reloads all lie outside the loop and it saves nothing, where it saved five and pushed
-// and popped them on every call. Its main is a unit of its own (check_test_tier1_leaf_main).
+// and popped them on every call; tier1_leaf_matmul, the #3479 harness's matmul_f32, whose innermost loop is vectorized
+// with its guard inside the two outer loops: the guard's starts read the pointers themselves rather than conversions of
+// them kept in registers of their own, the outer body's two `i * n` are one, and the guard's rows hold three values at
+// most, so that it saves four callee-saved registers, as its scalar loop did, where it saved six and spilled two values.
+// Its main is a unit of its own (check_test_tier1_leaf_main).
 static const char check_test_tier1_leaf_source[] =
     "long tier1_leaf_sum8(const long* a, long n)\n"
     "{\n"
@@ -311,10 +315,25 @@ static const char check_test_tier1_leaf_source[] =
     "        s += a[i] ^ i;\n"
     "    }\n"
     "    return s;\n"
+    "}\n"
+    "void tier1_leaf_matmul(float* c, const float* a, const float* b, unsigned long n)\n"
+    "{\n"
+    "    for (unsigned long i = 0; i < n; i += 1)\n"
+    "    {\n"
+    "        for (unsigned long k = 0; k < n; k += 1)\n"
+    "        {\n"
+    "            float aik = a[i * n + k];\n"
+    "            for (unsigned long j = 0; j < n; j += 1)\n"
+    "            {\n"
+    "                c[i * n + j] += aik * b[k * n + j];\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
     "}\n";
 
 // The leaf fixture's main, which prints each leaf's sums over a table of 256 values and over prefixes that end inside a
-// group of eight.
+// group of eight, and tier1_leaf_matmul's products of small integers, exact in float however they are summed, at
+// dimensions from 0 to 15, past its vector loop's four lanes and short of them.
 static const char check_test_tier1_leaf_main[] =
     "#include <stdio.h>\n"
     "long tier1_leaf_sum8(const long* a, long n);\n"
@@ -322,6 +341,7 @@ static const char check_test_tier1_leaf_main[] =
     "long tier1_leaf_sum2(const long* a, long n);\n"
     "long tier1_leaf_branch(const long* a);\n"
     "long tier1_leaf_guarded(const long* a, long n);\n"
+    "void tier1_leaf_matmul(float* c, const float* a, const float* b, unsigned long n);\n"
     "typedef struct Elem Elem;\n"
     "struct Elem { Elem* next; void* data; };\n"
     "typedef struct Trig Trig;\n"
@@ -336,6 +356,7 @@ static const char check_test_tier1_leaf_main[] =
     "    { \"ba\", &schemas[0], 0, 0, 0 }, { 0, &schemas[1], 151, 0, 0 }, { \"Ab\", &schemas[1], 0, 0, 0 },\n"
     "};\n"
     "static Elem elems[6];\n"
+    "static float ma[256], mb[256], mc[256];\n"
     "int main(void)\n"
     "{\n"
     "    for (long i = 0; i < 256; i += 1)\n"
@@ -346,6 +367,26 @@ static const char check_test_tier1_leaf_main[] =
     "    printf(\"%ld %ld\\n\", tier1_leaf_sum5(table, 256), tier1_leaf_sum5(table, 4));\n"
     "    printf(\"%ld %ld %ld %ld\\n\", tier1_leaf_sum2(table, 255), tier1_leaf_sum2(table, 1), tier1_leaf_branch(table), tier1_leaf_branch(table + 100));\n"
     "    printf(\"%ld %ld %ld\\n\", tier1_leaf_guarded(table, 256), tier1_leaf_guarded(table, 7), tier1_leaf_guarded(table, 13));\n"
+    "    for (int i = 0; i < 256; i += 1)\n"
+    "    {\n"
+    "        ma[i] = (float)(i % 7);\n"
+    "        mb[i] = (float)(i % 5);\n"
+    "    }\n"
+    "    for (unsigned long n = 0; n < 16; n += 3)\n"
+    "    {\n"
+    "        long sum = 0;\n"
+    "        for (int i = 0; i < 256; i += 1)\n"
+    "        {\n"
+    "            mc[i] = (float)(i % 3);\n"
+    "        }\n"
+    "        tier1_leaf_matmul(mc, ma, mb, n);\n"
+    "        for (int i = 0; i < 256; i += 1)\n"
+    "        {\n"
+    "            sum += (long)mc[i] * (i + 1);\n"
+    "        }\n"
+    "        printf(\"%ld \", sum);\n"
+    "    }\n"
+    "    printf(\"\\n\");\n"
     "    for (int i = 0; i < 6; i += 1)\n"
     "    {\n"
     "        elems[i].next = i < 5 ? &elems[i + 1] : 0;\n"
@@ -2807,7 +2848,8 @@ static void check_test_driver_tier1_divide(CheckTest* test, const char* clang, c
 // three or four, as many as its loop has live values past the eight caller-saved registers (eleven, and the index's next
 // value at the loop's test); tier1_leaf_sum5 addresses nothing from rsp and pushes one; tier1_leaf_sum2 neither spills nor
 // pushes; tier1_leaf_branch, without a loop, spills to its frame (it addresses from rsp) and pushes none; nor does
-// tier1_leaf_guarded, whose spills lie outside its loop (#3479).
+// tier1_leaf_guarded, whose spills lie outside its loop (#3479); tier1_leaf_matmul spills nothing and pushes at most four
+// (#3479).
 static void check_test_driver_tier1_leaf(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     enum
@@ -2833,7 +2875,7 @@ static void check_test_driver_tier1_leaf(CheckTest* test, const char* clang, con
     uint32_t* offsets = calloc(CHECK_TEST_TIER1_LEAF_RECORDS, sizeof(uint32_t));
     uint32_t* types = calloc(CHECK_TEST_TIER1_LEAF_RECORDS, sizeof(uint32_t));
     const bool ready = ran && records != NULL && offsets != NULL && types != NULL && x86_disassembler_initialize();
-    static const char* const names[] = { "tier1_leaf_sum8", "tier1_leaf_sum2", "tier1_leaf_branch", "tier1_leaf_sum5", "tier1_leaf_triggers", "tier1_leaf_guarded" };
+    static const char* const names[] = { "tier1_leaf_sum8", "tier1_leaf_sum2", "tier1_leaf_branch", "tier1_leaf_sum5", "tier1_leaf_triggers", "tier1_leaf_guarded", "tier1_leaf_matmul" };
     for (uint32_t rematerialize = 0; ready && rematerialize < 2; rematerialize += 1)
     {
         char object[512];
@@ -2844,7 +2886,7 @@ static void check_test_driver_tier1_leaf(CheckTest* test, const char* clang, con
         snprintf(program, sizeof(program), "%s/tier1-leaf-%u", directory, rematerialize);
         CheckTestTier1Build build;
         CheckTestTier1Build main_build;
-        const bool compiled = check_test_tier1_build_names(executable, source, names, 6, object, rematerialize != 0, false, true, false, NULL, &build);
+        const bool compiled = check_test_tier1_build_names(executable, source, names, 7, object, rematerialize != 0, false, true, false, NULL, &build);
         const bool main_compiled = check_test_tier1_build(executable, main_source, "main", main_object, rematerialize != 0, false, true, false, NULL, &main_build);
         check_test_expect(test, compiled && main_compiled, "the leaf fixture compiles by --tier1, its functions Tier 1's");
         char* link_arguments[] = { (char*)clang, "-o", program, object, main_object, NULL };
@@ -2853,9 +2895,9 @@ static void check_test_driver_tier1_leaf(CheckTest* test, const char* clang, con
         free(link_text);
         char actual[512] = { 0 };
         check_test_expect(test, linked && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0, "the leaf fixture prints clang's build's output");
-        uint32_t saved[6] = { 0 };
-        uint32_t stacked[6] = { 0 };
-        for (uint32_t f = 0; compiled && f < 6; f += 1)
+        uint32_t saved[7] = { 0 };
+        uint32_t stacked[7] = { 0 };
+        for (uint32_t f = 0; compiled && f < 7; f += 1)
         {
             uint32_t relocations = 0;
             const uint32_t count = check_test_tier1_function(object, names[f], records, CHECK_TEST_TIER1_LEAF_RECORDS, offsets, types, &relocations);
@@ -2883,8 +2925,9 @@ static void check_test_driver_tier1_leaf(CheckTest* test, const char* clang, con
         check_test_expect(test, compiled && triggers,
                           rematerialize != 0 ? "tier1_leaf_triggers keeps its two spills rather than take three callee-saved registers" : "tier1_leaf_triggers, its table's address spilled too, takes callee-saved registers");
         check_test_expect(test, compiled && saved[5] == 0 && stacked[5] != 0, "tier1_leaf_guarded, whose spills lie outside its loop, spills there rather than save a callee-saved register");
-        printf("  Tier 1's leaves (#2819), rematerialization %s: tier1_leaf_sum8 saves %u callee-saved registers, tier1_leaf_sum5 %u, tier1_leaf_branch %u (its rsp operands %u), tier1_leaf_triggers %u (%u), tier1_leaf_guarded %u (%u); the unit spills %" PRIu64 " values\n",
-               rematerialize != 0 ? "on" : "off", saved[0], saved[3], saved[2], stacked[2], saved[4], stacked[4], saved[5], stacked[5], build.slots);
+        check_test_expect(test, compiled && saved[6] <= 4 && stacked[6] == 0, "tier1_leaf_matmul's vector guard and loop fit its scalar loop's registers, and nothing spills");
+        printf("  Tier 1's leaves (#2819), rematerialization %s: tier1_leaf_sum8 saves %u callee-saved registers, tier1_leaf_sum5 %u, tier1_leaf_branch %u (its rsp operands %u), tier1_leaf_triggers %u (%u), tier1_leaf_guarded %u (%u), tier1_leaf_matmul %u (%u); the unit spills %" PRIu64 " values\n",
+               rematerialize != 0 ? "on" : "off", saved[0], saved[3], saved[2], stacked[2], saved[4], stacked[4], saved[5], stacked[5], saved[6], stacked[6], build.slots);
         unlink(object);
         unlink(main_object);
         unlink(program);
