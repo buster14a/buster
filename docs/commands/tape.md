@@ -429,7 +429,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 244 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 203 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -440,8 +440,8 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 244 and 484 (224 differ after step 1's checks so far, the strictness below: the ceiling
-  has 20 of room for fixtures other changes add) and c-testsuite's programs at 7 and 198. A change of the path may lower
+  files") holds `tests/` at 203 and 484 (183 differ after step 1's checks so far, the strictness below: the ceiling
+  has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
   the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
@@ -470,7 +470,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
   member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
   parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
-  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, a specifier repeated or
+  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, an attribute on a
+  declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
+  (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
+  without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
+  automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
+  repeated or
   that doesn't combine, specifiers without a type, a declaration that declares nothing (or a tag's with a storage
   class or a qualifier), a register object's address, a weak declaration with internal linkage, an unnamed parameter
   in a definition before C23, and a noreturn function's return or reachable end.
@@ -482,12 +487,21 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
   (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
   compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
-  constants or a shift of 0 as a truth.
+  constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
+  conditional's and a logical operator's, asks too).
 - **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
   elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
   its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
   types' const bits differ. The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
   `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
+- **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
+  metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
+  (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules
+  (`long` and `long long` apart, `%hd` taking an int, `%c` of a `_Bool`, an int width), with too few or too many
+  arguments, a conversion clang doesn't take and a `'\0'` in the format; a format that isn't a literal is
+  `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
+  The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
+  pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).

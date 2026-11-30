@@ -491,6 +491,8 @@ struct TapeF80
 
 _Static_assert(sizeof(TapeF80) == 16u, "a long double constant is a long double object's bytes");
 
+#define BUSTER_TAPE_CALL_TABLE 1024u
+
 typedef struct TapeCC TapeCC;
 struct TapeCC
 {
@@ -613,6 +615,12 @@ struct TapeCC
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
+    // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
+    uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
+    uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
+    uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
+    uint32_t format_count;
     uint32_t transparent_types[4]; // the first members' types transparent unions' typedefs name (their parameters take
     uint32_t transparent_count;    // any member's type), for tape_cc_qualifier_check (#3820)
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --

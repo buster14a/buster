@@ -361,6 +361,46 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    const long* a = &x;\n    const long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
     },
     {
+        .name = "a format attribute's function: %d given a string (-Wformat)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\\n\", \"x\");\n    return x;\n}\n",
+    },
+    {
+        .name = "a format attribute's function given a long for %d (-Wformat)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
+    },
+    {
+        .name = "a format attribute's function: a format that isn't a literal, without data arguments (-Wformat-security)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"hi\";\n    say(f);\n    return x;\n}\n",
+    },
+    {
+        .name = "an attribute declared after its symbol's definition (-Wignored-attributes)",
+        .source = "long value = 3;\nextern long value __attribute__((used));\nlong run(long x)\n{\n    return x + value;\n}\n",
+    },
+    {
+        .name = "a stdcall attribute, which x86-64 ignores (-Wignored-attributes)",
+        .source = "long run(long x) __attribute__((stdcall));\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a null pointer constant for a nonnull parameter (-Wnonnull)",
+        .source = "static long first(long a, long* p) __attribute__((nonnull(2)));\nstatic long first(long a, long* p)\n{\n    return a + (p != 0);\n}\nlong run(long x)\n{\n    return first(x, 0);\n}\n",
+    },
+    {
+        .name = "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)",
+        .source = "long twice();\nlong run(long x)\n{\n    return twice(x);\n}\nlong twice(long y)\n{\n    return y * 2;\n}\n",
+    },
+    {
+        .name = "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)",
+        .source = "static long twice();\nstatic long twice(long y)\n{\n    return y * 2;\n}\nlong run(long x)\n{\n    return x + twice;\n}\n",
+    },
+    {
+        .name = "a shift of constants as a constant conditional's truth (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return x + ((1 << 2) ? 3 : 4);\n}\n",
+    },
+    {
+        .name = "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)",
+        .source = "long run(long x)\n{\n    const long y;\n    return x + (&y != 0);\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

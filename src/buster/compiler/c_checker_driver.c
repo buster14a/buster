@@ -16113,13 +16113,28 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
     }
     else if (query == C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS)
     {
-        // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit.
+        // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit; and a printf
+        // ('p'), vprintf ('P'), scanf ('s') or vscanf ('S') with its format's index (":N:" after the letter).
         const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
         uint32_t marks = 0;
         for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
         {
-            marks |= info->attributes[i] == 'c' || info->attributes[i] == 'U' ? BUSTER_C_DIRECT_LIBRARY_PURE : 0u;
-            marks |= info->attributes[i] == 'r' ? BUSTER_C_DIRECT_LIBRARY_NORETURN : 0u;
+            const char letter = info->attributes[i];
+            marks |= letter == 'c' || letter == 'U' ? BUSTER_C_DIRECT_LIBRARY_PURE : 0u;
+            marks |= letter == 'r' ? BUSTER_C_DIRECT_LIBRARY_NORETURN : 0u;
+            if ((letter == 'p' || letter == 'P' || letter == 's' || letter == 'S') && i + 2u < info->attributes_length && info->attributes[i + 1u] == ':')
+            {
+                uint32_t index = 0;
+                uint32_t k = i + 2u;
+                while (k < info->attributes_length && info->attributes[k] >= '0' && info->attributes[k] <= '9')
+                {
+                    index = index * 10u + (uint32_t)(info->attributes[k] - '0');
+                    k += 1;
+                }
+                const uint32_t kind = letter == 'p' ? 1u : (letter == 'P' ? 2u : (letter == 's' ? 3u : 4u));
+                marks |= index < 16u ? BUSTER_C_DIRECT_LIBRARY_FORMAT | (kind << 4) | (index << 8) : 0u;
+                i = k;
+            }
         }
         result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
     }

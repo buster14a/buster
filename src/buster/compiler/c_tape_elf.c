@@ -63,6 +63,8 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_CALL_PURE     0x01u
 #define BUSTER_TAPE_CALL_NORETURN 0x02u
 #define BUSTER_TAPE_CALL_MUST_USE 0x04u
+// A printf's or a scanf's, its format checked at each call (TapeCC.format_syms, tape_cc_format_check).
+#define BUSTER_TAPE_CALL_FORMAT   0x08u
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 
