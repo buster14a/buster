@@ -1272,10 +1272,10 @@ before doesn't matter, so a block's effect is a lane mask and 16 owners,
 `tier1_emit_cfg_rows_effects`. The entries are the meet of the predecessors'
 exits, lane by lane, to a fixed point from the entry block's unknown rows, by
 a worklist of the blocks whose predecessors' exits changed
-(`tier1_emit_cfg_rows_solve`), keeping only a value live into the block and
-not defined in it, so that a loop carries no earlier incarnation of a name: a
-lane only goes from unreached to an owner to unknown, so that filter runs on
-a block's first visit alone.
+(`tier1_emit_cfg_rows_solve`), keeping only a value not defined in the block
+(`tier1_emit_cfg_rows_current`), so that a loop carries no earlier
+incarnation of a name past its definition: a lane only goes from unreached
+to an owner to unknown, so that filter runs on a block's first visit alone.
 The records take each block's entry from the solution, and once every block
 is written `tier1_emit_cfg_rows_hold` checks every edge: each row an entry
 assumed must be what its predecessor's records left. Where one isn't (the

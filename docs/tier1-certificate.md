@@ -716,8 +716,8 @@ The decoding:
   it leaves: a join's and a loop header's too, after a loop's entering blocks'
   hoisted saves. No load is owed at entry. The private rows are disjoint from
   allocation spill/edge-move slots; fixed-register sequences still invalidate
-  rows they overwrite. A row keeps only a value live into the block and not
-  defined in it, so a loop carries no earlier incarnation of a name. Once the
+  rows they overwrite. A row keeps only a value not defined in the block, so a
+  loop carries no earlier incarnation of a name past its definition. Once the
   records are written the emitter checks every edge against the solution, and
   where one breaks writes them again with #1270's carry (a single predecessor
   earlier in layout, or a join of predecessors all earlier); the certificate

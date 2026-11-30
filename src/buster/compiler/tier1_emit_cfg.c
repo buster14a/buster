@@ -4017,9 +4017,11 @@ static void tier1_emit_cfg_x87_transfers(const Tier1SelectPlan* plan, Tier1EmitR
     arena_pop_to(scratch, mark);
 }
 
-// A row of block `b`'s entry keeps only a value live into the block, by its interval at the block's start, and not
-// defined in the block: a phi of its own is a new incarnation of its name. `rows` are 16 owners, BUSTER_IR_NONE unknown.
-static void tier1_emit_cfg_rows_live(const Tier1EmitResult* emitted, uint32_t b, uint32_t* rows)
+// A row of block `b`'s entry keeps only a value not defined in the block: a phi of its own, or a definition a loop
+// reaches again, is a new incarnation of its name, which no row holds yet. Every path into a definition's block passes
+// its entry, so a row a loop carries past the definition is dropped there. A value dead in the block may keep its row:
+// no register holds it again without that definition. `rows` are 16 owners, BUSTER_IR_NONE unknown.
+static void tier1_emit_cfg_rows_current(const Tier1EmitResult* emitted, uint32_t b, uint32_t* rows)
 {
     const Tier1CfgInput* input = &emitted->cfg_input;
     const uint32_t start = input->block_starts[b];
@@ -4029,8 +4031,7 @@ static void tier1_emit_cfg_rows_live(const Tier1EmitResult* emitted, uint32_t b,
         const uint32_t reg = (uint32_t)__builtin_ctz(left);
         const uint32_t v = emitted->node_values[rows[reg]];
         const uint32_t defined = v != BUSTER_TIER1_CFG_NONE ? input->definitions[v] : start;
-        const bool live = v != BUSTER_TIER1_CFG_NONE && tier1_cfg_interval_at(&emitted->cfg, v, start) != BUSTER_TIER1_CFG_NONE && (defined < start || defined >= end);
-        rows[reg] = live ? rows[reg] : BUSTER_IR_NONE;
+        rows[reg] = v != BUSTER_TIER1_CFG_NONE && (defined < start || defined >= end) ? rows[reg] : BUSTER_IR_NONE;
     }
 }
 
@@ -4056,7 +4057,7 @@ static void tier1_emit_cfg_join_rows(const Tier1EmitResult* emitted, uint32_t b,
         meet = _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, other), meet);
     }
     _mm512_storeu_si512(rows, meet);
-    tier1_emit_cfg_rows_live(emitted, b, rows);
+    tier1_emit_cfg_rows_current(emitted, b, rows);
 }
 
 // The call-save rows a function's blocks start with, and the saves at blocks' ends that fill them (#2610), from
@@ -4084,7 +4085,7 @@ static bool tier1_emit_cfg_value_in(const Tier1CfgAllocation* cfg, uint32_t v, u
 // predecessors' exits, and its exit its entry under its effect, `written` lanes taking `generated`'s owners; from the
 // entry block's unknown rows, by a worklist of the blocks whose predecessors' exits changed, each queued once at a time
 // (`queue` a ring of `blocks` and `queued` its flags). A lane only goes from unreached to an owner to unknown: a block's
-// first entry keeps what lives into it (tier1_emit_cfg_rows_live), and a later one only the lanes its meet still agrees
+// first entry keeps what isn't defined in it (tier1_emit_cfg_rows_current), and a later one only the lanes its meet still agrees
 // with, so the filter runs once a block. A block never reached starts unknown.
 static void tier1_emit_cfg_rows_solve(const Tier1EmitResult* emitted, const uint16_t* written, const uint32_t* generated, uint8_t* reached, uint32_t* queue, uint8_t* queued, uint32_t* exits, uint32_t* entries)
 {
@@ -4125,7 +4126,7 @@ static void tier1_emit_cfg_rows_solve(const Tier1EmitResult* emitted, const uint
         _mm512_storeu_si512(entry, reached[b] != 0 ? _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, before), before) : meet);
         if (reached[b] == 0)
         {
-            tier1_emit_cfg_rows_live(emitted, b, entry);
+            tier1_emit_cfg_rows_current(emitted, b, entry);
         }
         const __m512i exit = _mm512_mask_mov_epi32(_mm512_loadu_si512(entry), (__mmask16)written[b], _mm512_loadu_si512(generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS));
         uint32_t* previous = exits + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
@@ -4210,7 +4211,7 @@ static bool tier1_emit_cfg_rows_hoist(const Tier1SelectPlan* plan, const Tier1Em
             {
                 one[k] = k == reg ? x : BUSTER_IR_NONE;
             }
-            tier1_emit_cfg_rows_live(emitted, b, one);
+            tier1_emit_cfg_rows_current(emitted, b, one);
             bool fits = entry[reg] != x && one[reg] == x && tier1_emit_cfg_value_in(&emitted->cfg, v, input->block_starts[b], reg);
             // Every earlier predecessor that doesn't leave X in the row: a block of the function's own, whose last node
             // holds X in the register, with no other header's value for the row.
