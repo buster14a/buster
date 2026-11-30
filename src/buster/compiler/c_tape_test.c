@@ -393,6 +393,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static long twice();\nstatic long twice(long y)\n{\n    return y * 2;\n}\nlong run(long x)\n{\n    return x + twice;\n}\n",
     },
     {
+        .name = "a shift of constants as a constant conditional's truth (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return x + ((1 << 2) ? 3 : 4);\n}\n",
+    },
+    {
+        .name = "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)",
+        .source = "long run(long x)\n{\n    const long y;\n    return x + (&y != 0);\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

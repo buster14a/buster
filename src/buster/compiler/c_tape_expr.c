@@ -2577,7 +2577,8 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     uint32_t shape = 0;
     if (__builtin_expect(token == TAPE_SHL, 0))
     {
-        shape = (uint32_t)((a->kind == TAPE_VALUE_IMM) & (a->imm == 0)) * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
+        // (A shift of 0, or of a constant by a constant, as a truth is one clang knows: -Wtautological-constant-compare.)
+        shape = (uint32_t)((a->kind == TAPE_VALUE_IMM) & ((a->imm == 0) | (b->kind == TAPE_VALUE_IMM))) * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
     }
     else if (__builtin_expect(a->kind == b->kind && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0 && a->disp == b->disp && a->sym == b->sym &&
                               (a->reg == b->reg || (a->kind == TAPE_VALUE_IND && a->sym != 0)) && a->index == b->index && a->type == b->type &&
@@ -3090,6 +3091,7 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         const bool is_and = token == TAPE_AMPAMP;
         // The left operand's effect, for the value's (#3820); the right one's are its own.
         TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT };
+        const uint32_t left = cc->last;
         cc->last = 0;
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
         {
@@ -3097,6 +3099,11 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         }
         else if (a->kind == TAPE_VALUE_IMM)
         {
+            if (__builtin_expect((left & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
+            {
+                // A constant operand clang knows the truth of by its shape, as tape_cc_to_flags asks (#3820).
+                tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+            }
             const bool truth = tape_cc_imm_truth(cc, a, cls);
             op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));
             if (truth != is_and)
@@ -3150,6 +3157,11 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     }
     else if (c->kind == TAPE_VALUE_IMM)
     {
+        if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
+        {
+            // A constant condition clang knows the truth of by its shape, as tape_cc_to_flags asks (#3820).
+            tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+        }
         const bool truth = tape_cc_imm_truth(cc, c, cls);
         op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));
         if (!truth)

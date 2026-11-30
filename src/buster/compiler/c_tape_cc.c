@@ -2420,6 +2420,12 @@ static bool tape_cc_declaration(TapeCC* cc)
             // An automatic object: a slot of the frame.
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
+            if (__builtin_expect(!initialized, 0) && ((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST || (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
+            {
+                // A const automatic object without an initializer is left uninitialized (-Wdefault-const-init-var-unsafe,
+                // #3820).
+                tape_cc_bail(cc, "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)");
+            }
             if (flexible && initialized)
             {
                 const uint32_t first = tape_cc_peek(cc, 0);
