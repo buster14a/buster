@@ -35,7 +35,8 @@
 //    loop's body laid out before its header, with no anchor, takes the hint of its phi's at the header, back to the first
 //    range of another value before it (tier1_cfg_body_hints, #2784), and a phi's first range there that the chain leaves
 //    unhinted takes an operand's register at the loop's entry (#2834), from the block that dominates the loop where that
-//    is a predecessor (#3479). Each value then stays where control from its
+//    is a predecessor (#3479); where the loop has room, a value it reads keeps the place that entry gives it through
+//    such a body (tier1_cfg_loop_entries). Each value then stays where control from its
 //    definition brings it, and an edge moves what its own source block changed. A range live out of its block names the
 //    range whose opening is the value's place at its first successor's entry, where that one comes first (#2774): a
 //    value whose place there is its slot is the first the allocator evicts.
@@ -191,6 +192,10 @@ struct Tier1CfgInput
     // Optional (#2819): general registers every general range avoids, as one avoids a sequence's above: a leaf function's
     // callee-saved registers, which a range takes only where no caller-saved one is free.
     uint32_t avoided_general;
+    // Optional (#3479): general registers that only a range starting in a loop may take, in a block that a backward edge
+    // in layout spans: a leaf function's callee-saved registers, whose saves cost every call, where a range outside every
+    // loop spills at most once on each path through it.
+    uint32_t looped_general;
     // Optional (#2611): the dominator tree of this CFG but its first `dominator_shift` blocks (0, or 1 where an entry was
     // added before the tree's entry, which then dominates every block), block b's node b - dominator_shift, with its idom,
     // preorder and subtree_end; tier1_cfg_anchors reads it rather than analyzing the CFG. Null analyzes it.
@@ -203,6 +208,11 @@ struct Tier1CfgInput
     uint32_t phi_count;
     uint32_t position_count;
     uint32_t registers[BUSTER_TIER1_ALLOCATE_CLASSES];
+    // The registers of each class that every problem over these intervals has (#3479): the plain one's, which a preferred
+    // or a leaf's problem, a copy of the plain input with more registers, keeps. tier1_cfg_loop_entries counts a loop's
+    // room against them, so that the hints the problems share are the same whichever problem prepares them. None leaves
+    // every loop without room.
+    uint32_t room_registers[BUSTER_TIER1_ALLOCATE_CLASSES];
     // Each class's register for move cycles and memory-to-memory moves: outside `registers`, never allocated.
     uint8_t scratch_registers[BUSTER_TIER1_ALLOCATE_CLASSES];
     Tier1FixedIntervals fixed;
@@ -1188,6 +1198,10 @@ static bool tier1_cfg_dominates(const Dominators* tree, uint32_t shift, uint32_t
     return dominator >= shift && block >= shift && dominators_dominates(tree, dominator - shift, block - shift);
 }
 
+// A branch with at least this many successors is a dispatch's (a switch's table or an indirect jump), whose
+// successors share one entry convention (#2782).
+#define BUSTER_TIER1_CFG_MULTIWAY 3u
+
 // Each block's anchor and chosen predecessor (#2553), from dominators.c's tree, which `scratch` holds until they are read,
 // with its temporaries on `output`; both arenas end as they began, but for the caller's columns. False where the
 // analysis fails.
@@ -1204,7 +1218,9 @@ static bool tier1_cfg_dominates(const Dominators* tree, uint32_t shift, uint32_t
 //   a block takes from its anchor's exit are there at once, each in its own place.
 // - With `entries`, the index of the predecessor that is the block's immediate dominator, where it is laid out before the
 //   block, or none: a loop's entry from the block that dominates it, whatever the chosen predecessor (#3479).
-static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* scratch, uint32_t* anchors, uint32_t* chosen, uint32_t* entries)
+// - With `headers`, the block's immediate dominator where the block has no anchor and that dominator, laid out after it,
+//   ends in no dispatch's multiway branch, or none: a loop's body laid out before its header (#3479).
+static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* scratch, uint32_t* anchors, uint32_t* chosen, uint32_t* entries, uint32_t* headers)
 {
     const uint64_t mark = scratch->length;
     const DominatorCfg graph = {
@@ -1248,6 +1264,11 @@ static bool tier1_cfg_anchors(const Tier1CfgInput* input, Arena* output, Arena* 
             entries[b] = anchored;
         }
         anchors[b] = latch != BUSTER_TIER1_CFG_NONE ? input->predecessors[input->predecessor_offsets[b] + latch] : anchors[b];
+        if (headers != 0)
+        {
+            const bool body = anchors[b] == BUSTER_TIER1_CFG_NONE && dominator != BUSTER_TIER1_CFG_NONE && dominator > b && input->successor_offsets[dominator + 1] - input->successor_offsets[dominator] < BUSTER_TIER1_CFG_MULTIWAY;
+            headers[b] = body ? dominator : BUSTER_TIER1_CFG_NONE;
+        }
     }
     arena_pop_to(scratch, mark);
     return analyzed;
@@ -1333,10 +1354,6 @@ static void tier1_cfg_phi_exits(const Tier1CfgInput* input, const uint32_t* chos
 }
 
 // The furthest a phi operand's definition looks along its phis for a register (tier1_cfg_operand_targets).
-// A branch with at least this many successors is a dispatch's (a switch's table or an indirect jump), whose
-// successors share one entry convention (#2782).
-#define BUSTER_TIER1_CFG_MULTIWAY 3u
-
 #define BUSTER_TIER1_CFG_TARGET_STEPS 8u
 
 // A value that a phi takes along an edge, and that nothing else hints, is hinted to that phi (`targets`, from the phi
@@ -1758,6 +1775,110 @@ struct Tier1CfgLiveSets
     uint8_t* home_out;
     uint8_t* continues;
 };
+
+// A loop's body laid out before its header, with no anchor (`headers`), keeps a value that the loop reads in the place
+// the loop's entry gives it, where the loop has room for every value it holds (#3479). A range the value, defined before
+// the loop, enters the body with, that nothing else hints, takes the value's place at the exit of the header's
+// dominating predecessor (`entries`), laid out before the body: an exit hint where the value's range ends there, else
+// the opening of the range that holds it there, which runs on through blocks merged after that predecessor.
+//
+// Unhinted, the range took its value's last place, its slot where blocks after the entry spilled it: a vectorized loop's
+// guard block, which only long calls run. rgb_to_gray's scalar body rested `n` there, which its header reads in a
+// register, so that every iteration stored `n` on the header's edge into the body (a short call never stored it, so the
+// slot isn't current) and reloaded it on the body's back edge. In the place the trip test, which short calls enter the
+// loop from, gives it, `n` moves on neither edge, and the vector side reloads it once.
+//
+// Room: the blocks from the body to the header hold no fixed range (no call), and at no position more ranges of a class
+// than the registers every problem over these intervals has (`room_registers`), from each block's live-in ranges and the
+// ranges its values open: a register that a range takes there never has to be given up in the loop. A value the loop doesn't read keeps resting in its slot. Larger
+// rules lost: hinting every such range that the loop reads, with no room test, cost Lua's str_gsub 5.06 M instructions,
+// and limited to loops without calls, 2.99 M; the room test leaves sqlite3.c's and Lua's objects as they were but for
+// three of speedtest1's functions, each one or two instructions shorter.
+static void tier1_cfg_loop_entries(const Tier1CfgInput* input, const uint32_t* entries, const uint32_t* headers, const Tier1CfgLiveSets* live, const uint32_t* defined_offsets, const uint32_t* defined, const uint32_t* fixed_offsets, const uint32_t* fixed_sorted, uint32_t longest, const uint32_t* offsets, Arena* scratch, Tier1CfgPieces* pieces)
+{
+    const uint64_t mark = scratch->length;
+    uint32_t widest = 0;
+    for (uint32_t b = 0; b < input->block_count; b += 1)
+    {
+        const uint32_t d = headers[b];
+        for (uint32_t x = b; d != BUSTER_TIER1_CFG_NONE && x <= d; x += 1)
+        {
+            const uint32_t length = input->block_starts[x + 1] - input->block_starts[x];
+            widest = length > widest ? length : widest;
+        }
+    }
+    int32_t* deltas = widest != 0 ? arena_push_array(scratch, ((uint64_t)widest + 1) * BUSTER_TIER1_ALLOCATE_CLASSES, sizeof(int32_t), _Alignof(int32_t)) : 0;
+    for (uint32_t b = 0; deltas != 0 && b < input->block_count; b += 1)
+    {
+        const uint32_t d = headers[b];
+        const uint32_t j = d != BUSTER_TIER1_CFG_NONE ? entries[d] : BUSTER_TIER1_CFG_NONE;
+        const uint32_t e = j != BUSTER_TIER1_CFG_NONE ? input->predecessors[input->predecessor_offsets[d] + j] : BUSTER_TIER1_CFG_NONE;
+        bool fits = e != BUSTER_TIER1_CFG_NONE && e < b;
+        const uint32_t loop_start = fits ? input->block_starts[b] : 0;
+        const uint32_t loop_end = fits ? input->block_starts[d + 1] : 0;
+        // No fixed range overlaps the loop: no call, whose clobbers are fixed ranges, lies in it.
+        const uint32_t low = loop_start >= longest ? loop_start - longest + 1 : 0;
+        for (uint32_t k = fits ? fixed_offsets[low] : 0; fits && k < fixed_offsets[loop_end]; k += 1)
+        {
+            fits = input->fixed.ends[fixed_sorted[k]] <= loop_start;
+        }
+        // Each block's pressure, from the ranges live into it and those defined in it.
+        for (uint32_t x = b; fits && x <= d; x += 1)
+        {
+            const uint32_t start = input->block_starts[x];
+            const uint32_t end = input->block_starts[x + 1];
+            const uint32_t length = end - start;
+            memset(deltas, 0, ((uint64_t)widest + 1) * BUSTER_TIER1_ALLOCATE_CLASSES * sizeof(int32_t));
+            for (uint32_t pass = 0; pass < 2; pass += 1)
+            {
+                const uint32_t first = pass == 0 ? live->in_offsets[x] : defined_offsets[x];
+                const uint32_t last = pass == 0 ? live->in_offsets[x + 1] : defined_offsets[x + 1];
+                for (uint32_t k = first; k < last; k += 1)
+                {
+                    const uint32_t v = pass == 0 ? live->in_values[k] : defined[k];
+                    const uint32_t at = pass == 0 ? start : input->definitions[v];
+                    const uint32_t piece = offsets[v] != offsets[v + 1] ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], at) : BUSTER_TIER1_CFG_NONE;
+                    if (piece != BUSTER_TIER1_CFG_NONE)
+                    {
+                        const uint32_t from = (pieces->starts[piece] > start ? pieces->starts[piece] : start) - start;
+                        const uint32_t to = (pieces->ends[piece] < end ? pieces->ends[piece] : end) - start;
+                        deltas[(uint64_t)pieces->classes[piece] * (widest + 1) + from] += 1;
+                        deltas[(uint64_t)pieces->classes[piece] * (widest + 1) + to] -= 1;
+                    }
+                }
+            }
+            for (uint32_t c = 0; fits && c < BUSTER_TIER1_ALLOCATE_CLASSES; c += 1)
+            {
+                int32_t pressure = 0;
+                const int32_t room = (int32_t)__builtin_popcount(input->room_registers[c]);
+                for (uint32_t q = 0; fits && q < length; q += 1)
+                {
+                    pressure += deltas[(uint64_t)c * (widest + 1) + q];
+                    fits = pressure <= room;
+                }
+            }
+        }
+        const uint32_t exit = fits ? input->block_starts[e + 1] - 1 : 0;
+        for (uint32_t k = fits ? live->in_offsets[b] : 0; fits && k < live->in_offsets[b + 1]; k += 1)
+        {
+            const uint32_t v = live->in_values[k];
+            const uint32_t i = offsets[v] != offsets[v + 1] ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], loop_start) : BUSTER_TIER1_CFG_NONE;
+            const bool open = i != BUSTER_TIER1_CFG_NONE && pieces->starts[i] == loop_start && pieces->hint_intervals[i] == BUSTER_TIER1_CFG_NONE && pieces->hints[i] == v && input->definitions[v] < loop_start;
+            bool read = false;
+            for (uint32_t u = input->use_offsets[v]; open && !read && u < input->use_offsets[v + 1]; u += 1)
+            {
+                read = input->use_positions[u] >= loop_start && input->use_positions[u] < loop_end;
+            }
+            const uint32_t place = read ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], exit) : BUSTER_TIER1_CFG_NONE;
+            if (place != BUSTER_TIER1_CFG_NONE && pieces->classes[place] == pieces->classes[i])
+            {
+                const bool ends = pieces->ends[place] == exit + 1;
+                pieces->hint_intervals[i] = ends ? place | BUSTER_TIER1_ALLOCATE_HINT_EXIT : place;
+            }
+        }
+    }
+    arena_pop_to(scratch, mark);
+}
 
 // One group's seeds, the dense ids [first, last): with `set`, each definition's bit in its home's def row, each
 // ordinary use in another block, and each phi occurrence passed from a block other than the operand's home, in the
@@ -2827,7 +2948,8 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         uint32_t* anchors = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         uint32_t* chosen = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         uint32_t* entries = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
-        ready = ready && anchors != 0 && chosen != 0 && entries != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, entries);
+        uint32_t* headers = ready ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+        ready = ready && anchors != 0 && chosen != 0 && entries != 0 && headers != 0 && tier1_cfg_anchors(input, output, scratch, anchors, chosen, entries, headers);
         // Each phi's hint: its operand from its block's chosen predecessor, or else from its first predecessor.
         uint32_t* phi_hints = ready ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         ready = ready && phi_hints != 0;
@@ -3251,6 +3373,7 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 tier1_cfg_operand_targets(input, phi_hints, ups, phis, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_ties(input, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_body_hints(input, entries, candidate.value_interval_offsets, &pieces);
+                tier1_cfg_loop_entries(input, entries, headers, &live, defined_offsets, defined, fixed_offsets, fixed_sorted, longest, candidate.value_interval_offsets, scratch, &pieces);
                 argument_hints = register_hints;
                 candidate.block_starts = input->block_starts;
                 candidate.block_count = input->block_count;
@@ -3307,6 +3430,36 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         }
         ready = ready && (argument_hints == 0 || tier1_cfg_argument_avoidance(input, &pieces, argument_hints, candidate.intervals.count, scratch, crossed));
         candidate.intervals.avoided_registers = crossed;
+        // Only a general range that starts in a loop, a block a backward edge in layout spans, takes a looped_general
+        // register (#3479): its allowed registers keep them only there, where it has any other.
+        uint32_t* looped = ready && input->looped_general != 0 ? arena_push_array(scratch, (uint64_t)blocks + 2, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+        if (looped != 0)
+        {
+            memset(looped, 0, ((uint64_t)blocks + 2) * sizeof(uint32_t));
+            for (uint32_t b = 0; b < blocks; b += 1)
+            {
+                for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+                {
+                    if (input->successors[e] <= b)
+                    {
+                        looped[input->successors[e]] += 1;
+                        looped[b + 1] -= 1;
+                    }
+                }
+            }
+            uint32_t depth = 0;
+            for (uint32_t b = 0; b <= blocks; b += 1)
+            {
+                depth += looped[b];
+                looped[b] = depth != 0 && b < blocks;
+            }
+            for (uint32_t i = 0; i < candidate.intervals.count; i += 1)
+            {
+                const uint32_t kept = pieces.allowed[i] & ~input->looped_general;
+                const bool outside = pieces.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && looped[tier1_cfg_block_of(input, pieces.starts[i])] == 0;
+                pieces.allowed[i] = outside && kept != 0 ? kept : pieces.allowed[i];
+            }
+        }
         if (ready)
         {
             tier1_cfg_definition_hints(input, phis, candidate.value_interval_offsets, argument_hints, &pieces);
