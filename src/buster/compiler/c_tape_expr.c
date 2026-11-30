@@ -388,7 +388,7 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         {
             tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
         }
-        tape_cc_store(cc, place, value);
+        tape_cc_store_classes(cc, place, value, to, from);
         if (constant)
         {
             // The assignment's value is the constant, as the object's type holds it: no reading back.

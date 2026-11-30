@@ -1547,12 +1547,11 @@ static void tape_cc_zero(TapeCC* cc, const TapeValue* target, uint32_t size)
 }
 
 // The object at `target` takes `value`, converted to its type. The value is consumed (its registers released);
-// the target keeps its own.
-static void tape_cc_store(TapeCC* cc, TapeValue* target, TapeValue* value)
+// the target keeps its own. `to` and `from_class` are the target's and the value's classes, which a caller that has them
+// gives (tape_cc_assign); tape_cc_store finds them.
+static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t to, uint32_t from_class)
 {
     const uint32_t to_type = target->type;
-    const uint32_t to = tape_cc_class(cc, to_type);
-    const uint32_t from_class = tape_cc_class(cc, value->type);
     const uint32_t target_kind = target->kind;
     const uint32_t value_kind = value->kind;
     // The plain store, two of three of sqlite3.c's 21,146: an object in the frame, or through a register alone, of a
@@ -1711,6 +1710,11 @@ static void tape_cc_store(TapeCC* cc, TapeValue* target, TapeValue* value)
             tape_cc_bail(cc, "an assignment to an object of a type the path doesn't store");
         }
     }
+}
+
+static inline void tape_cc_store(TapeCC* cc, TapeValue* target, TapeValue* value)
+{
+    tape_cc_store_classes(cc, target, value, tape_cc_class(cc, target->type), tape_cc_class(cc, value->type));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
