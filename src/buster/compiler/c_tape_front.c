@@ -2962,7 +2962,9 @@ static void front_define(TapeFront* F)
         }
         F->body_kinds[body + count] = tok.kind;
         F->body_flags[body + count] = tok.flags & BUSTER_FRONT_TOK_SPACE;
-        F->body_data[body + count] = tok.data;
+        // A parenthesis a macro's body writes says so in its data, which a parenthesis in the text has as 0: clang
+        // keeps quiet of an == such a parenthesis encloses as a condition (-Wparentheses-equality, #3820).
+        F->body_data[body + count] = tok.kind == TAPE_LPAREN ? 1u : tok.data;
         F->body_spell[body + count] = tok.spell;
         count += 1;
     }
@@ -5603,11 +5605,6 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
              (strcmp(tape_ident_text(idents, sink->data[2]), "on") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "off") == 0))
     {
         // Optimization is not this path's.
-    }
-    else if (strcmp(first, "STDC") == 0 && strcmp(second, "FP_CONTRACT") == 0 && n == 3 && front_kind_is_name(sink->kinds[2]) &&
-             (strcmp(tape_ident_text(idents, sink->data[2]), "ON") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "OFF") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "DEFAULT") == 0))
-    {
-        // Contraction is allowed or not: a generator that never contracts obeys each.
     }
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {

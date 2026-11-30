@@ -16098,6 +16098,18 @@ static uint32_t check_driver_direct_feature(void* context, uint32_t query, const
         }
         result = info != NULL && pure && pp_library_builtin(options, name, length);
     }
+    else if (query == C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS)
+    {
+        // The tape path's (#3820): const or pure, and noreturn ('r'), of a library builtin of the unit.
+        const BuiltinIntrinsicInfo* info = builtin_intrinsic_lookup((const char*)name, length);
+        uint32_t marks = 0;
+        for (uint32_t i = 0; info != NULL && i < info->attributes_length; i += 1)
+        {
+            marks |= info->attributes[i] == 'c' || info->attributes[i] == 'U' ? BUSTER_C_DIRECT_LIBRARY_PURE : 0u;
+            marks |= info->attributes[i] == 'r' ? BUSTER_C_DIRECT_LIBRARY_NORETURN : 0u;
+        }
+        result = info != NULL && marks != 0 && pp_library_builtin(options, name, length) ? marks : 0u;
+    }
     else if (query < BUSTER_ARRAY_LENGTH(builtins))
     {
         const PPBuiltin builtin = builtins[query];

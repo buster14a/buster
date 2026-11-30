@@ -320,6 +320,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a for statement inside a statement expression",
         .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
     },
+    {
+        .name = "an assignment in sizeof's operand (-Wunevaluated-expression)",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(x = 1);\n}\n",
+    },
+    {
+        .name = "an increment in a statement expression in __alignof__'s operand (-Wunevaluated-expression)",
+        .source = "long run(long x)\n{\n    return x + (long)__alignof__(({ x++; 1; }));\n}\n",
+    },
+    {
+        .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
+        .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.
