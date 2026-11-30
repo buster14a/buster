@@ -454,9 +454,8 @@ static void check_test_driver_multiversion_visibility(CheckTest* test, const cha
 // defining declaration (its body's, its initialized declaration's, else its last tentative definition's), as clang hides
 // it, apart from the attributes' and pragmas' first-wins visibility: a variable's declaration without a storage class is
 // hidden after any earlier __private_extern__ one, a block's too, but a function's isn't and an extern one isn't. Hidden
-// wins over a default or protected attribute or pragma, and over -fvisibility=. The controls keep main's rule: a single
-// __private_extern__ declaration, and the symbols the unit only references, which are hidden where any declaration says
-// __private_extern__ and clang agrees (each reached through data's addresses, or a call). Each symbol's visibility and
+// wins over a default or protected attribute or pragma, and over -fvisibility=. Undefined symbols take the
+// declaration of their first emitted reference, through live code or data, including deferred definitions. Each symbol's visibility and
 // binding must be clang's (the table, from clang 23's objects), and each option's object at both tiers, alone, with
 // -fvisibility=protected and with -fPIC (whose relocations show which symbols are reached directly), must list clang's
 // symbols and accesses; -fsyntax-only must print clang's diagnostics.
@@ -518,7 +517,44 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
         "int private_extern_uses(void)\n"
         "{\n"
         "    return pe_object + pe_then_inline() + external_pe_function() + declaration_then_pe() + pe_thread_local + tentative_under_protected;\n"
-        "}\n";
+        "}\n"
+        "__private_extern__ int object_private_then_plain; extern int object_private_then_plain;\n"
+        "__private_extern__ int function_private_then_plain(void); extern int function_private_then_plain(void);\n"
+        "int after_plain(void) { return object_private_then_plain + function_private_then_plain(); }\n"
+        "extern int object_first_plain; extern int function_first_plain(void);\n"
+        "int before_private(void) { return object_first_plain + function_first_plain(); }\n"
+        "__private_extern__ int object_first_plain; __private_extern__ int function_first_plain(void);\n"
+        "int after_private(void) { return object_first_plain + function_first_plain(); }\n"
+        "__private_extern__ int object_first_private; __private_extern__ int function_first_private(void);\n"
+        "int before_plain(void) { return object_first_private + function_first_private(); }\n"
+        "extern int object_first_private; extern int function_first_private(void);\n"
+        "int after_first_private(void) { return object_first_private + function_first_private(); }\n"
+        "__private_extern__ int earlier_dead;\n"
+        "int dead_reference(void) { if (0) return earlier_dead; return 0; }\n"
+        "typedef __typeof__(earlier_dead) UnusedType;\n"
+        "extern int earlier_dead; int latest_live(void) { return earlier_dead; }\n"
+        "extern int deferred_first;\n"
+        "static int read_plain(void) { return deferred_first; }\n"
+        "__private_extern__ int deferred_first;\n"
+        "static int read_private(void) { return deferred_first; }\n"
+        "int deferred_schedule(void) { int first = read_plain(); return first + read_private(); }\n"
+        "__private_extern__ int first_from_data; int *early_address = &first_from_data;\n"
+        "extern int first_from_data; int later_value(void) { return first_from_data; }\n"
+        "extern int latest_for_static_data; static int *late_address = &latest_for_static_data;\n"
+        "__private_extern__ int latest_for_static_data; int late_value(void) { return *late_address; }\n"
+        "__private_extern__ int data_before_code;\n"
+        "int data_first(void) { static int *p = &data_before_code; int n = data_before_code; extern int data_before_code; return *p + n; }\n"
+        "__private_extern__ int code_before_data;\n"
+        "int code_first(void) { int n = code_before_data; static int *p = &code_before_data; extern int code_before_data; return *p + n; }\n"
+        "__private_extern__ _Thread_local int hidden_external_tls;\n"
+        "__private_extern__ _Thread_local int default_external_tls; extern _Thread_local int default_external_tls;\n"
+        "int tls_references(void) { return hidden_external_tls + default_external_tls; }\n"
+        "__private_extern__ int weak_private __attribute__((weak));\n"
+        "__private_extern__ int weak_plain __attribute__((weak)); extern int weak_plain;\n"
+        "void *weak_hidden_address(void) { return &weak_private; }\n"
+        "void *weak_default_address(void) { return &weak_plain; }\n"
+        "extern int ordinary_object; extern int ordinary_function(void);\n"
+        "int ordinary_references(void) { return ordinary_object + ordinary_function(); }\n";
     static const struct
     {
         const char* name;
@@ -566,6 +602,24 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
         { "tentative_then_pe_initialized_under_protected", STV_HIDDEN, STB_GLOBAL },
         { "pe_external_under_default", STV_HIDDEN, STB_GLOBAL },
         { "pe_then_pushed_definition", STV_HIDDEN, STB_GLOBAL },
+        { "object_private_then_plain", STV_DEFAULT, STB_GLOBAL },
+        { "function_private_then_plain", STV_DEFAULT, STB_GLOBAL },
+        { "object_first_plain", STV_DEFAULT, STB_GLOBAL },
+        { "function_first_plain", STV_DEFAULT, STB_GLOBAL },
+        { "object_first_private", STV_HIDDEN, STB_GLOBAL },
+        { "function_first_private", STV_HIDDEN, STB_GLOBAL },
+        { "earlier_dead", STV_DEFAULT, STB_GLOBAL },
+        { "deferred_first", STV_DEFAULT, STB_GLOBAL },
+        { "first_from_data", STV_HIDDEN, STB_GLOBAL },
+        { "latest_for_static_data", STV_HIDDEN, STB_GLOBAL },
+        { "data_before_code", STV_DEFAULT, STB_GLOBAL },
+        { "code_before_data", STV_HIDDEN, STB_GLOBAL },
+        { "hidden_external_tls", STV_HIDDEN, STB_GLOBAL },
+        { "default_external_tls", STV_DEFAULT, STB_GLOBAL },
+        { "weak_private", STV_HIDDEN, STB_WEAK },
+        { "weak_plain", STV_DEFAULT, STB_WEAK },
+        { "ordinary_object", STV_DEFAULT, STB_GLOBAL },
+        { "ordinary_function", STV_DEFAULT, STB_GLOBAL },
     };
     static const char* const options[] = {
         NULL,
@@ -587,25 +641,26 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
     {
         const bool relocations = o == 2;
         const char* option = options[o] != NULL ? options[o] : "alone";
-        char* diagnostics = NULL;
-        char* oracle[] = { (char*)clang, "-std=gnu17", "-O0", "-c", path, "-o", reference, (char*)options[o], NULL };
+        char* reference_diagnostics = NULL;
+        char* oracle[] = { (char*)clang, "-std=gnu17", "-O0", "-c", "-fno-caret-diagnostics", path, "-o", reference, (char*)options[o], NULL };
         unlink(reference);
-        const bool compiled = check_test_driver_spawn(oracle, &diagnostics) == 0 &&
+        const bool compiled = check_test_driver_spawn(oracle, &reference_diagnostics) == 0 && reference_diagnostics != NULL &&
                               check_test_visibility_listing(reference, relocations, expected, BUSTER_CHECK_VISIBILITY_LISTING);
-        free(diagnostics);
         snprintf(label, sizeof(label), "private extern visibility: clang's object %s is read", option);
         check_test_expect(test, compiled, label);
         for (uint32_t tier = 0; compiled && tier < 2; tier += 1)
         {
-            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", path, "-o", object, tier != 0 ? "--tier1" : (char*)options[o],
+            char* arguments[] = { (char*)executable, "-std=gnu17", "-c", "-fno-caret-diagnostics", path, "-o", object, tier != 0 ? "--tier1" : (char*)options[o],
                                   tier != 0 ? (char*)options[o] : NULL, NULL };
-            diagnostics = NULL;
+            char* diagnostics = NULL;
             unlink(object);
             const bool built = check_test_driver_spawn(arguments, &diagnostics) == 0 &&
                                check_test_visibility_listing(object, relocations, actual, BUSTER_CHECK_VISIBILITY_LISTING);
             const bool same = built && strcmp(expected, actual) == 0;
             snprintf(label, sizeof(label), "private extern visibility: %s at Tier %u lists clang's symbols%s", option, tier, relocations ? " and accesses" : "");
             check_test_expect(test, same, label);
+            check_test_expect(test, diagnostics != NULL && strcmp(reference_diagnostics, diagnostics) == 0,
+                              "private extern visibility: object compilation diagnostics match clang");
             if (!same)
             {
                 printf("%s\nclang's:\n%s\nbuster's:\n%s\n%s", label, expected, built ? actual : "(none)", diagnostics != NULL ? diagnostics : "");
@@ -622,6 +677,7 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
                 check_test_expect(test, found && theirs == frozen && ours == frozen, label);
             }
         }
+        free(reference_diagnostics);
     }
     // -fsyntax-only: the same -Wprivate-extern warnings and notes.
     char* oracle_text = NULL;
@@ -638,6 +694,28 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
     }
     free(oracle_text);
     free(our_text);
+    static const char data_only[] =
+        "__private_extern__ int plain; extern int plain; int *plain_address = &plain;\n"
+        "#pragma GCC visibility push(protected)\n"
+        "__private_extern__ int protected;\n"
+        "#pragma GCC visibility pop\n"
+        "extern int protected; int *protected_address = &protected;\n"
+        "__private_extern__ int hidden __attribute__((visibility(\"default\"))); int *hidden_address = &hidden;\n";
+    const bool data_written = parse_test_write(path, data_only, sizeof(data_only) - 1);
+    char* oracle_data = NULL;
+    char* our_data = NULL;
+    char* clang_data[] = { (char*)clang, "-std=gnu23", "-c", "-fPIC", "-fno-caret-diagnostics", path, "-o", reference, NULL };
+    char* buster_data[] = { (char*)executable, "-std=gnu23", "-c", "-fPIC", "-fno-caret-diagnostics", path, "-o", object, NULL };
+    unlink(reference);
+    unlink(object);
+    const bool data_match = data_written && expected != NULL && actual != NULL &&
+                            check_test_driver_spawn(clang_data, &oracle_data) == 0 && check_test_driver_spawn(buster_data, &our_data) == 0 &&
+                            oracle_data != NULL && our_data != NULL && strcmp(oracle_data, our_data) == 0 &&
+                            check_test_visibility_listing(reference, true, expected, BUSTER_CHECK_VISIBILITY_LISTING) &&
+                            check_test_visibility_listing(object, true, actual, BUSTER_CHECK_VISIBILITY_LISTING) && strcmp(expected, actual) == 0;
+    check_test_expect(test, data_match, "private extern visibility: a data-only unit matches clang's diagnostics, visibility and accesses");
+    free(oracle_data);
+    free(our_data);
     free(expected);
     free(actual);
     unlink(path);

@@ -1016,6 +1016,10 @@ struct CheckInputWindowSummary
 // The declaration that defines the object (its body's, its initialized one's, else its last tentative definition's) is
 // hidden by __private_extern__.
 #define BUSTER_CHECK_PRIVATE_HIDDEN 0x20u
+// At declaration token plus one, whether that declaration itself spells __private_extern__.
+#define BUSTER_CHECK_PRIVATE_DECL 0x40u
+// A program's private reference visibility also records whether the undefined symbol is weak.
+#define BUSTER_CHECK_PRIVATE_REFERENCE_WEAK 0x80u
 
 struct CheckInput
 {
@@ -1039,8 +1043,8 @@ struct CheckInput
     uint8_t* ms_struct;
     uint8_t* object_visibility;
     // Per object, as object_visibility, made by the unit's first __private_extern__ declaration (#1447): the
-    // BUSTER_CHECK_PRIVATE_* state that decides the visibility of a definition whose declarations disagree about it
-    // (check_input_visibility_private).
+    // BUSTER_CHECK_PRIVATE_* state for definitions and the declaration named by each undefined reference
+    // (check_input_visibility_private). The declaration bit uses its token plus one.
     uint8_t* private_visibility;
     bool visibility_error;
     // Only a rejected loop-hint statement retains this cold diagnostic, with its completion and spelling apart.
