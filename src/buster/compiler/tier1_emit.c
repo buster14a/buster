@@ -408,6 +408,12 @@ struct Tier1EmitResult
     // tier1_emit_cfg_carry): their rows hold their owners, and the registers may not. The code certificate then takes
     // the row alone as such a value's entry place.
     uint32_t* entry_owed;
+    // The CFG consumer's calls' definition phases, in order, then each general register's fixed registers' sequences'
+    // (tier1_emit_save_positions, by tier1_emit_cfg_saves, on the output arena): the first save_call_count, then register
+    // r's from save_offsets[r] to save_offsets[r + 1]. Null where the function has neither.
+    uint32_t* save_positions;
+    uint32_t save_call_count;
+    uint32_t save_offsets[17];
     // Under certify, each block's values whose slots hold them at its start besides the places their intervals put them
     // in (#2870): block b's are entry_slots[entry_slot_offsets[b] .. entry_slot_offsets[b + 1]), the values (the CFG
     // problem's) whose slot stamps a run of blocks carries into b (tier1_emit_phase), or that the allocation's current

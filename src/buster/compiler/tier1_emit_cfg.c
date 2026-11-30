@@ -1226,7 +1226,7 @@ static uint32_t tier1_emit_cfg_asm_masks(const Tier1SelectPlan* plan, uint32_t n
 // fragment's first at or past its start, by halving. And the opmask registers whose masks a machine row of opmask
 // registers (#141, tier1_emit_cfg_row) may borrow where too few are free: those whose fragments cover such a row's
 // definition phase, the masks' alone (a row borrows no other class's), in a list of their own.
-static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* scratch, Tier1EmitResult* emitted)
+static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* output, Arena* scratch, Tier1EmitResult* emitted)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgAllocation* cfg = &emitted->cfg;
@@ -1235,8 +1235,12 @@ static Tier1EmitError tier1_emit_cfg_saves(const Tier1SelectPlan* plan, Arena* s
     const uint32_t count = function->instruction_count;
     const uint32_t columns = emitted->prepared.call_save_columns;
     const uint64_t mark = scratch->length;
+    // The positions stay on the output arena for the rows carried along edges (#2610, tier1_emit_cfg_carry).
     Tier1EmitSavePositions saves;
-    bool ok = tier1_emit_save_positions(plan, columns, base, emitted->prepared.call_count, emitted->fixed_count, scratch, &saves);
+    bool ok = tier1_emit_save_positions(plan, columns, base, emitted->prepared.call_count, emitted->fixed_count, output, &saves);
+    emitted->save_positions = ok ? saves.positions : 0;
+    emitted->save_call_count = ok ? saves.call_count : 0;
+    memcpy(emitted->save_offsets, saves.offsets, sizeof(emitted->save_offsets));
     const uint32_t* calls = saves.positions;
     const uint32_t call_count = saves.call_count;
     uint32_t row_count = 0;
@@ -4035,41 +4039,159 @@ static void tier1_emit_cfg_x87_transfers(const Tier1SelectPlan* plan, Tier1EmitR
     arena_pop_to(scratch, mark);
 }
 
-// Call-save rows and owed loads carried along edges (#2610): for the values defined in a caller-saved register live
-// across blocks, at most BUSTER_TIER1_EMIT_CFG_CARRIED of them (a parameter in its incoming register, chiefly), the
-// blocks whose entry finds the value's row holding it on every path (`row_bits`), and of those, where the block holds the
-// value in its register throughout, the ones where no path has loaded it back since a call stored it (`owed_bits`), each
-// a bit per value. Each block's last node then loads back only the owed values some successor needs in their registers,
-// rather than every one (tier1_emit_cfg_records), and a block's call needn't store a value its row holds, wherever the
-// store happened: yy_reduce's yypParser and yyruleno, stored at a case's first call, were loaded after every call and
-// stored again past each join, and sqlite3VdbeExec's p, stored by its handlers' calls around the interpreter's loop
-// (#2610's record). A forward problem over the reachable blocks: a register's row changes only where a call stores a
-// value that lives past it in that register (the last such call of a block names the row's value at its end) and where
-// a fixed registers' sequence takes the register (which forgets its row); a call owes a value's load in a block that
-// holds the value in its register, and a use after the block's last call, any fixed registers' sequence (which loads
-// every owed value back), an edge's move from or into the register, and the value passed to a successor's phi load it
-// back. A block's entry is the meet of its predecessors' exits; an exit leaves a load owed only where every successor
-// the value is live into takes it owed (`exits`), the last node taking the others back. Every block's state starts as
-// everything and is solved again until none changes, in at most BUSTER_TIER1_EMIT_CFG_CARRY_PASSES passes, past which
-// nothing is carried. `live` has each block's carried values live into it, and `lanes` and `nodes` each value's
-// register and node.
-#define BUSTER_TIER1_EMIT_CFG_CARRIED 64
-#define BUSTER_TIER1_EMIT_CFG_CARRY_PASSES 32
+// Call-save rows and owed loads carried along edges (#2610): for the parameters that live across blocks in their
+// caller-saved incoming registers, at most BUSTER_TIER1_EMIT_CFG_CARRIED of them, the blocks whose entry finds the
+// parameter's row holding it on every path (`rows`), and of those the ones where no path has loaded it back since a call
+// stored it (`owed`), each a bit per parameter. Each block's last node then loads back only the owed values some
+// successor needs in their registers, rather than every one (tier1_emit_cfg_records), and a block's call needn't store a
+// parameter its row holds, wherever the store happened: yy_reduce's yypParser and yyruleno, stored at a case's first
+// call, were loaded after every call and stored again past each join (#2610's record). The preference keeps other values
+// that cross calls in callee-saved registers; a parameter keeps its incoming one (tier1_emit_cfg_preference).
+//
+// A forward problem over the blocks where a parameter is live, each holding it in its register throughout (a block where
+// a fragment of another place overlaps it carries nothing through): a call stores the row and owes the load, a fixed
+// registers' sequence that takes the register after the block's last call forgets the row, and a use after the block's
+// last call, any fixed registers' sequence there (which loads every owed value back), an edge's move from or into the
+// register and the parameter passed to a successor's phi load it back. A block's entry is the meet of its predecessors'
+// exits; an exit leaves a load owed only where every successor the parameter is live into takes it owed (`exits`), the
+// last node taking the others back. Each block starts as everything, and each round sweeps the blocks forward (each
+// block's exits from its successors' entries as they stand, so that a chain of owed loads settles in one sweep), then
+// the exits backward (so that a chain of entries that take none settles in one), until a round changes nothing (at most BUSTER_TIER1_EMIT_CFG_CARRY_ROUNDS, past which nothing is
+// carried). A function where no parameter crosses a call takes none of it. Its cost is a pass over the parameters'
+// intervals, uses and calls, and a few sweeps of a 16-byte record a block.
+#define BUSTER_TIER1_EMIT_CFG_CARRIED 8
+#define BUSTER_TIER1_EMIT_CFG_CARRY_ROUNDS 16
+
+typedef struct Tier1EmitCfgCarryBlock Tier1EmitCfgCarryBlock;
+struct Tier1EmitCfgCarryBlock
+{
+    // The parameters live into the block, those whose register a fragment of another place overlaps there, those read
+    // past its last call (a use, an edge's move, a successor's phi), and the ones whose register a fixed registers'
+    // sequence takes past it.
+    uint8_t live;
+    uint8_t dirty;
+    uint8_t late;
+    uint8_t forgot;
+    // Whether the block calls, and whether a fixed registers' sequence follows its last call (or it has one and no call).
+    uint8_t calls;
+    uint8_t fixed;
+    // The problem's state: the rows and owed loads at entry and at the end, and the owed loads the end leaves.
+    uint8_t in_rows;
+    uint8_t in_owed;
+    uint8_t out_rows;
+    uint8_t out_owed;
+    uint8_t exits;
+    uint8_t home;
+    uint8_t queued;
+    uint8_t padding[3];
+    uint32_t last_call;
+};
 
 typedef struct Tier1EmitCfgCarry Tier1EmitCfgCarry;
 struct Tier1EmitCfgCarry
 {
-    uint64_t* row_bits;
-    uint64_t* owed_bits;
-    uint64_t* live;
-    uint64_t* exits;
-    uint8_t* reached;
+    const Tier1EmitCfgCarryBlock* blocks;
     uint32_t nodes[BUSTER_TIER1_EMIT_CFG_CARRIED];
+    uint32_t values[BUSTER_TIER1_EMIT_CFG_CARRIED];
     uint8_t lanes[BUSTER_TIER1_EMIT_CFG_CARRIED];
     uint32_t count;
 };
 
-static bool tier1_emit_cfg_carry(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, const uint32_t* entry_offsets, const uint32_t* entries, uint32_t base, Arena* scratch, Tier1EmitCfgCarry* carry)
+// The blocks' edges for the problem's steps, in locals: the build doesn't assume that a store into a block's state leaves
+// the input's columns alone (-fno-strict-aliasing).
+typedef struct Tier1EmitCfgCarryEdges Tier1EmitCfgCarryEdges;
+struct Tier1EmitCfgCarryEdges
+{
+    const uint32_t* predecessor_offsets;
+    const uint32_t* predecessors;
+    const uint32_t* successor_offsets;
+    const uint32_t* successors;
+};
+
+// One block's exits: its owed loads at its end that every successor the parameter is live into takes owed. Whether they
+// changed.
+static bool tier1_emit_cfg_carry_exits(Tier1EmitCfgCarryEdges edges, Tier1EmitCfgCarryBlock* states, uint32_t b)
+{
+    const uint32_t first = edges.successor_offsets[b];
+    const uint32_t past = edges.successor_offsets[b + 1];
+    const uint32_t old = states[b].exits;
+    uint32_t exits = (uint32_t)(states[b].live | states[b].home) != 0 ? states[b].out_owed : 0;
+    for (uint32_t e = first; exits != 0 && e < past; e += 1)
+    {
+        const uint32_t s = edges.successors[e];
+        exits &= (uint32_t)states[s].in_owed | ~(uint32_t)states[s].live;
+    }
+    states[b].exits = (uint8_t)exits;
+    return exits != old;
+}
+
+// One block's step: its entry from its predecessors' ends, its end from its entry, and its exits from its successors'
+// entries as they stand. Whether its end or its exits changed (`end`), and whether its entry's owed loads did (`entry`).
+static void tier1_emit_cfg_carry_step(Tier1EmitCfgCarryEdges edges, Tier1EmitCfgCarryBlock* states, uint32_t b, bool* end, bool* entry)
+{
+    const uint32_t first = edges.predecessor_offsets[b];
+    const uint32_t past = edges.predecessor_offsets[b + 1];
+    uint32_t rows = first < past ? 0xffu : 0;
+    uint32_t owed = first < past ? 0xffu : 0;
+    for (uint32_t p = first; p < past; p += 1)
+    {
+        const uint32_t from = edges.predecessors[p];
+        rows &= states[from].out_rows;
+        owed &= states[from].exits;
+    }
+    const Tier1EmitCfgCarryBlock state = states[b];
+    rows &= (uint32_t)(state.live & ~state.dirty);
+    owed &= rows;
+    // A clean block's call stores the rows and owes the loads, unless a later sequence forgets or takes them back, or a
+    // later read; without a call, a clean block passes them through but where a sequence or a read ends them.
+    const uint32_t clean = (uint32_t)(state.live | state.home) & ~(uint32_t)state.dirty;
+    const uint32_t through = clean & ~(uint32_t)state.home;
+    const uint32_t out_rows = state.calls != 0 ? clean & ~(uint32_t)state.forgot : rows & through & ~(uint32_t)state.forgot;
+    const uint32_t kept = state.fixed != 0 ? 0 : ~(uint32_t)state.late;
+    const uint32_t out_owed = (state.calls != 0 ? clean : owed & through) & kept & out_rows;
+    states[b].in_rows = (uint8_t)rows;
+    states[b].in_owed = (uint8_t)owed;
+    states[b].out_rows = (uint8_t)out_rows;
+    states[b].out_owed = (uint8_t)out_owed;
+    *end = (out_rows != state.out_rows) | tier1_emit_cfg_carry_exits(edges, states, b);
+    *entry = owed != state.in_owed;
+}
+
+// A block on the worklist that is the problem's to visit, unless it is there already, or carries no parameter.
+static uint32_t tier1_emit_cfg_carry_queue(Tier1EmitCfgCarryBlock* states, uint32_t b, uint32_t* work, uint32_t pending)
+{
+    const bool queued = states[b].queued == 0 && (states[b].live | states[b].home) != 0;
+    states[b].queued = queued ? 1 : states[b].queued;
+    work[pending] = b;
+    return pending + (queued ? 1u : 0u);
+}
+
+// A block's visit off the worklist (tier1_emit_cfg_carry_step), and the blocks whose inputs it changed onto it: its
+// successors where its end or exits changed, and where its entry's owed loads changed, its predecessors' exits again,
+// and their successors where those changed. The worklist's new length.
+static uint32_t tier1_emit_cfg_carry_visit(Tier1EmitCfgCarryEdges edges, Tier1EmitCfgCarryBlock* states, uint32_t b, uint32_t* work, uint32_t pending)
+{
+    bool end = false;
+    bool entry = false;
+    states[b].queued = 0;
+    tier1_emit_cfg_carry_step(edges, states, b, &end, &entry);
+    for (uint32_t e = edges.successor_offsets[b]; end && e < edges.successor_offsets[b + 1]; e += 1)
+    {
+        pending = tier1_emit_cfg_carry_queue(states, edges.successors[e], work, pending);
+    }
+    for (uint32_t p = edges.predecessor_offsets[b]; entry && p < edges.predecessor_offsets[b + 1]; p += 1)
+    {
+        const uint32_t from = edges.predecessors[p];
+        const bool changed = (states[from].live | states[from].home) != 0 && tier1_emit_cfg_carry_exits(edges, states, from);
+        for (uint32_t e = edges.successor_offsets[from]; changed && e < edges.successor_offsets[from + 1]; e += 1)
+        {
+            pending = tier1_emit_cfg_carry_queue(states, edges.successors[e], work, pending);
+        }
+    }
+    return pending;
+}
+
+static bool tier1_emit_cfg_carry(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* scratch, Tier1EmitCfgCarry* carry)
 {
     const IrFunction* function = plan->function;
     const Tier1CfgInput* input = &emitted->cfg_input;
@@ -4077,266 +4199,192 @@ static bool tier1_emit_cfg_carry(const Tier1SelectPlan* plan, const Tier1EmitRes
     const Tier1Allocation* allocation = &cfg->allocation;
     const uint32_t blocks = input->block_count;
     const uint32_t lanes = emitted->prepared.call_save_mask & ~emitted->callee_registers & 0xffffu;
+    const uint32_t* positions = emitted->save_positions;
+    const uint32_t calls = emitted->save_call_count;
     memset(carry, 0, sizeof(*carry));
     bool ok = true;
-    const bool tried = lanes != 0 && emitted->prepared.call_count != 0 && blocks > 1 && cfg->split_count == 0;
-    // Each value's carried index, or UINT8_MAX: a general value, not a phi (a new one each iteration) nor a recipe (whose
-    // definition may be left out, tier1_emit_cfg_dead_definition, owning no register), defined in a register of `lanes`,
-    // which it is carried in, and live past its definition's block.
-    uint8_t* index = tried ? ir_allocate(scratch, (uint64_t)input->value_count + 1, 1, &ok) : 0;
-    uint32_t values[BUSTER_TIER1_EMIT_CFG_CARRIED];
+    // The parameters, the entry block's first nodes: each defined in a register of `lanes`, which it is carried in, live
+    // past its definition's block, and across a call.
+    const uint32_t entry_end = lanes != 0 && calls != 0 && blocks > 1 && cfg->split_count == 0 && function->block_count != 0 ? function->block_offsets[1] : 0;
     uint32_t count = 0;
-    uint32_t carried_lanes = 0;
-    for (uint32_t v = 0; index != 0 && v < input->value_count; v += 1)
+    uint32_t largest = 0;
+    for (uint32_t node = 0; node < entry_end && count < BUSTER_TIER1_EMIT_CFG_CARRIED; node += 1)
     {
-        index[v] = UINT8_MAX;
-        const uint32_t first = cfg->value_interval_offsets[v];
-        const uint32_t past = cfg->value_interval_offsets[v + 1];
-        const bool recomputed = input->rematerializable != 0 && input->rematerializable[v] != 0;
-        const bool general = count < BUSTER_TIER1_EMIT_CFG_CARRIED && input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && first < past && function->op[emitted->value_nodes[v]] != IR_PHI && !recomputed;
-        const uint32_t f = general ? allocation->fragment_offsets[first] : 0;
-        const uint8_t reg = general && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER ? allocation->registers[f] : UINT8_MAX;
+        const uint32_t v = function->op[node] == IR_PARAM ? emitted->node_values[node] : BUSTER_TIER1_CFG_NONE;
+        const bool general = v != BUSTER_TIER1_CFG_NONE && input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR;
+        const uint32_t first = general ? cfg->value_interval_offsets[v] : 0;
+        const uint32_t past = general ? cfg->value_interval_offsets[v + 1] : 0;
+        const uint32_t f = first < past ? allocation->fragment_offsets[first] : 0;
+        const uint8_t reg = first < past && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER ? allocation->registers[f] : UINT8_MAX;
         const uint32_t home = reg < 16 ? tier1_cfg_block_at(input, cfg, input->definitions[v]) : 0;
-        if (reg < 16 && ((lanes >> reg) & 1) != 0 && cfg->intervals.ends[past - 1] > input->block_starts[home + 1])
+        bool crosses = false;
+        for (uint32_t i = first; reg < 16 && ((lanes >> reg) & 1) != 0 && !crosses && i < past; i += 1)
         {
-            index[v] = (uint8_t)count;
-            values[count] = v;
+            const uint32_t c = tier1_emit_first_at(positions, calls, cfg->intervals.starts[i] + 1);
+            crosses = c < calls && positions[c] < cfg->intervals.ends[i];
+        }
+        if (crosses && cfg->intervals.ends[past - 1] > input->block_starts[home + 1])
+        {
             carry->lanes[count] = reg;
-            carry->nodes[count] = emitted->value_nodes[v];
-            carried_lanes |= 1u << reg;
+            carry->nodes[count] = node;
+            carry->values[count] = v;
+            largest = v > largest ? v : largest;
             count += 1;
         }
     }
-    // Per block: the carried values live into it and defined in it, and those that leave their registers in it (a
-    // fragment of another place overlaps it); its last call and last fixed registers' sequence; the registers its edges'
-    // moves read or write; the carried values a use reads after its last call, or a successor's phi takes from it. Per
-    // carried register and block (a row of blocks each): the last call that stores the register's row, and the value it
-    // stores, and the last fixed registers' sequence that takes it.
-    const uint64_t lane_cells = (uint64_t)blocks * 16;
-    uint64_t* live = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* defined = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* dirty = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* late = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* gen_rows = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* pass_rows = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* gen_owed = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* pass_owed = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* out_rows = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* out_owed = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* in_rows = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* in_owed = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint64_t* exits = count != 0 ? ir_allocate(scratch, blocks, 8, &ok) : 0;
-    uint32_t* last_call = count != 0 ? ir_allocate(scratch, blocks, 4, &ok) : 0;
-    uint32_t* last_fixed = count != 0 ? ir_allocate(scratch, blocks, 4, &ok) : 0;
-    uint32_t* touched = count != 0 ? ir_allocate(scratch, blocks, 4, &ok) : 0;
-    uint32_t* stack = count != 0 ? ir_allocate(scratch, blocks, 4, &ok) : 0;
-    uint8_t* reached = count != 0 ? ir_allocate(scratch, blocks, 1, &ok) : 0;
-    uint32_t* store_at = count != 0 ? ir_allocate(scratch, lane_cells, 4, &ok) : 0;
-    uint32_t* store_value = count != 0 ? ir_allocate(scratch, lane_cells, 4, &ok) : 0;
-    uint32_t* lane_fixed = count != 0 ? ir_allocate(scratch, lane_cells, 4, &ok) : 0;
-    Tier1EmitSavePositions saves = { 0 };
-    ok = ok && (count == 0 || tier1_emit_save_positions(plan, emitted->prepared.call_save_columns, base, emitted->prepared.call_count, emitted->fixed_count, scratch, &saves));
-    const bool solving = ok && count != 0;
-    for (uint32_t b = 0; solving && b < blocks; b += 1)
+    Tier1EmitCfgCarryBlock* states = count != 0 ? ir_allocate(scratch, blocks, sizeof(Tier1EmitCfgCarryBlock), &ok) : 0;
+    // Each block's last call: the positions are in order, so the last of a block's is its last.
+    for (uint32_t c = 0; states != 0 && c < calls; c += 1)
     {
-        live[b] = 0;
-        defined[b] = 0;
-        dirty[b] = 0;
-        late[b] = 0;
-        last_call[b] = UINT32_MAX;
-        last_fixed[b] = UINT32_MAX;
-        touched[b] = 0;
-        reached[b] = 0;
-        for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+        Tier1EmitCfgCarryBlock* state = &states[tier1_cfg_block_at(input, cfg, positions[c])];
+        state->calls = 1;
+        state->last_call = positions[c];
+    }
+    // The fixed registers' sequences past each block's last call: one of any register loads every owed value back, one of
+    // a parameter's register forgets its row.
+    for (uint32_t reg = 0; states != 0 && emitted->fixed_count != 0 && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
+    {
+        uint32_t taken = 0;
+        for (uint32_t k = 0; k < count; k += 1)
         {
-            for (uint32_t m = cfg->edge_move_offsets[e]; m < cfg->edge_move_offsets[e + 1]; m += 1)
+            taken |= carry->lanes[k] == reg ? 1u << k : 0;
+        }
+        for (uint32_t s = emitted->save_offsets[reg]; s < emitted->save_offsets[reg + 1]; s += 1)
+        {
+            Tier1EmitCfgCarryBlock* state = &states[tier1_cfg_block_at(input, cfg, positions[s])];
+            const bool after = state->calls == 0 || positions[s] > state->last_call;
+            state->fixed |= after ? 1 : 0;
+            state->forgot |= after ? (uint8_t)taken : 0;
+        }
+    }
+    // Each parameter's blocks: those its intervals carry it into, those a fragment of another place overlaps, the one it is
+    // defined in; and those that read it past their last call.
+    for (uint32_t k = 0; states != 0 && k < count; k += 1)
+    {
+        const uint32_t v = carry->values[k];
+        const uint8_t bit = (uint8_t)(1u << k);
+        states[tier1_cfg_block_at(input, cfg, input->definitions[v])].home |= bit;
+        for (uint32_t i = cfg->value_interval_offsets[v]; i < cfg->value_interval_offsets[v + 1]; i += 1)
+        {
+            const uint32_t start = cfg->intervals.starts[i];
+            const uint32_t end = cfg->intervals.ends[i];
+            uint32_t b = tier1_cfg_block_at(input, cfg, start);
+            states[b].live |= input->block_starts[b] == start && start != input->definitions[v] ? bit : 0;
+            for (b += 1; b < blocks && input->block_starts[b] < end; b += 1)
             {
-                touched[b] |= cfg->move_sources[m] < 16 ? 1u << cfg->move_sources[m] : 0;
-                touched[b] |= cfg->move_destinations[m] < 16 ? 1u << cfg->move_destinations[m] : 0;
+                states[b].live |= bit;
             }
-        }
-        for (uint32_t x = entry_offsets[b]; x < entry_offsets[b + 1]; x += 1)
-        {
-            const uint32_t v = cfg->intervals.values[entries[x]];
-            live[b] |= index[v] != UINT8_MAX && input->definitions[v] != input->block_starts[b] ? 1ull << index[v] : 0;
-        }
-    }
-    for (uint64_t c = 0; solving && c < lane_cells; c += 1)
-    {
-        store_at[c] = UINT32_MAX;
-        store_value[c] = BUSTER_TIER1_CFG_NONE;
-        lane_fixed[c] = UINT32_MAX;
-    }
-    // The blocks reached from the entry: no other takes or gives anything.
-    uint32_t depth = 0;
-    if (solving)
-    {
-        reached[0] = 1;
-        stack[depth++] = 0;
-    }
-    while (depth != 0)
-    {
-        const uint32_t b = stack[--depth];
-        for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
-        {
-            const uint32_t s = input->successors[e];
-            if (reached[s] == 0)
+            for (uint32_t f = allocation->fragment_offsets[i]; f < allocation->fragment_offsets[i + 1]; f += 1)
             {
-                reached[s] = 1;
-                stack[depth++] = s;
-            }
-        }
-    }
-    // The calls' and the fixed registers' sequences' positions are in order: the last of a block's is its last.
-    for (uint32_t c = 0; solving && c < saves.call_count; c += 1)
-    {
-        last_call[tier1_cfg_block_at(input, cfg, saves.positions[c])] = saves.positions[c];
-    }
-    for (uint32_t reg = 0; solving && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
-    {
-        for (uint32_t s = saves.offsets[reg]; s < saves.offsets[reg + 1]; s += 1)
-        {
-            const uint32_t b = tier1_cfg_block_at(input, cfg, saves.positions[s]);
-            last_fixed[b] = last_fixed[b] == UINT32_MAX || saves.positions[s] > last_fixed[b] ? saves.positions[s] : last_fixed[b];
-            lane_fixed[(uint64_t)reg * blocks + b] = ((carried_lanes >> reg) & 1) != 0 ? saves.positions[s] : UINT32_MAX;
-        }
-    }
-    // The rows the calls store: each general fragment in a carried register, at each call whose definition phase it covers
-    // past its start (a call's own result's starts there), as tier1_emit_fragment_saved finds them; and the carried values'
-    // blocks where they are anywhere but their registers.
-    for (uint32_t i = 0; solving && i < cfg->intervals.count; i += 1)
-    {
-        const uint32_t v = cfg->intervals.values[i];
-        const uint32_t k = index[v];
-        for (uint32_t f = allocation->fragment_offsets[i]; cfg->intervals.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && f < allocation->fragment_offsets[i + 1]; f += 1)
-        {
-            const uint8_t reg = allocation->registers[f];
-            const bool registered = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && reg < 16;
-            const uint32_t start = allocation->starts[f];
-            const uint32_t end = allocation->ends[f];
-            for (uint32_t c = registered && ((carried_lanes >> reg) & 1) != 0 ? tier1_emit_first_at(saves.positions, saves.call_count, start + 1) : saves.call_count; c < saves.call_count && saves.positions[c] < end; c += 1)
-            {
-                const uint32_t b = tier1_cfg_block_at(input, cfg, saves.positions[c]);
-                const uint64_t cell = (uint64_t)reg * blocks + b;
-                if (store_at[cell] == UINT32_MAX || saves.positions[c] > store_at[cell])
+                const bool held = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->registers[f] == carry->lanes[k];
+                for (uint32_t d = held ? blocks : tier1_cfg_block_at(input, cfg, allocation->starts[f]); d < blocks && input->block_starts[d] < allocation->ends[f]; d += 1)
                 {
-                    store_at[cell] = saves.positions[c];
-                    store_value[cell] = v;
+                    states[d].dirty |= bit;
                 }
             }
-            const bool held = registered && k != UINT8_MAX && reg == carry->lanes[k];
-            for (uint32_t b = k == UINT8_MAX || held ? blocks : tier1_cfg_block_at(input, cfg, start); b < blocks && input->block_starts[b] < end; b += 1)
-            {
-                dirty[b] |= 1ull << k;
-            }
         }
-    }
-    for (uint32_t k = 0; solving && k < count; k += 1)
-    {
-        const uint32_t v = values[k];
-        defined[tier1_cfg_block_at(input, cfg, input->definitions[v])] |= 1ull << k;
         for (uint32_t u = input->use_offsets[v]; u < input->use_offsets[v + 1]; u += 1)
         {
-            const uint32_t position = input->use_positions[u];
-            const uint32_t b = tier1_cfg_block_at(input, cfg, position);
-            late[b] |= last_call[b] == UINT32_MAX || position > last_call[b] ? 1ull << k : 0;
+            Tier1EmitCfgCarryBlock* state = &states[tier1_cfg_block_at(input, cfg, input->use_positions[u])];
+            state->late |= state->calls == 0 || input->use_positions[u] > state->last_call ? bit : 0;
         }
     }
-    // A carried value a successor's phi takes from a block is read on its edge.
-    for (uint32_t s = 0; solving && s < blocks; s += 1)
+    // A parameter a successor's phi takes from a block is read on its edge. (An edge's move from its register goes to a
+    // successor that has it elsewhere, which is dirty there; one into its register, to a successor it isn't live into.)
+    // Each block starts as everything, and on the worklist.
+    for (uint32_t b = 0; states != 0 && b < blocks; b += 1)
     {
-        for (uint32_t p = input->phi_offsets[s]; p < input->phi_offsets[s + 1]; p += 1)
+        Tier1EmitCfgCarryBlock* state = &states[b];
+        for (uint32_t p = input->phi_offsets[b]; p < input->phi_offsets[b + 1]; p += 1)
         {
-            for (uint32_t j = 0; j < input->predecessor_offsets[s + 1] - input->predecessor_offsets[s]; j += 1)
+            for (uint32_t j = 0; j < input->predecessor_offsets[b + 1] - input->predecessor_offsets[b]; j += 1)
             {
                 const uint32_t operand = input->phi_operands[input->phi_operand_offsets[p] + j];
-                const uint32_t from = input->predecessors[input->predecessor_offsets[s] + j];
-                late[from] |= operand != BUSTER_TIER1_CFG_NONE && index[operand] != UINT8_MAX ? 1ull << index[operand] : 0;
+                for (uint32_t k = 0; operand <= largest && k < count; k += 1)
+                {
+                    states[input->predecessors[input->predecessor_offsets[b] + j]].late |= carry->values[k] == operand ? (uint8_t)(1u << k) : 0;
+                }
             }
         }
+        const uint8_t all = (state->live | state->home) != 0 ? 0xff : 0;
+        state->queued = 0;
+        state->out_rows = all;
+        state->out_owed = all;
+        state->in_owed = all;
+        state->exits = all;
     }
-    for (uint32_t b = 0; solving && b < blocks; b += 1)
+    // A forward sweep, each block's exits from its successors' entries as they stand, sending back to the worklist only
+    // the earlier successors (a loop's header) whose entries took its old end; then the exits again, backward, sending
+    // the successors of those that changed; then the worklist (tier1_emit_cfg_carry_visit). Every value only falls, so it
+    // ends; a function whose visits pass BUSTER_TIER1_EMIT_CFG_CARRY_ROUNDS times its blocks carries nothing.
+    const Tier1EmitCfgCarryEdges edges = {
+        .predecessor_offsets = input->predecessor_offsets,
+        .predecessors = input->predecessors,
+        .successor_offsets = input->successor_offsets,
+        .successors = input->successors,
+    };
+    uint32_t* work = states != 0 ? ir_allocate(scratch, (uint64_t)blocks + 1, 4, &ok) : 0;
+    uint32_t pending = 0;
+    uint64_t allowance = (uint64_t)BUSTER_TIER1_EMIT_CFG_CARRY_ROUNDS * blocks;
+    for (uint32_t b = 0; work != 0 && b < blocks; b += 1)
     {
-        gen_rows[b] = 0;
-        pass_rows[b] = 0;
-        gen_owed[b] = 0;
-        pass_owed[b] = 0;
-        live[b] = reached[b] != 0 ? live[b] : 0;
-        for (uint64_t left = reached[b] != 0 ? live[b] | defined[b] : 0; left != 0; left &= left - 1)
+        if ((states[b].live | states[b].home) != 0)
         {
-            const uint32_t k = (uint32_t)__builtin_ctzll(left);
-            const uint64_t bit = 1ull << k;
-            const bool home = (defined[b] & bit) != 0;
-            const uint32_t own = input->definitions[values[k]];
-            const uint64_t cell = (uint64_t)carry->lanes[k] * blocks + b;
-            // Each event after the definition, in a block that defines the value; every one in a block it is live into.
-            const uint32_t call = last_call[b] != UINT32_MAX && (!home || last_call[b] > own) ? last_call[b] : UINT32_MAX;
-            const uint32_t any = last_fixed[b] != UINT32_MAX && (!home || last_fixed[b] > own) ? last_fixed[b] : UINT32_MAX;
-            const uint32_t store = store_at[cell] != UINT32_MAX && (!home || store_at[cell] > own) ? store_at[cell] : UINT32_MAX;
-            const uint32_t forgot = lane_fixed[cell] != UINT32_MAX && (!home || lane_fixed[cell] > own) ? lane_fixed[cell] : UINT32_MAX;
-            const bool read = (late[b] & bit) != 0 || ((touched[b] >> carry->lanes[k]) & 1) != 0;
-            // The row: the value's own the block's last store leaves it, unless a sequence forgets it after; another's
-            // store or a sequence ends it; otherwise it passes through.
-            gen_rows[b] |= store != UINT32_MAX && store_value[cell] == values[k] && !(forgot != UINT32_MAX && forgot > store) ? bit : 0;
-            pass_rows[b] |= !home && store == UINT32_MAX && forgot == UINT32_MAX ? bit : 0;
-            // The load: owed past the last call of a block that holds the value in its register throughout.
-            const bool clean = (dirty[b] & bit) == 0;
-            gen_owed[b] |= clean && call != UINT32_MAX && !read && !(any != UINT32_MAX && any > call) ? bit : 0;
-            pass_owed[b] |= clean && !home && !read && any == UINT32_MAX ? bit : 0;
+            bool end = false;
+            bool entry = false;
+            tier1_emit_cfg_carry_step(edges, states, b, &end, &entry);
+            for (uint32_t e = edges.successor_offsets[b]; e < edges.successor_offsets[b + 1]; e += 1)
+            {
+                const uint32_t to = edges.successors[e];
+                pending = to <= b ? tier1_emit_cfg_carry_queue(states, to, work, pending) : pending;
+            }
         }
-        out_rows[b] = ~0ull;
-        out_owed[b] = ~0ull;
-        in_rows[b] = 0;
-        in_owed[b] = ~0ull;
-        exits[b] = ~0ull;
     }
-    bool changed = solving;
-    uint32_t passes = 0;
-    while (changed && passes < BUSTER_TIER1_EMIT_CFG_CARRY_PASSES)
+    for (uint32_t b = blocks; work != 0 && b > 0; b -= 1)
     {
-        changed = false;
-        passes += 1;
-        for (uint32_t b = 0; b < blocks; b += 1)
+        const bool changed = (states[b - 1].live | states[b - 1].home) != 0 && tier1_emit_cfg_carry_exits(edges, states, b - 1);
+        for (uint32_t e = edges.successor_offsets[b - 1]; changed && e < edges.successor_offsets[b]; e += 1)
         {
-            uint64_t entry_rows = 0;
-            uint64_t entry_owed = 0;
-            bool first = true;
-            for (uint32_t p = input->predecessor_offsets[b]; reached[b] != 0 && p < input->predecessor_offsets[b + 1]; p += 1)
-            {
-                const uint32_t from = input->predecessors[p];
-                entry_rows = reached[from] == 0 ? entry_rows : first ? out_rows[from] : entry_rows & out_rows[from];
-                entry_owed = reached[from] == 0 ? entry_owed : first ? exits[from] : entry_owed & exits[from];
-                first = first && reached[from] == 0;
-            }
-            entry_rows &= live[b];
-            entry_owed &= entry_rows & ~dirty[b];
-            const uint64_t next_rows = gen_rows[b] | (entry_rows & pass_rows[b]);
-            const uint64_t next_owed = (gen_owed[b] | (entry_owed & pass_owed[b])) & next_rows;
-            uint64_t next_exits = reached[b] != 0 ? next_owed : 0;
-            for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
-            {
-                const uint32_t s = input->successors[e];
-                next_exits &= in_owed[s] | ~live[s];
-            }
-            changed |= next_rows != out_rows[b] || next_owed != out_owed[b] || entry_rows != in_rows[b] || entry_owed != in_owed[b] || next_exits != exits[b];
-            out_rows[b] = next_rows;
-            out_owed[b] = next_owed;
-            in_rows[b] = entry_rows;
-            in_owed[b] = entry_owed;
-            exits[b] = next_exits;
+            pending = tier1_emit_cfg_carry_queue(states, edges.successors[e], work, pending);
         }
     }
-    // A problem not solved in its passes carries nothing.
-    if (solving && !changed)
+    while (work != 0 && pending != 0 && allowance != 0)
     {
-        carry->row_bits = in_rows;
-        carry->owed_bits = in_owed;
-        carry->live = live;
-        carry->exits = exits;
-        carry->reached = reached;
+        pending -= 1;
+        allowance -= 1;
+        pending = tier1_emit_cfg_carry_visit(edges, states, work[pending], work, pending);
+    }
+    const bool changed = work == 0 || pending != 0;
+    // A problem not solved in its rounds carries nothing.
+    if (states != 0 && !changed)
+    {
+        carry->blocks = states;
         carry->count = count;
     }
     return ok;
+}
+
+// Where a carried value whose load block b's entry owes may first be needed (#2610), so that the owed loads' scan
+// (tier1_emit_owed), which reads every node's uses and transitions, starts there rather than at the block's start: its
+// first use at or past the start, or the end of its fragment there, where a transition moves it. Before that no node
+// reads its register, moves its value or writes the register (no other value takes it while it lives there); a call, a
+// fixed registers' sequence and the block's last node, which need the owed loads too, wake them where they are.
+static uint32_t tier1_emit_cfg_carry_wake(const Tier1EmitResult* emitted, uint32_t v, uint32_t start)
+{
+    const Tier1CfgInput* input = &emitted->cfg_input;
+    const Tier1CfgAllocation* cfg = &emitted->cfg;
+    const Tier1Allocation* allocation = &cfg->allocation;
+    const uint32_t first = input->use_offsets[v];
+    const uint32_t past = input->use_offsets[v + 1];
+    const uint32_t found = tier1_emit_first_at(input->use_positions + first, past - first, start);
+    uint32_t wake = first + found < past ? input->use_positions[first + found] : UINT32_MAX;
+    const uint32_t interval = tier1_cfg_interval_at(cfg, v, start);
+    for (uint32_t f = interval != BUSTER_TIER1_CFG_NONE ? allocation->fragment_offsets[interval] : 0; interval != BUSTER_TIER1_CFG_NONE && f < allocation->fragment_offsets[interval + 1]; f += 1)
+    {
+        wake = allocation->starts[f] <= start && start < allocation->ends[f] && allocation->ends[f] < wake ? allocation->ends[f] : wake;
+    }
+    // Without its interval there, whatever reads it is the next node's.
+    return interval != BUSTER_TIER1_CFG_NONE ? wake : start;
 }
 
 // A block's end under the carried rows and loads (#2610, tier1_emit_cfg_carry), at its last node's use phase `use`: the
@@ -4351,23 +4399,18 @@ static Tier1EmitError tier1_emit_cfg_carry_exit(Tier1EmitResult* emitted, const 
     const Tier1CfgInput* input = &emitted->cfg_input;
     Tier1EmitError error = TIER1_EMIT_OK;
     uint32_t keep = 0;
-    for (uint64_t left = carry->reached[b] != 0 ? carry->exits[b] : 0; left != 0; left &= left - 1)
+    // The problem's exits already take only the successors' owed entries (tier1_emit_cfg_carry).
+    for (uint32_t left = carry->blocks[b].exits; left != 0; left &= left - 1)
     {
-        const uint32_t k = (uint32_t)__builtin_ctzll(left);
+        const uint32_t k = (uint32_t)__builtin_ctz(left);
         const uint32_t reg = carry->lanes[k];
-        bool taken = transitions->owners[reg] == carry->nodes[k];
-        for (uint32_t e = input->successor_offsets[b]; taken && e < input->successor_offsets[b + 1]; e += 1)
-        {
-            const uint32_t s = input->successors[e];
-            taken = ((carry->live[s] >> k) & 1) == 0 || ((carry->owed_bits[s] >> k) & 1) != 0;
-        }
-        keep |= taken ? 1u << reg : 0;
+        keep |= transitions->owners[reg] == carry->nodes[k] ? 1u << reg : 0;
     }
-    for (uint32_t e = input->successor_offsets[b]; error == TIER1_EMIT_OK && carry->reached[b] != 0 && e < input->successor_offsets[b + 1]; e += 1)
+    for (uint32_t e = input->successor_offsets[b]; error == TIER1_EMIT_OK && e < input->successor_offsets[b + 1]; e += 1)
     {
-        for (uint64_t left = carry->row_bits[input->successors[e]]; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
+        for (uint32_t left = carry->blocks[input->successors[e]].in_rows; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
         {
-            const uint32_t k = (uint32_t)__builtin_ctzll(left);
+            const uint32_t k = (uint32_t)__builtin_ctz(left);
             const uint32_t reg = carry->lanes[k];
             const uint32_t node = carry->nodes[k];
             const bool stored = saves->rows[reg] == node;
@@ -4645,7 +4688,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
     }
     // The rows and loads carried along edges (#2610).
     Tier1EmitCfgCarry carry = { 0 };
-    if (error == TIER1_EMIT_OK && call_rows && !tier1_emit_cfg_carry(plan, emitted, entry_offsets, entries, base, scratch, &carry))
+    if (error == TIER1_EMIT_OK && call_rows && !tier1_emit_cfg_carry(plan, emitted, scratch, &carry))
     {
         error = TIER1_EMIT_MEMORY;
     }
@@ -4764,20 +4807,24 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         }
         // The carried values' rows that hold them on every path in, and their loads still owed (#2610): every predecessor
         // leaves them so (tier1_emit_cfg_carry_exit), and a value whose load is owed is its register's owner here.
-        saves.owed = 0;
-        for (uint64_t left = carry.row_bits != 0 ? carry.row_bits[b] : 0; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
+        // Those loads wait, dormant, until the first position any may be needed (`wake`, tier1_emit_cfg_carry_wake).
+        uint32_t dormant = 0;
+        uint32_t wake = UINT32_MAX;
+        for (uint32_t left = carry.blocks != 0 ? carry.blocks[b].in_rows : 0; error == TIER1_EMIT_OK && left != 0; left &= left - 1)
         {
-            const uint32_t k = (uint32_t)__builtin_ctzll(left);
+            const uint32_t k = (uint32_t)__builtin_ctz(left);
             const uint32_t reg = carry.lanes[k];
-            const bool owed = ((carry.owed_bits[b] >> k) & 1) != 0;
+            const bool owed = ((carry.blocks[b].in_owed >> k) & 1) != 0;
             error = !owed || transitions.owners[reg] == carry.nodes[k] ? error : TIER1_EMIT_INVALID;
             saves.rows[reg] = carry.nodes[k];
-            saves.owed |= owed ? 1u << reg : 0;
+            dormant |= owed ? 1u << reg : 0;
+            const uint32_t due = owed ? tier1_emit_cfg_carry_wake(emitted, carry.values[k], entry) : UINT32_MAX;
+            wake = due < wake ? due : wake;
         }
         if (emitted->entry_rows != 0)
         {
             memcpy(emitted->entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
-            emitted->entry_owed[b] = saves.owed;
+            emitted->entry_owed[b] = dormant;
         }
         // The owed loads its last node may leave for its successors (tier1_emit_cfg_carry_exit).
         uint32_t kept_owed = 0;
@@ -4798,7 +4845,12 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
             // The last node takes every owed value back but those its successors take owed, and stores the rows they take
             // as holding their values (#2610).
             const bool last = node + 1 == end && !leaves;
-            if (last && carry.row_bits != 0)
+            if (dormant != 0 && (use + 1 >= wake || calls || last || leaves || (selected && tier1_select_node_fixed(function, &plan->patterns[node]) != 0)))
+            {
+                saves.owed |= dormant;
+                dormant = 0;
+            }
+            if (last && carry.blocks != 0)
             {
                 error = tier1_emit_cfg_carry_exit(emitted, &carry, b, &transitions, &saves, use, &buffer, &kept_owed);
             }
@@ -6087,7 +6139,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
     }
     if (error == TIER1_EMIT_OK)
     {
-        error = tier1_emit_cfg_saves(plan, scratch, emitted);
+        error = tier1_emit_cfg_saves(plan, output, scratch, emitted);
     }
     if (error == TIER1_EMIT_OK)
     {
