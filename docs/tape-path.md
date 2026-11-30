@@ -33,8 +33,14 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 44 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 47 programs compiled by it against
 clang's results.
+
+At `9eb915459` ([the skipped groups' quiet stretches](#skipped-groups-passed-without-being-followed-3743)) the same
+run reads 157.29 M instructions and 762 K mispredictions for the tape path, 4.15 M and 20 K fewer. Its turns that
+night read 63.2 to 64.6 M user cycles and 12.4 to 12.6 ms, on a machine whose memory was in pieces (the kernel's
+share was between 5.3 and 8.9 M, with huge pages not to be had), so the table stays as it is and the change is
+judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
 
 That is a compiler that works and has 33% more throughput than the one it stands beside. **It is not the one that
 was asked for**: both of its stages are about three times over the budget below, and the measurements under
@@ -109,8 +115,13 @@ and word the lexer gives a token of that name**. One cache line read answers "wh
   `vpcompressb`. What masks cannot say (a literal, a number with a point or an exponent, a line splice, a `#`) is an
   *event*: the block is cut there and scalar code takes the one token. Whole blocks inside a comment cost a compare.
 - **Names** are looked up from the masks' starts and ends against the slot pairs.
-- **Skipped groups** are passed by masks, without tokens: only a `#` that starts a line's directive is read, and a
-  block with no `#`, quote, backslash or comment edge moves two carries and nothing else.
+- **Skipped groups** are passed without tokens, and most of their bytes without being followed at all. With no
+  comment open the scan looks only for a *mark* (a `#`, a `%:`, an `R"` that may start a raw string), three compares
+  a block, and at a mark reads the state at its line's start off the bytes before it: after the nearest `*/` no
+  comment is open, whatever came before it, and a newline with no backslash before it ends a line, so a literal or
+  a line comment too. Where the bytes don't say (a `/*` nearest, a `/` before a backslash, `/*/`) the scan goes back
+  to the line they do speak for, and from there masks follow the text: the comments are a subtraction, a line's
+  first token is where a carry stops, and only a `#` there is read.
 - **Directives and macros.** The preprocessor is an engine with explicit frames, not recursive calls. An object-like
   macro whose body is one token is answered by its name's slot (the lexer writes the body's token and never sees a
   macro); an object-like macro's expansion is kept while no name it read is defined again (an *epoch*).
@@ -482,6 +493,61 @@ identifier table of this unit is 2 MB and past the second-level cache: a batch o
 one's line asked for before the first compare. 9.3 M instructions more, 15.6 K mispredictions more, and 0.8 M
 cycles more over eight placements: the lookups were not waiting on memory, they are their instructions. Not kept.
 
+### Skipped groups, passed without being followed (#3743)
+
+The scan of a skipped group followed every block of it: 55,315 blocks of `sqlite3.c`, 3.48 MB, 2.9 M cycles, 24,203
+of them through every mask, because any block may open a comment and a directive inside a comment is none. The
+rounds above made a block cheaper one way at a time and put what was left at 0.3 M. It was 1.2 M, by not following
+the text:
+
+- **A mark.** Three things can start a directive or hide the rest of the group from the scan: a `#`, a `%:`, and
+  (with raw strings) an `R"`. With no comment open the scan looks for the next of them and for nothing else, three
+  compares a block. 48,495 of the 55,315 blocks have none.
+- **The state, read backwards.** At a mark the scan must know whether its line is a line and whether a comment is
+  open there, and the bytes before the line say so without the ones before them. No comment is open after a `*/`,
+  *whatever came before it*: one was open and ended there, or none was and none is, and a literal or a line comment
+  that held the `*/` ends with its line. So the nearest comment edge before the line decides, found by a scan back
+  from it; and the line's newline ends a line unless a backslash is before it. A `/*` nearest may open a comment or
+  sit in a literal: the question moves to that `/*`'s own line, and the masks read on from there. What the pairs'
+  masks cannot see says nothing (a `/` before a backslash, since a splice may put a `*` after it; `/*/`; a `*/`
+  whose `*` is a line's first byte after a splice), and then the scan follows the stretch from its start as it did
+  before.
+
+On `sqlite3.c` 2,258 stretches settle and 19 don't; the masks follow 8,476 blocks and 46,376 are passed. Eight
+placements, 16 readings a build:
+
+| | user cycles, mean (least to most) | instructions | mispredicted |
+| --- | ---: | ---: | ---: |
+| main (`dc92d31ae`'s tape sources) | 64.125 M (63.84 to 65.41) | 161.361 M | 774.6 K |
+| the quiet stretches, and the directive lines below (`9eb915459`) | 62.869 M (62.47 to 63.71) | 157.334 M | 757.9 K |
+
+**1.26 M cycles less, 2.0%**; the stretches alone, in a sweep of their own, 1.21 M (64.470 to 63.256 M). The
+directive lines are 0.38 M of the instructions: `#endif /* NAME */` and its like end without the line's lexer, and
+`#undef NAME` reads its name as `#ifdef` does, 1,037 calls of that lexer fewer. `front_skip` is 2.4% of the compile
+after it, 1.5 M cycles, where it was 4.6%.
+
+**Two misses of the scan as it was** came out of the fuzzer written for the stretches (skipped groups whose
+stretches open, hold and end comments before lines that are directives or are not; clang's tokens decide). Both
+are a block's last byte and the next block's first: a `/` before a line splice and a `*`, a comment's opening that
+neither block's masks saw, so that an `#else` inside the comment was read (tokens that are not clang's, and no
+refusal); and an `R` at the end of a block with no other mark, before a quote, a raw string's start that went
+unseen. Both are fixed and are `test-tape` refusals now. The fuzzer was itself tried on 22 faults planted in the
+new checks: it found 12 of them in 500 units, 89 directed units find the rest but one, and that one no input can
+show (a stretch that never settles is only slower).
+
+Built after it and not kept, each with the tokens unchanged:
+
+- **A directive read at its mark**, when its line's start is known and the line has no backslash and leaves no
+  comment open, so that the scan goes on from the next line and the masks follow 1,504 blocks instead of 8,476:
+  0.18 M instructions fewer and the same cycles. The state's proof for each directive costs what the masks' block
+  did.
+- **The directive lines' byte loops as 64-byte runs** (a `#define`'s name and body, the white space between, an
+  `#ifdef`'s name) **and a directive's name looked up whole** (sixteen bytes against the one name its first eight
+  hash to, where a chain of lengths and compares was): 0.98 M instructions and **23.3 K mispredictions fewer, and
+  the cycles the same** over eight placements (62.946 M before, 62.982 M after). A short loop's exit, guessed wrong,
+  has a few instructions of wrong path behind it and the right ones already fetched: the same finding as the
+  selects' above, in the front this time. Counting mispredictions says where a predictor fails, not what it costs.
+
 ## What is left to take out
 
 In the order of what the measurements above say each is worth; cycles of a compile on the 9700X at the generator's
@@ -492,18 +558,19 @@ round's head (64.6 to 65.2 M the user's, 4.8 M the kernel's).
 | the generator's instructions (66.6 M, about 11 M cycles) | about 1 | more of what its round did, at 0.17 cycles an instruction: the expression's entry and exit and the statement loop (some 130 instructions of every expression statement), a call's arguments, a condition's compare and jump (`if (x == 5)` is 550), a member's load. Each is 1 to 2 M instructions; there is no larger piece |
 | the generator's mispredictions (516 K: about 9 M cycles at 18 each, some 20 M at the 46 to 52 that [changing only the statements' order](tape-columns.md#order-without-stamps) measures) | none found | they are one decision a token on tokens that are news, and they are not in the common statements: one jump a statement on its whole shape, built for 25 shapes and 7,337 statements, left the count where it was and cost 1.5 M cycles for its lookup ("The generator's round"). What is mispredicted is in the uncommon half of the tokens. Sorted by shape, the expression statements and conditions lose half of theirs and 30 to 36% of their cycles, the ones that occur once included; sorting them, a column of bindings and gathering the code cost as much. The tests that follow no pattern (an operand's kind, the member table's probes, a scope's undo) are 21.5 K of them and worth nothing: selects took them out and the cycles stayed |
 | the front's lexer (13.1 M: about 300 instructions a block of text, 13 cycles a name) | under 1 | by the profile's lines ("The lexer, measured again"): tokens written straight into the window where a block has no macro's name, 0.34 M at most; 24 bytes of a name in its slot, so that a name of 17 to 24 bytes needs no second compare, 0.5 M at most; the block's predicates kept in vectors, 3% of a block's instructions. The earlier 4 to 6 M was an estimate without a profile behind it |
-| a directive's line (the line lexer is 2.4 M for 7,666 calls, about 320 cycles each whatever the line's length; 4,382 are left now that a paste's name doesn't call it) | 1 | a lighter reader for a short line |
-| skipped groups (2.9 M for 3.48 MB) | 0.3 | of the 24,183 skipped blocks that still take every mask, 13.7 K hold a comment's edge or follow one, 5.7 K a `#`, and 2.8 K only quotes: the last are all a cheaper path could take |
+| a directive's line (the line lexer is about 320 cycles a call whatever the line's length; 3,331 calls are left: 1,693 conditions, 1,522 definitions that are more than a name and a word) | under 0.5 | a lighter reader for a short condition (`defined(X)`, a name, a negation: 38% of them); the lines' byte loops as vector runs were built and gave nothing but fewer mispredictions |
+| skipped groups (1.5 M for 3.48 MB, after the quiet stretches) | under 0.3 | the stretches' three compares a block, the 8.5 K blocks the masks still follow, the directives' names; reading a directive at its mark was built and gave nothing |
 | repeated prototypes (31 K tokens) | 1 | a file-scope prototype whose tokens, but for the name, are an earlier one's takes that one's type |
 | the kernel (4.8 M) | 0.3 | the generator's tables are some 600 base pages in thirty spans, each under the 63 pages a huge page pays for; they share one only if they can move as they grow, as the front's heap does |
 
 Taken out since #3745: the front's expansion, 4.7 M of the 3 M it was put at (the engine's work is a third of what
-it was), and 1.6 M of the lexer's and the skips'. Looked at and left: the arguments of the 8,041 macro calls that use
+it was), 1.6 M of the lexer's and the skips', and then 1.2 M more of the skips', which this table had at 0.3 (the
+quiet stretches). Looked at and left: the arguments of the 8,041 macro calls that use
 no parameter (lexing their 51,035 tokens costs about what cutting the lexer's block at each call would), and the
 block lexer's mask moves (46 moves between mask and general registers in `front_lex_text` for 45 compares; the few
 that mask logic could save are 3% of a block's instructions).
 
-That is 3.5 to 4.5 M of today's 69 M, which would put the compile near 11.9 ms, 0.8 GB/s. The
+That is 3 to 4 M of today's 68 M, which would put the compile near 11.7 ms, 0.8 GB/s. The
 budget at the top (28 M, 1.9 GB/s) needs each stage at about a third of its instructions and half its
 mispredictions, and the generator's round says how far tuning is from that: a table took 2 to 5% of the
 generator's instructions each time, an instruction is a sixth of a cycle, and the mispredictions are neither the

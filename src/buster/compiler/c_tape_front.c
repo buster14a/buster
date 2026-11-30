@@ -511,7 +511,7 @@ static inline uint32_t front_clock(uint32_t activity)
 #endif
 
 #ifdef BUSTER_FRONT_CENSUS
-static uint64_t front_counts[32];
+static uint64_t front_counts[40];
 #define BUSTER_FRONT_COUNT(i, n) (front_counts[i] += (n))
 #else
 #define BUSTER_FRONT_COUNT(i, n) ((void)0)
@@ -2709,6 +2709,33 @@ static bool front_line_word(TapeFront* F, const uint8_t* word, uint32_t length, 
     return slot != NULL;
 }
 
+// The newline that ends a directive's line whose rest, at `q`, is nothing or one comment and then nothing: a block
+// comment whose end is among its first 64 bytes with no newline and no backslash before it, or a line comment. NULL
+// for any other rest (the line's lexer reads it).
+static const uint8_t* front_line_rest(const FrontCursor* cursor, const uint8_t* q)
+{
+    bool ok = true;
+    if (q[0] == '/' && q[1] == '*')
+    {
+        const __m512i v = _mm512_loadu_si512(q + 2);
+        const uint64_t closes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(q + 3), _mm512_set1_epi8('/'));
+        const uint64_t stops = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) | _mm512_testn_epi8_mask(v, v);
+        ok = closes != 0 && (_blsmsk_u64(closes) & stops) == 0;
+        q += 4u + (uint32_t)_tzcnt_u64(closes | (UINT64_C(1) << 59));
+        while (*q == ' ' || *q == '\t')
+        {
+            q += 1;
+        }
+    }
+    else if (q[0] == '/' && q[1] == '/')
+    {
+        const uint8_t* const line_end = front_line_comment_end(q + 2, cursor->end);
+        ok = line_end != NULL;
+        q = ok ? line_end : q;
+    }
+    return ok && *q == '\n' && q < cursor->end ? q : NULL;
+}
+
 // A #define of the commonest shape, read without the block lexer: a name, then nothing or one name or number, then
 // nothing or one comment that ends on the line. The line's tokens as its lexer would make them and the cursor at the
 // line's end, or false with nothing changed (the line's lexer reads every other shape).
@@ -2740,26 +2767,8 @@ static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
     {
         q += 1;
     }
-    if (ok && q[0] == '/' && q[1] == '*')
-    {
-        // A comment whose end is among its first 64 bytes, with no newline and no backslash before it.
-        const __m512i v = _mm512_loadu_si512(q + 2);
-        const uint64_t closes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(q + 3), _mm512_set1_epi8('/'));
-        const uint64_t stops = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) | _mm512_testn_epi8_mask(v, v);
-        ok = closes != 0 && (_blsmsk_u64(closes) & stops) == 0;
-        q += 4u + (uint32_t)_tzcnt_u64(closes | (UINT64_C(1) << 59));
-        while (*q == ' ' || *q == '\t')
-        {
-            q += 1;
-        }
-    }
-    else if (ok && q[0] == '/' && q[1] == '/')
-    {
-        const uint8_t* const line_end = front_line_comment_end(q + 2, cursor->end);
-        ok = line_end != NULL;
-        q = ok ? line_end : q;
-    }
-    ok = ok && *q == '\n' && q < cursor->end && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 2, sizeof(FrontTok), 0);
+    q = ok ? front_line_rest(cursor, q) : NULL;
+    ok = q != NULL && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 2, sizeof(FrontTok), 0);
     uint32_t count = 0;
     if (ok)
     {
@@ -4725,10 +4734,12 @@ static bool front_line_empty(TapeFront* F, FrontCursor* cursor)
     {
         q += 1;
     }
-    bool empty = *q == '\n' && q[-1] != '\\' && q < cursor->end;
+    // (Or after one comment, as `#endif /* NAME */` does: 814 of sqlite3.c's lines.)
+    const uint8_t* const rest = *q == '\n' && q[-1] == '\\' ? NULL : front_line_rest(cursor, q);
+    bool empty = rest != NULL;
     if (empty)
     {
-        cursor->cur = q;
+        cursor->cur = rest;
     }
     else
     {
@@ -4883,6 +4894,194 @@ struct FrontSkipCarry
     uint64_t spliced;      // bit 0: the block's first byte is a newline that the last block's backslash splices
 };
 
+// The first mark of a skipped group at or after `q`, 64 bytes a step: a `#`, which a directive starts with; a `%:`,
+// the digraph for one; with raw strings, an `R"` that may start one (after a word's letter it starts none, as in
+// "INTEGER"; L, u, U and u8's 8 are a raw string's prefixes). At `end` or past it: there is none.
+static inline __attribute__((always_inline)) const uint8_t* front_skip_mark(const TapeFront* F, const FrontCursor* cursor, const uint8_t* q, const bool raw_strings)
+{
+    const __m512i byte_hash = _mm512_set1_epi8('#');
+    const __m512i byte_percent = _mm512_set1_epi8('%');
+    const __m512i byte_colon = _mm512_set1_epi8(':');
+    const __m512i byte_r = _mm512_set1_epi8('R');
+    const __m512i byte_double = _mm512_set1_epi8('"');
+    const uint8_t* const end = cursor->end;
+    const uint8_t* mark = NULL;
+    while (mark == NULL)
+    {
+        if (q >= end)
+        {
+            mark = end;
+        }
+        else
+        {
+            const __m512i v = _mm512_loadu_si512(q);
+            const __m512i v1 = _mm512_loadu_si512(q + 1);
+            const __mmask64 lines = _kor_mask64(_mm512_cmpeq_epi8_mask(v, byte_hash), _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, byte_percent), v1, byte_colon));
+            const __mmask64 raws = raw_strings ? _mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, byte_r), v1, byte_double) : 0;
+            if (_kortestz_mask64_u8(lines, raws))
+            {
+                q += 64;
+            }
+            else
+            {
+                uint64_t marks = (uint64_t)lines;
+                uint64_t maybe = (uint64_t)raws;
+                while (maybe != 0)
+                {
+                    const uint8_t* const w = q + _tzcnt_u64(maybe);
+                    const bool starts = w == cursor->start || (F->classes[w[-1]] & BUSTER_FRONT_CODE_LETTER) == 0 || w[-1] == 'L' || w[-1] == 'u' || w[-1] == 'U' || w[-1] == '8';
+                    marks |= starts ? maybe & (0u - maybe) : 0u;
+                    maybe &= maybe - 1u;
+                }
+                if (marks != 0)
+                {
+                    mark = q + _tzcnt_u64(marks);
+                }
+                else
+                {
+                    q += 64;
+                }
+            }
+        }
+    }
+    return mark;
+}
+
+// The scan's state after a stretch of a skipped group that it passed without following (`from`, past the text's
+// `start`, where no comment was open, to `at`): the start of a line at or before `at` that is a line's start for
+// certain, the byte after a newline that no backslash splices, with no block comment open there. NULL when the bytes
+// don't say (the scan then follows the stretch from `from` after all).
+//
+// The nearest comment edge before the line decides. After a `*/` no comment is open, whatever came before: one was
+// open and ended there, or none was and none is; a string or a line comment that held the `*/` ends with its line.
+// After a `/*` one may be open (not if a literal or a line comment holds it): the line asked about becomes that
+// `/*`'s own, which the scan then reads. What the pairs' masks can't see says nothing: a `/` before a backslash
+// (a splice may put a `*` after it), a `*/` whose `*` follows a `/` or a splice, a `*/` before a `*`.
+static __attribute__((noinline)) const uint8_t* front_skip_line(const uint8_t* start, const uint8_t* from, const uint8_t* at)
+{
+    const __m512i byte_newline = _mm512_set1_epi8('\n');
+    const __m512i byte_slash = _mm512_set1_epi8('/');
+    const __m512i byte_star = _mm512_set1_epi8('*');
+    const __m512i byte_backslash = _mm512_set1_epi8('\\');
+    const uint8_t* target = at;
+    const uint8_t* result = NULL;
+    uint32_t tries = 8;
+    while (tries != 0)
+    {
+        tries -= 1;
+        // The line's start: after the last newline of the stretch before `target`. (Blocks from `from`: the scan
+        // has loaded every one.)
+        const uint8_t* line = NULL;
+        if (target > from)
+        {
+            const uint8_t* base = from + ((uint64_t)(target - 1 - from) & ~UINT64_C(63));
+            uint64_t keep = _bzhi_u64(~UINT64_C(0), (uint32_t)(target - base));
+            bool searching = true;
+            while (searching)
+            {
+                const uint64_t newline = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(base), byte_newline) & keep;
+                if (newline != 0)
+                {
+                    line = base + (64u - (uint32_t)_lzcnt_u64(newline));
+                    searching = false;
+                }
+                else if (base == from)
+                {
+                    searching = false;
+                }
+                else
+                {
+                    base -= 64;
+                    keep = ~UINT64_C(0);
+                }
+            }
+        }
+        // Its newline ends a line unless a backslash is before it, with white space between them or none.
+        const uint8_t* s = line != NULL ? line - 1 : start;
+        while (s > start && front_is_blank(s[-1]))
+        {
+            s -= 1;
+        }
+        if (line == NULL)
+        {
+            tries = 0;
+        }
+        else if (s > start && s[-1] == '\\')
+        {
+            target = s - 1;
+        }
+        else
+        {
+            const uint8_t* base = from + ((uint64_t)(line - 1 - from) & ~UINT64_C(63));
+            uint64_t keep = _bzhi_u64(~UINT64_C(0), (uint32_t)(line - base));
+            uint32_t found = 0;   // 1: no comment is open at the line; 2: a `/*` at `target` may open one; 3: unknown
+            while (found == 0)
+            {
+                const __m512i v = _mm512_loadu_si512(base);
+                const __m512i v1 = _mm512_loadu_si512(base + 1);
+                const uint64_t slash = _mm512_cmpeq_epi8_mask(v, byte_slash) & keep;
+                const uint64_t star = _mm512_cmpeq_epi8_mask(v, byte_star) & keep;
+                const uint64_t opens = slash & _mm512_cmpeq_epi8_mask(v1, byte_star);
+                const uint64_t closes = star & _mm512_cmpeq_epi8_mask(v1, byte_slash);
+                const uint64_t joints = slash & _mm512_cmpeq_epi8_mask(v1, byte_backslash);
+                if ((opens | closes) == 0)
+                {
+                    if (joints != 0 || (base == from && from[-1] == '/' && from[0] == '\\'))
+                    {
+                        found = 3;
+                    }
+                    else if (base == from)
+                    {
+                        found = 1;
+                    }
+                    else
+                    {
+                        base -= 64;
+                        keep = ~UINT64_C(0);
+                    }
+                }
+                else
+                {
+                    const uint32_t last = 63u - (uint32_t)_lzcnt_u64(opens | closes);
+                    const uint8_t* const edge = base + last;
+                    if (((joints >> last) >> 1) != 0)
+                    {
+                        found = 3;
+                    }
+                    else if (((opens >> last) & 1u) != 0)
+                    {
+                        target = edge;
+                        found = 2;
+                    }
+                    else if (edge[-1] == '/')
+                    {
+                        // `/*/`: the comment it opens or the one it ends.
+                        target = edge - 1;
+                        found = 2;
+                    }
+                    else
+                    {
+                        // A `*/`: no comment is open after it, unless a splice puts its `*` after a `/`.
+                        const bool first = edge[-1] == '\n';
+                        const uint8_t* r = edge - 1;
+                        while (first && r > start && front_is_blank(r[-1]))
+                        {
+                            r -= 1;
+                        }
+                        found = first && r > start && r[-1] == '\\' ? 3 : 1;
+                    }
+                }
+            }
+            if (found == 1)
+            {
+                result = line;
+            }
+            tries = found == 2 ? tries : 0;
+        }
+    }
+    return result;
+}
+
 // A group that isn't read, from the file's cursor: a scan for the lines that are directives and for the comments that
 // could hide one, nothing else, 64 bytes a step. The comments are a mask (the prefix XOR of their opens and closes); a
 // line's first token is where a carry from the line's start stops after the white space and comments it runs through;
@@ -4905,6 +5104,7 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     const __m512i byte_double = _mm512_set1_epi8('"');
     const __m512i byte_single = _mm512_set1_epi8('\'');
     const __m512i byte_percent = _mm512_set1_epi8('%');
+    const __m512i byte_r = _mm512_set1_epi8('R');
     const bool raw_strings = F->request->raw_strings != 0;
     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
     const uint8_t* q = cursor->cur;
@@ -4915,8 +5115,30 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
     FrontSkipCarry carry = { 0 };
     // The scan starts after a directive's line: at its newline, or at the next line's first byte.
     carry.fresh = q == cursor->start || q[-1] == '\n';
+    const uint8_t* hold = cursor->start;   // the scan follows every block up to here
     while (skipping && !F->bailed)
     {
+        // A quiet stretch: with no comment open, the blocks up to the next mark are passed without being followed,
+        // and the state at the mark's line is read off the bytes before it (front_skip_line). Of sqlite3.c's 55,315
+        // skipped blocks 48,495 have no mark.
+        // (A comment whose edge or end reaches into the block is open by its carry too.)
+        if (q < end && q > hold && carry.in_comment == 0)
+        {
+            const uint8_t* const mark = front_skip_mark(F, cursor, q, raw_strings);
+            if (mark - q >= 64)
+            {
+                const uint8_t* const line = mark < end ? front_skip_line(cursor->start, q, mark) : NULL;
+                hold = mark < end ? mark : end;
+                BUSTER_FRONT_COUNT(line != NULL ? 31 : 32, 1);
+                BUSTER_FRONT_COUNT(33, (uint64_t)(mark - q) >> 6);
+                if (line != NULL)
+                {
+                    q = line;
+                    memset(&carry, 0, sizeof(carry));
+                    carry.fresh = 1;
+                }
+            }
+        }
         if (q >= end)
         {
             front_bail(F, "a conditional without its #endif");
@@ -4935,8 +5157,10 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
             BUSTER_FRONT_COUNT(19, 1);
             // What a block must have for the scan to care: a `#`, a quote, a backslash, a comment's edge, a `//`, a
             // digraph's `%`.
+            // (An `R` before a quote, which a raw string may start with: also where the quote is the next block's first byte.)
+            const uint64_t raws = raw_strings ? (uint64_t)_mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(v, byte_r), v1, byte_double) : 0;
             const uint64_t marks = _mm512_cmpeq_epi8_mask(v, byte_hash) | _mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) |
-                                   _mm512_cmpeq_epi8_mask(v, byte_backslash) | _mm512_cmpeq_epi8_mask(v, byte_percent) | opens | closes_all | (slash & next_slash);
+                                   _mm512_cmpeq_epi8_mask(v, byte_backslash) | _mm512_cmpeq_epi8_mask(v, byte_percent) | opens | closes_all | (slash & next_slash) | raws;
             if (carry.in_comment != 0 && (closes_all | carry.comment_off | spliced_stars) == 0)
             {
                 // Inside a comment that doesn't end in this block.
@@ -4986,9 +5210,11 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
                 const uint64_t held = (((uint64_t)danger_sum ^ through) | danger) & through;
                 // What scalar code must look at: the first of these ends the block's masks.
                 const uint64_t next_blank = (_mm512_cmpeq_epi8_mask(v1, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v1, byte_tab), byte_five)) & ~_mm512_cmpeq_epi8_mask(v1, byte_newline);
-                const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & ((slash | star) << 1)) | (spliced_stars & comment) |
+                // (A `/` or `*` that was the last block's last byte is before this block's first.)
+                const uint64_t joint = (uint64_t)(q > cursor->start && (q[-1] == '/' || q[-1] == '*'));
+                const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & (((slash | star) << 1) | joint)) | (spliced_stars & comment) |
                                      (_mm512_cmpeq_epi8_mask(v, byte_percent) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
-                                     (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, byte_double) & ~comment : 0);
+                                     (raws & ~comment);
                 const uint32_t limit = odd != 0 ? (uint32_t)_tzcnt_u64(odd) : 64u;
                 const uint64_t below = _bzhi_u64(~UINT64_C(0), limit);
                 // The last comment that ended before the limit: where a scalar look at a later line starts from.
@@ -5457,7 +5683,12 @@ static void front_directive(TapeFront* F, bool inside)
         }
         case FRONT_DIRECTIVE_UNDEF:
         {
-            if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
+            const uint32_t name = inside ? 0 : front_line_name(F, cursor);
+            if (name != 0)
+            {
+                front_undefine(F, name);
+            }
+            else if (inside || front_lex_line(F, &F->line, cursor) != FRONT_STOP_LINE || F->line.count != 1 || !front_kind_is_name(F->line.kinds[0]))
             {
                 front_bail(F, "an #undef the front doesn't take");
             }
