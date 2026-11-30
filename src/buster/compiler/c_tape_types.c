@@ -466,9 +466,15 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_USED      0x0010u
 #define BUSTER_TAPE_ATTR_MODE      0x0020u // a mode attribute: fine only on a type the path refuses anyway
 #define BUSTER_TAPE_ATTR_FALLTHROUGH 0x0040u
-#define BUSTER_TAPE_ATTR_NODEBUG   0x0080u // a static function's body waits for its first use (tape_cc_defer)
+#define BUSTER_TAPE_ATTR_NODEBUG   0x0400u // a static function's body waits for its first use (tape_cc_defer)
 #define BUSTER_TAPE_ATTR_RODATA    0x0100u // section(".rodata"), which places nothing otherwise (tape_cc_attributes)
 #define BUSTER_TAPE_ATTR_TRANSPARENT 0x0200u // transparent_union: a parameter of the union's type takes its first member's
+_Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
+                BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_FALLTHROUGH | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
+                BUSTER_TAPE_ATTR_TRANSPARENT) == (BUSTER_TAPE_ATTR_PACKED + BUSTER_TAPE_ATTR_NORETURN + BUSTER_TAPE_ATTR_WEAK + BUSTER_TAPE_ATTR_HIDDEN +
+                                                  BUSTER_TAPE_ATTR_PROTECTED + BUSTER_TAPE_ATTR_USED + BUSTER_TAPE_ATTR_MODE + BUSTER_TAPE_ATTR_FALLTHROUGH +
+                                                  BUSTER_TAPE_ATTR_NODEBUG + BUSTER_TAPE_ATTR_RODATA + BUSTER_TAPE_ATTR_TRANSPARENT),
+               "each attribute flag has a bit of its own (two branches once gave two of them one)");
 
 // TapeAttributes.mode's bits for a vector_size attribute and a transparent_union one, so that a declaration's one test
 // of its mode finds them all; a vector_size's bytes are in its bits from BUSTER_TAPE_MODE_VECTOR_SHIFT.
