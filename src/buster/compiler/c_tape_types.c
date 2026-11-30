@@ -2299,8 +2299,15 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
         }
         else if (kind == TAPE_RPAREN && f->level != 0)
         {
-            // A nested declarator's parenthesis closes: the suffixes that follow are the outer level's.
+            // A nested declarator's parenthesis closes: the suffixes that follow are the outer level's. Parentheses
+            // that held the name and nothing else, no pointer and no suffix, are as if they were not written
+            // (`int (getc_unlocked)(FILE* f)`, where a macro of that name takes arguments): their level is given
+            // back, and a parameter list that follows is the name's own.
             cc->pos += 1;
+            if (f->level + 1u == f->level_count && f->stars[f->level] == 0 && f->suffix_counts[f->level] == 0 && f->name != 0)
+            {
+                f->level_count -= 1;
+            }
             f->level -= 1;
             f->suffix_starts[f->level] = (uint8_t)(suffix_count - f->suffix_base);
         }

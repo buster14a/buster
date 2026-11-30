@@ -223,6 +223,26 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "struct wide { _Alignas(32) long a; int b; };\nstatic long take(int n, ...)\n{\n    __builtin_va_list ap;\n    __builtin_va_start(ap, n);\n    long a = __builtin_va_arg(ap, struct wide).a;\n    __builtin_va_end(ap);\n    return a + n;\n}\nlong run(long x)\n{\n    return take(1, x);\n}\n",
     },
     {
+        .name = "a designator in a scalar's compound literal",
+        .source = "long run(long x)\n{\n    return (int){ [0] = (int)x };\n}\n",
+    },
+    {
+        .name = "a second element in a scalar's compound literal",
+        .source = "long run(long x)\n{\n    return (int){ (int)x, 2 };\n}\n",
+    },
+    {
+        .name = "a storage class after a record defined in a type name",
+        .source = "long run(long x)\n{\n    return (long)sizeof(struct { int a; } static) + x;\n}\n",
+    },
+    {
+        .name = "a record defined in a parameter's type",
+        .source = "static long first(struct inner { long a; } p) { return p.a; }\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a record defined in a type name after a qualifier",
+        .source = "long run(long x)\n{\n    return ((const struct { long a; }){ x }).a;\n}\n",
+    },
+    {
         .name = "a conditional whose second arm alone is a long double",
         .source = "long run(long x)\n{\n    long double v = x;\n    return (long)(x > 2 ? x : v);\n}\n",
     },

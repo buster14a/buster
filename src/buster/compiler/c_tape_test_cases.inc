@@ -2222,3 +2222,91 @@
           "    return c[0] + c[3] * 3 + d[0] * 5 + d[2] * 7 + d[3] * 9 + w[0] * 11 + w[7] * 13;\n"
           "}\n",
     },
+    {
+        .name = "a record or an enum defined where a type name is read: bit casts through unions, sizeof, a cast, compound literals",
+        .argument = 6,
+        .expected = INT64_C(20251547782281),
+        .source =
+          "/* A record or an enum defined where a type name is read: musl's bit casts, a cast's, sizeof's, a compound literal's. */\n"
+          "typedef unsigned int u32;\n"
+          "typedef unsigned long u64;\n"
+          "#define asuint(f) ((union { float _f; u32 _i; }){ f })._i\n"
+          "#define asfloat(i) ((union { u32 _i; float _f; }){ i })._f\n"
+          "#define asuint64(f) ((union { double _f; u64 _i; }){ f })._i\n"
+          "#define asdouble(i) ((union { u64 _i; double _f; }){ i })._f\n"
+          "static float next_float(float f) { return asfloat(asuint(f) + 1); }\n"
+          "static double scale(double d, int k) { return asdouble(asuint64(d) + ((u64)k << 52)); }\n"
+          "static long tagged(long x)\n"
+          "{\n"
+          "    long n = (long)sizeof(struct pair { long a; char b; });\n"
+          "    struct pair p = { x, 3 };\n"
+          "    return n + p.a * 2 + p.b + (long)_Alignof(struct pair);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = asuint((float)x) % 1000;\n"
+          "    r = r * 31 + (long)(next_float((float)x) > (float)x);\n"
+          "    r = r * 31 + (long)scale((double)x, 3);\n"
+          "    r = r * 31 + (long)(asuint64(-0.0) >> 63);\n"
+          "    r = r * 31 + tagged(x);\n"
+          "    r = r * 31 + (long)sizeof(union { char c[7]; short s; });\n"
+          "    r = r * 31 + (long)(enum { low = 3, high = 9 })(x + high) + low;\n"
+          "    r = r * 31 + ((struct { int a, b; }){ (int)x, 4 }).b + ((struct point { short x, y; }){ 1, (short)x }).y;\n"
+          "    struct point q = { 5, 6 };\n"
+          "    return r + q.x * q.y;\n"
+          "}\n",
+    },
+    {
+        .name = "compound literals of scalar types: their values, their addresses, assigned, a long double's, in a statement expression's declaration",
+        .argument = 6,
+        .expected = INT64_C(15104342741356568),
+        .source =
+          "/* A compound literal of a scalar type: an object of that type, initialized as one, whose value and address are its\n"
+          "   own. */\n"
+          "static long deref(const long* p) { return *p; }\n"
+          "static void bump(int* p) { *p += 3; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = (int){ (int)x } + (long){ x * 2 };\n"
+          "    r = r * 31 + deref(&(long){ x + 7 });\n"
+          "    int* p = &(int){ 5 };\n"
+          "    bump(p);\n"
+          "    r = r * 31 + *p;\n"
+          "    r = r * 31 + (long)(double){ x } * 2 + (long)((float){ 1.5f } * 4);\n"
+          "    r = r * 31 + (unsigned char){ (unsigned char)(x + 250) };\n"
+          "    r = r * 31 + ((_Bool){ x } + (_Bool){ 0 });\n"
+          "    const char* s = (const char*){ \"tape\" };\n"
+          "    r = r * 31 + s[2];\n"
+          "    r = r * 31 + ((int){ 1 } = (int)x);\n"
+          "    r = r * 31 + (long)((long double){ x } * 3);\n"
+          "    r = r * 31 + (enum { first = 2, second }){ second };\n"
+          "    for (int i = 0; i < 3; i++) r += (int){ i } * (int){ i + 1 };\n"
+          "    r = r * 31 + ({ int v = { (int)x }; long w = { v + 1 }; v + w; });\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "a function's name in parentheses, where a macro of that name takes arguments",
+        .argument = 6,
+        .expected = INT64_C(357989541),
+        .source =
+          "/* A function's name in parentheses, written so where a macro of that name takes arguments (musl's getc_unlocked). */\n"
+          "#define twice(x) ((x) * 2)\n"
+          "#define getter(p) (*(p) + 100)\n"
+          "static long (twice)(long x) { return x + x + 1; }\n"
+          "long (getter)(const long* p) { return *p; }\n"
+          "static long ((nested))(long a, long b) { return a * 10 + b; }\n"
+          "static long (*picker(int k))(long) { return k ? twice : 0; }\n"
+          "static long (old_style)() { return 7; }\n"
+          "static long (weights[3]) = { 1, 2, 3 };\n"
+          "static long (*(by_pointer))(long) = twice;\n"
+          "static long ((*by_two))(long) = twice;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long r = twice(x) * 1000 + (twice)(x);\n"
+          "    r = r * 31 + getter(&x) + (getter)(&x);\n"
+          "    r = r * 31 + nested(x, 3) + picker(1)(x) + old_style();\n"
+          "    r = r * 31 + weights[x % 3] + (long)sizeof(weights) + by_pointer(x) + by_two(x + 1);\n"
+          "    return r;\n"
+          "}\n",
+    },
