@@ -2783,6 +2783,20 @@ static __mmask8 ir_constant_fits_batch(const IrFunction* f, __m256i index, __m25
     return lanes & _mm512_testn_epi64_mask(excess, excess);
 }
 
+// The 16 opcodes' row descriptors (ir_batch_table), each from the table's quarter its opcode's bits 5 and 6 name: four
+// two-register permutes, each of 32 opcodes, and three blends, in place of a gather whose latency every rule below
+// waited on (#1379). The opcodes are already masked to the table.
+static __m512i ir_batch_descriptors(__m512i op)
+{
+    const __m512i first = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table), op, _mm512_loadu_si512(ir_batch_table + 16));
+    const __m512i second = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 32), op, _mm512_loadu_si512(ir_batch_table + 48));
+    const __m512i third = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 64), op, _mm512_loadu_si512(ir_batch_table + 80));
+    const __m512i fourth = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 96), op, _mm512_loadu_si512(ir_batch_table + 112));
+    const __mmask16 odd = _mm512_test_epi32_mask(op, _mm512_set1_epi32(32));
+    const __mmask16 upper = _mm512_test_epi32_mask(op, _mm512_set1_epi32(64));
+    return _mm512_mask_blend_epi32(upper, _mm512_mask_blend_epi32(odd, first, second), _mm512_mask_blend_epi32(odd, third, fourth));
+}
+
 // A bit for every row needing the scalar semantic check. The common arithmetic, comparison, selection and memory
 // rules are checked here. Operand types are in-register byte permutes (ir_operand_types), whose invalid and unused
 // lanes are zero as the scalar gather's were.
@@ -2798,7 +2812,7 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
     const __m512i b = _mm512_maskz_loadu_epi32(active, f->b + first);
     const __m512i c = _mm512_maskz_loadu_epi32(active, f->c + first);
     // Mask untrusted opcodes before the table read. The original opcode still determines the diagnostic.
-    const __m512i descriptor = _mm512_i32gather_epi32(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)), ir_batch_table, 4);
+    const __m512i descriptor = ir_batch_descriptors(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)));
     const __m512i operands = _mm512_srli_epi32(descriptor, IR_BATCH_USES);
     const __m512i fields = _mm512_srli_epi32(descriptor, IR_BATCH_FIELDS);
     const __m512i rules = _mm512_srli_epi32(descriptor, IR_BATCH_RULE);

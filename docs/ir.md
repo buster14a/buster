@@ -333,7 +333,11 @@ constant's payload is tested against its type's width eight at a time, a gather
 of each half (`ir_constant_fits_batch`, #1379). Reading the payloads from a
 window of 16 loads instead, together with the rows' descriptors by four permutes
 of their table instead of a gather, took sqlite3.c's `--tier1` compile 0.36% more
-cycles over four placements on the 9700X (#1379). Calls, phis, switches and conversions use
+cycles over four placements on the 9700X (#1379). The descriptors alone by those
+permutes (`ir_batch_descriptors`) took it 0.22% fewer, and are the batch's. A
+table of each constant's significant bits, one gather of them a batch in place
+of the payloads' four, took `ir_check_rows` 14% fewer cycles but the compile
+none fewer, and was left out (#1379). Calls, phis, switches and conversions use
 exact scalar handling; a failing vector batch also uses the scalar rule to
 produce the diagnostic.
 
