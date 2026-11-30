@@ -64,6 +64,9 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 // `&x` of anything but an element or a weak symbol: an address clang knows isn't null, as an array's or a function's
 // designator is (tape_cc_designator_known). A truth, a _Bool and a comparison with null of one warn.
 #define BUSTER_TAPE_LAST_ADDRESS 0x4000u
+// A value whose truth clang knows whatever runs: a conditional whose arms are nonzero integer constants, a shift of 0
+// (-Wtautological-constant-compare where it is a truth).
+#define BUSTER_TAPE_LAST_CONSTANT_TRUTH 0x8000u
 // Whether a statement's condition (an if's, a while's, a do's, a for's) is a plain assignment, or an == in parentheses
 // whose left operand is an object: clang's -Wparentheses and -Wparentheses-equality, which leave the unit (#3820).
 #define BUSTER_TAPE_CONDITION_QUESTIONED(cc) (((cc)->last & (BUSTER_TAPE_LAST_ASSIGN | BUSTER_TAPE_LAST_PAREN_EQ)) != 0)
@@ -71,7 +74,7 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
 
 // What parentheses keep: the effects, a constant's sign bits (unless a comma is the value inside them), the truth.
 #define BUSTER_TAPE_LAST_THROUGH_PARENS (BUSTER_TAPE_LAST_EFFECT | BUSTER_TAPE_LAST_NORETURN | BUSTER_TAPE_LAST_MUST_USE | BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_TRUTH | \
-                                         BUSTER_TAPE_LAST_CAST)
+                                         BUSTER_TAPE_LAST_CAST | BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)
 
 // Whether a value an expression statement or a comma's left operand discards is the full pipeline's -Wunused-value (an
 // operation without an effect) or -Wunused-result (a warn_unused_result call's) where it is evaluated, which leaves
@@ -1026,10 +1029,11 @@ static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)
     {
         tape_cc_to_flags_code(cc, v, cls);
     }
-    if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_ADDRESS) != 0, 0))
+    if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
     {
-        // An address clang knows isn't null as a truth (-Wpointer-bool-conversion, #3820).
-        tape_cc_bail(cc, "an address that is always true as a truth (-Wpointer-bool-conversion)");
+        // An address clang knows isn't null, or a value whose truth it knows, as a truth (-Wpointer-bool-conversion,
+        // -Wtautological-constant-compare, #3820).
+        tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of 0");
     }
 }
 
