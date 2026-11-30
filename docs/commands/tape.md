@@ -485,4 +485,3 @@ Wider than the full pipeline, on purpose: a same-width constant in hex (`signed 
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
 forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, and the
 expressions whose macro origin or volatile reads the path doesn't keep.
-

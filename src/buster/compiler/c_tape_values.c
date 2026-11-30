@@ -443,7 +443,9 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
 
 // Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant out of
 // the range the target holds whatever its type (or whose bits the range can't read), or a conditional with constant
-// arms. One test at each conversion, without a branch inside.
+// arms. Each site tests it behind `from != to` alone: every case it finds changes the class (a bit-field's place is
+// never a constant), and two classes that differ are a conversion's rare path, so the test costs the common
+// conversion, a class to itself, one compare.
 #define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
