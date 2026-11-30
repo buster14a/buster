@@ -760,13 +760,14 @@ static bool pp_test_print_unspliced(void)
 }
 
 // The rule pp_splice_possible_vector keeps, a byte at a time: a backslash before a byte up to ' ' or at the end may start
-// a splice, and with trigraphs any '?' may start one (??/).
+// a splice, and with trigraphs two question marks followed by a recognized tail change the spelling.
 static bool pp_print_test_splice_possible(const uint8_t* bytes, uint32_t length, bool trigraphs)
 {
     bool result = false;
     for (uint32_t i = 0; !result && i < length; i += 1)
     {
-        result = (bytes[i] == '\\' && (i + 1 == length || bytes[i + 1] <= ' ')) || (trigraphs && bytes[i] == '?');
+        result = (bytes[i] == '\\' && (i + 1 == length || bytes[i + 1] <= ' ')) ||
+                 (trigraphs && length - i >= 3 && bytes[i] == '?' && bytes[i + 1] == '?' && decode_trigraph(bytes[i + 2]) != 0);
     }
     return result;
 }
@@ -856,6 +857,23 @@ static bool pp_test_splice_possible(void)
                     printf("splice scan: backslash at %u of %u before 0x%02x failed\n", at, length, after[form]);
                 }
             }
+        }
+    }
+    // All tail bytes, including high bytes with the same low six bits as a trigraph, at both cross-packet starts.
+    for (uint32_t at = 62; result && at <= 63; at += 1)
+    {
+        const uint32_t length = at + 3;
+        uint8_t* spelling = mapping + page - length;
+        memset(spelling, 'a', length);
+        spelling[at] = '?';
+        spelling[at + 1] = '?';
+        for (uint32_t tail = 0; result && tail <= UINT8_MAX; tail += 1)
+        {
+            spelling[at + 2] = (uint8_t)tail;
+            const bool possible_backslash = tail == '\\';
+            const bool expected = possible_backslash || decode_trigraph(tail) != 0;
+            result = pp_splice_possible_vector(spelling, length, true) == expected &&
+                     pp_splice_possible_vector(spelling, length, false) == possible_backslash;
         }
     }
     munmap(mapping, 2 * page);

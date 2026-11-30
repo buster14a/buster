@@ -2360,20 +2360,38 @@ static uint32_t pp_clean_splices(const uint8_t* bytes, uint32_t length, bool tri
 // cleaning such bytes gives back the same bytes. 64 bytes at a time, in masked loads that read no byte past `length`: a
 // backslash's lane shifted up one against the blanks (every byte up to ' '; the zeros past the bytes count, so a final
 // backslash does), a block's backslash in its last lane carried to the next block's first, or past the last block to
-// its end.
+// its end. A trigraph's last byte qualifies only after two question marks, including across a packet boundary.
 static bool pp_splice_possible_vector(const uint8_t* bytes, uint32_t length, bool trigraphs)
 {
-    const __mmask64 questions = trigraphs ? ~0ull : 0;
+    const uint64_t trigraph_end = (UINT64_C(1) << '=') | (UINT64_C(1) << '/') | (UINT64_C(1) << '\'') |
+                                   (UINT64_C(1) << '(') | (UINT64_C(1) << ')') | (UINT64_C(1) << '!') |
+                                   (UINT64_C(1) << '<') | (UINT64_C(1) << '>') | (UINT64_C(1) << '-');
+    const __m512i endings = _mm512_set1_epi64((int64_t)trigraph_end);
     uint64_t carry = 0;
+    uint64_t prior_questions = 0;
     uint64_t possible = 0;
-    for (uint32_t b = 0; possible == 0 && b < length; b += 64)
+    trigraphs &= length >= 3;
+    for (uint32_t b = 0; possible == 0 && b < length;)
     {
-        const __mmask64 lanes = _bzhi_u64(~0ull, length - b < 64 ? length - b : 64);
+        const uint32_t width = length - b < 64 ? length - b : 64;
+        const __mmask64 lanes = _bzhi_u64(~0ull, width);
         const __m512i block = _mm512_maskz_loadu_epi8(lanes, bytes + b);
         const uint64_t backslashes = _mm512_mask_cmpeq_epi8_mask(lanes, block, _mm512_set1_epi8('\\'));
         const uint64_t blanks = _mm512_cmple_epu8_mask(block, _mm512_set1_epi8(' '));
-        possible = (((backslashes << 1) | carry) & blanks) | _mm512_mask_cmpeq_epi8_mask(questions & lanes, block, _mm512_set1_epi8('?'));
+        possible = ((backslashes << 1) | carry) & blanks;
+        if (trigraphs && possible == 0)
+        {
+            const uint64_t questions = _mm512_cmpeq_epi8_mask(block, _mm512_set1_epi8('?'));
+            const uint64_t pairs = ((questions << 1) | (prior_questions >> 63)) & ((questions << 2) | (prior_questions >> 62));
+            if (pairs != 0)
+            {
+                const __mmask64 indexed = _mm512_mask_cmplt_epu8_mask(lanes & pairs, block, _mm512_set1_epi8(64));
+                possible = _mm512_mask_bitshuffle_epi64_mask(indexed, endings, block);
+            }
+            prior_questions = questions;
+        }
         carry = backslashes >> 63;
+        b += width;
     }
     return possible != 0 || carry != 0;
 }
@@ -2381,7 +2399,7 @@ static bool pp_splice_possible_vector(const uint8_t* bytes, uint32_t length, boo
 // `length` bytes of source of a token of kind `kind`, without the line splices in them (and trigraphs, with
 // C_TOKENIZER_TRIGRAPHS in `refine_flags`): the bytes themselves if they have none, else a copy in `buffer`, which
 // needs room for `length` bytes. Bytes have none to remove when no backslash in them may start a splice nor, with
-// trigraphs, a '?' a trigraph (pp_splice_possible_vector). A raw string literal's
+// trigraphs, a recognized sequence starts one (pp_splice_possible_vector). A raw string literal's
 // characters undo translation phases 1 and 2, as clang's getSpelling keeps them: a raw string literal keeps what
 // follows its opening quote as written, and so does an unknown token the lexer read as one (its delimiter invalid, or
 // unterminated) whose prefix and quote are as written, which clang reads byte by byte (a token that needs cleaning
