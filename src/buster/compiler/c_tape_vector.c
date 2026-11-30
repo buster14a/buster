@@ -50,6 +50,7 @@ static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes
     const bool supported = (bytes == 16u || bytes == 32u || bytes == 64u) && tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) && cls != TAPE_CLASS_PTR && cls != TAPE_CLASS_BOOL;
     const uint32_t count = cls == TAPE_CLASS_UNSUPPORTED || element_size == 0 ? 0u : bytes / element_size;
     TapeType vector = { .kind = TAPE_TYPE_VECTOR, .flags = BUSTER_TAPE_TYPE_COMPLETE, .abi = BUSTER_TAPE_ABI_MEMORY, .size = bytes, .align = bytes < 64u ? bytes : 64u, .inner = element, .count = 0 };
+    cc->vectors_made += 1;
     if (supported)
     {
         if (cc->member_count + count > cc->member_capacity)
@@ -95,7 +96,7 @@ static uint32_t tape_cc_vector_type(TapeCC* cc, uint32_t element, uint32_t count
 
 // Whether a record holds a vector, in a member or a member's member: such a record passed or returned by value leaves
 // the path, whose convention for it isn't clang's. A vector itself isn't one.
-static bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
+static __attribute__((noinline, cold)) bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type)
 {
     // An explicit stack of the records to look into (no recursion over the input's types).
     uint32_t stack[32];

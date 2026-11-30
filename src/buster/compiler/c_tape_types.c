@@ -2537,8 +2537,9 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
 }
 
 // Declaration specifiers at the current token, with the records and enums they define (records inside records on an
-// explicit stack). False where no specifier was there.
-static bool tape_cc_specifiers(TapeCC* cc, TapeSpec* out)
+// explicit stack). False where no specifier was there. Inlined into each caller: tape_cc_declaration's, on every
+// declaration's way, would otherwise become a call once a statement expression's declaration is a second caller.
+static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc, TapeSpec* out)
 {
     TapeRecordFrame frames[BUSTER_TAPE_RECORD_FRAMES];
     TapeMember stage[BUSTER_TAPE_RECORD_STAGE];

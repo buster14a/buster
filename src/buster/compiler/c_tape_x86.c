@@ -599,6 +599,7 @@ struct TapeCC
     uint32_t* deferred_body_data;
     uint8_t* deferred_body_pairs;
     uint32_t vector_types[TAPE_BASIC_COUNT][3]; // the operators' vector types by element and size (c_tape_vector.c)
+    uint32_t vectors_made;     // vector types made (tape_cc_vector_make): none, and no record holds a vector
     // Compound literals and statement expressions open in the expression (c_tape_cc.c's tape_cc_compound_*,
     // tape_cc_stmt_expr_*): frames of the expression engine, so that nothing recurses.
     TapeCompound compounds[BUSTER_TAPE_COMPOUND_OPEN];

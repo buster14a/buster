@@ -34,7 +34,14 @@ static void tape_cc_vector_return(TapeCC* cc, TapeValue* v);
 static TapeValue tape_cc_builtin_vector(TapeCC* cc, uint32_t builtin, TapeValue* args, uint32_t argc);
 static void tape_cc_vector_builtins_bind(TapeCC* cc);
 static uint32_t tape_cc_vector_make(TapeCC* cc, uint32_t element, uint32_t bytes);
-static bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type);
+static bool tape_cc_record_holds_vector_walk(const TapeCC* cc, uint32_t type);
+
+// Whether a record holds a vector (tape_cc_record_holds_vector_walk), at once false in a unit that has made no vector
+// type.
+static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
+{
+    return __builtin_expect(cc->vectors_made != 0, 0) && tape_cc_record_holds_vector_walk(cc, type);
+}
 
 #define BUSTER_TAPE_VALUE_DIRTY 0x01u
 // A 128-bit integer in a register or a constant is a 64-bit value extended: by its sign with this flag, else by zeros.
