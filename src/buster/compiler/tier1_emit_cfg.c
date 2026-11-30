@@ -4208,8 +4208,10 @@ static bool tier1_emit_cfg_carry(const Tier1SelectPlan* plan, const Tier1EmitRes
     const uint32_t entry_end = lanes != 0 && calls != 0 && blocks > 1 && cfg->split_count == 0 && function->block_count != 0 ? function->block_offsets[1] : 0;
     uint32_t count = 0;
     uint32_t largest = 0;
-    for (uint32_t node = 0; node < entry_end && count < BUSTER_TIER1_EMIT_CFG_CARRIED; node += 1)
+    uint32_t seen = 0;
+    for (uint32_t node = 0; node < entry_end && seen < function->parameter_count && count < BUSTER_TIER1_EMIT_CFG_CARRIED; node += 1)
     {
+        seen += function->op[node] == IR_PARAM ? 1u : 0u;
         const uint32_t v = function->op[node] == IR_PARAM ? emitted->node_values[node] : BUSTER_TIER1_CFG_NONE;
         const bool general = v != BUSTER_TIER1_CFG_NONE && input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR;
         const uint32_t first = general ? cfg->value_interval_offsets[v] : 0;
