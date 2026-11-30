@@ -387,46 +387,66 @@ static InterpreterStatus ir_interpreter_frame(IrInterpreterFrame* frame, const I
     }
     if (status == INTERPRETER_OK)
     {
-        // Field by field: a compound literal of the frame was a memset and a copy, calls into a sanitizer's runtime at
-        // every call (#2758).
-        frame->function = function;
-        frame->vector_indices = 0;
-        frame->vector_values = 0;
-        frame->vector_phis = 0;
+        const uint64_t alignment = _Alignof(InterpreterValue);
+        const uintptr_t position = (uintptr_t)arena->base + arena->length;
+        const uintptr_t aligned = (position + alignment - 1) & ~(alignment - 1);
+        // A depth's frame record survives its callee. Only a successful scalar setup for this immutable function at
+        // this allocation start can reuse its fixed pointers. The run initializes function before any other field is
+        // read; every failure below invalidates it. Different marks can round to the same start, so reset the mark too.
+        const bool reuse = !simd && frame->function == function && (uintptr_t)frame->values == aligned;
+        if (reuse)
+        {
+            // The final column includes a sentinel. Recover the whole fixed span without the cold layout arithmetic,
+            // but still let arena_push check today's capacity and commit requirements before any payload is touched.
+            const uint64_t bytes = (uintptr_t)frame->slots + ((uint64_t)function->slot_count + 1) * sizeof(*frame->slots) - (uintptr_t)frame->values;
+            status = arena_push(arena, bytes, alignment) != 0 ? INTERPRETER_OK : INTERPRETER_RESOURCE;
+        }
+        else
+        {
+            // Field by field: a compound literal of the frame was a memset and a copy, calls into a sanitizer's runtime
+            // at every call (#2758). These fields stay fixed across scalar calls of the same function at this depth.
+            frame->function = function;
+            frame->vector_indices = 0;
+            frame->vector_values = 0;
+            frame->vector_phis = 0;
+            frame->value_charge = function->instruction_count + count;
+            // The tail of each frame-owned column holds one block's snapshots, separate from every live instruction.
+            const uint64_t values = (uint64_t)function->instruction_count + 1;
+            const uint64_t column_values = values + layout->max_phis;
+            const uint64_t defined_offset = column_values * sizeof(InterpreterValue);
+            const uint64_t arguments_offset = (defined_offset + column_values + alignment - 1) & ~(alignment - 1);
+            const uint64_t slots_offset = arguments_offset + ((uint64_t)count + 1) * sizeof(InterpreterValue);
+            const uint64_t bytes = slots_offset + ((uint64_t)function->slot_count + 1) * sizeof(uint64_t);
+            // These four fixed columns have the same lifetime. Keep their previous offsets, including the padding after
+            // definedness, but admit and commit them once per call (#2758). The verified counts are u32, so their sum and
+            // products fit u64. Slots' separately aligned objects and SIMD storage still start at the same arena position.
+            _Static_assert(_Alignof(InterpreterValue) == _Alignof(uint64_t), "frame columns share their allocation alignment");
+            uint8_t* columns = arena_push(arena, bytes, alignment);
+            if (columns == 0)
+            {
+                status = INTERPRETER_RESOURCE;
+            }
+            else
+            {
+                frame->values = (InterpreterValue*)columns;
+                frame->defined = columns + defined_offset;
+                frame->arguments = (InterpreterValue*)(columns + arguments_offset);
+                frame->slots = (uint64_t*)(columns + slots_offset);
+                frame->phi_values = frame->values + values;
+                frame->phi_defined = frame->defined + values;
+            }
+        }
         frame->arena_mark = mark;
         frame->instruction = 0;
         frame->block = 0;
         frame->destination = destination;
+        // Two program bindings can name the same function, so its index belongs to the call, not the fixed layout.
         frame->function_index = function_index;
-        frame->value_charge = function->instruction_count + count;
         frame->dynamic.allocation = 0;
         frame->dynamic.saved = 0;
         frame->dynamic.position = 0;
-        // The tail of each frame-owned column holds one block's snapshots, separate from every live instruction.
-        const uint64_t values = (uint64_t)function->instruction_count + 1;
-        const uint64_t column_values = values + layout->max_phis;
-        const uint64_t alignment = _Alignof(InterpreterValue);
-        const uint64_t defined_offset = column_values * sizeof(InterpreterValue);
-        const uint64_t arguments_offset = (defined_offset + column_values + alignment - 1) & ~(alignment - 1);
-        const uint64_t slots_offset = arguments_offset + ((uint64_t)count + 1) * sizeof(InterpreterValue);
-        const uint64_t bytes = slots_offset + ((uint64_t)function->slot_count + 1) * sizeof(uint64_t);
-        // These four fixed columns have the same lifetime. Keep their previous offsets, including the padding after
-        // definedness, but admit and commit them once per call (#2758). The verified counts are u32, so their sum and
-        // products fit u64. Slots' separately aligned objects and SIMD storage still start at the same arena position.
-        _Static_assert(_Alignof(InterpreterValue) == _Alignof(uint64_t), "frame columns share their allocation alignment");
-        uint8_t* columns = arena_push(arena, bytes, alignment);
-        if (columns == 0)
+        if (status == INTERPRETER_OK)
         {
-            status = INTERPRETER_RESOURCE;
-        }
-        else
-        {
-            frame->values = (InterpreterValue*)columns;
-            frame->defined = columns + defined_offset;
-            frame->arguments = (InterpreterValue*)(columns + arguments_offset);
-            frame->slots = (uint64_t*)(columns + slots_offset);
-            frame->phi_values = frame->values + values;
-            frame->phi_defined = frame->defined + values;
             // The values and their defined bytes start as the arena left them: the verifier proved every reachable use
             // dominated by its definition, so a frame reads only the values it wrote, and ir_interpret reads an
             // instruction's a and b only where ir_value_mask says they are values. Clearing them cost every call
@@ -525,6 +545,7 @@ static InterpreterStatus ir_interpreter_frame(IrInterpreterFrame* frame, const I
     }
     if (status != INTERPRETER_OK)
     {
+        frame->function = 0;
         interpreter_memory_remove_owner(runtime, owner);
         arena_pop_to(arena, mark);
     }
@@ -1132,6 +1153,16 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
         result.status = options->max_frames == 0 || options->max_frames == UINT32_MAX ? INTERPRETER_FRAME_LIMIT
                         : frames == 0 || runtime.memories == 0 || layouts == 0 || symbols == 0 ? INTERPRETER_RESOURCE
                                                                                                 : INTERPRETER_OK;
+        if (result.status == INTERPRETER_OK)
+        {
+            // First-use markers only: the remaining fields become readable after a successful frame setup. This
+            // touches each reserved depth once per run, without enlarging the frame table or its arena footprint.
+            const uint32_t max_frames = options->max_frames;
+            for (uint32_t f = 0; f < max_frames; f += 1)
+            {
+                frames[f].function = 0;
+            }
+        }
         if (layouts != 0)
         {
             memset(layouts, 0, (uint64_t)program->function_count * sizeof(*layouts));

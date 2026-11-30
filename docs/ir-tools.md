@@ -248,8 +248,28 @@ share one arena allocation. Their order, padding and logical footprint stay
 the same as four separate allocations, including the phi snapshots at the ends
 of the value columns. This removes three arena admission/commit checks per
 call without a cached layout allocation. SIMD payloads and local objects keep
-their separate alignment and lifetime requirements. A failed frame still
-removes its memory registrations and rewinds to its entry mark.
+their separate alignment and lifetime requirements.
+
+A depth's existing frame record can retain a successful scalar call's fixed
+column pointers for the next call of the same immutable function, when its
+allocation starts at the same aligned address. The final slot-address column's
+end gives the fixed span; `arena_push` still admits and commits that entire span
+on every call. The parameter-count guard makes its argument extent fixed even
+for a variadic function: that call's incoming count and stack extent affect its
+anchors, which are rebuilt. Each call resets the instruction, block, destination,
+binding index, entry mark and dynamic-stack state, copies its current arguments,
+and recreates its local objects, optional defined-byte maps and registrations.
+A different function or start, and every SIMD frame, computes the columns
+normally. Every failed setup invalidates reuse, removes its memory registrations
+and rewinds to its entry mark.
+
+After the run tables are successfully allocated and the frame limit accepted,
+the run initializes the function marker in every reserved frame record before
+any frame's other fields can be read. This adds one pointer write per allowed
+depth at startup (1,024 with the default limit), including unused depths, and
+can touch their pages. It adds no frame fields, layout metadata or logical arena
+bytes. The retained pointers avoid repeated scalar layout arithmetic and fixed
+metadata stores; that reduction alone is not a measured throughput claim.
 
 Neither front clears what a call won't read, or keeps a step's locals in memory
 ([#2758](https://github.com/buster14a/buster/issues/2758)). An IR frame's values
