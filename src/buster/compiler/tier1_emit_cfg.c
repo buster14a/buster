@@ -4081,49 +4081,64 @@ static bool tier1_emit_cfg_value_in(const Tier1CfgAllocation* cfg, uint32_t v, u
 }
 
 // The meet to a fixed point (tier1_emit_cfg_row_solution): each block's entry the meet, lane by lane, of its reached
-// predecessors' exits, kept to what lives into it (tier1_emit_cfg_rows_live), and its exit its entry under its
-// effect, `written` lanes taking `generated`'s owners; from the entry block's unknown rows, a pass over the blocks in
-// layout order at a time until none changes: a lane only goes from unreached to an owner to unknown. A block never
-// reached starts unknown.
-static void tier1_emit_cfg_rows_solve(const Tier1EmitResult* emitted, const uint16_t* written, const uint32_t* generated, uint8_t* reached, uint32_t* exits, uint32_t* entries)
+// predecessors' exits, and its exit its entry under its effect, `written` lanes taking `generated`'s owners; from the
+// entry block's unknown rows, by a worklist of the blocks whose predecessors' exits changed, each queued once at a time
+// (`queue` a ring of `blocks` and `queued` its flags). A lane only goes from unreached to an owner to unknown: a block's
+// first entry keeps what lives into it (tier1_emit_cfg_rows_live), and a later one only the lanes its meet still agrees
+// with, so the filter runs once a block. A block never reached starts unknown.
+static void tier1_emit_cfg_rows_solve(const Tier1EmitResult* emitted, const uint16_t* written, const uint32_t* generated, uint8_t* reached, uint32_t* queue, uint8_t* queued, uint32_t* exits, uint32_t* entries)
 {
     const Tier1CfgInput* input = &emitted->cfg_input;
     const uint32_t blocks = input->block_count;
     const __m512i unknown = _mm512_set1_epi32((int)BUSTER_IR_NONE);
     memset(reached, 0, blocks);
-    _mm512_storeu_si512(entries, unknown);
+    memset(queued, 0, blocks);
+    memset(entries, 0xff, (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS * 4);
     _mm512_storeu_si512(exits, _mm512_mask_mov_epi32(unknown, (__mmask16)written[0], _mm512_loadu_si512(generated)));
     reached[0] = 1;
-    bool changed = true;
-    while (changed)
+    uint32_t head = 0;
+    uint32_t count = 0;
+    for (uint32_t e = input->successor_offsets[0]; e < input->successor_offsets[1]; e += 1)
     {
-        changed = false;
-        for (uint32_t b = 1; b < blocks; b += 1)
+        const uint32_t successor = input->successors[e];
+        queue[(head + count) % blocks] = successor;
+        count += successor != 0 && queued[successor] == 0;
+        queued[successor] |= successor != 0;
+    }
+    while (count != 0)
+    {
+        const uint32_t b = queue[head];
+        head = head + 1 == blocks ? 0 : head + 1;
+        count -= 1;
+        queued[b] = 0;
+        bool any = false;
+        __m512i meet = unknown;
+        for (uint32_t p = input->predecessor_offsets[b]; p < input->predecessor_offsets[b + 1]; p += 1)
         {
-            bool any = false;
-            __m512i meet = unknown;
-            for (uint32_t p = input->predecessor_offsets[b]; p < input->predecessor_offsets[b + 1]; p += 1)
-            {
-                const uint32_t predecessor = input->predecessors[p];
-                const __m512i other = _mm512_loadu_si512(exits + (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
-                meet = reached[predecessor] == 0 ? meet : !any ? other : _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, other), meet);
-                any |= reached[predecessor] != 0;
-            }
-            uint32_t* entry = entries + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-            _mm512_storeu_si512(entry, meet);
-            if (any)
-            {
-                tier1_emit_cfg_rows_live(emitted, b, entry);
-            }
-            const __m512i exit = _mm512_mask_mov_epi32(_mm512_loadu_si512(entry), (__mmask16)written[b], _mm512_loadu_si512(generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS));
-            uint32_t* previous = exits + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-            const bool moved = any && (reached[b] == 0 || _mm512_cmpneq_epi32_mask(exit, _mm512_loadu_si512(previous)) != 0);
-            if (moved)
-            {
-                _mm512_storeu_si512(previous, exit);
-                reached[b] = 1;
-                changed = true;
-            }
+            const uint32_t predecessor = input->predecessors[p];
+            const __m512i other = _mm512_loadu_si512(exits + (uint64_t)predecessor * BUSTER_TIER1_EMIT_GENERAL_REGISTERS);
+            meet = reached[predecessor] == 0 ? meet : !any ? other : _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, other), meet);
+            any |= reached[predecessor] != 0;
+        }
+        uint32_t* entry = entries + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
+        const __m512i before = _mm512_loadu_si512(entry);
+        _mm512_storeu_si512(entry, reached[b] != 0 ? _mm512_mask_mov_epi32(unknown, _mm512_cmpeq_epi32_mask(meet, before), before) : meet);
+        if (reached[b] == 0)
+        {
+            tier1_emit_cfg_rows_live(emitted, b, entry);
+        }
+        const __m512i exit = _mm512_mask_mov_epi32(_mm512_loadu_si512(entry), (__mmask16)written[b], _mm512_loadu_si512(generated + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS));
+        uint32_t* previous = exits + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
+        const bool moved = reached[b] == 0 || _mm512_cmpneq_epi32_mask(exit, _mm512_loadu_si512(previous)) != 0;
+        _mm512_storeu_si512(previous, exit);
+        reached[b] = 1;
+        for (uint32_t e = input->successor_offsets[b]; moved && e < input->successor_offsets[b + 1]; e += 1)
+        {
+            const uint32_t successor = input->successors[e];
+            const bool add = successor != 0 && queued[successor] == 0;
+            queue[(head + count) % blocks] = add ? successor : queue[(head + count) % blocks];
+            count += add;
+            queued[successor] |= add;
         }
     }
 }
@@ -4299,6 +4314,8 @@ static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1
     uint32_t* headers = ir_allocate(scratch, lanes_count, 4, &ok);
     uint16_t* written = ir_allocate(scratch, blocks, 2, &ok);
     uint8_t* reached = ir_allocate(scratch, blocks, 1, &ok);
+    uint8_t* queued = ir_allocate(scratch, blocks, 1, &ok);
+    uint32_t* queue = ir_allocate(scratch, blocks, 4, &ok);
     call_count = 0;
     for (uint32_t node = 0; ok && node < count; node += 1)
     {
@@ -4332,14 +4349,14 @@ static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1
     }
     if (ok)
     {
-        tier1_emit_cfg_rows_solve(emitted, written, generated, reached, exits, rows->entries);
+        tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
         bool more = true;
         for (uint32_t round = 0; more && round < 2; round += 1)
         {
             more = tier1_emit_cfg_rows_hoist(plan, emitted, exits, rows->entries, rows, written, generated, headers);
             if (more)
             {
-                tier1_emit_cfg_rows_solve(emitted, written, generated, reached, exits, rows->entries);
+                tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
             }
         }
         // The saves whose header's row the solution with them all doesn't fill are taken back, and the rows solved again
@@ -4361,7 +4378,7 @@ static bool tier1_emit_cfg_row_solution(const Tier1SelectPlan* plan, const Tier1
         if (dropped)
         {
             tier1_emit_cfg_rows_effects(plan, emitted, owners, rows, written, generated);
-            tier1_emit_cfg_rows_solve(emitted, written, generated, reached, exits, rows->entries);
+            tier1_emit_cfg_rows_solve(emitted, written, generated, reached, queue, queued, exits, rows->entries);
         }
     }
     arena_pop_to(scratch, mark);
@@ -4501,7 +4518,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
     emitted->entry_rows = ok && certify && call_rows ? ir_allocate(output, row_count, 4, &ok) : 0;
     uint32_t* exit_rows = ok && call_rows ? ir_allocate(scratch, row_count, 4, &ok) : 0;
     // The rows each block took at its entry, which tier1_emit_cfg_rows_hold checks against its predecessors' exits.
-    uint32_t* entry_rows = emitted->entry_rows != 0 ? emitted->entry_rows : ok && call_rows ? ir_allocate(scratch, row_count, 4, &ok) : 0;
+    uint32_t* entry_rows = emitted->entry_rows != 0 ? emitted->entry_rows : ok && call_rows && solved != 0 ? ir_allocate(scratch, row_count, 4, &ok) : 0;
     *rows_hold = true;
     emitted->dropped = ok && certify ? ir_allocate(output, (uint64_t)count + 1, 1, &ok) : 0;
     emitted->row_placements = ok && certify && function->row_count != 0 ? ir_allocate(output, (uint64_t)count + 1, sizeof(Tier1RowPlacement), &ok) : 0;
@@ -5966,7 +5983,9 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
         bool ok = true;
         const uint32_t blocks = emitted->cfg_input.block_count;
         const uint64_t lanes = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
-        const bool rows = emitted->prepared.call_save_mask != 0;
+        // A CFG without a backward edge in layout has every predecessor of a block emitted before it, so the records'
+        // own carry, the sole predecessor's rows and a join's meet, is the solution already.
+        const bool rows = emitted->prepared.call_save_mask != 0 && tier1_emit_cfg_cyclic(&emitted->cfg_input);
         Tier1EmitCfgRows solved = {
             .entries = rows ? ir_allocate(scratch, lanes, 4, &ok) : 0,
             .hoists = rows ? ir_allocate(scratch, blocks, 2, &ok) : 0,
