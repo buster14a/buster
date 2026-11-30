@@ -406,7 +406,7 @@ struct Tier1EmitResult
     uint32_t* entry_rows;
     // Beside entry_rows, block_count masks of the general registers whose loads are owed at each block's start (#2610,
     // tier1_emit_cfg_carry): their rows hold their owners, and the registers may not. The code certificate then takes
-    // the row alone as such a value's entry place.
+    // the row alone as such a value's entry place. Null without certification and where the function carries nothing.
     uint32_t* entry_owed;
     // The CFG consumer's calls' definition phases, in order, then each general register's fixed registers' sequences'
     // (tier1_emit_save_positions, by tier1_emit_cfg_saves, on the output arena): the first save_call_count, then register

@@ -4575,7 +4575,6 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
     const bool call_rows = emitted->prepared.call_save_mask != 0;
     const uint64_t row_count = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
     emitted->entry_rows = ok && certify && call_rows ? ir_allocate(output, row_count, 4, &ok) : 0;
-    emitted->entry_owed = ok && certify && call_rows ? ir_allocate(output, blocks, 4, &ok) : 0;
     uint32_t* exit_rows = ok && call_rows ? ir_allocate(scratch, row_count, 4, &ok) : 0;
     emitted->dropped = ok && certify ? ir_allocate(output, (uint64_t)count + 1, 1, &ok) : 0;
     emitted->row_placements = ok && certify && function->row_count != 0 ? ir_allocate(output, (uint64_t)count + 1, sizeof(Tier1RowPlacement), &ok) : 0;
@@ -4710,11 +4709,16 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         dropped[node] = selected && v != BUSTER_TIER1_CFG_NONE && tier1_emit_cfg_dead_definition(emitted, v, base + 2 * node + 1, dropped, base);
     }
     // The rows and loads carried along edges (#2610).
+    // The rows and loads carried along edges (#2610), and with certify the loads each block's entry owes, for the code's
+    // certificate (a function that carries nothing has none).
     Tier1EmitCfgCarry carry = { 0 };
     if (error == TIER1_EMIT_OK && call_rows && !tier1_emit_cfg_carry(plan, emitted, scratch, &carry))
     {
         error = TIER1_EMIT_MEMORY;
     }
+    const bool carried = carry.blocks != 0;
+    emitted->entry_owed = error == TIER1_EMIT_OK && certify && carried ? ir_allocate(output, blocks, 4, &ok) : 0;
+    error = ok ? error : TIER1_EMIT_MEMORY;
     buffer.events = emitted->frame_events;
     buffer.event_capacity = emitted->frame_events != 0 ? (uint32_t)(BUSTER_TIER1_FRAME_EMIT_EVENTS * ((uint64_t)returns + 1)) : 0;
     if (error == TIER1_EMIT_OK && certify)
@@ -4833,8 +4837,8 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         // Those loads wait, dormant, until the first position any may be needed (`wake`, tier1_emit_cfg_carry_wake), so that
         // the owed loads' scan (tier1_emit_owed) doesn't run from the block's start. (Waking each alone measured 10 M more
         // instructions in sqlite3.c's compile than it saved: the records' loop is sensitive to its state.)
-        const uint32_t rows_in = carry.blocks != 0 ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_rows) : 0;
-        const uint32_t owed_in = carry.blocks != 0 ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_owed) : 0;
+        const uint32_t rows_in = carried ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_rows) : 0;
+        const uint32_t owed_in = carried ? tier1_emit_cfg_carry_registers(&carry, carry.blocks[b].in_owed) : 0;
         if (rows_in != 0)
         {
             const __m512i expected = _mm512_loadu_si512(carry.expected);
@@ -4852,6 +4856,9 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
         if (emitted->entry_rows != 0)
         {
             memcpy(emitted->entry_rows + (uint64_t)b * BUSTER_TIER1_EMIT_GENERAL_REGISTERS, saves.rows, sizeof(saves.rows));
+        }
+        if (emitted->entry_owed != 0)
+        {
             emitted->entry_owed[b] = owed_in;
         }
         // The owed loads its last node may leave for its successors (tier1_emit_cfg_carry_exit).
@@ -4873,15 +4880,15 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const 
             // The last node takes every owed value back but those its successors take owed, and stores the rows they take
             // as holding their values (#2610).
             const bool last = node + 1 == end && !leaves;
-            // The first node that may need one, a call, a fixed registers' sequence and the last node wake them.
-            if (dormant != 0 && (use + 1 >= wake || calls || last || leaves || (selected && tier1_select_node_fixed(function, &plan->patterns[node]) != 0)))
+            if (carried)
             {
-                saves.owed |= dormant;
-                dormant = 0;
-            }
-            if (last && carry.blocks != 0)
-            {
-                error = tier1_emit_cfg_carry_exit(emitted, &carry, b, &transitions, &saves, use, &buffer, &kept_owed);
+                // The first node that may need one, a call, a fixed registers' sequence and the last node wake them.
+                if (dormant != 0 && (use + 1 >= wake || calls || last || leaves || (selected && tier1_select_node_fixed(function, &plan->patterns[node]) != 0)))
+                {
+                    saves.owed |= dormant;
+                    dormant = 0;
+                }
+                error = last ? tier1_emit_cfg_carry_exit(emitted, &carry, b, &transitions, &saves, use, &buffer, &kept_owed) : error;
             }
             if (error == TIER1_EMIT_OK && saves.owed != 0)
             {
