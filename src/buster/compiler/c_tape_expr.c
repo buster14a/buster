@@ -285,6 +285,16 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
     return cls;
 }
 
+// An assignment, ++ or -- of a const object: clang's error (#3820). The handle's const bit is the object's own where
+// it isn't a pointer (a const record's members and a const array's elements have it too).
+static inline void tape_cc_const_place_check(TapeCC* cc, const TapeValue* place)
+{
+    if (__builtin_expect((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST, 0))
+    {
+        tape_cc_bail(cc, "an assignment, ++ or -- of a const object");
+    }
+}
+
 // An assignment, ++ or -- in an operand that isn't evaluated: -Wunevaluated-expression's (#3820).
 static inline void tape_cc_effect_check(TapeCC* cc)
 {
@@ -388,6 +398,10 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         {
             tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
         }
+        if (__builtin_expect((((value->type ^ place->type) & BUSTER_TAPE_TYPE_CONST) != 0) | (from == TAPE_CLASS_ARRAY), 0))
+        {
+            tape_cc_qualifier_check(cc, value, place->type);
+        }
         tape_cc_store_classes(cc, place, value, to, from);
         if (constant)
         {
@@ -431,6 +445,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
     tape_cc_effect_check(cc);
+    tape_cc_const_place_check(cc, cc->vtop);
     cc->last = BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const place = cc->vtop;
     const uint32_t cls = tape_cc_class(cc, place->type);
@@ -654,6 +669,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             {
                 tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
             }
+            if (__builtin_expect(((v->type ^ params[i]) & BUSTER_TAPE_TYPE_CONST) != 0, 0) && i < param_count)
+            {
+                tape_cc_qualifier_check(cc, v, params[i]);
+            }
             simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
             to_classes[i] = (uint8_t)tape_class_promote(to);
@@ -768,6 +787,11 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
         {
             tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+        }
+        // (Against the parameter's own type: a transparent union's takes any of its members' types.)
+        if (__builtin_expect(i < param_count, 1) && __builtin_expect(((v->type ^ params[i]) & BUSTER_TAPE_TYPE_CONST) != 0, 0))
+        {
+            tape_cc_qualifier_check(cc, v, params[i]);
         }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
@@ -2787,6 +2811,7 @@ static inline __attribute__((always_inline)) void tape_expr_assign(TapeCC* cc, u
     {
         tape_cc_reduce(cc);
     }
+    tape_cc_const_place_check(cc, cc->vtop);
     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_ASSIGN, .prec = 2, .token = (uint8_t)token });
 }
 

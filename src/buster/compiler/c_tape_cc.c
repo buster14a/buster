@@ -302,6 +302,10 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     const uint32_t from = tape_cc_class(cc, value->type);
     const uint32_t to = tape_cc_class(cc, type);
+    if (__builtin_expect((((value->type ^ type) & BUSTER_TAPE_TYPE_CONST) != 0) | (from == TAPE_CLASS_ARRAY), 0))
+    {
+        tape_cc_qualifier_check(cc, value, type);
+    }
     if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
@@ -2263,6 +2267,11 @@ static bool tape_cc_declaration(TapeCC* cc)
                     }
                     type = cc->members[record->first].type;
                     cls = tape_cc_class(cc, type);
+                    if (cc->transparent_count < 4u)
+                    {
+                        cc->transparent_types[cc->transparent_count] = type;
+                        cc->transparent_count += 1;
+                    }
                 }
             }
             else if (cls != TAPE_CLASS_UNSUPPORTED)
@@ -2978,6 +2987,10 @@ static void tape_cc_return(TapeCC* cc)
         if (__builtin_expect(result_class == TAPE_CLASS_VOID && from != TAPE_CLASS_VOID, 0))
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
+        }
+        if (__builtin_expect(((v->type ^ result_type) & BUSTER_TAPE_TYPE_CONST) != 0, 0))
+        {
+            tape_cc_qualifier_check(cc, v, result_type);
         }
         if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, result_class), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
         {

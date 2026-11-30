@@ -480,6 +480,68 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)))
 
+// Whether a type's base is const: its handle's bit, or, for an array, its innermost element's.
+static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
+{
+    bool qualified = (type & BUSTER_TAPE_TYPE_CONST) != 0;
+    uint32_t base = type & ~(BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST);
+    for (uint32_t steps = 0; !qualified && steps < 8u && cc->types[base >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_ARRAY; steps += 1)
+    {
+        const uint32_t inner = cc->types[base >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        qualified = (inner & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST;
+        base = (inner & BUSTER_TAPE_TYPE_DEPTH) == 0 ? inner & ~BUSTER_TAPE_TYPE_CONST : BUSTER_TAPE_T_VOID;
+    }
+    return qualified;
+}
+
+// A pointer's implicit conversion that drops its pointee's const (-Wincompatible-pointer-types-discards-qualifiers, #3820),
+// tested where the two types' const bits differ, or the value is an array (whose elements' const its decay gives).
+// BUSTER_TAPE_TYPE_CONST is the base's: at one level, `const T *` to `T *` drops it; below that, any difference is
+// one in a nested pointer type; and `void *` takes or gives only the first level's. Pointers of different depths are
+// another family's.
+static __attribute__((noinline, cold)) void tape_cc_qualifier_check(TapeCC* cc, const TapeValue* v, uint32_t to_type)
+{
+    uint32_t from_type = v->type;
+    if ((from_type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, from_type) == TAPE_CLASS_ARRAY)
+    {
+        const uint32_t inner = cc->types[from_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        from_type = (inner | ((inner & BUSTER_TAPE_TYPE_DEPTH) == 0 ? (from_type & BUSTER_TAPE_TYPE_CONST) : 0u)) + 1u;
+    }
+    const uint32_t from_depth = from_type & BUSTER_TAPE_TYPE_DEPTH;
+    const uint32_t to_depth = to_type & BUSTER_TAPE_TYPE_DEPTH;
+    // (An array's const is its handle's where a const record's member gave it, its innermost element's where it was
+    // declared so: either one.)
+    const bool from_const = tape_cc_const_base(cc, from_type);
+    const bool to_const = tape_cc_const_base(cc, to_type);
+    const uint32_t void_pointer = BUSTER_TAPE_T_VOID + 1u;
+    bool transparent = false;
+    for (uint32_t i = 0; i < cc->transparent_count; i += 1)
+    {
+        // (A transparent union's parameter, which the first member's type names, takes any member's type.)
+        transparent = transparent || ((cc->transparent_types[i] ^ to_type) & ~BUSTER_TAPE_TYPE_CONST) == 0;
+    }
+    bool dropped = false;
+    if (from_depth != 0 && to_depth != 0 && (from_const || to_const) && !transparent)
+    {
+        if ((to_type & ~BUSTER_TAPE_TYPE_CONST) == void_pointer)
+        {
+            dropped = from_depth == 1u && from_const && !to_const;
+        }
+        else if ((from_type & ~BUSTER_TAPE_TYPE_CONST) == void_pointer)
+        {
+            dropped = from_const && !(to_depth == 1u && to_const);
+        }
+        else if (from_depth == to_depth)
+        {
+            dropped = from_depth == 1u ? from_const && !to_const : from_const != to_const;
+        }
+    }
+    if (dropped)
+    {
+        tape_cc_bail(cc, "a pointer's conversion that drops its pointee's const (-Wincompatible-pointer-types-discards-qualifiers)");
+    }
+}
+
 // Long double (c_tape_f80.c, included at this file's end).
 static void tape_cc_convert_f80(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t to_type);
 static void tape_cc_binary_f80(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb);
@@ -581,7 +643,11 @@ static __attribute__((noinline)) uint32_t tape_cc_decay_slow(TapeCC* cc, TapeVal
     uint32_t result = cls;
     if (cls == TAPE_CLASS_ARRAY || cls == TAPE_CLASS_FUNCTION)
     {
-        const uint32_t to = cls == TAPE_CLASS_ARRAY ? tape_cc_pointer_to(cc, cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner) : tape_cc_pointer_to(cc, v->type);
+        // (A const array's elements are const: a const record's array member's are, #3820. A pointer element's own
+        // qualifier isn't kept.)
+        const uint32_t inner = cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        const uint32_t element = inner | ((inner & BUSTER_TAPE_TYPE_DEPTH) == 0 ? (v->type & BUSTER_TAPE_TYPE_CONST) : 0u);
+        const uint32_t to = cls == TAPE_CLASS_ARRAY ? tape_cc_pointer_to(cc, element) : tape_cc_pointer_to(cc, v->type);
         tape_cc_ready(cc, v);
         switch (v->kind)
         {
@@ -3041,8 +3107,11 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     }
     else
     {
+        // A const record's member is const, but a pointer's own qualifier isn't kept (BUSTER_TAPE_TYPE_CONST is the
+        // pointee's): a pointer member keeps its type (#3820).
+        const uint32_t inherited = (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? (type & BUSTER_TAPE_TYPE_CONST) : 0u;
         v->disp += (int32_t)member->offset;
-        v->type = member->type;
+        v->type = member->type | inherited;
     }
 }
 

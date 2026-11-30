@@ -613,6 +613,8 @@ struct TapeCC
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
+    uint32_t transparent_types[4]; // the first members' types transparent unions' typedefs name (their parameters take
+    uint32_t transparent_count;    // any member's type), for tape_cc_qualifier_check (#3820)
     uint32_t unevaluated;      // sizeof's, _Alignof's or a _Generic's controlling operands open: an assignment, ++ or --
                                // there is -Wunevaluated-expression's (#3820)
 

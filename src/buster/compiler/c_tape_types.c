@@ -3383,11 +3383,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             }
             else
             {
-                // The member declaration's declarators.
-                const uint32_t member_base = tape_cc_spec_type(cc, &spec);
+                // The member declaration's declarators. A const member's handle is const, as a declaration's is
+                // (tape_cc_specifiers_end): an assignment of it, and a pointer's conversion dropping its pointee's
+                // const, are checked by it (#3820).
+                const uint32_t unqualified = tape_cc_spec_type(cc, &spec);
+                const uint32_t member_base = unqualified | ((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (unqualified & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u);
 #if BUSTER_TAPE_DWARF
-                // (A member's handle has no qualifier; its type as spelled has.)
-                spec.dtype = tape_dwarf_spec(cc, member_base, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
+                // (Its type as spelled has every qualifier.)
+                spec.dtype = tape_dwarf_spec(cc, unqualified, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
 #endif
                 bool declaring = true;
                 if (tape_cc_peek(cc, 0) == TAPE_SEMI)
