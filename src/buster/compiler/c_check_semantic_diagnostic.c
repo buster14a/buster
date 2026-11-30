@@ -338,9 +338,10 @@ static uint32_t check_semantic_enum_base_spelling(const Parser* parser, const Ch
 
 // An __auto_type redeclaration's type as clang's TypePrinter prints it before deduction (#1844,
 // CHECK_REDECLARATION_AUTO_TYPE), quoted: the placeholder with its qualifiers (`const __auto_type`, `_Atomic(__auto_type)`,
-// `restrict __auto_type`), then each pointer level's `*` and its qualifiers (`__auto_type *const`, `const __auto_type **`).
+// `restrict __auto_type`), then each pointer level's `*` and its qualifiers (`__auto_type *const`, `const __auto_type **`),
+// and each array's and function's declarator (`_Atomic(__auto_type) (*)[3]`). C23's auto's (`c23`) is `auto`'s.
 static String8 check_semantic_auto_type_spelling(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
-                                                CheckWarningSpelling* spell, TypeId type, uint32_t declaration, Arena* scratch)
+                                                CheckWarningSpelling* spell, TypeId type, uint32_t declaration, bool c23, Arena* scratch)
 {
     TypeId aliases[] =
     {
@@ -352,16 +353,16 @@ static String8 check_semantic_auto_type_spelling(const Parser* parser, Preproces
     String8 names[] =
     {
         {
-            .pointer = "__auto_type",
-            .length = 11,
+            .pointer = c23 ? "auto" : "__auto_type",
+            .length = c23 ? 4 : 11,
         },
         {
-            .pointer = "_Atomic(__auto_type)",
-            .length = 20,
+            .pointer = c23 ? "_Atomic(auto)" : "_Atomic(__auto_type)",
+            .length = c23 ? 13 : 20,
         },
         {
-            .pointer = "restrict __auto_type",
-            .length = 20,
+            .pointer = c23 ? "restrict auto" : "restrict __auto_type",
+            .length = c23 ? 13 : 20,
         },
         { 0 },
     };
@@ -525,7 +526,7 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
     }
     else if (report->message == CHECK_INPUT_RESTRICT_NOT_POINTER && report->type != 0)
     {
-        const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, BUSTER_CHECK_NONE, scratch);
+        const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, BUSTER_CHECK_NONE, false, scratch);
         result = type.length == 0 ? NULL : check_warning_text(scratch, "restrict requires a pointer or reference (%.*s is invalid)", (int)type.length, type.pointer);
     }
     else if (report->message == CHECK_INPUT_RESTRICT_FUNCTION_POINTEE && report->type != 0)
@@ -553,9 +554,10 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
         result = type.length == 0 ? NULL : check_warning_text(scratch, "nullability specifier '%.*s' cannot be applied to non-pointer type %.*s",
                                                               (int)name.length, name.pointer, (int)type.length, type.pointer);
     }
-    else if (report->message == CHECK_INPUT_AUTO_ATOMIC_POINTER && report->type != 0 && name.length != 0)
+    else if (report->message == CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER && report->type != 0 && name.length != 0)
     {
-        const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, scratch);
+        // (A C23 auto's, detail 1, spells its placeholder `auto`.)
+        const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, report->detail == 1, scratch);
         const String8 initializer = check_driver_warning_type(parser, pp, input, types, spell, scratch, (TypeId)report->value, (uint32_t)(report->value >> 32));
         result = type.length == 0 || initializer.length == 0 ? NULL : check_warning_text(scratch,
             "variable '%.*s' with type %.*s has incompatible initializer of type %.*s", (int)name.length, name.pointer,
@@ -575,9 +577,12 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
                                     (int)first_name.length, first_name.pointer, (int)second.length, second.pointer, (int)second_name.length,
                                     second_name.pointer);
     }
-    else if (report->message == CHECK_INPUT_AUTO_TYPE_INITIALIZER && report->type != 0 && name.length != 0)
+    else if ((report->message == CHECK_INPUT_AUTO_TYPE_INITIALIZER || report->message == CHECK_INPUT_AUTO_DEDUCED_INITIALIZER) && report->type != 0 &&
+             name.length != 0)
     {
-        const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, scratch);
+        // Its placeholder with its qualifiers and declarator (`const auto`, `__auto_type *`, #1844).
+        const String8 type = check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token,
+                                                               report->message == CHECK_INPUT_AUTO_DEDUCED_INITIALIZER, scratch);
         result = type.length == 0 ? NULL : check_warning_text(scratch, "declaration of variable '%.*s' with deduced type %.*s requires an initializer",
                                                               (int)name.length, name.pointer, (int)type.length, type.pointer);
     }
@@ -589,7 +594,7 @@ static const char* check_semantic_input(const Parser* parser, Preprocessor* pp, 
             report->detail == CHECK_REDECLARATION_AUTO_TYPE || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN)
         {
             const bool placeholder = report->detail == CHECK_REDECLARATION_AUTO_TYPE || report->detail == CHECK_REDECLARATION_AUTO_TYPE_EXTERN;
-            const String8 current = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, scratch) :
+            const String8 current = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, report->type, token, false, scratch) :
                                                   check_driver_warning_type(parser, pp, input, types, spell, scratch, report->type, report->type_spelling);
             // The prior type is the noted declaration's, spelled as that one spells it (review on #1453).
             const uint32_t noted = report->note_token < count ? report->note_token : previous;

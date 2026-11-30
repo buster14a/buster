@@ -478,6 +478,72 @@ static uint32_t check_input_auto_type_keyword(CheckInputReader* reader, uint32_t
     return keyword;
 }
 
+// A deduced declarator's initializer that doesn't fit it (#1844), clang's "variable 'p' with type '__auto_type *' has
+// incompatible initializer of type 'int'" at the variable's name (CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER, `c23` for
+// C23's auto's): an _Atomic placeholder through any declarator, whose deduction clang's `_Atomic(__auto_type)` never
+// matches, and any other declarator's shape its initializer's type hasn't (`__auto_type *p = 1;`). The declaration is
+// invalid, its uses quiet, and the reader goes on, as clang's does (`*rejected`).
+static void check_input_auto_incompatible(CheckInputReader* reader, uint32_t declaration, uint32_t begin, uint32_t end, TypeId placeholder,
+                                          const CheckValue* value, bool c23, bool* rejected)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t assignment = begin - 1;
+    // The initializer's original type is what clang prints, including lvalue qualifiers, arrays and functions.
+    // No deduction or initializer conversion takes place for this invalid declaration. It stays bound with quiet
+    // uses, while later declarators and independent errors are still checked in source order.
+    const uint32_t before = reader->output->report_count;
+    if ((value->flags & BUSTER_CHECK_BIT_FIELD) != 0 && check_input_auto_initializer_bit_field(reader, begin, end))
+    {
+        // This earlier constraint leaves the same quiet invalid declaration as an incompatible initializer.
+        uint32_t root = reader->first_child[assignment];
+        while (root != BUSTER_CHECK_NONE && root < assignment)
+        {
+            root = reader->next_child[root];
+        }
+        const bool member = root < end && (parser->tokens.kinds[root] == PARSE_KIND_PERIOD || parser->tokens.kinds[root] == PARSE_KIND_ARROW);
+        check_input_report(reader, member ? reader->ends[root] : begin, CHECK_INPUT_AUTO_TYPE_BIT_FIELD);
+    }
+    else
+    {
+        check_input_report_typed(reader, declaration, CHECK_INPUT_AUTO_INCOMPATIBLE_INITIALIZER, placeholder, declaration,
+                                 (uint64_t)value->type | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32);
+    }
+    if (reader->output->report_count == before + 1)
+    {
+        reader->output->reports[before].completion = end;
+        // The invalid restrict specifier may already have diagnosed this same name.
+        reader->output->reports[before].repeated = true;
+        reader->output->reports[before].detail = c23 ? 1 : 0;
+    }
+    check_input_lane_refuse(reader, reader->lane, "an invalid declaration's uses are quiet in source order");
+    *rejected = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
+    if (*rejected)
+    {
+        check_input_invalid_declare(reader, declaration);
+        reader->initializers[assignment] = 0;
+        reader->initializer_declarations[assignment] = BUSTER_CHECK_NONE;
+        reader->query_types[assignment] = 0;
+        reader->ignored[assignment] = true;
+        check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, declaration, BUSTER_CHECK_NONE);
+        check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, declaration, BUSTER_CHECK_NONE);
+        // clang gives no extern-initializer warning when the initializer is incompatible. Its earlier reader
+        // event leaves the buffer; note indices of every other event remain unchanged.
+        CheckWarningBuffer* events = &reader->warning_events;
+        bool found = false;
+        for (uint32_t e = events->count; e > 0 && !found; e -= 1)
+        {
+            CheckWarningEvent* event = events->events + (e - 1);
+            found = event->id == CHECK_WARNING_ID_EXTERN_INITIALIZER && event->token == declaration;
+            if (found)
+            {
+                memmove(event, event + 1, (uint64_t)(events->count - e) * sizeof(CheckWarningEvent));
+                events->count -= 1;
+                reader->output->warning_events = check_warning_view(events);
+            }
+        }
+    }
+}
+
 // An __auto_type declaration's type, once the walk has read its initializer (whose uses' declarations it captured:
 // inference_end), as clang deduces it: the initializer's, converted as an lvalue's (its qualifiers dropped, but not
 // _Atomic) and decayed, with the specifiers' const and volatile. A use of the variable in its initializer is an error
@@ -507,16 +573,16 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     // deductions, check_input_c23_auto_deduce, apply them). Atomic pointees have their own recovered diagnostic below,
     // and an _Atomic of an atomic value reports clang's incompatible initializer there. A restrict qualifies whatever it
     // meets, `restrict int` too, as clang's deduction does, but a pointer to a function: clang's error, below.
-    // Refused by name: _Atomic's other qualified declarators.
-    // The placeholder itself, or under a declarator's pointers and arrays.
+    // The placeholder itself, or under a declarator's pointers, arrays and functions (an array's element with the
+    // qualifiers the array holds, as the deduction reads it).
     TypeId marker = type_strip_aligned(types, placeholder);
-    bool pointers = true;
     for (uint32_t steps = 0; marker != 0 && !check_input_auto_type(types, marker) && steps < 64; steps += 1)
     {
         const TypeId level = type_strip_aligned(types, marker);
         const uint8_t kind = type_kind(types, level);
-        pointers &= kind == BUSTER_TYPE_KIND_POINTER;
-        marker = kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) ? type_strip_aligned(types, types->types.base[type_index(level)]) : 0;
+        marker = kind == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, types->types.base[type_index(level)]) :
+                 type_kind_is_array(kind) ? type_strip_aligned(types, type_element(types, level)) :
+                 kind == BUSTER_TYPE_KIND_FUNCTION ? type_strip_aligned(types, type_return(types, level)) : 0;
     }
     const bool declarator = marker != type_strip_aligned(types, placeholder);
     bool atomic = false;
@@ -524,8 +590,10 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
     const bool restricted = (qualifiers & BUSTER_TYPE_RESTRICT) != 0;
     const TypeId adjusted = evaluated ? type_strip_aligned(types, type_adjust_parameter(types, value.type)) : 0;
     const uint8_t adjusted_kind = adjusted != 0 ? type_kind(types, adjusted) : BUSTER_TYPE_KIND_NONE;
-    const bool refused = atomic && evaluated && (declarator || adjusted_kind == BUSTER_TYPE_KIND_ATOMIC);
-    const bool atomic_pointer = gnu && atomic && declarator && pointers;
+    // An _Atomic placeholder through any declarator is never compatible with its initializer, as clang's deduction of
+    // `_Atomic(__auto_type)` fails there (#1844): its error, below, as a declarator's shape that its initializer doesn't fit.
+    const bool atomic_declarator = atomic && declarator;
+    const bool atomic_value = atomic && !declarator && adjusted_kind == BUSTER_TYPE_KIND_ATOMIC;
     const CheckNoderefType* noderef = evaluated ? check_input_noderef_value(reader, value.type, reader->constant_noderef) : NULL;
     TypeId result = 0;
     *rejected = false;
@@ -549,68 +617,15 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
             check_input_report(reader, failed < parser->tokens.count ? failed : begin, undeclared ? CHECK_INPUT_UNDECLARED : CHECK_INPUT_DECLARATION);
         }
     }
-    else if (atomic_pointer)
+    else if (atomic_declarator)
     {
-        // The initializer's original type is what clang prints, including lvalue qualifiers, arrays and functions.
-        // No deduction or initializer conversion takes place for this invalid declaration. It stays bound with quiet
-        // uses, while later declarators and independent errors are still checked in source order.
-        const uint32_t before = reader->output->report_count;
-        if ((value.flags & BUSTER_CHECK_BIT_FIELD) != 0 && check_input_auto_initializer_bit_field(reader, begin, end))
-        {
-            // This earlier constraint leaves the same quiet invalid declaration as an incompatible initializer.
-            uint32_t root = reader->first_child[assignment];
-            while (root != BUSTER_CHECK_NONE && root < assignment)
-            {
-                root = reader->next_child[root];
-            }
-            const bool member = root < end && (parser->tokens.kinds[root] == PARSE_KIND_PERIOD || parser->tokens.kinds[root] == PARSE_KIND_ARROW);
-            check_input_report(reader, member ? reader->ends[root] : begin, CHECK_INPUT_AUTO_TYPE_BIT_FIELD);
-        }
-        else
-        {
-            check_input_report_typed(reader, declaration, CHECK_INPUT_AUTO_ATOMIC_POINTER, placeholder, declaration,
-                                     (uint64_t)value.type | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32);
-        }
-        if (reader->output->report_count == before + 1)
-        {
-            reader->output->reports[before].completion = end;
-            // The invalid restrict specifier may already have diagnosed this same name.
-            reader->output->reports[before].repeated = true;
-        }
-        check_input_lane_refuse(reader, reader->lane, "an invalid declaration's uses are quiet in source order");
-        *rejected = !reader->lane && reader->output->report_count == before + 1 && check_input_recover_reports(reader, before);
-        if (*rejected)
-        {
-            check_input_invalid_declare(reader, declaration);
-            reader->initializers[assignment] = 0;
-            reader->initializer_declarations[assignment] = BUSTER_CHECK_NONE;
-            reader->query_types[assignment] = 0;
-            reader->ignored[assignment] = true;
-            check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, declaration, BUSTER_CHECK_NONE);
-            check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, declaration, BUSTER_CHECK_NONE);
-            // clang gives no extern-initializer warning when the initializer is incompatible. Its earlier reader
-            // event leaves the buffer; note indices of every other event remain unchanged.
-            CheckWarningBuffer* events = &reader->warning_events;
-            bool found = false;
-            for (uint32_t e = events->count; e > 0 && !found; e -= 1)
-            {
-                CheckWarningEvent* event = events->events + (e - 1);
-                found = event->id == CHECK_WARNING_ID_EXTERN_INITIALIZER && event->token == declaration;
-                if (found)
-                {
-                    memmove(event, event + 1, (uint64_t)(events->count - e) * sizeof(CheckWarningEvent));
-                    events->count -= 1;
-                    reader->output->warning_events = check_warning_view(events);
-                }
-            }
-        }
+        check_input_auto_incompatible(reader, declaration, begin, end, placeholder, &value, false, rejected);
     }
-    else if (refused)
+    else if (atomic_value)
     {
-        const bool atomic_value = atomic && !declarator && adjusted_kind == BUSTER_TYPE_KIND_ATOMIC;
         const uint32_t before = reader->output->report_count;
-        check_input_report(reader, declaration, atomic_value ? CHECK_INPUT_AUTO_TYPE_ATOMIC_INITIALIZER : CHECK_INPUT_UNSUPPORTED);
-        if (atomic_value && reader->output->report_count > before)
+        check_input_report(reader, declaration, CHECK_INPUT_AUTO_TYPE_ATOMIC_INITIALIZER);
+        if (reader->output->report_count > before)
         {
             CheckInputReport* report = reader->output->reports + before;
             report->type = placeholder;
@@ -689,9 +704,14 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
         TypeId deduced = deduced_declarator ? check_input_type_result(reader, check_input_c23_auto_deduce(reader, placeholder, value.type, &deduced_base, &raw_base,
                                                                                                           &restricted_function)) :
                                               check_input_type_result(reader, type_strip_aligned(types, type_adjust_parameter(types, value.type)));
-        if (deduced == 0 && !reader->output->resource && reader->output->report_count == 0)
+        if (deduced == 0 && declarator && !reader->output->resource)
         {
-            // A declarator shape its initializer doesn't fit, at clang's name for it.
+            // A declarator's shape its initializer's type hasn't (`__auto_type *p = 1;`, #1844): clang's incompatible
+            // initializer, the declaration invalid and the reader going on.
+            check_input_auto_incompatible(reader, declaration, begin, end, placeholder, &value, c23, rejected);
+        }
+        else if (deduced == 0 && !reader->output->resource && reader->output->report_count == 0)
+        {
             check_input_report(reader, declaration, CHECK_INPUT_DECLARATION);
         }
         if (deduced != 0 && restricted_function != 0)
