@@ -271,8 +271,8 @@ local of the run's own (its arithmetic's status, its mask helper's top). The
 current frame's position, its function's columns and its values are loaded when
 the frame changes, at a call or a return, not at every step; a call stores the
 position back. The IR front works out a step's undefined operands only when the
-run asks (`check_undefined`), takes `ir_value_mask` from the operands it has
-loaded without its branch, masks a value by a two-word table
+run asks (`check_undefined`), takes `ir_value_mask` without its branch (from
+its decoded step since the third part, below), masks a value by a two-word table
 (`interpreter_value_masks`) rather than a 128-bit shift, and sign-extends only
 for the signed predicates. The typed front reads a kind's operand counts, its
 refusal and whether it may be VOID from one table (`interpreter_typed_kinds`)
@@ -291,6 +291,48 @@ from 113.2 s to 66.8 s, and CI's command on the subset's 220 programs from
 140.0 s to 91.2 s; under the vector ASan build, from 114.6 s to 46.9 s and from
 127.8 s to 57.3 s, as its fake stacks for each step's address-taken locals went
 too.
+
+A step reads what it would otherwise work out again at every step, decoded once
+(#2758, third part). The IR front decodes a function's instructions at its first
+verification in a run, into an array `ir_interpret` keeps for the run: two words
+each (`IrInterpreterStep`), the operation, its type, its operands,
+`ir_value_mask`'s bits for them, and whether the type is a vector's and the
+instruction a scalar load or store of its frame's own slot. The typed front
+decodes every function's entries at the run's start (`InterpreterTypedEntry`):
+the value without the volatile mark the step ignores, and the kind and the class
+as bytes, a kind or class past the tables taken as one the step refuses at the
+same check. An IR step loads its two words whole, not five columns and two
+tables, nor a field at a time: ThreadSanitizer's build makes each load a call
+into its runtime, and a field at a time made the IR forms slower under it than
+the columns had been (a typed entry's kind and class in one word instead made
+the typed form slower under MemorySanitizer). Each front then loads a table row
+at an address made of the operation, or of the kind and the class
+(`ir_operand_table`, `interpreter_typed_kinds`,
+`interpreter_typed_class_traits`): MemorySanitizer checks an address's shadow,
+and past that check the optimizations it runs after its instrumentation know the
+shadow clean and drop the shadow arithmetic of each later compare of the
+operation, which the switches make for many of their cases. Without that load
+the decoded IR steps were slower under MemorySanitizer than the columns (memory
+form 58.5 to 68.9 s of CPU, SSA form 39.4 to 54.3 s), the time in the switches'
+dispatch, as #3009 had found of a precomputed operand mask. A run without
+`check_undefined` (test-ssa-source's) doesn't search the registered memories for
+an access that finds its own: an IR load or store whose address is a
+`stack_addr` of its frame's slot (not an anchor area) and whose scalar bytes fit
+in it, and a typed LOCAL, STORE_LOCAL or SET_LOCAL of a local's own cell; each
+is the memory its frame registered, writable, for its whole life. A memory that
+starts where every memory of the disjoint prefix has ended joins it without
+being compared with each (`InterpreterRuntime.prefix_end`), as a frame's locals
+after its first do. In a 4-CPU container, with the vector builds and medians of
+three runs (two under TSan), `00040.c` alone went from 55.4 s to 39.3 s under
+MSan, from 38.5 s to 28.2 s under ASan, from 90.8 s to 55.2 s under TSan and
+from 19.8 s to 16.7 s without a sanitizer. CI's command on the subset's 220
+programs went from 64.5 s to 50.9 s, 40.5 s to 30.8 s, 100.2 s to 69.3 s and
+20.3 s to 16.3 s. Every program's status, output and each form's step count
+stayed the same. Under MSan, `00040.c` now ends well before the command does,
+whose time is its CPU over its 4 CPUs. Most of the other programs' CPU there is
+Tier 1's tables, built in each compile's process (`tier1_select_initialize`'s
+`bcmp` calls, each of which MSan's interceptor checks by scanning both ranges'
+shadow), not the interpreters.
 
 Static locals, copied aggregate parameters and variadic anchor areas allocate
 byte-definedness maps only when the run enables `check_undefined`, as dynamic

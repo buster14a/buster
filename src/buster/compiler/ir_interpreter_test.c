@@ -729,6 +729,49 @@ static void ir_interpreter_test_memory(IrInterpreterTestTally* tally, Arena* mem
         ir_interpreter_test_expect(tally, false, "uninitialized-memory fixture allocation");
     }
     arena_pop_to(memory, mark);
+    // A load or store whose address is its frame's slot's stack_addr, which an unchecked run makes without searching
+    // the registered memories (ir_interpreter_decode's BUSTER_IR_INTERPRETER_STEP_SLOT): one that fits the slot reads
+    // what was stored, one wider than the slot is refused as the search refuses it, checked or not (#2758).
+    for (uint32_t wide = 0; wide < 3; wide += 1)
+    {
+        IrFunction slot = { 0 };
+        const IrSizes slot_sizes = {
+            .instruction_count = 5,
+            .block_count = 1,
+            .constant_count = 1,
+            .slot_count = 1,
+        };
+        if (ir_create(memory, &slot_sizes, &slot) == IR_OK)
+        {
+            const IrType stored = wide == 2 ? IR_I64 : IR_I32;
+            const IrType loaded = wide == 1 ? IR_I64 : IR_I32;
+            slot.result_type = loaded;
+            slot.block_offsets[1] = 5;
+            slot.constants[0] = (IrConstant){ .low = 0x12345678 };
+            slot.slots[0] = (IrSlot){ .size = 4, .alignment = 4, .type = IR_I32 };
+            ir_interpreter_test_instruction(&slot, 0, IR_STACK_ADDR, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_interpreter_test_instruction(&slot, 1, IR_CONST, stored, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_interpreter_test_instruction(&slot, 2, IR_STORE, IR_VOID, 0, 1, BUSTER_IR_NONE);
+            ir_interpreter_test_instruction(&slot, 3, IR_LOAD, loaded, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            ir_interpreter_test_instruction(&slot, 4, IR_RET, IR_VOID, 3, BUSTER_IR_NONE, BUSTER_IR_NONE);
+            const IrInterpreterFunction code = { .symbol = 71, .function = &slot };
+            const IrInterpreterProgram program = { .functions = &code, .function_count = 1 };
+            const InterpreterStatus expected = wide == 0 ? INTERPRETER_OK : INTERPRETER_MEMORY;
+            const InterpreterValue value = { .low = wide == 0 ? 0x12345678 : 0 };
+            for (uint32_t checked = 0; checked < 2; checked += 1)
+            {
+                InterpreterOptions options = interpreter_default_options();
+                options.check_undefined = checked != 0;
+                ir_interpreter_test_run(tally, &program, 71, 0, 0, &options, execution, expected, value,
+                                        wide == 0 ? "a slot's own load reads its store" : wide == 1 ? "a load wider than its slot is refused" : "a store wider than its slot is refused");
+            }
+        }
+        else
+        {
+            ir_interpreter_test_expect(tally, false, "slot access fixture allocation");
+        }
+        arena_pop_to(memory, mark);
+    }
     IrFunction callee = { 0 };
     IrFunction caller = { 0 };
     const IrSizes callee_sizes = { .instruction_count = 2, .block_count = 1, .slot_count = 1 };
