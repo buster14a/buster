@@ -54,7 +54,7 @@ requirements. [Command index](README.md).
   allocation (#2819: `Tier1CfgInput.avoided_general`, `tier1_emit_cfg_leaf`), only where
   its plain allocation moves a spilled value inside a loop and first only inside loops
   (#3479: `tier1_emit_cfg_looped_spills`, `Tier1CfgInput.looped_general`), have
-  `test-checker-driver`'s leaf fixture (`tier1_leaf_guarded` among them) and `test-tier1-pipeline`'s loop past five
+  `test-checker-driver`'s leaf fixture (`tier1_leaf_guarded` and `tier1_leaf_matmul`, #3479, among them) and `test-tier1-pipeline`'s loop past five
   registers; `test-tier1-emit` checks
   which values the CFG consumer finds read on every iteration of their loops
   (`tier1_hot_recipes_test.c`). Use the shared 9700X lock per build/test/measurement and

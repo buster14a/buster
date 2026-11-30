@@ -6056,9 +6056,26 @@ static bool tier1_select_overflow_area(const IrFunction* function, uint32_t slot
 // their value is still computed for it. A 32-bit addition marked so is never sinkable, since its users take an integer,
 // and the walk takes a node only of the forms it can encode. A user before its operand (a computed goto's dispatch
 // block's) may be missed: the walk then folds a node some user keeps, which costs a lea and computes the same address.
+// A kept address's base, or a kept conversion's operand, that converts between a pointer and its 64 bits a value no walk
+// computes (a parameter, a phi, a load) is not kept for it (#3479): the kept node's own walk takes the conversions
+// (tier1_select_address), whose bits are that value's, and reads its register. A vector loop's guard computes each
+// pointer's start with a lea from the pointer parameter's conversion, which the vector loop's accesses read too: kept,
+// the conversion held a register of its own across the loop beside the parameter's, matmul_f32's two. A conversion of
+// what a walk folds (an addition, an address, a frame object's or a symbol's address, a constant) is kept as before: a
+// walk past it would compute that again in a memory operand while its kept users still hold it, as Lua's str_gsub's
+// `p + 1` did (two registers and a spill), or hold a frame object's address from the entry through the function, as
+// speedtest1's walFindFrame did (a callee-saved register more).
 #define BUSTER_TIER1_SELECT_SINKABLE 2u
 #define BUSTER_TIER1_SELECT_KEPT 1u
 #define BUSTER_TIER1_SELECT_ANY (UINT32_MAX - 1)
+
+// Whether `node` converts between a pointer and its 64 bits, which a memory operand's walk takes as its operand
+// (tier1_select_address).
+static bool tier1_select_conversion(const IrFunction* function, uint32_t node)
+{
+    const uint32_t op = function->op[node];
+    return (op == IR_INTTOPTR && function->type[function->a[node]] == IR_I64) || (op == IR_PTRTOINT && function->type[node] == IR_I64);
+}
 
 // The operand `user` takes as an address: a load's address, a store's (not where it is also the stored value), every
 // operand of a pure address node (BUSTER_TIER1_SELECT_ANY), or none (BUSTER_IR_NONE).
@@ -6077,9 +6094,23 @@ static void tier1_select_sinkable(const IrFunction* function, uint8_t* sinkable)
         const uint32_t node = reverse - 1;
         if (sinkable[node] == (BUSTER_TIER1_SELECT_SINKABLE | BUSTER_TIER1_SELECT_KEPT))
         {
-            const uint32_t index = function->op[node] == IR_ADDRESS || function->op[node] == IR_ADD ? function->b[node] : BUSTER_IR_NONE;
-            sinkable[function->a[node]] |= BUSTER_TIER1_SELECT_KEPT;
-            sinkable[index < count ? index : function->a[node]] |= BUSTER_TIER1_SELECT_KEPT;
+            const uint32_t op = function->op[node];
+            const uint32_t index = op == IR_ADDRESS || op == IR_ADD ? function->b[node] : BUSTER_IR_NONE;
+            // Through the conversions the kept node's walk takes, to the value it reads: one no walk computes (a
+            // parameter, a phi, a load), whose register the walk reads where it would have read the conversion's; not an
+            // addition, an address, a frame object's or a symbol's address or a constant, which a walk folds itself.
+            const uint32_t a = function->a[node];
+            const bool through = op == IR_ADDRESS || tier1_select_conversion(function, node);
+            uint32_t root = a;
+            for (uint32_t step = 0; through && step < BUSTER_TIER1_SELECT_WALK && root < count && tier1_select_conversion(function, root); step += 1)
+            {
+                root = function->a[root];
+            }
+            const uint32_t leaf = root < count ? function->op[root] : IR_OP_COUNT;
+            const bool folded = (sinkable[root < count ? root : a] & BUSTER_TIER1_SELECT_SINKABLE) != 0 || leaf == IR_STACK_ADDR || leaf == IR_SYMBOL_ADDR || leaf == IR_CONST;
+            const bool read = root != a && root < count && !folded;
+            sinkable[a] |= read ? 0 : BUSTER_TIER1_SELECT_KEPT;
+            sinkable[index < count ? index : a] |= index < count ? BUSTER_TIER1_SELECT_KEPT : 0;
         }
     }
 }
@@ -6331,8 +6362,10 @@ static Tier1SelectAddress tier1_select_address(const Tier1SelectForest* forest, 
         // Only a node no other user needs (tier1_select_sinkable) goes: folding one whose lea stays would only lengthen
         // its inputs' lives past it, which speedtest1's spills showed.
         const bool sinkable = forest->sinkable != 0 && forest->sinkable[node] == BUSTER_TIER1_SELECT_SINKABLE;
+        // Any walk takes a sinkable conversion, which no user keeps (tier1_select_sinkable): its operand has its bits.
+        const bool conversion = sinkable && tier1_select_conversion(function, node);
         // Past the bound, only a leaf.
-        bool taken = step < BUSTER_TIER1_SELECT_WALK && node < root && (block == root_block ? shared || forest->uses[node] == 1 : shared && sinkable);
+        bool taken = step < BUSTER_TIER1_SELECT_WALK && node < root && (block == root_block ? shared || forest->uses[node] == 1 || conversion : (shared || conversion) && sinkable);
         if (taken && op == IR_ADDRESS)
         {
             const IrAddress operand = function->addresses[function->c[node]];
