@@ -33,7 +33,7 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 72 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 75 programs compiled by it against
 clang's results.
 
 At `9eb915459` ([the skipped groups' quiet stretches](#skipped-groups-passed-without-being-followed-3743)) the same
@@ -321,7 +321,9 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   `offsetof` with a variable index; `transparent_union` on the typedef of a union of pointers (glibc's
   `__SOCKADDR_ARG`; [any other leaves](commands/tape.md#against-the-checkers-programs)); the bitwise atomics, `cmpxchg16b`,
   rotates and popcount (a bit count, not `popcnt`, for SSE2); `section(".rodata")`, which places nothing (clang
-  makes the section writable for an object that isn't const, and RAD writes its `read_only` nil objects).
+  makes the section writable for an object that isn't const, and RAD writes its `read_only` nil objects);
+  `__builtin_isnan` of any floating type (a value compared with itself; it is what glibc's `isnan` expands to, and
+  the one thing SQLite's configured build, `testfixture`'s, had that the path left).
 
 The programs were run against `build.sh`'s clang 23.1 build of the same commit, each in the same directory:
 `metagen`'s 50 generated files, `radbin --rdi` of `radbin`, `raddbg_server` and `raddbg` (6.5 MB), `radbin
