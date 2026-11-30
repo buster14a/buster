@@ -565,8 +565,17 @@ the item the candidate holds:
    its model. A probe that stops (a CPU without AVX2 may meet an instruction
    the flags let it use) doesn't qualify either. Its record: the level, the
    candidate, the runner, the CPU model, the verdict and the missing features.
+   An ISA-qualified candidate also runs `vector-probe --speed`: three fixed
+   amounts of dependent integer work, timed with `CLOCK_MONOTONIC`, with their
+   median, all three samples and checksum in the record. The probe checks a
+   two-second deadline between small blocks of work; the shell stops it after
+   three seconds (and kills it one second later if necessary). A timing failure
+   means an unknown speed, never an ISA failure. The no-argument probe that
+   product installation repeats still prints only its feature answers.
 2. **Publish**: every candidate uploads its record as
-   `vector-OOPT-ATTEMPT-probe-LEVEL-CANDIDATE-yes|no`.
+   `vector-OOPT-ATTEMPT-probe-LEVEL-CANDIDATE-yesK-tN|no`, with model class K
+   and median nanoseconds N. An unavailable measurement uses `yesK`; the
+   older `yes` and `yesK` records remain accepted.
 3. **Take or redraw**: a qualifying candidate waits for its draw's assignment
    and takes the item it names: its configuration (`BUSTER_SANITIZER`), its
    shard (`BUSTER_SHARD`) of its configuration's items (`BUSTER_VECTOR_SHARDS`)
@@ -601,12 +610,32 @@ fallback. The script and action come from the triggering commit through a
 sparse git checkout. The collector waits until as many candidates qualified as items are
 missing, or every candidate has published its verdict or ended, at most 25
 minutes. Only when the artifacts cannot decide does it read one optional jobs
-snapshot, within the page allowance below. Then it assigns: the qualifying candidates, the fastest CPUs first and then
-by their numbers, get the missing items, the costliest first (`BUSTER_VECTOR_ITEMS`). A candidate's verdict carries its
+snapshot, within the page allowance below. Then it assigns: the qualifying candidates get the missing items,
+the costliest first (`BUSTER_VECTOR_ITEMS`). A candidate's verdict carries its
 CPU's speed class (`-yesK`, `vector_speed`, #2658): 1 for an EPYC 9V45, 2 for an EPYC 9V74 or a Xeon 6973P-C (which
 built the MSan product in 510 s against a 9V45's 348-439 s), 3 for any other. In candidate 46311997032's sanitizer pool 30 of 48 candidates qualified (7 9V45s, 14 9V74s, 8 8573Cs and an
 8370C), and by number alone the 16 items took 4 8573Cs and the 8370C while 2 9V45s and 8 9V74s went unused. One
-job decides, and it uploads the decision once, as an artifact whose name holds
+model name can also conceal a degraded runner: candidate 46344192874's 9V45
+MSan builder took 45.7 minutes (#2658). The collector therefore applies the
+short speed measurement before the model preference:
+
+- Medians at most twice the fastest valid median in this draw rank first.
+- Medians greater than twice that baseline rank after them.
+- Unknown or malformed times rank last. They still qualify, as do slow
+  runners; neither causes another draw when enough CPUs already qualified.
+
+Each group keeps the existing model-class and numeric-candidate ordering.
+The arithmetic loop only detects conspicuous current CPU degradation; it
+does not replace the compiler measurements behind the model classes or
+predict four-CPU build throughput. The collector does not wait for additional
+candidates to finish their probes once it can assign every missing item.
+Only this row, attempt and draw contribute to its baseline. Valid times are
+canonical positive integers no greater than the probe's two-second deadline;
+duplicate artifacts count once and contradictory times become unknown. The
+assignment record includes the baseline and each candidate's classification.
+When every time is unknown, the original class/number ordering applies.
+
+One job decides, and it uploads the decision once, as an artifact whose name holds
 it: `-assign-LEVEL-ITEMxCANDIDATE...`. Nothing can take an item twice. It never
 waits for an item's tests. The next draw starts candidates for the items still
 missing alone: 3 per item in the first draw (12 on a pull request, 48 for the
