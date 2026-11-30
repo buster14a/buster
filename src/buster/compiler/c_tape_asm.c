@@ -746,7 +746,7 @@ static __attribute__((noinline, cold)) void tape_cc_asm_cpuid(TapeCC* cc)
 
 // The asm statement at the current token (`asm`), to the token after its `)`: cpuid's and xgetbv's
 // (tape_cc_asm_cpuid), any other a template of the table's (tape_cc_asm_statement).
-static void tape_cc_asm(TapeCC* cc)
+static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
 {
     char text[64];
     tape_asm_peek(cc, text, sizeof(text));

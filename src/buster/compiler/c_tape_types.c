@@ -599,6 +599,77 @@ static int64_t tape_cc_const_int_value(TapeCC* cc);
 static uint32_t tape_cc_simple_type_name(TapeCC* cc);
 static inline bool tape_cc_starts_type_at(TapeCC* cc, uint32_t ahead);
 
+// The rarer attributes' arguments, out of tape_cc_attributes, which glibc's headers reach on every declaration.
+// vector_size's bytes: only a typedef applies them (tape_cc_declaration, which takes them from cc->vector_pending); one
+// read anywhere else is left unapplied and leaves the path.
+static __attribute__((noinline, cold)) void tape_cc_attribute_vector_size(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    int64_t value = 0;
+    if (arguments)
+    {
+        cc->pos += 1;
+        value = tape_cc_const_int_value(cc);
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a vector's size");
+    }
+    if (value <= 0 || value > 1024 || (value & (value - 1)) != 0)
+    {
+        tape_cc_bail(cc, "a vector size the path doesn't make");
+    }
+    attributes->mode = (attributes->mode & 0xffffu) | BUSTER_TAPE_MODE_VECTOR | ((uint32_t)value << BUSTER_TAPE_MODE_VECTOR_SHIFT);
+    cc->vector_pending += 1;
+}
+
+// A section by name: ".rodata" alone, which changes nothing the path places: clang makes the section writable for an
+// object that isn't const (the RAD Debugger's read_only nil objects are written), and a const one is read-only anyway.
+static __attribute__((noinline, cold)) void tape_cc_attribute_section(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    cc->pos += arguments;
+    if (!arguments || tape_cc_peek(cc, 0) != TAPE_STRING)
+    {
+        tape_cc_bail(cc, "a section attribute without its string");
+    }
+    else
+    {
+        const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
+        const char* const text = (const char*)cc->tape->string_bytes + string->offset;
+        if (string->length == 7u && memcmp(text, ".rodata", 7) == 0)
+        {
+            attributes->flags |= BUSTER_TAPE_ATTR_RODATA;
+        }
+        else
+        {
+            tape_cc_bail(cc, "a section the path doesn't place an object in");
+        }
+        cc->pos += 1;
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a section");
+    }
+}
+
+// _Alignas(constant) or _Alignas(type name) at the current token: the alignment, as `aligned` is.
+static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttributes* attributes)
+{
+    cc->pos += 1;
+    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Alignas");
+    int64_t value = 0;
+    if (tape_cc_starts_type_at(cc, 0))
+    {
+        value = tape_cc_align(cc, tape_cc_simple_type_name(cc));
+    }
+    else
+    {
+        value = tape_cc_const_int_value(cc);
+    }
+    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Alignas");
+    if (value < 0 || value > 4096 || (value & (value - 1)) != 0)
+    {
+        tape_cc_bail(cc, "an alignment the path doesn't make");
+    }
+    else if ((uint32_t)value > attributes->aligned)
+    {
+        attributes->aligned = (uint32_t)value;
+    }
+}
+
 // Zero or more `__attribute__((...))` lists and asm labels at the current token.
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
 {
@@ -711,47 +782,11 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         }
                         else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE)
                         {
-                            // The vector's bytes. Only a typedef applies one (tape_cc_declaration, which takes it
-                            // from cc->vector_pending): one read anywhere else is left unapplied and leaves the path.
-                            int64_t value = 0;
-                            if (arguments)
-                            {
-                                cc->pos += 1;
-                                value = tape_cc_const_int_value(cc);
-                                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a vector's size");
-                            }
-                            if (value <= 0 || value > 1024 || (value & (value - 1)) != 0)
-                            {
-                                tape_cc_bail(cc, "a vector size the path doesn't make");
-                            }
-                            attributes->mode = (attributes->mode & 0xffffu) | BUSTER_TAPE_MODE_VECTOR | ((uint32_t)value << BUSTER_TAPE_MODE_VECTOR_SHIFT);
-                            cc->vector_pending += 1;
+                            tape_cc_attribute_vector_size(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_SECTION)
                         {
-                            // A section by name: ".rodata" alone, which changes nothing the path places: clang makes
-                            // the section writable for an object that isn't const (the RAD Debugger's read_only nil
-                            // objects are written), and a const one is read-only anyway.
-                            cc->pos += arguments;
-                            if (!arguments || tape_cc_peek(cc, 0) != TAPE_STRING)
-                            {
-                                tape_cc_bail(cc, "a section attribute without its string");
-                            }
-                            else
-                            {
-                                const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
-                                const char* const text = (const char*)cc->tape->string_bytes + string->offset;
-                                if (string->length == 7u && memcmp(text, ".rodata", 7) == 0)
-                                {
-                                    attributes->flags |= BUSTER_TAPE_ATTR_RODATA;
-                                }
-                                else
-                                {
-                                    tape_cc_bail(cc, "a section the path doesn't place an object in");
-                                }
-                                cc->pos += 1;
-                                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a section");
-                            }
+                            tape_cc_attribute_section(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_VISIBILITY)
                         {
@@ -812,27 +847,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
         }
         else if (kind == TAPE_KW_ALIGNAS)
         {
-            // _Alignas(constant) or _Alignas(type name): the alignment, as `aligned` is.
-            cc->pos += 1;
-            tape_cc_expect(cc, TAPE_LPAREN, "expected ( after _Alignas");
-            int64_t value = 0;
-            if (tape_cc_starts_type_at(cc, 0))
-            {
-                value = tape_cc_align(cc, tape_cc_simple_type_name(cc));
-            }
-            else
-            {
-                value = tape_cc_const_int_value(cc);
-            }
-            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after _Alignas");
-            if (value < 0 || value > 4096 || (value & (value - 1)) != 0)
-            {
-                tape_cc_bail(cc, "an alignment the path doesn't make");
-            }
-            else if ((uint32_t)value > attributes->aligned)
-            {
-                attributes->aligned = (uint32_t)value;
-            }
+            tape_cc_alignas(cc, attributes);
         }
         else if (kind == TAPE_KW_ASM)
         {
@@ -1448,6 +1463,71 @@ static void tape_cc_skip_balanced(TapeCC* cc)
     }
 }
 
+// A cast at the current `(` inside sizeof inside a type's constant, as offsetof's old spelling has one (`((T *)0)->m`):
+// sizeof doesn't evaluate its operand, which is passed over (a name or a constant with what follows it, or a
+// parenthesis). The cast's type.
+static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_cast(TapeCC* cc)
+{
+    cc->pos += 1;
+    const uint32_t cast = tape_cc_simple_type_name(cc);
+    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
+    const uint32_t first = tape_cc_peek(cc, 0);
+    if (first == TAPE_IDENT || first == TAPE_INT || first == TAPE_NUMBER)
+    {
+        cc->pos += 1;
+        bool postfix = true;
+        while (postfix && cc->bail == NULL)
+        {
+            const uint32_t next = tape_cc_peek(cc, 0);
+            if ((next == TAPE_DOT || next == TAPE_ARROW) && tape_cc_peek(cc, 1) == TAPE_IDENT)
+            {
+                cc->pos += 2;
+            }
+            else if (next == TAPE_LBRACKET || next == TAPE_LPAREN)
+            {
+                tape_cc_skip_balanced(cc);
+            }
+            else
+            {
+                postfix = false;
+            }
+        }
+    }
+    else if (first == TAPE_LPAREN)
+    {
+        tape_cc_skip_balanced(cc);
+    }
+    else
+    {
+        tape_cc_bail(cc, "sizeof of a cast inside a type's constant whose operand the path doesn't pass over");
+    }
+    return cast;
+}
+
+// A pointer or an array and an integer added inside sizeof's parenthesis (`(arr + 1)[0]`), at the `+` or `-`: a
+// pointer of the same type; the integer, not evaluated, is passed over to the parenthesis.
+static __attribute__((noinline, cold)) uint32_t tape_cc_simple_object_sum(TapeCC* cc, uint32_t type)
+{
+    const uint32_t pointer = tape_cc_is_pointer(type) ? type : tape_cc_pointer_to(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner);
+    uint32_t depth = 0;
+    bool skipping = true;
+    while (skipping && cc->bail == NULL)
+    {
+        const uint32_t next = tape_cc_peek(cc, 0);
+        if (next == TAPE_EOF || (next == TAPE_RPAREN && depth == 0))
+        {
+            skipping = false;
+        }
+        else
+        {
+            depth += next == TAPE_LPAREN || next == TAPE_LBRACKET;
+            depth -= next == TAPE_RPAREN || next == TAPE_RBRACKET;
+            cc->pos += 1;
+        }
+    }
+    return pointer;
+}
+
 // The type of a named object with `.member`, `->member`, `[...]` after it and `*` before it, for sizeof inside a
 // type's constant. The current token is the first after `sizeof`.
 static uint32_t tape_cc_simple_object_type(TapeCC* cc)
@@ -1459,43 +1539,9 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
     while (prefix)
     {
         const uint32_t kind = tape_cc_peek(cc, 0);
-        if (kind == TAPE_LPAREN && stars == 0 && tape_cc_starts_type_at(cc, 1))
+        if (__builtin_expect(kind == TAPE_LPAREN && stars == 0, 0) && tape_cc_starts_type_at(cc, 1))
         {
-            // A cast, as offsetof's old spelling has one (`((T *)0)->m`): sizeof doesn't evaluate its operand, which is
-            // passed over (a name or a constant with what follows it, or a parenthesis), and its type is the cast's.
-            cc->pos += 1;
-            cast = tape_cc_simple_type_name(cc);
-            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a cast's type");
-            const uint32_t first = tape_cc_peek(cc, 0);
-            if (first == TAPE_IDENT || first == TAPE_INT || first == TAPE_NUMBER)
-            {
-                cc->pos += 1;
-                bool postfix = true;
-                while (postfix && cc->bail == NULL)
-                {
-                    const uint32_t next = tape_cc_peek(cc, 0);
-                    if ((next == TAPE_DOT || next == TAPE_ARROW) && tape_cc_peek(cc, 1) == TAPE_IDENT)
-                    {
-                        cc->pos += 2;
-                    }
-                    else if (next == TAPE_LBRACKET || next == TAPE_LPAREN)
-                    {
-                        tape_cc_skip_balanced(cc);
-                    }
-                    else
-                    {
-                        postfix = false;
-                    }
-                }
-            }
-            else if (first == TAPE_LPAREN)
-            {
-                tape_cc_skip_balanced(cc);
-            }
-            else
-            {
-                tape_cc_bail(cc, "sizeof of a cast inside a type's constant whose operand the path doesn't pass over");
-            }
+            cast = tape_cc_simple_object_cast(cc);
             prefix = false;
         }
         else if (kind == TAPE_LPAREN)
@@ -1589,30 +1635,9 @@ static uint32_t tape_cc_simple_object_type(TapeCC* cc)
             parens -= 1;
             cc->pos += 1;
         }
-        else if ((kind == TAPE_PLUS || kind == TAPE_MINUS) && parens != 0 && (tape_cc_is_pointer(type) || tape_cc_class(cc, type) == TAPE_CLASS_ARRAY))
+        else if (__builtin_expect((kind == TAPE_PLUS || kind == TAPE_MINUS) && parens != 0, 0) && (tape_cc_is_pointer(type) || tape_cc_class(cc, type) == TAPE_CLASS_ARRAY))
         {
-            // A pointer and an integer added inside the parenthesis (`(arr + 1)[0]`): a pointer of the same type; the
-            // integer, not evaluated, is passed over to the parenthesis.
-            if (!tape_cc_is_pointer(type))
-            {
-                type = tape_cc_pointer_to(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner);
-            }
-            uint32_t depth = 0;
-            bool skipping = true;
-            while (skipping && cc->bail == NULL)
-            {
-                const uint32_t next = tape_cc_peek(cc, 0);
-                if (next == TAPE_EOF || (next == TAPE_RPAREN && depth == 0))
-                {
-                    skipping = false;
-                }
-                else
-                {
-                    depth += next == TAPE_LPAREN || next == TAPE_LBRACKET;
-                    depth -= next == TAPE_RPAREN || next == TAPE_RBRACKET;
-                    cc->pos += 1;
-                }
-            }
+            type = tape_cc_simple_object_sum(cc, type);
         }
         else
         {
