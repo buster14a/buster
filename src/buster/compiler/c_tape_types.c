@@ -596,7 +596,6 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "nodiscard", TAPE_ATTRIBUTE_IGNORE },
     { "maybe_unused", TAPE_ATTRIBUTE_IGNORE },
     { "flatten", TAPE_ATTRIBUTE_IGNORE },
-    { "stdcall", TAPE_ATTRIBUTE_IGNORE },
     { "cdecl", TAPE_ATTRIBUTE_IGNORE },
     { "optimize", TAPE_ATTRIBUTE_IGNORE },
     // The intrinsic headers' (clang's immintrin.h): their functions, each static and nodebug, wait for a use.

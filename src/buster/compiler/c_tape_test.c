@@ -373,6 +373,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"hi\";\n    say(f);\n    return x;\n}\n",
     },
     {
+        .name = "an attribute declared after its symbol's definition (-Wignored-attributes)",
+        .source = "long value = 3;\nextern long value __attribute__((used));\nlong run(long x)\n{\n    return x + value;\n}\n",
+    },
+    {
+        .name = "a stdcall attribute, which x86-64 ignores (-Wignored-attributes)",
+        .source = "long run(long x) __attribute__((stdcall));\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

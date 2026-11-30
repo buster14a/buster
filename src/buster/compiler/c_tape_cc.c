@@ -976,6 +976,13 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         {
             tape_cc_bail(cc, "a name declared as a function and as an object");
         }
+        // An attribute on a declaration after the symbol's definition is ignored: clang's -Wignored-attributes (#3820).
+        // (Wider than clang where the definition had the same attribute.)
+        if (__builtin_expect((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0, 0) &&
+            (flags != 0 || (attributes->asm_name | spec->attributes.asm_name | attributes->aligned | spec->attributes.aligned | attributes->alias | spec->attributes.alias) != 0))
+        {
+            tape_cc_bail(cc, "an attribute declared after its symbol's definition (-Wignored-attributes)");
+        }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
     if (__builtin_expect((attributes->format | spec->attributes.format) != 0, 0) && is_function && sym != 0)
@@ -2321,6 +2328,11 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
+            if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_WEAK) != 0, 0))
+            {
+                // weak is a variable's or a function's: on a typedef it is ignored (-Wignored-attributes, #3820).
+                tape_cc_bail(cc, "a weak attribute on a typedef (-Wignored-attributes)");
+            }
             if (wanted_align > tape_cc_align(cc, type) && cls == TAPE_CLASS_RECORD && tape_cc_type_complete(cc, type))
             {
                 // A record type with a larger alignment of its own: a copy of the record, its members found under it too.
