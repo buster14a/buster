@@ -281,7 +281,8 @@ The owner asked on 2026-11-30 that the path compile the RAD Debugger. At
 [EpicGamesExt/raddebugger `5b0d5f6`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103)
 its five Linux unity units (`raddbg_main.c`, `radbin_main.c`, `raddbg_server_main.c`, `lnk.c`, `metagen_main.c`)
 compile by `-c --tape -w` with `build.sh`'s options but `-g`, and link as `build.sh` links them. What it took, each
-on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for byte main's):
+on a branch the units of `sqlite3.c`'s kind never reach (its object is byte for byte main's, and on the 9700X its
+compile runs 157.49 M instructions against the main it merged's 157.54 M, its cycles within their spread):
 
 - **The intrinsic headers.** RAD's base layer includes `<immintrin.h>` with every AVX-512 feature macro defined:
   5,509 `static` functions, each `nodebug`. A static `nodebug` function's body is set aside as tokens at its
