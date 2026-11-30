@@ -404,27 +404,16 @@ static InterpreterStatus ir_interpreter_frame(IrInterpreterFrame* frame, const I
         frame->dynamic.position = 0;
         // The tail of each frame-owned column holds one block's snapshots, separate from every live instruction.
         const uint64_t values = (uint64_t)function->instruction_count + 1;
-        const uint64_t column_values = values + layout->max_phis;
-        const uint64_t alignment = _Alignof(InterpreterValue);
-        const uint64_t defined_offset = column_values * sizeof(InterpreterValue);
-        const uint64_t arguments_offset = (defined_offset + column_values + alignment - 1) & ~(alignment - 1);
-        const uint64_t slots_offset = arguments_offset + ((uint64_t)count + 1) * sizeof(InterpreterValue);
-        const uint64_t bytes = slots_offset + ((uint64_t)function->slot_count + 1) * sizeof(uint64_t);
-        // These four fixed columns have the same lifetime. Keep their previous offsets, including the padding after
-        // definedness, but admit and commit them once per call (#2758). The verified counts are u32, so their sum and
-        // products fit u64. Slots' separately aligned objects and SIMD storage still start at the same arena position.
-        _Static_assert(_Alignof(InterpreterValue) == _Alignof(uint64_t), "frame columns share their allocation alignment");
-        uint8_t* columns = arena_push(arena, bytes, alignment);
-        if (columns == 0)
+        frame->values = BUSTER_ARENA_PUSH_ARRAY(arena, InterpreterValue, values + layout->max_phis);
+        frame->defined = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, values + layout->max_phis);
+        frame->arguments = BUSTER_ARENA_PUSH_ARRAY(arena, InterpreterValue, (uint64_t)count + 1);
+        frame->slots = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)function->slot_count + 1);
+        if (frame->values == 0 || frame->defined == 0 || frame->arguments == 0 || frame->slots == 0)
         {
             status = INTERPRETER_RESOURCE;
         }
         else
         {
-            frame->values = (InterpreterValue*)columns;
-            frame->defined = columns + defined_offset;
-            frame->arguments = (InterpreterValue*)(columns + arguments_offset);
-            frame->slots = (uint64_t*)(columns + slots_offset);
             frame->phi_values = frame->values + values;
             frame->phi_defined = frame->defined + values;
             // The values and their defined bytes start as the arena left them: the verifier proved every reachable use

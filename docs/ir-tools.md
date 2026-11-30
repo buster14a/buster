@@ -243,14 +243,6 @@ front verifies each function once per execution, at its first frame, since its
 IR can't change while it runs (#134: a recursion's every call verified its
 callee twice, 45% of a c-testsuite program's time).
 
-The IR frame's fixed values, definedness, argument and slot-address columns
-share one arena allocation. Their order, padding and logical footprint stay
-the same as four separate allocations, including the phi snapshots at the ends
-of the value columns. This removes three arena admission/commit checks per
-call without a cached layout allocation. SIMD payloads and local objects keep
-their separate alignment and lifetime requirements. A failed frame still
-removes its memory registrations and rewinds to its entry mark.
-
 Neither front clears what a call won't read, or keeps a step's locals in memory
 ([#2758](https://github.com/buster14a/buster/issues/2758)). An IR frame's values
 and defined bytes start as the arena left them: the verifier proved each
