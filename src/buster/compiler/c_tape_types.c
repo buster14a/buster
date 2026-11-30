@@ -474,7 +474,7 @@ struct TapeAttributes
     uint32_t aligned;          // 0, or the alignment asked
     uint32_t asm_name;         // 0, or an asm label's name (TapeCompiled.names)
     uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for)
-    uint32_t alias;            // 0, or the identifier an alias attribute names
+    uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names)
 };
 
 typedef enum TapeAttributeAction
@@ -717,9 +717,10 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                         {
                             // alias("name"): the declared symbol is another name of one the unit defines.
                             cc->pos += arguments;
+                            // (A symbol's name, as the object has it: an asm label's where the target has one.)
                             const TapeString* const string = arguments && tape_cc_peek(cc, 0) == TAPE_STRING ? cc->tape->strings + cc->data[cc->pos] : NULL;
-                            const uint32_t target = string != NULL && string->prefix == 0 && string->length != 0 ? tape_intern(&cc->tape->idents, (const char*)cc->tape->string_bytes + string->offset, string->length) : 0;
-                            if (target == 0 || target >= BUSTER_TAPE_IDENT_SLOTS_MAX)
+                            const uint32_t target = string != NULL && string->prefix == 0 && string->length != 0 ? tape_object_name(cc->compiled, (const char*)cc->tape->string_bytes + string->offset, string->length) : 0;
+                            if (target == 0)
                             {
                                 tape_cc_bail(cc, "an alias attribute the path doesn't read");
                             }

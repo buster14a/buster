@@ -118,6 +118,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "extern long elsewhere(long);\nextern __typeof(elsewhere) here __attribute__((alias(\"elsewhere\")));\nlong run(long x)\n{\n    return x;\n}\n",
     },
     {
+        .name = "a definition that is also an alias",
+        .source = "long kept(long v) { return v; }\n__attribute__((alias(\"kept\"))) long run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "an alias by the C name of a function whose symbol has another",
+        .source = "long target(long) __asm__(\"renamed_target\");\nlong target(long v) { return v; }\nlong other(long) __attribute__((alias(\"target\")));\nlong run(long x)\n{\n    return other(x);\n}\n",
+    },
+    {
+        .name = "a computed goto in a function that takes no label's address",
+        .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
+    },
+    {
         .name = "__auto_type",
         .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
     },
@@ -686,7 +698,10 @@ int run_c_tape_tests(int argc, char** argv)
             "__attribute__((visibility(\"default\"))) long plain(long v) { return v + 3; }\n"
             "__attribute__((visibility(\"protected\"))) long guarded(long v) { return v + 4; }\n"
             "extern __typeof(plain) also __attribute__((weak, alias(\"plain\")));\n"
-            "long run(long x) { return inside(x) + unseen(x) + plain(x) + guarded(x) + also(x); }\n";
+            "long relabeled(long v) __asm__(\"relabeled_symbol\");\n"
+            "long relabeled(long v) { return v + 5; }\n"
+            "__attribute__((alias(\"relabeled_symbol\"))) long by_label(long v);\n"
+            "long run(long x) { return inside(x) + unseen(x) + plain(x) + guarded(x) + also(x) + by_label(x); }\n";
         uint64_t size = 0;
         uint8_t* const object = tape_test_write(paths.source, source, sizeof(source) - 1u) ? tape_test_objects(&paths, "symbols' visibility", &size) : NULL;
         Elf64_Sym inside;
@@ -694,13 +709,18 @@ int run_c_tape_tests(int argc, char** argv)
         Elf64_Sym plain;
         Elf64_Sym guarded;
         Elf64_Sym also;
+        Elf64_Sym relabeled;
+        Elf64_Sym by_label;
         const bool found = object != NULL && tape_test_function_symbol(object, size, "inside", &inside) && tape_test_function_symbol(object, size, "unseen", &unseen) && tape_test_function_symbol(object, size, "plain", &plain) &&
-                           tape_test_function_symbol(object, size, "guarded", &guarded) && tape_test_function_symbol(object, size, "also", &also);
-        // (An alias is its symbol's place, size and section under another name, weak where it says so.)
+                           tape_test_function_symbol(object, size, "guarded", &guarded) && tape_test_function_symbol(object, size, "also", &also) && tape_test_function_symbol(object, size, "relabeled_symbol", &relabeled) &&
+                           tape_test_function_symbol(object, size, "by_label", &by_label);
+        // (An alias is its symbol's place, size and section under another name, weak where it says so; the name it
+        // gives is the object's, an asm label's here, and the attribute may stand before the declaration's type.)
         const bool passed = found && ELF64_ST_VISIBILITY(inside.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(unseen.st_other) == STV_HIDDEN && ELF64_ST_VISIBILITY(plain.st_other) == STV_DEFAULT &&
                             ELF64_ST_VISIBILITY(guarded.st_other) == STV_PROTECTED && ELF64_ST_BIND(inside.st_info) == STB_GLOBAL && ELF64_ST_BIND(unseen.st_info) == STB_GLOBAL &&
                             ELF64_ST_BIND(plain.st_info) == STB_GLOBAL && ELF64_ST_BIND(guarded.st_info) == STB_GLOBAL && ELF64_ST_BIND(also.st_info) == STB_WEAK && also.st_value == plain.st_value &&
-                            also.st_size == plain.st_size && also.st_shndx == plain.st_shndx && tape_test_call(object, size, "symbols' visibility", 10, 63);
+                            also.st_size == plain.st_size && also.st_shndx == plain.st_shndx && by_label.st_value == relabeled.st_value && by_label.st_size == relabeled.st_size &&
+                            ELF64_ST_BIND(by_label.st_info) == STB_GLOBAL && tape_test_call(object, size, "symbols' visibility", 10, 78);
         if (object != NULL && !passed)
         {
             fprintf(stderr, "test-tape: symbols' visibility: %s\n", found ? "a symbol's visibility, binding or place is not what its attributes say" : "a function has no symbol");

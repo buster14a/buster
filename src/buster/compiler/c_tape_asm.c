@@ -96,15 +96,13 @@ static uint32_t tape_asm_register(const char* name)
 }
 
 // A local declared with a register's name (`register long r10 __asm__("r10") = a4;`): an object of the frame like
-// any other, remembered so that an asm statement's "r" operand that names it is loaded into that register.
+// any other, remembered so that an asm statement's "r" operand that names it is loaded into that register. Any other
+// label on a local changes nothing here (clang ignores one that isn't a register variable's), and a local the table
+// has no room for is one an asm statement then doesn't find: the statement leaves the unit, not the declaration.
 static void tape_cc_asm_local(TapeCC* cc, uint32_t ident, int32_t disp, uint32_t asm_name)
 {
     const uint32_t reg = tape_asm_register((const char*)cc->compiled->names + asm_name);
-    if (reg == BUSTER_TAPE_ASM_NO_REGISTER || cc->asm_local_count >= BUSTER_TAPE_ASM_LOCALS)
-    {
-        tape_cc_bail(cc, "a local in a register the path doesn't give it");
-    }
-    else
+    if (reg != BUSTER_TAPE_ASM_NO_REGISTER && cc->asm_local_count < BUSTER_TAPE_ASM_LOCALS)
     {
         cc->asm_locals[cc->asm_local_count] = (TapeAsmLocal){ .ident = ident, .disp = disp, .reg = reg };
         cc->asm_local_count += 1;

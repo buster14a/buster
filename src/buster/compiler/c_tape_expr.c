@@ -2175,6 +2175,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
             {
                 TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos + 1u]);
                 cc->pos += 2;
+                cc->label_addresses = true;
                 const uint32_t reg = tape_cc_gp_alloc(cc);
                 tape_cc_label_address(cc, reg, label);
                 *v = (TapeValue){ .type = BUSTER_TAPE_T_VOID + 1u, .kind = TAPE_VALUE_REG, .reg = (uint8_t)reg };

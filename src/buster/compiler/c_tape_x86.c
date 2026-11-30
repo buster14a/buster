@@ -463,6 +463,8 @@ struct TapeCC
     uint32_t label_ref_capacity;
     TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
     uint32_t asm_local_count;
+    bool computed_gotos;       // the function has a `goto *`,
+    bool label_addresses;      // and a `&&name`
 
     TapeCase* cases;           // the open switches' cases, innermost last
     uint32_t case_count;

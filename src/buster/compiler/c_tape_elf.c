@@ -111,7 +111,7 @@ struct TapeCompiled
     uint32_t function_count;
     uint32_t function_capacity;
 
-    TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, sym: the one it names}
+    TapeReloc* aliases;        // alias attributes: {offset: the alias's symbol, addend: the name it gives (in names)}
     uint32_t alias_count;
     uint32_t alias_capacity;
 
@@ -447,12 +447,23 @@ static bool tape_object_finish(TapeCompiled* compiled)
         }
     }
 
-    // An alias is where the symbol it names is, with its size and its kind: that one must be the unit's own.
+    // An alias is where the symbol it names is, with its size and its kind. The name is the object's (an asm label's
+    // where the symbol has one), and the symbol must be one the unit defines.
     for (uint32_t i = 0; i < compiled->alias_count; i += 1)
     {
         TapeObjSym* const alias = syms + compiled->aliases[i].offset;
-        const TapeObjSym* const target = syms + compiled->aliases[i].sym;
-        if ((target->flags & BUSTER_TAPE_SYM_DEFINED) == 0 || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+        const char* const wanted = (const char*)compiled->names + (uint32_t)compiled->aliases[i].addend;
+        const TapeObjSym* target = NULL;
+        for (uint32_t k = 1; k < sym_count && target == NULL; k += 1)
+        {
+            const TapeObjSym* const sym = syms + k;
+            if ((sym->flags & (BUSTER_TAPE_SYM_SECTION | BUSTER_TAPE_SYM_DEFINED)) == BUSTER_TAPE_SYM_DEFINED && sym != alias)
+            {
+                const char* const name = sym->name != 0 ? (const char*)compiled->names + sym->name : sym->ident != 0 ? tape_ident_text(compiled->idents, sym->ident) : "";
+                target = strcmp(name, wanted) == 0 ? sym : NULL;
+            }
+        }
+        if (target == NULL || (alias->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
         {
             compiled->bail = "an alias of a name the unit doesn't define, or a defined name's";
         }
