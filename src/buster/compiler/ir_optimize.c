@@ -1226,30 +1226,57 @@ static uint32_t ir_optimize_single_successor(const IrOptimizeWork* work, uint32_
 // SROA's eightbytes (ir_sroa_widen) carry a double's bits as an i64 and a narrow field's as its extension. An `and` of
 // an undef is no identity: SCCP folds it to zero (ir_optimize_transfer, #3424).
 #define BUSTER_IR_OPTIMIZE_ROUND_TRIP 64u
-static const uint8_t ir_optimize_identity_kinds[BUSTER_IR_OP_TABLE] = {
-    [IR_BITCAST] = BUSTER_IR_OPTIMIZE_ROUND_TRIP,
-    [IR_TRUNC] = BUSTER_IR_OPTIMIZE_ROUND_TRIP,
-    [IR_ADD] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO,
-    [IR_SUB] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_OR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO,
-    [IR_XOR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO,
-    [IR_SHL] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_LSHR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_ASHR] = BUSTER_IR_OPTIMIZE_RIGHT_ZERO,
-    [IR_MUL] = BUSTER_IR_OPTIMIZE_RIGHT_ONE | BUSTER_IR_OPTIMIZE_LEFT_ONE,
-    [IR_UDIV] = BUSTER_IR_OPTIMIZE_RIGHT_ONE,
-    [IR_SDIV] = BUSTER_IR_OPTIMIZE_RIGHT_ONE,
-    [IR_AND] = BUSTER_IR_OPTIMIZE_RIGHT_ONES | BUSTER_IR_OPTIMIZE_LEFT_ONES,
-};
+#define BUSTER_IR_OPTIMIZE_IDENTITIES(ROW) \
+    ROW(IR_BITCAST, BUSTER_IR_OPTIMIZE_ROUND_TRIP) \
+    ROW(IR_TRUNC, BUSTER_IR_OPTIMIZE_ROUND_TRIP) \
+    ROW(IR_ADD, BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO) \
+    ROW(IR_SUB, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_OR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO) \
+    ROW(IR_XOR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO | BUSTER_IR_OPTIMIZE_LEFT_ZERO) \
+    ROW(IR_SHL, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_LSHR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_ASHR, BUSTER_IR_OPTIMIZE_RIGHT_ZERO) \
+    ROW(IR_MUL, BUSTER_IR_OPTIMIZE_RIGHT_ONE | BUSTER_IR_OPTIMIZE_LEFT_ONE) \
+    ROW(IR_UDIV, BUSTER_IR_OPTIMIZE_RIGHT_ONE) \
+    ROW(IR_SDIV, BUSTER_IR_OPTIMIZE_RIGHT_ONE) \
+    ROW(IR_AND, BUSTER_IR_OPTIMIZE_RIGHT_ONES | BUSTER_IR_OPTIMIZE_LEFT_ONES)
 
-// The identities' candidates among `count` (at most 64) operations, a bit each, by their opcodes' kinds. Only these few
-// read their operands' lattice states.
+#define BUSTER_IR_OPTIMIZE_IDENTITY_ENTRY(op, kind) [op] = kind,
+static const uint8_t ir_optimize_identity_kinds[BUSTER_IR_OP_TABLE] = {
+    BUSTER_IR_OPTIMIZE_IDENTITIES(BUSTER_IR_OPTIMIZE_IDENTITY_ENTRY)
+};
+#undef BUSTER_IR_OPTIMIZE_IDENTITY_ENTRY
+
+#define BUSTER_IR_OPTIMIZE_IDENTITY_BIT(op, kind) | (UINT64_C(1) << (op))
+static const uint64_t ir_optimize_identity_bits = 0 BUSTER_IR_OPTIMIZE_IDENTITIES(BUSTER_IR_OPTIMIZE_IDENTITY_BIT);
+#undef BUSTER_IR_OPTIMIZE_IDENTITY_BIT
+#undef BUSTER_IR_OPTIMIZE_IDENTITIES
+
+// Inactive bytes load as zero, the invalid opcode with no identity bit. The shuffle uses the low six bits of each
+// opcode, so exclude higher opcodes before looking them up.
+BUSTER_INLINE uint64_t ir_optimize_identity_mask(const void* operations, __mmask64 active)
+{
+    _Static_assert(IR_INVALID == 0, "zeroed lanes must contain the invalid opcode");
+    const __m512i codes = _mm512_maskz_loadu_epi8(active, operations);
+    const __mmask64 indexed = _mm512_cmplt_epu8_mask(codes, _mm512_set1_epi8(64));
+    return _mm512_mask_bitshuffle_epi64_mask(indexed, _mm512_set1_epi64((int64_t)ir_optimize_identity_bits), codes);
+}
+
+// Only selected operations need their operands' lattice states. A masked-off suffix across a page boundary is slow
+// on Zen 5. Move that load back to end at the last active byte, and renumber the mask back to the input's lanes.
 static uint64_t ir_optimize_identity_candidates(const uint8_t* operations, uint32_t count)
 {
-    uint64_t candidates = 0;
-    for (uint32_t lane = 0; lane < count; lane += 1)
+    const uintptr_t address = (uintptr_t)operations;
+    uint64_t candidates;
+    if (__builtin_expect((address & 4095u) > 4096u - 64u, 0))
     {
-        candidates |= (uint64_t)(ir_optimize_identity_kinds[operations[lane]] != 0) << lane;
+        const uint32_t shift = (64u - count) & 63u;
+        const __mmask64 active = count != 0 ? UINT64_MAX << shift : 0;
+        candidates = ir_optimize_identity_mask((const void*)(address - shift), active) >> shift;
+    }
+    else
+    {
+        candidates = ir_optimize_identity_mask(operations, _bzhi_u64(UINT64_MAX, count));
     }
     return candidates;
 }
@@ -1326,6 +1353,8 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
     {
         const uint32_t lanes = count - first < 64 ? (uint32_t)(count - first) : 64;
         uint64_t candidates = ir_optimize_identity_candidates(f->op + first, lanes);
+        const __m512i states = _mm512_maskz_loadu_epi8(candidates, work->states + first);
+        candidates = _mm512_mask_cmpneq_epi8_mask(candidates, states, _mm512_set1_epi8(IROPT_CONSTANT));
         while (ok && candidates != 0)
         {
             const uint32_t i = (uint32_t)first + (uint32_t)__builtin_ctzll(candidates);
@@ -1334,7 +1363,7 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
             uint32_t source = BUSTER_IR_NONE;
             const bool scalar = (type >= IR_I1 && type <= IR_I64) || type == IR_F32 || type == IR_F64;
             const bool mask = ir_mask_type(type) && f->op[i] == IR_BITCAST && ir_integer(f->type[f->a[i]]);
-            if ((scalar || mask) && work->blocks[work->cfg.instruction_blocks[i]] != 0 && work->states[i] != IROPT_CONSTANT)
+            if ((scalar || mask) && work->blocks[work->cfg.instruction_blocks[i]] != 0)
             {
                 source = ir_optimize_identity_source(work, forward, i, type);
                 source = source != BUSTER_IR_NONE && f->type[source] == type ? source : BUSTER_IR_NONE;
@@ -1353,10 +1382,17 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
             }
         }
     }
-    for (uint32_t i = 0; ok && forward != 0 && i < count; i += 1)
+    // Compression rewrites defined targets without changing which entries forward. Skip empty map entries in packets.
+    for (uint32_t first = 0; ok && forward != 0 && first < count;)
     {
-        if (forward[i] != BUSTER_IR_NONE)
+        const uint32_t live = count - first < 16 ? count - first : 16;
+        const __mmask16 active = (__mmask16)_bzhi_u32(UINT16_MAX, live);
+        const __m512i targets = _mm512_maskz_loadu_epi32(active, forward + first);
+        uint32_t members = _mm512_mask_cmpneq_epi32_mask(active, targets, _mm512_set1_epi32((int32_t)BUSTER_IR_NONE));
+        while (members != 0)
         {
+            const uint32_t i = first + (uint32_t)__builtin_ctz(members);
+            members &= members - 1;
             uint32_t root = forward[i];
             while (forward[root] != BUSTER_IR_NONE)
             {
@@ -1369,6 +1405,7 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
                 at = next;
             }
         }
+        first += live;
     }
     work->forward = ok ? forward : 0;
     return ok;

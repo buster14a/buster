@@ -431,6 +431,7 @@ static String8 check_warning_attribute_message(const Parser* parser, Preprocesso
 typedef struct CheckWarningTagPlace
 {
     uint32_t source;
+    uint32_t declaration;
     bool member;
     bool available;
 } CheckWarningTagPlace;
@@ -516,8 +517,13 @@ static bool check_driver_spelling_tags(const Parser* parser, Preprocessor* pp, c
                     {
                         const uint8_t kind = type_kind(types, declared);
                         const uint32_t tag = types->types.index[index];
-                        if ((kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM) &&
-                            tag < tag_count && types->tags.name[tag] == 0)
+                        const bool tag_type = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION || kind == BUSTER_TYPE_KIND_ENUM;
+                        if (tag_type && tag < tag_count && types->tags.name[tag] != 0 && binding == C_BINDING_TAG_KIND &&
+                            input->declarations != NULL && input->declarations[i] == i && parser->tokens.names[i] == types->tags.name[tag] && places[tag].declaration == 0)
+                        {
+                            places[tag].declaration = i + 1;
+                        }
+                        if (tag_type && tag < tag_count && types->tags.name[tag] == 0)
                         {
                             if (binding == C_BINDING_TYPEDEF)
                             {

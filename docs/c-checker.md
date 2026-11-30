@@ -5883,6 +5883,14 @@ the warning. An outer operator from a macro expansion and the string-literal
 assertion idioms follow Clang's exclusions. The candidate pass uses the existing
 parse columns and runs only when warning policy can enable the diagnostic.
 
+An incomplete result type in a function definition is diagnosed at the
+function name as the body opens, before incomplete parameter types. The
+diagnostic retains the written result type and notes its tag's first
+declaration. A call diagnoses an incomplete fixed parameter's declared type
+before conversion, or the value type for default-promoted arguments. Type
+spelling retains the applicable typedef and qualifiers. Forward-declaration
+notes use the diagnostic pass's shared tag table.
+
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
 the source, where the common warnings publish it at the `=`. So does a
