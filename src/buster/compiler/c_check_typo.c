@@ -24,7 +24,6 @@
 // Myers's bit-parallel algorithm, the candidate's equality masks from byte compares, but a name longer than a word's,
 // which fills the dynamic-programming table.
 
-#define BUSTER_CHECK_TYPO_LIMIT 50
 // An undeclared function's call that made no search (CheckInput.implicit_function_corrections): one clang warns of, or
 // a library function's, or a C89 unit's.
 #define BUSTER_CHECK_TYPO_UNSEARCHED (UINT32_MAX - 1)

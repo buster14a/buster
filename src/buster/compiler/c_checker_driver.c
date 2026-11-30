@@ -558,8 +558,16 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
                      (int)literal.length, literal.pointer);
             break;
         case CHECK_ARGUMENT_EXPRESSION_SIZEOF:
-            snprintf(text, capacity, "invalid application of 'sizeof' to an incomplete type %.*s", (int)literal.length, literal.pointer);
+        {
+            // The keyword as clang names it (#1447, the value its name: check_constant_failure_error): `alignof` for _Alignof
+            // and alignof, `__alignof` for GNU's.
+            const uint32_t keyword = (uint32_t)value;
+            const bool aligned = keyword == C_NAME_ALIGNOF_C11 || keyword == C_NAME_ALIGNOF;
+            const bool gnu = keyword == C_NAME_GNU_ALIGNOF || keyword == C_NAME_GNU_ALIGNOF2;
+            snprintf(text, capacity, "invalid application of '%s' to an incomplete type %.*s", aligned ? "alignof" : gnu ? "__alignof" : "sizeof", (int)literal.length,
+                     literal.pointer);
             break;
+        }
         case CHECK_ARGUMENT_EXPRESSION_CALL_COUNT:
         {
             // The value: the count, the variadic bit (32) and the named only parameter's token plus 1 (from 33), whose
@@ -9982,6 +9990,27 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
             else
             {
                 errored_bodies += bodies[ranges[b].begin] != 0;
+            }
+        }
+        // A body that holds a known error has its fallthrough statements left out too (#1844): clang's analysis of a
+        // function, which gives a misplaced fallthrough's error, doesn't run after an error
+        // (check_input_fallthrough_placements), and a view's reading could find one misplaced where a part the view left
+        // out ended the fallthrough's block, as an erroneous call does (`(0, c)(); __attribute__((fallthrough)); x++;`,
+        // which the first reading takes as the call's own error, as clang does): an error of the view's own, which would
+        // end its round and leave the body's warnings out.
+        for (uint32_t token = 0; ready && edited && token < count; token += 1)
+        {
+            const bool statement = bodies[token] != 0 && mask[token] == 0 && edits[token] == CHECK_DRIVER_EDIT_KEEP &&
+                                   parser->tokens.kinds[token] == PARSE_KIND_SEMI;
+            const CheckInputAttributes* attributes = statement ? check_input_attributes_at(first_input, token) : NULL;
+            bool fallthrough = false;
+            for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+            {
+                fallthrough |= attributes->records[i].kind == CHECK_ATTRIBUTE_FALLTHROUGH;
+            }
+            if (fallthrough)
+            {
+                check_driver_rejected_edit(&editor, token);
             }
         }
         ready = ready && check_lazy_mask_valid(parser, mask);

@@ -2783,6 +2783,20 @@ static __mmask8 ir_constant_fits_batch(const IrFunction* f, __m256i index, __m25
     return lanes & _mm512_testn_epi64_mask(excess, excess);
 }
 
+// The 16 opcodes' row descriptors (ir_batch_table), each from the table's quarter its opcode's bits 5 and 6 name: four
+// two-register permutes, each of 32 opcodes, and three blends, in place of a gather whose latency every rule below
+// waited on (#1379). The opcodes are already masked to the table.
+static __m512i ir_batch_descriptors(__m512i op)
+{
+    const __m512i first = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table), op, _mm512_loadu_si512(ir_batch_table + 16));
+    const __m512i second = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 32), op, _mm512_loadu_si512(ir_batch_table + 48));
+    const __m512i third = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 64), op, _mm512_loadu_si512(ir_batch_table + 80));
+    const __m512i fourth = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 96), op, _mm512_loadu_si512(ir_batch_table + 112));
+    const __mmask16 odd = _mm512_test_epi32_mask(op, _mm512_set1_epi32(32));
+    const __mmask16 upper = _mm512_test_epi32_mask(op, _mm512_set1_epi32(64));
+    return _mm512_mask_blend_epi32(upper, _mm512_mask_blend_epi32(odd, first, second), _mm512_mask_blend_epi32(odd, third, fourth));
+}
+
 // A bit for every row needing the scalar semantic check. The common arithmetic, comparison, selection and memory
 // rules are checked here. Operand types are in-register byte permutes (ir_operand_types), whose invalid and unused
 // lanes are zero as the scalar gather's were.
@@ -2798,7 +2812,7 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
     const __m512i b = _mm512_maskz_loadu_epi32(active, f->b + first);
     const __m512i c = _mm512_maskz_loadu_epi32(active, f->c + first);
     // Mask untrusted opcodes before the table read. The original opcode still determines the diagnostic.
-    const __m512i descriptor = _mm512_i32gather_epi32(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)), ir_batch_table, 4);
+    const __m512i descriptor = ir_batch_descriptors(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)));
     const __m512i operands = _mm512_srli_epi32(descriptor, IR_BATCH_USES);
     const __m512i fields = _mm512_srli_epi32(descriptor, IR_BATCH_FIELDS);
     const __m512i rules = _mm512_srli_epi32(descriptor, IR_BATCH_RULE);
@@ -3573,11 +3587,46 @@ static __mmask16 ir_dominance_earlier(const IrCfg* cfg, const IrDominance* domin
     return bad;
 }
 
+// ir_dominance_earlier's test with each value's block's interval packed (ir_dominance_packed): one gather of the
+// definition's interval, entry in its high 16 bits and its subtree's end in its low 16, in place of a gather of its block
+// and then two of that block's. The three made a chain of dependent gathers that held a quarter of the dominance check's
+// cycles on sqlite3.c's --tier1 compile (#1379).
+static __mmask16 ir_dominance_earlier_packed(const uint32_t* intervals, __mmask16 earlier, __m512i value, __m512i use_enter, __m512i use_leave)
+{
+    __mmask16 bad = 0;
+    if (earlier != 0)
+    {
+        const __m512i zero = _mm512_setzero_si512();
+        const __m512i interval = _mm512_mask_i32gather_epi32(zero, earlier, value, intervals, 4);
+        const __m512i enter = _mm512_srli_epi32(interval, 16);
+        const __m512i leave = _mm512_and_si512(interval, _mm512_set1_epi32(0xffff));
+        bad = _mm512_cmpeq_epi32_mask(leave, zero) | _mm512_cmpeq_epi32_mask(use_leave, zero) | _mm512_cmpgt_epu32_mask(enter, use_enter) | _mm512_cmplt_epu32_mask(leave, use_leave);
+        bad &= earlier;
+    }
+    return bad;
+}
+
+// Whether every block's tree interval fits 16 bits, so that ir_dominance_batch can keep each instruction's packed: a
+// valid tree's are at most the block count, but a caller's tree is only as checked as ir_check_dominance_view leaves it.
+static bool ir_dominance_packed(const IrFunction* f, const IrDominance* dominance)
+{
+    __m512i wide = _mm512_setzero_si512();
+    for (uint32_t first = 0; first < f->block_count; first += BUSTER_IR_VECTOR_COUNT)
+    {
+        const uint32_t remaining = f->block_count - first;
+        const __mmask16 active = remaining >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1u);
+        wide = _mm512_or_si512(wide, _mm512_or_si512(_mm512_maskz_loadu_epi32(active, dominance->enter + first), _mm512_maskz_loadu_epi32(active, dominance->leave + first)));
+    }
+    return f->block_count <= UINT16_MAX && _mm512_test_epi32_mask(wide, _mm512_set1_epi32((int)0xffff0000u)) == 0;
+}
+
 // The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, call's, scatter's or
 // ternary intrinsic's, whose operands are in extra; a use at or after its instruction, an error within the block; and,
 // with a dominator tree, a use of an earlier block's value whose block doesn't dominate the use's. Any other use is of
-// an earlier value of its own block, which needs nothing more (#786).
-static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t first, uint32_t count)
+// an earlier value of its own block, which needs nothing more (#786). With `intervals` (ir_check_dominance's), the batch
+// stores its instructions' packed intervals there before it reads its earlier values' (ir_dominance_earlier_packed):
+// every such value is an earlier instruction, of this batch or one before it.
+static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t* intervals, uint32_t first, uint32_t count)
 {
     const __mmask16 active = (__mmask16)((1u << count) - 1u);
     const __m128i op = _mm_maskz_loadu_epi8(active, f->op + first);
@@ -3613,26 +3662,49 @@ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const
         const __m512i start = _mm512_permutexvar_epi32(local, _mm512_maskz_loadu_epi32(held, f->block_offsets + base));
         const __m512i use_enter = _mm512_permutexvar_epi32(local, _mm512_maskz_loadu_epi32(held, dominance->enter + base));
         const __m512i use_leave = _mm512_permutexvar_epi32(local, _mm512_maskz_loadu_epi32(held, dominance->leave + base));
-        pending |= ir_dominance_earlier(cfg, dominance, use_a & _mm512_cmplt_epu32_mask(a, start), a, use_enter, use_leave);
-        pending |= ir_dominance_earlier(cfg, dominance, use_b & _mm512_cmplt_epu32_mask(b, start), b, use_enter, use_leave);
-        pending |= ir_dominance_earlier(cfg, dominance, use_c & _mm512_cmplt_epu32_mask(c, start), c, use_enter, use_leave);
+        const __mmask16 earlier_a = use_a & _mm512_cmplt_epu32_mask(a, start);
+        const __mmask16 earlier_b = use_b & _mm512_cmplt_epu32_mask(b, start);
+        const __mmask16 earlier_c = use_c & _mm512_cmplt_epu32_mask(c, start);
+        if (intervals != 0)
+        {
+            _mm512_mask_storeu_epi32(intervals + first, active, _mm512_or_si512(_mm512_slli_epi32(use_enter, 16), use_leave));
+            pending |= ir_dominance_earlier_packed(intervals, earlier_a, a, use_enter, use_leave);
+            pending |= ir_dominance_earlier_packed(intervals, earlier_b, b, use_enter, use_leave);
+            pending |= ir_dominance_earlier_packed(intervals, earlier_c, c, use_enter, use_leave);
+        }
+        else
+        {
+            pending |= ir_dominance_earlier(cfg, dominance, earlier_a, a, use_enter, use_leave);
+            pending |= ir_dominance_earlier(cfg, dominance, earlier_b, b, use_enter, use_leave);
+            pending |= ir_dominance_earlier(cfg, dominance, earlier_c, c, use_enter, use_leave);
+        }
     }
     return pending;
 }
 
-static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance)
+// With a tree and `scratch`, each instruction's packed interval goes there as its batch passes (ir_dominance_batch), for
+// the later batches' gathers; without either, or where an interval doesn't fit 16 bits, the batches gather the blocks'.
+// Scratch is restored.
+static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
 {
     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
+    const uint64_t mark = scratch != 0 ? scratch->length : 0;
+    bool ok = scratch != 0 && dominance != 0 && ir_dominance_packed(f, dominance);
+    uint32_t* intervals = ir_allocate_written(scratch, f->instruction_count, 4, &ok);
     for (uint32_t first = 0; check.error == IR_OK && first < f->instruction_count; first += BUSTER_IR_VECTOR_COUNT)
     {
         const uint32_t remaining = f->instruction_count - first;
-        uint32_t pending = ir_dominance_batch(f, cfg, dominance, first, remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT);
+        uint32_t pending = ir_dominance_batch(f, cfg, dominance, ok ? intervals : 0, first, remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT);
         while (check.error == IR_OK && pending != 0)
         {
             const uint32_t lane = (uint32_t)__builtin_ctz(pending);
             pending &= pending - 1;
             check = ir_check_operands(f, cfg, dominance, first + lane);
         }
+    }
+    if (scratch != 0)
+    {
+        arena_pop_to(scratch, mark);
     }
     return check;
 }
@@ -3695,12 +3767,12 @@ static IrCheck ir_check_dominance_view(const IrFunction* f, const IrDominance* d
 
 // Complete the SSA proof of the exact revision that passed a structural graph check. Shape, rows, phi edges,
 // switch cases and the CFG must be unchanged and live. This is not an entry point for unverified or mutated IR.
-static __attribute__((unused)) IrCheck ir_verify_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance)
+static __attribute__((unused)) IrCheck ir_verify_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
 {
     IrCheck check = ir_check_dominance_view(f, dominance);
     if (check.error == IR_OK)
     {
-        check = ir_check_dominance(f, cfg, dominance);
+        check = ir_check_dominance(f, cfg, dominance, scratch);
     }
     if (check.error == IR_OK)
     {
@@ -3785,7 +3857,7 @@ static IrCheck ir_check_graph(const IrFunction* f, const IrCfg* cfg, Arena* scra
     IrCheck check = ir_check_joins(f, cfg, scratch, dominance);
     if (check.error == IR_OK)
     {
-        check = ir_check_dominance(f, cfg, dominance);
+        check = ir_check_dominance(f, cfg, dominance, scratch);
     }
     if (check.error == IR_OK)
     {
@@ -3865,7 +3937,7 @@ static bool ir_lowered_ordered(const IrFunction* f, Arena* scratch)
             edges += targets > 2 ? targets - 2 : 0;
             ordered = edges <= UINT32_MAX && (f->op[row] != IR_SWITCH || ir_switch_unique(f, row, scratch) == IR_OK);
         }
-        uint32_t pending = ordered ? ir_dominance_batch(f, NULL, NULL, first, count) : 0;
+        uint32_t pending = ordered ? ir_dominance_batch(f, NULL, NULL, NULL, first, count) : 0;
         while (ordered && pending != 0)
         {
             const uint32_t row = first + (uint32_t)__builtin_ctz(pending);
@@ -3905,6 +3977,69 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_verify_path(const IrFun
 static IrCheck ir_verify(const IrFunction* f, Arena* scratch, const IrDominance* dominance)
 {
     return ir_verify_path(f, scratch, dominance, false);
+}
+
+// ir_verify's checks, in its order, with its CFG built in `arena` and published in `result` where they pass, so that the
+// passes that take the same function unchanged borrow it rather than build it again (#1379: promotion's output's, which
+// threading, if-conversion, LICM and the optimizer then read). The arenas are distinct; scratch is restored, and arena too
+// on failure. The graph is the function's as it is now: any change to its blocks' bounds, its terminators or its labels
+// retires it, and its owner must not lend it past one.
+static __attribute__((unused)) IrCheck ir_verify_retained(const IrFunction* f, Arena* arena, Arena* scratch, const IrDominance* dominance, IrCfg* result)
+{
+    const uint64_t arena_mark = arena->length;
+    const uint64_t mark = scratch->length;
+    IrCheck check = ir_check(arena == scratch ? IR_ERROR_METADATA : IR_OK, BUSTER_IR_NONE, 0);
+    if (check.error == IR_OK)
+    {
+        check = ir_check_shape(f);
+    }
+    if (check.error == IR_OK)
+    {
+        check = ir_check_rows(f);
+    }
+    IrCfg cfg = { 0 };
+    if (check.error == IR_OK)
+    {
+        check.error = ir_cfg_validated(f, arena, scratch, &cfg);
+    }
+    if (check.error == IR_OK)
+    {
+        check = ir_check_graph(f, &cfg, scratch, dominance);
+    }
+    if (check.error == IR_OK)
+    {
+        *result = cfg;
+    }
+    else
+    {
+        arena_pop_to(arena, arena_mark);
+    }
+    arena_pop_to(scratch, mark);
+    return check;
+}
+
+// Whether `graph` is the CFG ir_cfg_validated builds of f now, array for array: --verify's audit of a borrowed graph
+// (ir_verify_retained) before each pass that reads it. Scratch is restored.
+static __attribute__((unused)) bool ir_cfg_current(const IrFunction* f, const IrCfg* graph, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    IrCfg fresh = { 0 };
+    bool same = ir_cfg_validated(f, scratch, scratch, &fresh) == IR_OK && fresh.block_count == graph->block_count && fresh.edge_count == graph->edge_count;
+    if (same && fresh.block_count != 0)
+    {
+        const uint64_t offsets = ((uint64_t)fresh.block_count + 1) * 4;
+        same = memcmp(fresh.successor_offsets, graph->successor_offsets, offsets) == 0 && memcmp(fresh.predecessor_offsets, graph->predecessor_offsets, offsets) == 0;
+    }
+    if (same && fresh.edge_count != 0)
+    {
+        same = memcmp(fresh.successors, graph->successors, (uint64_t)fresh.edge_count * 4) == 0 && memcmp(fresh.predecessors, graph->predecessors, (uint64_t)fresh.edge_count * 4) == 0;
+    }
+    if (same && f->instruction_count != 0)
+    {
+        same = memcmp(fresh.instruction_blocks, graph->instruction_blocks, (uint64_t)f->instruction_count * 4) == 0;
+    }
+    arena_pop_to(scratch, mark);
+    return same;
 }
 
 

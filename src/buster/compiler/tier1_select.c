@@ -3614,7 +3614,15 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
         else if (holes->condition == BUSTER_TIER1_FLOAT_FROM_UNSIGNED)
         {
             const uint8_t x = tier1_select_vector_register(destination);
-            if ((holes->unsigned_dword_memory_forms & (width == 4 ? 1u : 2u)) == 0)
+            if (holes->source_width == 8)
+            {
+                // An unsigned qword (#3767), which a plan folds only for a target with the EVEX form: rounded by MXCSR as
+                // the register form's, a large value's too. A consumer whose target lacks it refuses the record.
+                record.form = width == 4 ? X86_FORM_VCVTUSI2SS_X_X_RM64 : X86_FORM_VCVTUSI2SD_X_X_RM64;
+                record.reg = x;
+                record.vvvv = x;
+            }
+            else if ((holes->unsigned_dword_memory_forms & (width == 4 ? 1u : 2u)) == 0)
             {
                 // A dword load zero-extends into the reserved scratch. Its qword is safe to convert as signed.
                 record.form = X86_FORM_MOV_R32_RM32;
@@ -4052,6 +4060,10 @@ struct Tier1SelectPlan
     // doesn't reach directly.
     const uint8_t* symbol_access;
     uint32_t symbol_count;
+    // The target bits the plan was selected by (Tier1SelectForest.unsigned_qword_forms): a folded unsigned I64's
+    // conversion is vcvtusi2ss or vcvtusi2sd's memory form, which a consumer for a target without it refuses
+    // (TIER1_EMIT_TARGET).
+    uint8_t unsigned_qword_forms;
 };
 
 typedef struct Tier1SelectCode Tier1SelectCode;
@@ -4117,6 +4129,10 @@ struct Tier1SelectForest
     // Whether the function has vectors (#141, ir_function_has_vectors_path): one scan of it, so that a function without
     // one pays no node's vector checks (tier1_select_candidates).
     bool vectors;
+    // The output target's vcvtusi2ss and vcvtusi2sd from a qword, bit 0 and bit 1 (tier1_select_unsigned_qword_forms):
+    // an unsigned I64's single-use load folds into the precision's (#3767). Its register path's software sequence, any
+    // other target's, reads its source five times, so the plan decides the fold and not the expansion. 0 folds none.
+    uint8_t unsigned_qword_forms;
 };
 
 // Whether a memory operand may take `symbol`'s address as its rip-relative leaf (#2573): a symbol the access column
@@ -7842,15 +7858,22 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
         }
         base.intrinsic_cost = op == IR_BITCAST ? 1 : wide ? 10 : 2;
         tier1_select_add_candidate(&candidates, base);
-        const bool from_integer = (op == IR_SITOFP && (source == IR_I32 || source == IR_I64)) || (op == IR_UITOFP && source == IR_I32);
+        // An unsigned I64's load folds only where the plan's target has vcvtusi2ss or vcvtusi2sd's memory form (#3767):
+        // the software sequence of any other reads its source five times (TIER1_RULE_FLOAT_CONVERT_WIDE).
+        const bool unsigned_qword = op == IR_UITOFP && source == IR_I64 && (forest->unsigned_qword_forms & (float_width == 4 ? 1u : 2u)) != 0;
+        const bool from_integer = (op == IR_SITOFP && (source == IR_I32 || source == IR_I64)) || (op == IR_UITOFP && source == IR_I32) || unsigned_qword;
         const bool to_integer = (op == IR_FPTOSI && (type == IR_I32 || type == IR_I64)) || (op == IR_FPTOUI && type == IR_I32);
         const bool resize = op == IR_FEXT || op == IR_FTRUNC;
         if ((from_integer || to_integer || resize) && tier1_select_load_folds(forest, node, a))
         {
             Tier1SelectPattern folded = base;
             folded.rule = TIER1_RULE_FLOAT_CONVERT_LOAD;
-            // The selected address takes scale. Keep the conversion kind in condition.
+            // The selected address takes scale. Keep the conversion kind in condition, and the integer's load width in
+            // source_width: an unsigned one's 8 is the qword's EVEX form, where a zero-extended I32's register path
+            // (above) converts its register's 8 bytes.
             folded.condition = base.scale;
+            folded.source_width = op == IR_UITOFP ? (uint8_t)tier1_select_memory_width(source) : base.source_width;
+            folded.intrinsic_cost = unsigned_qword ? 2 : base.intrinsic_cost;
             tier1_select_fold(forest, node, a, &folded);
             tier1_select_memory(forest, node, function->a[a], &folded, 0);
             tier1_select_add_candidate(&candidates, folded);
@@ -8993,8 +9016,8 @@ static void tier1_select_sink_frame_addresses(const Tier1SelectForest* forest, c
 }
 
 // `symbol_access` is how each symbol below `symbol_count` is reached (Tier1SelectForest.symbol_access; null for every
-// symbol directly).
-static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, bool verify, Tier1SelectPlan* result, uint32_t* error_node)
+// symbol directly), and `unsigned_qword_forms` the output target's (Tier1SelectForest.unsigned_qword_forms; 0 for none).
+static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, uint8_t unsigned_qword_forms, Arena* output, Arena* scratch, bool verify, Tier1SelectPlan* result, uint32_t* error_node)
 {
 
     Tier1SelectError error = TIER1_SELECT_OK;
@@ -9007,6 +9030,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .function = function,
         .symbol_access = symbol_access,
         .symbol_count = symbol_access != 0 ? symbol_count : 0,
+        .unsigned_qword_forms = unsigned_qword_forms & 3u,
     };
     if (!arguments)
     {
@@ -9236,6 +9260,7 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
         .next_values = next_values,
         .next_offsets = next_offsets,
         .vectors = error == TIER1_SELECT_OK && ir_function_has_vectors(function),
+        .unsigned_qword_forms = plan.unsigned_qword_forms,
     };
     // The bottom-up rewrite's cover (tier1_select_burs.c): each node's class and visible children, its state, and its
     // rule. Check unsupported nodes in dependency order before constructing the other patterns on demand.
@@ -9413,25 +9438,37 @@ static Tier1SelectError tier1_select_plan_checked(const IrFunction* function, co
 
 // The plan of a function that hasn't been verified: ir_verify with `dominance`
 // first, which refuses what the plan can't read.
-// Every symbol is reached directly (a rip-relative memory operand may fold any, #2573).
+// Every symbol is reached directly (a rip-relative memory operand may fold any, #2573), and no unsigned I64's load folds
+// into its conversion, which every target's consumer takes.
 static Tier1SelectError tier1_select_plan(const IrFunction* function, const IrDominance* dominance, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
 {
-    return tier1_select_plan_checked(function, dominance, 0, 0, output, scratch, true, result, error_node);
+    return tier1_select_plan_checked(function, dominance, 0, 0, 0, output, scratch, true, result, error_node);
 }
 
 // tier1_select_plan's, with each symbol below `symbol_count` reached as `symbol_access` says (BUSTER_TIER1_ACCESS_*, the
-// emitter's Tier1EmitOptions.symbol_access): only a direct one folds into a memory operand (#2573).
-static __attribute__((unused)) Tier1SelectError tier1_select_plan_access(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
+// emitter's Tier1EmitOptions.symbol_access): only a direct one folds into a memory operand (#2573). An unsigned I64's
+// load folds into the conversions `unsigned_qword_forms` names (tier1_select_unsigned_qword_forms of the consumer's
+// target, #3767).
+static __attribute__((unused)) Tier1SelectError tier1_select_plan_access(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, uint8_t unsigned_qword_forms, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
 {
-    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, output, scratch, true, result, error_node);
+    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, unsigned_qword_forms, output, scratch, true, result, error_node);
 }
 
 // The plan of a function its caller has verified with `dominance`, as ir_optimize verifies its result: the same plan as
 // tier1_select_plan_access's, without verifying it again. On the frozen sqlite3.c, the verification was a quarter of
 // selection's cycles (#141). Unverified IR here may be read outside its columns.
-static Tier1SelectError tier1_select_plan_verified(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
+static Tier1SelectError tier1_select_plan_verified(const IrFunction* function, const IrDominance* dominance, const uint8_t* symbol_access, uint32_t symbol_count, uint8_t unsigned_qword_forms, Arena* output, Arena* scratch, Tier1SelectPlan* result, uint32_t* error_node)
 {
-    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, output, scratch, false, result, error_node);
+    return tier1_select_plan_checked(function, dominance, symbol_access, symbol_count, unsigned_qword_forms, output, scratch, false, result, error_node);
+}
+
+// Whether a target allows vcvtusi2ss (bit 0) and vcvtusi2sd (bit 1) from a qword (AVX512F's): an unsigned I64's
+// conversion's single record, from a register (Tier1SelectHoles.unsigned_i64_float_forms) or, folded by a plan for the
+// target, from its load (Tier1SelectForest.unsigned_qword_forms, #3767).
+static uint8_t tier1_select_unsigned_qword_forms(const uint8_t* allowed_forms)
+{
+    return (uint8_t)(x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SS_X_X_RM64) |
+                     (x86_target_form_allowed(allowed_forms, X86_FORM_VCVTUSI2SD_X_X_RM64) << 1));
 }
 
 static X86Instruction tier1_select_memory_holes(const Tier1SelectPattern* pattern, const uint8_t* registers, uint32_t first)
