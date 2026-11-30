@@ -384,6 +384,11 @@ static Tier1CfgIrStatus tier1_cfg_from_ir(const IrFunction* function, Arena* are
                 BUSTER_TIER1_CFG_IR_VECTOR_REGISTERS,
                 BUSTER_TIER1_CFG_IR_MASK_REGISTERS,
             },
+            .room_registers = {
+                BUSTER_TIER1_CFG_IR_GPR_REGISTERS,
+                BUSTER_TIER1_CFG_IR_VECTOR_REGISTERS,
+                BUSTER_TIER1_CFG_IR_MASK_REGISTERS,
+            },
             .scratch_registers = {
                 BUSTER_TIER1_CFG_IR_GPR_SCRATCH,
                 BUSTER_TIER1_CFG_IR_VECTOR_SCRATCH,
