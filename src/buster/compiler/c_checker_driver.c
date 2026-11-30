@@ -17200,6 +17200,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
         // Fused AVX-512 direct-to-ELF64 fast path (#2850) for clean single-TU -c object builds.
         // Bails out cleanly (writing nothing) on any diagnostic, warning-sensitive construct, or unsupported flag/extension.
         int direct_status = 1;
+        bool direct_tried = false;
         CheckDriverDirectDependencies direct_dependencies = { 0 };
         const bool direct_eligible =
             emit_object && !link && !emit_assembly && !no_direct &&
@@ -17301,8 +17302,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     .dependencies = options.dependencies.enabled ? check_driver_direct_dependencies : NULL,
                     .dependency_context = &direct_dependencies,
                 };
-                // Where asked, the tape path first (#3743); a unit it leaves goes on to the direct path, which states
-                // its own reason where it leaves too.
+                // Where asked, the tape path first (#3743). A unit it read and left goes to the full pipeline: the
+                // direct path takes few of those (4 of the 164 of musl's units the tape path leaves) and its attempt
+                // costs each of them a third of a millisecond. One it never tried, a dependency rule's records being
+                // wanted, is the direct path's, which states its own reason where it leaves too.
                 if (tape_path)
                 {
                     // With -g, the path compiled with its debug information (c_tape_g.c), and nothing else of this
@@ -17321,9 +17324,10 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                         }
                     }
                 }
-                if (direct_status == 1 && !source_rows)
+                if (direct_status == 1 && !source_rows && (!tape_path || direct_req.dependencies != NULL))
                 {
                     direct_status = c_direct_try_compile(&direct_req);
+                    direct_tried = true;
                 }
                 if (direct_status == 0 && stage_clock != NULL)
                 {
@@ -17352,8 +17356,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
                     stage_clock->pages_medium = arena_pages_medium;
                 }
                 // Why the direct path refused, where a test asks (#3577): a line of the rule and the input in the file
-                // BUSTER_TEST_DIRECT_BAILS names. Read on this fallback alone, so a direct compile never reads it.
-                const char* direct_bails = getenv("BUSTER_TEST_DIRECT_BAILS");
+                // BUSTER_TEST_DIRECT_BAILS names. Read on this fallback alone, so a direct compile never reads it, and
+                // only where the direct path was the one that left (the tape path's reason has its own file).
+                const char* direct_bails = direct_tried ? getenv("BUSTER_TEST_DIRECT_BAILS") : NULL;
                 if (direct_bails != NULL && direct_bails[0] != 0)
                 {
                     FILE* file = fopen(direct_bails, "a");

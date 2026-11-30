@@ -33,7 +33,7 @@ changes since `4d6d00b3e`, where this table read 64.6 to 65.2 M, are judged by s
 "The generator's round". The harness rows: `direct_main.c` at main `e7f9c792`, `tape_main.c`.) The object links into
 SQLite's shell, which gives clang's output on the repository's SQL scripts (`tests/sqlite`); 212 of c-testsuite's
 220 single-exec programs compile by the path and run as clang's do (the other 8 are refused by name); the front's
-tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 69 programs compiled by it against
+tokens are clang's on `sqlite3.c`, `shell.c` and those 220; and `test-tape` runs 72 programs compiled by it against
 clang's results.
 
 At `9eb915459` ([the skipped groups' quiet stretches](#skipped-groups-passed-without-being-followed-3743)) the same
@@ -44,7 +44,7 @@ judged by its sweep of eight placements: 1.26 M cycles less, 2.0%.
 
 On units a hundredth of that size the table says little: [Small units](#small-units-lua-and-musl-3743) has Lua's
 33 (41.3 to 41.8 ms for tcc's 61.7 to 62.9 and the direct path's 57.4 to 59.9) and musl's 1,355, of which the path
-takes 1,191.
+takes 1,242: all of musl in 0.82 s for tcc's 0.92.
 
 That is a compiler that works and has 33% more throughput than the one it stands beside. **It is not the one that
 was asked for**: both of its stages are about three times over the budget below, and the measurements under
@@ -265,8 +265,9 @@ The path is opt-in because of these, each a place to extend it:
   digraphs and trigraphs, a multi-character constant, a function whose result is a record that is a `long double`
   and nothing else, a transparent union but the typedef of a union of pointers, a record aligned past 16 bytes
   passed by value, and what `test-tape`'s refusals and the bail log
-  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 164 have one of these
-  ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
+  (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 113 have one of these
+  ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice: read
+  by this path as far as what stops it, then by the full pipeline.
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
   that writes `g`, it reads `g` after the call and clang reads it before. Parity with clang's objects' behaviour
   needs clang's order.
@@ -324,6 +325,21 @@ The programs were run against `build.sh`'s clang 23.1 build of the same commit, 
 that PDB, and `raddbg --bin`'s conversions are byte for byte clang's; `raddbg`'s window under Xvfb is clang's, pixel
 for pixel. (`radbin --dump`'s text differs from run to run in clang's build too.) The record, with its scripts, is
 [tape-raddebugger-3743-2026-11-30](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-raddebugger-3743-2026-11-30).
+
+What the units take on the 9700X, whole processes on one core (a unit's bytes are the files it enters, each once;
+[the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29/small-units/long-double)
+has the run):
+
+| unit | bytes entered | `--tape` | | user cycles | the kernel's | clang `-O0` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 8.37 MB | 13.1 ms | 0.64 GB/s | 58.2 M | 12.9 M | 156 ms |
+| `raddbg_server_main.c` | 8.91 MB | 14.4 ms | 0.62 GB/s | 65.1 M | 13.2 M | 183 ms |
+| `radbin_main.c` | 10.26 MB | 21.5 ms | 0.48 GB/s | 100.0 M | 19.6 M | 329 ms |
+| `lnk.c` | 11.16 MB | 24.2 ms | 0.46 GB/s | 116.5 M | 19.0 M | 536 ms |
+| `raddbg_main.c` | 35.51 MB | 94.0 ms | 0.38 GB/s | 464.1 M | 52.6 M | 1,825 ms |
+
+`sqlite3.c`'s 9.5 MB in 12.2 ms is 0.78 GB/s by the same count. The kernel's share is a fifth of the smaller
+units' cycles: 2,500 to 3,100 page faults a unit, where `sqlite3.c` takes 919.
 
 ## Debug information (#3743)
 
@@ -893,6 +909,50 @@ What is left of musl's 164: `_Complex` results, parameters and objects (59), a r
 no row for (19: the x87 instructions of `src/math/x86_64`), `#pragma STDC FENV_ACCESS` (15), a function defined
 through a typedef (9), a compound literal of a scalar (8), a name that isn't a constant in a type's constant (7),
 and wide string literals (3).
+
+**musl's units, 1,191 taken to 1,242: all of musl ahead of tcc.** Three constructs, and the driver's order:
+
+- **A record or an enum defined where a type name is read.** musl's `libm.h` reads a float's bits as
+  `((union { float _f; uint32_t _i; }){ f })._i`, and 39 of its math units stopped there. The expression-level type
+  name (a cast's, `sizeof`'s, a compound literal's) takes the defining reader where it starts with the record's or
+  the enum's keyword and a body, and the type is the scope's from there on, as a declaration's would be. The call
+  graph stays without a cycle: the defining reader reads members' declarators and their constants, which read no
+  expression-level type name. A definition in a parameter's type, or after another specifier, still leaves.
+- **A compound literal of a scalar type** is read as an array of one's, one element converted as an initializer's,
+  and its object and its value are the scalar: `&(int){ 5 }` is an object's address, `(const wchar_t*){ ws }` what
+  musl's `wcstombs` takes the address of. A designator or a second element leaves (clang's error, and its warning).
+- **A function's name in parentheses** (`int (getc_unlocked)(FILE* f)`, written so where a macro of that name
+  takes arguments): parentheses that held the name and nothing else, no pointer and no suffix, give their level
+  back when they close, and the parameter list that follows is the name's own.
+- **A unit this path reads and leaves goes to the full pipeline without the direct path's attempt**
+  (`c_checker_driver.c`): that attempt was a third of a millisecond for each of the 164, of which the direct path
+  took 4. Where a dependency rule is wanted, which this path doesn't write, it does not read the unit and the
+  direct path tries first, as before.
+
+| | tcc | the direct path | the tape path |
+| --- | ---: | ---: | ---: |
+| the 1,242 musl units the path writes now | 0.874 to 0.881 s | 0.962 to 0.973 s (232 of them the full pipeline's) | **0.610 to 0.611 s** |
+| user cycles | 3.14 G | 2.81 to 2.82 G | 1.71 G |
+| the kernel's cycles | 1.43 to 1.44 G | 1.97 to 2.00 G | 1.26 G |
+| all of musl's 1,355 | 0.922 to 0.954 s | 1.169 to 1.173 s | **0.819 to 0.827 s** (113 the full pipeline's) |
+| Lua's 33 units | 61.6 to 63.7 ms | 57.1 ms | 40.8 to 41.1 ms |
+
+The 113 units it leaves, three ways: the full pipeline alone 0.162 to 0.164 s; after the direct path's attempt 0.199
+to 0.202 s; after this path's 0.202 to 0.203 s. What a unit the path leaves costs is its own attempt now, 0.35 ms.
+
+A `libc.a` of the path's objects (1,201 of its 1,315) runs the comparison's workload to its checksum and prints
+what a musl built by clang prints: the 907 lines of the `long double` library, and 5,709 more for the units it
+newly writes (72 of the `double` and `float` library's functions over 30 arguments, `sscanf`, the wide `printf`,
+`wcstombs`, `iconv` and `crypt`'s Blowfish). The RAD Debugger's five objects are byte for byte the ones before;
+the corpus's are too, with 9 more units compiled. `sqlite3.c` by the product reads 157.630 M instructions for
+157.609 M before (a type name that isn't one specifier looks at its first token); over eight placements the harness
+reads 63.25 M cycles for 63.44 M before, inside what a placement moves them
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-path-3743-2026-11-29/small-units/type-names)
+has the runs, the comparison's program and the planted faults).
+
+What is left of musl's 113: `_Complex` results, parameters and objects (67), inline assembly the table has no row
+for (19: the x87 and SSE instructions of `src/math/x86_64`), `#pragma STDC FENV_ACCESS` (15), variable-length
+arrays (9) and wide string literals (3).
 
 ## What is left to take out
 
