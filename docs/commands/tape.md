@@ -423,7 +423,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 377 --tape-floor 486 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 312 --tape-floor 484 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -434,7 +434,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 377 and 486 (357 differed after step 1's first checks, the strictness below: the ceiling
+  files") holds `tests/` at 312 and 484 (292 differed after step 1's first checks, the strictness below: the ceiling
   has 20 of room for fixtures other changes add) and c-testsuite's programs at 8 and 198. A change of the path may lower
   the ceiling and raise
   the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
@@ -465,12 +465,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
   member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
   parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
-  on anything but a pointer to an object, `main`'s parameters, and `#pragma STDC FP_CONTRACT`.
+  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, a specifier repeated or
+  that doesn't combine, specifiers without a type, a declaration that declares nothing (or a tag's with a storage
+  class or a qualifier), a register object's address, a weak declaration with internal linkage, an unnamed parameter
+  in a definition before C23, and a noreturn function's return or reachable end.
+- **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
+  string literal's, not a weak symbol's), and a string literal compared or added to.
 - **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
   condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
   body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
-forward enum declarations, multiversioned functions, and the expressions whose macro origin or volatile reads the
-path doesn't keep.
+forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, and the
+expressions whose macro origin or volatile reads the path doesn't keep.
+
