@@ -1541,9 +1541,9 @@
           "}\n",
     },
     {
-        .name = "typeof, aliases and a protected function",
+        .name = "typeof of names, aliases and a protected function",
         .argument = 5,
-        .expected = 174,
+        .expected = 172,
         .source =
           "#define weak_alias(old, new) extern __typeof(old) new __attribute__((__weak__, __alias__(#old)))\n"
           "long __twice(long v) { return v * 2; }\n"
@@ -1556,13 +1556,12 @@
           "typedef struct pair { long a; long b; } pair;\n"
           "long run(long x)\n"
           "{\n"
-          "    __typeof__(x) y = x + 1;\n"
-          "    typeof(y + 0.5) d = 2.5;             /* a double: the expression isn't evaluated */\n"
+          "    __typeof__(x) y = x + 1;                     /* a variable's type */\n"
           "    __typeof__(__table) copy = { 1, 2, 3, 4 };   /* an array's type, not a pointer's */\n"
-          "    __typeof__(pair) p = { x, y };\n"
-          "    typeof(int *) q = &copy[2];\n"
+          "    __typeof__(pair) p = { x, y };               /* a typedef's */\n"
+          "    typeof(copy) *whole = &copy;                 /* with a declarator after it */\n"
           "    long r = twice(x) + table[2] + other(x) + guarded(x);\n"
-          "    r += (long)sizeof(copy) + (long)sizeof(d) + (long)(d * 4) + p.a + p.b + *q;\n"
+          "    r += (long)sizeof(copy) + (long)sizeof(*whole) + p.a + p.b + (*whole)[2];\n"
           "    return r;\n"
           "}\n",
     },

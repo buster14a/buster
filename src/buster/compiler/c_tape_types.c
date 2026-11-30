@@ -574,11 +574,6 @@ static const TapeModeName tape_mode_names[] = {
 _Static_assert(BUSTER_TAPE_ATTRIBUTE_NAMES * 2u <= 128u, "TapeCC.attribute_ids holds both spellings of each");
 
 static int64_t tape_cc_const_int_value(TapeCC* cc);
-static void tape_cc_expr(TapeCC* cc, uint32_t mode);
-static void tape_cc_dead_enter(TapeCC* cc);
-static void tape_cc_dead_leave(TapeCC* cc);
-static uint32_t tape_cc_type_name(TapeCC* cc);
-static inline bool tape_cc_starts_type_at(TapeCC* cc, uint32_t ahead);
 
 // Zero or more `__attribute__((...))` lists and asm labels at the current token.
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
@@ -952,33 +947,24 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         }
         case TAPE_KW_TYPEOF:
         {
-            // typeof (GNU, C23): a type name's type, or an expression's, which isn't evaluated and doesn't decay.
-            cc->pos += 1;
-            tape_cc_expect(cc, TAPE_LPAREN, "expected ( after typeof");
-            uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
-            if (tape_cc_peek(cc, 0) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 0))
+            // typeof (GNU, C23) of a name alone: a variable's or a function's type as declared (an array's is the
+            // array's), or a typedef's. That is `extern __typeof(old) new`, musl's weak_alias. An expression or a
+            // type name there would need the expression's or the declarator's reader, which read specifiers
+            // themselves (the style has no recursion): the unit leaves the path.
+            const bool named = tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_IDENT && tape_cc_peek(cc, 3) == TAPE_RPAREN;
+            const TapeValue* const binding = cc->bindings + (named ? cc->data[cc->pos + 2u] : 0u);
+            const bool typed = named && (binding->kind == TAPE_VALUE_LOCAL || binding->kind == TAPE_VALUE_GLOBAL || binding->kind == TAPE_VALUE_GLOBAL_GOT || binding->kind == TAPE_VALUE_TYPEDEF);
+            if (!typed || spec->bits != 0)
             {
-                type = tape_cc_type_name(cc);
+                tape_cc_bail(cc, "typeof of anything but a declared name");
+                step = TAPE_SPEC_END;
             }
             else
             {
-                tape_cc_dead_enter(cc);
-                tape_cc_expr(cc, 0);
-                if (cc->bail == NULL)
-                {
-                    type = cc->vtop->type;
-                    tape_cc_release(cc, cc->vtop);
-                    cc->vtop -= 1;
-                }
-                tape_cc_dead_leave(cc);
+                spec->bits = BUSTER_TAPE_SPEC_OTHER;
+                spec->type = binding->type;
+                cc->pos += 4;
             }
-            tape_cc_expect(cc, TAPE_RPAREN, "expected ) after typeof's operand");
-            if (spec->bits != 0)
-            {
-                tape_cc_bail(cc, "typeof beside another type specifier");
-            }
-            spec->bits = BUSTER_TAPE_SPEC_OTHER;
-            spec->type = type;
             break;
         }
         case TAPE_KW_AUTO_TYPE:

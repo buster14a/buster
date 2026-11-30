@@ -130,6 +130,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    void* place = (void*)x;\n    goto *place;\n}\n",
     },
     {
+        .name = "typeof of an expression",
+        .source = "long run(long x)\n{\n    __typeof__(x + 1) y = x;\n    return y;\n}\n",
+    },
+    {
+        .name = "typeof of a type name that isn't a typedef's",
+        .source = "long run(long x)\n{\n    __typeof__(long) y = x;\n    return y;\n}\n",
+    },
+    {
         .name = "__auto_type",
         .source = "long run(long x)\n{\n    __auto_type y = x;\n    return y;\n}\n",
     },

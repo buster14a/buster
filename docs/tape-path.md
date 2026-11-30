@@ -259,8 +259,9 @@ The path is opt-in because of these, each a place to extend it:
   checks, so it accepts some invalid programs. Parity needs the checks, in the generator's reductions where the
   types are at hand.
 - **Language.** It leaves a unit for: `_Complex`, a bit-field in a 64-bit unit, `long double` values, vectors,
-  inline assembly but the templates musl's headers are written with, VLAs, compound literals, `__auto_type`,
-  `_Alignas`, digraphs and trigraphs, a multi-character constant, and what `test-tape`'s refusals and the bail log
+  inline assembly but the templates musl's headers are written with, VLAs, compound literals, `typeof` of anything
+  but a name, `__auto_type`, `_Alignas`, digraphs and trigraphs, a multi-character constant, and what `test-tape`'s
+  refusals and the bail log
   (`BUSTER_TEST_TAPE_BAILS`) name. Of musl's 1,355 units 397 have one of these
   ([Small units](#small-units-lua-and-musl-3743) counts them), and a unit the path leaves is compiled twice.
 - **Evaluation order.** Where C leaves it open, the path's choice can differ from clang's: in `g - f()` with an `f`
@@ -617,7 +618,9 @@ visibility:
   a memory operand's address), so that none meets a register another waits in; then each is loaded into the register
   its row sets, the instruction's bytes are written, and a register output is stored to its local. Any other
   template, constraint or operand leaves the unit.
-- **`typeof`** takes a type name or an expression that is not evaluated and does not decay; **`alias("name")`**
+- **`typeof`** takes a declared name alone (a variable's or a function's type as declared, an array's the array's,
+  or a typedef's): an expression or a type name there would have the specifiers' reader call the expression's or
+  the declarator's, which read specifiers themselves, and the style has no recursion; **`alias("name")`**
   makes the declared symbol another name of one the unit defines, found by the symbol's name (an asm label's where
   it has one) when the object is written, where a definition that is also an alias, or a name the unit doesn't
   define, leaves the unit as clang's error would; **`visibility("protected")`** is `STV_PROTECTED`. `weak_alias` is

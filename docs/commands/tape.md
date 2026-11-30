@@ -84,9 +84,9 @@ some programs the full pipeline rejects; it is not a default for that reason.
   pointer and the empty barrier. Eight faults planted in its rows (an
   operand's width, two registers swapped, an instruction's half left out, a
   register variable not followed, an output not kept) each fail it. One is
-  `typeof` of a type name and of expressions (a double's, an array's, which
-  does not decay), aliases of a function, of an object and of a static
-  function, and a protected function.
+  `typeof` of names (a variable's, an array's, which does not decay, a
+  typedef's, with a declarator after it), aliases of a function, of an
+  object and of a static function, and a protected function.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -115,7 +115,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Twenty-five units the path must leave (a syntax error, an
+- **Refusals.** Twenty-seven units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -126,7 +126,8 @@ some programs the full pipeline rejects; it is not a default for that reason.
   template without a row, operands that aren't its row's, a register output
   that isn't a local. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
-  of a function whose symbol has another. One is `__auto_type`. Two are what a skipped group's scan once missed where a block
+  of a function whose symbol has another. Two are `typeof` of an expression
+  and of a type name that isn't a typedef's; one is `__auto_type`. Two are what a skipped group's scan once missed where a block
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
