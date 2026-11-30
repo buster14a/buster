@@ -114,6 +114,10 @@ struct Tier1EmitOptions
     // (-momit-leaf-frame-pointer's leaf rule, #177; tier1_emit_frame_flags).
     bool omit_leaf_frame_pointer;
     bool rematerialize;
+    // The CFG consumer's call-save rows and owed loads carried along edges (#2610, tier1_emit_cfg_carry), off by default
+    // (--tier1-passes=+carry): on the 9700X it takes speedtest1's and Lua's call saves and loads but none of their cycles
+    // beyond code placement's, for 0.44% more of sqlite3.c's --tier1 compile's instructions (docs/tier1-allocation.md).
+    bool carry;
     // Retain each record's IR origin for source/debug publication, without changing allocation or code generation.
     // The CFG certificate also asks for origins, independently of this opt-in.
     bool sources;
@@ -404,6 +408,16 @@ struct Tier1EmitResult
     // for an unknown row. Null without call-save rows or certification. These are untrusted entry assertions, not
     // proof: the code certificate checks each row's bytes on every incoming edge, alongside the allocated locations.
     uint32_t* entry_rows;
+    // Beside entry_rows, block_count masks of the general registers whose loads are owed at each block's start (#2610,
+    // tier1_emit_cfg_carry): their rows hold their owners, and the registers may not. The code certificate then takes
+    // the row alone as such a value's entry place. Null without certification and where the function carries nothing.
+    uint32_t* entry_owed;
+    // The CFG consumer's calls' definition phases, in order, then each general register's fixed registers' sequences'
+    // (tier1_emit_save_positions, by tier1_emit_cfg_saves, on the output arena): the first save_call_count, then register
+    // r's from save_offsets[r] to save_offsets[r + 1]. Null where the function has neither.
+    uint32_t* save_positions;
+    uint32_t save_call_count;
+    uint32_t save_offsets[17];
     // Under certify, each block's values whose slots hold them at its start besides the places their intervals put them
     // in (#2870): block b's are entry_slots[entry_slot_offsets[b] .. entry_slot_offsets[b + 1]), the values (the CFG
     // problem's) whose slot stamps a run of blocks carries into b (tier1_emit_phase), or that the allocation's current

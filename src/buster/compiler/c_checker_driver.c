@@ -9058,11 +9058,13 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
         const bool corrected = input->reports[i].message == CHECK_INPUT_UNDECLARED_CORRECTED && input->reports[i].recovered;
         const bool initializer = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_AUTO_ATOMIC_POINTER;
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
+        const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
         // A rejected atomic-pointee declaration has no initializer conversion, but its expression still contributes
         // warnings, just as the recovered implicit-int initializer does. Its known error is not published again.
-        const bool keeps = corrected || initializer || (!bodied && check_driver_report_keeps_valid(parser, input->reports + i)) ||
-                           (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION);
-        recovered |= at && keeps;
+        // The reader can recover a listless array inside a body too. Dropping its declarator loses its incomplete type.
+        const bool keeps = at && (corrected || initializer || ((!bodied || listless) && check_driver_report_keeps_valid(parser, input->reports + i)) ||
+                                 (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION));
+        recovered |= keeps;
         atomic_initializer |= at && initializer;
         restrict_specifier |= at && restricted;
         stopped |= at && !keeps && !restricted;
@@ -9411,10 +9413,6 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const bool scoped = errors[e] >= count || check_driver_rejected_scoped(unit, first_input, errors[e]);
             error_counts[(at < view_count ? at : view_count) + (dropped ? 0u : 1u)] += scoped && (quiet == NULL || errors[e] >= count || (quiet[errors[e]] & 3) != 1) && (quiet == NULL || errors[e] >= count || (quiet[errors[e]] & 4) == 0) ? 1u : 0u;
         }
-        for (uint32_t t = 1; t < view_count + 2; t += 1)
-        {
-            error_counts[t] += error_counts[t - 1];
-        }
     }
     const TypeCapacity capacity = {
         .types = view_count <= (1u << 27) ? view_count * 4 + 64 : 0,
@@ -9617,6 +9615,23 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
         }
         round = valid && *found_count != 0 ? CHECK_DRIVER_ROUND_ERRORS : CHECK_DRIVER_ROUND_FAILED;
         valid = false;
+    }
+    if (valid)
+    {
+        // The first reading may have stopped before reaching this array. A recovered report in the view still
+        // counts in its own scope, so a later unused-variable warning is suppressed as in the original reading.
+        for (uint32_t i = 0; i < input.report_count; i += 1)
+        {
+            const CheckInputReport* report = input.reports + i;
+            if (report->recovered && report->message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY && report->token < view_count)
+            {
+                error_counts[report->token + 1] += error_counts[report->token + 1] == 0;
+            }
+        }
+        for (uint32_t t = 1; t < view_count + 2; t += 1)
+        {
+            error_counts[t] += error_counts[t - 1];
+        }
     }
     // The reader's and the graph's warning events the first reading lacks (#1447): a reader's error that ends its
     // reading leaves the bodies after it without theirs, and every unit without its unused declarations'. The first
@@ -13016,7 +13031,7 @@ struct CheckDriverCommand
     // --tier1-schedule=post|pre (#172): BUSTER_CHECK_TIER1_SCHEDULE_*.
     uint8_t tier1_schedule;
     // --tier1-passes='s turned passes (#139): BUSTER_CHECK_TIER1_PASS_*.
-    uint16_t tier1_passes;
+    uint32_t tier1_passes;
     CheckTier1Report* tier1_report;
     FILE* tier1_refusals;
     FILE* tier1_function_sizes;
@@ -13047,16 +13062,16 @@ struct CheckDriverDeferred
 };
 
 // --tier1-passes='s list (#139's measurement): comma-separated items, each + or - and then a pass's name (sccp, dce, cfg,
-// merge, licm, sroa, memory, vectorize, unroll, vectors, tables, storemotion, hoist, numbering, gvn or inline) or all, applied in turn to the passes the earlier
+// merge, licm, sroa, memory, vectorize, unroll, vectors, tables, storemotion, hoist, numbering, carry, gvn or inline) or all, applied in turn to the passes the earlier
 // options left on: the default pipeline's (SCCP, dead-code removal, CFG cleanup, its merges, the inlining, vectors and tables), with
 // --tier1-gvn's and --tier1-no-inline's changes where they came first. `toggled` holds the BUSTER_CHECK_TIER1_PASS_* bits that differ from the default; `gvn` and `no_inline` are
 // the two passes with options of their own. Returns false, and leaves all three as they were, for an empty list or item,
 // an item without its sign, or an unknown name.
 #define BUSTER_CHECK_DRIVER_PASS_GVN 512u
 #define BUSTER_CHECK_DRIVER_PASS_INLINE 1024u
-static bool check_driver_tier1_passes(const char* list, uint16_t* toggled, bool* gvn, bool* no_inline)
+static bool check_driver_tier1_passes(const char* list, uint32_t* toggled, bool* gvn, bool* no_inline)
 {
-    static const char* const names[] = { "sccp", "dce", "cfg", "merge", "licm", "sroa", "memory", "vectorize", "unroll", "vectors", "tables", "storemotion", "hoist", "numbering", "gvn", "inline", "all" };
+    static const char* const names[] = { "sccp", "dce", "cfg", "merge", "licm", "sroa", "memory", "vectorize", "unroll", "vectors", "tables", "storemotion", "hoist", "numbering", "carry", "gvn", "inline", "all" };
     static const uint32_t bits[] = {
         BUSTER_CHECK_TIER1_PASS_SCCP,
         BUSTER_CHECK_TIER1_PASS_DCE,
@@ -13072,6 +13087,7 @@ static bool check_driver_tier1_passes(const char* list, uint16_t* toggled, bool*
         BUSTER_CHECK_TIER1_PASS_STORE_MOTION,
         BUSTER_CHECK_TIER1_PASS_HOIST,
         BUSTER_CHECK_TIER1_PASS_NUMBERING,
+        BUSTER_CHECK_TIER1_PASS_CARRY,
         BUSTER_CHECK_DRIVER_PASS_GVN,
         BUSTER_CHECK_DRIVER_PASS_INLINE,
         BUSTER_CHECK_TIER1_PASSES_ALL | BUSTER_CHECK_DRIVER_PASS_GVN | BUSTER_CHECK_DRIVER_PASS_INLINE,
@@ -13099,7 +13115,7 @@ static bool check_driver_tier1_passes(const char* list, uint16_t* toggled, bool*
     }
     if (valid)
     {
-        *toggled = (uint16_t)((on ^ BUSTER_CHECK_TIER1_PASSES_DEFAULT) & BUSTER_CHECK_TIER1_PASSES_ALL);
+        *toggled = (on ^ BUSTER_CHECK_TIER1_PASSES_DEFAULT) & BUSTER_CHECK_TIER1_PASSES_ALL;
         *gvn = (on & BUSTER_CHECK_DRIVER_PASS_GVN) != 0;
         *no_inline = (on & BUSTER_CHECK_DRIVER_PASS_INLINE) == 0;
     }

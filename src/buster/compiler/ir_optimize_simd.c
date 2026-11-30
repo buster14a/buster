@@ -466,11 +466,19 @@ static bool ir_optimize_simd_fold(const IrFunction* f, uint32_t i, const IrSimdV
     }
     else if (op == IR_VSELECT)
     {
-        for (uint32_t lane = 0; lane < bits / width; lane += 1)
+        const uint64_t mask = operands[0].words[0];
+        const __mmask8 words = (1u << (bits / 64)) - 1u;
+        const __m512i on = _mm512_loadu_si512(operands[1].words);
+        const __m512i off = _mm512_loadu_si512(operands[2].words);
+        __m512i selected;
+        switch (width)
         {
-            const uint32_t selected = (operands[0].words[0] & (UINT64_C(1) << lane)) != 0 ? 1 : 2;
-            ir_simd_lane_write(&staged, width, lane, ir_simd_lane_read(operands + selected, width, lane));
+            case 8: selected = _mm512_mask_blend_epi8(mask, off, on); break;
+            case 16: selected = _mm512_mask_blend_epi16(mask, off, on); break;
+            case 32: selected = _mm512_mask_blend_epi32(mask, off, on); break;
+            default: selected = _mm512_mask_blend_epi64(mask, off, on); break;
         }
+        _mm512_storeu_si512(staged.words, _mm512_maskz_mov_epi64(words, selected));
     }
     else if (op == IR_SHL || op == IR_LSHR || op == IR_ASHR)
     {

@@ -5891,6 +5891,11 @@ before conversion, or the value type for default-promoted arguments. Type
 spelling retains the applicable typedef and qualifiers. Forward-declaration
 notes use the diagnostic pass's shared tag table.
 
+An unbound direct callee in a declaration's `typeof` operand goes through
+ordinary name lookup in C23. Earlier modes still use the implicit-function
+path. Where name lookup invalidates a type query, the existing declaration
+recovery retains the binding so later uses do not issue follow-on errors.
+
 A condition's assignment (`while (q = p)`) is still left out: clang's
 `-Wparentheses` of it follows the conversion's error, which completes after
 the source, where the common warnings publish it at the `=`. So does a
@@ -6306,6 +6311,10 @@ otherwise (`CHECK_INPUT_DIRECT_INITIALIZER_ARRAY`'s detail,
 `CheckInputArrayList`). `check_input_initializer_finish` recovers the report;
 the array keeps its unknown size, as clang's invalid declaration does, and its
 initializer leaves the sparse columns, so the initializers' run doesn't see it.
+The rejected-unit reader keeps this recovered declaration in a block too.
+It retains the incomplete type for later uses such as `sizeof` and counts a
+newly reached initializer error in its own scope when filtering unused
+variables.
 As clang checks the initializer first, the report completes at the
 initializer's end, after the initializer's own diagnostics, and an extern
 array loses its -Wextern-initializer event. Clang gives no such error where
@@ -6859,8 +6868,7 @@ The later phases are left:
   array, whose size the first reading takes from its list, isn't incomplete
   there (clang's `sizeof` errors of it are missing, and a body that takes one
   is left out); a declaration of another declarator or storage class is left
-  out as before; and a block's array whose initializer is no list
-  (`int y[] = 5;`) beside another error elsewhere loses its body's warnings.
+  out as before.
   A file-scope use of a left-out declaration's name
   elsewhere, or an error outside every body other than an initializer's, a
   file-scope declaration's or a definition's head, still

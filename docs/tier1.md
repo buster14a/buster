@@ -187,6 +187,9 @@ guide](ir-optimization.md#switches-of-constants-3298)), `storemotion` (#3309's
 vector or mask value: [the loop motion guide](ir-loop-motion.md#the-pressure-policy-2719)),
 `numbering` (#2719's value numbering on the promoted function under the same
 policy: [the value numbering guide](ir-value-numbering.md#the-pressure-policy-2719)),
+`carry` (#2610's call-save rows and owed loads carried along edges in the
+emission, [the allocation
+guide](tier1-allocation.md#rows-and-owed-loads-carried-along-edges-2610)),
 `gvn` (as `--tier1-gvn`), `inline` (`-inline` as `--tier1-no-inline`), or
 `all`. The default is SCCP, dead-code removal, CFG cleanup, its merges, the
 inlining, `vectors`, `tables`, `vectorize` (#2743's stage 4, [its

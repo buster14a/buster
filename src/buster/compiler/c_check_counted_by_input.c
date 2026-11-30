@@ -187,7 +187,7 @@ static void check_input_counted_division(CheckInputReader* reader, uint32_t firs
         const uint32_t reports = reader->output->report_count;
         const bool zero = divides && stop > t + 1 && check_input_constant_read(reader, t + 1, stop, false, false, true, &value, &unused, NULL, NULL) &&
                           value.constant_kind == CHECK_CONSTANT_INTEGER && value.fault == CHECK_FAULT_NONE && value.integer == 0;
-        reader->output->report_count = reports;
+        check_input_discard_reports(reader, reports, reader->output->recovered_count);
         if (zero)
         {
             const CheckWarningEvent event =
@@ -238,7 +238,7 @@ static TypeId check_input_counted_argument_type(CheckInputReader* reader, const 
         uint32_t failed = BUSTER_CHECK_NONE;
         const bool read = check_input_constant_read(reader, first, end, false, false, true, &value, &unused, &failed, &failure);
         type = read || value.type != 0 ? value.type : 0;
-        reader->output->report_count = reports;
+        check_input_discard_reports(reader, reports, reader->output->recovered_count);
         check_input_counted_division(reader, first, end);
         // A member access clang's Sema refuses in the expression (#1842): its error, as an attribute expression's
         // (check_constant_failure_error); the caller then gives clang's integer error.
