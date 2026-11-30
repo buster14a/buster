@@ -287,8 +287,8 @@ static const Tier1BursPattern tier1_burs_patterns[] = {
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 4, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_FLOAT_LOAD },
     { TIER1_BURS_STMT, TIER1_BURS_FAMILY_SIMD_ROOT, 5, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_FLOAT_STORE },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 6, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_FLOAT_FMA },
-    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 7, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_KIND, TIER1_RULE_VECTOR_FMA },
-    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 8, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_KIND, TIER1_RULE_VECTOR_CONVERT },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 7, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_VECTOR_FMA },
+    { TIER1_BURS_REG, TIER1_BURS_FAMILY_SIMD_ROOT, 8, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 1, TIER1_BURS_ACTION_SIMD_ROOT, TIER1_RULE_VECTOR_CONVERT },
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_DIRECT, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_NONE },
     // The candidate generator uses the selected call kind to build ABI-specific operands and costs.
     { TIER1_BURS_REG, TIER1_BURS_FAMILY_CALL, 0, { BUSTER_TIER1_BURS_NO_KID, BUSTER_TIER1_BURS_NO_KID }, 0, TIER1_BURS_ACTION_PLAIN, TIER1_RULE_CALL },
@@ -1658,7 +1658,8 @@ static void tier1_burs_classify_vector(const Tier1SelectForest* forest, const ui
                                      (is_i64 & _mm512_cmpeq_epi32_mask(a_type, _mm512_set1_epi32(IR_F64)));
             result = _mm512_mask_mov_epi32(result, from_int | to_int | resize | (bits & (same32 | same64)), _mm512_set1_epi32(TIER1_BURS_OP_FLOAT_CONVERT));
 
-            const __mmask16 memory_form = tier1_burs_types(signed_to_float, a_type, integers) | tier1_burs_types(float_to_signed, type, integers) |
+            // A precision change folds its load too (#2829): cvtss2sd and cvtsd2ss read 4 and 8 bytes.
+            const __mmask16 memory_form = resize | tier1_burs_types(signed_to_float, a_type, integers) | tier1_burs_types(float_to_signed, type, integers) |
                                           _mm512_mask_cmpeq_epi32_mask(unsigned_to_float, a_type, _mm512_set1_epi32(IR_I32)) |
                                           _mm512_mask_cmpeq_epi32_mask(float_to_unsigned, type, _mm512_set1_epi32(IR_I32));
             const __m512i source_op = _mm512_and_si512(a_word, byte);
@@ -1895,12 +1896,15 @@ static uint32_t tier1_burs_pick(const Tier1SelectCandidates* candidates, uint32_
             break;
         case TIER1_BURS_ACTION_SIMD_ROOT:
         {
-            // Mask logic may absorb a vector comparison. Mask memory and FMA may
-            // absorb an address or a load. Vector forms retain the first equal cover.
+            // Mask logic may absorb a vector comparison. Mask memory and FMA may absorb an address or a load, and so
+            // may packed floating arithmetic, FMA and conversions (#2829). Vector forms retain the first equal cover.
             const bool alternate = (rule->kind == TIER1_RULE_MASK_LOGIC && pattern->rule == TIER1_RULE_VECTOR) ||
                                    (rule->kind == TIER1_RULE_MASK_LOAD && pattern->rule == TIER1_RULE_MASK_LOAD_ADDRESS) ||
                                    (rule->kind == TIER1_RULE_MASK_STORE && pattern->rule == TIER1_RULE_MASK_STORE_ADDRESS) ||
-                                   (rule->kind == TIER1_RULE_FLOAT_FMA && pattern->rule == TIER1_RULE_FLOAT_FMA_LOAD);
+                                   (rule->kind == TIER1_RULE_FLOAT_FMA && pattern->rule == TIER1_RULE_FLOAT_FMA_LOAD) ||
+                                   (rule->kind == TIER1_RULE_VECTOR && pattern->rule == TIER1_RULE_VECTOR_LOAD_OPERAND) ||
+                                   (rule->kind == TIER1_RULE_VECTOR_FMA && pattern->rule == TIER1_RULE_VECTOR_FMA_LOAD) ||
+                                   (rule->kind == TIER1_RULE_VECTOR_CONVERT && pattern->rule == TIER1_RULE_VECTOR_CONVERT_LOAD);
             match = (pattern->rule == rule->kind || alternate) &&
                     (chosen == UINT32_MAX || pattern->fold_count > candidates->patterns[chosen].fold_count ||
                      (alternate && pattern->rule != TIER1_RULE_VECTOR && pattern->fold_count == candidates->patterns[chosen].fold_count && candidates->patterns[chosen].rule == rule->kind));

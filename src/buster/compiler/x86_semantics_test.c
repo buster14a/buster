@@ -3047,9 +3047,9 @@ static void x86_semantics_random_columns(uint64_t seed, uint32_t count, uint16_t
     }
 }
 
-// Seed 1, 20,000 records. This covers the implicit XMM effects of segment-overridden Key Locker
-// forms and the x87 stack effects of FXCH. Check every form on the host when updating this digest.
-#define BUSTER_X86_SEMANTICS_TEST_COLUMNS_DIGEST UINT64_C(0xe90dd1a2b25b0ac5)
+// Seed 1, 20,000 records, including packed FMA operand orders, the implicit XMM effects of segment-overridden
+// Key Locker forms and the x87 stack effects of FXCH. Check every form on the host when updating this digest.
+#define BUSTER_X86_SEMANTICS_TEST_COLUMNS_DIGEST UINT64_C(0x75c83e1f1782930e)
 
 static uint64_t x86_semantics_fold(uint64_t digest, const void* bytes, uint64_t size)
 {
