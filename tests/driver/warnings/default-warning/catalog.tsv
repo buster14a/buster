@@ -247,11 +247,11 @@ logical-op-parentheses-disabled	logical-op-parentheses.c	5	0	6	-	-Wall -Wno-logi
 logical-op-parentheses-recovery	logical-op-parentheses-recovery.c	2	3	2	-	-	logical precedence through source pragmas and expression recovery
 # Incomplete result and argument diagnostics preserve source types and their first tag declaration (#1447).
 incomplete-function-result	incomplete-function-result.c	0	1	1	-	-	incomplete result in a definition with complete parameters
-incomplete-function-result-gnu23	incomplete-function-result.c	0	2	2	-	-std=gnu23 -DINCOMPLETE_PARAMETER	incomplete result before an incomplete parameter in GNU23
+incomplete-function-result-gnu23	incomplete-function-result-and-parameter.c	0	2	2	-	-std=gnu23	incomplete result before an incomplete parameter in GNU23
 incomplete-call-arguments	incomplete-call-arguments.c	0	12	11	-	-Wall -Wextra	incomplete fixed and variadic argument types
 incomplete-call-arguments-gnu23	incomplete-call-arguments.c	0	12	11	-	-std=gnu23 -Wall -Wextra	incomplete fixed and variadic argument types in GNU23
 incomplete-fixed-argument-admission	incomplete-call-admission.c	0	1	1	-	-	incomplete fixed argument through object compilation
-incomplete-variadic-argument-admission	incomplete-call-admission.c	0	1	1	-	-std=gnu23 -DVARIADIC	incomplete variadic argument through object compilation in GNU23
+incomplete-variadic-argument-admission	incomplete-variadic-admission.c	0	1	1	-	-std=gnu23	incomplete variadic argument through object compilation in GNU23
 complete-function-types	complete-function-types.c	0	0	0	-	-	complete by-value types and pointers to incomplete types
 # An object left an array of unknown bound by its tentative definitions (#2238): clang's
 # -Wtentative-definition-array once per object, at its last tentative definition, in the order of its first one,
