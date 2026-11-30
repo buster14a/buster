@@ -8516,7 +8516,7 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
             }
             const TypeId type = input->declared_types != NULL ? input->declared_types[declaration] : 0;
             const TypeId bare = type != 0 ? type_strip_aligned(types, type) : 0;
-            const bool unsized = bare != 0 && type_kind(types, bare) == BUSTER_TYPE_KIND_ARRAY && !type_is_complete(types, bare);
+            const bool unsized = bare != 0 && type_kind(types, bare) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
             const bool constant = (type_qualifiers(type) & BUSTER_TYPE_CONST) != 0;
             // `__func__` is a function's alone: at file scope the value reads undeclared and the view's reading fails,
             // so a file-scope const object's initializer is left to check_driver_rejected_declaration instead.
@@ -9445,7 +9445,10 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     // (A reading whose reader reports an error isn't selected's valid one, but its reports are the round's. One whose only
     // reports are recovered ones, a recovered error the round left in (#1835), reads on as a valid one, as the unit's first
     // reading does: CheckInput.recovered_valid.)
-    const bool selected = valid && check_input_selected(&input, parser, pp, &types, arena, scratch, mask);
+    // An empty selection keeps the whole view. Let late binding failures retain their independent expressions just
+    // as in the original unit, including a rejected initializer list's incomplete array type.
+    const uint8_t* selection = mask != NULL && memchr(mask, BUSTER_CHECK_LAZY_MASK_BODY, view_count) != NULL ? mask : NULL;
+    const bool selected = valid && check_input_selected(&input, parser, pp, &types, arena, scratch, selection);
     // A recovered reading (#1447, an invalid declaration's error, CheckInput.recovered_valid) that meets an error the unit's
     // earlier readings don't hold has errors of its own too: an edited view reaches a definition's head error past the
     // left-out one before it, which the next round leaves out with its definition unless the reader checked its body.

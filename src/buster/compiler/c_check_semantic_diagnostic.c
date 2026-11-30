@@ -3775,6 +3775,11 @@ static const char* check_semantic_expression(const Parser* parser, Preprocessor*
             {
                 result = check_warning_text(scratch, "invalid application of '%s' to an incomplete type %.*s", word, (int)type.length, type.pointer);
                 *location = expression ? token + 1 : token;
+                const uint32_t end = graph->source_positions != NULL ? graph->source_positions[node] : 0;
+                if (expression && token + 1 < end && end <= parser->tokens.count)
+                {
+                    pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, token + 1), parse_source_index(&parser->tokens, end - 1));
+                }
                 *note = check_semantic_forward_note(parser, pp, input, types, spell, type_unqualified(type_strip_aligned(types, named)), scratch);
             }
         }

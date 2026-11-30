@@ -4004,6 +4004,45 @@ static uint32_t check_input_expression_limit(const CheckInputReader* reader, uin
     return local < reader->expression_limit ? local : reader->expression_limit;
 }
 
+// The declaration walk must infer an array's extent before the binding pass can reject a list element. An error
+// that reaches the list's opening in the diagnostic limits rejects the whole list and leaves its array incomplete.
+// Repair the declaration and its bound uses before building the graph, using the finished limit pass's scratch.
+static void check_input_rejected_array_types(CheckInputReader* reader, const uint32_t* limits, uint32_t* restored)
+{
+    const Parser* parser = reader->parser;
+    CheckInput* input = reader->output;
+    const uint32_t count = parser->tokens.count;
+    bool changed = false;
+    for (uint32_t declaration = check_sparse_next(input->initializer_begins, 0, count); declaration < count;
+         declaration = check_sparse_next(input->initializer_begins, declaration + 1, count))
+    {
+        const uint32_t begin = check_sparse_get(input->initializer_begins, declaration);
+        const uint32_t end = check_sparse_get(input->initializer_ends, declaration);
+        if (begin < end && end <= count && parser->tree.roles[begin] == PARSE_ROLE_OPEN_INITIALIZER && limits[begin] < end)
+        {
+            const TypeId incomplete = BUSTER_CHECK_RARE(reader, incomplete_array_types, declaration);
+            if (incomplete != 0 && reader->declared_types[declaration] != incomplete)
+            {
+                if (!changed)
+                {
+                    memset(restored, 0, (uint64_t)count * sizeof(*restored));
+                    changed = true;
+                }
+                restored[declaration] = incomplete;
+            }
+        }
+    }
+    for (uint32_t token = 0; changed && token < count; token += 16)
+    {
+        const uint32_t left = count - token;
+        const __mmask16 live = left >= 16 ? (__mmask16)0xffffu : (__mmask16)((1u << left) - 1);
+        const __m512i declarations = _mm512_maskz_loadu_epi32(live, input->declarations + token);
+        const __mmask16 bound = _mm512_mask_cmplt_epu32_mask(live, declarations, _mm512_set1_epi32((int)count));
+        const __m512i types = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), bound, declarations, restored, 4);
+        _mm512_mask_storeu_epi32(reader->declared_types + token, _mm512_test_epi32_mask(types, types), types);
+    }
+}
+
 // Missing ordinary names are found by the binding handoff after the whole ordered declaration walk has completed.
 // That state can check every expression that doesn't contain a missing name without inventing a value for it, as
 // clang's RecoveryExpr does: it suppresses the diagnostics of the operators, calls and statements that contain the name,
@@ -4112,6 +4151,10 @@ static void check_input_diagnostic_recover(CheckInputReader* reader, bool resolv
             for (uint32_t token = 0; token < count; token += 1)
             {
                 limits[token] = next[limits[token]];
+            }
+            if (!input->resource && reader->inference_end != 0)
+            {
+                check_input_rejected_array_types(reader, limits, next);
             }
             // (Where the regions' stack couldn't be pushed, the unit is a resource failure, which publishes no cut.)
             arena_pop_to(reader->arena, input->resource ? mark : kept);
