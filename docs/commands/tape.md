@@ -52,7 +52,7 @@ some programs the full pipeline rejects; it is not a default for that reason.
 ./build/compiler test-tape
 ```
 
-- **Programs.** 48 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 50 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -72,6 +72,20 @@ some programs the full pipeline rejects; it is not a default for that reason.
   a stretch without following it and reads its state off the bytes before the
   line): it fails with a `/*` nearest the line taken for no comment, and with
   a stretch started inside a comment.
+  One is GNU C's labels as values: a static table of labels' addresses and one
+  that isn't constant, a forward and a backward label's address in code, and
+  computed gotos whose operand is a conditional, a sum, a comma and an
+  assignment (the whole expression after the `*`). One is Lua's headers'
+  ways: a function of `internal` visibility, and `__extension__` after a
+  parenthesis and after `sizeof(`, where a type name could start.
+- **Visibility.** A unit of three functions: the symbols of the `internal`
+  and the `hidden` one are `STV_HIDDEN` and the third's the default, all
+  global.
+- **Trigraphs.** Where they are replaced (`-std=c99`'s way) a unit that has
+  one is left: each of the nine, after 0 to 139 bytes of a comment (every
+  place in a block of the check's 64 bytes) and as the text's last bytes; a
+  `??` that starts none, and every such unit where they are not replaced, is
+  compiled. The check with pairs across a block's end missed fails it.
 - **Windows.** Every such object is compiled again with the front's windows at
   {1, 1}, {7, 3} and {64, 5} tokens (new tokens a refill, raw tokens a
   segment) and must be the same bytes: the generator may not depend on where
@@ -89,11 +103,13 @@ some programs the full pipeline rejects; it is not a default for that reason.
 - **A generated unit** of 1,500 functions in four shapes, some sixty thousand
   tokens, crosses the windows of the path's own size; the test computes the
   result `run` must give.
-- **Refusals.** Thirteen units the path must leave (a syntax error, an
+- **Refusals.** Seventeen units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
-  afterwards. Two are what a skipped group's scan once missed where a block
+  afterwards. Four are labels' addresses it doesn't take: outside a function,
+  of a label the function doesn't define, a difference of two in a static
+  initializer, and a computed goto of an integer. Two are what a skipped group's scan once missed where a block
   of its 64 bytes ends: a `/` before a line splice and a `*` (a comment's
   opening, with an `#else` inside the comment that would be read), and an `R`
   before a quote (a raw string's start; the tests compile with raw strings
