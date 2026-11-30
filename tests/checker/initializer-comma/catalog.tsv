@@ -49,3 +49,10 @@ block-listless-recovery.c	3	3	2	an invalid array retains its incomplete type and
 block-listless-scope.c	1	2	1	a recovered array counts in its own warning scope after an earlier reader error
 block-listless-invalid-source.c	1	2	0	an invalid initializer expression has only its own error alongside an earlier one
 block-listless-accepted.c	0	0	0	complete local arrays inferred from a list, string or compound literal
+list-inferred-file.c	1	2	0	a rejected designated list leaves its file-scope array incomplete
+list-inferred-block.c	1	3	1	a rejected nested list reached after a reader error leaves its local array incomplete
+list-inferred-typedef.c	0	2	0	a rejected list preserves the spelling of an incomplete array typedef
+list-inferred-prior-bound.c	1	1	0	a rejected list preserves the complete bound of an earlier declaration
+list-inferred-corrected.c	0	1	1	a corrected element still contributes to the inferred array bound
+list-inferred-statement.c	0	1	0	an earlier statement's error preserves its statement expression's value and the inferred bound
+list-inferred-valid.c	0	0	0	an accepted designated list completes the array

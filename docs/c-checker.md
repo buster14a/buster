@@ -6878,13 +6878,17 @@ The later phases are left:
   makes it `extern` (`CHECK_DRIVER_EDIT_EXTERN`, `check_driver_edit_extern`:
   `static` replaced, or `extern` before a declaration with no storage class),
   no tentative definition and no block's object, so the bodies that use it
-  keep their warnings (#1447). An initializer that is no list, which the reader
+  keep their warnings (#1447). Late name recovery also restores the
+  uncompleted type of an array whose braced initializer is rejected. Before
+  the graph reads its expressions, each use bound to that declaration gets
+  the restored type, so a later `sizeof(a)` diagnoses the incomplete array.
+  An earlier complete bound or a successfully corrected name keeps the
+  completed type. An initializer that is no list, which the reader
   drops, is found from its tokens (the `=` after the name's `[` `]`), and its
-  recovered error is one the readings read past. Differences left: a list's
-  array, whose size the first reading takes from its list, isn't incomplete
-  there (clang's `sizeof` errors of it are missing, and a body that takes one
-  is left out); a declaration of another declarator or storage class is left
-  out as before.
+  recovered error is one the readings read past. Differences left: a
+  redeclaration or constant query checked before late name recovery can
+  still see the list's provisional bound. A declaration with another
+  declarator or storage class can still be left out of the recovery view.
   A file-scope use of a left-out declaration's name
   elsewhere, or an error outside every body other than an initializer's, a
   file-scope declaration's or a definition's head, still
