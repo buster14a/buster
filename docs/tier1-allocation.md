@@ -2529,6 +2529,8 @@ character and for a failed match swapped `n` and `lastmatch` through it.
   at the exit of a predecessor of the phi's block, the nearest in layout that
   ends before the range (`tier1_cfg_body_hints`): the loop's entry, where the
   value comes in. `patterns_gsub` runs 105 instructions, none naming `r11`.
+  The loop's dominator, where it is such a predecessor, now comes first
+  (#3479, below).
 - **The first range only.** A later range keeps its value's own last place,
   the register or the slot the body's earlier blocks left it in. Hinting every
   such range to the entry, as #2834's prototype did, gave the phis of
@@ -2598,6 +2600,90 @@ places rather than name the entry's.
 for recomputation, whose named range takes a free register, and a stored value
 in the same place, whose named range rests in its own slot as before.
 `tests/driver/tier1_patterns.c`'s `patterns_gsub` names `r11` nowhere.
+
+### A loop's entry from its dominator (#3479)
+
+#2834's rule gives a phi's first range, laid out before its header, an
+operand's register at the exit of the header's predecessor nearest in layout
+that ends before the range. A vectorized loop's scalar remainder has two such
+predecessors. The trip test dominates the loop and, for a short call, jumps
+straight to its header. The vector loop's exit is laid out nearer. The phis
+took the vector exit's registers, so the trip test's edge had to move the
+index and the accumulator. That edge is critical: the trip test has two
+successors and the header three predecessors. Its moves then needed a block of
+their own, and the short call's `jb header` became `jae vector; mov ...; jmp
+header`, one cycle at n = 1 to 3. `aos_sum` swapped its two zeros through `r11`
+there, `count_eq_u8`, `saxpy_f32` and `i32_to_f32` moved the index.
+
+- **The dominating entry.** The predecessor is now the header's immediate
+  dominator where that is one and its operand's range ends before the phi's
+  range (`tier1_cfg_body_hints`, from `tier1_cfg_anchors`' `entries`), else
+  the nearest in layout as before. This is #2553's order for a chosen
+  predecessor, after the latch. The vector exit has one successor, so the
+  moves it needs now run at its end, once a call, after the vector loop.
+
+On the 9700X ([the record](https://github.com/buster14a/buster-performance/tree/1d1b58154bf713b137cb18b7ed6131d097dbeba8/docs/measurements/short-trip-dominating-entry-3479-2026-11-30)),
+#3762's short-call harness compares main `df6b139e` and the change at four
+matched entry residues and ten rounds. The geometric mean over the 19 loops
+clang vectorizes, as the ratio to the scalar control's time (min..max over
+the residues), is:
+
+| n | znver5 main | znver5 change | x86-64 main | x86-64 change |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 0.998..1.018 | 1.002..1.007 | 1.001..1.006 | 1.001..1.006 |
+| 1 | 1.014..1.036 | 0.992..1.014 | 1.009..1.017 | 0.993..1.005 |
+| 2 | 1.018..1.023 | 0.998..1.003 | 1.012..1.017 | 0.996..1.005 |
+| 3 | 0.998..1.009 | 0.984..0.998 | 1.008..1.022 | 0.995..1.008 |
+| 4 | 0.950..0.974 | 0.939..0.964 | 0.973..0.989 | 0.970..0.983 |
+
+`aos_sum`, `i32_to_f32` and `saxpy_f32` at znver5, and `i32_to_f32` and
+`fill_u32` at x86-64, now run at the scalar loop's speed at every short trip
+count. On the vector path, from n = 16, `aos_sum` (0.93 to 0.99 of main),
+`i32_to_f32` and `saxpy_f32` are faster, and no kernel is slower on average
+over the residues beyond the placement swings main shows. The 19 loops' 8 KB
+means over clang's, each kernel's time its median over four placements of the
+kernels' object, are 1.2734 instead of 1.2711 at znver5 and 1.9993 instead of
+1.9899 at x86-64. Each kernel whose ratio moves by more than 3% has two states
+in main as well, from run to run or by its loop's place.
+
+By callgrind (#1189's inputs at baseline x86-64), speedtest1 runs 2,376.16 M
+instructions instead of 2,376.24 M; three of its functions change
+(`whereLoopAddBtree`, `patternCompare` and `sqlite3_randomness`, all shorter).
+Lua's 34 objects are the same bytes. At znver5, four functions of speedtest1's
+unit change and two of Lua's, each by at most 17 instructions, none longer.
+Built that way and run on the 9700X at eight placements, speedtest1 runs
+0.003% fewer instructions and 0.03% fewer cycles on average (−0.68% to +0.52%
+by placement), and Lua's five scripts run the same instructions, their cycles
+moving with placement alone (means −0.46% to +0.49%).
+
+What the change leaves at znver5, each measured in the record:
+
+- **`rgb_to_gray` at n = 3 to 5** (1.03 to 1.16 of scalar). Its scalar body,
+  laid out before the header with no anchor, doesn't read `n`, which the trip
+  test keeps in `rdx` and the vector side spilled. The body's range rests in
+  the slot, and every iteration stores `n` and reloads it for the header's
+  test. With the body's range in its value's first register, the kernel runs
+  0.97 to 1.04 of scalar at n = 3 and 1.00 to 1.02 at n = 4. Each rule measured
+  that gives it that register costs elsewhere. A range with no reads that takes its value's
+  first register where that is free cost `str_gsub` 3.8 M instructions, and
+  `balance_nonroot` 3.8 M. Limited to a rotated body's values its header reads,
+  in loops without calls, it still cost `str_gsub` 3.0 M. Limited to two-block
+  loops, it changes 30 of speedtest1's functions. It is neutral by callgrind,
+  but adds two swaps through `r11` to `sqlite3VdbeExec` at znver5.
+- **`clamp_i32` at n = 7 to 15** (1.04 to 1.06) and **`stencil3_u8`** (up to
+  1.22 at one residue). Both have the same code as main, and their scalar loops
+  are the scalar control's instruction for instruction. #2819's leaf rule saves
+  six callee-saved registers on every call. Without the rule, `clamp_i32` runs
+  as it does with it, and `stencil3_u8`, `blend_u8` and `matmul_f32` spill
+  inside their loops and run slower. The pushes are not the cause.
+
+`tier1_cfg_test.c`'s fixture is the vectorized loop in small: the trip test,
+a vector loop and its exit, and the scalar loop's body before its header. The
+trip test's edge to the header and the loop's edges move nothing. The vector
+exit's edge swaps the two values. Without the rule, both checks fail.
+`test-tier1-cfg` also checks that the anchors' dominating predecessor, read
+from a given dominator tree with and without an added entry, is the
+analysis's, laid out before its block and its immediate dominator.
 
 ### Call arguments in their registers (#2646)
 
