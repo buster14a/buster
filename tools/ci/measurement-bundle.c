@@ -179,8 +179,9 @@ static bool bundle_identity(PerfBytes text, BundleIdentity* identity)
 }
 
 // Relative names are deliberately narrower than POSIX permits: no control bytes,
-// whitespace, escapes, empty components or dot components can change a TSV or tar's
-// meaning. The same predicate is used before packing and before extraction.
+// escapes, empty components or dot components can change a TSV or tar's meaning.
+// ASCII spaces are regular filename bytes, including in the pinned CMake help tree.
+// The same predicate is used before packing and before extraction.
 static bool bundle_path(const char* path)
 {
     const size_t length = strlen(path);
@@ -198,7 +199,7 @@ static bool bundle_path(const char* path)
         else
         {
             valid = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') ||
-                    byte == '.' || byte == '_' || byte == '-' || byte == '+' || byte == '@';
+                    byte == ' ' || byte == '.' || byte == '_' || byte == '-' || byte == '+' || byte == '@';
         }
     }
     return valid;

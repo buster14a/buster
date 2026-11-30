@@ -41,6 +41,7 @@ harness=$(printf '%040d' 3)
 digest=$(printf '%064d' 4)
 corpus_digest=$(printf 'resource corpus/MANIFESTS.sha256\n' | sha256sum | cut -c 1-64)
 bundle="$work/stage/bundle"
+cmake_resource='toolchain/build-tools/cmake-4.4.3-ninja-1.13.2/share/cmake-4.4/Help/generator/Visual Studio 12 2013.rst'
 
 identity()
 {
@@ -64,7 +65,7 @@ fixture()
     for path in head/src/buster/include/stddef.h head/src/buster/include/stdint.h head/src/buster/include/stdarg.h \
         head/build/predefines.h records/head-configuration records/head-flags records/head-target records/head-link-inputs \
         corpus/MANIFESTS.sha256 corpus/sqlite/sqlite3.c corpus/provenance/gnu17-pinned-predefines.txt corpus/headers/usr/include/stdlib.h \
-        toolchain/hosted-tools.lock sysroot/usr/include/stdio.h inputs/c-testsuite/tests/single-exec/00001.c inputs/sqlite/src/main.c; do
+        toolchain/hosted-tools.lock "$cmake_resource" sysroot/usr/include/stdio.h inputs/c-testsuite/tests/single-exec/00001.c inputs/sqlite/src/main.c; do
         mkdir -p -- "$bundle/$(dirname -- "$path")"
         printf 'resource %s\n' "$path" > "$bundle/$path"
     done
@@ -193,8 +194,9 @@ fresh
 mkfifo "$bundle/pipe"
 reject 'special tree entry' "$reader" verify "$bundle" "$work/expected.tsv"
 fresh
-printf extra > "$bundle/space name"
-reject 'ambiguous tree name' "$reader" verify "$bundle" "$work/expected.tsv"
+rm "$bundle/files.tsv" "$bundle/identity.tsv"
+printf extra > "$bundle/"$'tab\tname'
+reject 'control byte in tree name' "$reader" seal "$bundle" "$work/expected.tsv"
 fresh
 cp "$bundle/files.tsv" "$work/files.tsv"
 rm "$bundle/files.tsv"
@@ -325,6 +327,7 @@ accept 'public install' bash "$root/tools/ci/zen5-bundle.sh" install "$work/prod
 test ! -e "$FIXTURE_EXECUTION" || fail 'install executed a target'
 test -s "$work/installed.verification.tsv" || fail 'verification cost not recorded'
 accept 'installed tree verifies' "$reader" verify "$work/installed" "$work/expected.tsv"
+accept 'spaced CMake resource survives installation' cmp -- "$bundle/$cmake_resource" "$work/installed/$cmake_resource"
 reject 'existing install destination' bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$identity_digest" "$work/installed"
 reject 'wrong outer digest' bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$digest" "$identity_digest" "$work/refused"
 reject 'wrong identity digest' bash "$root/tools/ci/zen5-bundle.sh" install "$work/product" "$archive_digest" "$digest" "$work/refused"
