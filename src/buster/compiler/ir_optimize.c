@@ -1349,6 +1349,8 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
     {
         const uint32_t lanes = count - first < 64 ? (uint32_t)(count - first) : 64;
         uint64_t candidates = ir_optimize_identity_candidates(f->op + first, lanes);
+        const __m512i states = _mm512_maskz_loadu_epi8(candidates, work->states + first);
+        candidates = _mm512_mask_cmpneq_epi8_mask(candidates, states, _mm512_set1_epi8(IROPT_CONSTANT));
         while (ok && candidates != 0)
         {
             const uint32_t i = (uint32_t)first + (uint32_t)__builtin_ctzll(candidates);
@@ -1357,7 +1359,7 @@ static bool ir_optimize_identities(IrOptimizeWork* work, Arena* scratch)
             uint32_t source = BUSTER_IR_NONE;
             const bool scalar = (type >= IR_I1 && type <= IR_I64) || type == IR_F32 || type == IR_F64;
             const bool mask = ir_mask_type(type) && f->op[i] == IR_BITCAST && ir_integer(f->type[f->a[i]]);
-            if ((scalar || mask) && work->blocks[work->cfg.instruction_blocks[i]] != 0 && work->states[i] != IROPT_CONSTANT)
+            if ((scalar || mask) && work->blocks[work->cfg.instruction_blocks[i]] != 0)
             {
                 source = ir_optimize_identity_source(work, forward, i, type);
                 source = source != BUSTER_IR_NONE && f->type[source] == type ? source : BUSTER_IR_NONE;
