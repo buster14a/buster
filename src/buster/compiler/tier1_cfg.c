@@ -196,6 +196,11 @@ struct Tier1CfgInput
     // in layout spans: a leaf function's callee-saved registers, whose saves cost every call, where a range outside every
     // loop spills at most once on each path through it.
     uint32_t looped_general;
+    // Optional (#3826), with slot_widths: vector registers that every range of a value of 32 or 64 bytes avoids, as one
+    // avoids a sequence's above: ymm0 to ymm15 where its function's vector values may take zmm16 to zmm31. A function whose
+    // code names no ymm or zmm register below 16 leaves the upper state clean and needs no vzeroupper (#2830,
+    // Tier1EmitResult.zero_upper), which a function with a vectorized loop otherwise puts before each of its calls.
+    uint32_t avoided_wide;
     // Optional (#2611): the dominator tree of this CFG but its first `dominator_shift` blocks (0, or 1 where an entry was
     // added before the tree's entry, which then dominates every block), block b's node b - dominator_shift, with its idom,
     // preorder and subtree_end; tier1_cfg_anchors reads it rather than analyzing the CFG. Null analyzes it.
@@ -215,6 +220,8 @@ struct Tier1CfgInput
     uint32_t room_registers[BUSTER_TIER1_ALLOCATE_CLASSES];
     // Each class's register for move cycles and memory-to-memory moves: outside `registers`, never allocated.
     uint8_t scratch_registers[BUSTER_TIER1_ALLOCATE_CLASSES];
+    // Optional (#3826): the classes the scan allocates where the coloring could (Tier1AllocationInput.scan_classes).
+    uint32_t scan_classes;
     Tier1FixedIntervals fixed;
 };
 
@@ -2875,6 +2882,44 @@ struct Tier1CfgPrepared
 // Validation, homes and dense values, hints, liveness, block lists and the intervals (1. and 2. above), for `input`'s
 // problem, the liveness's groups sparse where `force_sparse` says (the tests') or past BUSTER_TIER1_CFG_SPARSE_ROWS.
 // Failure restores both arenas.
+// The most ranges of 32- or 64-byte vectors live at once among `pieces`' first `count` (#3826, Tier1CfgInput.avoided_wide):
+// each such range's start and end as deltas over the positions, then their running sum and its peak, sixteen positions a
+// step; UINT32_MAX where the scratch can't hold the deltas.
+static uint32_t tier1_cfg_wide_peak(const Tier1CfgInput* input, const Tier1CfgPieces* pieces, uint32_t count, Arena* scratch)
+{
+    const uint64_t mark = scratch->length;
+    const uint32_t positions = input->position_count + 1;
+    int32_t* deltas = arena_push_array(scratch, (uint64_t)positions + 16, sizeof(int32_t), 64);
+    uint32_t peak = deltas != 0 ? 0 : UINT32_MAX;
+    if (deltas != 0)
+    {
+        memset(deltas, 0, ((uint64_t)positions + 16) * sizeof(int32_t));
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            const bool wide = pieces->classes[i] == BUSTER_TIER1_ALLOCATE_VECTOR && input->slot_widths[pieces->values[i]] >= 32;
+            deltas[pieces->starts[i]] += wide;
+            deltas[pieces->ends[i]] -= wide;
+        }
+        __m512i total = _mm512_setzero_si512();
+        __m512i most = _mm512_setzero_si512();
+        for (uint32_t first = 0; first < positions; first += 16)
+        {
+            // A 16-position inclusive scan (tier1_move_radix_pass's), then the running total.
+            __m512i sums = _mm512_load_si512(deltas + first);
+            sums = _mm512_add_epi32(sums, _mm512_maskz_permutexvar_epi32(0xfffe, _mm512_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), sums));
+            sums = _mm512_add_epi32(sums, _mm512_maskz_permutexvar_epi32(0xfffc, _mm512_setr_epi32(0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13), sums));
+            sums = _mm512_add_epi32(sums, _mm512_maskz_permutexvar_epi32(0xfff0, _mm512_setr_epi32(0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), sums));
+            sums = _mm512_add_epi32(sums, _mm512_maskz_permutexvar_epi32(0xff00, _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7), sums));
+            sums = _mm512_add_epi32(sums, total);
+            most = _mm512_max_epi32(most, sums);
+            total = _mm512_permutexvar_epi32(_mm512_set1_epi32(15), sums);
+        }
+        peak = (uint32_t)_mm512_reduce_max_epi32(most);
+    }
+    arena_pop_to(scratch, mark);
+    return peak;
+}
+
 static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* output, Arena* scratch, Tier1CfgPrepared* prepared, bool force_sparse)
 {
     Tier1CfgError error = TIER1_CFG_INVALID;
@@ -3423,6 +3468,7 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                         input->registers[BUSTER_TIER1_ALLOCATE_VECTOR],
                         input->registers[BUSTER_TIER1_ALLOCATE_MASK],
                     },
+                    .scan_classes = input->scan_classes,
                     .fixed = input->fixed,
                 };
             }
@@ -3432,7 +3478,12 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         // piece the builder started.
         // And every general range avoids the problem's avoided_general registers (#2819).
         // And a call's unhinted argument avoids the call's other argument registers (#2823).
-        const bool avoids = input->sequence_count != 0 || input->avoided_general != 0 || argument_hints != 0;
+        // And a wide vector avoids avoided_wide's registers only where every wide vector can take one of the others at
+        // once (#3826): where some can't, the function's code names ymm0 to ymm15 anyway, and the preference only bends the
+        // allocation into copies (tier1_emit_cfg_vector_constraints' measure).
+        const uint32_t room = (uint32_t)__builtin_popcount(input->registers[BUSTER_TIER1_ALLOCATE_VECTOR] & ~input->avoided_wide);
+        const bool wide = ready && input->avoided_wide != 0 && input->slot_widths != 0 && tier1_cfg_wide_peak(input, &pieces, candidate.intervals.count, scratch) <= room;
+        const bool avoids = input->sequence_count != 0 || input->avoided_general != 0 || wide || argument_hints != 0;
         uint32_t* crossed = ready && avoids ? arena_push_array(output, (uint64_t)candidate.intervals.count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
         if (crossed != 0 && input->sequence_count == 0)
         {
@@ -3442,6 +3493,11 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         for (uint32_t i = 0; ready && input->avoided_general != 0 && i < candidate.intervals.count; i += 1)
         {
             crossed[i] |= pieces.classes[i] == BUSTER_TIER1_ALLOCATE_GPR ? input->avoided_general : 0;
+        }
+        // And every range of a 32- or 64-byte vector value avoids the problem's avoided_wide registers (#3826).
+        for (uint32_t i = 0; ready && wide && i < candidate.intervals.count; i += 1)
+        {
+            crossed[i] |= pieces.classes[i] == BUSTER_TIER1_ALLOCATE_VECTOR && input->slot_widths[pieces.values[i]] >= 32 ? input->avoided_wide : 0;
         }
         ready = ready && (argument_hints == 0 || tier1_cfg_argument_avoidance(input, &pieces, argument_hints, candidate.intervals.count, scratch, crossed));
         candidate.intervals.avoided_registers = crossed;

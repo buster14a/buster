@@ -118,6 +118,77 @@ static void tier1_select_upper_native(Tier1SelectTest* test, const uint8_t* allo
     test->native_skipped += probe.native_skipped;
 }
 
+// #3826: a reduction of a ymm or zmm register by the wide scratch (tier1_select_wide_scratch) names no ymm or zmm
+// register below 16, whatever its destination's, and computes what independent C lane loops do; without it a zmm
+// source's kernel names ymm15. Its 32-byte half waits in the scratch, so a destination below 16, even the source's own
+// register, is written as an xmm register alone.
+static void tier1_select_upper_wide_scratch(Tier1SelectTest* test, const uint8_t* allowed, const uint8_t* native)
+{
+    Tier1SelectTest probe = {
+        .executable = test->executable,
+        .allowed = (uint8_t*)allowed,
+        .native_allowed = native,
+    };
+    uint64_t random = UINT64_C(0x3826a1c3e9d4b507);
+    static const uint8_t operations[4] = { 0, 4, 5, 8 };
+    for (uint32_t source_width = 32; source_width <= 64; source_width *= 2)
+    {
+        const Tier1SelectFloatForms* moves = tier1_select_class_forms(source_width, BUSTER_TIER1_ENCODING_EVEX);
+        const Tier1SelectFloatForms* narrow = tier1_select_class_forms(16, BUSTER_TIER1_ENCODING_EVEX);
+        for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(operations); k += 1)
+        {
+            static const uint8_t destinations[3] = { 1, 17, 20 };
+            for (uint32_t d = 0; d < BUSTER_ARRAY_LENGTH(destinations); d += 1)
+            {
+                const Tier1SelectHoles holes = {
+                    .rule = TIER1_RULE_VECTOR,
+                    .scale = BUSTER_TIER1_VECTOR_REDUCE,
+                    .immediate = (uint64_t)operations[k] << 2 | 2,
+                    .width = 16,
+                    .source_width = (uint8_t)source_width,
+                    .destination = (uint8_t)(32 + destinations[d]),
+                    .left = 32 + 17,
+                };
+                const Tier1SelectRecords plain = tier1_select_expand(&holes);
+                Tier1SelectRecords selected = plain;
+                tier1_select_wide_scratch(&selected, 31);
+                tier1_select_test_expect(test, !plain.overflowed && x86_upper_dirty(plain.records, plain.count) == (source_width == 64) && !selected.overflowed && !x86_upper_dirty(selected.records, selected.count),
+                                         "a reduction names zmm31, not ymm15, for its scratch where the function has a wide scratch, and writes its destination as an xmm register (#3826)");
+                X86Instruction records[BUSTER_TIER1_SELECT_RECORDS_PER_NODE + 3];
+                uint32_t count = 0;
+                records[count++] = (X86Instruction){ .form = moves->load, .reg = 17, .rm = X86_REGISTER_RDI, .mode = BUSTER_X86_MEMORY_BASE };
+                memcpy(records + count, selected.records, sizeof(*records) * selected.count);
+                count += selected.count;
+                const uint32_t end = count;
+                records[count++] = (X86Instruction){ .form = narrow->store, .reg = destinations[d], .rm = X86_REGISTER_RDI, .displacement = 64, .mode = BUSTER_X86_MEMORY_BASE };
+                records[count++] = (X86Instruction){ .form = X86_FORM_RET };
+                const bool ready = !selected.overflowed && tier1_select_test_load_records(&probe, records, count, 1, end, false);
+                for (uint32_t round = 0; ready && round < 4; round += 1)
+                {
+                    uint32_t state[20];
+                    for (uint32_t lane = 0; lane < 16; lane += 1)
+                    {
+                        state[lane] = (uint32_t)tier1_select_test_random(&random) | (round == 0 ? 1u : 0u);
+                    }
+                    uint32_t reduced = state[0];
+                    for (uint32_t lane = 1; lane < source_width / 4; lane += 1)
+                    {
+                        const uint32_t b = state[lane];
+                        reduced = operations[k] == 0 ? (b < reduced ? b : reduced) : operations[k] == 4 ? reduced + b : operations[k] == 5 ? reduced * b : reduced ^ b;
+                    }
+                    memset(state + 16, 0xa5, 16);
+                    tier1_select_test_call(&probe, (uint64_t)(uintptr_t)state, 0, 0);
+                    tier1_select_test_expect(&probe, state[16] == reduced && state[17] == reduced && state[18] == reduced && state[19] == reduced,
+                                             "a reduction through the wide scratch matches an independent C loop over its lanes (#3826)");
+                }
+            }
+        }
+    }
+    test->checks += probe.checks;
+    test->failures += probe.failures;
+    test->native_skipped += probe.native_skipped;
+}
+
 // Repeating the multiplicand as the addend must keep both reads across the destination's initial copy. The old
 // packed-FMA repair renamed only the first read when destination == a == c, producing a*b+b instead of a*b+a.
 static void tier1_select_upper_fma_native(Tier1SelectTest* test, const uint8_t* allowed, const uint8_t* native)
@@ -227,6 +298,7 @@ static void tier1_select_upper_tests(Tier1SelectTest* test)
         x86_target_forms(&host, forms + 3u * X86_FORM_COUNT);
         tier1_select_upper_native(test, forms, forms + 3u * X86_FORM_COUNT);
         tier1_select_upper_fma_native(test, forms, forms + 3u * X86_FORM_COUNT);
+        tier1_select_upper_wide_scratch(test, forms, forms + 3u * X86_FORM_COUNT);
         uint8_t types[5] = { 0 };
         uint8_t operations[5] = { IR_ADD, IR_LOAD, IR_LOAD, IR_LOAD, IR_LOAD };
         IrFunction function = {
@@ -294,6 +366,15 @@ static void tier1_select_upper_tests(Tier1SelectTest* test)
         types[0] = IR_I32;
         tier1_select_test_expect(test, tier1_select_upper_vector_roles(&plan, 0, forms, BUSTER_TIER1_ENCODING_EVEX, true) == 0,
                                  "a VEX movemask consumer constrains an otherwise EVEX-capable vector value");
+        // A splat's lane goes into the scratch general register by a request, whose record waits for its form; its
+        // broadcast is EVEX, so its result may take zmm16 to zmm31 (#3826).
+        types[0] = IR_V16I32;
+        pattern.width = 64;
+        pattern.scale = BUSTER_TIER1_VECTOR_SPLAT;
+        pattern.values[0] = BUSTER_IR_NONE;
+        pattern.immediate = 16;
+        tier1_select_test_expect(test, tier1_select_upper_vector_roles(&plan, 0, forms, BUSTER_TIER1_ENCODING_EVEX, true) == 1,
+                                 "an EVEX splat of a constant qualifies its result for an upper register (#3826)");
         pattern = (Tier1SelectPattern){
             .rule = TIER1_RULE_FLOAT_LOAD,
             .width = 16,

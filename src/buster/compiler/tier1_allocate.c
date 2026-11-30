@@ -137,6 +137,11 @@ struct Tier1AllocationInput
     // registers, k0 among them where it is the mask class's scratch; a value used as a write mask, which k0 can't be,
     // has k1 to k7 alone among its allowed registers. A zero class mask permits only spills.
     uint32_t registers[BUSTER_TIER1_ALLOCATE_CLASSES];
+    // Optional (#3826): bit c, class c takes the scan even where its intervals would let the coloring take it. The coloring
+    // gives a start the register of the interval that ended last at its level, which in a two-table permute (vpermt2d,
+    // whose destination is its first table) is often the second table's, dying there: its kernel then saves that table in
+    // the scratch register and copies the first into the destination, which the scan's choice avoids.
+    uint32_t scan_classes;
     Tier1FixedIntervals fixed;
 };
 
@@ -1283,7 +1288,7 @@ static inline __attribute__((always_inline)) Tier1AllocationError tier1_allocate
             for (uint32_t class = 0; class < BUSTER_TIER1_ALLOCATE_CLASSES; class += 1)
             {
                 const uint32_t registers = verdict->registers[class];
-                bool regular = color;
+                bool regular = color && ((columns.scan_classes >> class) & 1) == 0;
                 bool members = false;
                 uint32_t bound_end = 0;
                 for (uint32_t i = 0; ((present >> class) & 1) != 0 && i < columns.count; i += 1)
@@ -1356,7 +1361,7 @@ static inline __attribute__((always_inline)) Tier1AllocationError tier1_allocate
         }
         for (uint32_t class = 0; error == TIER1_ALLOCATION_OK && class < BUSTER_TIER1_ALLOCATE_CLASSES; class += 1)
         {
-            bool regular = color;
+            bool regular = color && ((columns.scan_classes >> class) & 1) == 0;
             uint32_t class_count = 0;
             uint32_t class_event_count = 0;
             int32_t live = 0;

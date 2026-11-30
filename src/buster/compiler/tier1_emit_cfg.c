@@ -175,6 +175,19 @@ static uint32_t tier1_emit_cfg_vector_save_row(const Tier1EmitResult* emitted, u
            (uint32_t)__builtin_popcount(prepared->vector_save_mask & ((1u << x) - 1));
 }
 
+// The form that saves (store) or restores node `owner`'s value in vector register x's call-save row, around a call or an
+// asm body: in a function without vectors, a floating value's 8 bytes by movsd; else the value's own bytes, at least 16,
+// by its class's move (#3826). A row holds the function's widest vector, but a value narrower than it in xmm0 to xmm15
+// saved at that width names ymm or zmm0 to 15, whose reload leaves the upper state dirty past every such call (#2830):
+// a scalar double saved as zmm0 put a vzeroupper before each of sqlite3VdbeExec's calls once a loop there was vectorized.
+static uint16_t tier1_emit_cfg_vector_save_form(const Tier1EmitPrepared* prepared, uint32_t owner, bool store)
+{
+    const uint32_t bytes = owner < prepared->function->instruction_count ? tier1_select_vector_width(prepared->function->type[owner]) : prepared->vector_bytes;
+    const uint32_t width = bytes > 16 ? bytes : 16;
+    const Tier1SelectFloatForms* forms = prepared->vector_bytes != 0 ? tier1_select_class_forms(width < prepared->vector_bytes ? width : prepared->vector_bytes, tier1_emit_encoding(prepared)) : 0;
+    return forms != 0 ? (store ? forms->store : forms->load) : store ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSD_X_XM64;
+}
+
 static uint32_t tier1_emit_cfg_temporary_row(const Tier1EmitResult* emitted, uint32_t class)
 {
     const Tier1EmitPrepared* prepared = &emitted->prepared;
@@ -653,6 +666,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
         fixed_saves |= fixed;
         emitted->fixed_count += fixed != 0;
         prepared->asm_count += body;
+        prepared->upper_named |= body;
         prepared->asm_callee |= body ? fixed & BUSTER_ABI_CALLEE_SAVED : 0;
         prepared->asm_opaque |= body && function->asm_bodies[plan->patterns[node].immediate].opaque;
         // The asm operand contract names only the low vector registers. Keep its unmodelled upper clobbers outside
@@ -670,6 +684,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
             // arguments past their classes' registers take (#141).
             const IrCall* call = &function->calls[function->b[node]];
             prepared->vector_reserved |= tier1_emit_cfg_call_reserved(function, call);
+            prepared->upper_named |= vectors && tier1_select_call_wide(function, call);
             Tier1SelectPlaces places = { 0 };
             for (uint32_t argument = 0; call->abi == 0 && argument < call->argument_count; argument += 1)
             {
@@ -693,6 +708,7 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
         }
     }
     error = ok || error != TIER1_EMIT_OK ? error : TIER1_EMIT_MEMORY;
+    prepared->upper_named |= vectors && (tier1_select_result_wide(function) || tier1_select_parameters_wide(function));
     // A value a phi passes to a return takes no tie either, nor one a phi passes to such a phi (#2553): the return wants
     // the phi in rax, which takes its operands' place. Phi operands took no tie while their phis' hints came first, and
     // once a phi naming no register counted as none, memsys5Malloc's `zPool + offset`, its exit join's operand, took
@@ -851,7 +867,13 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
     const uint32_t registers = options->register_mask & ~prepared->reserved_registers;
     // The xmm registers the floating values take (#141): every one but the class's scratch, or the options' of them.
     const uint32_t vector_candidates = options->vector_register_mask != 0 ? options->vector_register_mask & BUSTER_TIER1_EMIT_VECTOR_REGISTERS : BUSTER_TIER1_EMIT_VECTOR_REGISTERS;
-    const uint32_t vector_registers = vector_candidates & ~prepared->vector_reserved & (upper_transport ? UINT32_MAX : BUSTER_TIER1_EMIT_LOW_VECTOR_REGISTERS);
+    // The function's wide scratch (#3826, Tier1EmitPrepared.wide_scratch): where its vectors are 32 or 64 bytes and may take
+    // xmm16 to xmm31, the highest of those it may, xmm31 but where the options leave it fewer, while another is left to its
+    // values. No value then takes it.
+    const uint32_t upper_free = prepared->vector_columns == 32 && prepared->vector_bytes >= 32 ? vector_candidates & ~prepared->vector_reserved & 0xffff0000u : 0;
+    prepared->wide_scratch = __builtin_popcount(upper_free) >= 2 ? (uint8_t)(31 - __builtin_clz(upper_free)) : 0;
+    const uint32_t vector_registers = vector_candidates & ~prepared->vector_reserved & (upper_transport ? UINT32_MAX : BUSTER_TIER1_EMIT_LOW_VECTOR_REGISTERS) &
+                                      ~(prepared->wide_scratch != 0 ? 1u << prepared->wide_scratch : 0);
     // The callee-saved registers values live across a call may take, but those the frame reserves (tier1_emit_cfg_preference):
     // rbp where it is the frame pointer, r15 where it is a realigned dynamic frame's base.
     // And values live across an asm body (#2144), which may take them to keep out of the registers it touches.
@@ -1182,6 +1204,13 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const 
                 floats != 0 ? vector_registers : 0,
                 masks != 0 ? BUSTER_TIER1_EMIT_MASK_REGISTERS : 0,
             },
+            // Where vector values may take zmm16 to zmm31, a 32- or 64-byte value's ranges take ymm0 to ymm15 only where
+            // none of those is free (#3826): its code then leaves the upper state clean, and needs no vzeroupper.
+            .avoided_wide = floats != 0 && upper_transport ? 0xffffu : 0,
+            // A function with a wide scratch allocates its vectors by the scan (#3826, Tier1AllocationInput.scan_classes), as
+            // it did while every splat stayed below xmm16, which kept the coloring from them: the coloring then gave
+            // main.c's x86_encode_16 392 more vector copies, its two-table permutes saving a dying table through the scratch.
+            .scan_classes = prepared->wide_scratch != 0 ? 1u << BUSTER_TIER1_ALLOCATE_VECTOR : 0,
             // xmm15, the vector class's scratch (#141), and k0, the opmask class's: it can't be a write mask.
             .scratch_registers = {
                 BUSTER_TIER1_SELECT_SCRATCH,
@@ -2002,6 +2031,14 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
 // (tier1_emit_copy, a symbol's with its reference), into a slot through the scratch register.
 static Tier1EmitError tier1_emit_cfg_x87_phis(const IrFunction* function, Tier1EmitResult* emitted, uint32_t edge, Tier1EmitBuffer* buffer);
 
+// Vector location `location`'s register in a move of a vector `width` bytes wide: the class's scratch, xmm15, is the
+// function's wide scratch for a 32- or 64-byte vector where it has one (#3826, Tier1EmitPrepared.wide_scratch).
+static uint8_t tier1_emit_cfg_vector_register(const Tier1EmitPrepared* prepared, uint32_t location, uint32_t width)
+{
+    const uint8_t reg = (uint8_t)(location & 31);
+    return reg == BUSTER_TIER1_SELECT_FLOAT_SCRATCH && width >= 32 && prepared->wide_scratch != 0 ? prepared->wide_scratch : reg;
+}
+
 // Edge `edge`'s moves, and its long double phis' copies (#141, tier1_emit_cfg_x87_phis) after them.
 static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t edge, Tier1EmitBuffer* buffer)
 {
@@ -2032,18 +2069,22 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
         const bool from_vector = from - BUSTER_TIER1_EMIT_VECTOR_LOCATION < 32;
         const bool to_vector = to - BUSTER_TIER1_EMIT_VECTOR_LOCATION < 32;
         const Tier1SelectFloatForms* floats = tier1_select_class_forms(width, tier1_emit_encoding(&emitted->prepared));
+        // A 32- or 64-byte vector passes through the function's wide scratch, where it has one, rather than xmm15 (#3826):
+        // the class's scratch holds one value between its two moves, both at that value's width.
+        const uint8_t source = tier1_emit_cfg_vector_register(&emitted->prepared, from, width);
+        const uint8_t target = tier1_emit_cfg_vector_register(&emitted->prepared, to, width);
         if (vector && from_vector && to_vector)
         {
-            records[record_count++] = tier1_select_class_move((uint8_t)(to & 31), (uint8_t)(from & 31), width, tier1_emit_encoding(&emitted->prepared));
+            records[record_count++] = tier1_select_class_move(target, source, width, tier1_emit_encoding(&emitted->prepared));
         }
         else if (vector && from_vector && tier1_emit_cfg_slot(emitted, to, &offset))
         {
-            records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)(from & 31), .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = floats->store };
+            records[record_count++] = (X86Instruction){ .displacement = offset, .reg = source, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = floats->store };
             emitted->spill_stores += 1;
         }
         else if (vector && to_vector && tier1_emit_cfg_slot(emitted, from, &offset))
         {
-            records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)(to & 31), .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = floats->load };
+            records[record_count++] = (X86Instruction){ .displacement = offset, .reg = target, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = floats->load };
             emitted->spill_loads += 1;
         }
         else if (vector)
@@ -3430,6 +3471,12 @@ static Tier1EmitError tier1_emit_cfg_kernel(const Tier1SelectPlan* plan, const T
         holes = &object_holes;
     }
     Tier1SelectRecords selected_records = tier1_select_expand(holes);
+    // Its vector scratch the function's wide scratch where it has one (#3826), which the certificate's regeneration, this
+    // function's too, renames alike.
+    if (emitted->prepared.wide_scratch != 0)
+    {
+        tier1_select_wide_scratch(&selected_records, emitted->prepared.wide_scratch);
+    }
     Tier1EmitError error = !placed ? TIER1_EMIT_FRAME : selected_records.overflowed ? TIER1_EMIT_INVALID : TIER1_EMIT_OK;
     *referenced = false;
     // A memory operand's folded symbol (#2573): the one rip-relative record its expansion makes, marked for its PC32,
@@ -3695,7 +3742,6 @@ static Tier1EmitError tier1_emit_cfg_asm(const Tier1SelectPlan* plan, Tier1EmitR
                                        (masks_saved & ~emitted->prepared.mask_save_mask) != 0) ?
             TIER1_EMIT_ALLOCATION :
             error;
-    const Tier1SelectFloatForms* forms = emitted->prepared.vector_bytes != 0 ? tier1_select_class_forms(emitted->prepared.vector_bytes, tier1_emit_encoding(&emitted->prepared)) : 0;
     for (uint32_t pass = 0; pass < 2; pass += 1)
     {
         for (uint32_t reg = 0; error == TIER1_EMIT_OK && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
@@ -3714,7 +3760,7 @@ static Tier1EmitError tier1_emit_cfg_asm(const Tier1SelectPlan* plan, Tier1EmitR
                 .reg = (uint8_t)x,
                 .rm = (uint8_t)emitted->frame.base_register,
                 .mode = BUSTER_X86_MEMORY_BASE,
-                .form = forms != 0 ? (pass == 0 ? forms->store : forms->load) : pass == 0 ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSD_X_XM64,
+                .form = listed ? tier1_emit_cfg_vector_save_form(&emitted->prepared, transitions->owners[BUSTER_TIER1_EMIT_VECTOR_LOCATION + x], pass == 0) : X86_FORM_NONE,
             };
             error = error != TIER1_EMIT_OK || !listed || tier1_emit_append(buffer, record) ? error : TIER1_EMIT_MEMORY;
             emitted->call_stores += pass == 0 && listed;
@@ -5027,7 +5073,8 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                 error = (masks_saved & ~emitted->prepared.mask_save_mask) == 0 ? error : TIER1_EMIT_ALLOCATION;
                 // And the floating values that live past it (#141), which no xmm register keeps across a call: each saved
                 // in its register's row before the call and reloaded after, its 8 bytes by movsd, or in a function with
-                // vectors (#141) the widest one's bytes by vmovdqu32. The call's own result can't share a register with one.
+                // vectors (#141) its own bytes, at least 16, by vmovdqu32 (tier1_emit_cfg_vector_save_form, #3826). The
+                // call's own result can't share a register with one.
                 uint32_t vectors_saved = 0;
                 for (uint32_t x = 0; x < 32; x += 1)
                 {
@@ -5052,8 +5099,7 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
                                 .reg = (uint8_t)x,
                                 .rm = (uint8_t)emitted->frame.base_register,
                                 .mode = BUSTER_X86_MEMORY_BASE,
-                                .form = emitted->prepared.vector_bytes != 0 ? (pass == 0 ? tier1_select_class_forms(emitted->prepared.vector_bytes, tier1_emit_encoding(&emitted->prepared))->store : tier1_select_class_forms(emitted->prepared.vector_bytes, tier1_emit_encoding(&emitted->prepared))->load) :
-                                        pass == 0 ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSD_X_XM64,
+                                .form = tier1_emit_cfg_vector_save_form(&emitted->prepared, transitions.owners[BUSTER_TIER1_EMIT_VECTOR_LOCATION + x], pass == 0),
                             };
                             error = tier1_emit_append(&buffer, record) ? error : TIER1_EMIT_MEMORY;
                             emitted->call_stores += pass == 0;
@@ -6136,6 +6182,60 @@ static void tier1_emit_cfg_vector_constraints(const Tier1SelectPlan* plan, const
     {
         defined[value] &= allowed[value];
     }
+    // The wide vectors avoid ymm0 to ymm15 (Tier1CfgInput.avoided_wide, #3826) only where the function's code may then name
+    // none: where none of them must stay below xmm16 (a VEX kernel's or row's operand) and its ABI passes none in a vector
+    // register (Tier1EmitPrepared.upper_named). Elsewhere the code is dirty anyway, and the preference only bends the
+    // allocation into copies: without this test and tier1_cfg_wide_peak's, main.c's --tier1 compile at znver5 made 649 more
+    // vector copies and 530 more edge moves. Sixteen values a step.
+    bool clean = !emitted->prepared.upper_named && emitted->cfg_input.slot_widths != 0;
+    for (uint32_t first = 0; clean && first < emitted->cfg_input.value_count; first += 16)
+    {
+        const uint32_t left = emitted->cfg_input.value_count - first;
+        const __mmask16 live = left >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << left) - 1);
+        const __m512i value_classes = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(live, classes + first));
+        const __m512i widths = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(live, emitted->cfg_input.slot_widths + first));
+        const __m512i registers = _mm512_maskz_loadu_epi32(live, allowed + first);
+        const __mmask16 wide = _mm512_mask_cmpeq_epi32_mask(live, value_classes, _mm512_set1_epi32(BUSTER_TIER1_ALLOCATE_VECTOR)) & _mm512_cmpge_epu32_mask(widths, _mm512_set1_epi32(32));
+        clean = (wide & _mm512_testn_epi32_mask(registers, _mm512_set1_epi32((int32_t)0xffff0000u))) == 0;
+    }
+    emitted->cfg_input.avoided_wide = clean ? emitted->cfg_input.avoided_wide : 0;
+}
+
+// Whether the CFG consumer's code will name a ymm or zmm register below 16 (#3826, Tier1EmitResult.zero_upper), as its
+// allocation says: a fragment of a 32- or 64-byte vector's in a register below xmm16, which its kernels, moves, spills and
+// call saves then name at that width; or any such vector without a wide scratch (Tier1EmitPrepared.wide_scratch), whose
+// kernels then name ymm15 or zmm15 for theirs; or one the ABI passes in a vector register (Tier1EmitPrepared.upper_named).
+// Its kernels' other temporaries are their destinations' and the scratch registers. Only a 32- or 64-byte vector's
+// fragments are read, in a function that has one.
+static bool tier1_emit_cfg_upper_allocated(const Tier1EmitResult* emitted)
+{
+    const Tier1EmitPrepared* prepared = &emitted->prepared;
+    const Tier1CfgInput* input = &emitted->cfg_input;
+    const Tier1CfgAllocation* cfg = &emitted->cfg;
+    const Tier1Allocation* allocation = &cfg->allocation;
+    bool dirty = prepared->wide_scratch == 0 || prepared->upper_named || input->slot_widths == 0;
+    // The wide vectors, 64 values a step by their classes and slot widths; only their fragments are walked.
+    for (uint32_t first = 0; !dirty && first < input->value_count; first += 64)
+    {
+        const uint32_t left = input->value_count - first;
+        const __mmask64 live = left >= 64 ? ~(__mmask64)0 : _bzhi_u64(~(uint64_t)0, left);
+        const __m512i classes = _mm512_maskz_loadu_epi8(live, input->classes + first);
+        const __m512i widths = _mm512_maskz_loadu_epi8(live, input->slot_widths + first);
+        uint64_t wide = _mm512_mask_cmpeq_epi8_mask(live, classes, _mm512_set1_epi8(BUSTER_TIER1_ALLOCATE_VECTOR)) & _mm512_cmpge_epu8_mask(widths, _mm512_set1_epi8(32));
+        while (!dirty && wide != 0)
+        {
+            const uint32_t v = first + (uint32_t)__builtin_ctzll(wide);
+            wide &= wide - 1;
+            for (uint32_t i = cfg->value_interval_offsets[v]; i < cfg->value_interval_offsets[v + 1]; i += 1)
+            {
+                for (uint32_t f = allocation->fragment_offsets[i]; f < allocation->fragment_offsets[i + 1]; f += 1)
+                {
+                    dirty |= allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->registers[f] < 16;
+                }
+            }
+        }
+    }
+    return dirty;
 }
 
 // The CFG consumer's whole function: problem, allocation, frame and records, out of line, so that tier1_emit_function's
@@ -6193,6 +6293,9 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
         emitted->allocation = emitted->cfg.allocation;
         error = tier1_emit_cfg_frame(plan, options, output, scratch, emitted);
     }
+    // Whether a vzeroupper precedes each call and return (#2830), from the allocation where tier1_emit_function asks
+    // (#3826), before the records that place them.
+    emitted->zero_upper = error == TIER1_EMIT_OK && emitted->predict_upper ? tier1_emit_cfg_upper_allocated(emitted) : emitted->zero_upper;
     if (error == TIER1_EMIT_OK)
     {
         error = options->carry ? tier1_emit_cfg_records_carried(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node) :
