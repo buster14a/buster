@@ -971,6 +971,18 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         const uint32_t cls = tape_cc_class(cc, type);
         const bool less = (cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0) ||
                           (cls == TAPE_CLASS_FUNCTION && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 && tape_cc_class(cc, symbol->type) == TAPE_CLASS_FUNCTION);
+        if (__builtin_expect(cls == TAPE_CLASS_FUNCTION, 0) && tape_cc_class(cc, symbol->type) == TAPE_CLASS_FUNCTION)
+        {
+            // A declaration without a prototype beside one with parameters: C23 makes the first a function of none,
+            // which conflicts (-Wdeprecated-non-prototype, #3820).
+            const TapeType* const now = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+            const TapeType* const before = cc->types + (symbol->type >> BUSTER_TAPE_TYPE_SHIFT);
+            const TapeType* const prototyped = (now->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 ? before : now;
+            if (((now->flags ^ before->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 && (prototyped->count != 0 || (prototyped->flags & BUSTER_TAPE_TYPE_VARIADIC) != 0))
+            {
+                tape_cc_bail(cc, "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)");
+            }
+        }
         if (!less)
         {
             symbol->type = type;

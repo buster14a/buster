@@ -946,7 +946,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     const uint32_t* const params = cc->params + function->first;
     const uint32_t result_type = function->inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
-    if (!old_style && (argc < param_count || (argc > param_count && !variadic)))
+    if (__builtin_expect(old_style, 0))
+    {
+        if (argc != 0)
+        {
+            // Arguments for a function declared without a prototype (-Wdeprecated-non-prototype, #3820).
+            tape_cc_bail(cc, "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)");
+        }
+    }
+    else if (argc < param_count || (argc > param_count && !variadic))
     {
         tape_cc_bail(cc, "a call with the wrong number of arguments");
     }

@@ -385,6 +385,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "static long first(long a, long* p) __attribute__((nonnull(2)));\nstatic long first(long a, long* p)\n{\n    return a + (p != 0);\n}\nlong run(long x)\n{\n    return first(x, 0);\n}\n",
     },
     {
+        .name = "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)",
+        .source = "long twice();\nlong run(long x)\n{\n    return twice(x);\n}\nlong twice(long y)\n{\n    return y * 2;\n}\n",
+    },
+    {
+        .name = "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)",
+        .source = "static long twice();\nstatic long twice(long y)\n{\n    return y * 2;\n}\nlong run(long x)\n{\n    return x + twice;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
