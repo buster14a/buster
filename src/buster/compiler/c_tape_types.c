@@ -687,7 +687,8 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             {
                                 const TapeString* const string = cc->tape->strings + cc->data[cc->pos];
                                 const char* const text = (const char*)cc->tape->string_bytes + string->offset;
-                                if (string->length == 6u && memcmp(text, "hidden", 6) == 0)
+                                // (`internal` is `hidden` in the object, as clang writes it and the direct path does.)
+                                if ((string->length == 6u && memcmp(text, "hidden", 6) == 0) || (string->length == 8u && memcmp(text, "internal", 8) == 0))
                                 {
                                     attributes->flags |= BUSTER_TAPE_ATTR_HIDDEN;
                                 }
@@ -1550,7 +1551,7 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                 {
                     cc->pos += 1;
                     uint32_t type;
-                    if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_starts_type_at(cc, 1))
+                    if (tape_cc_peek(cc, 0) == TAPE_LPAREN && tape_cc_peek(cc, 1) != TAPE_KW_EXTENSION && tape_cc_starts_type_at(cc, 1))
                     {
                         cc->pos += 1;
                         type = tape_cc_simple_type_name(cc);
