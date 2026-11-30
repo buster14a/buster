@@ -1623,8 +1623,12 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
         }
         else if (kind == TAPE_KW_IF || kind == TAPE_KW_DO)
         {
-            // Values of the expression around stay in no register across the branches (as && makes them).
-            tape_cc_spill_before_branch(cc);
+            // The values of the expression around leave their registers now, on every path: a spill made inside an
+            // arm would be made on that arm alone, and one made in a do's body again each time around. All of them,
+            // the top one too: tape_cc_spill_before_branch keeps the top, which is its operator's condition, but
+            // here the top is the last value the expression around made (an assignment's left side, the operand
+            // before a binary operator, a call's earlier argument).
+            tape_cc_spill_all(cc, cc->values + 1, cc->vtop);
             cc->pos += 1;
             if (s->control_count >= BUSTER_TAPE_STMT_EXPR_CONTROLS)
             {

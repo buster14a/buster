@@ -306,6 +306,10 @@ compile runs 157.66 M instructions against main's 157.95 M, and the same cycles 
   recurses ([the call-graph check](commands/call-graph.md)). A statement expression takes declarations (with
   `typeof`), blocks, `if` and `do`; its value is its last statement's at its outermost level. glibc's `assert` in
   GNU's modes (651 of them in Zydis, which `raddbg` and `radbin` include) is one, and RAD's EINTR retry another.
+  Before an `if` or a `do` in one, every value the expression around holds leaves its registers, the top one too
+  (before `&&` and `?:` the top stays: it is the condition): a call in one arm would spill it on that arm alone, and
+  one in a `do`'s body again each time around
+  ([Lua's test suite](#luas-own-test-suite-and-a-statement-expressions-branches) found it).
 - **Thread-locals** in `.tdata` and `.tbss`, reached by the initial-exec sequence (`fs:0` and the GOT's offset); a
   unit without one writes the sections every object has, as before.
 - **Inline assembly:** `cpuid` (plain, or `cpuid.h`'s form that keeps `rbx`) and `xgetbv`, statements of their own
@@ -953,6 +957,46 @@ has the runs, the comparison's program and the planted faults).
 What is left of musl's 113: `_Complex` results, parameters and objects (67), inline assembly the table has no row
 for (19: the x87 and SSE instructions of `src/math/x86_64`), `#pragma STDC FENV_ACCESS` (15), variable-length
 arrays (9) and wide string literals (3).
+
+### Lua's own test suite, and a statement expression's branches
+
+Lua 5.4.8's test suite (`lua-5.4.8-tests`, 27 files run by `all.lua`) is a second check of the interpreter the
+path builds, beside the comparison's five scripts. It has two modes:
+
+- **Portable** (`lua -e "_U=true" all.lua`), for an interpreter built as released. The tape path's 33 objects pass
+  it, and print what clang's build prints apart from the random values and the clock.
+- **Complete**: Lua rebuilt with the suite's `ltests.c` and `LUA_USER_H="ltests.h"` (every `lua_assert` on, the
+  suite's allocator, the VM without its jump table) and readline (its makefile's `linux-readline`: `main.lua`
+  expects readline's echo of a prompt), with the suite's five C libraries. Here the interpreter the path built
+  **crashed before its first line**, in `init_registry`.
+
+The crash was wrong code, on `main` since statement expressions came (#3800). `val_(io).gc = obj2gco(x_)` is, with
+`lua_assert` on, glibc's `assert` inside an assignment's right side: a statement expression whose `if` calls
+`__assert_fail` in its else. At that `if` the path spilled what the expression around held, with the routine `&&`
+and `?:` use, which leaves the top value in its register because there it is the operator's condition. Here the
+top is the store's address. The call in the else arm then moved it to its slot on that arm alone, and the store
+after the arms read the slot on both. A `do` has a second form of it: the spill is in the body, and runs again each
+time around with what the register holds by then. That form was in the RAD Debugger's units:
+`process->fd = LNX_RETRY_ON_EINTR(open(...))` in `lnx_dmn_process_alloc` stored the descriptor through `errno`'s
+address when `open` was interrupted once.
+
+The fix is one line (every value leaves its registers before the branch, by the routine a call uses). What checks it:
+
+- `test-tape`'s program for it: ten shapes (a product before a `+`, a store through a pointer and through an
+  indexed one, a `double`, a call's earlier argument, its callee, a statement expression inside another, an arm that
+  runs out of registers, a retry loop, an `if` in a `do`), each `if`'s run with the arm's call made and then without
+  it, where a spill made in the arm leaves the first run's value in the slot. Eight faults planted in the line each
+  fail it.
+- A generator of 516 functions against clang (the record's `segen.py`): 43 things an expression can hold when a
+  statement expression starts, times 12 bodies that call on one path, loop, or run out of registers in an arm.
+  **305 of them gave another result than clang's on `main`** (or crashed); none does now.
+- The suite's complete mode passes with all 34 objects and the five libraries the path's, and prints what clang's
+  build prints (the random walks' dots apart).
+- SQLite with its own assertions on (`-DSQLITE_DEBUG`: `ALWAYS(X)` is `((X)?1:(assert(0),0))`, an `assert` in a
+  conditional's arm): the shell `main`'s path built crashed in three of the repository's four SQL scripts; now all
+  four print what clang's build of the same prints. One function of `sqlite3.c` changes, `updateAccumulator`.
+- Of the RAD Debugger's five units the fix changes that one function (its jump back lands after the spill now; the
+  size is the same); musl's, Lua's and SQLite's objects and the corpus's are byte for byte the ones before.
 
 ## What is left to take out
 
