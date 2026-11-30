@@ -41,3 +41,10 @@ nullability-pointers-gnu17	nullability-pointers.c	0	0	0	-	-	nullability-pointers
 nullability-pointers-c23	nullability-pointers.c	0	0	0	c23	-	nullability-pointers
 nullability-recovery-gnu17	nullability-recovery.c	0	4	0	-	-	nullability-recovery
 nullability-recovery-c23	nullability-recovery.c	0	4	0	c23	-	nullability-recovery
+restrict-deduced-gnu17	restrict-deduced.c	7	0	0	-	-	restrict-deduced
+restrict-deduced-c23	restrict-deduced.c	7	0	0	c23	-	restrict-deduced
+restrict-function-gnu17	restrict-function.c	0	14	0	-	-	restrict-function
+restrict-function-c23	restrict-function.c	0	14	0	c23	-	restrict-function
+restrict-auto-c23	restrict-auto.c	3	2	0	c23	-	restrict-auto
+restrict-order-gnu17	restrict-order.c	3	3	2	-	-	restrict-order
+restrict-order-c23	restrict-order.c	3	3	2	c23	-	restrict-order

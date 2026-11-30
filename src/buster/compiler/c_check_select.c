@@ -108,6 +108,7 @@ static TypeId check_input_selection_type_name(CheckInputReader* reader, uint32_t
     uint32_t name = BUSTER_CHECK_NONE;
     uint32_t parameters = BUSTER_CHECK_NONE;
     reader->declarator_common = reader->specifier_attributes;
+    reader->declarator_placeholder = reader->specifier_placeholder;
     type = type != 0 ? check_input_declarator(reader, type, &cursor, end, &name, &parameters) : 0;
     return cursor == end && name == BUSTER_CHECK_NONE && !is_typedef && storage == 0 && !is_inline ? type : 0;
 }
