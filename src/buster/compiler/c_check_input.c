@@ -1011,17 +1011,11 @@ struct CheckInputWindowSummary
     uint32_t count;
 };
 
-// CheckInput.private_visibility's byte (#1447). __private_extern__ is no attribute but a declaration's storage class:
-// clang hides a definition's symbol by the defining declaration's (its own, or for a variable's declaration without a
-// storage class after any __private_extern__ one, inherited), whatever the attributes and pragmas say. The rest take
-// the checker's first-wins visibility of the attributes and pragmas (object_visibility folds __private_extern__ in),
-// which also counts a pragma over a redeclaration after the definition, where clang ignores it.
-// The visibility the attributes and pragmas alone give the object (0 for none, else ELF's STV_ value plus one).
-#define BUSTER_CHECK_PRIVATE_GIVEN 0x07u
+// A program's reference visibility encodes the ELF STV_ value plus one, or zero when no reference decides it.
+#define BUSTER_CHECK_PRIVATE_REFERENCE_GIVEN 0x07u
+// CheckInput.private_visibility tracks __private_extern__ storage separately from attribute and pragma visibility.
 // A declaration of the object read so far said __private_extern__.
 #define BUSTER_CHECK_PRIVATE_SEEN 0x08u
-// Its declarations disagree about __private_extern__: one said it and another, before or after, didn't.
-#define BUSTER_CHECK_PRIVATE_MIXED 0x10u
 // The declaration that defines the object (its body's, its initialized one's, else its last tentative definition's) is
 // hidden by __private_extern__.
 #define BUSTER_CHECK_PRIVATE_HIDDEN 0x20u
@@ -2005,6 +1999,8 @@ struct CheckInputSpecifierJob
 // initializer's finish, which is what a later use's constant reading needs; a unit without constexpr pays one null
 // compare per identifier leaf.
 #define BUSTER_CHECK_DECLARATION_AUTO_GROUP 0x08u
+// A function definition's inline rules when the reader encounters it. Only visibility pragmas need this bit.
+#define BUSTER_CHECK_DECLARATION_GNU_INLINE 0x08u
 #define BUSTER_CHECK_DECLARATION_DEDUCED 0x10u
 // At a continuation comma (never a deduced declaration's name), carry an invalid recovered base type (#2509).
 #define BUSTER_CHECK_DECLARATION_INVALID_TYPE_GROUP 0x10u
@@ -13029,6 +13025,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         constexpr_token = reader->specifier_constexpr;
     }
     const bool private_extern = storage == C_NAME_PRIVATE_EXTERN;
+    const bool explicit_extern = storage == C_NAME_EXTERN;
     storage = private_extern ? C_NAME_EXTERN : storage;
     CheckInputAttributes* common_attributes = continuation ? BUSTER_CHECK_RARE(reader, attribute_bases, first) : reader->specifier_attributes;
     const uint8_t base_abi = continuation ? BUSTER_CHECK_RARE(reader, declaration_abis, first) : reader->specifier_abi_origin;
@@ -13811,12 +13808,20 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // definitions here, as clang reports a later one as a redefinition, and so is an extern inline
                 // definition after one.
                 const bool prior_definition = previous_declaration != BUSTER_CHECK_NONE && reader->definition_origins[previous_declaration] != 0;
-                const bool gnu_inline_definition = function && !is_typedef && kind == PARSE_KIND_L_BRACE && is_inline && storage == C_NAME_EXTERN && !prior_definition &&
-                                                   (predefines_gnu_inline(&reader->pp->options.predefines, reader->pp->options.language) ||
-                                                    check_input_attribute_gnu_inline(attributes) || check_input_attribute_gnu_inline(previous_attributes));
+                const bool track_visibility = reader->output->visibility_pragmas != NULL;
+                const bool gnu_inline = function && !is_typedef && kind == PARSE_KIND_L_BRACE && is_inline &&
+                    ((explicit_extern && !prior_definition) || track_visibility) &&
+                    (predefines_gnu_inline(&reader->pp->options.predefines, reader->pp->options.language) ||
+                     check_input_attribute_gnu_inline(attributes) || check_input_attribute_gnu_inline(previous_attributes));
+                const bool gnu_inline_only = gnu_inline && explicit_extern && !prior_definition;
+                if (gnu_inline && track_visibility)
+                {
+                    check_input_rare_claim(reader, &reader->declaration_flags[name]);
+                    reader->declaration_flags[name] |= BUSTER_CHECK_DECLARATION_GNU_INLINE;
+                }
                 // A loader_uninitialized variable's declaration defines it, without an initializer (#147).
                 // A global register variable (#1846) defines no object, its initializer ignored as clang's is.
-                const bool defines = ((((initialized && !function) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_definition) ||
+                const bool defines = ((((initialized && !function) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_only) ||
                                       (!is_typedef && !function && !file && is_static) || loader != NULL) &&
                                      !global_register;
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED, defines);
@@ -13836,9 +13841,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 if (reader->output->function_flags != NULL)
                 {
                     reader->output->function_flags[name] = function ? (is_inline ? CHECK_INPUT_FUNCTION_INLINE : 0) |
-                                                      (storage == C_NAME_EXTERN ? CHECK_INPUT_FUNCTION_EXTERN : 0) |
+                                                      (explicit_extern ? CHECK_INPUT_FUNCTION_EXTERN : 0) |
                                                       (kr_definition ? CHECK_INPUT_FUNCTION_KR : 0) |
-                                                      (file && (!is_inline || storage == C_NAME_EXTERN) ? CHECK_INPUT_FUNCTION_EXTERNAL_DEFINITION : 0) : 0;
+                                                      (file && (!is_inline || explicit_extern) ? CHECK_INPUT_FUNCTION_EXTERNAL_DEFINITION : 0) : 0;
                     if (function && !is_typedef && check_input_naked_attribute(attributes) != NULL)
                     {
                         reader->output->function_flags[name] |= CHECK_INPUT_FUNCTION_NAKED;
