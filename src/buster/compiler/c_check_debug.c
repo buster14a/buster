@@ -702,9 +702,112 @@ struct CheckDebug
     ObjectDebug object;
     // The rows each pass made and kept, for the tests and the benchmark.
     uint32_t raw_rows;
+    // Successfully joined parallel partitions, zero for the serial invocation or a retry. Tests must distinguish
+    // a correct join from a silently refused parallel attempt followed by a successful serial build.
+    uint32_t line_parts;
+    uint32_t value_parts;
 };
 
+// The driver's emission workers also take debug work (#2540). A work item's mutable storage belongs to its part,
+// not the thread that takes it: a session round and an idle units-board worker may execute the same part. The caller
+// joins every part before publishing file numbers, section offsets or borrowed storage. Isolated callers may omit
+// owner and use lane_run; the driver passes the already granted lane count and keeps its worker lease through the join.
+typedef struct CheckDebugParallel CheckDebugParallel;
+struct CheckDebugParallel
+{
+    struct CheckProgramLanes* owner;
+    uint32_t lanes;
+};
+
+#define BUSTER_CHECK_DEBUG_LINES 1u
+#define BUSTER_CHECK_DEBUG_VALUES 2u
+#define BUSTER_CHECK_DEBUG_ROUND 8u
+
+typedef struct CheckDebugWork CheckDebugWork;
+struct CheckDebugWork
+{
+    uint64_t ticket;
+    uint32_t count;
+    uint32_t kind;
+    void* context;
+};
+
+static void check_debug_parallel_run(const CheckDebugParallel* parallel, CheckDebugWork* work);
+
 #include "c_check_debug_values.c"
+
+typedef struct CheckDebugLines CheckDebugLines;
+struct CheckDebugLines
+{
+    const CheckDebugSource* source;
+    const CheckProgram* program;
+    const CheckProgramRows* rows;
+    uint32_t* keys;
+    uint32_t* lines;
+    uint32_t* offsets;
+    uint32_t* counts;
+};
+
+// A body's raw rows occupy their own slice with a vector of slack. check_debug_keep can compact its keys and lines
+// in place: it loads the whole current chunk before storing, and never writes past that chunk except into this body's
+// slack. No worker touches another body's rows, including a dead or empty body. The caller later packs the slices and
+// assigns file numbers in exactly the original declaration, inline-call, kept-row order.
+static void check_debug_lines_part(void* context, uint32_t body_index)
+{
+    CheckDebugLines* run = context;
+    const CheckProgramRows* rows = run->rows;
+    const CheckProgramBody body = run->program->bodies[body_index];
+    const uint32_t first = rows->first[body_index];
+    const uint64_t at = first + (uint64_t)body_index * BUSTER_CHECK_DEBUG_SLACK;
+    const uint32_t closing = run->source->parser->tree.parents[body.opening];
+    const uint32_t count = rows->dead == NULL || rows->dead[body_index] == 0 ? rows->counts[body_index] : 0;
+    check_debug_lines(run->source, body.declaration, closing, rows->tokens + first, count, run->keys + at, run->lines + at);
+    run->counts[body_index] = check_debug_keep(rows->offsets + first, run->keys + at, run->lines + at, count, rows->bodies[body_index],
+                                               run->offsets + at, run->lines + at, run->keys + at);
+}
+
+// Lazy file indexes allocate from the preprocessor's shared arena. Finish those writes before a row worker can enter
+// check_debug_span or the exact lookup; with every loaded data record indexed, both paths only read the preprocessor.
+// The file table also retains failed include-search probes, whose data index is BUSTER_PP_NONE. Walking the data table
+// avoids those probes and indexes aliased paths only once. If an index cannot be made, the original one-lane producer
+// retains its allocation-free diagnostic fallback.
+static bool check_debug_lines_ready(Preprocessor* pp)
+{
+    bool ready = true;
+    for (uint32_t d = 0; ready && d < pp->data_count; d += 1)
+    {
+        PPFileData* data = pp->datas + d;
+        pp_line_index(pp, data);
+        ready = data->line_end_bits != NULL;
+    }
+    return ready;
+}
+
+static void check_debug_work_part(CheckDebugWork* work, uint32_t part)
+{
+    if (work->kind == BUSTER_CHECK_DEBUG_LINES)
+    {
+        check_debug_lines_part(work->context, part);
+    }
+    else
+    {
+        assert(work->kind == BUSTER_CHECK_DEBUG_VALUES);
+        check_debug_values_part(work->context, part);
+    }
+}
+
+// An independent ticket is also used by isolated callers: if lane_run starts no workers, or reports a pinning failure
+// after doing the work, the caller drains only unclaimed items. A partially executed round is never replayed.
+static void check_debug_work_lane(void* argument)
+{
+    CheckDebugWork* work = argument;
+    const uint32_t count = work->count;
+    for (uint64_t part = __atomic_fetch_add(&work->ticket, 1, __ATOMIC_RELAXED); part < count;
+         part = __atomic_fetch_add(&work->ticket, 1, __ATOMIC_RELAXED))
+    {
+        check_debug_work_part(work, (uint32_t)part);
+    }
+}
 
 // The unit's file of a key (check_debug_source's, one per name): the one it has, or a new one (`files`, room for every
 // key: the preprocessor's files and #lines, and one more), which PPFile keys remember in `by_file` and #line keys in
@@ -725,15 +828,17 @@ static uint32_t check_debug_file(const Preprocessor* pp, uint32_t key, String8* 
 // the rows it keeps (check_debug_keep) and its declaration's line, in the file of its declaration; its sections and their
 // attachments written into `arena`, which must last through executable_write or object_build. False when memory runs out
 // or debug.c refuses the unit (a name or a file debug.c can't write).
-static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
-                              Arena* arena, Arena* scratch)
+static bool check_debug_build_run(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                  Arena* arena, Arena* scratch, const CheckDebugParallel* parallel)
 {
     *debug = (CheckDebug){ .raw_rows = rows->count };
     const uint64_t mark = arena->length;
     const uint64_t temporary = scratch->length;
     const uint32_t count = program->body_count;
-    uint32_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
-    uint32_t* lines = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    const bool multiple = parallel != NULL && parallel->lanes > 1 && count > 1;
+    const uint64_t row_room = (uint64_t)rows->count + (uint64_t)BUSTER_CHECK_DEBUG_SLACK * (multiple ? count : 1);
+    uint32_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, row_room);
+    uint32_t* lines = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, row_room);
     uint32_t* by_file = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)pp->file_count + 1);
     uint32_t* by_directive = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)pp->line_directive_count + 1);
     String8* files = BUSTER_ARENA_PUSH_ARRAY(arena, String8, (uint64_t)pp->file_count + pp->line_directive_count + 1);
@@ -743,17 +848,27 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
     // The unit's functions, the bodies with code: the same arrays without a dead body.
     DebugFunction* live_functions = dead != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, DebugFunction, (uint64_t)count + 1) : functions;
     SymbolId* live_symbols = dead != NULL ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, (uint64_t)count + 1) : symbols;
-    uint32_t* kept_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    uint32_t* kept_offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, row_room);
     uint32_t* kept_lines = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
     // Each kept row's file key (check_debug_keep's), then its file in the unit (DebugUnit.row_files).
-    uint32_t* kept_keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    uint32_t* kept_keys = multiple ? keys : BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
     uint32_t* kept_files = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, (uint64_t)rows->count + BUSTER_CHECK_DEBUG_SLACK);
+    uint32_t* kept_counts = multiple ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
     char* directory = BUSTER_ARENA_PUSH_ARRAY(arena, char, PATH_MAX);
     CheckDebugSource source;
     bool valid = keys != 0 && lines != 0 && by_file != 0 && by_directive != 0 && files != 0 && functions != 0 && symbols != 0 && live_functions != 0 &&
                  live_symbols != 0 && kept_offsets != 0 && kept_lines != 0 && kept_keys != 0 && kept_files != 0 && directory != 0 && getcwd(directory, PATH_MAX) != 0 && pp->main_file < pp->file_count && check_debug_source(&source, pp, parser, scratch);
     uint32_t file_count = 0;
     uint32_t kept = 0;
+    const bool parallel_lines = valid && multiple && kept_counts != NULL && check_debug_lines_ready(pp);
+    if (parallel_lines)
+    {
+        CheckDebugLines run = { .source = &source, .program = program, .rows = rows, .keys = keys, .lines = lines,
+                               .offsets = kept_offsets, .counts = kept_counts };
+        CheckDebugWork work = { .count = count, .kind = BUSTER_CHECK_DEBUG_LINES, .context = &run };
+        check_debug_parallel_run(parallel, &work);
+        debug->line_parts = count;
+    }
     if (valid)
     {
         memset(by_file, 0xff, ((uint64_t)pp->file_count + 1) * sizeof(uint32_t));
@@ -769,7 +884,10 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
         // A dead body (CheckProgramRows.dead) has no rows; its name, file and line are its abstract instance's.
         const bool code = dead == NULL || dead[b] == 0;
         const uint32_t raw_count = code ? rows->counts[b] : 0;
-        check_debug_lines(&source, body->declaration, closing, rows->tokens + first, raw_count, keys + first, lines + first);
+        if (!parallel_lines)
+        {
+            check_debug_lines(&source, body->declaration, closing, rows->tokens + first, raw_count, keys + first, lines + first);
+        }
         uint32_t key = BUSTER_CHECK_DEBUG_NO_FILE;
         uint32_t line = 0;
         check_debug_line_scalar(&source, body->declaration, &key, &line);
@@ -789,11 +907,19 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
             instance->call_line = instance->described ? call_line : 0;
         }
         const uint32_t start = rows->bodies[b];
-        const uint32_t row_count = check_debug_keep(rows->offsets + first, keys + first, lines + first, raw_count, start, kept_offsets + kept, kept_lines + kept,
-                                                    kept_keys + kept);
-        for (uint32_t r = kept; r < kept + row_count; r += 1)
+        const uint64_t part_first = first + (uint64_t)b * BUSTER_CHECK_DEBUG_SLACK;
+        const uint32_t row_count = parallel_lines ? kept_counts[b] :
+                                    check_debug_keep(rows->offsets + first, keys + first, lines + first, raw_count, start, kept_offsets + kept, kept_lines + kept,
+                                                        kept_keys + kept);
+        if (parallel_lines)
         {
-            kept_files[r] = check_debug_file(pp, kept_keys[r], files, &file_count, by_file, by_directive);
+            memmove(kept_offsets + kept, kept_offsets + part_first, (uint64_t)row_count * sizeof(uint32_t));
+            memcpy(kept_lines + kept, lines + part_first, (uint64_t)row_count * sizeof(uint32_t));
+        }
+        const uint32_t* row_keys = parallel_lines ? keys + part_first : kept_keys + kept;
+        for (uint32_t r = 0; r < row_count; r += 1)
+        {
+            kept_files[kept + r] = check_debug_file(pp, row_keys[r], files, &file_count, by_file, by_directive);
         }
         // The body's row: the first kept, or the second after the prologue's.
         uint32_t prologue_end = 0;
@@ -873,7 +999,7 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
             debug->attach.sections[section] = (String8){ .pointer = (char*)debug->output.sections[section].bytes, .length = debug->output.sections[section].size };
             debug->object.sections[section] = debug->attach.sections[section];
         }
-        valid = check_debug_values(debug, program, rows, parser, arena, scratch);
+        valid = check_debug_values(debug, program, rows, parser, arena, scratch, parallel);
     }
     if (!valid)
     {
@@ -882,4 +1008,24 @@ static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, co
     }
     arena_pop_to(scratch, temporary);
     return valid;
+}
+
+// Parallel scratch is optional: after all workers join, a refusal rolls the whole build back before the original
+// one-lane invocation decides whether the caller's arenas have room. Neither attempt publishes partial attachments.
+static bool check_debug_build_parallel(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                                       Arena* arena, Arena* scratch, const CheckDebugParallel* parallel)
+{
+    bool valid = check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, parallel);
+    if (!valid && parallel != NULL && parallel->lanes > 1)
+    {
+        valid = check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, NULL);
+    }
+    return valid;
+}
+
+// Standalone callers exercise the same producer without scheduling or partition joins.
+static bool check_debug_build(CheckDebug* debug, const CheckProgram* program, const CheckProgramRows* rows, const Parser* parser, Preprocessor* pp,
+                              Arena* arena, Arena* scratch)
+{
+    return check_debug_build_run(debug, program, rows, parser, pp, arena, scratch, NULL);
 }
