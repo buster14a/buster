@@ -559,6 +559,282 @@ static void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint
 // A function symbol's calls' marks at its first call (#3820): an external function the unit doesn't define may be one
 // of the library's builtins that are const or pure (`abs`, `isalpha`), whose discarded call the full pipeline warns of
 // as of an attributed one, or that don't return (`abort`, `exit`). The driver says (its feature query), once a symbol.
+static __attribute__((noinline, cold)) void tape_cc_format_record(TapeCC* cc, uint32_t sym, uint32_t mark);
+
+// The basic type a value's type is, past its const: TAPE_BASIC_COUNT where it isn't one (a pointer, a record, an enum).
+static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
+{
+    (void)cc;
+    const uint32_t bare = type & ~BUSTER_TAPE_TYPE_CONST;
+    return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
+}
+
+// Whether a data argument has a type a conversion of `want` takes, as clang's -Wformat asks (#3820). `want`: 'i' an
+// int (what promotes to one: a narrower integer, a _Bool, an enum), 'l' a long, 'L' a long long, 'd' a double (a float
+// promotes), 'D' a long double, 's' a pointer to a char of any signedness (an array of them), 'w' a pointer to a
+// wchar_t (int), 'p' any pointer, 'n' a pointer to `basic`.
+static bool tape_cc_format_takes(const TapeCC* cc, const TapeValue* v, uint32_t want, uint32_t basic)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    const uint32_t own = tape_cc_format_basic(cc, v->type);
+    bool takes = false;
+    if (want == 'i')
+    {
+        takes = (tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && !tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE)) || cls == TAPE_CLASS_BITFIELD;
+    }
+    else if (want == 'l' || want == 'L')
+    {
+        takes = want == 'l' ? own == TAPE_BASIC_LONG || own == TAPE_BASIC_ULONG : own == TAPE_BASIC_LLONG || own == TAPE_BASIC_ULLONG;
+    }
+    else if (want == 'd' || want == 'D')
+    {
+        takes = want == 'd' ? own == TAPE_BASIC_DOUBLE || own == TAPE_BASIC_FLOAT : own == TAPE_BASIC_LDOUBLE;
+    }
+    else
+    {
+        // A pointer's pointee, or an array's element.
+        uint32_t pointee = BUSTER_TAPE_T_UNSUPPORTED;
+        if ((v->type & BUSTER_TAPE_TYPE_DEPTH) != 0)
+        {
+            pointee = v->type - 1u;
+        }
+        else if (cls == TAPE_CLASS_ARRAY)
+        {
+            pointee = cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        }
+        const bool pointer = pointee != BUSTER_TAPE_T_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION;
+        const uint32_t pointee_basic = pointee != BUSTER_TAPE_T_UNSUPPORTED ? tape_cc_format_basic(cc, pointee) : TAPE_BASIC_COUNT;
+        if (want == 'p')
+        {
+            takes = pointer;
+        }
+        else if (want == 's')
+        {
+            takes = pointee_basic == TAPE_BASIC_CHAR || pointee_basic == TAPE_BASIC_SCHAR || pointee_basic == TAPE_BASIC_UCHAR;
+        }
+        else if (want == 'w')
+        {
+            takes = pointee_basic == TAPE_BASIC_INT;
+        }
+        else
+        {
+            takes = pointee_basic == basic;
+        }
+    }
+    return takes;
+}
+
+// A printf's or a scanf's call, `sym` the callee, `args` its `argc` arguments (#3820): the unit leaves where clang's
+// -Wformat family (on by default) would say something. A literal format's conversions are read against the data
+// arguments: a type the conversion doesn't take, too few or too many arguments, a conversion clang doesn't know, a
+// '\0' in the format, a '%c' of a _Bool. A format that isn't a literal is -Wformat-security's where no data argument
+// follows it. Positional arguments (`%1$d`) and scanf's sets are wider: the unit leaves.
+static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc)
+{
+    uint32_t mark = 0;
+    for (uint32_t i = 0; i < cc->format_count; i += 1)
+    {
+        mark = cc->format_syms[i] == sym ? cc->format_marks[i] : mark;
+    }
+    const uint32_t kind = mark & 255u;
+    const uint32_t index = (mark >> 8) & 255u;
+    const uint32_t first = (mark >> 16) & 255u;
+    const bool scan = kind == BUSTER_TAPE_FORMAT_SCANF || kind == BUSTER_TAPE_FORMAT_VSCANF;
+    const bool listed = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF;
+    const char* reason = NULL;
+    if (kind != 0 && index < argc)
+    {
+        const TapeValue* const format = args + index;
+        TapeCompiled* const compiled = cc->compiled;
+        const bool literal = format->kind == TAPE_VALUE_GLOBAL && format->sym == compiled->section_syms[TAPE_SECTION_STRINGS] &&
+                             (format->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, format->type) == TAPE_CLASS_ARRAY &&
+                             tape_cc_format_basic(cc, cc->types[format->type >> BUSTER_TAPE_TYPE_SHIFT].inner) == TAPE_BASIC_CHAR;
+        if (!literal)
+        {
+            reason = listed && argc == first ? "a format that isn't a string literal, without data arguments (-Wformat-security)" : NULL;
+        }
+        else
+        {
+            const uint8_t* const text = compiled->sections[TAPE_SECTION_STRINGS].bytes + format->disp;
+            const uint32_t length = cc->types[format->type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u;
+            uint32_t next = listed ? first : UINT32_MAX;
+            for (uint32_t i = 0; i < length && reason == NULL; i += 1)
+            {
+                if (text[i] == 0)
+                {
+                    reason = "a format with a '\\0' in its body (-Wformat)";
+                }
+                else if (text[i] == '%')
+                {
+                    i += 1;
+                    if (i < length && text[i] == '%')
+                    {
+                        continue;
+                    }
+                    uint32_t digits = i;
+                    while (digits < length && text[digits] >= '0' && text[digits] <= '9')
+                    {
+                        digits += 1;
+                    }
+                    const bool suppressed = scan && i < length && text[i] == '*';
+                    // Flags, the width and the precision (a '*' takes an int argument of its own).
+                    while (!scan && i < length && (text[i] == '-' || text[i] == '+' || text[i] == ' ' || text[i] == '#' || text[i] == '0'))
+                    {
+                        i += 1;
+                    }
+                    i += suppressed;
+                    for (uint32_t part = 0; part < 2u && reason == NULL; part += 1)
+                    {
+                        if (part == 1u && !(i < length && text[i] == '.' && !scan))
+                        {
+                            break;
+                        }
+                        i += part;
+                        if (i < length && text[i] == '*' && !scan)
+                        {
+                            i += 1;
+                            if (next != UINT32_MAX)
+                            {
+                                reason = next >= argc ? "a format with more conversions than data arguments (-Wformat-insufficient-args)"
+                                                      : (tape_cc_class(cc, args[next].type) == TAPE_CLASS_I32 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_I16 ||
+                                                         tape_cc_class(cc, args[next].type) == TAPE_CLASS_I8 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_U8 ||
+                                                         tape_cc_class(cc, args[next].type) == TAPE_CLASS_U16 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_BOOL)
+                                                            ? NULL
+                                                            : "a format's field width or precision of a type that isn't int (-Wformat)";
+                                next += 1;
+                            }
+                        }
+                        while (i < length && text[i] >= '0' && text[i] <= '9')
+                        {
+                            i += 1;
+                        }
+                    }
+                    if (reason != NULL)
+                    {
+                        break;
+                    }
+                    if (digits < length && text[digits] == '$')
+                    {
+                        reason = "a format with positional arguments, which the path doesn't read";
+                        break;
+                    }
+                    // The length modifier.
+                    uint32_t size = 0; // 0 none, 1 hh, 2 h, 3 l, 4 ll (q, L for an integer), 5 L, 6 j z t
+                    if (i < length && text[i] == 'h')
+                    {
+                        size = i + 1u < length && text[i + 1u] == 'h' ? 1u : 2u;
+                        i += size == 1u ? 2u : 1u;
+                    }
+                    else if (i < length && text[i] == 'l')
+                    {
+                        size = i + 1u < length && text[i + 1u] == 'l' ? 4u : 3u;
+                        i += size == 4u ? 2u : 1u;
+                    }
+                    else if (i < length && (text[i] == 'q' || text[i] == 'L'))
+                    {
+                        size = text[i] == 'q' ? 4u : 5u;
+                        i += 1;
+                    }
+                    else if (i < length && (text[i] == 'j' || text[i] == 'z' || text[i] == 't'))
+                    {
+                        size = 6;
+                        i += 1;
+                    }
+                    const uint8_t conversion = i < length ? text[i] : 0u;
+                    static const uint8_t integer_wants[7] = { 'i', 'i', 'i', 'l', 'L', 'L', 'l' };
+                    static const uint8_t pointee_basics[7] = { TAPE_BASIC_INT, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, TAPE_BASIC_LONG, TAPE_BASIC_LLONG, TAPE_BASIC_LLONG, TAPE_BASIC_LONG };
+                    uint32_t want = 0;
+                    uint32_t basic = TAPE_BASIC_COUNT;
+                    bool character = false;
+                    if (scan)
+                    {
+                        // scanf: every conversion takes a pointer, to what it reads.
+                        if (conversion == 'd' || conversion == 'i' || conversion == 'o' || conversion == 'u' || conversion == 'x' || conversion == 'X' || conversion == 'n')
+                        {
+                            static const uint8_t scan_basics[7] = { TAPE_BASIC_INT, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, TAPE_BASIC_LONG, TAPE_BASIC_LLONG, TAPE_BASIC_LLONG, TAPE_BASIC_LONG };
+                            want = 'n';
+                            basic = scan_basics[size];
+                        }
+                        else if ((conversion == 's' || conversion == 'c') && size == 0u)
+                        {
+                            want = 's';
+                        }
+                        else if ((conversion == 'f' || conversion == 'e' || conversion == 'g' || conversion == 'a' || conversion == 'E' || conversion == 'G' || conversion == 'F' || conversion == 'A') &&
+                                 (size == 0u || size == 3u || size == 5u))
+                        {
+                            want = 'n';
+                            basic = size == 0u ? TAPE_BASIC_FLOAT : (size == 3u ? TAPE_BASIC_DOUBLE : TAPE_BASIC_LDOUBLE);
+                        }
+                        else if (conversion == 'p' && size == 0u)
+                        {
+                            want = 'p';
+                        }
+                        else
+                        {
+                            reason = "a scanf's conversion the path doesn't read";
+                        }
+                    }
+                    else if (conversion == 'd' || conversion == 'i' || conversion == 'o' || conversion == 'u' || conversion == 'x' || conversion == 'X')
+                    {
+                        want = size == 5u ? 'L' : integer_wants[size];
+                    }
+                    else if (conversion == 'c' && (size == 0u || size == 3u))
+                    {
+                        want = 'i';
+                        character = size == 0u;
+                    }
+                    else if (conversion == 's' && (size == 0u || size == 3u))
+                    {
+                        want = size == 0u ? 's' : 'w';
+                    }
+                    else if (conversion == 'p' && size == 0u)
+                    {
+                        want = 'p';
+                    }
+                    else if (conversion == 'n' && size != 5u)
+                    {
+                        want = 'n';
+                        basic = pointee_basics[size];
+                    }
+                    else if ((conversion == 'f' || conversion == 'F' || conversion == 'e' || conversion == 'E' || conversion == 'g' || conversion == 'G' || conversion == 'a' ||
+                              conversion == 'A') && (size == 0u || size == 3u || size == 5u))
+                    {
+                        want = size == 5u ? 'D' : 'd';
+                    }
+                    else
+                    {
+                        reason = "a format's conversion clang doesn't take (-Wformat-invalid-specifier, -Wformat)";
+                    }
+                    if (reason == NULL && next != UINT32_MAX && !suppressed)
+                    {
+                        if (next >= argc)
+                        {
+                            reason = "a format with more conversions than data arguments (-Wformat-insufficient-args)";
+                        }
+                        else if (!tape_cc_format_takes(cc, args + next, want, basic) || (character && tape_cc_class(cc, args[next].type) == TAPE_CLASS_BOOL))
+                        {
+                            reason = "a format's conversion of a data argument of another type (-Wformat)";
+                        }
+                        next += 1;
+                    }
+                    if (scan && conversion == '[')
+                    {
+                        reason = "a scanf's set, which the path doesn't read";
+                    }
+                }
+            }
+            if (reason == NULL && next != UINT32_MAX && next < argc)
+            {
+                reason = "a format with more data arguments than conversions (-Wformat-extra-args)";
+            }
+        }
+    }
+    if (reason != NULL)
+    {
+        tape_cc_bail(cc, reason);
+    }
+}
+
 static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -571,6 +847,15 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
         const uint32_t marks = request->feature_query(request->feature_context, C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS,
                                                       (const uint8_t*)tape_ident_text(&cc->tape->idents, symbol->ident), tape_ident_length(&cc->tape->idents, symbol->ident));
         calls |= ((marks & BUSTER_C_DIRECT_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_DIRECT_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+        if ((marks & BUSTER_C_DIRECT_LIBRARY_FORMAT) != 0 && (calls & BUSTER_TAPE_CALL_FORMAT) == 0)
+        {
+            // A library printf or scanf: its format's index, and its data arguments after it unless a va_list's.
+            const uint32_t kind = (marks >> 4) & 15u;
+            const uint32_t index = (marks >> 8) & 255u;
+            const uint32_t first = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF ? index + 1u : 0xffu;
+            tape_cc_format_record(cc, sym, kind | (index << 8) | (first << 16));
+            calls |= BUSTER_TAPE_CALL_FORMAT;
+        }
     }
     compiled->sym_calls[sym] = (uint8_t)calls;
     return calls;
@@ -598,6 +883,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
+    if (__builtin_expect((calls & BUSTER_TAPE_CALL_FORMAT) != 0, 0))
+    {
+        tape_cc_format_check(cc, callee->sym, args, argc);
+    }
     tape_cc_dead_check(cc);
     if (cc->vtop->kind == TAPE_VALUE_FLAGS)
     {

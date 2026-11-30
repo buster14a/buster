@@ -516,6 +516,8 @@ struct TapeAttributes
     uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for), and
                                // BUSTER_TAPE_MODE_*
     uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names)
+    uint32_t format;           // 0, or a format attribute's kind | its string's index << 8 | first data argument's << 16
+                               // (0xff: none), the indices from 0 (#3820)
 };
 
 typedef enum TapeAttributeAction
@@ -536,6 +538,7 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_ALIAS,
     TAPE_ATTRIBUTE_PURE,
     TAPE_ATTRIBUTE_MUST_USE,
+    TAPE_ATTRIBUTE_FORMAT,
     TAPE_ATTRIBUTE_TARGET
 } TapeAttributeAction;
 
@@ -564,7 +567,7 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "const", TAPE_ATTRIBUTE_PURE },
     { "pure", TAPE_ATTRIBUTE_PURE },
     { "malloc", TAPE_ATTRIBUTE_IGNORE },
-    { "format", TAPE_ATTRIBUTE_IGNORE },
+    { "format", TAPE_ATTRIBUTE_FORMAT },
     { "format_arg", TAPE_ATTRIBUTE_IGNORE },
     { "warn_unused_result", TAPE_ATTRIBUTE_MUST_USE },
     { "deprecated", TAPE_ATTRIBUTE_IGNORE },
@@ -713,6 +716,44 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
     }
 }
 
+// The format kinds a call's format is checked by (#3820): a printf's, a vprintf's (its arguments a va_list), a scanf's
+// and a vscanf's.
+#define BUSTER_TAPE_FORMAT_PRINTF 1u
+#define BUSTER_TAPE_FORMAT_VPRINTF 2u
+#define BUSTER_TAPE_FORMAT_SCANF 3u
+#define BUSTER_TAPE_FORMAT_VSCANF 4u
+
+// format(archetype, string index, first data argument), at its open parenthesis when `arguments`: a printf's or a
+// scanf's is kept (#3820); another archetype's (strftime, strfmon) isn't checked.
+static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    if (!arguments || tape_cc_peek(cc, 1) != TAPE_IDENT)
+    {
+        tape_cc_bail(cc, "a format attribute the path doesn't read");
+    }
+    else
+    {
+        cc->pos += 1;
+        const char* const text = tape_ident_text(&cc->tape->idents, cc->data[cc->pos]);
+        const uint32_t length = tape_ident_length(&cc->tape->idents, cc->data[cc->pos]);
+        const uint32_t trimmed = length >= 4u && text[0] == '_' && text[1] == '_' && text[length - 1u] == '_' && text[length - 2u] == '_' ? length - 4u : length;
+        const char* const word = trimmed != length ? text + 2 : text;
+        const bool printf = (trimmed == 6u && memcmp(word, "printf", 6) == 0) || (trimmed == 10u && memcmp(word, "gnu_printf", 10) == 0);
+        const bool scanf = (trimmed == 5u && memcmp(word, "scanf", 5) == 0) || (trimmed == 9u && memcmp(word, "gnu_scanf", 9) == 0);
+        cc->pos += 1;
+        tape_cc_expect(cc, TAPE_COMMA, "expected , in a format attribute");
+        const int64_t index = tape_cc_const_int_value(cc);
+        tape_cc_expect(cc, TAPE_COMMA, "expected , in a format attribute");
+        const int64_t first = tape_cc_const_int_value(cc);
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a format attribute");
+        if ((printf || scanf) && index >= 1 && index <= 64 && first >= 0 && first <= 64 && (first == 0 || first > index))
+        {
+            const uint32_t kind = printf ? (first == 0 ? BUSTER_TAPE_FORMAT_VPRINTF : BUSTER_TAPE_FORMAT_PRINTF) : (first == 0 ? BUSTER_TAPE_FORMAT_VSCANF : BUSTER_TAPE_FORMAT_SCANF);
+            attributes->format = kind | ((uint32_t)(index - 1) << 8) | ((first == 0 ? 0xffu : (uint32_t)(first - 1)) << 16);
+        }
+    }
+}
+
 // Zero or more `__attribute__((...))` lists and asm labels at the current token.
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
 {
@@ -828,6 +869,10 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             {
                                 attributes->aligned = 16;
                             }
+                        }
+                        else if (action == TAPE_ATTRIBUTE_FORMAT)
+                        {
+                            tape_cc_attribute_format(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE)
                         {

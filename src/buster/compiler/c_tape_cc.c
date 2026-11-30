@@ -923,6 +923,28 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
 // ---------------------------------------------------------------------------------------------------------------------
 // Declarations.
 
+// A function whose calls' formats are checked (#3820): its mark kept, the latest declaration's (a call checks by what
+// it sees). Past the table's room a function goes unchecked, which the unit's leaving covers.
+static __attribute__((noinline, cold)) void tape_cc_format_record(TapeCC* cc, uint32_t sym, uint32_t mark)
+{
+    uint32_t at = cc->format_count;
+    for (uint32_t i = 0; i < cc->format_count; i += 1)
+    {
+        at = cc->format_syms[i] == sym ? i : at;
+    }
+    if (at < 64u)
+    {
+        cc->format_syms[at] = sym;
+        cc->format_marks[at] = mark;
+        cc->format_count += at == cc->format_count;
+        cc->compiled->sym_calls[sym] |= BUSTER_TAPE_CALL_FORMAT;
+    }
+    else
+    {
+        tape_cc_bail(cc, "more formatted functions than the path keeps");
+    }
+}
+
 // The object symbol of a name with linkage, made at its first declaration.
 static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
@@ -956,6 +978,10 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         }
     }
     TapeObjSym* const symbol = compiled->syms + sym;
+    if (__builtin_expect((attributes->format | spec->attributes.format) != 0, 0) && is_function && sym != 0)
+    {
+        tape_cc_format_record(cc, sym, attributes->format != 0 ? attributes->format : spec->attributes.format);
+    }
     if (is_function && (flags & (BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE)) != 0 && sym != 0)
     {
         // What the function's calls are to the full pipeline's checks (#3820), from any of its declarations.
