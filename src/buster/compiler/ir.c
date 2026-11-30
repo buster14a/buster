@@ -3004,68 +3004,141 @@ static uint32_t ir_successor(const IrFunction* f, uint32_t i, uint32_t edge)
     return result;
 }
 
+// An array the caller overwrites whole: ir_allocate's, without its zeroing.
+static void* ir_allocate_written(Arena* arena, uint64_t count, uint64_t bytes, bool* ok)
+{
+    void* result = 0;
+    if (*ok && count != 0)
+    {
+        result = arena_push_array(arena, count, bytes, 64);
+        *ok = result != 0;
+    }
+    return result;
+}
+
+// 16 blocks' terminators from `first`: a branch's target, a conditional branch's two (its second where it differs from
+// its first), and the lanes whose successors are a switch's or an indirect branch's list, which the caller takes one
+// at a time (ir_successor).
+typedef struct IrBlockExits IrBlockExits;
+struct IrBlockExits
+{
+    __m512i first_target;
+    __m512i second_target;
+    __mmask16 first;
+    __mmask16 second;
+    __mmask16 listed;
+};
+
+static IrBlockExits ir_block_exits(const IrFunction* f, uint32_t first, uint32_t count)
+{
+    const __mmask16 active = (__mmask16)((1u << count) - 1u);
+    const __m512i terminators = _mm512_sub_epi32(_mm512_maskz_loadu_epi32(active, f->block_offsets + first + 1), _mm512_set1_epi32(1));
+    // The terminators' operations, a load each: a gather of their bytes would read past the column's end.
+    uint8_t operations[BUSTER_IR_VECTOR_COUNT] = { 0 };
+    for (uint32_t lane = 0; lane < count; lane += 1)
+    {
+        operations[lane] = f->op[f->block_offsets[first + lane + 1] - 1];
+    }
+    const __m512i op = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(active, operations));
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i a = _mm512_mask_i32gather_epi32(zero, active, terminators, f->a, 4);
+    const __m512i b = _mm512_mask_i32gather_epi32(zero, active, terminators, f->b, 4);
+    const __m512i c = _mm512_mask_i32gather_epi32(zero, active, terminators, f->c, 4);
+    const __mmask16 branch = active & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_BR));
+    const __mmask16 conditional = active & _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_CBR));
+    const IrBlockExits exits = {
+        .first_target = _mm512_mask_mov_epi32(b, branch, a),
+        .second_target = c,
+        .first = branch | conditional,
+        .second = conditional & _mm512_cmpneq_epi32_mask(b, c),
+        .listed = active & (_mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_SWITCH)) | _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(IR_BR_INDIRECT))),
+    };
+    return exits;
+}
+
+// A listed terminator's distinct successors, in its list's order, through `seen` (a block's own mark): their count,
+// and with `targets` each one written there.
+static uint32_t ir_block_listed(const IrFunction* f, uint32_t block, uint32_t* seen, uint32_t* targets)
+{
+    const uint32_t last = f->block_offsets[block + 1] - 1;
+    const uint32_t count = ir_successor_count(f, last);
+    uint32_t distinct = 0;
+    for (uint32_t e = 0; e < count; e += 1)
+    {
+        const uint32_t target = ir_successor(f, last, e);
+        if (seen[target] != block)
+        {
+            seen[target] = block;
+            if (targets != 0)
+            {
+                targets[distinct] = target;
+            }
+            distinct += 1;
+        }
+    }
+    return distinct;
+}
+
 // Internal version also permits arena==scratch for the verifier, which discards the entire graph at its end.
 // Public callers use disjoint arenas; their graph excludes the marks/cursors and survives scratch restoration.
+// Rows must have passed (ir_check_rows): every target is a block. Blocks go 16 at a time (ir_block_exits), and each
+// batch's successors are one compressed store of its first and second targets, interleaved, unless a switch or an
+// indirect branch ends one of its blocks. Predecessors are each target's sources in block order: a count, a sum and a
+// placement, one edge at a time; each row's block is a running sum of marks. The scalar builder before them looped over
+// each block's rows and successors and mispredicted their exits at most blocks: it took sqlite3.c's --tier1 compile
+// 1.2% of its cycles on the 9700X, about seven graphs a function (#1379).
 static __attribute__((noinline, aligned(64))) IrError ir_cfg_validated(const IrFunction* f, Arena* arena, Arena* scratch, IrCfg* result)
 {
     const uint64_t mark = arena->length;
     const uint64_t temporary = scratch->length;
     bool ok = true;
     IrError error = IR_OK;
+    const uint32_t blocks = f->block_count;
     IrCfg cfg = {
-        .block_count = f->block_count,
+        .block_count = blocks,
     };
-    cfg.successor_offsets = ir_allocate(arena, (uint64_t)f->block_count + 1, 4, &ok);
-    cfg.predecessor_offsets = ir_allocate(arena, (uint64_t)f->block_count + 1, 4, &ok);
+    cfg.successor_offsets = ir_allocate(arena, (uint64_t)blocks + 1, 4, &ok);
+    cfg.predecessor_offsets = ir_allocate(arena, (uint64_t)blocks + 1, 4, &ok);
     cfg.instruction_blocks = ir_allocate(arena, f->instruction_count, 4, &ok);
-    uint32_t* seen = ir_allocate(scratch, f->block_count, 4, &ok);
-    uint32_t* cursor = ir_allocate(scratch, f->block_count, 4, &ok);
+    uint32_t* seen = ir_allocate_written(scratch, blocks, 4, &ok);
+    // Each batch's exits, from the count to the placement.
+    IrBlockExits* exits = ir_allocate_written(scratch, ((uint64_t)blocks + BUSTER_IR_VECTOR_COUNT - 1) / BUSTER_IR_VECTOR_COUNT, sizeof(IrBlockExits), &ok);
     if (!ok)
     {
         error = IR_ERROR_MEMORY;
     }
-    if (error == IR_OK && f->block_count != 0)
+    if (error == IR_OK && blocks != 0)
     {
-        memset(seen, 0xff, (uint64_t)f->block_count * 4);
+        memset(seen, 0xff, (uint64_t)blocks * 4);
     }
+    // Each block's successor count, and their running sum into successor_offsets.
     uint64_t edges = 0;
-    for (uint32_t block = 0; error == IR_OK && block < f->block_count; block += 1)
+    for (uint32_t first = 0; error == IR_OK && first < blocks; first += BUSTER_IR_VECTOR_COUNT)
     {
-        const uint32_t first = f->block_offsets[block];
-        const uint32_t end = f->block_offsets[block + 1];
-        const __m512i ids = _mm512_set1_epi32((int)block);
-        uint32_t i = first;
-        while (end - i >= BUSTER_IR_VECTOR_COUNT)
+        const uint32_t count = blocks - first < BUSTER_IR_VECTOR_COUNT ? blocks - first : BUSTER_IR_VECTOR_COUNT;
+        const IrBlockExits batch = ir_block_exits(f, first, count);
+        exits[first / BUSTER_IR_VECTOR_COUNT] = batch;
+        uint32_t counts[BUSTER_IR_VECTOR_COUNT];
+        _mm512_storeu_si512(counts, _mm512_add_epi32(_mm512_maskz_mov_epi32(batch.first, _mm512_set1_epi32(1)), _mm512_maskz_mov_epi32(batch.second, _mm512_set1_epi32(1))));
+        for (uint32_t listed = batch.listed; listed != 0; listed &= listed - 1)
         {
-            _mm512_storeu_si512(cfg.instruction_blocks + i, ids);
-            i += BUSTER_IR_VECTOR_COUNT;
+            const uint32_t lane = (uint32_t)__builtin_ctz(listed);
+            counts[lane] = ir_block_listed(f, first + lane, seen, 0);
         }
-        if (i != end)
+        for (uint32_t lane = 0; lane < count; lane += 1)
         {
-            _mm512_mask_storeu_epi32(cfg.instruction_blocks + i, (__mmask16)((1u << (end - i)) - 1), ids);
+            edges += counts[lane];
+            cfg.successor_offsets[first + lane + 1] = (uint32_t)edges;
         }
-        const uint32_t count = ir_successor_count(f, end - 1);
-        for (uint32_t e = 0; e < count; e += 1)
-        {
-            const uint32_t target = ir_successor(f, end - 1, e);
-            if (seen[target] != block)
-            {
-                seen[target] = block;
-                cfg.successor_offsets[block + 1] += 1;
-                cfg.predecessor_offsets[target + 1] += 1;
-                edges += 1;
-            }
-        }
-        if (edges > UINT32_MAX)
-        {
-            error = IR_ERROR_LIMIT;
-        }
+        error = edges > UINT32_MAX ? IR_ERROR_LIMIT : IR_OK;
     }
+    uint32_t* sources = 0;
     if (error == IR_OK)
     {
         cfg.edge_count = (uint32_t)edges;
-        cfg.successors = ir_allocate(arena, edges, 4, &ok);
-        cfg.predecessors = ir_allocate(arena, edges, 4, &ok);
+        cfg.successors = ir_allocate_written(arena, edges, 4, &ok);
+        cfg.predecessors = ir_allocate_written(arena, edges, 4, &ok);
+        sources = ir_allocate_written(scratch, edges, 4, &ok);
         if (!ok)
         {
             error = IR_ERROR_MEMORY;
@@ -3073,30 +3146,103 @@ static __attribute__((noinline, aligned(64))) IrError ir_cfg_validated(const IrF
     }
     if (error == IR_OK)
     {
-        for (uint32_t b = 0; b < f->block_count; b += 1)
+        // Each batch's targets and their sources, in block and then terminator order.
+        const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        const __m512i low_pairs = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+        const __m512i high_pairs = _mm512_setr_epi32(8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31);
+        if (blocks != 0)
         {
-            cfg.successor_offsets[b + 1] += cfg.successor_offsets[b];
-            cfg.predecessor_offsets[b + 1] += cfg.predecessor_offsets[b];
-            cursor[b] = cfg.predecessor_offsets[b];
-            seen[b] = BUSTER_IR_NONE;
+            memset(seen, 0xff, (uint64_t)blocks * 4);
         }
-        for (uint32_t b = 0; b < f->block_count; b += 1)
+        for (uint32_t first = 0; first < blocks; first += BUSTER_IR_VECTOR_COUNT)
         {
-            const uint32_t last = f->block_offsets[b + 1] - 1;
-            const uint32_t count = ir_successor_count(f, last);
-            uint32_t place = cfg.successor_offsets[b];
-            for (uint32_t e = 0; e < count; e += 1)
+            const uint32_t count = blocks - first < BUSTER_IR_VECTOR_COUNT ? blocks - first : BUSTER_IR_VECTOR_COUNT;
+            const IrBlockExits batch = exits[first / BUSTER_IR_VECTOR_COUNT];
+            uint32_t place = cfg.successor_offsets[first];
+            if (batch.listed == 0)
             {
-                const uint32_t target = ir_successor(f, last, e);
-                if (seen[target] != b)
+                const __m512i block = _mm512_add_epi32(_mm512_set1_epi32((int)first), lanes);
+                const uint32_t pairs = _pdep_u32(batch.first, 0x55555555u) | _pdep_u32(batch.second, 0xaaaaaaaau);
+                const __mmask16 low = (__mmask16)pairs;
+                const __mmask16 high = (__mmask16)(pairs >> 16);
+                const uint32_t low_count = (uint32_t)__builtin_popcount(low);
+                _mm512_mask_compressstoreu_epi32(cfg.successors + place, low, _mm512_permutex2var_epi32(batch.first_target, low_pairs, batch.second_target));
+                _mm512_mask_compressstoreu_epi32(sources + place, low, _mm512_permutex2var_epi32(block, low_pairs, block));
+                _mm512_mask_compressstoreu_epi32(cfg.successors + place + low_count, high, _mm512_permutex2var_epi32(batch.first_target, high_pairs, batch.second_target));
+                _mm512_mask_compressstoreu_epi32(sources + place + low_count, high, _mm512_permutex2var_epi32(block, high_pairs, block));
+            }
+            else
+            {
+                uint32_t first_targets[BUSTER_IR_VECTOR_COUNT];
+                uint32_t second_targets[BUSTER_IR_VECTOR_COUNT];
+                _mm512_storeu_si512(first_targets, batch.first_target);
+                _mm512_storeu_si512(second_targets, batch.second_target);
+                for (uint32_t lane = 0; lane < count; lane += 1)
                 {
-                    seen[target] = b;
-                    cfg.successors[place] = target;
-                    place += 1;
-                    cfg.predecessors[cursor[target]] = b;
-                    cursor[target] += 1;
+                    const uint32_t block = first + lane;
+                    const uint32_t bit = 1u << lane;
+                    uint32_t taken = 0;
+                    if ((batch.listed & bit) != 0)
+                    {
+                        taken = ir_block_listed(f, block, seen, cfg.successors + place);
+                    }
+                    if ((batch.first & bit) != 0)
+                    {
+                        cfg.successors[place] = first_targets[lane];
+                        taken = 1;
+                    }
+                    if ((batch.second & bit) != 0)
+                    {
+                        cfg.successors[place + 1] = second_targets[lane];
+                        taken = 2;
+                    }
+                    for (uint32_t k = 0; k < taken; k += 1)
+                    {
+                        sources[place + k] = block;
+                    }
+                    place += taken;
                 }
             }
+        }
+        // Each target's predecessors: their count, their running sum, and each edge's source at its target's cursor.
+        for (uint32_t edge = 0; edge < edges; edge += 1)
+        {
+            cfg.predecessor_offsets[cfg.successors[edge] + 1] += 1;
+        }
+        uint32_t* cursor = seen;
+        uint32_t total = 0;
+        for (uint32_t b = 0; b < blocks; b += 1)
+        {
+            cursor[b] = total;
+            total += cfg.predecessor_offsets[b + 1];
+            cfg.predecessor_offsets[b + 1] = total;
+        }
+        for (uint32_t edge = 0; edge < edges; edge += 1)
+        {
+            const uint32_t target = cfg.successors[edge];
+            cfg.predecessors[cursor[target]] = sources[edge];
+            cursor[target] += 1;
+        }
+        // Each row's block: a mark at each later block's first row, and their running sum, 16 rows a step, whose
+        // carry is the one dependency between steps (a search from each step's first block chained them, #1379).
+        for (uint32_t b = 1; b < blocks; b += 1)
+        {
+            cfg.instruction_blocks[f->block_offsets[b]] = 1;
+        }
+        const __m512i zero = _mm512_setzero_si512();
+        __m512i carry = zero;
+        for (uint32_t first = 0; first < f->instruction_count; first += BUSTER_IR_VECTOR_COUNT)
+        {
+            const uint32_t count = f->instruction_count - first < BUSTER_IR_VECTOR_COUNT ? f->instruction_count - first : BUSTER_IR_VECTOR_COUNT;
+            const __mmask16 rows = (__mmask16)((1u << count) - 1u);
+            __m512i sum = _mm512_maskz_loadu_epi32(rows, cfg.instruction_blocks + first);
+            sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 15));
+            sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 14));
+            sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 12));
+            sum = _mm512_add_epi32(sum, _mm512_alignr_epi32(sum, zero, 8));
+            sum = _mm512_add_epi32(sum, carry);
+            _mm512_mask_storeu_epi32(cfg.instruction_blocks + first, rows, sum);
+            carry = _mm512_permutexvar_epi32(_mm512_set1_epi32(BUSTER_IR_VECTOR_COUNT - 1), sum);
         }
         cfg.arena_bytes = arena->length - mark;
         *result = cfg;
