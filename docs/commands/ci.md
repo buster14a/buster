@@ -1044,3 +1044,41 @@ preparation or capture reports incomplete coverage. Ordinary PRs and the merge
 queue use their existing correctness checks. The nightly ledger continues to
 record which jobs ran. Baseline promotion uses the explicit two-reference
 decision in the [paired reader guide](../performance/readers.md#input-identity-and-baseline-promotion).
+
+## Generated-program quality portfolio (#2039)
+
+The same selected `tier1_programs` and `helpers` groups also request
+`generated-programs-v1` when an admitted comparison has a pinned base. Its
+`PROGRAM_QUALITY_BASE` is independent of the checker selection; the existing
+build barrier prepares the base without adding checker placements to a
+program-only comparison. Snapshot and explicit full comparisons use the
+seven-case nightly profile; selected backlog comparisons use the five-case
+targeted profile. The existing Lua, SQLite, vector-row and helper measurement
+steps run unchanged before it.
+
+`tools/ci/program-quality.sh capture` fetches the exact reviewed C producer,
+uses the prepared binaries and fixed inputs, and writes a new attempt. The
+producer checks every executable against an independent oracle before timing,
+retains objects and actual matched link orders, and bounds the complete
+attempt. The hosted coverage job runs the first-party `programs` reader, which
+uses the existing paired runtime verdicts and reports code size and quality
+separately. Missing, unsupported, incompatible and partial cases stay explicit;
+one layout cannot establish a layout-robust result.
+
+The artifacts are `program-quality-ATTEMPT` and
+`program-quality-verdict-ATTEMPT`. The summary gives the exact portfolio,
+profile, case coverage and independent-layout counts. These reports are
+informational and add no required hardware check or automatic PR admission.
+The hosted reader and producer fixtures run with the performance-reader
+qualification on standard GitHub runners.
+
+The configured 120-second targeted and 600-second standalone nightly ceilings
+have **no measured Zen 5 completion calibration yet**. CI initially caps both
+profiles at 120 seconds, reducing that further for available step/job headroom
+while retaining each profile's inventory and rounds. Preparation and upload
+are bounded too, and the unchanged job deadline remains authoritative;
+exhausted budgets produce incomplete coverage. The
+[portfolio guide](../performance/program-quality.md) defines the cases,
+identities, layout verification, synthetic forced-helper degradation, reports
+and CLI interfaces for requested measurements (#1432) and bounded blocks
+(#2036).

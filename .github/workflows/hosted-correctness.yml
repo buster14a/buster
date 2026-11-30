@@ -443,6 +443,20 @@ jobs:
         if: inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n1'
         run: bash tests/ci/vector-seeds.sh
 
+      - name: Check out the generated-program capture fixtures
+        if: inputs.performance != 'false' && env.BUSTER_SHARD == '1'
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          repository: buster14a/buster-performance
+          ref: da13d5efb62f05bd1540b4451a1d6b382bdee5fc # Exact reviewed #2039 capture and fixtures.
+          path: build/program-quality-evidence
+          sparse-checkout: docs/measurements/generated-programs-2039-2026-11-30
+          persist-credentials: false
+
+      - name: Test generated-program capture failure and layout handling
+        if: inputs.performance != 'false' && env.BUSTER_SHARD == '1'
+        run: bash tools/ci/program-quality.sh fixtures build/program-quality-evidence
+
       - name: Check out reviewed first-party performance fixtures and acceptance harnesses
         # With the qualification below, on the daily and dispatched runs and on pull requests that change the readers
         # (tools/performance, docs/performance, web/perf) or this workflow, which holds this pin and these steps: about
@@ -470,6 +484,7 @@ jobs:
           bash tools/performance/build.sh
           build/performance/bmf --self-test
           build/performance/paired --self-test
+          build/performance/programs --self-test
           clang -std=c17 -D_GNU_SOURCE -O2 -g -Wall -Wextra -Werror \
             -I tools/performance "$reader_harness/validate.c" -o build/performance/test-first-party
           build/performance/test-first-party "$reader_fixture" "$reader_root" \

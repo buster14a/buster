@@ -114,6 +114,14 @@ It consumes a frozen sampling plan and a v1 benchmark manifest. The plan for
 the nightly and requested SQLite checker comparison is
 [`checker-sqlite.json`](../../tools/performance/plans/checker-sqlite.json).
 
+The same build also provides `programs report`, which applies this runtime
+reader to the [generated-program portfolio](program-quality.md). Its additional
+checks bind each executable to its independent semantic oracle, retained
+objects and verified relative layouts. Compile latency, deterministic generated
+code size, helper calls and diagnostic frame/spill counts stay separate from
+runtime uncertainty; incomplete or incompatible coverage cannot qualify a
+portfolio. `build/performance/programs --self-test` exercises that contract.
+
 ```sh
 build/performance/paired --self-test
 build/performance/paired report PLAN.json manifest.bmf.json > verdict.json

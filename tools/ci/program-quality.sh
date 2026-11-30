@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Git/toolchain/artifact glue for #2039. The external C producer owns execution,
+# semantic checks and deadlines; the first-party reader owns the verdict.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+cd -- "$root"
+performance_commit=da13d5efb62f05bd1540b4451a1d6b382bdee5fc
+performance_directory=docs/measurements/generated-programs-2039-2026-11-30
+plan=tools/performance/plans/program-quality-v1.json
+action=${1:-capture}
+
+compile_capture()
+{
+    local evidence=$1 destination=$2
+    test "$(git -C "$evidence" rev-parse HEAD)" = "$performance_commit"
+    timeout --kill-after=5s 30s "${CC:-clang}" -std=c17 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror \
+        -I "$root/tools/performance" -I "$root/src/buster/compiler" \
+        "$evidence/$performance_directory/capture.c" -lm -o "$destination"
+}
+
+case "$action" in
+    fixtures)
+        # The hosted workflow checks out this exact pin, separately from its
+        # prepared offline corpus. No fetch or target-machine timing occurs.
+        test "$#" -eq 2
+        destination="${RUNNER_TEMP:?}/program-quality-capture-fixtures"
+        compile_capture "$2" "$destination"
+        "$destination" --self-test
+        ;;
+    capture)
+        test "$#" -le 1
+        : "${RUNNER_TEMP:?}" "${PROGRAM_QUALITY_BASE:?}" "${GITHUB_SHA:?}" "${BUSTER_BENCHMARK_BUILDS:?}"
+        unset CPATH C_INCLUDE_PATH
+        profile=${PROGRAM_QUALITY_PROFILE:-targeted}
+        case "$profile" in targeted|nightly) ;; *) echo 'program-quality: unknown profile' >&2; exit 2 ;; esac
+        [[ "$PROGRAM_QUALITY_BASE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+        step_started=$SECONDS
+        job_started=${PROGRAM_QUALITY_JOB_STARTED_AT:-0}
+        job_limit=${PROGRAM_QUALITY_JOB_LIMIT_SECONDS:-0}
+        [[ "$job_started" =~ ^[0-9]{1,10}$ && "$job_limit" =~ ^[0-9]{1,4}$ ]]
+        test "$job_limit" -le 3600
+        capture_budget()
+        {
+            local budget=120000 remaining
+            # The step is capped at three minutes, including preparation. Keep
+            # fifteen seconds after the producer deadline for sealing. The job
+            # reserves another ninety seconds for upload and worktree cleanup.
+            remaining=$(( (180 - SECONDS + step_started - 15) * 1000 ))
+            if [ "$remaining" -lt "$budget" ]; then budget=$remaining; fi
+            if [ "$job_limit" -gt 0 ]; then
+                remaining=$(( (job_started + job_limit - $(date +%s) - 90) * 1000 ))
+                if [ "$remaining" -lt "$budget" ]; then budget=$remaining; fi
+            fi
+            printf '%s\n' "$budget"
+        }
+        output="$RUNNER_TEMP/program-quality"
+        # Refuse stale evidence from a retry in the same directory.
+        mkdir "$output"
+        cp "$plan" "$output/program-quality-v1.json"
+        jq -n --arg base "$PROGRAM_QUALITY_BASE" --arg candidate "$GITHUB_SHA" --arg profile "$profile" \
+            --arg pin "$performance_commit" \
+            '{portfolio:"generated-programs-v1",base:$base,candidate:$candidate,profile:$profile,harness_revision:$pin,capture_ceiling_ms:120000,status:"preparing"}' \
+            > "$output/request.json"
+        failure_reason='Compiler identity or preparation did not complete.'
+        finish()
+        {
+            local result=$?
+            trap - EXIT
+            jq --argjson code "$result" --arg reason "$failure_reason" \
+                '.exit_status=$code | .status=(if $code == 0 then "finished" else "incomplete" end) |
+                 .reason=(if $code == 0 then "Capture finished; consult its declared case coverage." else $reason end)' \
+                "$output/request.json" > "$output/request.tmp"
+            mv "$output/request.tmp" "$output/request.json"
+            exit "$result"
+        }
+        trap finish EXIT
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        test "$(git -C "$BUSTER_BENCHMARK_BUILDS/base" rev-parse HEAD)" = "$PROGRAM_QUALITY_BASE"
+        base="$BUSTER_BENCHMARK_BUILDS/base/build/compiler"
+        candidate="$root/build/compiler"
+        test -x "$base" && test -x "$candidate"
+        base_config=$(bash tools/ci/build-benchmarks.sh config-id "$PROGRAM_QUALITY_BASE")
+        head_config=$(bash tools/ci/build-benchmarks.sh config-id "$GITHUB_SHA")
+        jq --arg base "$base_config" --arg head "$head_config" \
+            '.compiler_build_config={main:$base,head:$head}' "$output/request.json" > "$output/request.tmp"
+        mv "$output/request.tmp" "$output/request.json"
+        if [ "$base_config" != "$head_config" ]; then
+            failure_reason='The compiler build recipes are incompatible.'
+            echo 'program-quality: incompatible compiler build recipes' >&2
+            exit 1
+        fi
+        if [ "$(capture_budget)" -le 60000 ]; then
+            failure_reason='Insufficient remaining job/step budget for preparation, capture and evidence retention.'
+            echo 'program-quality: insufficient job/step time for preparation, capture and evidence retention' >&2
+            exit 1
+        fi
+        evidence="$root/build/program-quality-evidence"
+        failure_reason='The reviewed capture harness could not be fetched within its preparation budget.'
+        timeout --kill-after=5s 30s bash tools/ci/fetch-performance.sh "$performance_commit" "$performance_directory" "$evidence" \
+            > "$output/preparation.log" 2>&1
+        capture="$RUNNER_TEMP/program-quality-capture"
+        failure_reason='The reviewed capture harness could not be built within its preparation budget.'
+        compile_capture "$evidence" "$capture" >> "$output/preparation.log" 2>&1
+        budget=$(capture_budget)
+        failure_reason='No capture time remains before evidence retention.'
+        test "$budget" -gt 0 || { echo 'program-quality: no capture time remains before evidence retention' >&2; exit 1; }
+        jq --argjson budget "$budget" '.capture_budget_ms=$budget' "$output/request.json" > "$output/request.tmp"
+        mv "$output/request.tmp" "$output/request.json"
+        arguments=(--plan "$root/$plan" --profile "$profile" --budget-ms "$budget" --base "$base" --candidate "$candidate"
+            --base-revision "$PROGRAM_QUALITY_BASE" --candidate-revision "$GITHUB_SHA" --clang "$(command -v clang)"
+            --src "$root" --output "$output/capture")
+        if [ "$profile" = nightly ]; then
+            # Existing nightly measurements prepare and verify these exact
+            # inputs first. Missing preparation remains explicit in the C
+            # producer's coverage; it cannot turn into a smaller portfolio.
+            arguments+=(--sqlite "${BUSTER_CORPUS:?}/sqlite" --speedtest "$RUNNER_TEMP/tier1-programs"
+                --lua "$RUNNER_TEMP/tier1-programs/lua-5.4.8/src"
+                --scripts "$root/build/tier1-programs-evidence/docs/measurements/tier1-reciprocal-141-2026-11-01/9700x/lua")
+        fi
+        if command -v tcc > /dev/null; then arguments+=(--tcc "$(command -v tcc)"); fi
+        # The existing host lock covers the step. The producer's deadline is
+        # within the unchanged job deadline; repeated rounds add no layouts.
+        cpu=$(awk '/^Cpus_allowed_list:/ { split($2, cpus, /[,-]/); print cpus[1] }' /proc/self/status)
+        failure_reason='The bounded capture did not complete; consult its retained log and sealed case coverage.'
+        taskset -c "$cpu" "$capture" "${arguments[@]}" > "$output/capture.log" 2>&1
+        ;;
+    report)
+        test "$#" -eq 1
+        : "${RUNNER_TEMP:?}" "${GITHUB_SHA:?}"
+        profile=${PROGRAM_QUALITY_PROFILE:-targeted}
+        case "$profile" in targeted|nightly) ;; *) echo 'program-quality: unknown profile' >&2; exit 2 ;; esac
+        output="$RUNNER_TEMP/program-quality"
+        report="$RUNNER_TEMP/program-quality-verdict.json"
+        : > "$report"
+        result=0
+        if [ -f "$output/capture/manifest.bmf.json" ] && \
+            jq -e --arg base "${PROGRAM_QUALITY_BASE:-}" --arg head "$GITHUB_SHA" --arg profile "$profile" \
+                '.base == $base and .candidate == $head and .profile == $profile' "$output/request.json" > /dev/null; then
+            if timeout --kill-after=5s 45s cc -std=c17 -D_GNU_SOURCE -O2 tools/performance/programs.c -lm -o "$RUNNER_TEMP/programs"; then
+                "$RUNNER_TEMP/programs" report "$plan" "$output/capture/manifest.bmf.json" > "$report" || result=$?
+            else
+                result=$?
+            fi
+            # The immutable request receipt is not evidence that the captured
+            # portfolio actually used that request. Check the reader's verified
+            # identities too, preserving the unrelated report as unqualified.
+            if ! jq -e --arg base "${PROGRAM_QUALITY_BASE:-}" --arg head "$GITHUB_SHA" --arg profile "$profile" \
+                '.base == $base and .candidate == $head and .profile == $profile' "$report" > /dev/null; then
+                result=1
+                if jq --arg base "${PROGRAM_QUALITY_BASE:-}" --arg head "$GITHUB_SHA" --arg profile "$profile" \
+                    '.reported_verdict=.verdict | .reported_reason=.reason | .reported_completed_cases=.completed_cases |
+                     .verdict="invalid_incomplete" | .qualified=false | .promotable=false | .completed_cases=0 |
+                     .reason="Verified capture identities do not match the immutable request." |
+                     .expected_identity={base:$base,candidate:$head,profile:$profile} |
+                     .cases |= map(.reported_verdict=.verdict | .reported_status=.status | .reported_independent_units=.independent_units |
+                       .verdict="invalid_incomplete" | .status="invalid_incomplete" | .independent_units=0)' \
+                    "$report" > "$report.tmp"; then
+                    mv "$report.tmp" "$report"
+                else
+                    : > "$report"
+                fi
+            fi
+        fi
+        if [ ! -s "$report" ]; then
+            verdict=not_measured
+            reason='This run did not request or admit this portfolio.'
+            if [ "${PROGRAM_QUALITY_REQUESTED:-false}" = true ] && [ "${PROGRAM_QUALITY_ADMITTED:-false}" = true ]; then
+                verdict=invalid_incomplete
+                reason='The requested capture did not complete or no matching artifact was retained.'
+                if [ -f "$output/request.json" ] && jq -e --arg base "${PROGRAM_QUALITY_BASE:-}" --arg head "$GITHUB_SHA" --arg profile "$profile" \
+                    '.base == $base and .candidate == $head and .profile == $profile and (.reason|type) == "string"' \
+                    "$output/request.json" > /dev/null; then
+                    reason=$(jq -r '.reason' "$output/request.json")
+                fi
+                result=1
+            fi
+            jq -n --slurpfile plan "$plan" --arg base "${PROGRAM_QUALITY_BASE:-}" --arg head "$GITHUB_SHA" \
+                --arg profile "$profile" --arg verdict "$verdict" --arg reason "$reason" \
+                '{portfolio:$plan[0].portfolio,profile:$profile,base:$base,candidate:$head,verdict:$verdict,reason:$reason,qualified:false,promotable:false,
+                  completed_cases:0,expected_cases:($plan[0].profiles[$profile].cases|length),synthetic_degradation:false,
+                  cases:[$plan[0].cases[] | . as $case | ($plan[0].profiles[$profile].cases | index($case.id)) as $selected |
+                    {id:$case.id,status:(if $selected == null then "not_selected" elif $verdict == "not_measured" then "not_measured" else "incomplete" end),
+                     verdict:(if $selected == null then "not_measured" else $verdict end),reason:$reason,independent_units:0,
+                     planned_units:(if $selected == null then 0 else ($case.layouts|length) end)}]}' > "$report"
+        fi
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            jq -r '"### Generated-program quality\n\n`" + .portfolio + "`, profile `" + .profile + "`: **" + .verdict +
+                "**; " + (.completed_cases|tostring) + "/" + (.expected_cases|tostring) + " selected cases complete.\n\n" +
+                "| Case | Coverage | Verdict | Independent layouts |\n| --- | --- | --- | --- |\n" +
+                ([.cases[] | "| " + .id + " | " + .status + " | " + .verdict + " | " +
+                  (.independent_units|tostring) + "/" + (.planned_units|tostring) + " |"] | join("\n")) +
+                "\n\nThe retained JSON separates compile latency, generated-program runtime, code size and quality. A single layout cannot establish a layout-robust runtime result."' \
+                "$report" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit "$result"
+        ;;
+    *) echo 'usage: program-quality.sh capture | report | fixtures PINNED_CHECKOUT' >&2; exit 2 ;;
+esac

@@ -317,6 +317,7 @@ jobs:
           bash tests/ci/rerun.sh
           bash tests/ci/feedback.sh
           bash tests/ci/compare-sqlite-objects.sh
+          bash tests/ci/program-quality.sh
           bash tests/ci/compile-count.sh
           # The hosted inputs' acquisition and installation failure fixtures, which prepare-hosted-tools runs before the
           # rows on other events (#2658).
@@ -509,12 +510,16 @@ jobs:
       native: ${{ steps.native.outputs.native }}
       host: ${{ steps.host.outputs.host }}
       paired_artifact: ${{ steps.paired_upload.outputs.artifact-id }}
+      program_quality_artifact: ${{ steps.program_quality_upload.outputs.artifact-id }}
     defaults:
       run:
         shell: bash
     env:
       BUSTER_HOST_ARCH: znver5
       PAIRED_BASE: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_BASE: ${{ (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') && needs.evidence.outputs.paired_base || '' }}
+      PROGRAM_QUALITY_PROFILE: ${{ (inputs.purpose == 'snapshot' || inputs.purpose == 'full') && 'nightly' || 'targeted' }}
+      PROGRAM_QUALITY_JOB_LIMIT_SECONDS: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && '1500' || '1200' }}
       # Nothing here reads the executable's debug information (docs/commands/build.md); the inventory's own build.sh
       # calls share the build's tree.
       BUSTER_DEBUG_INFO: '0'
@@ -528,6 +533,7 @@ jobs:
         # The operating system, the architecture and the CPU model, and nothing more: in the 9700X job the window's
         # check follows at once, so that a job that took the lock too late refuses before any other work.
         run: |
+          printf 'PROGRAM_QUALITY_JOB_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
           test "$(uname -s)" = Linux
           test "$(uname -m)" = x86_64
           grep -m1 '^model name[[:space:]]*:' /proc/cpuinfo
@@ -707,9 +713,9 @@ jobs:
         # The required PR-base compiler and checker placements are prepared here too (#1662). One physical-core
         # budget covers both revisions and the oracle; every process finishes before measurements. See docs/ci-builds.md.
         env:
-          AB_BASE_SHA: ${{ env.PAIRED_BASE || github.event.pull_request.base.sha }}
+          AB_BASE_SHA: ${{ env.PAIRED_BASE || env.PROGRAM_QUALITY_BASE || github.event.pull_request.base.sha }}
           AB_CHECKER: ${{ env.PAIRED_BASE != '' || (github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false') }}
-          AB_TIER1: ${{ github.event_name == 'pull_request' && needs.changes.outputs.tier1_programs != 'false' }}
+          AB_TIER1: ${{ env.PROGRAM_QUALITY_BASE != '' || (github.event_name == 'pull_request' && needs.changes.outputs.tier1_programs != 'false') }}
         run: bash tools/ci/build-benchmarks.sh
 
       - name: Fetch and verify frozen corpus inputs for native correctness
@@ -1903,6 +1909,27 @@ jobs:
           taskset -c 2 ./build/compiler measure-compile --runs 3 --instructions-baseline tools/ci/compile-instructions-tape.txt -- \
             --tape -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$sqlite" "$sqlite/sqlite3.c"
 
+      - name: Capture the generated-program quality portfolio
+        id: program_quality_capture
+        # #2039 adds no hardware admission. Existing nightly cases run first;
+        # their job deadline remains unchanged. If this bounded capture cannot
+        # finish, the hosted report retains its exact incomplete coverage.
+        if: env.PROGRAM_QUALITY_BASE != '' && (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false')
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash tools/ci/program-quality.sh capture
+
+      - name: Retain the generated-program quality attempt
+        id: program_quality_upload
+        if: always() && steps.program_quality_capture.outcome != 'skipped' && env.PROGRAM_QUALITY_BASE != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: program-quality-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/program-quality/
+          if-no-files-found: warn
+
       - name: Remove the comparison build worktree
         if: ${{ always() && steps.compiler_builds.outputs.directory != '' }}
         env:
@@ -2294,6 +2321,33 @@ jobs:
         with:
           name: paired-verdict-${{ github.run_attempt }}
           path: ${{ runner.temp }}/paired-verdict.json
+
+      - name: Retrieve the generated-program quality attempt
+        continue-on-error: true
+        if: needs.benchmarks.outputs.program_quality_artifact != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.benchmarks.outputs.program_quality_artifact }}
+          path: ${{ runner.temp }}/program-quality
+          merge-multiple: true
+
+      - name: Report generated-program quality coverage
+        continue-on-error: true
+        env:
+          PROGRAM_QUALITY_BASE: ${{ needs.evidence.outputs.paired_base }}
+          PROGRAM_QUALITY_PROFILE: ${{ (inputs.purpose == 'snapshot' || inputs.purpose == 'full') && 'nightly' || 'targeted' }}
+          PROGRAM_QUALITY_REQUESTED: ${{ needs.evidence.outputs.paired_base != '' && (needs.changes.outputs.tier1_programs != 'false' || needs.changes.outputs.helpers != 'false') }}
+          PROGRAM_QUALITY_ADMITTED: ${{ needs.evidence.outputs.hardware == 'admit' }}
+        run: bash tools/ci/program-quality.sh report
+
+      - name: Retain the generated-program quality verdict
+        continue-on-error: true
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: program-quality-verdict-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/program-quality-verdict.json
+          if-no-files-found: warn
 
       - name: Write the coverage record
         id: record

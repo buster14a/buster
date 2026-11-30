@@ -1352,6 +1352,18 @@ static ChangesResult changes_decide(const ChangesInput* input)
         {
             result.modules[i] = changes_files_match("src/buster/compiler/", changes_modules[i].sources, "\\.c", &measured);
         }
+        // The generated-program portfolio's capture glue owns its exact external
+        // harness pin. Changing that pin or its frozen plan selects the affected
+        // native qualification, as changing the existing measurement steps does.
+        const bool program_quality = list_contains(files, text_c("tools/ci/program-quality.sh")) ||
+                                     list_contains(files, text_c("tools/performance/programs.c")) ||
+                                     list_contains(files, text_c("tools/performance/plans/program-quality-v1.json"));
+        if (program_quality)
+        {
+            changes_set_gate(&result, text_c("tier1_programs"));
+            changes_set_gate(&result, text_c("helpers"));
+            result.fixed[CHANGES_PERFORMANCE] = true;
+        }
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
         ChangesSteps base = changes_split_steps(input->base_workflow);
@@ -1874,6 +1886,24 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "the helpers' measurement: its harness",
         .files = "src/buster/compiler/helpers_measure.c",
         .outputs_true = "code helpers",
+    },
+    {
+        .name = "the generated-program capture owns its exact harness pin",
+        .files = "tools/ci/program-quality.sh",
+        .outputs_true = "code performance tier1_programs helpers",
+        .outputs_false = "checker",
+    },
+    {
+        .name = "the generated-program sampling plan selects its qualification",
+        .files = "tools/performance/plans/program-quality-v1.json",
+        .outputs_true = "code performance tier1_programs helpers",
+        .outputs_false = "checker",
+    },
+    {
+        .name = "the generated-program reader selects its qualification",
+        .files = "tools/performance/programs.c",
+        .outputs_true = "code performance tier1_programs helpers",
+        .outputs_false = "checker",
     },
     {
         .name = "the asm statements' plans alone run the helpers' measurement",

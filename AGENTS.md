@@ -464,7 +464,8 @@ index](docs/commands/README.md#detailed-sections).
 - `test-parser, benchmark-parser` — `c_parser.c` — [guide](docs/commands/parser.md).
 - `{test,benchmark}-preprocessor, test-carets` — `c_preprocessor.c` — [guide](docs/commands/preprocessor.md).
 - `test-preprocessor-fuzz, benchmark-preprocessor-fuzz` — `preprocessor_fuzz.c` — [guide](docs/commands/preprocessor-fuzz.md).
-- `dev.sh, ab, time-runs, test-profile, paired` — [profiling](docs/commands/profiling.md).
+- `dev.sh, ab, time-runs, test-profile` — [profiling](docs/commands/profiling.md).
+- `paired, programs report` — `tools/performance/` — [paired verdicts](docs/performance/readers.md#paired-performance-verdicts), [generated-program portfolio](docs/performance/program-quality.md).
 - `test-refinement, benchmark-refinement` — `c_intern.c` — [guide](docs/commands/refinement.md).
 - `test-snapshot, benchmark-snapshot` — `snapshot.c` — [guide](docs/commands/snapshot.md).
 - `test-ssa, test-ssa-ir, test-ssa-source` — `ssa.c` — [guide](docs/commands/ssa.md).
