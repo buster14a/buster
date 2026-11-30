@@ -17,10 +17,9 @@ verifier after the real verifier approves the graph. These injections change the
 implementation. For a real optimizer mismatch, replace `--demo` and `--inject`
 with a `.ir` input path and suitable `--arg LOW[:HIGH]` values.
 
-The predicate compares the actual optimizer's scalar and SIMD paths with the
-original function through the checked interpreter. It compares the returned
-bits and all bytes of one registered 32-byte global, symbol 2. The function is
-symbol 1. Unbound calls and other unsupported interpreter forms are unavailable
+The predicate interprets the original and optimized functions, then compares
+the returned bits and all bytes of one registered 32-byte global, symbol 2.
+The function is symbol 1. Unbound calls and other unsupported interpreter forms are unavailable
 observations. `--verify` instead rechecks the verifier on admitted functions
 and supports the explicit `verify-phi` observer injection.
 Both input admission and every replacement require the complete verifier to
@@ -91,9 +90,8 @@ assertion rather than an independently verified Git checkout. Its
 `--expect-kind`, `--expect-pass` and
 `--expect-detail` arguments require the recorded failure class before publishing
 a replay. Each replay creates a new `replayed` directory.
-Replay passes `--scalar`, which selects nothing since #2924: the parser has one
-path, the newline scan. Exit status 1 means invalid input,
-a different failure class or an existing destination; status 2 means a resource,
+Exit status 1 means invalid input, a different failure class or an existing
+destination; status 2 means a resource,
 I/O or unavailable-observation boundary, including during publication and replay.
 Neither outcome publishes a partial bundle. Unsigned numeric limits require
 a digit first and reject signs, leading whitespace and overflow.
