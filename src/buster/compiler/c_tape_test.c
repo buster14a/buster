@@ -364,6 +364,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
+    {
+        .name = "__builtin_isnan of an integer",
+        .source = "long run(long x)\n{\n    return __builtin_isnan(x);\n}\n",
+    },
+    {
+        .name = "__builtin_isnanf, which clang doesn't have",
+        .source = "long run(long x)\n{\n    float f = (float)x;\n    return __builtin_isnanf(f);\n}\n",
+    },
+    {
+        .name = "__builtin_isnan of two arguments",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isnan(d, d);\n}\n",
+    },
 };
 
 // A file's bytes in fresh memory (the caller frees), NULL when it can't be read.

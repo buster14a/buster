@@ -2438,3 +2438,44 @@
           "    return (long)(h >> 1);\n"
           "}\n",
     },
+    {
+        .name = "__builtin_isnan of a float, a double and a long double: glibc's isnan",
+        .argument = 7,
+        .expected = INT64_C(32052715),
+        .source =
+          "/* glibc's isnan: __builtin_isnan of a float, a double and a long double (one name for the three), as a condition, as a value, negated, in\n"
+          "   && and ?:, and under values waiting in registers. The NaN is made at run time. */\n"
+          "static long count_nan(const double* values, long n)\n"
+          "{\n"
+          "    long total = 0;\n"
+          "    for (long i = 0; i < n; i++)\n"
+          "    {\n"
+          "        if (__builtin_isnan(values[i]))\n"
+          "        {\n"
+          "            total += 1;\n"
+          "        }\n"
+          "    }\n"
+          "    return total;\n"
+          "}\n"
+          "static int is_nan_long_double(long double v) { return __builtin_isnan(v); }\n"
+          "static int is_nan_float(float v) { return __builtin_isnan(v) ? 7 : 3; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    double zero = (double)(x - x);\n"
+          "    double nan = zero / zero;\n"
+          "    double inf = (double)x / zero;\n"
+          "    float nanf = (float)nan;\n"
+          "    long double nanl = (long double)zero / (long double)zero;\n"
+          "    double values[6] = { 1.5, nan, inf, -nan, (double)x, inf - inf };\n"
+          "    long r = count_nan(values, 6);\n"
+          "    r = r * 10 + __builtin_isnan(nan) + __builtin_isnan(inf) * 2 + __builtin_isnan((double)x * 0.5) * 4;\n"
+          "    r = r * 10 + is_nan_float(nanf) + is_nan_float((float)x);\n"
+          "    r = r * 10 + is_nan_long_double(nanl) + is_nan_long_double((long double)x) * 2 + __builtin_isnan(nanl * 2.0L) * 4;\n"
+          "    r = r * 10 + (!__builtin_isnan(nan)) + (!__builtin_isnan(zero)) * 2;\n"
+          "    r = r * 10 + (__builtin_isnan(nan) && x > 3 ? 5 : 1) + (__builtin_isnan(inf) || __builtin_isnan(nanf) ? 2 : 0);\n"
+          "    r = r * 10 + ((x * 3) + __builtin_isnan(nan + (double)x)) % 7;\n"
+          "    int flag = __builtin_isnan(values[x % 6]);\n"
+          "    r = r * 10 + flag + (long)sizeof(__builtin_isnan(nan));\n"
+          "    return r;\n"
+          "}\n",
+    },

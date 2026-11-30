@@ -84,6 +84,7 @@ typedef enum TapeBuiltin
     TAPE_BUILTIN_ATOMIC_XOR_FETCH,
     TAPE_BUILTIN_INFL,
     TAPE_BUILTIN_NANL,
+    TAPE_BUILTIN_ISNAN,
     TAPE_BUILTIN_COUNT,
     // The vector builtins (c_tape_vector.c's TapeVectorBuiltin from here on), bound once a unit has the intrinsic
     // headers.
@@ -113,6 +114,7 @@ static const TapeBuiltinName tape_builtin_names[] = {
     { "__builtin_infl", TAPE_BUILTIN_INFL },
     { "__builtin_huge_vall", TAPE_BUILTIN_INFL },
     { "__builtin_nanl", TAPE_BUILTIN_NANL },
+    { "__builtin_isnan", TAPE_BUILTIN_ISNAN },
     { "__builtin_clz", TAPE_BUILTIN_CLZ },
     { "__builtin_clzl", TAPE_BUILTIN_CLZLL },
     { "__builtin_clzll", TAPE_BUILTIN_CLZLL },
@@ -1539,6 +1541,31 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     switch (builtin)
     {
+        case TAPE_BUILTIN_ISNAN:
+        {
+            // glibc's isnan(x), whatever x's floating type: x compared with itself, once computed, is unordered where
+            // it is a NaN, which the comparison's parity flag says.
+            const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+            if (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64)
+            {
+                tape_cc_to_xmm(cc, args, cls);
+                tape_x_rr(cc, 0x2e | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u), args->reg, args->reg);
+                tape_cc_release(cc, args);
+            }
+            else if (cls == TAPE_CLASS_F80)
+            {
+                // fucomip st(0), st(0): the value on the x87 stack against itself, and popped.
+                tape_cc_f80_push(cc, args, cls);
+                tape_x_x87(cc, 0xdf, 0xe8);
+            }
+            else
+            {
+                tape_cc_bail(cc, "__builtin_isnan of a value that isn't floating");
+            }
+            result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_FLAGS, .reg = TAPE_CC_P };
+            args[0].kind = TAPE_VALUE_VOID;
+            break;
+        }
         case TAPE_BUILTIN_POPCOUNT:
         case TAPE_BUILTIN_POPCOUNTLL:
         {
@@ -2018,6 +2045,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
         case TAPE_BUILTIN_ATOMIC_OR_FETCH:
         case TAPE_BUILTIN_ATOMIC_AND_FETCH:
         case TAPE_BUILTIN_ATOMIC_XOR_FETCH:
+        case TAPE_BUILTIN_ISNAN:
             result = tape_cc_builtin_more(cc, builtin, args, argc);
             break;
         case TAPE_BUILTIN_SYNCHRONIZE:
