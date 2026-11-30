@@ -1683,6 +1683,21 @@ dispatch moves a value through `r11`.
   prints, runs 17 instructions apart between two runs of the same code. No
   other function's executed instructions change.
 
+**On the 9700X** (#2553's method, 1,762 runs):
+
+- **Lua's instructions:** 0.80% fewer at every one of 33 link orders.
+- **Lua's cycles:** +0.07% (95% interval −0.32% to +0.45%), head slower at 16 of 33.
+  `arithmetic.lua` is the exception, at −0.38% (−0.65% to −0.11%). As with
+  #2592's and #3761's moves, Zen 5 eliminates these at rename, off the
+  dispatch's critical path.
+- **speedtest1's cycles:** −0.34% (−0.98% to +0.30%) over 8 paddings, with the
+  same instructions.
+- **Compile time** (`--tier1 --lanes 1 -c`, both compilers `vector` builds):
+  `sqlite3.c` takes 0.056% more instructions, `lvm.c` 0.19%.
+  [The record](https://github.com/buster14a/buster-performance/tree/8fab7008c460cef7f9ea17a877f11f57b694bc0e/docs/measurements/tier1-dispatch-fetch-2553-2026-11-30)
+  has the counts by function and tag, each rule's stages and attribution,
+  the reproductions, and the runs.
+
 **Tests.** `test-ir-optimize`'s sink fixtures: `jump` (a dispatch's join of
 three values, its jump's address in a block before the fetch's) and `frame` (a
 pointer loaded where no phi takes it, for a dispatch's phi) move their
