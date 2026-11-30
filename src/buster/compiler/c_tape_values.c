@@ -494,10 +494,12 @@ static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
     return qualified;
 }
 
-// Whether a conversion of a value of type `from` to type `to` needs tape_cc_qualifier_check: their const bits differ and
-// the target is a pointer. A const value that isn't a pointer (a const record's member read) is common: one more test
-// keeps it from the call (#3820).
-#define BUSTER_TAPE_QUALIFIERS_DIFFER(from, to) ((__builtin_expect((((from) ^ (to)) & BUSTER_TAPE_TYPE_CONST) != 0, 0)) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0)
+// Whether a conversion of a value of type `from` to type `to` needs tape_cc_qualifier_check: their const bits differ, the
+// target is a pointer, and the const is the value's (dropped) or below the first level. A const value that isn't a
+// pointer (a const record's member read) and a pointer given a const at its first level (`char *` to `const char *`)
+// are common, and fine: the tests after the first keep them from the call (#3820).
+#define BUSTER_TAPE_QUALIFIERS_DIFFER(from, to) ((__builtin_expect((((from) ^ (to)) & BUSTER_TAPE_TYPE_CONST) != 0, 0)) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
+                                                 (((from) & BUSTER_TAPE_TYPE_CONST) != 0 || ((to) & BUSTER_TAPE_TYPE_DEPTH) > 1u))
 
 // A pointer's implicit conversion that drops its pointee's const (-Wincompatible-pointer-types-discards-qualifiers, #3820),
 // tested where the two types' const bits differ, or the value is an array (whose elements' const its decay gives).
@@ -3114,9 +3116,12 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     {
         // A const record's member is const, but a pointer's own qualifier isn't kept (BUSTER_TAPE_TYPE_CONST is the
         // pointee's): a pointer member keeps its type (#3820).
-        const uint32_t inherited = (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? (type & BUSTER_TAPE_TYPE_CONST) : 0u;
         v->disp += (int32_t)member->offset;
-        v->type = member->type | inherited;
+        v->type = member->type;
+        if (__builtin_expect((type & BUSTER_TAPE_TYPE_CONST) != 0, 0) && (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0)
+        {
+            v->type = member->type | BUSTER_TAPE_TYPE_CONST;
+        }
     }
 }
 
