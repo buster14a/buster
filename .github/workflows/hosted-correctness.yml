@@ -58,12 +58,14 @@ env:
   # The vector row's configurations (#2033): its sanitizers, `none` on a pull request and all four on the runs that run
   # the sanitizer rows, whose shards are one pool of items (tools/ci/vector-draw.sh). An item is a configuration's
   # initial and its shard: `m2` is memory's shard 2 of its 4. They are listed the costliest first, the order in which the
-  # collectors assign them, by `costs plan` over each configuration's table (tools/ci/costs/vector-*-O3.costs) and its
-  # build, as #2033's first full run measured them: memory's, address's, thread's and the plain row's, each the item 1
-  # first, which builds the configuration's product and runs its once-only steps. A configuration's count of items is
-  # its N, whatever the `shards` input says: the draws are sized for them, 3 candidates per item in the first.
+  # collectors assign them to the fastest qualifying CPUs first (vector-draw.sh's vector_speed, #2658), by `costs plan`
+  # over each configuration's table (tools/ci/costs/vector-*-O3.costs) and its build: on 29 November memory's (a build
+  # of 350-490 s, then a longest shard of 977 s of an 8573C's time), thread's (160-200 s, 1,098 s), address's
+  # (375-470 s, 700 s) and the plain row's, each the item 1 first, which builds the configuration's product and runs its
+  # once-only steps. A configuration's count of items is its N, whatever the `shards` input says: the draws are sized
+  # for them, 3 candidates per item in the first.
   BUSTER_VECTOR_CONFIGURATIONS: ${{ inputs.sanitizer }}
-  BUSTER_VECTOR_ITEMS: 'm1 m2 m3 m4 a1 a2 a3 a4 t1 t2 t3 t4 n1 n2 n3 n4'
+  BUSTER_VECTOR_ITEMS: 'm1 m2 m3 m4 t1 t2 t3 t4 a1 a2 a3 a4 n1 n2 n3 n4'
 
 jobs:
   # SQLite's whole Tcl test suite (#146): every script of its `full` permutation, through testfixture built by clang -O0,
