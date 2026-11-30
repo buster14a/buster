@@ -214,8 +214,8 @@ its natural loops, the use lists and the motion's own analysis. Tier 1 now
 runs the pass with `IrLicmOptions.validated`: its preparation builds the CFG
 with `ir_cfg_validated`, as if-conversion and threading build theirs, and
 leaves out the dominance check (`IrOptimizeWork.validated`). The optimizer
-after it verifies whatever reaches it, and the pass's own result is verified
-where it rewrites the function, as before. Under the policy the use lists only
+after it verifies whatever reaches it; where values move, the pass writes its
+result once ("Where values move" below). Under the policy the use lists only
 serve to taint what an undef reaches, so a verified function without an undef
 builds none (`IrOptimizeWork.without_uses`). The screen then leaves out the
 functions whose every loop holds a call. Each function's output is unchanged:
@@ -312,6 +312,37 @@ the frozen corpus's `sqlite3.c` and of Lua's sources are byte for byte main's
 and 20 YARPGen programs (seed 2719, both tiers, in a cloud container) passed
 all 30 that clang -O0 built and ran in time, with `hoist` on and again with
 `+numbering`.
+
+## Where values move (#2831)
+
+Until #2831 a function where anything moved paid for all of it: the motion
+built the reordered function in scratch, its CFG again, the optimizer's
+rewrite of it (which also dropped the unreachable blocks) and a full
+verification, though Tier 1's optimizer verifies its own result anyway.
+[#2831's localization](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-vector-width-localization-2831-2026-11-20)
+put 35.8 M instructions on `sqlite3VdbeExec`'s 45,000 instructions for two
+moved splats. The placement (above) writes the result once and checks only
+the moved values' operands, so Tier 1 keeps its `verified` state through the
+pass.
+
+On the 9700X (CPU 2, under the lock;
+[record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-licm-placement-2831-2026-11-29)),
+`benchmark-ir-source --passes` on the frozen `sqlite3.c`'s 2,602 functions (the
+public call, with its verifying preparation) took 24.8 to 11.4 ms for every
+value's motion (597 to 253 instructions per IR instruction) and 2.88 to 2.18 ms
+for the pressure policy (64.6 to 45.2). Tier 1's `-O2 -c` of `sqlite3.c`, 11
+alternating pairs, takes 23.6 M fewer instructions (−0.33%) at znver5 and at
+x86-64, the cycles within one placement's noise, and with `+licm` (84,224 moved
+values) 388.6 M fewer instructions (−3.05%) and 124 M fewer cycles (−2.63%; the
+ranges don't overlap). Builds that count the pass's own instructions per call
+put it at 35.4 M to 8.8 M on the 54 calls that move values by default, 462.3 M
+to 202.4 M on the 772 that do under `+licm`, and, with #2743's call rule taken
+out to reproduce #2831's case, 32.1 M to 11.6 M on `sqlite3VdbeExec` (45,357
+instructions, three moved values), its preparation and walks included. The
+objects are byte for byte main's: `sqlite3.c` under the default, `+licm`,
+`-vectorize` and `+licm,+unroll` at znver5 and x86-64, with and without `-g`;
+the compiler's `main.c`; c-testsuite's subset; and every musl source with and
+without `+licm`.
 
 The implementation is original. LLVM's [loop terminology](
 https://llvm.org/docs/LoopTerminology.html) was consulted for the preheader,
