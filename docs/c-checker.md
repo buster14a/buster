@@ -12082,7 +12082,7 @@ arguments against the function. The checker now gives these as clang does.
     identifier" at the attribute; tls_model's other string is its
     "tls_model must be ..." at the argument. In a GNU attribute, an
     identifier argument that starts with no identifier (mode's, format's and
-    format_matches' kind, malloc's, enum_extensibility's, cpu_specific's and
+    format_matches' kind, enum_extensibility's, cpu_specific's and
     cpu_dispatch's) and cleanup's function other than a name or a literal are
     expressions to clang's parser, which no evaluator reads here: a name in
     one that names nothing to clang's lookup, after a sizeof or a cast's type
@@ -12129,9 +12129,7 @@ arguments against the function. The checker now gives these as clang does.
       A grouped pointer followed by flat array bounds can prove a type
       name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a nested C23 list that needs its own full type-attribute or argument
-      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`;
-    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
-      Clang numbers its scratch space's lines from its earlier spellings.
+      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`.
 
     Supported declaration-attribute lists within an operand's type specifiers
     use the usual type-placement diagnostic before parsing the outer operand.
@@ -12148,7 +12146,6 @@ arguments against the function. The checker now gives these as clang does.
     the attribute handler.
     The deallocator and argument-index operands of `malloc` are ordinary
     expressions. They can fail lookup even when they start with an identifier.
-    Clang's deallocator-signature warning and type rejection remain open.
     A GNU declaration attribute on a type name reads these operands
     before it issues the type-placement warning.
 
