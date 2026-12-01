@@ -554,7 +554,30 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
         "void *weak_hidden_address(void) { return &weak_private; }\n"
         "void *weak_default_address(void) { return &weak_plain; }\n"
         "extern int ordinary_object; extern int ordinary_function(void);\n"
-        "int ordinary_references(void) { return ordinary_object + ordinary_function(); }\n";
+        "int ordinary_references(void) { return ordinary_object + ordinary_function(); }\n"
+        "__private_extern__ int private_with_default __attribute__((visibility(\"default\"))) = 19;\n"
+        "__private_extern__ int private_with_protected(void) __attribute__((visibility(\"protected\")));\n"
+        "__private_extern__ int private_with_protected(void) { return 20; }\n"
+        "__private_extern__ int private_inherited_attr;\n"
+        "int private_inherited_attr __attribute__((visibility(\"protected\"))) = 21;\n"
+        "__private_extern__ int private_then_extern_attr;\n"
+        "extern int private_then_extern_attr __attribute__((visibility(\"protected\"))) = 22;\n"
+        "__private_extern__ int private_then_protected;\n"
+        "extern int private_then_protected __attribute__((visibility(\"protected\")));\n"
+        "int read_protected(void) { return private_then_protected; }\n"
+        "__private_extern__ int private_then_emitted(void); int private_then_emitted(void) { return 23; }\n"
+        "int ordinary_emitted; int ordinary_tentative; int ordinary_emitted = 24;\n"
+        "__private_extern__ inline int private_inline(void) { return 25; }\n"
+        "__private_extern__ inline int private_inline_plain(void) { return 26; } inline int private_inline_plain(void);\n"
+        "inline int plain_then_private_inline(void) { return 27; } __private_extern__ inline int plain_then_private_inline(void);\n"
+        "inline int deferred_inline(void) { return 28; }\n"
+        "__private_extern__ inline int private_inline_extern(void) { return 29; }\n"
+        "#pragma GCC visibility push(protected)\n"
+        "int private_then_emitted(void); extern int ordinary_emitted; extern int ordinary_tentative;\n"
+        "extern inline int deferred_inline(void); extern inline int private_inline_extern(void);\n"
+        "#pragma GCC visibility pop\n"
+        "int private_then_emitted(void) __attribute__((visibility(\"hidden\")));\n"
+        "int use_inline(void) { return private_inline() + private_inline_plain() + plain_then_private_inline() + deferred_inline() + private_inline_extern(); }\n";
     static const struct
     {
         const char* name;
@@ -620,6 +643,19 @@ static void check_test_driver_private_extern_visibility(CheckTest* test, const c
         { "weak_plain", STV_DEFAULT, STB_WEAK },
         { "ordinary_object", STV_DEFAULT, STB_GLOBAL },
         { "ordinary_function", STV_DEFAULT, STB_GLOBAL },
+        { "private_with_default", STV_HIDDEN, STB_GLOBAL },
+        { "private_with_protected", STV_HIDDEN, STB_GLOBAL },
+        { "private_inherited_attr", STV_HIDDEN, STB_GLOBAL },
+        { "private_then_extern_attr", STV_PROTECTED, STB_GLOBAL },
+        { "private_then_protected", STV_PROTECTED, STB_GLOBAL },
+        { "private_then_emitted", STV_DEFAULT, STB_GLOBAL },
+        { "ordinary_emitted", STV_DEFAULT, STB_GLOBAL },
+        { "ordinary_tentative", STV_PROTECTED, STB_GLOBAL },
+        { "private_inline", STV_HIDDEN, STB_GLOBAL },
+        { "private_inline_plain", STV_DEFAULT, STB_GLOBAL },
+        { "plain_then_private_inline", STV_HIDDEN, STB_GLOBAL },
+        { "deferred_inline", STV_PROTECTED, STB_GLOBAL },
+        { "private_inline_extern", STV_HIDDEN, STB_GLOBAL },
     };
     static const char* const options[] = {
         NULL,

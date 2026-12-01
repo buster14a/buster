@@ -122,6 +122,12 @@ static void check_common_exhausted(Preprocessor* pp)
     pp->fatal = true;
 }
 
+enum
+{
+    CHECK_COMMON_VIEW_INCOMPLETE = 1,
+    CHECK_COMMON_VIEW_SYNTHETIC = 2,
+};
+
 // A rejected unit's repaired view (check_repair_make, #2406, #2431): its original tokens [0, end) and the synthetic closers
 // after them. A warning reports only at a token of a complete original statement (`complete`, CheckRepair.warning_complete,
 // as the view's other warnings: check_repair_warning_token). The view's first closers may be the original's own, its
@@ -142,8 +148,8 @@ struct CheckCommonView
     uint32_t end;
     uint32_t closed;
     // A rejected unit's reading's kept operands whose full expressions never complete (#1447, check_driver_rejected_operands),
-    // nonzero at their tokens, else NULL: no warning clang gives as a full expression completes (check_common_completed_id)
-    // is theirs.
+    // CHECK_COMMON_VIEW_INCOMPLETE at their tokens, else NULL: no warning clang gives as a full expression completes
+    // (check_common_completed_id) is theirs. Synthetic recovery tokens carry CHECK_COMMON_VIEW_SYNTHETIC and give no warning.
     const uint8_t* incomplete;
 };
 static _Thread_local CheckCommonView check_common_view;
@@ -156,12 +162,14 @@ static uint32_t check_common_view_token(const CheckCommonView* view, const Parse
     return result;
 }
 
-// Whether a warning may report at `token` (CheckCommonView): any in a unit that isn't a repaired view.
+// Whether a warning may report at `token` (CheckCommonView): original tokens allowed by the
+// repaired-view mask. Tokens synthesized by a rejected reading have no warning of their own.
 static bool check_common_view_keeps(const Parser* parser, uint32_t token)
 {
     const CheckCommonView* view = &check_common_view;
     const uint32_t at = view->complete != NULL ? check_common_view_token(view, parser, token) : 0;
-    const bool result = view->complete == NULL || (at < view->end && view->complete[at] != 0);
+    const bool synthetic = view->incomplete != NULL && token < parser->tokens.count && (view->incomplete[token] & CHECK_COMMON_VIEW_SYNTHETIC) != 0;
+    const bool result = !synthetic && (view->complete == NULL || (at < view->end && view->complete[at] != 0));
     return result;
 }
 
@@ -234,8 +242,8 @@ static CheckWarningSeverity check_common_severity(Preprocessor* pp, const Parser
     // None in a repaired view's synthetic or incomplete statements (CheckCommonView).
     severity = !check_common_view_keeps(parser, token) ? CHECK_WARNING_IGNORE : severity;
     // Nor, of those a full expression's completion gives, in a kept operand whose full expression never completes.
-    severity = check_common_view.incomplete != NULL && token < parser->tokens.count && check_common_view.incomplete[token] != 0 && check_common_completed_id(id) ?
-               CHECK_WARNING_IGNORE : severity;
+    const uint8_t recovery = check_common_view.incomplete != NULL && token < parser->tokens.count ? check_common_view.incomplete[token] : 0;
+    severity = (recovery & CHECK_COMMON_VIEW_INCOMPLETE) != 0 && check_common_completed_id(id) ? CHECK_WARNING_IGNORE : severity;
     return severity;
 }
 
@@ -1102,13 +1110,9 @@ static void check_common_queue(const Parser* parser, Preprocessor* pp, const PPD
     }
 }
 
-// An unused result's, queued as its statement's full expression, holding `node` up `parents`, completes (#2252).
-static void check_common_report_unused(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, const uint32_t* parents,
-                                       uint32_t node, uint32_t id, const char* message, const CheckCommonNote* notes, uint32_t note_count,
-                                       Arena* scratch)
+// The discarded binary result highlights its two operands on either side of the operator's caret.
+static void check_common_unused_binary_ranges(const Parser* parser, Preprocessor* pp, const CheckGraph* graph, uint32_t node)
 {
-    const PPDiagnosticRecord* previous = pp->diagnostic_last;
-    const CheckGraph* graph = &input->graph;
     const CheckOp op = node < graph->count ? graph->ops[node] : CHECK_OP_COUNT;
     if (op >= CHECK_OP_ADD && op <= CHECK_OP_LOGICAL_OR)
     {
@@ -1123,6 +1127,15 @@ static void check_common_report_unused(const Parser* parser, Preprocessor* pp, c
             check_semantic_range(parser, pp, graph->tokens[right], true);
         }
     }
+}
+
+// An unused result's, queued as its statement's full expression, holding `node` up `parents`, completes (#2252).
+static void check_common_report_unused(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, const uint32_t* parents,
+                                       uint32_t node, uint32_t id, const char* message, const CheckCommonNote* notes, uint32_t note_count,
+                                       Arena* scratch)
+{
+    const PPDiagnosticRecord* previous = pp->diagnostic_last;
+    check_common_unused_binary_ranges(parser, pp, &input->graph, node);
     check_common_report_evaluated(parser, pp, input, token, check_common_function_boundary(parser, token), PP_DIAGNOSTIC_DEFERRED, id, false,
                                   message, notes, note_count, scratch);
     pp_diagnostic_ranges_clear(pp);
@@ -1133,12 +1146,16 @@ static void check_common_report_unused(const Parser* parser, Preprocessor* pp, c
 // DiagRuntimeBehavior queues it to the declarator's end, as it does a folded shift count's, in the order they are built
 // (#1943, check_driver_file_initializer_end): both are published there, ordered by their nodes' ends (`comma`'s), so
 // that a shift its operands hold comes first.
-static void check_common_report_comma_left(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, uint32_t comma,
+static void check_common_report_comma_left(const Parser* parser, Preprocessor* pp, const CheckInput* input, uint32_t token, uint32_t comma, uint32_t left,
                                            Arena* scratch)
 {
     const uint32_t boundary = check_common_function_boundary(parser, token);
     const uint32_t declarator = boundary == token ? check_driver_file_initializer_end(parser, input, token) : BUSTER_CHECK_NONE;
     const PPDiagnosticRecord* previous = pp->diagnostic_last;
+    if (declarator != BUSTER_CHECK_NONE)
+    {
+        check_common_unused_binary_ranges(parser, pp, &input->graph, left);
+    }
     // A left operand a macro's argument gives keeps that macro's note, as clang shows it (Preprocessor.diagnostic_spans).
     const bool spans = pp->diagnostic_spans;
     pp->diagnostic_spans = true;
@@ -1146,9 +1163,13 @@ static void check_common_report_comma_left(const Parser* parser, Preprocessor* p
                                   declarator != BUSTER_CHECK_NONE ? PP_DIAGNOSTIC_RUNTIME : PP_DIAGNOSTIC_DEFERRED, CHECK_WARNING_ID_UNUSED_VALUE, false,
                                   "left operand of comma operator has no effect", NULL, 0, scratch);
     pp->diagnostic_spans = spans;
-    if (declarator != BUSTER_CHECK_NONE && comma < input->graph.count && input->graph.source_positions != NULL)
+    if (declarator != BUSTER_CHECK_NONE)
     {
-        pp_diagnostic_suborder(pp, previous, (uint64_t)input->graph.source_positions[comma] + 1);
+        pp_diagnostic_ranges_clear(pp);
+        if (comma < input->graph.count && input->graph.source_positions != NULL)
+        {
+            pp_diagnostic_suborder(pp, previous, (uint64_t)input->graph.source_positions[comma] + 1);
+        }
     }
     check_common_queue(parser, pp, previous, &input->graph, NULL, comma, false);
 }
@@ -4964,6 +4985,58 @@ static bool check_common_self_assign_candidate(const CheckGraph* graph, uint32_t
            graph->ops[right] == CHECK_OP_VALUE;
 }
 
+typedef struct CheckSelfAssignSpellings CheckSelfAssignSpellings;
+struct CheckSelfAssignSpellings
+{
+    uint32_t* aliases;
+    uint32_t* qualifiers;
+};
+
+// Bind written typedef specifiers to the declarators they own. Index the tree once so a long list
+// of declarators and repeated uses of one variable do not each walk back through the declaration.
+static CheckSelfAssignSpellings check_common_self_assign_spellings(const Parser* parser, const CheckInput* input, Arena* scratch)
+{
+    const uint32_t count = parser->tokens.count;
+    const uint64_t slots = (uint64_t)count + 1;
+    bool aliases = false;
+    for (uint32_t token = 0; !aliases && input->declarations != NULL && token < count; token += 64)
+    {
+        const uint32_t width = count - token < 64 ? count - token : 64;
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, width);
+        const __m512i roles = _mm512_maskz_loadu_epi8(live, parser->tree.roles + token);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, parser->tokens.kinds + token);
+        const __mmask64 specifiers = _mm512_mask_cmpeq_epi8_mask(live, roles, _mm512_set1_epi8(PARSE_ROLE_SPECIFIER));
+        aliases = _mm512_mask_cmpeq_epi8_mask(specifiers, kinds, _mm512_set1_epi8(PARSE_KIND_IDENTIFIER)) != 0;
+    }
+    uint32_t* columns = aliases ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 5 * slots) : NULL;
+    CheckSelfAssignSpellings spellings = { 0 };
+    if (columns != NULL)
+    {
+        uint32_t* order = columns;
+        spellings.aliases = columns + slots;
+        spellings.qualifiers = columns + 2 * slots;
+        parse_tree_columns(parser->tree.parents, count, order, spellings.aliases, spellings.qualifiers, columns + 3 * slots, columns + 4 * slots, NULL);
+        for (uint32_t rank = count; rank-- > 0;)
+        {
+            const uint32_t token = order[rank];
+            const uint32_t parent = parser->tree.parents[token];
+            const uint8_t role = parser->tree.roles[token];
+            const uint8_t kind = parser->tokens.kinds[token];
+            const uint32_t alias = role == PARSE_ROLE_SPECIFIER && kind == PARSE_KIND_IDENTIFIER && token < input->token_count ?
+                                   check_input_typedef_origin(input, token, input->declarations[token]) : BUSTER_CHECK_NONE;
+            const bool boundary = role == PARSE_ROLE_TERMINATOR || role == PARSE_ROLE_CLOSE_BLOCK || role == PARSE_ROLE_CLOSE_BODY ||
+                                  role == PARSE_ROLE_TAG || role == PARSE_ROLE_CLOSE_STRUCT || role == PARSE_ROLE_CLOSE_ENUM ||
+                                  role == PARSE_ROLE_CLOSE_SPECIFIER || (role == PARSE_ROLE_SPECIFIER && kind == PARSE_KIND_TYPE);
+            const bool inherits = !boundary && parent < count;
+            spellings.aliases[token] = alias != BUSTER_CHECK_NONE ? alias : inherits ? spellings.aliases[parent] : BUSTER_CHECK_NONE;
+            // An identifier ends the adjacent qualifier scan, so distinct typedef specifiers do not repeat it.
+            spellings.qualifiers[token] = alias != BUSTER_CHECK_NONE ? check_input_typedef_written_qualifiers(parser, token) :
+                                          inherits ? spellings.qualifiers[parent] : 0;
+        }
+    }
+    return spellings;
+}
+
 // -Wself-assign: clang's DiagnoseSelfAssignment is a plain Diag where Sema builds the assignment, not a runtime-behavior
 // one, so it warns at the operator as the assignment completes, in unreachable code and a constant condition's or a
 // selection's other arm too, and only an unevaluated operand (sizeof's) drops it (check_common_report_evaluated). A variable's
@@ -4973,6 +5046,8 @@ static void check_common_self_assigns(const Parser* parser, Preprocessor* pp, co
                                       CheckWarningSpelling* spell, const CheckCommonFacts* facts, Arena* scratch)
 {
     const CheckGraph* graph = &input->graph;
+    bool indexed = false;
+    CheckSelfAssignSpellings spellings = { 0 };
     for (uint32_t word = 0; facts->self_assigns != NULL && !pp->fatal && word < (graph->count + 63) / 64; word += 1)
     {
         for (uint64_t bits = facts->self_assigns[word]; bits != 0 && !pp->fatal; bits &= bits - 1)
@@ -4989,7 +5064,18 @@ static void check_common_self_assigns(const Parser* parser, Preprocessor* pp, co
             {
                 // (No mark around it: the type's spelling and the unevaluated contexts' memo, which these build lazily, are the
                 // passes', which check_driver_common_warnings gives back after them.)
-                const String8 type_name = check_driver_warning_type(parser, pp, input, types, spell, scratch, left_value.type, 0);
+                if (!indexed)
+                {
+                    spellings = check_common_self_assign_spellings(parser, input, scratch);
+                    indexed = true;
+                }
+                const uint32_t left = graph->tokens[graph->operand0[node]];
+                const uint32_t declaration = spellings.aliases != NULL && left < input->token_count ? input->declarations[left] : BUSTER_CHECK_NONE;
+                const uint32_t spelling = declaration < parser->tokens.count ? spellings.aliases[declaration] : BUSTER_CHECK_NONE;
+                const uint32_t written = spelling != BUSTER_CHECK_NONE ? spellings.qualifiers[declaration] : BUSTER_CHECK_NONE;
+                const String8 type_name = check_driver_warning_type_written(parser, pp, input, types, spell, scratch, left_value.type,
+                                                                          spelling != BUSTER_CHECK_NONE ? spelling : 0,
+                                                                          written, BUSTER_CHECK_NONE, 0, spellings.aliases);
                 if (type_name.length != 0)
                 {
                     const char* message = check_warning_text(scratch, "explicitly assigning value of variable of type %.*s to itself",
@@ -5579,13 +5665,13 @@ static void check_common_comma_marker(CheckCommonEmission* emission, uint32_t no
                 }
                 else
                 {
-                    check_common_report_comma_left(parser, pp, input, cast != BUSTER_CHECK_NONE ? cast : report, node, scratch);
+                    check_common_report_comma_left(parser, pp, input, cast != BUSTER_CHECK_NONE ? cast : report, node, left_result, scratch);
                 }
             }
         }
         else
         {
-            check_common_report_comma_left(parser, pp, input, report, node, scratch);
+            check_common_report_comma_left(parser, pp, input, report, node, left_result, scratch);
         }
     }
 }

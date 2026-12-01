@@ -86,6 +86,10 @@ struct InterpreterRuntime
     // down, where a frame's own slots are, rather than from the oldest: the memory it finds is the first that holds the
     // range all the same. A runtime whose memories were set some other way keeps 0 and looks in order.
     uint32_t disjoint_count;
+    // At least the end of each memory in the disjoint prefix (its address past its last byte): exactly where a memory
+    // that joined the prefix was compared with each, and then grown with each that joined; a removal leaves it, which
+    // the prefix's memories it kept still end at or before (interpreter_memory_add).
+    uint64_t prefix_end;
     // The memories the latest accesses found, each at its address's entry (interpreter_memory_recent): guesses
     // interpreter_memory_find checks before it trusts one. A program's steps alternate between a frame's locals, which
     // the search from the newest down finds first, and older memories (a global, the heap), which it finds last; one
@@ -277,11 +281,19 @@ static bool interpreter_memory_add(InterpreterRuntime* runtime, uint8_t* bytes, 
         // The prefix grows by the new memory if it is the whole list, still short enough to compare with
         // (BUSTER_INTERPRETER_DISJOINT_PREFIX), and the new memory shares no byte with any in it: an empty one shares none.
         bool disjoint = runtime->disjoint_count == count && count < BUSTER_INTERPRETER_DISJOINT_PREFIX;
-        for (uint32_t i = 0; disjoint && size != 0 && i < count; i += 1)
+        // A memory from or past where every memory of the prefix ends (InterpreterRuntime.prefix_end) shares no byte with
+        // any, without comparing it with each: a frame's locals after its first, each past the one before (#2758). Else
+        // the comparisons find where they end, which a growing prefix keeps.
+        const bool past = disjoint && address >= runtime->prefix_end;
+        const bool scanned = disjoint && !past && size != 0;
+        uint64_t end = 0;
+        for (uint32_t i = 0; scanned && disjoint && i < count; i += 1)
         {
             const uint64_t base = (uint64_t)(uintptr_t)memories[i].bytes;
             disjoint = memories[i].size == 0 || address >= base + memories[i].size || base >= address + size;
+            end = base + memories[i].size > end ? base + memories[i].size : end;
         }
+        const uint64_t prefix_end = scanned ? end : runtime->prefix_end;
         // Field by field: a compound literal's padding made the store a memset, a call into a sanitizer's runtime at
         // every local of every call (#2758).
         memories[count].bytes = bytes;
@@ -291,6 +303,7 @@ static bool interpreter_memory_add(InterpreterRuntime* runtime, uint8_t* bytes, 
         memories[count].owner = owner;
         runtime->memory_count = count + 1;
         runtime->disjoint_count = disjoint ? count + 1 : runtime->disjoint_count;
+        runtime->prefix_end = !disjoint ? runtime->prefix_end : address + size > prefix_end ? address + size : prefix_end;
     }
     return result;
 }
@@ -1364,9 +1377,16 @@ static bool interpreter_typed_function_valid(const Tier0Function* function)
 
 // An object's local cell holds its storage address; a scalar's cell is the storage itself. The descriptor was
 // validated before execution, and this helper is called only after the local index has been checked.
+// Whether a local's bytes are storage of their own (an object's, or a role's: interpreter_typed_enter's `storage`),
+// whose address its cell holds, rather than its cell.
+static bool interpreter_typed_local_indirect(const Tier0Function* function, uint32_t local)
+{
+    return tier0_is_object(function, local) || (function->local_flags != 0 && (function->local_flags[local] & BUSTER_TYPED_LOCAL_ADDRESS_ONLY) != 0);
+}
+
 static uint64_t interpreter_typed_local_address(const Tier0Function* function, InterpreterValue* locals, uint32_t base, uint32_t local)
 {
-    const bool indirect = tier0_is_object(function, local) || (function->local_flags != 0 && (function->local_flags[local] & BUSTER_TYPED_LOCAL_ADDRESS_ONLY) != 0);
+    const bool indirect = interpreter_typed_local_indirect(function, local);
     const uint64_t result = indirect ? locals[base + local].low : (uint64_t)(uintptr_t)&locals[base + local];
     return result;
 }
@@ -1532,6 +1552,62 @@ static const uint8_t interpreter_typed_kinds[BUSTER_TYPED_KINDS] = {
 };
 _Static_assert(BUSTER_TYPED_KINDS == 52, "interpreter_typed_kinds has a row for each typed kind");
 
+// Each class's traits: whether the interpreter runs values of it (every scalar class to U128's, and a mask's), and
+// whether it is an integer's (tier0_class_integer's or tier0_class_int128's). A load by the class at each step, as
+// interpreter_typed_kinds' by the kind (#2758).
+#define BUSTER_INTERPRETER_TYPED_CLASS_RUN 1u
+#define BUSTER_INTERPRETER_TYPED_CLASS_INTEGER 2u
+static const uint8_t interpreter_typed_class_traits[BUSTER_TYPED_CLASS_LIMIT] = {
+    [BUSTER_TYPED_CLASS_VOID] = BUSTER_INTERPRETER_TYPED_CLASS_RUN,
+    [BUSTER_TYPED_CLASS_I8] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_U8] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_I16] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_U16] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_I32] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_U32] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_I64] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_U64] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_F32] = BUSTER_INTERPRETER_TYPED_CLASS_RUN,
+    [BUSTER_TYPED_CLASS_F64] = BUSTER_INTERPRETER_TYPED_CLASS_RUN,
+    [BUSTER_TYPED_CLASS_F80] = BUSTER_INTERPRETER_TYPED_CLASS_RUN,
+    [BUSTER_TYPED_CLASS_I128] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_U128] = BUSTER_INTERPRETER_TYPED_CLASS_RUN | BUSTER_INTERPRETER_TYPED_CLASS_INTEGER,
+    [BUSTER_TYPED_CLASS_VECTOR] = 0,
+    [BUSTER_TYPED_CLASS_MASK] = BUSTER_INTERPRETER_TYPED_CLASS_RUN,
+};
+_Static_assert(BUSTER_TYPED_CLASS_LIMIT == 16 && BUSTER_TYPED_CLASS_U128 == 13 && BUSTER_TYPED_CLASS_MASK == 15,
+               "interpreter_typed_class_traits has a row for each class");
+
+// An entry as interpreter_typed_run's step reads it (#2758): its kind, class and value read together, rather than from
+// three columns and then compared again at every step, each load and compare of which a sanitizer's build checks by
+// itself. Its value is the entry's without the volatile mark of an access, which the step ignores (the interpreter
+// makes every access). A kind past the kinds is NONE's and a class past the classes VECTOR's: the step refuses each
+// as it refuses those, at its first check of them, before which only an X86 row's operation reads the class (and the
+// operation's record goes with the run). The entry past a function's last is the step's end of it, a RETURN of VOID.
+typedef struct InterpreterTypedEntry InterpreterTypedEntry;
+struct InterpreterTypedEntry
+{
+    uint64_t value;
+    uint8_t kind;
+    uint8_t class;
+};
+
+static void interpreter_typed_decode(const Tier0Function* function, InterpreterTypedEntry* entries)
+{
+    for (uint32_t i = 0; i < function->count; i += 1)
+    {
+        const uint32_t kind = function->kinds[i];
+        const uint32_t class = function->classes[i];
+        const bool marked = kind == BUSTER_TYPED_LOAD || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_COPY;
+        entries[i].value = marked ? function->values[i] & ~BUSTER_TYPED_ACCESS_VOLATILE : function->values[i];
+        entries[i].kind = (uint8_t)(kind < BUSTER_TYPED_KINDS ? kind : BUSTER_TYPED_NONE);
+        entries[i].class = (uint8_t)(class < BUSTER_TYPED_CLASS_LIMIT ? class : BUSTER_TYPED_CLASS_VECTOR);
+    }
+    entries[function->count].value = 0;
+    entries[function->count].kind = BUSTER_TYPED_RETURN;
+    entries[function->count].class = BUSTER_TYPED_CLASS_VOID;
+}
+
 static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId entry, const InterpreterValue* arguments, uint32_t argument_count, Arena* scratch, const InterpreterOptions* options, InterpreterResult* result)
 {
     const uint64_t start = scratch->length;
@@ -1553,6 +1629,8 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
     InterpreterValue* locals = 0;
     uint8_t* defined = 0;
     InterpreterTypedSymbol* symbols = 0;
+    InterpreterTypedEntry* decoded = 0;
+    uint64_t* firsts = 0;
     InterpreterRuntime runtime = {
         .memory_capacity = limits.max_memories,
         .check_memory = limits.check_memory,
@@ -1572,13 +1650,28 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
         defined = limits.check_undefined ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)limits.max_locals * sizeof(InterpreterValue)) : 0;
         runtime.memories = BUSTER_ARENA_PUSH_ARRAY(scratch, InterpreterMemory, limits.max_memories);
         symbols = BUSTER_ARENA_PUSH_ARRAY(scratch, InterpreterTypedSymbol, UINT64_C(1) << BUSTER_INTERPRETER_TYPED_SYMBOLS_LOG2);
-        if (frames == 0 || stack == 0 || classes == 0 || locals == 0 || (limits.check_undefined && defined == 0) || runtime.memories == 0 || symbols == 0)
+        // Every function's entries as its steps read them (interpreter_typed_decode), each function's past its last.
+        uint64_t entry_total = 0;
+        for (uint32_t f = 0; f < program->function_count; f += 1)
+        {
+            entry_total += (uint64_t)program->functions[f].count + 1;
+        }
+        decoded = BUSTER_ARENA_PUSH_ARRAY(scratch, InterpreterTypedEntry, entry_total);
+        firsts = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, program->function_count);
+        if (frames == 0 || stack == 0 || classes == 0 || locals == 0 || (limits.check_undefined && defined == 0) || runtime.memories == 0 || symbols == 0 || decoded == 0 || firsts == 0)
         {
             result->status = INTERPRETER_RESOURCE;
         }
         else
         {
             memset(symbols, 0, sizeof(InterpreterTypedSymbol) << BUSTER_INTERPRETER_TYPED_SYMBOLS_LOG2);
+            uint64_t first = 0;
+            for (uint32_t f = 0; f < program->function_count; f += 1)
+            {
+                firsts[f] = first;
+                interpreter_typed_decode(&program->functions[f], decoded + first);
+                first += (uint64_t)program->functions[f].count + 1;
+            }
         }
     }
     for (uint32_t b = 0; result->status == INTERPRETER_OK && b < program->binding_count; b += 1)
@@ -1627,9 +1720,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
     uint32_t next = 0;
     uint32_t stack_base = 0;
     uint32_t entry_count = 0;
-    const uint8_t* entry_kinds = 0;
-    const uint8_t* entry_classes = 0;
-    const uint64_t* entry_values = 0;
+    const InterpreterTypedEntry* entries = 0;
     while (depth != 0 && status == INTERPRETER_OK)
     {
         if (frame_depth != depth)
@@ -1641,9 +1732,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
             next = frame->entry;
             stack_base = frame->stack_base;
             entry_count = function->count;
-            entry_kinds = function->kinds;
-            entry_classes = function->classes;
-            entry_values = function->values;
+            entries = decoded + firsts[frame->function];
         }
         current_entry = next;
         if (steps >= limits.max_steps)
@@ -1658,12 +1747,18 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
             status = INTERPRETER_INVALID;
             break;
         }
+        // The entry as interpreter_typed_decode made it, the end's a RETURN of VOID; a volatile access's mark (#3310,
+        // #3329) is the IR's, which the decoded value hasn't: the interpreter makes every access anyway.
         const uint32_t i = next;
-        const uint32_t kind = end ? BUSTER_TYPED_RETURN : entry_kinds[i];
-        const uint32_t class = end ? BUSTER_TYPED_CLASS_VOID : entry_classes[i];
-        // A volatile access's mark (#3310, #3329) is the IR's: the interpreter makes every access anyway.
-        const bool marked = kind == BUSTER_TYPED_LOAD || kind == BUSTER_TYPED_STORE || kind == BUSTER_TYPED_SET || kind == BUSTER_TYPED_COPY;
-        const uint64_t value = end ? 0 : marked ? entry_values[i] & ~BUSTER_TYPED_ACCESS_VOLATILE : entry_values[i];
+        const InterpreterTypedEntry* stepped = &entries[i];
+        const uint32_t kind = stepped->kind;
+        const uint32_t class = stepped->class;
+        const uint64_t value = stepped->value;
+        // The kind's and the class's traits, loaded first: a load at an address made of each is where MemorySanitizer
+        // checks its shadow, before the step's many compares of it, whose shadow arithmetic its optimizations then drop
+        // as they know the shadow clean (#2758).
+        const uint32_t traits = interpreter_typed_kinds[kind];
+        const uint32_t class_traits = interpreter_typed_class_traits[class];
         next += !end;
         // Validate the dispatch domain before classifying effects. Machine rows, frame addresses and tail-call
         // intrinsics have no model here, but a bit builtin's row (#1374, ir_simd_typed_bits) and a signed overflow builtin's
@@ -1677,9 +1772,9 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
             bit_row = ir_simd_typed_bits(function->operations + value, UINT64_MAX, &bits) == IR_SIMD_TYPED_OK ||
                       ir_simd_typed_overflow(function->operations + value, &bits) == IR_SIMD_TYPED_OK;
         }
-        // The entry's kind's traits (interpreter_typed_kinds); a kind past them is refused, as the ones they refuse are.
-        const uint32_t traits = kind < BUSTER_TYPED_KINDS ? interpreter_typed_kinds[kind] : BUSTER_INTERPRETER_TYPED_REFUSED;
-        if ((traits & BUSTER_INTERPRETER_TYPED_REFUSED) != 0 || (kind == BUSTER_TYPED_X86 && !bit_row) || (class > BUSTER_TYPED_CLASS_U128 && class != BUSTER_TYPED_CLASS_MASK))
+        // The entry's kind's traits (interpreter_typed_kinds); a kind past them is NONE's, refused as the ones they refuse
+        // are, and so is a class the interpreter doesn't run (interpreter_typed_class_traits).
+        if ((traits & BUSTER_INTERPRETER_TYPED_REFUSED) != 0 || (kind == BUSTER_TYPED_X86 && !bit_row) || (class_traits & BUSTER_INTERPRETER_TYPED_CLASS_RUN) == 0)
         {
             status = INTERPRETER_INVALID;
             break;
@@ -1749,7 +1844,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
             shape = classes[top - 1] == class;
             break;
         case BUSTER_TYPED_NOT:
-            shape = classes[top - 1] == class && (tier0_class_integer(class) || tier0_class_int128(class));
+            shape = classes[top - 1] == class && (class_traits & BUSTER_INTERPRETER_TYPED_CLASS_INTEGER) != 0;
             break;
         case BUSTER_TYPED_RETURN:
             shape = (class == BUSTER_TYPED_CLASS_VOID || classes[top - 1] == class) && top - stack_base == (class != BUSTER_TYPED_CLASS_VOID);
@@ -1804,7 +1899,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
             break;
         case BUSTER_TYPED_BRANCH_FALSE:
         case BUSTER_TYPED_BRANCH_TRUE:
-            shape = (tier0_class_integer(class) || tier0_class_int128(class)) && classes[top - 1] == class && value <= entry_count;
+            shape = (class_traits & BUSTER_INTERPRETER_TYPED_CLASS_INTEGER) != 0 && classes[top - 1] == class && value <= entry_count;
             break;
         case BUSTER_TYPED_JUMP:
             shape = value <= entry_count;
@@ -1830,6 +1925,11 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
         uint64_t address = 0;
         bool read = false;
         bool write = false;
+        // A scalar local's own cell, which its frame registered for the frame's whole life at the cell's address, writable
+        // and as wide as its class (interpreter_typed_enter), at least the access's (the class is the local's): the
+        // memory interpreter_memory_access would find, which overlaps no other. Without byte maps to read or mark, it
+        // would find the access allowed, so the unchecked step doesn't search for it (#2758).
+        bool cell = false;
         if (kind == BUSTER_TYPED_LOCAL || kind == BUSTER_TYPED_LOCAL_ADDRESS || kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL)
         {
             if (value >= function->local_count || (kind != BUSTER_TYPED_LOCAL_ADDRESS && function->local_classes[value] != class && !tier0_value_object(function, value, class)))
@@ -1837,7 +1937,9 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
                 status = INTERPRETER_INVALID;
                 break;
             }
-            address = interpreter_typed_local_address(function, locals, frame->local_base, (uint32_t)value);
+            const bool indirect = interpreter_typed_local_indirect(function, (uint32_t)value);
+            address = indirect ? locals[frame->local_base + value].low : (uint64_t)(uintptr_t)&locals[frame->local_base + value];
+            cell = !indirect && !runtime.check_undefined;
             read = kind == BUSTER_TYPED_LOCAL;
             write = kind == BUSTER_TYPED_STORE_LOCAL || kind == BUSTER_TYPED_SET_LOCAL;
         }
@@ -1911,7 +2013,7 @@ static bool interpreter_typed_run(const InterpreterProgram* program, SymbolId en
         }
         if (read || write)
         {
-            status = interpreter_memory_access(&runtime, address, interpreter_typed_bytes(class), write);
+            status = cell ? INTERPRETER_OK : interpreter_memory_access(&runtime, address, interpreter_typed_bytes(class), write);
             if (status != INTERPRETER_OK)
             {
                 break;

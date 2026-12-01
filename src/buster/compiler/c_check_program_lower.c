@@ -2226,8 +2226,8 @@ static uint8_t check_lower_transparent_class(const CheckLowerWriter* writer, Typ
 // Why a struct or a union can't pass as a transparent union's first member (check_lower_passed_as), or NULL (another's
 // passes as itself). A transparent union passes so where it has that member's size and alignment; one that an aligned
 // or packed attribute of its own sizes or aligns otherwise passes as clang's code passes it, its registers the member's
-// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors and atomic
-// members supported by the target. A signature arranged before the attribute keeps the ordinary union's ABI row.
+// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors, atomic
+// members supported by the target and members of no size. A signature arranged before the attribute keeps the ordinary union's ABI row.
 // Out of line: only aggregates ask.
 static __attribute__((noinline)) const char* check_lower_transparent_passed(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
@@ -19598,7 +19598,9 @@ static void check_lower_asm(CheckLowerWriter* writer, CheckControl control)
 // _Atomic pointer's is the address too, which clang's code passes as the pointer it is (#1844). The one parameter other
 // than a pointer that clang's Sema takes is a _Bool (an address converts to one), which clang's code bit-casts the
 // address to (invalid IR, which leaves the address's low bit): that bit, as its code passes it. An _Atomic _Bool's
-// crashes clang's instruction selection ("Cannot select: bitcast FrameIndex") and is refused by name. A result that comes back in memory or
+// crashes clang's instruction selection ("Cannot select: bitcast FrameIndex"), so no clang code says what it is: it is
+// the address converted to a _Bool, which C's conversion makes 1 for any object's address, as GCC's code passes it
+// (#1844). A result that comes back in memory or
 // in a result object (an aggregate, a 128-bit integer, a vector) lands in a frame object of its own, as a source call's
 // does (check_lower_call_body), which nothing reads; a variadic function takes one parameter and no vector registers.
 static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
@@ -19618,6 +19620,8 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
     const uint8_t parameter_facts = parameters == 1 ? check_lower_facts(writer, parameter_types[0]) : 0;
     const bool pointer = (parameter_facts & BUSTER_CHECK_LOWER_TYPE_POINTER) != 0;
     const bool low_bit = (parameter_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC)) == BUSTER_CHECK_LOWER_TYPE_BOOL;
+    const bool atomic_bool = (parameter_facts & (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC)) ==
+                             (BUSTER_CHECK_LOWER_TYPE_BOOL | BUSTER_CHECK_LOWER_TYPE_ATOMIC);
     const bool aggregate = result != 0 && check_lower_aggregate(writer, result);
     const bool object_result = aggregate || (result != 0 && (check_lower_wide(writer, result) || check_lower_vector_of(writer, result) != 0));
     const char* returned = aggregate ? check_lower_by_value(writer, result, true) : class == UINT8_MAX ? "cleanup functions of this result type" : NULL;
@@ -19625,9 +19629,9 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
     {
         check_lower_fail(writer, CHECK_PROGRAM_INVALID);
     }
-    else if (!pointer && !low_bit)
+    else if (!pointer && !low_bit && !atomic_bool)
     {
-        check_lower_unsupported(writer, "cleanup functions of an _Atomic _Bool parameter");
+        check_lower_unsupported(writer, "cleanup functions of this parameter type");
     }
     else if (returned != NULL)
     {
@@ -19650,7 +19654,15 @@ static void check_lower_cleanup(CheckLowerWriter* writer, CheckControl control)
             writer->abi->variadic[writer->abi->count - 1] = variadic;
             writer->call_result_objects[call] = object_result ? object + 1 : 0;
             writer->aggregates |= object_result;
-            check_lower_address(writer, variable, 0);
+            if (atomic_bool)
+            {
+                check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
+                check_lower_emit(writer, BUSTER_TYPED_CONVERT, check_lower_class(writer, parameter_types[0]), 0);
+            }
+            else
+            {
+                check_lower_address(writer, variable, 0);
+            }
             if (low_bit)
             {
                 check_lower_emit(writer, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 1);
@@ -20864,8 +20876,8 @@ static void check_program_defined_objects(const CheckProgram* program, uint8_t* 
 // access model, BUSTER_CHECK_LOWER_TLS_GENERAL for a thread-local another module may preempt
 // (check_program_preemptible), BUSTER_CHECK_LOWER_TLS_LOCAL for the unit's own and 0 for any other symbol, as clang's
 // -fPIC chooses general- and local-dynamic accesses; null where the code isn't position-independent or no symbol is a
-// thread-local, and `*count` the thread-locals. Under -fvisibility= (#3576, CheckProgram.visibility), whether the unit
-// defines a thread-local decides its visibility, so its definitions are found (check_program_defined_objects) only then.
+// thread-local, and `*count` the thread-locals. Visibility can depend on whether the unit defines the symbol under
+// -fvisibility= (#3576) or with __private_extern__ declarations (#1447).
 // Returns false for a failed allocation.
 static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, uint8_t** models, uint32_t* count)
 {
@@ -20877,7 +20889,7 @@ static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, 
         found += declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
     }
     uint8_t* made = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->symbol_count + 1) : NULL;
-    const bool visibility = made != NULL && program->visibility != BUSTER_LINK_SYMBOL_DEFAULT;
+    const bool visibility = made != NULL && (program->visibility != BUSTER_LINK_SYMBOL_DEFAULT || input->private_visibility != NULL);
     uint8_t* defined = visibility ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1) : NULL;
     made = !visibility || defined != NULL ? made : NULL;
     if (defined != NULL)

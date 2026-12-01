@@ -57,6 +57,17 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_TENTATIVE  0x40u // a file-scope object without an initializer yet: .bss at the unit's end
 #define BUSTER_TAPE_SYM_SECTION    0x80u // a section's own symbol
 
+// What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
+// ends what follows it; one of a const or pure function has no effect; a warn_unused_result one's value must be used.
+// The three are an expression's shapes' bits (TapeCC.last, c_tape_values.c), a pure call's taking the effect away.
+#define BUSTER_TAPE_CALL_PURE     0x01u
+#define BUSTER_TAPE_CALL_NORETURN 0x02u
+#define BUSTER_TAPE_CALL_MUST_USE 0x04u
+// A printf's or a scanf's, its format checked at each call (TapeCC.format_syms, tape_cc_format_check).
+#define BUSTER_TAPE_CALL_FORMAT   0x08u
+// The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
+#define BUSTER_TAPE_CALL_ASKED    0x80u
+
 typedef struct TapeObjSym TapeObjSym;
 struct TapeObjSym
 {
@@ -132,6 +143,8 @@ struct TapeCompiled
     TapeObjSym* syms;          // index 0 is no symbol
     uint32_t sym_count;
     uint32_t sym_capacity;
+    // A function symbol's attributes its calls ask (BUSTER_TAPE_CALL_*, #3820), beside each symbol.
+    uint8_t* sym_calls;
 
     TapeReloc* relocs[TAPE_SECTION_COUNT];
     uint32_t reloc_counts[TAPE_SECTION_COUNT];
@@ -204,6 +217,7 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
     }
     compiled->reloc_capacity = BUSTER_TAPE_RELOCS_MAX;
     compiled->syms = (TapeObjSym*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * sizeof(TapeObjSym));
+    compiled->sym_calls = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SYMS_MAX);
     compiled->sym_capacity = BUSTER_TAPE_SYMS_MAX;
     compiled->sym_count = 1;
     compiled->fixups = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_RELOCS_MAX * sizeof(TapeReloc));
@@ -215,7 +229,7 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
     compiled->names_used = 1;
     compiled->aliases = (TapeReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_ALIASES_MAX * sizeof(TapeReloc));
     compiled->alias_capacity = BUSTER_TAPE_ALIASES_MAX;
-    ok = ok && compiled->syms != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL && compiled->aliases != NULL;
+    ok = ok && compiled->syms != NULL && compiled->sym_calls != NULL && compiled->fixups != NULL && compiled->functions != NULL && compiled->names != NULL && compiled->aliases != NULL;
     if (ok)
     {
         // The sections' own symbols, which the relocations of literals and of functions' addresses name. (A thread-local

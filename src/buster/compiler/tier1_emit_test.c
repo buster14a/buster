@@ -413,14 +413,18 @@ static uint64_t tier1_emit_test_save_row(const Tier1EmitResult* emitted, uint32_
         row = 1ull << reg;
         *load = form == X86_FORM_MOV_R64_RM64;
     }
+    // An xmm register's, by movsd in a function without vectors, else by its class's move at its value's width, 16 bytes
+    // up to the function's widest (tier1_emit_cfg_vector_save_form, #3826).
     const uint32_t vector_row = emitted->general && reg < 16 && ((prepared->vector_save_mask >> reg) & 1) != 0 ? tier1_emit_cfg_vector_save_row(emitted, reg) : UINT32_MAX;
-    const Tier1SelectFloatForms* wide = prepared->vector_bytes != 0 ? tier1_select_class_forms(prepared->vector_bytes, tier1_emit_encoding(prepared)) : NULL;
-    const uint16_t vector_store = wide != NULL ? wide->store : X86_FORM_MOVSD_XM64_X;
-    const uint16_t vector_load = wide != NULL ? wide->load : X86_FORM_MOVSD_X_XM64;
-    if (memory && vector_row < emitted->frame.count && (form == vector_store || form == vector_load) && record->displacement == emitted->frame.offset[vector_row])
+    for (uint32_t width = 8; memory && vector_row < emitted->frame.count && width <= 64; width *= 2)
     {
-        row = 1ull << (16 + reg);
-        *load = form == vector_load;
+        const bool movsd = width == 8 && prepared->vector_bytes == 0;
+        const Tier1SelectFloatForms* forms = width >= 16 && width <= prepared->vector_bytes ? tier1_select_class_forms(width, tier1_emit_encoding(prepared)) : NULL;
+        const uint16_t store = movsd ? X86_FORM_MOVSD_XM64_X : forms != NULL ? forms->store : X86_FORM_NONE;
+        const uint16_t load_form = movsd ? X86_FORM_MOVSD_X_XM64 : forms != NULL ? forms->load : X86_FORM_NONE;
+        const bool saved = store != X86_FORM_NONE && (form == store || form == load_form) && record->displacement == emitted->frame.offset[vector_row];
+        row = saved ? 1ull << (16 + reg) : row;
+        *load = saved ? form == load_form : *load;
     }
     const uint32_t mask_row = emitted->general && reg < 8 && ((prepared->mask_save_mask >> reg) & 1) != 0 ? tier1_emit_cfg_mask_save_row(emitted, reg) : UINT32_MAX;
     for (uint32_t width = 1; memory && mask_row < emitted->frame.count && width <= 8; width *= 2)

@@ -6883,7 +6883,7 @@ static void type_print_after_kind(TypePrinter* printer, TypeId type)
         type_print_push(printer, BUSTER_TYPE_PRINT_RESTORE, type, printer->empty, false, 0);
         printer->empty = false;
         type_print_push(printer, BUSTER_TYPE_PRINT_AFTER, base, false, false, printer->step + 1);
-        if (type_function_abi_kind(table, type) != TYPE_FUNCTION_ABI_SYSV || type_function_regparm(table, type) > 1)
+        if (type_function_abi_kind(table, type) != TYPE_FUNCTION_ABI_SYSV || type_function_regparm(table, type) > 1 || type_callee_noreturn(table, type))
         {
             type_print_push(printer, BUSTER_TYPE_PRINT_FUNCTION_ABI, type, false, false, 0);
         }
@@ -7123,6 +7123,11 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
             type_print_text(printer, canonical && abi == TYPE_FUNCTION_ABI_SWIFT_ASYNC ? "__attribute__((" : " __attribute__((");
             type_print_text(printer, canonical && abi == TYPE_FUNCTION_ABI_INTEL_OCL ? "intel_ocl_bicc" : spellings[abi]);
             type_print_text(printer, "))");
+        }
+        // Then its noreturn, as GNU's attribute makes a function's type (#1844).
+        if (type_callee_noreturn(table, frame.type))
+        {
+            type_print_text(printer, " __attribute__((noreturn))");
         }
         if (abi != TYPE_FUNCTION_ABI_NO_CALLER_SAVED && type_function_keeps_registers(table, frame.type))
         {

@@ -293,7 +293,8 @@ jobs:
     name: CI glue fixtures
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # The full offline inventory can exceed ten minutes, including its deliberate timeout and cleanup cases.
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -310,6 +311,9 @@ jobs:
           bash tests/ci/nightly.sh
           bash tests/ci/caches.sh
           bash tests/ci/build-benchmarks.sh
+          # Requested measurements are optional; these fixtures never touch the native runner.
+          bash tests/ci/bench-request.sh
+          bash tests/ci/bench-run.sh
           bash tests/ci/vector-draw.sh
           # The products' packing and refusals (tools/ci/hosted-product.sh), which the x86-64 rows' build job ran
           # before #2924; a fake checkout, toolchain and build, no network.
@@ -1941,7 +1945,7 @@ jobs:
               exit 1
           fi
 
-      - name: Qualify the pinned build-scenario observer
+      - name: Qualify pinned build scenarios and receipt controls
         if: ${{ !cancelled() }}
         run: bash tools/ci/build-scenarios.sh qualify
 

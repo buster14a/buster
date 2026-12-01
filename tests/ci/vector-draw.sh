@@ -19,6 +19,11 @@ fail() { printf 'vector-draw fixture: %s\n' "$*" >&2; exit 1; }
 pass() { checks=$((checks + 1)); }
 command -v jq > /dev/null || fail 'jq is required'
 
+# The clock/error contract runs on baseline x86-64 too: the CI glue job need not have the vector target's ISA.
+cc -std=c17 -O2 -Wall -Wextra -Werror -march=x86-64 "$root/tests/ci/vector-probe.c" -o "$work/vector-probe-fixture"
+"$work/vector-probe-fixture" || fail 'the deterministic speed-probe checks'
+pass
+
 # The row's items as hosted-correctness.yml lists them, the costliest first; a pull request's row is `none` alone.
 every='m1 m2 m3 m4 a1 a2 a3 a4 t1 t2 t3 t4 n1 n2 n3 n4'
 export LC_ALL=C GITHUB_REPOSITORY=buster14a/buster GITHUB_RUN_ID=7 BUSTER_VECTOR_CONFIGURATIONS=none BUSTER_SANITIZER_OPTIMIZATION=3
@@ -168,6 +173,51 @@ pass
 artifacts "$p-1-probe-1-5-yes3" "$p-1-probe-1-2-no" "$p-1-probe-1-9-yes1" "$p-1-probe-1-3-yes2" "$p-1-probe-1-12-yes" "$p-1-probe-1-7-yes1"
 bash "$draw_script" assign 1 12 4 > "$work/log"
 [ "$(output name)" = "$p-1-assign-1-n1x7-n2x9-n3x3-n4x5" ] || fail "an assignment by speed class: $(output name)"
+pass
+
+# A degraded class-1 runner goes after healthy runners, while healthy classes keep their established preference.
+# No extra polling waits for the remaining candidates: degraded and unmeasured CPUs still count as qualified.
+artifacts "$p-1-probe-1-1-yes1-t400000000" "$p-1-probe-1-3-yes3-t150000000" "$p-1-probe-1-4-yes2-t100000000" \
+    "$p-1-probe-1-8-yes1-t180000000" "$p-1-probe-1-5-yes1" "$p-1-probe-1-12-yes"
+reset_calls
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x8-n2x4-n3x3-n4x1" ] || fail "a degraded runner's rank: $(output name)"
+grep -qx "$(printf 'probe_fastest_ns\t100000000')" "$RUNNER_TEMP/vector-assignment" || fail "the draw's fastest median"
+grep -qx "$(printf 'probe_rank\tcandidate 1 class 1 median_ns 400000000 degraded')" "$RUNNER_TEMP/vector-assignment" || fail 'the degraded runner is not recorded'
+[ "$(rest_calls)" -eq 1 ] && [ "$(job_calls)" -eq 0 ] || fail 'timing added REST polls'
+pass
+
+# The threshold is strictly greater than twice the fastest median. Another row, attempt or level cannot set it.
+artifacts "$p-1-probe-1-1-yes1-t200000001" "$p-1-probe-1-2-yes2-t200000000" "$p-1-probe-1-3-yes3-t100000000" \
+    "$p-1-probe-1-4-yes2-t200000001" "$p-2-probe-1-5-yes1-t1" "$p-1-probe-2-6-yes1-t1" "native-O3-1-probe-1-7-yes1-t1"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x2-n2x3-n3x1-n4x4" ] || fail "the exact degradation boundary: $(output name)"
+pass
+
+# Unknown timings remain eligible after measured ones; malformed, zero, signed, oversized and noncanonical numbers
+# are unknown, never arithmetic inputs. A known slow runner is still available when fewer healthy runners qualified.
+for malformed in '' 0 -1 +1 001 1.5 nan ' 100' '100 ' $'100\t1' 2000000001 999999999999999999999999; do
+    artifacts "$p-1-probe-1-1-yes1-t$malformed" "$p-1-probe-1-2-yes2-t100000000" "$p-1-probe-1-3-yes1" "$p-1-probe-1-4-yes1-t400000000"
+    bash "$draw_script" assign 1 12 4 > "$work/log"
+    [ "$(output name)" = "$p-1-assign-1-n1x2-n2x4-n3x1-n4x3" ] || fail "a malformed median '$malformed': $(output name)"
+    [ "$(output count)" = 0 ] || fail 'an unknown time lost an otherwise qualified candidate'
+done
+pass
+
+# Identical artifacts count once; contradictory timings cannot supply a false fastest reference. A conflicting ISA
+# answer fails closed. Listing order cannot change either the baseline or the assignment.
+duplicates=("$p-1-probe-1-1-yes1-t1" "$p-1-probe-1-1-yes1-t100000000" "$p-1-probe-1-2-yes2-t120000000"
+    "$p-1-probe-1-2-yes2-t120000000" "$p-1-probe-1-3-yes3-t140000000" "$p-1-probe-1-4-yes3-t150000000"
+    "$p-1-probe-1-5-yes1-t1" "$p-1-probe-1-5-no")
+artifacts "${duplicates[@]}"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x2-n2x3-n3x4-n4x1" ] || fail "duplicate probe records: $(output name)"
+grep -qx "$(printf 'probe_fastest_ns\t120000000')" "$RUNNER_TEMP/vector-assignment" || fail 'a contradictory probe supplied the fastest time'
+reversed=()
+for ((index = ${#duplicates[@]} - 1; index >= 0; index -= 1)); do reversed+=("${duplicates[index]}"); done
+artifacts "${reversed[@]}"
+bash "$draw_script" assign 1 12 4 > "$work/log"
+[ "$(output name)" = "$p-1-assign-1-n1x2-n2x3-n3x4-n4x1" ] || fail 'probe listing order changes the rank'
 pass
 
 # A first draw of another size than 3 per item is refused.
@@ -676,17 +726,24 @@ answer=$(output verdict)
 [ "$answer" != qualified ] || grep -qx "$(printf 'missing\tnone')" "$RUNNER_TEMP/vector-draw/record" || fail 'a qualified CPU that misses a feature'
 grep -qx "$(printf 'level\t2')" "$RUNNER_TEMP/vector-draw/record" && grep -qx "$(printf 'candidate\t5')" "$RUNNER_TEMP/vector-draw/record" || fail "the probe's draw and candidate"
 grep -qx "$(printf 'cpu\tFixture CPU 9000')" "$RUNNER_TEMP/vector-draw/record" && ! grep -q 9001 "$RUNNER_TEMP/vector-draw/record" || fail "the probe's CPU, the first model name"
-[ "$(output speed)" = 3 ] && grep -qx "$(printf 'speed\t3')" "$RUNNER_TEMP/vector-draw/record" || fail "an unranked CPU's speed class: $(output speed)"
+speed=$(output speed)
+[ "${speed%%-t*}" = 3 ] && grep -qx "$(printf 'speed\t%s' "$speed")" "$RUNNER_TEMP/vector-draw/record" || fail "an unranked CPU's speed class: $speed"
 for model in 'AMD EPYC 9V45 96-Core Processor|1' 'Intel(R) Xeon(R) 6973P-C|2' 'AMD EPYC 9V74 80-Core Processor|2' 'INTEL(R) XEON(R) PLATINUM 8573C|3'; do
     printf 'processor\t: 0\nmodel name\t: %s\n' "${model%|*}" > "$work/cpuinfo"
     probe_run || fail "the probe on a ${model%|*}"
-    [ "$(output speed)" = "${model#*|}" ] || fail "the speed class of a ${model%|*}: $(output speed)"
+    speed=$(output speed)
+    [ "${speed%%-t*}" = "${model#*|}" ] || fail "the speed class of a ${model%|*}: $speed"
 done
 printf 'processor\t: 0\nmodel name\t: Fixture CPU 9000\nmodel name\t: Fixture CPU 9001\n' > "$work/cpuinfo"
 [ "$(output prefix)" = vector-O3-2 ] && [ "$(output product)" = vector-product-O3-2 ] || fail "a row's probe names its attempt's records"
 [ -x "$(setting BUSTER_VECTOR_PROBE)" ] || fail 'the probe a product install runs again'
 [ "$answer" != qualified ] || grep -qx "$(printf 'avx512vbmi2\tyes')" "$RUNNER_TEMP/vector-draw/features" || fail "a qualified probe's answers"
 [ ! -e "$RUNNER_TEMP/vector-rest/probe.tsv" ] || fail 'the probe keeps a REST ledger'
+if [ "$answer" = qualified ]; then
+    "$(setting BUSTER_VECTOR_PROBE)" > "$work/installed-features" || fail 'the product install ISA recheck'
+    cmp "$RUNNER_TEMP/vector-draw/features" "$work/installed-features" || fail 'timing changed the product identity features'
+    ! grep -q '^speed' "$work/installed-features" || fail 'the product install probe runs timing'
+fi
 BUSTER_DRAW_ROW=fuzz probe_run || fail "a job's probe"
 [ "$(output prefix)" = fuzz-2 ] || fail "a job's probe names its own records: $(output prefix)"
 if BUSTER_DRAW_ROW=x86-64 probe_run; then fail 'a job the table has none of'; fi
@@ -702,7 +759,7 @@ while [ $# -gt 0 ]; do
     if [ "$1" = -o ]; then output=$2; shift; fi
     shift
 done
-printf '#!/usr/bin/env bash\n%s\n' "$FIXTURE_PROBE" > "$output"
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = --speed ]; then\n%s\nelse\n%s\nfi\n' "${FIXTURE_SPEED:-exit 2}" "$FIXTURE_PROBE" > "$output"
 chmod +x "$output"
 CC
 chmod +x "$work/stub-cc/cc"
@@ -710,8 +767,33 @@ stub_probe() { FIXTURE_PROBE=$1 PATH="$work/stub-cc:$PATH" probe_run; }
 field_of() { sed -n "s/^$1\t//p" "$RUNNER_TEMP/vector-draw/record"; }
 stub_probe "printf 'x86-64-v4\tyes\navx512f\tyes\n'" || fail 'a stub probe that qualifies'
 [ "$(output verdict)" = qualified ] && [ "$(field_of probe)" = qualified ] && [ "$(field_of missing)" = none ] || fail 'a CPU with every feature qualifies'
+[ "$(output speed)" = 3 ] && [ "$(field_of speed_ns)" = unknown ] || fail 'a failed timer changes a qualified CPU or its fallback class'
+FIXTURE_SPEED="printf 'speed_sample_1_ns\t110\nspeed_sample_2_ns\t100\nspeed_sample_3_ns\t120\nspeed_rounds\t16777216\nspeed_checksum\t42\nspeed_ns\t110\n'" \
+    stub_probe "printf 'x86-64-v4\tyes\navx512f\tyes\n'" || fail 'a measured stub probe'
+[ "$(output speed)" = 3-t110 ] && [ "$(field_of speed_ns)" = 110 ] && [ "$(field_of speed_sample_3_ns)" = 120 ] || fail 'measured time or samples absent from the probe record'
+for malformed in '' 0 -1 +1 001 1.5 nan ' 100' '100 ' $'100\t1' 2000000001 999999999999999999999999; do
+    FIXTURE_SPEED="printf 'speed_ns\t$malformed\n'" stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a probe with an invalid measurement'
+    [ "$(output verdict)" = qualified ] && [ "$(output speed)" = 3 ] && [ "$(field_of speed_ns)" = unknown ] || fail "a malformed measurement '$malformed' was used or lost qualification"
+done
+FIXTURE_SPEED="printf 'speed_ns\t110\nspeed_ns\t110\n'" stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a probe with duplicate medians'
+[ "$(output speed)" = 3 ] && [ "$(field_of speed_ns)" = unknown ] || fail 'duplicate medians were accepted'
+FIXTURE_SPEED="printf 'speed_ns\t110\n'; exit 2" stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a failed measured probe'
+[ "$(output verdict)" = qualified ] && [ "$(output speed)" = 3 ] && [ "$(field_of speed_status)" = 2 ] || fail 'a failing measured probe supplied a time'
+# A timed-out measurement remains qualified and records why no median was used. This stub avoids a real three-second
+# delay, but checks that the actual command uses the bounded optional mode, with a final kill deadline.
+cat > "$work/stub-cc/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$#" -eq 4 ] && [ "$1" = --kill-after=1s ] && [ "$2" = 3s ] && [ "$4" = --speed ] || exit 99
+exit 124
+TIMEOUT
+chmod +x "$work/stub-cc/timeout"
+stub_probe "printf 'x86-64-v4\tyes\n'" || fail 'a timed-out measured probe'
+[ "$(output verdict)" = qualified ] && [ "$(output speed)" = 3 ] && [ "$(field_of speed_status)" = 124 ] || fail 'a timeout changed qualification or failed to record its status'
+rm "$work/stub-cc/timeout"
 stub_probe "printf 'x86-64-v4\tyes\navx512vbmi\tno\nxsave\tno\n'; exit 1" || fail 'a stub probe that finds features missing'
 [ "$(output verdict)" = unqualified ] && [ "$(field_of probe)" = 'unqualified (status 1)' ] && [ "$(field_of missing)" = 'avx512vbmi xsave' ] || fail 'a CPU whose OS masks features'
+[ "$(field_of speed_status)" = skipped ] || fail 'timing ran on an unqualified CPU'
 stub_probe 'kill -ILL $$' || fail 'a stub probe that stops'
 [ "$(output verdict)" = unqualified ] && [ "$(field_of probe)" = 'unqualified (status 132)' ] && [ "$(field_of missing)" = 'unknown: the probe stopped' ] || fail "a CPU that can't run the probe: $(field_of probe), $(field_of missing)"
 unset VECTOR_DRAW_CPUINFO

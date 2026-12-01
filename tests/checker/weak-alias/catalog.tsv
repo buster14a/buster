@@ -81,3 +81,19 @@ pragma-only-overload	pragma-only-overload.c	-	pragma-only function overloads ret
 pragma-only-ambiguous	pragma-only-ambiguous.c	rejected	pragma-only mixed lookup is ambiguous and identical pending clones contribute one candidate
 pragma-only-source-order	pragma-only-source-order.c	rejected	a forward pragma does not expose the name until its target is declared
 pragma-only-prototype	pragma-only-prototype.c	rejected	a pragma-only function has the cloned prototype and its diagnostic points to the pragma
+external-weakref-function	external-weakref-function.c	rejected	a discarded weakref keeps the function type and permits a later definition
+external-weakref-object	external-weakref-object.c	rejected	a discarded weakref also drops an explicitly written alias
+external-weakref-shared	external-weakref-shared.c	rejected	each external declarator diagnoses the shared weakref while an internal one retains it
+external-weakref-address	external-weakref-address.c	rejected	a discarded weakref leaves the function address strong and its declaration visible
+external-weakref-late-checks	external-weakref-late-checks.c	rejected	the weakref linkage error precedes the no_builtin error and the reader continues
+internal-weakref-inherited	internal-weakref-inherited.c	-	an extern redeclaration retains the internal linkage and valid weakref of its entity
+duplicate-weakref-functions	duplicate-weakref-functions.c	-	repeated weakref lists retain the first function target after bare markers
+duplicate-weakref-objects	duplicate-weakref-objects.c	-	repeated weakref object targets keep their first alias and ordinary lvalue behavior
+duplicate-weakref-external	duplicate-weakref-external.c	rejected	duplicate external weakrefs diagnose linkage once and preserve subsequent declarations
+duplicate-weakref-shared	duplicate-weakref-shared.c	rejected	a shared duplicate weakref list keeps internal targets while dropping external references independently
+duplicate-weakref-alias	duplicate-weakref-alias.c	rejected	weakref reuses an existing alias but an explicit later alias still diagnoses its defining conflict
+duplicate-weakref-redeclarations	duplicate-weakref-redeclarations.c	rejected	separate declarations with weakref targets still redefine the alias
+duplicate-weakref-invalid	duplicate-weakref-invalid.c	rejected	duplicate weakrefs preserve invalid argument and real-definition errors
+duplicate-weakref-prefix	duplicate-weakref-prefix.c	rejected	a bare prefix weakref cannot borrow a target from later declarator lists
+duplicate-weakref-prefix-shared	duplicate-weakref-prefix-shared.c	rejected	shared prefix weakref errors repeat for each declarator and discard only that phase
+duplicate-weakref-prefix-order	duplicate-weakref-prefix-order.c	rejected	missing prefix targets diagnose after prefix handlers and before suffix handlers

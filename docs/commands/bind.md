@@ -44,6 +44,14 @@ requirements. [Command index](README.md).
   (`bind_shared_exports`).
   `bind_test.c` holds its tests (`main.c` includes it; `./build/compiler
   test-bind` runs them) and `bind_benchmark.c` provides `benchmark-bind`.
+
+A join checks a snapshot piece before constructing its `RuntimePieceView`.
+Its source-to-destination symbol map occupies scratch space for that piece
+alone, indexed relative to its first symbol. The block join reuses its
+global-name lookup scratch for the final map, keeping it alive through the
+fixups; the COMDAT join uses a separate map for its kept symbols. No link
+allocates or writes a sparse map over every runtime symbol (#2546).
+
 ## Bind tests
 
 `./build/compiler test-bind [--seed N] [--cross-check] [--keep]` (about
@@ -151,9 +159,12 @@ its imports, exports and members by the test's own rules:
   programs, bound once more over binding's arena dirtied first
   (`bind_test_dirty_arena`: filled with 0xa5 as far as the clean binding
   pushed and as far again, then popped), must give the clean binding's link
-  and binding, and keep the pattern in an entry of `Bind.symbols` of a piece
-  that didn't join: binding doesn't clear that array, and writes each piece's
-  entries as the piece joins, before its fixups read them;
+  and binding;
+- piece symbol maps: consecutive joins of 0, 1, 7, 8, 9, 16 and 17 symbols,
+  with scratch dirtied before and after each join, merged globals, local
+  symbols and wide addends, must preserve every fixup's destination. The
+  COMDAT path also discards a duplicate group before another join and
+  rejects a kept fixup to a discarded local symbol;
 - the linkers' cases, programs whose binding GNU ld and lld decide for
   themselves: a weak `_init` that exits with 7 if it runs, against crti.o's;
   `main` returning a weak `data_start` of 7, after Scrt1.o's of 0; a call

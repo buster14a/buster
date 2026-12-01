@@ -71,15 +71,45 @@ that file). A unit the path leaves with `-g` goes to the full pipeline (the
 direct path writes no debug information).
 [What is in it, how it is made and what it costs](../tape-path.md#debug-information-3743).
 
-The RAD Debugger's five Linux unity units compile by the path
-([what it took, and how the programs were checked](../tape-path.md#the-rad-debugger-3743)),
-from its `build/` directory with `build.sh`'s options (with `-g` or without):
+The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
+options (with `-g` or without). The design records which Buster revisions compiled them and how the resulting
+programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743)
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
 ./build/compiler -c --tape -w $F -DLNX_WM_ICON=1 $(pkg-config --cflags freetype2) ../src/raddbg/raddbg_main.c -o raddbg.o
 ./build/compiler -c --tape -w $F ../src/radbin/radbin_main.c -o radbin.o
 ```
+
+### Frozen RAD Debugger inputs
+
+The frozen archive is `raddebugger-tape-5b0d5f6.tar.gz` in the companion measurement record. Its SHA-256 is
+`7ac4a66cce29160e6c4ce45a3ede1615bfab33452cb1c322c884011e5d687604`. [Frozen source bundle](https://github.com/buster14a/buster-performance/blob/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01/raddebugger-tape-5b0d5f6.tar.gz) · [Measurement directory and checksum](https://github.com/buster14a/buster-performance/tree/5dd464c0abf2d4a15020b8626ac09a7b5a0067fc/docs/measurements/tape-rad-9700x-2026-12-01)
+
+The bundle includes
+the upstream sources and generated headers at `5b0d5f67a46af5fffa52322e95a116dabf393103`, the target
+predefines and the external headers for all five builds. The source-only upstream tarball has SHA-256
+`2e5aedf977d1547fddc4a75c3136eddc65e9df24c811c49451d8a48d2e12d01b`. [Pinned upstream source](https://codeload.github.com/EpicGamesExt/raddebugger/tar.gz/5b0d5f67a46af5fffa52322e95a116dabf393103)
+
+From the measurement directory, extract and check the bundle. Set `compiler` to the absolute path of a Buster
+Release executable. On the 9700X, export `EXCLUSIVE_OWNER`, `EXCLUSIVE_TITLE` and `EXCLUSIVE_LINK` for the
+[per-run lock](benchpress.md#working-there). The helper checks the ELF producer. Pass `-g` after the output
+path to exercise the debug writer.
+
+```sh
+sha256sum --check raddebugger-tape-5b0d5f6.tar.gz.sha256
+tar -xzf raddebugger-tape-5b0d5f6.tar.gz
+cd raddebugger-tape-5b0d5f6
+sha256sum --quiet --check SHA256SUMS
+for unit in metagen raddbg_server radbin radlink raddbg assets; do
+    ~/buster-fast-bench/exclusive.sh taskset -c 2 ./compile.sh "$compiler" "$unit" "$unit.o" || exit 1
+done
+```
+
+`assets` compiles a standalone C file containing the four original byte-array initializers from
+`raddbg.meta.h`. Use the five unity units for full-build coverage. For timings, the bundle's `options.sh`
+gives the exact arguments to pass directly to each compiler from `raddebugger/build`. `units.tsv` supplies
+each unit's distinct input byte count for calculating GB/s. [Measured revisions and coverage](../tape-path.md#frozen-rad-workload-and-short-hexadecimal-integers)
 
 ## `test-tape`
 
@@ -88,14 +118,15 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 74 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 77 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
   and called. The expected results are frozen in `c_tape_test_cases.inc`: they
   are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
   each also run under clang's undefined-behaviour sanitizer when the table was
-  made. A new case needs its result from clang the same way. Two of them are
+  made. A new case needs its result from clang the same way. A byte-array case crosses window boundaries,
+  checks signed and unsigned elements and resumes at a designator after two groups of literals. Two of them are
   the front's macro plans and kept expansions (nested invocations that paste,
   arguments that are macros, a name defined after an expansion was kept): each
   check a plan's use makes was taken out in turn, and the program failed.
@@ -201,6 +232,10 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   assignment, an operand's own address in a register the routine evicts). A
   value moved out of one of the registers must not land in one evicted a
   moment before.
+  One is `__builtin_isnan`, which glibc's `isnan` is and SQLite's configured
+  build calls: of a `float`, a `double` and a `long double`, of a NaN made
+  at run time, an infinity and plain values, as a condition, as a value,
+  negated, in `&&`, `||` and `?:`, and under a value waiting in a register.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -237,7 +272,7 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 59 units the path must leave (a syntax error, an
+- **Refusals.** 87 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -249,7 +284,9 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   that isn't a local. Three are aliases clang has an error for: of a name the
   unit only declares, a definition that is also one, and one by the C name
   of a function whose symbol has another. Two are `typeof` of an expression
-  and of a type name that isn't a typedef's; one is `__auto_type`. Thirteen
+  and of a type name that isn't a typedef's; one is `__auto_type`. Three are
+  `__builtin_isnan`'s: of an integer and of two arguments (clang's errors),
+  and `__builtin_isnanf`, a name clang doesn't have. Thirteen
   are `long double`'s: a constant past the type's largest value and one that
   rounds to zero (clang's warnings); a record that is a `long double` and
   nothing else as a function's result, defined or called (the ABI returns it
@@ -423,7 +460,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 701 --tape-floor 498 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 183 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -434,9 +471,9 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 701 and 498 (681 differed on `main` `c4b00fb24`: the ceiling has 20 of room for fixtures
-  other changes add) and c-testsuite's programs at 14 and 199. A change of the path may lower the ceiling and raise
-  the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
+  files") holds `tests/` at 183 and 485 (163 differ after step 1's checks so far, the strictness below: the ceiling
+  has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
+  the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
   silent units on purpose, a check that is wider than the full pipeline's, lowers the floor by them and says so.
 - **The count before the merge** ([the CI guide](ci.md#the-compiles-count-before-the-merge)): the hosted row's
@@ -444,3 +481,67 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   move in a file of its own in `tools/ci/compile-count/tape/`. #3817 holds a step's stated moves to zero or less.
 - **The 9700X's count after the merge**: "Hold sqlite3.c's compile to its instructions' baseline" holds the `--tape`
   compile's user instructions to `tools/ci/compile-instructions-tape.txt`, as it holds the default compile's.
+
+## Strictness (#3820)
+
+#3817's step 1 makes the path leave every unit the full pipeline would print something for, so that a unit it writes
+is one the full pipeline would write silently. A check is the full pipeline's rule where the path holds what the rule
+reads, and wider where it doesn't (the unit leaves; the floor above says how many silent units that costs). Each check
+is one test where the code is hot, without a branch inside, and a cold function where it isn't:
+
+- **Constants**: a shift's count and a left shift's overflow, a division by zero and a signed overflow, where the
+  operation is evaluated (`tape_cc_evaluated`: not in sizeof, a `_Generic`'s unselected association, an operand a
+  constant skips, or a statement no path reaches), as clang's run-time diagnostics are quiet there.
+- **Unused values and results**: an expression statement or a comma's left operand without an effect, and a
+  `warn_unused_result` call's discarded value (`TapeCC.last`'s effects); control reaching the end of a function with
+  a result (`-Wreturn-type`, from the statements' reachability).
+- **Constants' implicit conversions** (`tape_cc_conversion_check`): clang's IntRange rule, an integer a floating type
+  doesn't hold, a floating literal made an integer it isn't, and a constant a bit-field doesn't hold, at assignments,
+  initializers, prototyped arguments and returns; a conditional's constant arms ride on its value as a summary.
+- **Declarations and attributes**: `target("default")`, `diagnose_if`, `fallthrough` on a declaration, `f(...)`, a
+  member after a flexible array member or of a name already taken, a qualifier in an array's brackets that isn't a
+  parameter's outermost, `[*]` in a definition, a tag of another kind, an enum defined again or not yet, `restrict`
+  on anything but a pointer to an object, `main`'s parameters, `#pragma STDC FP_CONTRACT`, an attribute on a
+  declaration after its symbol's definition (wider: even one the definition had), `weak` on a typedef, `stdcall`
+  (x86-64 ignores it), a function declared without a prototype and with parameters, arguments passed to one
+  without a prototype (`-Wdeprecated-non-prototype`: the call's old-style branch, the redeclaration's), a const
+  automatic object without an initializer (`-Wdefault-const-init-var-unsafe`), a specifier
+  repeated or
+  that doesn't combine, specifiers without a type, a declaration that declares nothing (or a tag's with a storage
+  class or a qualifier), a register object's address, a weak declaration with internal linkage, an unnamed parameter
+  in a definition before C23, and a noreturn function's return or reachable end.
+- **Addresses and strings**: an array's or a function's designator, or `&x`, as a truth or compared with null (not a
+  string literal's, not a weak symbol's), and a string literal compared or added to.
+- **Precedence** (`TapeCC.last`'s shapes): `-Wparentheses`' bitwise and comparison mix and its assignment as a
+  condition, `-Wshift-op-parentheses`, `-Wlogical-not-parentheses`, `-Wparentheses-equality` (unless a macro's
+  body wrote the parenthesis, which the front marks) and clang 23's chained comparison error.
+- **Comparisons and truths clang knows**: a comparison with a constant outside its operand's promoted range
+  (`-Wtautological-constant-out-of-range-compare`, with clang's mixed-signedness hole for `==` and `!=`), an object
+  compared with itself (not yet a subscript's element or a member through a pointer), and a conditional of nonzero
+  constants, a shift of 0 or a shift of a constant by a constant as a truth (a constant condition's own branch, a
+  conditional's and a logical operator's, asks too).
+- **Qualifiers**: an assignment, `++` or `--` of a const object (a const record's members and a const array's
+  elements are const: member access and an array's decay keep the bit), and a pointer's implicit conversion that drops
+  its pointee's const (`-Wincompatible-pointer-types-discards-qualifiers`, nested pointers' too), tested where the two
+  types' const bits differ. The same test, a pointer's target of another type, finds a pointer converted to an
+  incompatible one (`-Wincompatible-pointer-types`, `-Wpointer-sign` between signednesses; `void *` takes and gives
+  any), and the conversion table finds an integer made a pointer, but for a constant 0, or a pointer made an integer
+  (`-Wint-conversion`). The handle's const bit is the base's, so a pointer's own const (`int *const p`) and
+  `volatile` aren't kept: those cases are misses yet. A transparent union's parameter takes any member's type.
+- **Formats** (`tape_cc_format_check`, cold): a call of a printf or a scanf, the library's (the driver's builtin
+  metadata marks them, with the format's index) or a `format` attribute's, rides its callee's marks
+  (`BUSTER_TAPE_CALL_FORMAT`). A literal format's conversions are read against the data arguments by clang's rules
+  (`long` and `long long` apart, `%hd` taking an int, `%c` of a `_Bool`, an int width), with too few or too many
+  arguments, a conversion clang doesn't take and a `'\0'` in the format; a format that isn't a literal is
+  `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
+  The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
+  pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
+- **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
+  controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
+  isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
+
+Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
+that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,
+forward enum declarations, multiversioned functions, a warning a `#pragma clang diagnostic` turned off, a shift's
+count that a comma or an assignment makes a constant (`x << (f(), 32)`, which clang doesn't fold), and the expressions
+whose macro origin or volatile reads the path doesn't keep.

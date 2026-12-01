@@ -327,7 +327,16 @@ unused-warning fixtures also check exact scope-completion tokens.
   warning policies, error limits and one/three requested deferred lanes, with separate
   syntax and object oracles for emission-only undefined-target errors (#2449).
   They retain macro columns and notes while normalizing scratch-space line numbers,
-  preserve rejected outputs, and require ELF output for accepted controls. The full
+  preserve rejected outputs, and require ELF output for accepted controls. The
+  statement-recovery section also runs the `query-operand-recovery` and
+  `choose-statement-recovery` warning catalogues: complete diagnostics for
+  retained operands and earlier simple statements under `sizeof` and
+  `__builtin_choose_expr`, including lexical bindings, nested operators and
+  macros. GNU17/GNU23, warning suppression/promotion, syntax/object modes,
+  both readers and one/three requested lanes use the shared warning harness.
+  Query cases additionally check pedantic policies and the error limit.
+  Rejected commands preserve an existing output, and accepted controls require
+  identical objects across readers and lane requests. The full
   weak-alias section additionally checks common-target refusal and defined alias
   symbols under `-fcommon`/`-fno-common`, plus linked programs on both readers and
   requested deferred lanes. Its GNU17 initializer catalogue includes the
@@ -1492,7 +1501,12 @@ order. `restrict-deduced.c`, `restrict-function.c`, `restrict-order.c` and
 declarators, comma groups and file scope, typeof and typedefs of them with type
 attributes, the function-pointer error at each declarator's keyword with its
 order beside the "deduced as" error and the initializer's warnings, and C23's
-`auto restrict`. `test-checker-driver --auto-qualifiers-only` runs these sources alone.
+`auto restrict`. `atomic-declarators.c`, `deduced-shape.c`, `deduced-shape-auto.c`
+and `deduced-qualification.c` check clang's incompatible-initializer error for
+declarators a deduction doesn't fit, `attribute-placeholder.c` and
+`attribute-placeholder-auto.c` the undeduced placeholder in ignored attributes'
+warnings, and `va-arg.c` deductions from va_arg (#1844).
+`test-checker-driver --auto-qualifiers-only` runs these sources alone.
 Their requested lane settings include the existing source-order fallback for
 invalid-binding recovery.
 

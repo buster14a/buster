@@ -33,7 +33,16 @@ typedef enum CDirectQuery
     // Not a query of #if's: whether a function of that name, with external linkage, is one of the library's builtins
     // that are const or pure (abs, isalpha, ...), whose discarded call the full pipeline warns of.
     C_DIRECT_QUERY_PURE_LIBRARY_FUNCTION,
+    // The same, as the tape path asks it (#3820): BUSTER_C_DIRECT_LIBRARY_PURE where the builtin is const or pure, and
+    // BUSTER_C_DIRECT_LIBRARY_NORETURN where it doesn't return (abort, exit), whose call ends what follows it.
+    C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS,
 } CDirectQuery;
+
+#define BUSTER_C_DIRECT_LIBRARY_PURE 1u
+#define BUSTER_C_DIRECT_LIBRARY_NORETURN 2u
+// A printf or scanf of the library, its format checked (#3820): its kind (BUSTER_TAPE_FORMAT_*, c_tape_expr.c) from bit
+// 4, its format's argument index from bit 8.
+#define BUSTER_C_DIRECT_LIBRARY_FORMAT 4u
 
 // A file the unit read, for -MD and its kin (#3592): its path as the include search spelled it, whether the rule lists
 // it (the main file's record is read but not listed, as the full pipeline's pp_dependencies has it) and whether every

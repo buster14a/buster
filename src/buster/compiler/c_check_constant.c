@@ -2801,9 +2801,10 @@ static bool check_constant_bind(CheckConstantInput* input, bool type_name)
                     }
                 }
             }
-            else if (valid && (keyword == C_NAME_BUILTIN_CONVERTVECTOR || keyword == C_NAME_BUILTIN_BIT_CAST))
+            else if (valid && (keyword == C_NAME_BUILTIN_CONVERTVECTOR || keyword == C_NAME_BUILTIN_BIT_CAST || keyword == C_NAME_BUILTIN_VA_ARG))
             {
-                valid = check_constant_type_builtin_prepare(input, token, keyword == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST : CBUILTIN_CONVERTVECTOR);
+                valid = check_constant_type_builtin_prepare(input, token, keyword == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST :
+                                                                         keyword == C_NAME_BUILTIN_VA_ARG ? CBUILTIN_VA_ARG : CBUILTIN_CONVERTVECTOR);
             }
             else if (valid && keyword == C_NAME_BUILTIN_AVAILABLE)
             {
@@ -4026,7 +4027,10 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 case PARSE_KIND_STAR: action.op = CHECK_OP_DEREFERENCE; break;
                 case PARSE_KIND_PLUSPLUS: action.op = CHECK_OP_PRE_INCREMENT; break;
                 case PARSE_KIND_MINUSMINUS: action.op = CHECK_OP_PRE_DECREMENT; break;
-                case PARSE_KIND_EXTENSION: action.op = CHECK_OP_SELECT; break;
+                case PARSE_KIND_EXTENSION:
+                    action.op = CHECK_OP_SELECT;
+                    action.member = BUSTER_CHECK_SELECT_EXTENSION;
+                    break;
                 case PARSE_KIND_REAL_IMAG:
                     action.op = parser->tokens.names[token] == C_NAME_GNU_IMAG || parser->tokens.names[token] == C_NAME_GNU_IMAG2 ? CHECK_OP_IMAGINARY : CHECK_OP_REAL;
                     break;
@@ -4258,7 +4262,8 @@ static bool check_constant_evaluate(CheckConstantInput* input)
         }
         else if (role == PARSE_ROLE_CLOSE_KEYWORD)
         {
-            if (BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_CONVERTVECTOR || BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_BIT_CAST)
+            if (BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_CONVERTVECTOR || BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_BIT_CAST ||
+                BUSTER_CHECK_RARE(reader, builtins, token) == CBUILTIN_VA_ARG)
             {
                 const uint16_t builtin = reader->builtins[token];
                 const uint32_t type_first = input->type_begin[index];
@@ -4570,6 +4575,7 @@ static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOp
             {
                 .op = operation.op,
                 .type = operation.type,
+                .member = operation.op == CHECK_OP_SELECT && reader->parser->tokens.kinds[operation.token] == PARSE_KIND_EXTENSION ? BUSTER_CHECK_SELECT_EXTENSION : 0,
                 .node = operation.token,
                 .context = check_input_context(reader, input->end, operation.token, true),
             };
@@ -4775,7 +4781,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
                 first_argument = check_constant_punctuation(parser, first_argument, close, PARSE_KIND_COMMA) + 1;
             }
             valid = builtin != CBUILTIN_NONE && (builtin < CBUILTIN_COUNT || check_input_complex_builtin((CBuiltinId)builtin) || check_graph_builtin_op((CBuiltinId)builtin) != CHECK_OP_COUNT);
-            const bool type_builtin = builtin == CBUILTIN_CONVERTVECTOR || builtin == CBUILTIN_BIT_CAST;
+            const bool type_builtin = builtin == CBUILTIN_CONVERTVECTOR || builtin == CBUILTIN_BIT_CAST || builtin == CBUILTIN_VA_ARG;
             const TypeId destination = type_builtin ? input->queries[close - input->first] : 0;
             // __builtin_available's specs are no operands (#148): its call takes none, read at its `)`.
             const bool availability = builtin == CBUILTIN_AVAILABLE;
@@ -4971,7 +4977,8 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             {
                 valid = check_constant_raw_reduce(input, operators, &operator_count, values, proofs, ranges, &value_count);
             }
-            const bool destination = operator_count >= 2 && operators[operator_count - 2].builtin == CBUILTIN_CONVERTVECTOR;
+            const bool destination = operator_count >= 2 && (operators[operator_count - 2].builtin == CBUILTIN_CONVERTVECTOR ||
+                                                             operators[operator_count - 2].builtin == CBUILTIN_VA_ARG);
             operand = !destination;
             token = destination ? parser->tree.parents[operators[operator_count - 1].token] : token + 1;
         }
@@ -5190,9 +5197,12 @@ static bool check_constant_raw_bind(CheckConstantInput* input, bool type_name)
             {
                 check_constant_prototype_open(input, token);
             }
-            if (valid && token > input->first && (parser->tokens.names[token - 1] == C_NAME_BUILTIN_CONVERTVECTOR || parser->tokens.names[token - 1] == C_NAME_BUILTIN_BIT_CAST))
+            if (valid && token > input->first && (parser->tokens.names[token - 1] == C_NAME_BUILTIN_CONVERTVECTOR || parser->tokens.names[token - 1] == C_NAME_BUILTIN_BIT_CAST ||
+                                                  parser->tokens.names[token - 1] == C_NAME_BUILTIN_VA_ARG))
             {
-                valid = check_constant_type_builtin_prepare(input, token, parser->tokens.names[token - 1] == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST : CBUILTIN_CONVERTVECTOR);
+                const uint32_t keyword = parser->tokens.names[token - 1];
+                valid = check_constant_type_builtin_prepare(input, token, keyword == C_NAME_BUILTIN_BIT_CAST ? CBUILTIN_BIT_CAST :
+                                                                         keyword == C_NAME_BUILTIN_VA_ARG ? CBUILTIN_VA_ARG : CBUILTIN_CONVERTVECTOR);
             }
             else if (valid && token + 1 < close && check_constant_raw_type_start(input, token + 1))
             {

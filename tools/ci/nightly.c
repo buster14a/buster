@@ -2646,6 +2646,96 @@ static void nightly_report_snapshot(const NightlyPlanInput* input, const Nightly
     fprintf(report, "\nSnapshot admission records this cycle, including earlier attempts: %u failed or blocked, %u interrupted.\n", failed, interrupted);
 }
 
+typedef struct NightlyCapacity NightlyCapacity;
+struct NightlyCapacity
+{
+    char dates[7][11];
+    uint32_t cycles;
+    int64_t arrival_start;
+    int64_t arrival_end;
+    uint32_t arrivals;
+    uint32_t completions;
+    uint32_t untimed;
+};
+
+// First coverage of distinct code states, over at most seven closed Madrid calendar cycles. Missing admissions do
+// not remove a date from the denominator. The arrivals use the same civil-day count, from 08:00 before the first
+// cycle through 08:00 of the last. Demand includes all enumerated main states in that interval, including those
+// after the pin; completions concern the pinned obligations. Completion dates are request dates, not execution
+// timestamps: a record can be published after its hardware window ends.
+static NightlyCapacity nightly_capacity(const NightlyPlanInput* input, const NightlyCycleState* cycle)
+{
+    NightlyCapacity capacity = { 0 };
+    const NightlyStates* states = input->states;
+    const NightlyLocal* local = &cycle->window.local;
+    const int64_t last = nightly_days(local->year, local->month, local->day) - (local->hour < BUSTER_NIGHTLY_WINDOW_END_HOUR);
+    NightlyLocal epoch;
+    if (nightly_madrid(states->items[0].committed, &epoch))
+    {
+        // The first worker cannot contribute to a window which closed before its commit existed.
+        const int64_t epoch_day = nightly_days(epoch.year, epoch.month, epoch.day) + (epoch.hour >= BUSTER_NIGHTLY_WINDOW_END_HOUR);
+        const int64_t first = last - 6 > epoch_day ? last - 6 : epoch_day;
+        for (int64_t date = first; date <= last; date += 1)
+        {
+            int year = 0;
+            int month = 0;
+            int day = 0;
+            nightly_civil(date, &year, &month, &day);
+            snprintf(capacity.dates[capacity.cycles], sizeof(capacity.dates[0]), "%04d-%02d-%02d", year, month, day);
+            if (capacity.cycles == 0)
+            {
+                nightly_madrid_instant(year, month, day - 1, BUSTER_NIGHTLY_WINDOW_END_HOUR, &capacity.arrival_start);
+            }
+            nightly_madrid_instant(year, month, day, BUSTER_NIGHTLY_WINDOW_END_HOUR, &capacity.arrival_end);
+            capacity.cycles += 1;
+        }
+    }
+    const NightlyRow** first = nightly_allocate((size_t)cycle->snapshot + 1, sizeof(*first));
+    for (uint32_t i = 0; i < input->ledger->row_count; i += 1)
+    {
+        const NightlyRow* row = &input->ledger->rows[i];
+        const bool complete = row->purpose != NIGHTLY_PURPOSE_PR && row->event != NIGHTLY_EVENT_PR && row->outcome == NIGHTLY_OUTCOME_COMPLETE && (row->coverage == NIGHTLY_COVERAGE_TARGETED || row->coverage == NIGHTLY_COVERAGE_FULL);
+        if (complete && row->completed <= input->now)
+        {
+            const int64_t index = nightly_state_index(states, row->commit);
+            if (index >= 0 && index <= cycle->snapshot && states->items[index].code)
+            {
+                const NightlyRow* previous = first[index];
+                // Reruns retain their run's creation time and ID. Order by completion, then a stable attempt identity,
+                // never by ledger order or run creation. An unknown timestamp prevents claiming a new first completion.
+                if (previous == NULL || row->completed < previous->completed || (row->completed == previous->completed && nightly_later(previous->run, previous->attempt, row->run, row->attempt)))
+                {
+                    first[index] = row;
+                }
+            }
+        }
+    }
+    for (uint32_t i = 0; i < states->count; i += 1)
+    {
+        const NightlyState* state = &states->items[i];
+        capacity.arrivals += state->code && capacity.cycles != 0 && state->committed >= capacity.arrival_start && state->committed < capacity.arrival_end && state->committed <= input->now;
+    }
+    for (int64_t i = 0; i <= cycle->snapshot; i += 1)
+    {
+        const NightlyRow* row = first[i];
+        capacity.untimed += row != NULL && row->completed == 0;
+        if (row != NULL && row->completed > 0 && row->event == NIGHTLY_EVENT_DISPATCH && row->hardware == NIGHTLY_HARDWARE_ADMIT && (row->purpose == NIGHTLY_PURPOSE_BACKLOG || row->purpose == NIGHTLY_PURPOSE_SNAPSHOT))
+        {
+            char date[11] = { 0 };
+            bool admit = false;
+            if (nightly_request(row->request, date, &admit) && admit)
+            {
+                for (uint32_t j = 0; j < capacity.cycles; j += 1)
+                {
+                    capacity.completions += strcmp(date, capacity.dates[j]) == 0;
+                }
+            }
+        }
+    }
+    free(first);
+    return capacity;
+}
+
 // The report (Markdown, for the job summary and the ledger's publication) and the capacity alert.
 static void nightly_report(const NightlyPlanInput* input, const NightlyCycleState* cycle, FILE* output, FILE* report)
 {
@@ -2654,6 +2744,8 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     uint32_t counts[NIGHTLY_STATUS_COUNT] = { 0 };
     uint32_t reused = 0;
     uint32_t unknown_windows = 0;
+    uint32_t outstanding = 0;
+    int64_t oldest_outstanding = -1;
     int64_t oldest = -1;
     for (int64_t i = 0; i <= scope; i += 1)
     {
@@ -2662,51 +2754,17 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         reused += state->status == NIGHTLY_STATUS_COMPLETE && state->source != 0;
         oldest = oldest < 0 && nightly_pending_status(state->status) ? i : oldest;
         unknown_windows += nightly_pending_status(state->status) && !state->worker_window_valid;
+        const bool unmeasured = state->code && !state->targeted;
+        outstanding += unmeasured;
+        oldest_outstanding = oldest_outstanding < 0 && unmeasured ? i : oldest_outstanding;
     }
     uint32_t pending = counts[NIGHTLY_STATUS_IN_FLIGHT] + counts[NIGHTLY_STATUS_READY] + counts[NIGHTLY_STATUS_PREPARING] + counts[NIGHTLY_STATUS_NEEDS_PREPARATION];
-    // Capacity: code states per day over the last week (or the shorter span the states cover, at least a day) against
-    // completed nightly measurements per cycle over it.
-    uint32_t arrivals = 0;
-    const int64_t covered = input->now - states->items[0].committed;
-    const double span = covered < 86400 ? 1.0 : covered > 7 * 86400 ? 7.0 : (double)covered / 86400.0;
-    for (uint32_t i = 0; i < states->count; i += 1)
-    {
-        arrivals += states->items[i].code && states->items[i].committed >= input->now - 7 * 86400;
-    }
-    char week[11] = { 0 };
-    int64_t earlier = 0;
-    NightlyLocal local;
-    if (nightly_madrid_instant(cycle->window.local.year, cycle->window.local.month, cycle->window.local.day - 7, 12, &earlier) && nightly_madrid(earlier, &local))
-    {
-        snprintf(week, sizeof(week), "%04d-%02d-%02d", local.year, local.month, local.day);
-    }
-    char dates[8][11] = { { 0 } };
-    uint32_t date_count = 0;
-    uint32_t completions = 0;
-    for (uint32_t i = 0; i < input->ledger->row_count; i += 1)
-    {
-        const NightlyRow* row = &input->ledger->rows[i];
-        char date[11] = { 0 };
-        bool admit = false;
-        if (nightly_request(row->request, date, &admit) && admit && strcmp(date, week) > 0 && strcmp(date, cycle->date) <= 0)
-        {
-            completions += row->outcome == NIGHTLY_OUTCOME_COMPLETE;
-            bool known = false;
-            for (uint32_t j = 0; j < date_count; j += 1)
-            {
-                known = known || strcmp(dates[j], date) == 0;
-            }
-            if (!known && date_count < 8)
-            {
-                nightly_copy(dates[date_count], sizeof(dates[date_count]), date);
-                date_count += 1;
-            }
-        }
-    }
-    const double arrival_rate = arrivals / span;
-    const double completion_rate = date_count != 0 ? (double)completions / date_count : 0.0;
+    const NightlyCapacity capacity = nightly_capacity(input, cycle);
+    const double arrival_rate = capacity.cycles != 0 ? (double)capacity.arrivals / capacity.cycles : 0.0;
+    const double completion_rate = capacity.cycles != 0 ? (double)capacity.completions / capacity.cycles : 0.0;
     const double oldest_hours = oldest >= 0 ? (double)(input->now - states->items[oldest].committed) / 3600.0 : 0.0;
-    const bool alert = pending != 0 && ((date_count != 0 && arrival_rate > completion_rate) || oldest_hours > 72.0);
+    const double outstanding_hours = oldest_outstanding >= 0 ? (double)(input->now - states->items[oldest_outstanding].committed) / 3600.0 : 0.0;
+    const bool alert = outstanding != 0 && ((capacity.cycles != 0 && arrival_rate > completion_rate) || outstanding_hours > 72.0);
 
     const char* phase = input->now < cycle->window.start ? "before the window" : input->now < cycle->window.deadline ? "inside the window" : "after the window";
     fprintf(report, "## Nightly main measurements: cycle %s\n\n", cycle->date);
@@ -2738,13 +2796,33 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     fprintf(report, "\nComplete by a pull request's reused measurement: %u. This cycle: %u hardware runs selected, %u completed, %u failed or blocked, %u deferred; %u hosted preparations.\n", reused, cycle->selected, cycle->completed, cycle->failed, cycle->deferred, cycle->preparations_this_cycle);
     if (oldest >= 0)
     {
-        fprintf(report, "Carried over: %u states; the oldest is `%s`, committed %.1f hours ago.\n", pending, states->items[oldest].sha, oldest_hours);
+        fprintf(report, "Carried over: %u states; the oldest is `%s`, committed %.1f hours ago. These are retryable states only.\n", pending, states->items[oldest].sha, oldest_hours);
     }
     else
     {
-        fprintf(report, "Carried over: nothing.\n");
+        fprintf(report, "Carried over: nothing retryable.\n");
     }
-    fprintf(report, "Capacity: %.1f code states a day arrived over the last %.1f days; %.1f completed per cycle over %u cycles.\n", arrival_rate, span, completion_rate, date_count);
+    if (oldest_outstanding >= 0)
+    {
+        fprintf(report, "Outstanding code coverage: %u unmeasured states (%u retryable, %u blocked or failed); the oldest is `%s`, committed %.1f hours ago.\n", outstanding, pending, outstanding - pending, states->items[oldest_outstanding].sha, outstanding_hours);
+    }
+    else
+    {
+        fprintf(report, "Outstanding code coverage: none.\n");
+    }
+    if (capacity.cycles != 0)
+    {
+        fprintf(report, "Capacity: %.1f enumerated code states a day arrived; %.1f newly measured states per closed calendar cycle (%u arrivals, %u first completions, %u cycles, %s through %s inclusive). Zero-admission dates are included.\n", arrival_rate, completion_rate, capacity.arrivals, capacity.completions, capacity.cycles, capacity.dates[0], capacity.dates[capacity.cycles - 1]);
+        fprintf(report, "Arrival interval: [%lld, %lld) Unix seconds, 08:00 Madrid before the first cycle through 08:00 of the last, from main enumerated through `%s`, including states after the pin. First completions concern the pinned scope and use the request's cycle date; repeated measurements and coverage first gained outside nightly admissions do not add capacity.\n", (long long)capacity.arrival_start, (long long)capacity.arrival_end, states->items[states->count - 1].sha);
+    }
+    else
+    {
+        fprintf(report, "Capacity: unavailable; no closed calendar cycle since the scope epoch.\n");
+    }
+    if (capacity.untimed != 0)
+    {
+        fprintf(report, "Capacity evidence: %u covered code states have an unknown first completion time; they add no observed capacity.\n", capacity.untimed);
+    }
     if (unknown_windows != 0)
     {
         fprintf(report, "\n**Worker window unknown**: %u pending states have no supported window declaration. Their hardware is not admitted; later eligible states can still run.\n", unknown_windows);
@@ -2797,8 +2875,8 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
     }
     if (alert)
     {
-        fprintf(report, "\n**The backlog cannot drain at this rate**: arrivals exceed the observed nightly capacity, or the oldest pending state is over three days old.\n");
-        fprintf(output, "alert\t%u states pending; %.1f arrive a day against %.1f completed per cycle; the oldest is %.0f hours old\n", pending, arrival_rate, completion_rate, oldest_hours);
+        fprintf(report, "\n**The backlog cannot drain at this rate**: arrivals exceed the observed nightly capacity, or the oldest unmeasured code state is over three days old. Blocked and failed states still lack coverage.\n");
+        fprintf(output, "alert\t%u code states unmeasured; %.1f arrive a day against %.1f newly measured per closed cycle; the oldest is %.0f hours old\n", outstanding, arrival_rate, completion_rate, outstanding_hours);
     }
     fprintf(report, "\n### Evidence\n\n");
     uint32_t listed = 0;
@@ -2807,7 +2885,7 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
         const NightlyState* state = &states->items[i];
         // A state blocked by its preparations has no failed plain row: its latest preparation is the evidence.
         const bool unprepared = state->status == NIGHTLY_STATUS_BLOCKED_HOSTED && state->plain != NIGHTLY_PLAIN_FAILED;
-        const uint64_t run = state->status == NIGHTLY_STATUS_COMPLETE ? (state->source != 0 ? state->source : state->complete_run) : state->status == NIGHTLY_STATUS_BLOCKED_NATIVE ? state->blocked_run : unprepared ? state->unprepared_run : state->status == NIGHTLY_STATUS_BLOCKED_HOSTED ? state->plain_run : 0;
+        const uint64_t run = state->status == NIGHTLY_STATUS_COMPLETE ? (state->source != 0 ? state->source : state->complete_run) : state->status == NIGHTLY_STATUS_BLOCKED_NATIVE ? state->blocked_run : unprepared ? state->unprepared_run : state->status == NIGHTLY_STATUS_BLOCKED_HOSTED ? state->plain_run : state->status == NIGHTLY_STATUS_FAILED ? state->admitted_run : 0;
         if (run != 0)
         {
             char url[128];
@@ -2816,6 +2894,10 @@ static void nightly_report(const NightlyPlanInput* input, const NightlyCycleStat
             if (unprepared)
             {
                 snprintf(why, sizeof(why), " (%u hosted preparations ended with no plain verdict)", state->unprepared);
+            }
+            else if (state->status == NIGHTLY_STATUS_FAILED)
+            {
+                snprintf(why, sizeof(why), " (%u failed or interrupted admitted attempts)", state->failures);
             }
             fprintf(report, "- `%.12s` %s%s%s: %s\n", state->sha, nightly_status_names[state->status], state->source != 0 && state->status == NIGHTLY_STATUS_COMPLETE ? " (its pull request's run)" : "", why, url);
             listed += 1;
@@ -4427,7 +4509,7 @@ static void nightly_test_plan(NightlyTest* test)
 
     // Branches: a finished state's is pruned, one in flight is kept; the alert when arrivals outpace completions
     // (twelve states arrived in a day, one completed in the one cycle observed).
-    scenario = nightly_scenario(12, nightly_test_madrid(2026, 11, 3, 9, 0));
+    scenario = nightly_scenario(12, nightly_test_madrid(2026, 11, 2, 9, 0));
     nightly_scenario_pushes(scenario);
     nightly_scenario_cycle(scenario, "2026-11-04", 11);
     nightly_scenario_row(scenario, 200, 0, NIGHTLY_PURPOSE_BACKLOG, "20261103.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_COMPLETE);
@@ -4439,6 +4521,142 @@ static void nightly_test_plan(NightlyTest* test)
     snprintf(line, sizeof(line), "prune\t%s\n", scenario->states.items[0].sha);
     nightly_expect(test, nightly_has(scenario, line) && nightly_count(scenario, "prune\t") == 1, "a finished state's branch is pruned, one in flight kept");
     nightly_expect(test, nightly_has(scenario, "alert\t") && strstr(scenario->report, "cannot drain") != NULL, "arrivals beyond the observed capacity alert");
+    nightly_scenario_free(scenario);
+}
+
+static NightlyCapacity nightly_scenario_capacity(const NightlyScenario* scenario, int64_t now, uint32_t snapshot)
+{
+    const NightlyPlanInput input = {
+        .states = &scenario->states,
+        .ledger = &scenario->ledger,
+        .now = now,
+    };
+    const NightlyCycleState cycle = {
+        .window = nightly_window(now, 0),
+        .snapshot = snapshot,
+    };
+    return nightly_capacity(&input, &cycle);
+}
+
+static NightlyRow* nightly_scenario_complete(NightlyScenario* scenario, uint64_t run, uint32_t state, NightlyPurpose purpose, const char* request, int64_t completed)
+{
+    nightly_scenario_row(scenario, run, state, purpose, request, NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, purpose == NIGHTLY_PURPOSE_SNAPSHOT || purpose == NIGHTLY_PURPOSE_FULL ? NIGHTLY_COVERAGE_FULL : NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_COMPLETE);
+    NightlyRow* row = &scenario->ledger.rows[scenario->ledger.row_count - 1];
+    row->created = scenario->states.items[state].committed;
+    row->completed = completed;
+    return row;
+}
+
+static void nightly_test_capacity(NightlyTest* test)
+{
+    const int64_t observed = nightly_test_madrid(2026, 11, 30, 10, 0);
+    const int64_t first_day = nightly_test_madrid(2026, 11, 24, 7, 0);
+    NightlyScenario* scenario = nightly_scenario(16, nightly_test_madrid(2026, 11, 1, 9, 0));
+    scenario->states.items[12].code = false;
+    // State 0 was already covered; state 1's repeated full snapshot is not another coverage gain.
+    nightly_scenario_complete(scenario, 100, 0, NIGHTLY_PURPOSE_BACKLOG, "20261123.900.1.admit", first_day - 86400);
+    nightly_scenario_complete(scenario, 101, 0, NIGHTLY_PURPOSE_SNAPSHOT, "20261124.900.1.admit", first_day);
+    nightly_scenario_complete(scenario, 200, 1, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.2.admit", first_day);
+    nightly_scenario_complete(scenario, 201, 1, NIGHTLY_PURPOSE_SNAPSHOT, "20261130.900.1.admit", observed - 7200);
+    // An older run was rerun late; state 2 first completed on November 24, despite the old run's earlier ID/date.
+    NightlyRow* row = nightly_scenario_complete(scenario, 300, 2, NIGHTLY_PURPOSE_BACKLOG, "20261123.900.2.admit", first_day + 2 * 86400);
+    row->attempt = 2;
+    nightly_scenario_complete(scenario, 301, 2, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.3.admit", first_day);
+    // A prior manual completion removes the obligation but does not count as nightly capacity. A PR never does.
+    nightly_scenario_complete(scenario, 400, 3, NIGHTLY_PURPOSE_FULL, "", first_day);
+    nightly_scenario_complete(scenario, 401, 3, NIGHTLY_PURPOSE_BACKLOG, "20261125.900.1.admit", first_day + 86400);
+    nightly_scenario_complete(scenario, 500, 4, NIGHTLY_PURPOSE_PR, "20261123.900.3.admit", first_day - 86400);
+    nightly_scenario_complete(scenario, 501, 4, NIGHTLY_PURPOSE_BACKLOG, "20261125.900.2.admit", first_day + 86400);
+    // The remaining rows cannot add a nightly first completion: hardware skipped, plain coverage, failure, future
+    // completion or cycle, missing time, documentation, outside the pin, PR event or a deferred request.
+    row = nightly_scenario_complete(scenario, 600, 5, NIGHTLY_PURPOSE_SNAPSHOT, "20261124.900.4.admit", first_day);
+    row->hardware = NIGHTLY_HARDWARE_SKIP;
+    row = nightly_scenario_complete(scenario, 700, 6, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.5.admit", first_day);
+    row->coverage = NIGHTLY_COVERAGE_PLAIN;
+    row = nightly_scenario_complete(scenario, 800, 7, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.6.admit", first_day);
+    row->outcome = NIGHTLY_OUTCOME_FAILED;
+    nightly_scenario_complete(scenario, 900, 8, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.7.admit", first_day);
+    row = nightly_scenario_complete(scenario, 900, 8, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.7.admit", first_day + 86400);
+    row->attempt = 2;
+    nightly_scenario_complete(scenario, 1000, 9, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.8.admit", observed + 86400);
+    nightly_scenario_complete(scenario, 1100, 10, NIGHTLY_PURPOSE_BACKLOG, "20261201.900.1.admit", observed - 3600);
+    nightly_scenario_complete(scenario, 1200, 11, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.9.admit", 0);
+    nightly_scenario_complete(scenario, 1300, 12, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.10.admit", first_day);
+    row = nightly_scenario_complete(scenario, 1400, 13, NIGHTLY_PURPOSE_BACKLOG, "20261130.900.2.admit", observed - 7200);
+    row->event = NIGHTLY_EVENT_PR;
+    nightly_scenario_complete(scenario, 1500, 14, NIGHTLY_PURPOSE_SNAPSHOT, "20261130.900.3.defer", observed - 7200);
+    nightly_scenario_complete(scenario, 1600, 15, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.11.admit", first_day);
+    NightlyCapacity capacity = nightly_scenario_capacity(scenario, observed, 14);
+    nightly_expect(test, capacity.cycles == 7 && strcmp(capacity.dates[0], "2026-11-24") == 0 && strcmp(capacity.dates[6], "2026-11-30") == 0, "capacity counts closed calendar dates, including November 27/28 with no admissions or pins");
+    nightly_expect(test, capacity.completions == 4 && capacity.untimed == 1, "only four distinct code states first gained nightly coverage; one first timestamp is unknown");
+    nightly_expect(test, capacity.arrival_start == nightly_test_madrid(2026, 11, 23, 8, 0) && capacity.arrival_end == nightly_test_madrid(2026, 11, 30, 8, 0), "arrivals use the matching deadline-to-deadline interval");
+    for (uint32_t i = 0; i < scenario->ledger.row_count / 2; i += 1)
+    {
+        const uint32_t other = scenario->ledger.row_count - 1 - i;
+        const NightlyRow saved = scenario->ledger.rows[i];
+        scenario->ledger.rows[i] = scenario->ledger.rows[other];
+        scenario->ledger.rows[other] = saved;
+    }
+    capacity = nightly_scenario_capacity(scenario, observed, 14);
+    nightly_expect(test, capacity.completions == 4 && capacity.untimed == 1, "first coverage is independent of ledger order, run IDs and rerun creation times");
+    capacity = nightly_scenario_capacity(scenario, nightly_test_madrid(2026, 11, 30, 7, 59), 14);
+    nightly_expect(test, capacity.cycles == 7 && strcmp(capacity.dates[6], "2026-11-29") == 0, "an open cycle is excluded from capacity until its 08:00 deadline");
+    capacity = nightly_scenario_capacity(scenario, nightly_test_madrid(2026, 11, 30, 22, 7), 14);
+    nightly_expect(test, capacity.cycles == 7 && strcmp(capacity.dates[6], "2026-11-30") == 0, "preparing tomorrow's pin does not add a future capacity cycle");
+    scenario->ledger.row_count = 0;
+    capacity = nightly_scenario_capacity(scenario, observed, 14);
+    nightly_expect(test, capacity.cycles == 7 && capacity.completions == 0, "a week with no admissions has zero observed capacity over seven dates, not a missing denominator");
+    // The half-open arrival interval includes demand after the pin but neither documentation nor a future commit.
+    scenario->states.items[1].committed = capacity.arrival_start;
+    scenario->states.items[2].committed = capacity.arrival_start - 1;
+    scenario->states.items[3].committed = capacity.arrival_end - 1;
+    scenario->states.items[4].committed = capacity.arrival_end;
+    scenario->states.items[12].committed = capacity.arrival_start + 1;
+    scenario->states.items[13].committed = observed + 1;
+    scenario->states.items[15].committed = capacity.arrival_end - 1;
+    capacity = nightly_scenario_capacity(scenario, observed, 14);
+    nightly_expect(test, capacity.arrivals == 3, "arrival demand includes the lower endpoint and post-pin state, excluding the upper endpoint, docs and future commits");
+    nightly_scenario_free(scenario);
+
+    // DST changes the elapsed seconds, never the number of civil cycles or their 08:00 boundaries.
+    static const struct
+    {
+        int month;
+        int day;
+        int adjustment;
+    } transitions[] = {
+        { 3, 30, -3600 },
+        { 10, 26, 3600 },
+    };
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(transitions); i += 1)
+    {
+        scenario = nightly_scenario(1, nightly_test_madrid(2026, transitions[i].month, 1, 9, 0));
+        capacity = nightly_scenario_capacity(scenario, nightly_test_madrid(2026, transitions[i].month, transitions[i].day, 10, 0), 0);
+        nightly_expect(test, capacity.cycles == 7 && capacity.arrival_end - capacity.arrival_start == 7 * 86400 + transitions[i].adjustment, "seven closed cycles span the actual spring/fall civil-day duration");
+        nightly_scenario_free(scenario);
+    }
+    scenario = nightly_scenario(1, nightly_test_madrid(2026, 11, 30, 9, 0));
+    capacity = nightly_scenario_capacity(scenario, observed, 0);
+    nightly_expect(test, capacity.cycles == 0, "an epoch after today's deadline has no closed capacity cycle yet");
+    scenario->states.items[0].committed = nightly_test_madrid(2026, 11, 30, 7, 0);
+    capacity = nightly_scenario_capacity(scenario, observed, 0);
+    nightly_expect(test, capacity.cycles == 1 && capacity.arrivals == 1, "the first eligible closed epoch cycle is retained without inventing six earlier dates");
+    nightly_scenario_free(scenario);
+
+    // Terminal failures remain outstanding even when no work is retryable, and expose their admitted-run evidence.
+    scenario = nightly_scenario(2, nightly_test_madrid(2026, 11, 1, 9, 0));
+    nightly_scenario_cycle(scenario, "2026-11-30", 1);
+    nightly_scenario_row(scenario, 100, 0, NIGHTLY_PURPOSE_BACKLOG, "20261124.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_BLOCKED_NATIVE);
+    for (uint32_t i = 0; i < 3; i += 1)
+    {
+        nightly_scenario_row(scenario, 200 + i, 1, NIGHTLY_PURPOSE_BACKLOG, "20261125.900.1.admit", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_ADMIT, NIGHTLY_COVERAGE_TARGETED, NIGHTLY_OUTCOME_FAILED);
+    }
+    nightly_scenario_plan(scenario, observed);
+    nightly_expect(test, strstr(scenario->report, "Carried over: nothing retryable.") != NULL && strstr(scenario->report, "Outstanding code coverage: 2 unmeasured states (0 retryable, 2 blocked or failed)") != NULL, "blocked and failed states stay visible as unmeasured when the retryable queue is empty");
+    char expected[256];
+    snprintf(expected, sizeof(expected), "the oldest is `%s`, committed", scenario->states.items[0].sha);
+    nightly_expect(test, strstr(scenario->report, expected) != NULL && nightly_has(scenario, "alert\t2 code states unmeasured;"), "the oldest terminal coverage gap still raises the age alert");
+    nightly_expect(test, strstr(scenario->report, "failed (3 failed or interrupted admitted attempts): https://github.com/buster14a/buster/actions/runs/202") != NULL, "the report links an exhausted measurement's admitted-run evidence");
     nightly_scenario_free(scenario);
 }
 
@@ -5069,7 +5287,7 @@ static void nightly_test_queue(NightlyTest* test)
     const int64_t evening = nightly_test_madrid(2026, 11, 3, 22, 7);
     NightlyScenario* scenario = nightly_scenario(5, nightly_test_madrid(2026, 11, 1, 9, 0));
     nightly_scenario_plan(scenario, evening);
-    nightly_expect(test, strstr(scenario->report, "Merge queue") == NULL && nightly_count(scenario, "alert\t") == 0, "before the queue's first run, no queue report");
+    nightly_expect(test, strstr(scenario->report, "Merge queue") == NULL && strstr(scenario->output, "passing merge-queue run") == NULL, "before the queue's first run, no queue report");
     nightly_scenario_row(scenario, 70, 1, NIGHTLY_PURPOSE_QUEUE, "", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_NONE, NIGHTLY_OUTCOME_DEFERRED);
     nightly_scenario_row(scenario, 71, 2, NIGHTLY_PURPOSE_QUEUE, "", NIGHTLY_PLAIN_FAILED, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_NONE, NIGHTLY_OUTCOME_BLOCKED_HOSTED);
     nightly_scenario_row(scenario, 72, 4, NIGHTLY_PURPOSE_QUEUE, "", NIGHTLY_PLAIN_OK, NIGHTLY_HARDWARE_SKIP, NIGHTLY_COVERAGE_NONE, NIGHTLY_OUTCOME_DEFERRED);
@@ -5100,6 +5318,7 @@ static int nightly_self_test(const char* root)
     nightly_test_queue(&test);
     nightly_test_states(&test);
     nightly_test_plan(&test);
+    nightly_test_capacity(&test);
     nightly_test_snapshot_report(&test);
     nightly_test_observe(&test);
     nightly_test_worker_plan(&test);

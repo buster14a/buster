@@ -269,28 +269,27 @@ static bool check_program_object_size_inline(const CheckInput* input, uint32_t d
 // attributes or visibility pragmas give it (CheckInput.object_visibility: 0 for none given, else BUSTER_LINK_SYMBOL_DEFAULT's
 // 0 to PROTECTED's 3, plus 1), else -fvisibility='s where `defined` says the unit defines it (#3576,
 // CheckProgram.visibility), as clang gives its definitions of external linkage, and the default for a declaration.
-// A definition whose declarations disagree about __private_extern__ (#1447, CheckInput.private_visibility) is hidden
-// where the defining declaration is, whatever else gives it one, and otherwise takes the attributes' and pragmas' alone.
+// A definition hidden by its __private_extern__ storage (#1447, CheckInput.private_visibility) takes precedence
+// over attributes, pragmas and the command-line default.
 static uint8_t check_program_visibility(const CheckProgram* program, uint32_t object, bool defined)
 {
     const CheckInput* input = program->input;
     uint8_t given = 0;
     if (!defined && program->private_reference_visibility != NULL && program->private_reference_visibility[object] != 0)
     {
-        given = program->private_reference_visibility[object] & BUSTER_CHECK_PRIVATE_GIVEN;
+        given = program->private_reference_visibility[object] & BUSTER_CHECK_PRIVATE_REFERENCE_GIVEN;
     }
-    else if (input->object_visibility != NULL)
+    else if (input->object_visibility != NULL || input->private_visibility != NULL)
     {
         // A multiversioned function's reference or clone body is a synthetic object. Its declaration still names
         // the reader's original object, where the attributes and visibility pragmas were recorded (#3578).
         const uint32_t declaration = program->object_declarations[object];
         const uint32_t origin = declaration < input->token_count ? input->objects[declaration] : object;
-        given = input->object_visibility[origin];
+        given = input->object_visibility != NULL ? input->object_visibility[origin] : 0;
         const uint8_t state = defined && input->private_visibility != NULL ? input->private_visibility[origin] : 0;
-        if ((state & BUSTER_CHECK_PRIVATE_MIXED) != 0)
+        if ((state & BUSTER_CHECK_PRIVATE_HIDDEN) != 0)
         {
-            given = (state & BUSTER_CHECK_PRIVATE_HIDDEN) != 0 ? (uint8_t)((BUSTER_LINK_SYMBOL_HIDDEN >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1) :
-                    (uint8_t)(state & BUSTER_CHECK_PRIVATE_GIVEN);
+            given = (uint8_t)((BUSTER_LINK_SYMBOL_HIDDEN >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) + 1);
         }
     }
     return given != 0 ? (uint8_t)((given - 1) << BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT) : defined ? program->visibility : BUSTER_LINK_SYMBOL_DEFAULT;
@@ -1407,7 +1406,7 @@ static bool check_program_private_references(CheckProgram* program, const CheckD
                     const uint32_t token = static_data ? first[object] : eager ? use[object] : uses.records[deferred - 1].token;
                     const uint32_t declaration = check_program_private_declaration(program, data, object, token, static_data);
                     const bool hidden = declaration < input->token_count && (input->private_visibility[declaration + 1] & BUSTER_CHECK_PRIVATE_DECL) != 0;
-                    const uint8_t given = input->private_visibility[object] & BUSTER_CHECK_PRIVATE_GIVEN;
+                    const uint8_t given = input->object_visibility != NULL ? input->object_visibility[object] : 0;
                     visibility[object] = hidden ? 3 : given != 0 ? given : 1;
                 }
             }

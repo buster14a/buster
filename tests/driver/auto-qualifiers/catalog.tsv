@@ -48,3 +48,15 @@ restrict-function-c23	restrict-function.c	0	14	0	c23	-	restrict-function
 restrict-auto-c23	restrict-auto.c	3	2	0	c23	-	restrict-auto
 restrict-order-gnu17	restrict-order.c	3	3	2	-	-	restrict-order
 restrict-order-c23	restrict-order.c	3	3	2	c23	-	restrict-order
+atomic-declarators-gnu17	atomic-declarators.c	1	6	0	-	-	atomic-declarators
+atomic-declarators-c23	atomic-declarators.c	1	6	0	c23	-	atomic-declarators
+deduced-shape-gnu17	deduced-shape.c	1	7	0	-	-	deduced-shape
+deduced-shape-c23	deduced-shape.c	1	7	0	c23	-	deduced-shape
+deduced-shape-auto-c23	deduced-shape-auto.c	1	6	0	c23	-	deduced-shape-auto
+attribute-placeholder-gnu17	attribute-placeholder.c	10	0	0	-	-	attribute-placeholder
+attribute-placeholder-c23	attribute-placeholder.c	10	0	0	c23	-	attribute-placeholder
+attribute-placeholder-auto-c23	attribute-placeholder-auto.c	4	0	0	c23	-	attribute-placeholder-auto
+va-arg-gnu17	va-arg.c	0	0	0	-	-	va-arg
+va-arg-c23	va-arg.c	0	0	0	c23	-	va-arg
+deduced-qualification-gnu17	deduced-qualification.c	2	5	0	-	-	deduced-qualification
+deduced-qualification-c23	deduced-qualification.c	2	5	0	c23	-	deduced-qualification

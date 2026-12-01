@@ -1,0 +1,13 @@
+buster-fixtures v2 checker-warnings
+basic-gnu17	basic.c	3	3	0	-	-Wall -Wextra	for increments retain earlier self-assignment and format warnings
+basic-gnu23	basic.c	3	3	0	-	-std=gnu23 -Wall -Wextra	GNU23 for increments retain earlier complete statements
+bindings-gnu17	bindings.c	5	3	0	-	-Wall -Wextra	increment compounds retain typedef spelling and complete-expression warnings
+bindings-gnu23	bindings.c	5	3	0	-	-std=gnu23 -Wall -Wextra	GNU23 increment compounds retain lexical typedef bindings
+siblings-gnu17	siblings.c	4	6	0	-	-Wall -Wextra	multiple failed compounds in one increment retain each earlier statement once
+siblings-gnu23	siblings.c	4	6	0	-	-std=gnu23 -Wall -Wextra	GNU23 sibling errors preserve independent increment warnings
+quiet-gnu17	quiet.c	0	2	0	-	-Wall -Wextra	volatile assignments and correct formats stay quiet after increment recovery
+quiet-gnu23	quiet.c	0	2	0	-	-std=gnu23 -Wall -Wextra	GNU23 recovered increments add no synthetic warnings
+macros-gnu17	macros.c	1	1	2	-	-Wall -Wextra	macro increment recovery preserves expansion notes and diagnostic order
+macros-gnu23	macros.c	1	1	2	-	-std=gnu23 -Wall -Wextra	GNU23 macro increment recovery retains original source locations
+valid-gnu17	valid.c	0	0	0	-	-Wall -Wextra	accepted statement expressions in increments still emit objects
+valid-gnu23	valid.c	0	0	0	-	-std=gnu23 -Wall -Wextra	GNU23 accepted increments retain consistent object output

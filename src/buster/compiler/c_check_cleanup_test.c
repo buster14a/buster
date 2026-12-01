@@ -71,10 +71,14 @@ static __attribute__((noinline)) void check_test_cleanup_programs(CheckTest* tes
 {
     // Both declarators inherit the argument parsed before the first declarator shadows the function's name.
     check_test_program_suite(test, "checker/programs/cleanup-programs", clang);
-    // An _Atomic _Bool's, which clang 23's instruction selection can't select ("Cannot select: bitcast FrameIndex"), is
-    // refused by name.
-    check_test_program_boundary_reason(test, "static void noted(_Atomic _Bool b){(void)b;}int tested(int n){int a __attribute__((cleanup(noted)))=n;return a;}",
-                                       "cleanup-atomic-bool-parameter", true, false, 1, 1, "cleanup functions of an _Atomic _Bool parameter");
+    // An _Atomic _Bool's, which clang 23's instruction selection can't select ("Cannot select: bitcast FrameIndex"), takes
+    // the address converted to a _Bool, 1, as GCC's code passes it (#1844): against clang's build of the explicit call.
+    check_test_program_against(test,
+                               "static int trace;static void noted(_Atomic _Bool b){trace+=b?7:3;}"
+                               "int tested(int n){{int a __attribute__((cleanup(noted)))=n;(void)a;}return trace+n;}",
+                               "static int trace;static void noted(_Atomic _Bool b){trace+=b?7:3;}"
+                               "int tested(int n){{int a=n;(void)a;noted(1);}return trace+n;}",
+                               false, "cleanup-atomic-bool-parameter", clang);
     check_test_program_build_release();
 }
 

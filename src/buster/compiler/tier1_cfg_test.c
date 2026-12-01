@@ -2241,6 +2241,275 @@ static void tier1_cfg_test_dispatch_entry(Tier1CfgTestTally* tally, Arena* outpu
     arena_pop_to(output, saved);
 }
 
+// #3824: a value that a dispatch loop carries unchanged is stored once where it is defined (tier1_cfg_definition_stores).
+// Block 0 defines d and enters the dispatch, block 3, whose multiway branch goes back to handlers 1 and 2 and out to block
+// 4; both handlers return to it. Handler 1 holds four temporaries at once, which with d and the dispatch's pc pass the
+// four registers: d, read only in handler 2 and after the loop, goes to its slot there. Stored at its definition, its
+// slot is current on every path into the loop and no edge in it stores d. Without `dispatch`, block 3 goes back to block
+// 1 alone, and handler 1 on to handler 2: a plain loop, where d's definition keeps its register (the fixture's control).
+static void tier1_cfg_test_definition_stores(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool dispatch)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 5;
+    builder.instructions[0] = 3;
+    builder.instructions[1] = 7;
+    builder.instructions[2] = 4;
+    builder.instructions[3] = 2;
+    builder.instructions[4] = 2;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = 0xf;
+    builder.registers[BUSTER_TIER1_ALLOCATE_VECTOR] = 0xf;
+    builder.registers[BUSTER_TIER1_ALLOCATE_MASK] = 0x1e;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_VECTOR] = 15;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_MASK] = 0;
+    const uint32_t registers = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    tier1_cfg_test_edge(&builder, 0, 3);
+    tier1_cfg_test_edge(&builder, 1, dispatch ? 3 : 2);
+    tier1_cfg_test_edge(&builder, 2, 3);
+    tier1_cfg_test_edge(&builder, 3, 1);
+    if (dispatch)
+    {
+        tier1_cfg_test_edge(&builder, 3, 2);
+    }
+    tier1_cfg_test_edge(&builder, 3, 4);
+    const uint32_t d = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t start = tier1_cfg_test_value(&builder, 0, 1, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    uint32_t temporaries[4];
+    for (uint32_t k = 0; k < 4; k += 1)
+    {
+        temporaries[k] = tier1_cfg_test_value(&builder, 1, 1 + k, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    }
+    const uint32_t x = tier1_cfg_test_value(&builder, 1, 6, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t y = tier1_cfg_test_value(&builder, 2, 3, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    // pc, the dispatch's phi: from the entry, and from each handler that returns to it.
+    const uint32_t dispatched_operands[] = {
+        start,
+        x,
+        y,
+    };
+    const uint32_t plain_operands[] = {
+        start,
+        y,
+    };
+    const uint32_t pc = tier1_cfg_test_phi(&builder, 3, BUSTER_TIER1_ALLOCATE_GPR, dispatch ? dispatched_operands : plain_operands);
+    tier1_cfg_test_definition_use(&builder, d);
+    tier1_cfg_test_definition_use(&builder, start);
+    tier1_cfg_test_use(&builder, pc, 3, 0, true);
+    tier1_cfg_test_use(&builder, pc, 1, 0, true);
+    for (uint32_t k = 0; k < 4; k += 1)
+    {
+        tier1_cfg_test_definition_use(&builder, temporaries[k]);
+        tier1_cfg_test_use(&builder, temporaries[k], 1, 5, true);
+    }
+    tier1_cfg_test_definition_use(&builder, x);
+    // Handler 2 reads the dispatch's pc where the dispatch enters it, and handler 1's x where handler 1 does.
+    tier1_cfg_test_use(&builder, dispatch ? pc : x, 2, dispatch ? 0 : 1, true);
+    tier1_cfg_test_use(&builder, d, 2, 2, true);
+    tier1_cfg_test_definition_use(&builder, y);
+    tier1_cfg_test_use(&builder, d, 4, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    const bool built = tier1_cfg_test_build(&builder, output, &input);
+    tier1_cfg_test_expect(tally, built, "definition-stores fixture builds");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        tier1_cfg_test_expect(tally, error == TIER1_CFG_OK, "definition-stores fixture allocates");
+        if (error == TIER1_CFG_OK)
+        {
+            const uint32_t definition = input.definitions[d];
+            const uint32_t defining = tier1_cfg_interval_oracle(&result, d, definition);
+            const uint32_t first = defining != BUSTER_TIER1_CFG_NONE ? result.allocation.fragment_offsets[defining] : 0;
+            const uint32_t count = defining != BUSTER_TIER1_CFG_NONE ? result.allocation.fragment_offsets[defining + 1] - first : 0;
+            const bool stored = count >= 2 && result.allocation.kinds[first] == BUSTER_TIER1_ALLOCATE_REGISTER && result.allocation.ends[first] == definition + 1 && result.allocation.kinds[first + 1] == BUSTER_TIER1_ALLOCATE_SPILL;
+            // A store of d into its slot on an edge into the loop's blocks.
+            const uint32_t slot = result.allocation.spill_ids[d] != UINT32_MAX ? BUSTER_TIER1_CFG_SPILL + result.allocation.spill_ids[d] : BUSTER_TIER1_CFG_NONE;
+            uint32_t edge_stores = 0;
+            for (uint32_t e = 0; e < input.edge_count; e += 1)
+            {
+                const uint32_t to = input.successors[e];
+                for (uint32_t m = result.edge_move_offsets[e]; to >= 1 && to <= 3 && m < result.edge_move_offsets[e + 1]; m += 1)
+                {
+                    edge_stores += result.move_values[m] == d && result.move_destinations[m] == slot;
+                }
+            }
+            bool held = false;
+            for (uint32_t i = result.value_interval_offsets[d]; i < result.value_interval_offsets[d + 1]; i += 1)
+            {
+                const bool looped = result.intervals.starts[i] >= input.block_starts[1] && result.intervals.starts[i] < input.block_starts[4];
+                for (uint32_t f = result.allocation.fragment_offsets[i]; looped && f < result.allocation.fragment_offsets[i + 1]; f += 1)
+                {
+                    held |= result.allocation.kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL;
+                }
+            }
+            tier1_cfg_test_expect(tally, held, "the definition-stores fixture's handler holds d in its slot");
+            if (dispatch)
+            {
+                tier1_cfg_test_expect(tally, stored, "a value a dispatch loop carries is stored where it is defined");
+                tier1_cfg_test_expect(tally, tier1_cfg_test_slot_listed(&result, 3, d) && tier1_cfg_test_slot_listed(&result, 1, d), "its slot is current where the dispatch and its handler start");
+                tier1_cfg_test_expect(tally, edge_stores == 0, "no edge into the dispatch loop stores it");
+            }
+            else
+            {
+                tier1_cfg_test_expect(tally, !stored && count == 1, "a plain loop's value keeps its register at its definition");
+            }
+            Tier1CfgCheck check;
+            tier1_cfg_test_expect(tally, tier1_cfg_verify(&input, &result, scratch, &check), "the independent checker accepts the definition-stores fixture");
+        }
+        arena_pop_to(output, mark);
+    }
+    if (built)
+    {
+        tier1_cfg_test_case(tally, &input, output, scratch, dispatch ? "definition stores" : "definition stores' control", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
+// #3824: a crowded dispatch loop (tier1_cfg_dispatches, tier1_cfg_resting). Block 0 defines a, b and c and enters the
+// header, block 5, whose phis are the opcode pc and the step counter n, and which counts n1 = n + 1; the dispatch, block 6,
+// goes back to handlers 1 to 4, laid out before the header as sqlite3VdbeExec's are, and out to block 7, which reads c and
+// n1. Each handler reads pc and c, handler 1 a too, handler 2 b. Five values live into the dispatch, pc, n1, a, b and c,
+// pass its four registers: a and b, with two uses each (their definitions' among them), fewer than half the dispatch's
+// five successors, rest in their slots at the handlers' entries, c doesn't, and the counter n1 keeps one register around
+// the loop, so that no dispatch edge moves it. With `crowded` false the class has a fifth register, and nothing rests.
+static void tier1_cfg_test_dispatch_rests(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool crowded)
+{
+    static Tier1CfgTestBuilder builder;
+    memset(&builder, 0, sizeof(builder));
+    builder.block_count = 8;
+    builder.instructions[0] = 5;
+    for (uint32_t handler = 1; handler <= 4; handler += 1)
+    {
+        builder.instructions[handler] = 3;
+    }
+    builder.instructions[5] = 1;
+    builder.instructions[6] = 1;
+    builder.instructions[7] = 1;
+    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = crowded ? 0xf : 0x1f;
+    builder.registers[BUSTER_TIER1_ALLOCATE_VECTOR] = 0xf;
+    builder.registers[BUSTER_TIER1_ALLOCATE_MASK] = 0x1e;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_VECTOR] = 15;
+    builder.scratch[BUSTER_TIER1_ALLOCATE_MASK] = 0;
+    const uint32_t registers = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
+    for (uint32_t from = 0; from <= 4; from += 1)
+    {
+        tier1_cfg_test_edge(&builder, from, 5);
+    }
+    tier1_cfg_test_edge(&builder, 5, 6);
+    for (uint32_t handler = 1; handler <= 4; handler += 1)
+    {
+        tier1_cfg_test_edge(&builder, 6, handler);
+    }
+    tier1_cfg_test_edge(&builder, 6, 7);
+    const uint32_t a = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t b = tier1_cfg_test_value(&builder, 0, 1, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t c = tier1_cfg_test_value(&builder, 0, 2, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t start = tier1_cfg_test_value(&builder, 0, 3, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t zero = tier1_cfg_test_value(&builder, 0, 4, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    uint32_t next[5] = { 0 };
+    for (uint32_t handler = 1; handler <= 4; handler += 1)
+    {
+        next[handler] = tier1_cfg_test_value(&builder, handler, 2, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    }
+    const uint32_t counted = tier1_cfg_test_value(&builder, 5, 0, BUSTER_TIER1_ALLOCATE_GPR, registers);
+    const uint32_t pc_operands[] = {
+        start,
+        next[1],
+        next[2],
+        next[3],
+        next[4],
+    };
+    const uint32_t counter_operands[] = {
+        zero,
+        counted,
+        counted,
+        counted,
+        counted,
+    };
+    const uint32_t pc = tier1_cfg_test_phi(&builder, 5, BUSTER_TIER1_ALLOCATE_GPR, pc_operands);
+    const uint32_t counter = tier1_cfg_test_phi(&builder, 5, BUSTER_TIER1_ALLOCATE_GPR, counter_operands);
+    tier1_cfg_test_definition_use(&builder, a);
+    tier1_cfg_test_definition_use(&builder, b);
+    tier1_cfg_test_definition_use(&builder, c);
+    tier1_cfg_test_definition_use(&builder, start);
+    tier1_cfg_test_definition_use(&builder, zero);
+    tier1_cfg_test_use(&builder, counter, 5, 0, true);
+    tier1_cfg_test_definition_use(&builder, counted);
+    tier1_cfg_test_use(&builder, pc, 6, 0, true);
+    for (uint32_t handler = 1; handler <= 4; handler += 1)
+    {
+        tier1_cfg_test_use(&builder, pc, handler, 0, true);
+        tier1_cfg_test_use(&builder, c, handler, 1, true);
+        tier1_cfg_test_definition_use(&builder, next[handler]);
+    }
+    tier1_cfg_test_use(&builder, a, 1, 1, true);
+    tier1_cfg_test_use(&builder, b, 2, 1, true);
+    tier1_cfg_test_use(&builder, c, 7, 0, true);
+    tier1_cfg_test_use(&builder, counted, 7, 0, true);
+    const uint64_t saved = output->length;
+    Tier1CfgInput input = { 0 };
+    const bool built = tier1_cfg_test_build(&builder, output, &input);
+    tier1_cfg_test_expect(tally, built, "dispatch-rests fixture builds");
+    if (built)
+    {
+        const uint64_t mark = output->length;
+        Tier1CfgAllocation result = { 0 };
+        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
+        tier1_cfg_test_expect(tally, error == TIER1_CFG_OK, "dispatch-rests fixture allocates");
+        if (error == TIER1_CFG_OK && crowded)
+        {
+            // a's and b's ranges at each handler's entry: marked resting, and in their slots there; c's not marked.
+            bool rested = result.intervals.resting != 0;
+            bool held = true;
+            for (uint32_t handler = 1; rested && handler <= 4; handler += 1)
+            {
+                const uint32_t at = input.block_starts[handler];
+                for (uint32_t k = 0; k < 2; k += 1)
+                {
+                    const uint32_t interval = tier1_cfg_interval_oracle(&result, k == 0 ? a : b, at);
+                    const uint32_t f = interval != BUSTER_TIER1_CFG_NONE ? result.allocation.fragment_offsets[interval] : 0;
+                    rested = rested && interval != BUSTER_TIER1_CFG_NONE && result.intervals.starts[interval] == at && result.intervals.resting[interval] != 0 && result.allocation.kinds[f] == BUSTER_TIER1_ALLOCATE_SPILL;
+                }
+                const uint32_t kept = tier1_cfg_interval_oracle(&result, c, at);
+                rested = rested && kept != BUSTER_TIER1_CFG_NONE && result.intervals.resting[kept] == 0;
+                // The counter in a register at the handler's entry.
+                const uint32_t counting = tier1_cfg_interval_oracle(&result, counted, at);
+                held = held && counting != BUSTER_TIER1_CFG_NONE && result.allocation.kinds[result.allocation.fragment_offsets[counting]] == BUSTER_TIER1_ALLOCATE_REGISTER;
+            }
+            tier1_cfg_test_expect(tally, rested, "a crowded dispatch's rarely used values rest in their slots at its handlers' entries");
+            // And no dispatch edge into a handler moving it.
+            uint32_t moved = 0;
+            for (uint32_t e = input.successor_offsets[6]; e < input.successor_offsets[7]; e += 1)
+            {
+                for (uint32_t m = result.edge_move_offsets[e]; input.successors[e] != 7 && m < result.edge_move_offsets[e + 1]; m += 1)
+                {
+                    moved += result.move_values[m] == counted;
+                }
+            }
+            tier1_cfg_test_expect(tally, held && moved == 0, "the crowded dispatch loop's counter keeps one register through its handlers");
+        }
+        if (error == TIER1_CFG_OK && !crowded)
+        {
+            tier1_cfg_test_expect(tally, result.intervals.resting == 0, "a dispatch with a register for each value it carries rests none");
+        }
+        if (error == TIER1_CFG_OK)
+        {
+            Tier1CfgCheck check;
+            tier1_cfg_test_expect(tally, tier1_cfg_verify(&input, &result, scratch, &check), "the independent checker accepts the dispatch-rests fixture");
+        }
+        arena_pop_to(output, mark);
+    }
+    if (built)
+    {
+        tier1_cfg_test_case(tally, &input, output, scratch, crowded ? "dispatch rests" : "dispatch rests' control", true, 0, 0, true);
+    }
+    arena_pop_to(output, saved);
+}
+
 static void tier1_cfg_test_phi_storage(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
 {
     const uint32_t widths[] = {
@@ -5113,6 +5382,10 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
             tier1_cfg_test_loop_entry(&tally, &output, &scratch);
             tier1_cfg_test_local_phis(&tally, &output, &scratch);
             tier1_cfg_test_dispatch_entry(&tally, &output, &scratch);
+            tier1_cfg_test_definition_stores(&tally, &output, &scratch, true);
+            tier1_cfg_test_definition_stores(&tally, &output, &scratch, false);
+            tier1_cfg_test_dispatch_rests(&tally, &output, &scratch, true);
+            tier1_cfg_test_dispatch_rests(&tally, &output, &scratch, false);
             tier1_cfg_test_definition_body(&tally, &output, &scratch);
             tier1_cfg_test_definition_argument(&tally, &output, &scratch);
             tier1_cfg_test_definition_hint_guards(&tally, &output);

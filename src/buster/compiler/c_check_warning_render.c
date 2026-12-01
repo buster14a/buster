@@ -1136,12 +1136,19 @@ static bool check_driver_spelling_level(const TypeTable* types, TypeId type, Typ
     return found;
 }
 
+static uint32_t check_driver_warning_typedef_base(const Parser* parser, const CheckInput* input, uint32_t spelling, const uint32_t* typedefs)
+{
+    const uint32_t indexed = typedefs != NULL && spelling < input->token_count ? typedefs[spelling] : BUSTER_CHECK_NONE;
+    return typedefs == NULL ? check_input_typedef_spelling(input, parser, spelling) : indexed < spelling ? indexed : 0;
+}
+
 // The typedef of `spelling`'s chain that names one of `type`'s levels (#1447), as clang's sugar keeps it through
 // dereferences and subscripts: a declaration's levels sit over its specifier's typedef, whose own levels sit over its
 // specifier's, and so on, so the first typedef along that chain whose type is a level of `type` is the one clang's type
 // names there (`*p` of a `pv p`, `typedef v4si *pv`, is `v4si`; `**b` of a `VPP b`, `typedef VP *VPP`, is `VP`). A
 // chain's types only shrink, so no later one can be a level above it. `spelling` where none is.
-static uint32_t check_driver_spelling_chain(const Parser* parser, const CheckInput* input, const TypeTable* types, TypeId type, uint32_t spelling)
+static uint32_t check_driver_spelling_chain(const Parser* parser, const CheckInput* input, const TypeTable* types, TypeId type, uint32_t spelling,
+                                            const uint32_t* typedefs)
 {
     uint32_t result = spelling;
     uint32_t at = spelling;
@@ -1150,7 +1157,7 @@ static uint32_t check_driver_spelling_chain(const Parser* parser, const CheckInp
     {
         found = check_driver_spelling_level(types, type, input->declared_types[at]);
         result = found ? at : result;
-        at = found ? at : check_input_typedef_spelling(input, parser, at);
+        at = found ? at : check_driver_warning_typedef_base(parser, input, at, typedefs);
     }
     return result;
 }
@@ -1222,9 +1229,13 @@ static bool check_driver_atomic_value(const TypeTable* types, TypeId type, TypeI
 // BUSTER_CHECK_NONE prints `__size_t` for a sizeof/alignof operand's own type. The anonymous map prints an
 // unnamed tag's typedef name or its `(unnamed at file:line:col)`. Where the typedef's own type isn't one of the
 // type's levels, a typedef its own declaration spells may be (check_driver_spelling_chain).
-static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
-                                            CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
-                                            uint32_t declaration, TypeId declared)
+// (A placeholder's spelling, c_check_semantic_diagnostic.c, after this file.)
+static String8 check_semantic_auto_type_spelling(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                CheckWarningSpelling* spell, TypeId type, uint32_t declaration, bool c23, Arena* scratch);
+
+static String8 check_driver_warning_type_written(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                                 CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
+                                                 uint32_t written, uint32_t declaration, TypeId declared, const uint32_t* typedefs)
 {
     String8 result = { 0 };
     if (type != 0 && type_is_valid(types, type))
@@ -1232,7 +1243,7 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
         // Builtin scalar types carry no tag or typedef name when there is no source spelling. Printing one
         // needs neither the interned-name columns nor the unit-wide anonymous-tag map.
         const uint32_t index = type_index(type);
-        if (spelling == 0 && index >= BUSTER_TYPE_CODE_BOOL && index <= BUSTER_TYPE_CODE_FLOAT128)
+        if (spelling == 0 && written == BUSTER_CHECK_NONE && index >= BUSTER_TYPE_CODE_BOOL && index <= BUSTER_TYPE_CODE_FLOAT128)
         {
             const uint32_t options = pp->options.language.standard >= 2023 ? BUSTER_TYPE_PRINT_C23 : 0;
             const String8 text = type_print(types, scratch, type, (String8){ 0 }, NULL, options);
@@ -1275,12 +1286,13 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                 alias_name = type_is_valid(types, declared) ? check_driver_typeof_text(parser, pp, input, types, scratch, &names, spelling, options) : (String8){ 0 };
                 alias_type = alias_name.length != 0 ? declared : 0;
             }
-            else if (spelling != 0 && input != NULL && input->declared_types != NULL && spelling < input->token_count)
+            else if ((spelling != 0 || written != BUSTER_CHECK_NONE) && input != NULL && input->declared_types != NULL && spelling < input->token_count)
             {
                 // A typedef's use (check_input_typedef_sugar) is its declaration, with the qualifiers written again
                 // beside it (`const CI`, #1447).
-                const uint32_t direct = check_input_sugar_declaration(input, parser, spelling, &alias_written);
-                spelling = check_driver_spelling_chain(parser, input, types, type, direct);
+                const uint32_t direct = written != BUSTER_CHECK_NONE ? spelling : check_input_sugar_declaration(input, parser, spelling, &alias_written);
+                alias_written = written != BUSTER_CHECK_NONE ? written : alias_written;
+                spelling = check_driver_spelling_chain(parser, input, types, type, direct, typedefs);
                 alias_written = spelling == direct ? alias_written : 0;
                 const TypeId declared = input->declared_types[spelling];
                 const uint32_t name = spelling < parser->tokens.count ? parser->tokens.names[spelling] : spell->count;
@@ -1349,14 +1361,14 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                 // Clang doesn't desugar inside an atomic: `_Atomic(I) *` has no a.k.a. Keep its first value typedef
                 // even when the displayed alias names the whole atomic: `typedef _Atomic(S) AS` keeps S (#2441).
                 atomic_name = atomic_name == 0 && check_driver_atomic_value(types, type, input->declared_types[chain]) ? chain : atomic_name;
-                chain = check_input_typedef_spelling(input, parser, chain);
+                chain = check_driver_warning_typedef_base(parser, input, chain, typedefs);
             }
             const uint32_t retained_name = atomic_name != 0 ? atomic_name : vector_name;
             TypeId retained_type = retained_name != 0 ? input->declared_types[retained_name] : 0;
             const uint32_t retained_identifier = retained_name != 0 ? parser->tokens.names[retained_name] : 0;
             String8 retained_alias = retained_name != 0 ? (String8){ .pointer = (char*)intern_bytes(pp->table, retained_identifier),
                                                                      .length = intern_length(pp->table, retained_identifier) } : (String8){ 0 };
-            if (names.alias_count != 0 && vector_name != spelling)
+            if (names.alias_count != 0 && (vector_name == 0 || vector_name != spelling))
             {
                 // clang's `(aka '...')`: the same type with the typedef sugar expanded — an anonymous record's
                 // typedef stays, since it is that record's own name; a vector's own typedef stays too. Where the
@@ -1370,7 +1382,8 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
                                      types->types.index[type_index(alias_tag)] : names.anonymous_count;
                 const bool naming = tag < names.anonymous_count && names.anonymous[tag].length == alias_name.length &&
                                     memcmp(names.anonymous[tag].pointer, alias_name.pointer, alias_name.length) == 0;
-                expand.anonymous_keyword = spelling != BUSTER_CHECK_NONE && !naming && (typeof_spelling || check_input_typedef_spelling(input, parser, spelling) == 0);
+                expand.anonymous_keyword = spelling != BUSTER_CHECK_NONE && !naming &&
+                                            (typeof_spelling || check_driver_warning_typedef_base(parser, input, spelling, typedefs) == 0);
                 expand.alias_count = retained_name != 0 ? 1 : 0;
                 expand.alias_types = &retained_type;
                 expand.alias_names = &retained_alias;
@@ -1413,6 +1426,13 @@ static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* 
         }
     }
     return result;
+}
+
+static String8 check_driver_warning_type_at(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
+                                            CheckWarningSpelling* spell, Arena* scratch, TypeId type, uint32_t spelling,
+                                            uint32_t declaration, TypeId declared)
+{
+    return check_driver_warning_type_written(parser, pp, input, types, spell, scratch, type, spelling, BUSTER_CHECK_NONE, declaration, declared, NULL);
 }
 
 static String8 check_driver_warning_type(const Parser* parser, Preprocessor* pp, const CheckInput* input, const TypeTable* types,
@@ -2484,8 +2504,12 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         }
         case CHECK_WARNING_EVENT_FUNCTION_TYPE_ATTRIBUTE:
         {
-            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
-                                                              payload->token, payload->second_type);
+            // A placeholder's type is clang's undeduced one (#1844, BUSTER_CHECK_WARNING_PLACEHOLDER).
+            const bool placeholder = payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 1u || payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u;
+            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, payload->first_type, BUSTER_CHECK_NONE,
+                                                                                 payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u, scratch) :
+                                               check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
             result = type.length != 0 ? check_warning_text(scratch, "'%.*s' only applies to function types; type here is %.*s", (int)name.length, name.pointer,
                                                            (int)type.length, type.pointer) : NULL;
             break;
@@ -2494,8 +2518,11 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_OBJC_OBJECT_TYPE:
         case CHECK_WARNING_EVENT_OBJC_WEAK_TYPE:
         {
-            const String8 type = check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
-                                                              payload->token, payload->second_type);
+            const bool placeholder = payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 1u || payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u;
+            const String8 type = placeholder ? check_semantic_auto_type_spelling(parser, pp, input, types, spell, payload->first_type, BUSTER_CHECK_NONE,
+                                                                                 payload->data == BUSTER_CHECK_WARNING_PLACEHOLDER - 2u, scratch) :
+                                               check_driver_warning_type_at(parser, pp, input, types, spell, scratch, payload->first_type, payload->data,
+                                                                            payload->token, payload->second_type);
             uint32_t location = 0;
             uint32_t origin = 0;
             const char* macro = check_warning_objc_macro(parser, pp, event, &location, &origin);

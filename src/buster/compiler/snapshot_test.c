@@ -62,10 +62,7 @@
 #define BUSTER_SNAPSHOT_TEST_CHILDREN 8
 // How long a child that opens the runtime may take before an alarm ends it.
 #define BUSTER_SNAPSHOT_TEST_SECONDS 30
-// The headers the invalid files' check changes and rehashes: the version, the magic, the header's size, a region
-// misaligned, one running past the end, one shorter than its column, the index's bits past 31, the names run past the
-// data, a region starting past the end, more crt objects' records than the table has, the members' names before the
-// crt objects' end, and the directory's end before its last region's.
+// Rehashed header corruption, independent of the damaged packet directory checks below.
 #define BUSTER_SNAPSHOT_TEST_HEADER_CHANGES 17
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -118,61 +115,56 @@ static bool snapshot_test_same_column(const void* a, const void* b, uint64_t byt
     return bytes == 0 || (a != 0 && b != 0 && memcmp(a, b, bytes) == 0);
 }
 
-// The link whose columns hold record `record` of a table whose crt objects' records end at `objects` (the first member's
-// record): a loaded runtime keeps the members' in Runtime.member_link (snapshot.c).
-static const Link* snapshot_test_record_link(const Runtime* runtime, uint32_t record, uint32_t objects)
-{
-    return runtime->snapshot != 0 && record >= objects ? &runtime->member_link : &runtime->link;
-}
-
-// Whether two runtimes' links have the same records, as bind_test_same_links compares two links, each record through the
-// link that holds it (snapshot_test_record_link), the names' and atoms' bytes through each runtime's accessors (a loaded
-// runtime's columns hold offsets).
+// Every piece's records, compared by meaning against the imported runtime. The loaded view preserves global ids but
+// its columns live in that piece's packet; compare the pointed-to bytes, not its encoded offsets.
 static bool snapshot_test_same_link(const Runtime* x, const Runtime* y)
 {
-    const ImportMark ox = runtime_object_records(x);
-    const ImportMark oy = runtime_object_records(y);
-    bool result = x->link.names.count == y->link.names.count && x->link.atoms.count == y->link.atoms.count && x->link.symbols.count == y->link.symbols.count &&
+    bool result = x->member_count == y->member_count && x->link.names.count == y->link.names.count && x->link.atoms.count == y->link.atoms.count && x->link.symbols.count == y->link.symbols.count &&
                   x->link.fixups.count == y->link.fixups.count && x->link.fixups.wide_count == y->link.fixups.wide_count &&
                   x->link.priorities.count == y->link.priorities.count;
-    for (NameId name = 1; result && name < x->link.names.count; name += 1)
+    for (uint32_t piece = 0; result && piece < RUNTIME_OBJECTS + x->member_count; piece += 1)
     {
-        const Link* a = snapshot_test_record_link(x, name, ox.names);
-        const Link* b = snapshot_test_record_link(y, name, oy.names);
-        result = a->names.length[name] == b->names.length[name] && a->names.hash[name] == b->names.hash[name] &&
-                 memcmp(runtime_name_bytes(x, name), runtime_name_bytes(y, name), (uint64_t)a->names.length[name] + 1) == 0;
-    }
-    for (AtomId atom = 1; result && atom < x->link.atoms.count; atom += 1)
-    {
-        const Link* a = snapshot_test_record_link(x, atom, ox.atoms);
-        const Link* b = snapshot_test_record_link(y, atom, oy.atoms);
-        const uint8_t* p = runtime_atom_bytes(x, atom);
-        const uint8_t* q = runtime_atom_bytes(y, atom);
-        result = a->atoms.class[atom] == b->atoms.class[atom] && a->atoms.alignment_log2[atom] == b->atoms.alignment_log2[atom] && a->atoms.unit[atom] == b->atoms.unit[atom] &&
-                 a->atoms.size[atom] == b->atoms.size[atom] && a->atoms.fixup_begin[atom] == b->atoms.fixup_begin[atom] &&
-                 a->atoms.fixup_count[atom] == b->atoms.fixup_count[atom] && a->atoms.address[atom] == b->atoms.address[atom] && (p != 0) == (q != 0) &&
-                 (p == 0 || memcmp(p, q, a->atoms.size[atom]) == 0);
-    }
-    for (SymbolId symbol = 1; result && symbol < x->link.symbols.count; symbol += 1)
-    {
-        const LinkSymbols* s = &snapshot_test_record_link(x, symbol, ox.symbols)->symbols;
-        const LinkSymbols* t = &snapshot_test_record_link(y, symbol, oy.symbols)->symbols;
-        result = s->name[symbol] == t->name[symbol] && s->atom[symbol] == t->atom[symbol] && s->value[symbol] == t->value[symbol] && s->size[symbol] == t->size[symbol] &&
-                 s->flags[symbol] == t->flags[symbol] && s->source[symbol] == t->source[symbol] && s->got_slot[symbol] == t->got_slot[symbol] &&
-                 s->dynamic_index[symbol] == t->dynamic_index[symbol] && s->version[symbol] == t->version[symbol] && s->reference[symbol] == t->reference[symbol];
-    }
-    for (FixupId fixup = 1; result && fixup < x->link.fixups.count; fixup += 1)
-    {
-        const Link* a = snapshot_test_record_link(x, fixup, ox.fixups);
-        const Link* b = snapshot_test_record_link(y, fixup, oy.fixups);
-        result = a->fixups.offset[fixup] == b->fixups.offset[fixup] && a->fixups.target[fixup] == b->fixups.target[fixup] && a->fixups.kind[fixup] == b->fixups.kind[fixup] &&
-                 link_fixup_addend(a, fixup) == link_fixup_addend(b, fixup);
-    }
-    for (uint32_t entry = 1; result && entry < x->link.priorities.count; entry += 1)
-    {
-        const Link* a = snapshot_test_record_link(x, entry, ox.priorities);
-        const Link* b = snapshot_test_record_link(y, entry, oy.priorities);
-        result = a->priorities.atom[entry] == b->priorities.atom[entry] && a->priorities.priority[entry] == b->priorities.priority[entry];
+        RuntimePieceView vx;
+        RuntimePieceView vy;
+        runtime_piece_view(x, piece, &vx);
+        runtime_piece_view(y, piece, &vy);
+        const Link* a = &vx.link;
+        const Link* b = &vy.link;
+        const ImportMark begin = piece == 0 ? (ImportMark){ 0 } : x->pieces[piece].begin;
+        const ImportMark end = x->pieces[piece].end;
+        for (NameId name = begin.names; result && name < end.names; name += 1)
+        {
+            const uint8_t* p = runtime_view_name_bytes(x, &vx, name);
+            const uint8_t* q = runtime_view_name_bytes(y, &vy, name);
+            result = a->names.length[name] == b->names.length[name] && a->names.hash[name] == b->names.hash[name] &&
+                     (p != 0) == (q != 0) && (p == 0 || memcmp(p, q, (uint64_t)a->names.length[name] + 1) == 0);
+        }
+        for (AtomId atom = begin.atoms; result && atom < end.atoms; atom += 1)
+        {
+            const uint8_t* p = runtime_view_atom_bytes(x, &vx, atom);
+            const uint8_t* q = runtime_view_atom_bytes(y, &vy, atom);
+            result = a->atoms.class[atom] == b->atoms.class[atom] && a->atoms.alignment_log2[atom] == b->atoms.alignment_log2[atom] && a->atoms.unit[atom] == b->atoms.unit[atom] &&
+                     a->atoms.size[atom] == b->atoms.size[atom] && a->atoms.fixup_begin[atom] == b->atoms.fixup_begin[atom] &&
+                     a->atoms.fixup_count[atom] == b->atoms.fixup_count[atom] && a->atoms.address[atom] == b->atoms.address[atom] && (p != 0) == (q != 0) &&
+                     (p == 0 || memcmp(p, q, a->atoms.size[atom]) == 0);
+        }
+        const LinkSymbols* s = &a->symbols;
+        const LinkSymbols* t = &b->symbols;
+        for (SymbolId symbol = begin.symbols; result && symbol < end.symbols; symbol += 1)
+        {
+            result = s->name[symbol] == t->name[symbol] && s->atom[symbol] == t->atom[symbol] && s->value[symbol] == t->value[symbol] && s->size[symbol] == t->size[symbol] &&
+                     s->flags[symbol] == t->flags[symbol] && s->source[symbol] == t->source[symbol] && s->got_slot[symbol] == t->got_slot[symbol] &&
+                     s->dynamic_index[symbol] == t->dynamic_index[symbol] && s->version[symbol] == t->version[symbol] && s->reference[symbol] == t->reference[symbol];
+        }
+        for (FixupId fixup = begin.fixups; result && fixup < end.fixups; fixup += 1)
+        {
+            result = a->fixups.offset[fixup] == b->fixups.offset[fixup] && a->fixups.target[fixup] == b->fixups.target[fixup] && a->fixups.kind[fixup] == b->fixups.kind[fixup] &&
+                     link_fixup_addend(a, fixup) == link_fixup_addend(b, fixup);
+        }
+        for (uint32_t entry = begin.priorities; result && entry < end.priorities; entry += 1)
+        {
+            result = a->priorities.atom[entry] == b->priorities.atom[entry] && a->priorities.priority[entry] == b->priorities.priority[entry];
+        }
     }
     return result;
 }
@@ -210,14 +202,15 @@ static bool snapshot_test_objects_together(const Runtime* loaded, uint64_t* obje
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-// Whether every fixup of each piece of a runtime targets one of the piece's own symbols: binding writes a piece's entries
-// of Bind.symbols as it joins, and reads them only for the piece's fixups, never clearing the rest (#490).
+// Every fixup targets one of its piece's symbols, so binding can reuse the same remap scratch for successive pieces.
 static bool snapshot_test_fixups_in_pieces(const Runtime* runtime)
 {
     bool result = true;
     for (uint32_t piece = 0; result && piece < RUNTIME_OBJECTS + runtime->member_count; piece += 1)
     {
-        const Link* link = runtime_piece_link(runtime, piece);
+        RuntimePieceView view;
+        runtime_piece_view(runtime, piece, &view);
+        const Link* link = &view.link;
         const ImportMark begin = runtime->pieces[piece].begin;
         const ImportMark end = runtime->pieces[piece].end;
         for (FixupId fixup = begin.fixups; result && fixup < end.fixups; fixup += 1)
@@ -247,20 +240,26 @@ static void snapshot_test_same_runtime(SnapshotTestTally* tally, const Runtime* 
     snapshot_test_expect(tally, snapshot_test_fixups_in_pieces(imported) && snapshot_test_fixups_in_pieces(loaded), "each piece's fixups target its own symbols", index);
     uint64_t together = 0;
     snapshot_test_expect(tally, snapshot_test_objects_together(loaded, &together), "the crt objects' records together after the directory", together);
-    // The names run in its two parts: the crt objects' names (Runtime.names) and the members' (Runtime.member_names), each
-    // name at its place in the import's run.
-    const ImportMark objects = runtime_object_records(loaded);
-    const uint64_t object_bytes = objects.name_bytes;
-    bool names_run = loaded->names.length == object_bytes && object_bytes <= imported->names.length &&
-                     memcmp(loaded->names.base, imported->names.base, object_bytes) == 0 &&
-                     memcmp(loaded->member_names + object_bytes, imported->names.base + object_bytes, imported->names.length - object_bytes) == 0;
-    for (NameId name = 1; names_run && name < imported->link.names.count; name += 1)
-    {
-        const uint8_t* run = name < objects.names ? loaded->names.base : loaded->member_names;
-        names_run = runtime_name_bytes(loaded, name) - run == imported->link.names.bytes[name] - imported->names.base;
-    }
-    snapshot_test_expect(tally, names_run, "the names run, each name where the import put it", index);
+    // Each packet's names retain their relative positions and NULs from the imported run.
+    bool names_run = true;
+    bool symbol_names = true;
     const uint64_t pieces = RUNTIME_OBJECTS + (uint64_t)imported->member_count;
+    for (uint32_t piece = 0; names_run && symbol_names && piece < pieces; piece += 1)
+    {
+        RuntimePieceView view;
+        runtime_piece_view(loaded, piece, &view);
+        const ImportMark begin = piece == 0 ? (ImportMark){ 0 } : imported->pieces[piece].begin;
+        const ImportMark end = imported->pieces[piece].end;
+        names_run = snapshot_test_same_column(view.names + begin.name_bytes, imported->names.base + begin.name_bytes, end.name_bytes - begin.name_bytes);
+        for (NameId name = begin.names != 0 ? begin.names : 1; names_run && name < end.names; name += 1)
+        {
+            names_run = runtime_view_name_bytes(loaded, &view, name) - (view.names + begin.name_bytes) ==
+                        imported->link.names.bytes[name] - (imported->names.base + begin.name_bytes);
+        }
+        symbol_names = snapshot_test_same_column(view.symbol_names + begin.symbols, imported->symbol_names + begin.symbols,
+                                                 (uint64_t)(end.symbols - begin.symbols) * sizeof(uint32_t));
+    }
+    snapshot_test_expect(tally, names_run, "each piece's names run, each name where the import put it", index);
     const uint64_t symbols = imported->link.symbols.count;
     snapshot_test_expect(tally, loaded->member_count == imported->member_count && loaded->member_unit == imported->member_unit &&
                                     snapshot_test_same_column(loaded->pieces, imported->pieces, pieces * sizeof(RuntimePiece)),
@@ -286,11 +285,7 @@ static void snapshot_test_same_runtime(SnapshotTestTally* tally, const Runtime* 
                                     snapshot_test_same_column(loaded->groups, imported->groups, groups * sizeof(RuntimeGroup)) &&
                                     snapshot_test_same_column(loaded->group_atoms, imported->group_atoms, group_atoms * sizeof(AtomId)),
                          "the groups", index);
-    const uint64_t object_symbols = objects.symbols;
-    snapshot_test_expect(tally, snapshot_test_same_column(loaded->bindings, imported->bindings, symbols * sizeof(RuntimeBinding)) &&
-                                    snapshot_test_same_column(loaded->symbol_names, imported->symbol_names, object_symbols * sizeof(uint32_t)) &&
-                                    snapshot_test_same_column(loaded->member_symbol_names + object_symbols, imported->symbol_names + object_symbols,
-                                                              (symbols - object_symbols) * sizeof(uint32_t)),
+    snapshot_test_expect(tally, snapshot_test_same_column(loaded->bindings, imported->bindings, symbols * sizeof(RuntimeBinding)) && symbol_names,
                          "the bindings and the symbols' global names", index);
     bool members = true;
     for (uint32_t m = 0; m < imported->member_count; m += 1)
@@ -575,13 +570,11 @@ static void snapshot_test_link(SnapshotTestTally* tally, const ExecutableTestDir
     const bool bound = bound_imported && bound_loaded;
     snapshot_test_expect(tally, bound, "the program bound against both", index);
     snapshot_test_expect(tally, bound && bind_test_same_links(&a.program.link, &b.program.link) && bind_test_same_binds(&a.bind, &b.bind), "the same link and binding", index);
-    // Against the loaded runtime again, over binding's arena dirtied first (bind_test_dirty): the members' records read
-    // through their own view (#490), and Bind.symbols not cleared.
+    // Against the loaded runtime again, over binding's arena dirtied first (bind_test_dirty).
     BindTestProgram c;
     const bool bound_dirty = bind_test_program_dirtied(&c, loaded, options, bind_test_dirty_bytes(b.arena.length));
     snapshot_test_expect(tally,
-                         !bound || (bound_dirty && bind_test_same_links(&b.program.link, &c.program.link) && bind_test_same_binds(&b.bind, &c.bind) &&
-                                    bind_test_kept_pattern(&c.bind, loaded)),
+                         !bound || (bound_dirty && bind_test_same_links(&b.program.link, &c.program.link) && bind_test_same_binds(&b.bind, &c.bind)),
                          "the loaded runtime's binding over a dirty arena the same", index);
     bind_test_release(&c);
     // Against the loaded runtime with its atoms' bytes borrowed (bind_begin_borrowed, the driver's, #2546): the same
@@ -1335,25 +1328,26 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
             header->regions[SNAPSHOT_REGION_FILTER].offset = (good.length - BUSTER_SNAPSHOT_ALIGNMENT) & ~(uint64_t)(BUSTER_SNAPSHOT_ALIGNMENT - 1);
             break;
         case 5:
-            header->regions[SNAPSHOT_REGION_SYMBOL_NAMES].bytes -= 4;
+            header->regions[SNAPSHOT_REGION_PIECE_DATA].bytes -= 8;
             break;
         case 6:
             header->counts.bucket_bits = 40;
             break;
         case 7:
-            header->counts.names_run = header->regions[SNAPSHOT_REGION_DATA].bytes;
+            // A packet for every crt object and archive member, exactly.
+            header->counts.pieces += 1;
             break;
         case 8:
             // Starting past the end.
             header->regions[SNAPSHOT_REGION_FILTER].offset = (good.length + 2 * BUSTER_SNAPSHOT_ALIGNMENT) & ~(uint64_t)(BUSTER_SNAPSHOT_ALIGNMENT - 1);
             break;
         case 9:
-            // A table's crt objects' records past its records: the members' regions would hold a negative count.
+            // A table's crt objects' records past its records.
             header->counts.object_symbols = header->counts.symbols + 1;
             break;
         case 10:
-            // The members' names placed before the run's first part ends: Runtime.member_names would point before the data.
-            header->counts.member_names_run = header->counts.object_name_bytes - 1;
+            // The packet marks cannot name bytes outside the imported names run.
+            header->counts.names_run_bytes = 0;
             break;
         case 11:
             // Ending before the directory's last region does, which its hash would then leave out.
@@ -1383,6 +1377,59 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
         Runtime loaded;
         const SnapshotStatus status = copied ? snapshot_load(&loaded, path, kind, compiler, 0) : SNAPSHOT_STATUS_LOADED;
         snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_INVALID, "a header the hash passes, invalid", change);
+        if (status == SNAPSHOT_STATUS_LOADED)
+        {
+            runtime_release(&loaded);
+        }
+        cases += 1;
+    }
+    // The directory hash authenticates packet bounds, but even a recomputed hash cannot authorize an invalid span or
+    // an inconsistent global-id range. No packet body may be read to reject these cases.
+    for (uint32_t change = 0; edited != 0 && change < 10; change += 1)
+    {
+        memcpy(edited, bytes, good.length);
+        SnapshotHeader* header = (SnapshotHeader*)edited;
+        uint64_t* offsets = (uint64_t*)(edited + header->regions[SNAPSHOT_REGION_PIECE_DATA].offset);
+        RuntimePiece* pieces = (RuntimePiece*)(edited + header->regions[SNAPSHOT_REGION_PIECES].offset);
+        switch (change)
+        {
+        case 0:
+            offsets[0] = 8;
+            break;
+        case 1:
+            offsets[header->counts.pieces] = header->regions[SNAPSHOT_REGION_DATA].bytes + 8;
+            break;
+        case 2:
+            offsets[2] = offsets[1] - 8;
+            break;
+        case 3:
+            offsets[1] += 1;
+            break;
+        case 4:
+            // The first packet must at least contain every table's zero record.
+            offsets[1] = 0;
+            break;
+        case 5:
+            pieces[1].begin.symbols += 1;
+            break;
+        case 6:
+            pieces[0].end.fixups = header->counts.fixups + 1;
+            break;
+        case 7:
+            pieces[0].end.name_bytes = header->counts.names_run_bytes + 1;
+            break;
+        case 8:
+            pieces[0].end.atoms = 0;
+            break;
+        case 9:
+            pieces[header->counts.pieces - 1].end.symbols -= 1;
+            break;
+        }
+        snapshot_hash(edited, header->directory_bytes, header->hash);
+        const bool copied = snapshot_test_pwrite(file, edited, header->directory_bytes, 0);
+        Runtime loaded;
+        const SnapshotStatus status = copied ? snapshot_load(&loaded, path, kind, compiler, 0) : SNAPSHOT_STATUS_LOADED;
+        snapshot_test_expect(&tally, status == SNAPSHOT_STATUS_INVALID, "a rehashed invalid packet directory rejected", change);
         if (status == SNAPSHOT_STATUS_LOADED)
         {
             runtime_release(&loaded);
@@ -1463,69 +1510,17 @@ static bool snapshot_test_invalid(const ExecutableTestDirectory* directory, cons
 // A snapshot whose directory is whole but one of whose pieces' records isn't loads: binding checks each piece when it
 // first reads it (runtime_piece_current), so that a link reads only what this executable wrote.
 
-// The table a piece region's column is a column of, by the mark of its records in `mark`: of a region of the members'
-// records, its crt objects' region's.
-static uint64_t snapshot_test_mark(ImportMark mark, uint32_t region)
-{
-    const uint32_t r = region >= SNAPSHOT_REGION_MEMBER_NAME_BYTES && region <= SNAPSHOT_REGION_MEMBER_SYMBOL_NAMES ? region - BUSTER_SNAPSHOT_MEMBER_REGIONS : region;
-    uint64_t result = mark.symbols;
-    result = r >= SNAPSHOT_REGION_NAME_BYTES && r <= SNAPSHOT_REGION_NAME_HASH ? mark.names : result;
-    result = (r >= SNAPSHOT_REGION_ATOM_CLASS && r <= SNAPSHOT_REGION_ATOM_FIXUP_COUNT) || r == SNAPSHOT_REGION_ATOM_ADDRESS ? mark.atoms : result;
-    result = r >= SNAPSHOT_REGION_FIXUP_OFFSET && r <= SNAPSHOT_REGION_FIXUP_KIND ? mark.fixups : result;
-    result = r == SNAPSHOT_REGION_WIDE_ADDENDS ? mark.wide_addends : result;
-    result = r == SNAPSHOT_REGION_PRIORITY_ATOM || r == SNAPSHOT_REGION_PRIORITY_VALUE ? mark.priorities : result;
-    return result;
-}
-
-// Whether a piece's hash covers a region: what binding reads, not the atoms' addresses, the symbols' GOT slots, dynamic
-// indices, versions and references (the linker's columns), or the bindings, which nothing reads of a loaded runtime.
-static bool snapshot_test_hashed(uint32_t region)
-{
-    return region != SNAPSHOT_REGION_ATOM_ADDRESS && region != SNAPSHOT_REGION_SYMBOL_GOT_SLOT && region != SNAPSHOT_REGION_SYMBOL_DYNAMIC_INDEX &&
-           region != SNAPSHOT_REGION_SYMBOL_VERSION && region != SNAPSHOT_REGION_SYMBOL_REFERENCE && region != SNAPSHOT_REGION_BINDINGS;
-}
-
-// The piece whose records hold byte `offset` of a snapshot (`header`, viewed as loaded in `view`), by the test's own
-// reading of the layout: in a column its hash covers (snapshot_test_hashed), the piece of the record (piece 0 from
-// record 0; a region of the members' records holds its column's elements from the first member's); in the data, the
-// piece of the names run's byte, in its first part (the crt objects' names) or its second (the members'), or of the atoms'
-// bytes between them. UINT32_MAX for a byte of the directory, of a column no hash covers, or of no piece's records
-// (padding).
+// Packet ownership from the directory alone, independent of the production view and hash. Padding inside a packet
+// belongs to that packet too; the directory and unused whole columns belong to no piece's hash.
 static uint32_t snapshot_test_piece_at(const SnapshotHeader* header, Runtime* view, uint64_t offset)
 {
-    const SnapshotCounts* counts = &header->counts;
-    SnapshotColumn columns[SNAPSHOT_REGIONS];
-    snapshot_columns(view, counts, columns);
+    const SnapshotPlace data = header->regions[SNAPSHOT_REGION_DATA];
+    const bool inside = offset >= data.offset && offset - data.offset < data.bytes;
+    const uint64_t within = inside ? offset - data.offset : 0;
     uint32_t result = UINT32_MAX;
-    for (uint32_t r = BUSTER_SNAPSHOT_PIECE_REGIONS; r < SNAPSHOT_REGIONS; r += 1)
+    for (uint32_t piece = 0; inside && piece < header->counts.pieces; piece += 1)
     {
-        const SnapshotPlace place = header->regions[r];
-        const bool inside = snapshot_test_hashed(r) && offset >= place.offset && offset - place.offset < place.bytes;
-        const uint64_t within = inside ? offset - place.offset : 0;
-        const bool object_names = within >= counts->names_run && within - counts->names_run < counts->object_name_bytes;
-        const bool member_names = within >= counts->member_names_run;
-        // The byte's place in the names run, in either part.
-        const uint64_t run = object_names ? within - counts->names_run : within - counts->member_names_run + counts->object_name_bytes;
-        for (uint32_t p = 0; inside && p < counts->pieces; p += 1)
-        {
-            const ImportMark begin = view->pieces[p].begin;
-            const ImportMark end = view->pieces[p].end;
-            bool held = false;
-            if (r == SNAPSHOT_REGION_DATA && (object_names || member_names))
-            {
-                held = run >= (p == 0 ? 0 : begin.name_bytes) && run < end.name_bytes;
-            }
-            else if (r == SNAPSHOT_REGION_DATA)
-            {
-                held = within >= view->piece_data[p] && within < view->piece_data[p + 1];
-            }
-            else
-            {
-                const uint64_t record = columns[r].first + within / columns[r].element;
-                held = record >= (p == 0 ? 0 : snapshot_test_mark(begin, r)) && record < snapshot_test_mark(end, r);
-            }
-            result = held ? p : result;
-        }
+        result = within >= view->piece_data[piece] && within < view->piece_data[piece + 1] ? piece : result;
     }
     return result;
 }
@@ -1612,6 +1607,23 @@ static bool snapshot_test_damaged(const ExecutableTestDirectory* directory, cons
     const SnapshotHeader* header = (const SnapshotHeader*)copy;
     const uint32_t pieces = copy != 0 ? header->counts.pieces : 0;
     const uint32_t regions = SNAPSHOT_REGIONS - BUSTER_SNAPSHOT_PIECE_REGIONS;
+    // Both edges of every nonempty packet, independently of the sampled file offsets below. The adjacent packets
+    // must keep their hashes, including an empty one sharing the same boundary. Never decode the damaged record.
+    for (uint32_t piece = 0; piece < pieces; piece += 1)
+    {
+        const uint64_t first = view.piece_data[piece];
+        const uint64_t end = view.piece_data[piece + 1];
+        for (uint32_t edge = 0; first != end && edge < 2; edge += 1)
+        {
+            const uint64_t offset = header->regions[SNAPSHOT_REGION_DATA].offset + (edge == 0 ? first : end - 1);
+            copy[offset] ^= 0x5a;
+            snapshot_test_expect(&tally, !runtime_piece_current(&view, piece), "a changed packet edge is rejected", 2ull * piece + edge);
+            const bool before = piece == 0 || runtime_piece_current(&view, piece - 1);
+            const bool after = piece + 1 == pieces || runtime_piece_current(&view, piece + 1);
+            snapshot_test_expect(&tally, before && after, "the adjacent packet is unchanged", 2ull * piece + edge);
+            copy[offset] ^= 0x5a;
+        }
+    }
     // Each damaged copy is made in place over the snapshot and repaired after its runtime is released
     // (snapshot_test_damage).
     const int file = good.pointer != 0 ? open(path, O_RDWR | O_CLOEXEC) : -1;
@@ -2079,6 +2091,60 @@ static bool snapshot_test_directories(const ExecutableTestDirectory* directory, 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Packet hashing
+
+// A complete packet is a byte stream. Its hash cannot depend on the stream's address, read beyond its end, or ignore
+// either edge. Exercise every short length, the 64-byte tails and 512-byte strides, ending at an unreadable page.
+static bool snapshot_test_packet_hashes(void)
+{
+    SnapshotTestTally tally = {
+        .check = "packet hash bounds",
+    };
+    const uint64_t page = BUSTER_SNAPSHOT_PAGE_BYTES;
+    uint8_t* mapping = mmap(0, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const bool guarded = mapping != MAP_FAILED && mprotect(mapping + page, page, PROT_NONE) == 0;
+    snapshot_test_expect(&tally, guarded, "an unreadable page after the packet", 0);
+    uint8_t reference[BUSTER_SNAPSHOT_PAGE_BYTES];
+    for (uint32_t i = 0; i < BUSTER_SNAPSHOT_PAGE_BYTES; i += 1)
+    {
+        reference[i] = (uint8_t)(17 + 29 * i + i / 31);
+    }
+    for (uint64_t sample = 0; guarded && sample < 1028; sample += 1)
+    {
+        const uint64_t length = sample < 1026 ? sample : page - (1027 - sample);
+        uint8_t* bytes = mapping + page - length;
+        memcpy(bytes, reference, length);
+        uint64_t offsets[2] = { 0, length };
+        uint8_t expected[16];
+        uint8_t actual[16];
+        Runtime runtime = {
+            .snapshot = mapping,
+            .snapshot_data = reference,
+            .piece_data = offsets,
+            .piece_hashes = expected,
+        };
+        runtime_piece_hash(&runtime, 0, expected);
+        runtime.snapshot_data = bytes;
+        runtime_piece_hash(&runtime, 0, actual);
+        snapshot_test_expect(&tally, memcmp(expected, actual, sizeof(actual)) == 0, "the same bytes at a guarded tail", length);
+        if (length != 0)
+        {
+            bytes[0] ^= 0x5a;
+            snapshot_test_expect(&tally, !runtime_piece_current(&runtime, 0), "the first byte is checked", length);
+            bytes[0] ^= 0x5a;
+            bytes[length - 1] ^= 0x5a;
+            snapshot_test_expect(&tally, !runtime_piece_current(&runtime, 0), "the last byte is checked", length);
+            bytes[length - 1] ^= 0x5a;
+        }
+    }
+    if (mapping != MAP_FAILED)
+    {
+        munmap(mapping, 2 * page);
+    }
+    return snapshot_test_report(&tally);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // run_snapshot_tests
 
 static int run_snapshot_tests(int argc, char** argv)
@@ -2144,7 +2210,8 @@ static int run_snapshot_tests(int argc, char** argv)
     }
     else
     {
-        bool passed = snapshot_test_round_trip(&directory, &runtime, &compiler, "round trip", "round-trip");
+        bool passed = snapshot_test_packet_hashes();
+        passed = snapshot_test_round_trip(&directory, &runtime, &compiler, "round trip", "round-trip") && passed;
         // A static executable's runtime, whose snapshot has the archives' members, references and groups, a static
         // PIE's, with the same archives behind its own crt objects, and a shared library's, a dynamic PIE's without its
         // start object.

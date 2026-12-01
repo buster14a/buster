@@ -24,8 +24,14 @@ shift 2
 mkdir -p "$work"
 gh=${NIGHTLY_GH:-gh}
 tool="$work/nightly"
-# The tool beside this script: the evidence and record jobs run in the checkout, tests elsewhere.
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "${BASH_SOURCE[0]}")/nightly.c" -o "$tool"
+# The tool beside this script: the evidence and record jobs run in the checkout, tests elsewhere. Of
+# tests/ci/nightly.sh's 126 calls, the first builds it here and the others copy that build (NIGHTLY_TEST_TOOL), as
+# tests/ci/nightly-observe.sh's do: each build took about 2.8 s (#3873).
+if [ -n "${NIGHTLY_TEST_TOOL:-}" ]; then
+    cp "$NIGHTLY_TEST_TOOL" "$tool"
+else
+    cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "${BASH_SOURCE[0]}")/nightly.c" -o "$tool"
+fi
 
 now() { printf '%s\n' "${NIGHTLY_NOW:-$(date +%s)}"; }
 # A failed `gh api` still prints the response's body on standard output: read an answer only from a call that succeeded.
@@ -49,10 +55,30 @@ jobs_facts()
 {
     jq -r --arg run "$1" '.jobs[]? | ["job", $run, .status, (.conclusion // "-"), .name] | @tsv'
 }
-# The jobs of the run's latest attempt, every page.
+# The jobs of the run's latest attempt, every page. An absent retired row can be legitimate, so neither reuse nor
+# harvest may interpret an incomplete listing as evidence that the row never ran. Preserve and validate the API
+# envelopes before dropping their counts and identities; a failed fetch emits no facts, even after a valid page.
 fetch_jobs()
 {
-    "$gh" api --paginate "repos/$repository/actions/runs/$1/jobs?per_page=100&filter=latest" | jobs_facts "$1"
+    local run=$1 pages="$work/job-pages.json"
+    "$gh" api --paginate "repos/$repository/actions/runs/$run/jobs?per_page=100&filter=latest" > "$pages" || return 1
+    # BUSTER_NIGHTLY_JOBS bounds the combined facts; JSON job IDs must remain exact integers in jq.
+    jq -e -s --argjson run "$run" '
+        def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
+        def id: whole(9007199254740991) and . > 0;
+        if length > 0 and all(.[];
+            type == "object" and (.total_count | whole(65536)) and
+            (.jobs | type == "array" and length <= 100) and
+            all(.jobs[]; type == "object" and (.id | id) and .run_id == $run and
+                (.name | type == "string") and (.status | type == "string") and
+                has("conclusion") and (.conclusion == null or (.conclusion | type == "string")))) then
+            .[0].total_count as $expected | [.[].jobs[]] as $jobs |
+            if all(.[]; .total_count == $expected) and ($jobs | length) == $expected and
+                ($jobs | map(.id) | unique | length) == $expected then true
+            else error("incomplete or inconsistent nightly job pages") end
+        else error("malformed nightly job pages") end
+    ' "$pages" > /dev/null || return 1
+    jobs_facts "$run" < "$pages"
 }
 # The run's coverage record for the attempt, at most 64 KiB of its one file, or nothing when it has none: an archive is
 # data, never extracted to paths it names. A failed API call fails, so that a harvest retries it rather than record
@@ -255,26 +281,7 @@ coverage()
     local run=${GITHUB_RUN_ID:?} tries=${NIGHTLY_COVERAGE_TRIES:-3} try verdict=1
     for (( try = 1; try <= tries; try += 1 )); do
         : > "$work/coverage.tsv"
-        : > "$work/coverage-facts.tsv"
-        # A partial page stream can retain every drawn verdict but omit a failed independent auxiliary job. Check
-        # the complete API envelope and identities before dropping them to C facts; 65536 is nightly.c's job bound.
-        if "$gh" api --paginate "repos/$repository/actions/runs/$run/jobs?per_page=100&filter=latest" > "$work/coverage-jobs.json" &&
-            jq -e -s --argjson run "$run" '
-                def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
-                def id: whole(9007199254740991) and . > 0;
-                if length > 0 and all(.[];
-                    type == "object" and (.total_count | whole(65536)) and (.jobs | type == "array") and
-                    all(.jobs[]; type == "object" and (.id | id) and .run_id == $run and
-                        (.name | type == "string") and (.status | type == "string") and
-                        (.conclusion == null or (.conclusion | type == "string")))) then
-                    .[0].total_count as $expected | [.[].jobs[]] as $jobs |
-                    if all(.[]; .total_count == $expected) and ($jobs | length) == $expected and
-                        ($jobs | map(.id) | unique | length) == $expected then true
-                    else error("incomplete or inconsistent coverage job pages") end
-                else error("malformed coverage job pages") end
-            ' "$work/coverage-jobs.json" > /dev/null &&
-            jobs_facts "$run" < "$work/coverage-jobs.json" > "$work/coverage-facts.tsv" &&
-            "$tool" coverage --run "$run" --auxiliary "${AUXILIARY:-}" < "$work/coverage-facts.tsv" > "$work/coverage.tsv"; then
+        if fetch_jobs "$run" > "$work/coverage-facts.tsv" && "$tool" coverage --run "$run" --auxiliary "${AUXILIARY:-}" < "$work/coverage-facts.tsv" > "$work/coverage.tsv"; then
             verdict=0
             break
         fi

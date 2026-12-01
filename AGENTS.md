@@ -415,7 +415,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-bind, benchmark-bind` — `bind.c` — [guide](docs/commands/bind.md).
 - `test-bindings, test-parser-bindings` — `c_bindings.c` — [guide](docs/commands/bindings.md).
 - `test-branch-sizing, benchmark-branch-sizing` — `branch_sizing.c` — [guide](docs/commands/branch-sizing.md).
-- `./build.sh, bake-tables, test-baked-tables` — `baked.c` — [guide](docs/commands/build.md).
+- `./build.sh, bake-tables, test-baked-tables, build-work` — [guide](docs/commands/build.md).
 - `test-builtins, test-check-builtins, test-builtin-lowering, measure-helpers` — `c_builtin.c` — [guide](docs/commands/builtins.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
 - `{test,benchmark}-calling-convention` — `calling_convention.c` — [guide](docs/commands/calling-convention.md).
@@ -423,7 +423,7 @@ index](docs/commands/README.md#detailed-sections).
 - `test-checker-asm` — `c_check_program_asm.c` — [guide](docs/commands/checker-asm.md).
 - `test-checker-corpus` — `c_check_corpus.c` — [guide](docs/commands/checker-corpus.md).
 - `test-check-debug, benchmark-check-debug` — `c_check_debug.c` — [guide](docs/commands/check-debug.md).
-- `correctness.tests, costs, nightly observe` — `tools/ci/` — [guide](docs/commands/ci.md).
+- `correctness.tests, costs, nightly observe, /bench` — `tools/ci/` — [guide](docs/commands/ci.md).
 - `measure-compile, --time-stages` — `c_check_clock.c` — [guide](docs/commands/compile-time.md).
 - `test-c-testsuite, test-sqlite*` — `c_testsuite.c`, `sqlite_*.c` — [guide](docs/commands/c-testsuite.md).
 - `dco status, audit, compose` — `tools/dco/dco.c` — [guide](docs/commands/dco.md).

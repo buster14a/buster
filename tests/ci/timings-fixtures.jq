@@ -58,5 +58,5 @@ def run($id; $event; $workflow; $created; $end; $outcome):
   },
   compares:{"4":"diverged","5":"diverged","8":"ahead","12":"behind"},
   branches:{"4":"same","5":"missing","12":"moved"},
-  nightly:"## Nightly main measurements: cycle 2026-11-03\nCarried over: 3 states; the oldest is `fixture`, committed 12.5 hours ago.\nCapacity: 4 code states a day arrived; 2 completed per cycle.\n"
+  nightly:"## Nightly main measurements: cycle 2026-11-03\nCarried over: 3 states; the oldest is `fixture`, committed 12.5 hours ago.\nOutstanding code coverage: 8 unmeasured states (3 retryable, 5 blocked or failed); the oldest is `blocked-fixture`, committed 192.5 hours ago.\nCapacity: 4 code states a day arrived; 2 completed per cycle.\n"
 }
