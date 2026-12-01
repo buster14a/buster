@@ -1248,6 +1248,17 @@ static void check_condition_addresses(CheckInputReader* reader, const uint32_t* 
             if (reader->output->report_count > before)
             {
                 reader->output->reports[before].value = token;
+                // An enable_if's error first, as clang's checkAddressOfFunctionIsAvailable checks it before pass_object_size's,
+                // whose is the first such parameter's number (#1844).
+                const uint32_t declaration = reader->output->declarations[token];
+                const CheckConditionDeclaration* entry = reader->output->condition_declaration_count != 0 ? check_condition_declaration(reader->output, declaration) : NULL;
+                const CheckInputAttributes* attributes = entry == NULL || !entry->restricted ? check_input_attributes_at(reader->output, declaration) : NULL;
+                uint32_t parameter = 0;
+                for (uint32_t p = 0; attributes != NULL && attributes->object_sizes != NULL && parameter == 0 && p < attributes->object_size_count; p += 1)
+                {
+                    parameter = attributes->object_sizes[p] != 0 ? p + 1 : 0;
+                }
+                reader->output->reports[before].detail = parameter;
             }
             // clang's expression is invalid then, and so are its statement's or declaration's checks, which the later
             // expression checks leave from its start: back past the tokens of its depth or more to the end of what is before
@@ -1271,9 +1282,20 @@ static void check_condition_addresses(CheckInputReader* reader, const uint32_t* 
     arena_pop_to(reader->scratch, mark);
 }
 
+// A use at `token` of `declaration`, whose mark (check_input_condition_uses) has bit 0 where it has conditions and bit 1
+// where a parameter of it has pass_object_size: whether its address error is check_condition_addresses' to decide.
+static bool check_condition_use_at(CheckInputReader* reader, uint32_t token, uint32_t declaration, uint8_t mark)
+{
+    const bool restricted = (mark & 1u) != 0 && check_condition_use(reader, token, check_condition_declaration(reader->output, declaration));
+    const bool sized = (mark & 2u) != 0 && !check_condition_callee(reader->parser, token) && !check_condition_unevaluated(reader->parser, token);
+    return restricted || sized;
+}
+
 // The uses of functions with conditions (above), once the unit's names are bound: each token the bindings resolved to a
 // declaration with a list (CheckInput.declarations, not a declaration's own name). The vector path tests 16 tokens at a
-// time, gathering each one's declaration's mark; the scalar path, its twin, one at a time.
+// time, gathering each one's declaration's mark; the scalar path, its twin, one at a time. A function with a
+// pass_object_size parameter can't have its address taken either, as clang's checkAddressOfFunctionIsAvailable has it
+// (#1844): its uses other than a call's give the same error, with its own message.
 static void check_input_condition_uses(CheckInputReader* reader)
 {
     const CheckInput* input = reader->output;
@@ -1297,6 +1319,21 @@ static void check_input_condition_uses(CheckInputReader* reader)
             const bool overloadable = (check_input_overload_flags(check_input_attributes_at(input, entry->declaration)) & BUSTER_CHECK_OVERLOADABLE) != 0;
             marked[entry->declaration] = (entry->independent || entry->restricted) && !overloadable ? 1u : 0u;
         }
+        // The function declarations with a pass_object_size parameter (CheckInputAttributes.object_sizes), not an
+        // overloadable one's, whose address is resolved among its candidates (check_overload_address): bit 1.
+        const CheckSparseWide all = input->attributes;
+        for (uint32_t first = reader->object_size_declarations ? check_input_attributed_next(all, 0, count) : count; first < count;
+             first = check_input_attributed_next(all, first + 16, count))
+        {
+            for (uint32_t selected = check_input_attributed_group(all, first, count); selected != 0; selected &= selected - 1)
+            {
+                const uint32_t declaration = first + (uint32_t)__builtin_ctz(selected);
+                const CheckInputAttributes* attributes = check_input_attributes_at(input, declaration);
+                const bool sized = attributes != NULL && attributes->object_sizes != NULL &&
+                                   (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0;
+                marked[declaration] |= sized ? 2u : 0u;
+            }
+        }
         const bool vector = BUSTER_VECTOR_PATH(!parser->options.scalar) && count <= INT32_MAX;
         uint32_t first = 0;
         while (vector && first < count)
@@ -1313,7 +1350,8 @@ static void check_input_condition_uses(CheckInputReader* reader)
                 const uint32_t token = first + (uint32_t)__builtin_ctz(hits);
                 if (parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER && !check_input_declares(reader, token))
                 {
-                    const bool address = check_condition_use(reader, token, check_condition_declaration(input, input->declarations[token]));
+                    const uint32_t declaration = input->declarations[token];
+                    const bool address = check_condition_use_at(reader, token, declaration, marked[declaration]);
                     addresses[address_count] = token;
                     address_count += address ? 1u : 0u;
                 }
@@ -1326,7 +1364,7 @@ static void check_input_condition_uses(CheckInputReader* reader)
             if (declaration < count && declaration != token && marked[declaration] != 0 && parser->tokens.kinds[token] == PARSE_KIND_IDENTIFIER &&
                 !check_input_declares(reader, token))
             {
-                const bool address = check_condition_use(reader, token, check_condition_declaration(input, declaration));
+                const bool address = check_condition_use_at(reader, token, declaration, marked[declaration]);
                 addresses[address_count] = token;
                 address_count += address ? 1u : 0u;
             }

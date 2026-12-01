@@ -387,9 +387,9 @@ typedef enum CheckInputMessage
     // object may not be initialized", at the outermost bound for a list, else at the name; recovered, the declaration
     // valid and its initializer unchecked (CheckInputReader.vla_initializer_dropped).
     CHECK_INPUT_VLA_INITIALIZER,
-    // clang's parser's second error after a GNU suppress it drops for a malformed argument (#1844,
-    // check_input_suppress_dropped): the statement after it, its block item's GNU attributes all gone, parsed as a
-    // declaration, whose first token starts no declarator.
+    // clang's parser's second error after a GNU suppress it drops for a malformed argument, or a GNU statement attribute
+    // whose argument names nothing (#1844, check_input_statement_attribute_scan): the statement after it, its block item's
+    // GNU attributes all gone, parsed as a declaration, whose first token starts no declarator.
     CHECK_INPUT_DROPPED_SUPPRESS_DECLARATION,
 
     // A use of an invalid declaration (#1447, check_input_invalid_declare), at its name: no diagnostic of its own, as
@@ -2599,6 +2599,9 @@ struct CheckInputReader
     bool deprecated_attributes;
     // Whether a diagnose_if or enable_if attribute was read, for its conditions (#1447, c_check_condition.c).
     bool condition_attributes;
+    // Whether a function declaration with a pass_object_size parameter was read, whose uses other than a call's are
+    // clang's address error (#1844, check_input_condition_uses).
+    bool object_size_declarations;
     // Whether an alias or ifunc attribute named a function or variable declared before it (#3300,
     // CheckInputAttribute.alias_target): only then are the unused facts' targets looked for (check_input_alias_used).
     bool alias_targets;
@@ -3780,6 +3783,16 @@ static void check_input_report_subject(CheckInputReader* reader, uint32_t token,
 #define BUSTER_CHECK_CONVENTION_NO_CALLER_SAVED (1u << 17)
 #define BUSTER_CHECK_CONVENTION_STANDARD (1u << 18)
 #define BUSTER_CHECK_CONVENTION_REGPARM (1u << 19)
+// pass_object_size's (#1844): clang's MergeFunctionDecl compares two declarations' pass_object_size and
+// pass_dynamic_object_size, of as many parameters and more than none, after their conventions and regparm and before
+// their types (hasIdenticalPassObjectSizeAttrs): "conflicting pass_object_size attributes on parameters", noted at the
+// previous declaration (its definition's note where it is one), but where a static declaration follows a non-static one,
+// which it checks first.
+#define BUSTER_CHECK_CONVENTION_OBJECT_SIZE (1u << 20)
+
+// Whether two function declarations' parameters' object sizes (CheckInputAttributes.object_sizes) differ as clang's
+// hasIdenticalPassObjectSizeAttrs takes them, where they have as many parameters, more than none.
+static bool check_input_object_sizes_conflict(const CheckInputReader* reader, uint32_t token, uint32_t previous);
 
 static uint32_t check_input_abi_call(TypeFunctionABI abi);
 
@@ -3808,7 +3821,24 @@ static void check_input_report_redeclaration(CheckInputReader* reader, uint32_t 
     const uint32_t regparm_before = type_function_regparm(types, reader->declared_types[previous]);
     const bool regparm = message == CHECK_INPUT_CONFLICTING_TYPES && !changed && saved == 0 && now != TYPE_FUNCTION_ABI_INVALID &&
                          before != TYPE_FUNCTION_ABI_INVALID && regparm_now != 0 && regparm_now != regparm_before;
-    if (changed || saved != 0 || regparm)
+    const bool static_after = check_input_linkage(reader->declaration_bits, token) == 1 && check_input_linkage(reader->declaration_bits, previous) == 2;
+    const bool sizes = message == CHECK_INPUT_CONFLICTING_TYPES && !changed && saved == 0 && !regparm && !static_after &&
+                       check_input_object_sizes_conflict(reader, token, previous);
+    if (sizes)
+    {
+        const uint32_t count = reader->output->report_count;
+        check_input_report(reader, token, CHECK_INPUT_CONVENTION_CHANGE);
+        if (reader->output->report_count != count)
+        {
+            CheckInputReport* report = reader->output->reports + count;
+            report->subject = previous + 1;
+            report->detail = BUSTER_CHECK_CONVENTION_OBJECT_SIZE;
+            report->note_token = previous;
+            const bool defined = reader->definition_origins != NULL && reader->definition_origins[previous] == previous + 1;
+            report->note_kind = defined ? CHECK_INPUT_NOTE_PREVIOUS_DEFINITION : CHECK_INPUT_NOTE_PREVIOUS_DECLARATION;
+        }
+    }
+    else if (changed || saved != 0 || regparm)
     {
         const uint32_t count = reader->output->report_count;
         check_input_report(reader, token, CHECK_INPUT_CONVENTION_CHANGE);
@@ -4435,6 +4465,33 @@ static __mmask16 check_input_filter_test(const CheckInputFilter* filter, __m512i
 }
 
 #include "c_check_attribute.c"
+
+static bool check_input_object_sizes_conflict(const CheckInputReader* reader, uint32_t token, uint32_t previous)
+{
+    const TypeTable* types = reader->types;
+    const TypeId now = type_strip_aligned(types, reader->declared_types[token]);
+    const TypeId before = type_strip_aligned(types, reader->declared_types[previous]);
+    uint32_t count = 0;
+    uint32_t previous_count = 0;
+    // A declaration's object sizes are its type's parameter infos too (BUSTER_TYPE_PARAMETER_OBJECT_SIZE): most functions
+    // have none, and no attributes are read for them.
+    if (type_kind(types, now) == BUSTER_TYPE_KIND_FUNCTION && type_kind(types, before) == BUSTER_TYPE_KIND_FUNCTION &&
+        (type_function_has_parameter_abis(types, now) || type_function_has_parameter_abis(types, before)))
+    {
+        type_parameters(types, now, &count);
+        type_parameters(types, before, &previous_count);
+    }
+    const CheckInputAttributes* own = count != 0 && count == previous_count ? check_input_attributes_at(reader->output, token) : NULL;
+    const CheckInputAttributes* earlier = count != 0 && count == previous_count ? check_input_attributes_at(reader->output, previous) : NULL;
+    bool result = false;
+    for (uint32_t i = 0; count == previous_count && !result && i < count; i += 1)
+    {
+        const uint8_t a = own != NULL && own->object_sizes != NULL && i < own->object_size_count ? own->object_sizes[i] : 0;
+        const uint8_t b = earlier != NULL && earlier->object_sizes != NULL && i < earlier->object_size_count ? earlier->object_sizes[i] : 0;
+        result = a != b;
+    }
+    return result;
+}
 #include "c_check_noderef_input.c"
 static const CheckInputAttribute* check_input_naked_attribute(const CheckInputAttributes* attributes);
 static uint32_t check_input_noreturn_keyword(const CheckInputAttributes* attributes);
@@ -8159,7 +8216,17 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             {
                 check_input_attribute_argument_error(reader, &parsed, attribute, attribute->argument_end, CHECK_ARGUMENT_EXPECTED_EXPRESSION, 0);
             }
+            const uint32_t reported = reader->output->report_count;
             valid = !trailing && check_input_attribute_annotate(reader, &parsed, attribute);
+            // An argument's name that names nothing (#1844): clang's parser drops the attribute after its "use of undeclared
+            // identifier" and the declaration goes on (check_input_attribute_errors_recover, CheckInputReport.attribute_name).
+            for (uint32_t r = reported; r < reader->output->report_count; r += 1)
+            {
+                CheckInputReport* report = reader->output->reports + r;
+                const bool undeclared = report->message == CHECK_INPUT_UNDECLARED;
+                report->attribute = undeclared ? attribute->first : report->attribute;
+                report->attribute_name |= undeclared;
+            }
         }
         else if (attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword && attribute->argument_count >= 2 && attribute->argument_count <= 8 &&
                  check_input_ownership_indices(reader, attribute))
@@ -8474,6 +8541,8 @@ struct CheckDeclaratorPart
     uint32_t static_fold;
     bool misplaced_bound;
     bool object_size;
+    // A parameter of its list has noescape (#1844), its function type's (BUSTER_TYPE_PARAMETER_NOESCAPE).
+    bool noescape;
     bool nonnull_parameters;
     const CheckInputAttribute* nonnull_type;
     // A function's: whether a parameter has a Swift ABI (#1447, CheckDeclaratorParameter.abi).
@@ -8504,6 +8573,7 @@ struct CheckDeclaratorParameter
     uint32_t object_size_token;
     uint8_t object_size;
     bool const_pointer;
+    bool noescape;
     // Its Swift ABI (TypeParameterABI, #1447) and that attribute's first token; where clang places a parameter's errors: its
     // name, or where an unnamed one's would be.
     uint8_t abi;
@@ -10075,8 +10145,11 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         const uint64_t parameter_mark = reader->scratch->length;
                         TypeId* parameter_types = arena_push_array(reader->scratch, (uint64_t)part->parameter_count + 1, sizeof(TypeId), 4);
                         reader->output->resource |= parameter_types == 0;
-                        uint8_t* parameter_abis = part->parameter_abis ? arena_push_array(reader->scratch, (uint64_t)part->parameter_count + 1, 1, 1) : NULL;
-                        reader->output->resource |= part->parameter_abis && parameter_abis == NULL;
+                        // Its parameters' infos (#1447, #1844): their Swift ABIs, noescape and object sizes, which clang's
+                        // function type carries (ExtParameterInfo).
+                        const bool infos = part->parameter_abis || part->noescape || part->object_size;
+                        uint8_t* parameter_abis = infos ? arena_push_array(reader->scratch, (uint64_t)part->parameter_count + 1, 1, 1) : NULL;
+                        reader->output->resource |= infos && parameter_abis == NULL;
                         uint32_t count = 0;
                         CheckNoderefParameter* annotated = NULL;
                         CheckNoderefParameter* annotated_last = NULL;
@@ -10085,7 +10158,8 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                             check_input_noderef_parameter_add(reader, &annotated, &annotated_last, parameters[parameter].noderef, count);
                             if (parameter_abis != NULL)
                             {
-                                parameter_abis[count] = parameters[parameter].abi;
+                                parameter_abis[count] = (uint8_t)(parameters[parameter].abi | (parameters[parameter].noescape ? BUSTER_TYPE_PARAMETER_NOESCAPE : 0) |
+                                                                  (parameters[parameter].object_size != 0 ? BUSTER_TYPE_PARAMETER_OBJECT_SIZE : 0));
                             }
                             parameter_types[count++] = parameters[parameter].type;
                         }
@@ -10113,7 +10187,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                 }
                             }
                         }
-                        type = valid && parameter_types != 0 && (!part->parameter_abis || parameter_abis != NULL) ?
+                        type = valid && parameter_types != 0 && (!infos || parameter_abis != NULL) ?
                                check_input_type_result(reader, type_function_full(reader->types, type, parameter_types, count, part->flags, TYPE_FUNCTION_ABI_SYSV,
                                                                                   parameter_abis)) : 0;
                         if (outer && type != 0)
@@ -10369,6 +10443,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                             uint8_t object_size = 0;
                             uint32_t object_size_token = BUSTER_CHECK_NONE;
                             const CheckInputAttribute* nonnull = NULL;
+                            bool noescape = false;
                             for (uint32_t list = 0; list < BUSTER_ARRAY_LENGTH(lists); list += 1)
                             {
                                 const CheckInputAttributes* attributes = lists[list];
@@ -10380,6 +10455,11 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                     {
                                         nonnull = attribute;
                                     }
+                                    // noescape on a pointer, which clang's function type carries (ExtParameterInfo, #1844).
+                                    const bool generic = attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword && !attribute->ignored &&
+                                                         !attribute->subject_ignored;
+                                    noescape |= generic && check_input_attribute_equal(check_input_attribute_name(reader, attribute->name), "noescape") &&
+                                                type_kind(reader->types, type_strip_aligned(reader->types, adjusted)) == BUSTER_TYPE_KIND_POINTER;
                                     const bool size = !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_PASS_OBJECT_SIZE ||
                                                                             attribute->kind == CHECK_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE);
                                     if (size)
@@ -10395,6 +10475,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                 }
                             }
                             function->object_size |= object_size != 0;
+                            function->noescape |= noescape;
                             // Its Swift ABI (check_input_swift_parameter), printed as declared where its type is refused.
                             CheckInputAttributes* const abi_lists[] = { frame->common_attributes, frame->attributes };
                             const TypeId declared = type_qualify(reader->types, type_kind_is_array(kind) ? adjusted : type,
@@ -10424,6 +10505,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                 .missing_name = frame->name == BUSTER_CHECK_NONE ? frame->missing_name : BUSTER_CHECK_NONE,
                                 .object_size_token = object_size_token,
                                 .object_size = object_size,
+                                .noescape = noescape,
                                 .const_pointer = ((type_kind_is_array(kind) ? frame->array_qualifiers : qualifiers) & BUSTER_TYPE_CONST) != 0,
                                 .noderef = check_input_noderef_adjust_parameter(reader, type, noderef),
                                 .nonnull = nonnull,
@@ -10662,6 +10744,7 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
             attributes->object_sizes = sizes;
             attributes->object_size_count = own->parameter_count;
             reader->declarator_attributes = attributes;
+            reader->object_size_declarations = true;
         }
     }
     // Parameter declarations do not all have names, and their prototype scopes have ended before call checking. Publish
@@ -14782,8 +14865,13 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
                                       reader->invalid_redefinition_count != 0 && check_input_invalid_redefinition(reader, previous);
         invalid_checked = invalid_previous && linked_visible;
         const TypeAnswer judged = invalid_previous ? TYPE_ANSWER_YES : compatible;
+        // Compatible functions whose parameters' object sizes differ in their kinds (pass_object_size(0) and (1), which the
+        // types carry alike) are clang's redeclaration error too (BUSTER_CHECK_CONVENTION_OBJECT_SIZE, #1844).
+        const bool sizes_conflict = kind == C_BINDING_FUNCTION && reader->bindings.kind[old - 1] == kind && judged == TYPE_ANSWER_YES &&
+                                    !library_redeclaration && check_input_object_sizes_conflict(reader, token, previous);
         const bool mismatch = !repeatable || (judged != TYPE_ANSWER_YES && !library_redeclaration) || reader->bindings.kind[old - 1] != kind ||
-                              check_input_linkage(reader->declaration_bits, token) != check_input_linkage(reader->declaration_bits, previous) || parameter_conflict;
+                              check_input_linkage(reader->declaration_bits, token) != check_input_linkage(reader->declaration_bits, previous) || parameter_conflict ||
+                              sizes_conflict;
         const bool thread_local = check_input_bit(reader->output->declaration_bits, token, BUSTER_CHECK_BITS_THREAD_LOCAL) !=
                                   check_input_bit(reader->output->declaration_bits, previous, BUSTER_CHECK_BITS_THREAD_LOCAL);
         // An object's thread-local storage alone differing is clang's error, but its MergeVarDecl links the declaration
@@ -14811,7 +14899,8 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
             }
             // An object's (MergeVarDecl merges the attributes first); a function's types are checked before (MergeFunctionDecl).
             const bool labelled = kind == C_BINDING_OBJECT && check_input_asm_label_conflict(reader, token, previous);
-            const CheckInputMessage message = kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind && compatible == TYPE_ANSWER_NO && !library_redeclaration ?
+            const CheckInputMessage message = kind == C_BINDING_FUNCTION && reader->declaration_kinds[previous] == kind &&
+                                              (compatible == TYPE_ANSWER_NO || sizes_conflict) && !library_redeclaration ?
                                               CHECK_INPUT_CONFLICTING_TYPES : CHECK_INPUT_REDECLARATION;
             const uint32_t before = reader->output->report_count;
             check_input_redeclaration_report(reader, token, previous, judged, repeatable, parameter_conflict, true, message);
@@ -20064,7 +20153,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
             {
                 check_input_tcb_calls(&reader);
             }
-            if (input->condition_declaration_count != 0 && complete_translation_unit && !input->resource)
+            if ((input->condition_declaration_count != 0 || reader.object_size_declarations) && complete_translation_unit && !input->resource)
             {
                 check_input_condition_uses(&reader);
                 // diagnose_if's constant conditions are checked after binding recovery. Their rejected callees cut

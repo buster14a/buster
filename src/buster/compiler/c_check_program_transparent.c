@@ -36,7 +36,6 @@ struct CheckLowerTransparent
     uint8_t* chain_calls;
     uint32_t count;
     uint32_t first;
-    bool unmodeled_attributes;
 };
 
 static uint32_t check_lower_transparent_rows(const CheckProgram* program)
@@ -187,13 +186,45 @@ static TypeAnswer check_lower_transparent_argument_same(const TypeTable* types, 
     return left.address != right.address ? TYPE_ANSWER_NO : left.type == right.type ? TYPE_ANSWER_YES : type_same_canonical(types, left.type, right.type);
 }
 
+// Whether a use's arrangement takes the implicit size arguments of its function's pass_object_size parameters (#1844),
+// which clang's key has: its arrangement of a function's type (a definition's, an alias's, an address's) appends a
+// size_t after each such parameter (appendParameterTypes), and a call's arguments have them only where its callee is a
+// declaration whose parameters have the attribute (EmitCallArgs: a direct call, or a generated printer line's), not a
+// call through a pointer nor one of a function a typedef declared. (The calls here pass no such argument: #1361.)
+static bool check_lower_transparent_sizes(const CheckProgram* program, CheckLowerTransparentUse use)
+{
+    const TypeTable* types = program->types;
+    const CheckInput* input = program->input;
+    const CheckGraph* graph = &input->graph;
+    const uint32_t count = type_kind(types, use.function) == BUSTER_TYPE_KIND_FUNCTION && type_function_has_parameter_abis(types, use.function) ?
+                           (uint32_t)types->types.extent[type_index(use.function)] : 0;
+    bool typed = false;
+    for (uint32_t i = 0; !typed && i < count; i += 1)
+    {
+        typed = (type_parameter_info(types, use.function, i) & BUSTER_TYPE_PARAMETER_OBJECT_SIZE) != 0;
+    }
+    const bool call = use.node < graph->count && graph->ops[use.node] == CHECK_OP_CALL;
+    uint32_t at = !typed ? BUSTER_CHECK_NONE : use.dump != NULL ? graph->argument_nodes[graph->argument_offsets[use.dump->node] + 1] :
+                  call ? graph->operand0[use.node] : BUSTER_CHECK_NONE;
+    for (uint32_t steps = 0; at < graph->count && steps < graph->count &&
+         (graph->ops[at] == CHECK_OP_ADDRESS || graph->ops[at] == CHECK_OP_DEREFERENCE || graph->ops[at] == CHECK_OP_SELECT); steps += 1)
+    {
+        at = graph->operand0[at];
+    }
+    const uint32_t token = at < graph->count ? graph->tokens[at] : BUSTER_CHECK_NONE;
+    const uint32_t declaration = token < input->token_count && input->declarations != NULL ? input->declarations[token] : BUSTER_CHECK_NONE;
+    const CheckInputAttributes* attributes = declaration < input->token_count ? check_input_attributes_at(input, declaration) : NULL;
+    return typed && ((use.dump == NULL && !call) || (attributes != NULL && attributes->object_sizes != NULL));
+}
+
 static uint32_t check_lower_transparent_key(const CheckProgram* program, CheckLowerTransparentUse use)
 {
     uint32_t required = 0;
     const uint32_t count = check_lower_transparent_arguments(program, use, &required);
     const uint32_t abi = type_function_abi_kind(program->types, use.function);
     const uint32_t regparm = type_function_regparm(program->types, use.function);
-    return count * UINT32_C(0x9e3779b9) ^ required * UINT32_C(0x85ebca6b) ^ abi ^ regparm * UINT32_C(0x27d4eb2f) ^ (use.chain ? UINT32_C(0xc2b2ae35) : 0);
+    return count * UINT32_C(0x9e3779b9) ^ required * UINT32_C(0x85ebca6b) ^ abi ^ regparm * UINT32_C(0x27d4eb2f) ^ (use.chain ? UINT32_C(0xc2b2ae35) : 0) ^
+           (check_lower_transparent_sizes(program, use) ? UINT32_C(0x5bd1e995) : 0);
 }
 
 static TypeAnswer check_lower_transparent_same(const CheckProgram* program, CheckLowerTransparentUse a, CheckLowerTransparentUse b)
@@ -206,6 +237,7 @@ static TypeAnswer check_lower_transparent_same(const CheckProgram* program, Chec
     const TypeId a_result = type_unqualified(type_return(types, a.function));
     const TypeId b_result = type_unqualified(type_return(types, b.function));
     bool same = a.chain == b.chain && a_count == b_count && a_required == b_required &&
+                check_lower_transparent_sizes(program, a) == check_lower_transparent_sizes(program, b) &&
                 type_function_abi_kind(types, a.function) == type_function_abi_kind(types, b.function) &&
                 type_function_regparm(types, a.function) == type_function_regparm(types, b.function) &&
                 ((types->types.flags[type_index(a.function)] ^ types->types.flags[type_index(b.function)]) & BUSTER_TYPE_FLAG_NORETURN) == 0;
@@ -215,7 +247,8 @@ static TypeAnswer check_lower_transparent_same(const CheckProgram* program, Chec
     {
         const CheckLowerTransparentArgument left = check_lower_transparent_argument_type(program, a, i);
         const CheckLowerTransparentArgument right = check_lower_transparent_argument_type(program, b, i);
-        same = type_parameter_abi(types, a.function, i) == type_parameter_abi(types, b.function, i);
+        // A parameter's infos, its Swift ABI, noescape and object size, are clang's key's (ExtParameterInfo, #1844).
+        same = type_parameter_info(types, a.function, i) == type_parameter_info(types, b.function, i);
         answer = same ? check_lower_transparent_argument_same(types, left, right) : TYPE_ANSWER_NO;
         same = answer == TYPE_ANSWER_YES;
     }
@@ -290,38 +323,6 @@ static bool check_lower_transparent_chains(CheckLowerTransparent* directory, con
     return valid;
 }
 
-// These attributes contribute metadata to clang's CGFunctionInfo key that the canonical function types do not yet
-// retain here. Read the sparse attribute records once, only in a unit with a late union; ignored attributes (including
-// ns_returns_retained in ordinary C) have no effect. Passing a late union whose ABI can change keeps a named boundary.
-static bool check_lower_transparent_attributes(const CheckProgram* program)
-{
-    const CheckInput* input = program->input;
-    const CheckSparseWide all = input->attributes;
-    const uint32_t end = input->token_count;
-    bool found = false;
-    for (uint32_t first = check_input_attributed_next(all, 0, end); !found && first < end;
-         first = check_input_attributed_next(all, first + 16, end))
-    {
-        for (uint32_t selected = check_input_attributed_group(all, first, end); !found && selected != 0; selected &= selected - 1)
-        {
-            const CheckInputAttributes* attributes = check_input_attributes_at(input, first + (uint32_t)__builtin_ctz(selected));
-            for (uint32_t a = 0; !found && attributes != NULL && a < attributes->count; a += 1)
-            {
-                const CheckInputAttribute* attribute = attributes->records + a;
-                if (!attribute->ignored && !attribute->subject_ignored)
-                {
-                    const String8 name = attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword ?
-                                         check_input_attribute_spelling(program->identifiers, attribute->name) : (String8){ 0 };
-                    found = attribute->kind == CHECK_ATTRIBUTE_PASS_OBJECT_SIZE ||
-                            attribute->kind == CHECK_ATTRIBUTE_PASS_DYNAMIC_OBJECT_SIZE || check_input_attribute_equal(name, "noescape") ||
-                            check_input_attribute_equal(name, "ns_returns_retained");
-                }
-            }
-        }
-    }
-    return found;
-}
-
 static bool check_lower_transparent_prepare(CheckLowerTransparent* directory, const CheckProgram* program, const CheckLowerInitializers* pools, AbiTable* abi, Arena* arena, uint32_t rows)
 {
     const TypeTable* types = program->types;
@@ -343,7 +344,6 @@ static bool check_lower_transparent_prepare(CheckLowerTransparent* directory, co
         valid = directory->ordinary != NULL && directory->uses != NULL && directory->keys != NULL && check_lower_transparent_chains(directory, program, arena);
         if (valid)
         {
-            directory->unmodeled_attributes = check_lower_transparent_attributes(program);
             memset(directory->ordinary, 0, (uint64_t)count * sizeof(TypeId));
             uint32_t next = count;
             for (uint32_t i = 0; i < count; i += 1)

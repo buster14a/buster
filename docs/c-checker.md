@@ -3133,10 +3133,11 @@ What the lowering covers past scalars (#145's programs):
   A generated pointer absent from the frozen type table is compared through
   its canonical pointee. The printer's transparent context uses the same
   ordinary-union rows and own-slot copies as a source call.
-  Late unions whose ABI changes also retain a named refusal when the unit
-  carries `noescape`, object-size or retained-result function
-  attributes whose extra ABI-cache metadata is not represented in the type
-  table. Ignored attributes and unions whose ABI is unchanged remain accepted.
+  A signature's parameter infos belong to its key too (#1844): `noescape` and
+  `pass_object_size` are a function type's, a function's, a pointer's, a
+  typedef's or `typeof`'s alike, as clang's `ExtParameterInfo` is part of its
+  `CGFunctionInfo` key. `ns_returns_retained` changes no arrangement in C
+  (clang's `ProducesResult` is ARC's alone, and C ignores the attribute).
   `test-checker`'s programs
   (`c_check_program_transparent_test.c`) run each kind of member value, union
   values, unnamed arguments and `va_arg`, in registers and on the stack, and
@@ -9862,7 +9863,19 @@ is "redefinition of label" at its name, with clang's "previous definition is
 here" at the first (a local label's at its name in the list). First is clang's
 order: it defines a label as its statement completes, so of a label and one
 within its statement (`L: L: ;`, `L: { L: ; }`, `L: M: L: ;`) the inner is the
-definition, which gotos reach, and the outer the redefinition. The
+definition, which gotos reach, and the outer the redefinition. The error is
+given once the label's statement is read, after that statement's errors, as
+clang's ActOnLabelStmt gives it after ParseLabeledStatement reads the
+statement and processes the label's attributes, whose diagnostics come first
+there (#1844, `check_input_label_statement_end`): an inner label's before an
+outer one's, whether its lists follow the outer label's colon or come before
+its name (`check_input_label_suborder`), each label's in its lists' order, with
+the errors its handlers give while the lists are read (an alignment's, an
+argument count's) and their warnings; its parser's (a string literal argument's,
+an undeclared name's, a standard attribute's list's) keep their places
+(`check_input_label_handler_report`). C23 lists after a label's GNU ones are
+what follows the label's: an inner label's, a statement's or a declaration's,
+not a type's. The
 redefinition is recovered (#1447): clang drops the label and keeps its
 statement, so the unit is read on as a valid one, and a later duplicate case in
 the body is given too. A name that a block's lists declare
@@ -10400,6 +10413,16 @@ change, it refused such a declaration by name.
   statement survives invalid children; an `if` survives when either branch
   survives, including an invalid branch replaced by a null statement, but
   loses its attributes when its only branch or both branches are invalid.
+  A statement expression's statement clang's parser drops leaves the
+  expression void where no statement before it is kept or a label keeps it
+  (`({ undeclared; })`, `({ x++; l: undeclared; })`), the value of its last
+  statement where that is an expression statement clang keeps
+  (`({ undeclared; x; })`), and makes it invalid otherwise
+  (`({ x++; undeclared; })`): a rejected unit's view leaves the statement
+  out, replaces it, or leaves out the statement around the expression
+  (`check_driver_statement_expression_fate`), and takes that statement's new
+  errors where clang reads it on (`check_driver_rejected_trusted`'s
+  excused statements: "returning 'void'", #1844).
   Corrected typos retain their statements and source notes. These rules
   apply to known unscoped attributes with arguments too, such as
   `[[deprecated("x")]]`, and to musttail's recovered handler errors.
@@ -11054,7 +11077,8 @@ arguments against the function. The checker now gives these as clang does.
     `optnone`, `noescape`, `annotate`, `uninitialized`,
     `no_sanitize_memory`, `analyzer_noreturn` and `carries_dependency`. With
     them come their handlers' warnings: `noescape` on a parameter of no
-    pointer type, and `optnone` taking over `always_inline` and `minsize`,
+    pointer type (on a pointer it is its function type's, #1844, below the
+    Swift parameter attributes), and `optnone` taking over `always_inline` and `minsize`,
     "'X' attribute ignored" with a note at `optnone`. `annotate`'s first
     argument must be a string literal. Its later arguments must be constant
     expressions, including floating values and addresses. A rejected extra
@@ -11795,6 +11819,27 @@ arguments against the function. The checker now gives these as clang does.
   refused by name. Off a parameter, each is "only applies to parameters" (a
   warning).
 
+  A parameter's `noescape` and `pass_object_size` (or
+  `pass_dynamic_object_size`, of any type) are its function type's too, beside
+  its ABI (#1844, clang's `ExtParameterInfo`: `BUSTER_TYPE_PARAMETER_NOESCAPE`
+  and `_OBJECT_SIZE`, `type_parameter_info`), in a function's, a pointer's, a
+  typedef's and a type name's declarators. Two types that differ by
+  `noescape` alone are compatible, and their composite has it only where
+  both have it, so a redeclaration without it drops it, as clang's
+  `mergeExtParameterInfo` merges them; `noescape` prints before its
+  parameter's type (`void (__attribute__((noescape)) int *)`) and an object
+  size doesn't print. A conversion to a function pointer whose parameter has
+  `noescape` where the source's hasn't (an old-style function's has none) is
+  `-Wincompatible-function-pointer-types`'s error in every assignment,
+  initialization, argument and return, as one that adds noreturn is. Types
+  that differ in an object size's presence are incompatible; before that, two
+  declarations of one function, of as many parameters and more than none,
+  whose parameters' `pass_object_size` differ in presence or kind are clang's
+  "conflicting pass_object_size attributes on parameters", noted at the
+  previous declaration or definition, after a static declaration's error and
+  the conventions' and before the types' (`hasIdenticalPassObjectSizeAttrs`,
+  `check_input_object_sizes_conflict`).
+
   A definition's `-Wgcc-compat` warning comes before Sema's
   diagnostics of the same attribute.
 
@@ -12056,6 +12101,40 @@ arguments against the function. The checker now gives these as clang does.
   `cpu_dispatch` require at least one identifier, `no_sanitize` at least one
   string, and `target_clones` requires a default target. Their zero-argument
   forms reach those checks after the subject instead of a generic refusal.
+- **Standard attributes' argument lists.** clang's parser checks a C23 standard
+  attribute's argument list once it is read (#1844, `ParseCXX11AttributeArgs`'
+  `IsBuiltInOrStandardCXX11Attribute`): `fallthrough` and `noreturn`, any
+  spelling, and `maybe_unused` as written can have none, even an empty one
+  ("attribute 'X' cannot have an argument list"); `deprecated`, any spelling,
+  and `nodiscard` as written can't have an empty one ("parentheses must be
+  omitted if 'X' attribute's argument list is empty"). The error is at the
+  `(`, the attribute named as written, and it drops the attribute, as an
+  argument's escape error does (`BUSTER_CHECK_COUNT_FORBIDDEN` and `_EMPTY`).
+  Arguments are parsed first: where that fails (an undeclared name, a
+  string literal deprecated's or nodiscard's lacks), clang's parser drops
+  the attribute and checks the one it parsed before it in the sequence
+  instead, by that one's count, as after an escape's error
+  (`check_input_attribute_standard_previous`, after the arguments' own
+  error). An argument that stops where an operand is due, or holds nothing
+  (`(1+)`, `((int))`, `(1,)`), is the parser's "expected expression" at its
+  end, a failed parse too, as it is before a scoped attribute's count
+  (`[[clang::nomerge(1+)]]`: `check_input_attribute_dangling`); casts and type
+  queries parse (`(sizeof(int))`, `((int)1)`), their names looked up as the
+  parser does, an undeclared one's error a failed parse
+  (`check_input_attribute_expression_form`,
+  `check_input_attribute_unbound_name`). An undeclared name in a list's
+  arguments, `annotate`'s later ones too, drops its attribute alone, the
+  declaration read on (`CheckInputReport.attribute_name`). A list of a shape
+  the reader can't tell (a call, a conditional, `(1 ? 2 : 3)`) keeps the
+  count's error or the later parse's, and the GNU spelling's syntax errors
+  stay its parser's, which stop the unit where clang's parser skips to the
+  list's `)` and reads on.
+  A scoped one's count is Sema's, after its subject: `fallthrough` off a
+  statement, a label's and each declarator's, a parameter's too, is "'X'
+  attribute cannot be applied to a declaration"
+  (`check_input_attribute_fallthrough`, as musttail's), and on a statement
+  that isn't empty "only applies to empty statements", before "takes no
+  arguments"; `[[_Noreturn(1)]]`'s count error names it.
 - **Arguments' errors** (`CHECK_INPUT_ATTRIBUTE_ARGUMENT`, with
   c_check_attribute.c's `CheckAttributeArgumentError` in its detail). An
   argument a handler refuses is clang's error, in clang's words and at its
@@ -12678,9 +12757,15 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   give `q`'s alone); an initializer list converts each element on its own,
   once none holds a failed conversion (`check_condition_addresses`). The
   error's statement or declaration then has no later expression checks, from
-  its start. `check_input_condition_uses` finds the uses once the
+  its start. A function with a `pass_object_size` parameter, not an
+  overloadable one, takes the same path after enable_if's, as clang's
+  `checkAddressOfFunctionIsAvailable` checks it (#1844): "cannot take address
+  of function 'f' because parameter N has pass_object_size attribute", N its
+  first such parameter. `check_input_condition_uses` finds the uses once the
   unit's names are bound: the vector path gathers 16 tokens' declarations'
-  marks at a time, the scalar path its twin.
+  marks at a time, the scalar path its twin. (Where the error's expression
+  is a comma's operand, clang still gives the comma's `-Wunused-value`, which
+  the cut checks don't.)
 - **Calls.** After checking, each call whose callee names a function with a
   list (`c_check_condition_graph.c`, in the warning graph's pass over calls)
   binds each argument whose checked value is a constant (an integer, a

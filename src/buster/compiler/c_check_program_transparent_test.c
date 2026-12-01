@@ -99,8 +99,8 @@ static void check_test_program_transparent(CheckTest* test, const char* clang)
         "int seed(union U u){return printer(u,\"\");}typedef union U T __attribute__((transparent_union));"
         "int tested(int n){struct E{}e;union U u={.q={n,n+1}};__builtin_dump_struct(&e,printer,u);return n;}",
         "transparent-union-late-dump-printer", true, true, 3, 1, NULL);
-    // Regparm is retained in the complete signature. The other function-type attributes still keep a named boundary
-    // when their unrepresented ABI-cache metadata can change a late union's convention.
+    // Regparm, noescape and object sizes are retained in the complete signature (#1844: its parameters' infos), before
+    // the attribute and after it.
     static const struct
     {
         const char* name;
@@ -126,9 +126,8 @@ static void check_test_program_transparent(CheckTest* test, const char* clang)
                      "int tested(int n){union U u={.q={n,2}};return take(u,0);}",
                      early ? transparent : "", metadata[a].function, metadata[a].parameter, early ? "" : transparent);
             snprintf(name, sizeof(name), "transparent-union-%s-%s", early ? "early" : "late", metadata[a].name);
-            const bool supported = early != 0 || a == 0;
-            check_test_program_boundary_reason(test, source, name, true, supported, 1, 1,
-                supported ? NULL : "late transparent unions with noescape, object-size or retained-result function attributes");
+            // A function's parameter infos are its uses' arrangement key's (type_parameter_info, #1844).
+            check_test_program_boundary_reason(test, source, name, true, true, 1, 1, NULL);
         }
     }
     check_test_program_boundary_reason(test,
@@ -143,4 +142,23 @@ static void check_test_program_transparent(CheckTest* test, const char* clang)
         "union U{long p;void*q;};int __attribute__((regparm(3))) take(union U u){return (int)u.p;}"
         "typedef union U T __attribute__((transparent_union));int tested(int n){union U u={.p=n};return take(u);}",
         "transparent-union-late-metadata-unchanged-abi", true, true, 1, 1, NULL);
+    // Metadata in a function pointer's, a typedef's or a typeof's type is its function type's too (#1844), and an ignored
+    // ns_returns_retained changes no arrangement (clang's ProducesResult is ARC's alone).
+    static const char* const typed[][2] =
+    {
+        { "int(*fp)(union U,int*__attribute__((noescape)));", "transparent-union-late-pointer-noescape" },
+        { "typedef int F(union U,int*__attribute__((noescape)));", "transparent-union-late-typedef-noescape" },
+        { "int(*fp)(union U,char*const __attribute__((pass_object_size(0))));", "transparent-union-late-pointer-object-size" },
+        { "int(*fp)(union U,int*);__typeof__(take)*tp;", "transparent-union-late-typeof-noescape" },
+        { "__attribute__((ns_returns_retained)) void*retained(union U);", "transparent-union-late-retained-result" },
+    };
+    for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(typed); t += 1)
+    {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "union U{struct{float x,y;}p;struct{int a,b;}q;};int take(union U u,int*p __attribute__((noescape))){return u.q.a;}%s"
+                 "typedef union U T __attribute__((transparent_union));int tested(int n){union U u={.q={n,2}};return take(u,0);}",
+                 typed[t][0]);
+        check_test_program_boundary_reason(test, source, typed[t][1], true, true, 1, 1, NULL);
+    }
 }

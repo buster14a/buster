@@ -240,11 +240,12 @@ _Static_assert(BUSTER_TYPE_KIND_QUALIFIED == BUSTER_TYPE_KIND_ALIGNED + 1 && BUS
 // A validated GNU transparent union. This nominal-record property does not make the union itself compatible with
 // its members. The source owner retains activation history when an attribute is added after earlier uses.
 #define BUSTER_TYPE_FLAG_TRANSPARENT_UNION 0x80
-// A function whose calling convention isn't System V's, or whose parameters have ABIs (TypeParameterABI): its parameter
-// range holds an info word after its parameters, the convention in its low byte and BUSTER_TYPE_FUNCTION_PARAMETER_ABIS,
-// and with that bit a word of eight 4-bit parameter ABIs per eight parameters after it. A System V function without them,
-// almost every function, has neither the bit nor the words, and is hashed, stored and compared as it was when the
-// convention was three flag bits, all of whose values were taken (#1447).
+// A function whose calling convention isn't System V's, or whose parameters have infos (clang's ExtParameterInfo: an ABI,
+// TypeParameterABI, noescape or pass_object_size): its parameter range holds an info word after its parameters, the
+// convention in its low byte and BUSTER_TYPE_FUNCTION_PARAMETER_ABIS, and with that bit a word of four 8-bit parameter
+// infos per four parameters after it. A System V function without them, almost every function, has neither the bit nor
+// the words, and is hashed, stored and compared as it was when the convention was three flag bits, all of whose values
+// were taken (#1447).
 #define BUSTER_TYPE_FLAG_FUNCTION_INFO 0x20
 // GNU noreturn is part of a function type. The same bit on a record denotes a flexible member.
 #define BUSTER_TYPE_FLAG_NORETURN 0x40
@@ -261,8 +262,16 @@ _Static_assert(BUSTER_TYPE_KIND_QUALIFIED == BUSTER_TYPE_KIND_ALIGNED + 1 && BUS
 // TypeFunctionABI argument of type_function_full may carry it in the same bits.
 #define BUSTER_TYPE_FUNCTION_SALT_SHIFT 9u
 #define BUSTER_TYPE_FUNCTION_SALT_LIMIT (1u << (32u - BUSTER_TYPE_FUNCTION_SALT_SHIFT))
-#define BUSTER_TYPE_PARAMETER_ABI_BITS 4
-#define BUSTER_TYPE_PARAMETER_ABIS_PER_WORD 8
+#define BUSTER_TYPE_PARAMETER_ABI_BITS 8
+#define BUSTER_TYPE_PARAMETER_ABIS_PER_WORD 4
+// A parameter's info (type_parameter_info): its ABI (TypeParameterABI) in the low bits, and clang's ExtParameterInfo flags
+// (#1844): noescape (a function type's only where every declaration so far has it, as the composite keeps it), and
+// pass_object_size or pass_dynamic_object_size (HasPassObjSize, of either kind). Compatibility ignores noescape alone, as
+// clang's mergeExtParameterInfo does.
+#define BUSTER_TYPE_PARAMETER_ABI_MASK 0x0fu
+#define BUSTER_TYPE_PARAMETER_NOESCAPE 0x10u
+#define BUSTER_TYPE_PARAMETER_OBJECT_SIZE 0x20u
+#define BUSTER_TYPE_PARAMETER_INFO_MASK 0x3fu
 
 // Semantic function identity on the supported x86-64 target. This is not a claim that code generation implements
 // every convention. The ordinary constructor and explicit sysv_abi/cdecl have the same default identity.
@@ -312,7 +321,8 @@ typedef enum TypeParameterABI
     TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT,
     TYPE_PARAMETER_ABI_COUNT,
 } TypeParameterABI;
-_Static_assert(TYPE_PARAMETER_ABI_COUNT <= 1u << BUSTER_TYPE_PARAMETER_ABI_BITS, "a parameter's ABI fits its bits");
+_Static_assert(TYPE_PARAMETER_ABI_COUNT <= BUSTER_TYPE_PARAMETER_ABI_MASK + 1u, "a parameter's ABI fits its bits");
+_Static_assert(BUSTER_TYPE_PARAMETER_INFO_MASK < 1u << BUSTER_TYPE_PARAMETER_ABI_BITS, "a parameter's info fits its bits");
 
 // A member's flags.
 #define BUSTER_TYPE_MEMBER_PACKED 0x01
@@ -831,7 +841,15 @@ static __attribute__((unused)) TypeFunctionABI type_function_convention(const Ty
 static __attribute__((unused)) bool type_function_keeps_registers(const TypeTable* table, TypeId function);
 // A function's parameter's ABI (ORDINARY past its parameters); whether any of them isn't ORDINARY.
 static __attribute__((unused)) TypeParameterABI type_parameter_abi(const TypeTable* table, TypeId function, uint32_t parameter);
+// A parameter's info (its ABI and BUSTER_TYPE_PARAMETER_NOESCAPE and _OBJECT_SIZE), 0 for none or past the parameters.
+static __attribute__((unused)) uint32_t type_parameter_info(const TypeTable* table, TypeId function, uint32_t parameter);
+// Whether a function's parameters have infos (type_parameter_info), of any kind.
 static __attribute__((unused)) bool type_function_has_parameter_abis(const TypeTable* table, TypeId function);
+// Whether a parameter of a function has a Swift ABI (TypeParameterABI other than ordinary).
+static __attribute__((unused)) bool type_function_has_swift_parameters(const TypeTable* table, TypeId function);
+// Whether `to`, a function type, has noescape on a parameter that `from`'s hasn't (none where it has no prototype): an
+// implicit conversion clang refuses in C (-Wincompatible-function-pointer-types, #1844).
+static __attribute__((unused)) bool type_function_adds_noescape(const TypeTable* table, TypeId to, TypeId from);
 static __attribute__((unused)) uint32_t type_function_salt(const TypeTable* table, TypeId function);
 static __attribute__((unused)) uint32_t type_function_extended_abi(const TypeTable* table, TypeId function);
 // Zero for no regparm attribute, otherwise its written count + 1 (1 through 7 on x86-64).
@@ -867,10 +885,11 @@ static __attribute__((unused)) TypeId type_variable_array(TypeTable* table, Type
 static __attribute__((unused)) TypeId type_function(TypeTable* table, TypeId result, const TypeId* parameters, uint32_t count, uint8_t flags);
 // As type_function, with an explicit calling convention. Vectorcall and regcall cannot be variadic.
 static __attribute__((unused)) TypeId type_function_abi(TypeTable* table, TypeId result, const TypeId* parameters, uint32_t count, uint8_t flags, TypeFunctionABI abi);
-// As type_function_abi, with each parameter's ABI (TypeParameterABI, count of them), or none for null.
+// As type_function_abi, with each parameter's info (TypeParameterABI and BUSTER_TYPE_PARAMETER_NOESCAPE and
+// _OBJECT_SIZE, count of them), or none for null.
 static __attribute__((unused)) TypeId type_function_full(TypeTable* table, TypeId result, const TypeId* parameters, uint32_t count, uint8_t flags, TypeFunctionABI abi,
                                                          const uint8_t* parameter_abis);
-// As type_function_abi, with `model`'s parameter ABIs: for a function type made again from one, with other parameters
+// As type_function_abi, with `model`'s parameter infos: for a function type made again from one, with other parameters
 // of the same count, another return type or another convention.
 static __attribute__((unused)) TypeId type_function_like(TypeTable* table, TypeId result, const TypeId* parameters, uint32_t count, uint8_t flags, TypeFunctionABI abi,
                                                          TypeId model);
@@ -1979,8 +1998,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
         const uint32_t abi = word & BUSTER_TYPE_FUNCTION_ABI_MASK & ~TYPE_FUNCTION_ABI_KEEPS_REGISTERS;
         const bool abi_valid = type_function_abi_valid(word & BUSTER_TYPE_FUNCTION_ABI_MASK);
         const bool variadic = (flags & BUSTER_TYPE_FLAG_VARIADIC) != 0;
-        // The info word is there only for what a System V function without parameter ABIs hasn't, so that each type has
-        // one key; and a parameter ABI's value is one of TypeParameterABI's, none past the parameters.
+        // The info word is there only for what a System V function without parameter infos hasn't, so that each type has
+        // one key; and a parameter info's ABI is one of TypeParameterABI's, none past the parameters.
         // (A prototype's cfi_salt in the bits above them, #1447.)
         const uint32_t salt = word >> BUSTER_TYPE_FUNCTION_SALT_SHIFT;
         bool words_valid = range && (!info || (word != TYPE_FUNCTION_ABI_SYSV && (salt == 0 || prototype)));
@@ -1995,7 +2014,8 @@ static TypeError type_check_derivation(const TypeTable* table, uint8_t kind, uin
             for (uint32_t j = 0; j < BUSTER_TYPE_PARAMETER_ABIS_PER_WORD; j += 1)
             {
                 const uint32_t value = abis >> (j * BUSTER_TYPE_PARAMETER_ABI_BITS) & ((1u << BUSTER_TYPE_PARAMETER_ABI_BITS) - 1);
-                words_valid = words_valid && value < TYPE_PARAMETER_ABI_COUNT && (value == 0 || i * BUSTER_TYPE_PARAMETER_ABIS_PER_WORD + j < extent);
+                words_valid = words_valid && (value & ~BUSTER_TYPE_PARAMETER_INFO_MASK) == 0 && (value & BUSTER_TYPE_PARAMETER_ABI_MASK) < TYPE_PARAMETER_ABI_COUNT &&
+                              (value == 0 || i * BUSTER_TYPE_PARAMETER_ABIS_PER_WORD + j < extent);
                 any = any || value != 0;
             }
         }
@@ -2979,9 +2999,9 @@ static bool type_function_has_parameter_abis(const TypeTable* table, TypeId func
     return result;
 }
 
-static TypeParameterABI type_parameter_abi(const TypeTable* table, TypeId function, uint32_t parameter)
+static uint32_t type_parameter_info(const TypeTable* table, TypeId function, uint32_t parameter)
 {
-    TypeParameterABI result = TYPE_PARAMETER_ABI_ORDINARY;
+    uint32_t result = 0;
     if (type_function_has_parameter_abis(table, function))
     {
         const uint32_t index = type_index(type_strip_aligned(table, function));
@@ -2990,8 +3010,35 @@ static TypeParameterABI type_parameter_abi(const TypeTable* table, TypeId functi
         {
             const uint32_t word = table->parameters.type[table->types.index[index] + count + 1 + parameter / BUSTER_TYPE_PARAMETER_ABIS_PER_WORD];
             const uint32_t shift = parameter % BUSTER_TYPE_PARAMETER_ABIS_PER_WORD * BUSTER_TYPE_PARAMETER_ABI_BITS;
-            result = (TypeParameterABI)(word >> shift & ((1u << BUSTER_TYPE_PARAMETER_ABI_BITS) - 1));
+            result = word >> shift & ((1u << BUSTER_TYPE_PARAMETER_ABI_BITS) - 1);
         }
+    }
+    return result;
+}
+
+static TypeParameterABI type_parameter_abi(const TypeTable* table, TypeId function, uint32_t parameter)
+{
+    return (TypeParameterABI)(type_parameter_info(table, function, parameter) & BUSTER_TYPE_PARAMETER_ABI_MASK);
+}
+
+static bool type_function_has_swift_parameters(const TypeTable* table, TypeId function)
+{
+    bool result = false;
+    const uint32_t count = type_function_has_parameter_abis(table, function) ? (uint32_t)table->types.extent[type_index(type_strip_aligned(table, function))] : 0;
+    for (uint32_t i = 0; !result && i < count; i += 1)
+    {
+        result = type_parameter_abi(table, function, i) != TYPE_PARAMETER_ABI_ORDINARY;
+    }
+    return result;
+}
+
+static bool type_function_adds_noescape(const TypeTable* table, TypeId to, TypeId from)
+{
+    bool result = false;
+    const uint32_t count = type_function_has_parameter_abis(table, to) ? (uint32_t)table->types.extent[type_index(type_strip_aligned(table, to))] : 0;
+    for (uint32_t i = 0; !result && i < count; i += 1)
+    {
+        result = (type_parameter_info(table, to, i) & ~type_parameter_info(table, from, i) & BUSTER_TYPE_PARAMETER_NOESCAPE) != 0;
     }
     return result;
 }
@@ -3007,8 +3054,9 @@ static TypeId type_function_full(TypeTable* table, TypeId result_type, const Typ
     bool abis_valid = true;
     for (uint32_t i = 0; parameter_abis != 0 && i < count; i += 1)
     {
-        any = any || parameter_abis[i] != TYPE_PARAMETER_ABI_ORDINARY;
-        abis_valid = abis_valid && parameter_abis[i] < TYPE_PARAMETER_ABI_COUNT;
+        any = any || parameter_abis[i] != 0;
+        abis_valid = abis_valid && (parameter_abis[i] & ~BUSTER_TYPE_PARAMETER_INFO_MASK) == 0 &&
+                     (parameter_abis[i] & BUSTER_TYPE_PARAMETER_ABI_MASK) < TYPE_PARAMETER_ABI_COUNT;
     }
     // (The convention in the low byte, a prototype's cfi_salt above BUSTER_TYPE_FUNCTION_SALT_SHIFT, #1447.)
     const uint32_t salt = (uint32_t)abi >> BUSTER_TYPE_FUNCTION_SALT_SHIFT;
@@ -3083,7 +3131,10 @@ static TypeId type_function_abi(TypeTable* table, TypeId result_type, const Type
     return type_function_full(table, result_type, parameters, count, flags, abi, 0);
 }
 
-static TypeId type_function_like(TypeTable* table, TypeId result_type, const TypeId* parameters, uint32_t count, uint8_t flags, TypeFunctionABI abi, TypeId model)
+// type_function_like, with `model`'s parameter infos' noescape only where `other`'s have it too (0 for none: all of
+// them): the composite of two prototypes' (clang's mergeExtParameterInfo, #1844).
+static TypeId type_function_like_merged(TypeTable* table, TypeId result_type, const TypeId* parameters, uint32_t count, uint8_t flags, TypeFunctionABI abi,
+                                        TypeId model, TypeId other)
 {
     TypeId result = 0;
     // The model's cfi_salt too, where `abi` carries none and the type is a prototype (#1447).
@@ -3097,7 +3148,8 @@ static TypeId type_function_like(TypeTable* table, TypeId result_type, const Typ
         {
             for (uint32_t i = 0; i < count; i += 1)
             {
-                abis[i] = (uint8_t)type_parameter_abi(table, model, i);
+                const uint32_t kept = other != 0 ? ~BUSTER_TYPE_PARAMETER_NOESCAPE | type_parameter_info(table, other, i) : ~0u;
+                abis[i] = (uint8_t)(type_parameter_info(table, model, i) & kept);
             }
             result = type_function_full(table, result_type, parameters, count, flags, abi, abis);
         }
@@ -3114,6 +3166,11 @@ static TypeId type_function_like(TypeTable* table, TypeId result_type, const Typ
     const uint32_t regparm = type_function_regparm(table, model);
     result = result != 0 && regparm != 0 ? type_function_set_regparm(table, result, regparm) : result;
     return result;
+}
+
+static TypeId type_function_like(TypeTable* table, TypeId result_type, const TypeId* parameters, uint32_t count, uint8_t flags, TypeFunctionABI abi, TypeId model)
+{
+    return type_function_like_merged(table, result_type, parameters, count, flags, abi, model, 0);
 }
 
 // The call designator may still be a function lvalue or may have decayed to a pointer.
@@ -5627,7 +5684,7 @@ static bool type_prototype_matches_promotions(const TypeTable* table, TypeId fun
 // The checks of one pair of mergeTypes that don't need the pairs inside it: false if they rule the pair incompatible.
 // *leaf says the pair is settled (compatible, or an enum against an integer type); otherwise the pairs inside it must
 // be compatible too.
-static bool type_parameter_abis_equal(const TypeTable* table, TypeId left, TypeId right);
+static bool type_parameter_abis_equal(const TypeTable* table, TypeId left, TypeId right, uint32_t mask);
 
 static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right, bool* leaf)
 {
@@ -5679,11 +5736,14 @@ static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right
         {
             result = type_prototype_matches_promotions(table, left_prototype ? l : r);
         }
-        // The conventions are the same; and two prototypes' parameter ABIs too, which an old-style declaration's type hasn't
-        // (clang's mergeFunctionTypes takes it with any).
+        // The conventions are the same; and two prototypes' parameter infos too but noescape, as clang's
+        // mergeExtParameterInfo takes them (#1844), which an old-style declaration's type hasn't (clang's mergeFunctionTypes
+        // takes it with any).
         // Two prototypes' cfi_salts are the same too (#1447).
         result = result && type_function_abi_kind(table, l) == type_function_abi_kind(table, r) && type_function_regparm(table, l) == type_function_regparm(table, r) &&
-                 (!(left_prototype && right_prototype) || (type_parameter_abis_equal(table, l, r) && type_function_salt(table, l) == type_function_salt(table, r)));
+                 (!(left_prototype && right_prototype) ||
+                  (type_parameter_abis_equal(table, l, r, BUSTER_TYPE_PARAMETER_INFO_MASK & ~BUSTER_TYPE_PARAMETER_NOESCAPE) &&
+                   type_function_salt(table, l) == type_function_salt(table, r)));
         *leaf = false;
     }
     else if (left_kind == BUSTER_TYPE_KIND_VECTOR || left_kind == BUSTER_TYPE_KIND_EXT_VECTOR)
@@ -5699,15 +5759,16 @@ static bool type_merge_shallow(const TypeTable* table, TypeId left, TypeId right
     return result;
 }
 
-// Whether two functions' parameters have the same ABIs (clang's ExtParameterInfos, part of a function's type).
-static bool type_parameter_abis_equal(const TypeTable* table, TypeId left, TypeId right)
+// Whether two functions' parameters have the same infos (clang's ExtParameterInfos, part of a function's type), of the
+// bits `mask` takes.
+static bool type_parameter_abis_equal(const TypeTable* table, TypeId left, TypeId right, uint32_t mask)
 {
-    const bool has = type_function_has_parameter_abis(table, left);
-    bool result = has == type_function_has_parameter_abis(table, right);
+    const bool has = type_function_has_parameter_abis(table, left) || type_function_has_parameter_abis(table, right);
     const uint32_t count = (uint32_t)table->types.extent[type_index(left)];
+    bool result = true;
     for (uint32_t i = 0; has && result && i < count; i += 1)
     {
-        result = type_parameter_abi(table, left, i) == type_parameter_abi(table, right, i);
+        result = ((type_parameter_info(table, left, i) ^ type_parameter_info(table, right, i)) & mask) == 0;
     }
     return result;
 }
@@ -5849,7 +5910,8 @@ static bool type_canonical_shallow(const TypeTable* table, TypeId l, TypeId r)
     const bool inside = ((types->flags[li] | types->flags[ri]) & BUSTER_TYPE_FLAG_ALIGNED_INSIDE) != 0;
     return inside && type_qualifiers(l) == type_qualifiers(r) && kind == types->kind[ri] && type_key_flags(kind, types->flags[li]) == type_key_flags(kind, types->flags[ri]) &&
            types->extent[li] == types->extent[ri] && (kind == BUSTER_TYPE_KIND_POINTER || type_kind_is_array(kind) || kind == BUSTER_TYPE_KIND_FUNCTION || kind == BUSTER_TYPE_KIND_ATOMIC) &&
-           (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) && type_parameter_abis_equal(table, l, r) &&
+           (kind != BUSTER_TYPE_KIND_FUNCTION || (type_function_info(table, li) == type_function_info(table, ri) &&
+                                                 type_parameter_abis_equal(table, l, r, BUSTER_TYPE_PARAMETER_INFO_MASK) &&
                                                  type_function_regparm(table, l) == type_function_regparm(table, r)));
 }
 
@@ -6098,10 +6160,15 @@ static TypeId type_merge_finish(TypeTable* table, TypeId left, TypeId right, con
         const TypeId* right_parameters = type_parameters(table, r, &count);
         if (left_prototype && right_prototype)
         {
+            // A parameter's noescape is the composite's where both have it (#1844, clang's mergeExtParameterInfo).
             for (uint32_t i = 0; !full && i < count; i += 1)
             {
-                all_left = all_left && type_answer_yes(type_canonical_compare(table, results[1 + i], left_parameters[i], canonical, arena), &full);
-                all_right = all_right && !full && type_answer_yes(type_canonical_compare(table, results[1 + i], right_parameters[i], canonical, arena), &full);
+                const uint32_t left_info = type_parameter_info(table, l, i);
+                const uint32_t right_info = type_parameter_info(table, r, i);
+                all_left = all_left && (left_info & ~right_info & BUSTER_TYPE_PARAMETER_NOESCAPE) == 0 &&
+                           type_answer_yes(type_canonical_compare(table, results[1 + i], left_parameters[i], canonical, arena), &full);
+                all_right = all_right && !full && (right_info & ~left_info & BUSTER_TYPE_PARAMETER_NOESCAPE) == 0 &&
+                            type_answer_yes(type_canonical_compare(table, results[1 + i], right_parameters[i], canonical, arena), &full);
             }
         }
         else
@@ -6123,7 +6190,7 @@ static TypeId type_merge_finish(TypeTable* table, TypeId left, TypeId right, con
         }
         else if (left_prototype && right_prototype)
         {
-            result = type_function_like(table, merged, results + 1, count, (left_flags & BUSTER_TYPE_FLAG_KEY) | noreturn, type_function_abi_kind(table, l), l);
+            result = type_function_like_merged(table, merged, results + 1, count, (left_flags & BUSTER_TYPE_FLAG_KEY) | noreturn, type_function_abi_kind(table, l), l, r);
         }
         else if (left_prototype || right_prototype)
         {
@@ -7071,7 +7138,8 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
         const TypeId* parameters = type_parameters(table, frame.type, &count);
         if (frame.step < count)
         {
-            // A parameter's ABI before its type, as clang's TypePrinter::printFunctionProtoAfter prints it.
+            // A parameter's ABI before its type, as clang's TypePrinter::printFunctionProtoAfter prints it, and its noescape
+            // before that; its pass_object_size isn't printed.
             static const char* const parameter_spellings[] = {
                 "",
                 "__attribute__((swift_indirect_result)) ",
@@ -7080,6 +7148,8 @@ static void type_print_step(TypePrinter* printer, TypePrintFrame frame)
                 "__attribute__((swift_async_context)) ",
             };
             type_print_text(printer, frame.step != 0 ? ", " : "");
+            // noescape before it (#1844).
+            type_print_text(printer, (type_parameter_info(table, frame.type, frame.step) & BUSTER_TYPE_PARAMETER_NOESCAPE) != 0 ? "__attribute__((noescape)) " : "");
             type_print_text(printer, parameter_spellings[type_parameter_abi(table, frame.type, frame.step)]);
             type_print_push(printer, BUSTER_TYPE_PRINT_PARAMETERS, frame.type, false, false, frame.step + 1);
             type_print_push(printer, BUSTER_TYPE_PRINT_TYPE, parameters[frame.step], false, false, 0);
@@ -7633,7 +7703,7 @@ static bool type_replay(TypeTable* table, TypeReplayPart* parts, uint32_t count,
         for (uint32_t i = 0; valid && i < changes->count; i += 1)
         {
             const TypeChange* change = changes->items + i;
-            // A function's words: its parameters, and at most an info word and a word per eight parameter ABIs.
+            // A function's words: its parameters, and at most an info word and a word per four parameter infos.
             const uint64_t words = change->extent + 1 + (change->extent + BUSTER_TYPE_PARAMETER_ABIS_PER_WORD - 1) / BUSTER_TYPE_PARAMETER_ABIS_PER_WORD;
             parameter_room = change->operation == BUSTER_TYPE_CHANGE_DERIVE && change->kind == BUSTER_TYPE_KIND_FUNCTION && words > parameter_room ? words : parameter_room;
             member_room = change->operation == BUSTER_TYPE_CHANGE_DEFINE && change->count > member_room ? change->count : member_room;

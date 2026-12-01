@@ -1192,7 +1192,7 @@ static const char* check_lower_convention(const TypeTable* types, TypeId functio
     }
     // A Swift parameter ABI of another convention's function: swift_async_context's (#1447), which clang takes of any, and
     // LLVM's CC_X86_64_C passes in r14, a location Tier 0 hasn't.
-    if (result == NULL && type_function_has_parameter_abis(types, function))
+    if (result == NULL && type_function_has_swift_parameters(types, function))
     {
         result = "functions with a swift_async_context parameter";
     }
@@ -2236,9 +2236,6 @@ static uint8_t check_lower_transparent_class(const CheckLowerWriter* writer, Typ
 static __attribute__((noinline)) const char* check_lower_transparent_passed(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
     const AbiTable* table = writer->abi_table;
-    const uint32_t places = BUSTER_ABI_PASS_REGISTER_CLASSES | BUSTER_ABI_PASS_VECTOR | BUSTER_ABI_PASS_WIDE | BUSTER_ABI_PASS_MEMORY | BUSTER_ABI_PASS_UNCOUNTED |
-                            BUSTER_ABI_PASS_IGNORE | BUSTER_ABI_PASS_PAIR | BUSTER_ABI_PASS_SIGN | BUSTER_ABI_PASS_ZERO | BUSTER_ABI_PASS_LOW_GENERAL |
-                            BUSTER_ABI_PASS_END_MEMORY | BUSTER_ABI_PASS_GROWN | BUSTER_ABI_PASS_LARGER | BUSTER_ABI_PASS_SMALLER;
     const uint32_t own = type_index(type);
     const TypeId member = check_lower_transparent(writer, type);
     const uint32_t first = member != 0 ? type_index(member) : own;
@@ -2248,11 +2245,6 @@ static __attribute__((noinline)) const char* check_lower_transparent_passed(Chec
         (table->stack_bytes[own] != table->stack_bytes[first] || table->alignment_log2[own] != table->alignment_log2[first]))
     {
         feature = "transparent unions with a first member unsupported by the target calling convention";
-    }
-    else if (member != 0 && writer->transparent != NULL && writer->transparent->unmodeled_attributes &&
-             ((table->pass[own] ^ table->pass[first]) & places) != 0 && !check_lower_transparent_active(writer, type, writer->transparent->first))
-    {
-        feature = "late transparent unions with noescape, object-size or retained-result function attributes";
     }
     return feature;
 }

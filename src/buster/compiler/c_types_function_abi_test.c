@@ -256,10 +256,55 @@ static void check_test_function_parameter_abis(CheckTest* test, TypeTable* table
     check_test_expect(test, wide != 0 && wide_other != 0 && wide != wide_other && type_parameter_abi(table, wide, 10) == TYPE_PARAMETER_ABI_SWIFT_CONTEXT &&
                            type_parameter_abi(table, wide_other, 10) == TYPE_PARAMETER_ABI_SWIFT_ASYNC_CONTEXT &&
                            type_parameter_abi(table, wide, 0) == TYPE_PARAMETER_ABI_SWIFT_INDIRECT_RESULT && type_parameter_abi(table, wide, 5) == TYPE_PARAMETER_ABI_ORDINARY,
-                      "parameter ABIs past a word's eight keep their own identity");
+                      "parameter ABIs past a word's four keep their own identity");
     const uint8_t invalid[2] = { TYPE_PARAMETER_ABI_COUNT, TYPE_PARAMETER_ABI_ORDINARY };
     check_test_expect(test, type_function_full(table, BUSTER_TYPE_VOID, pointers, 2, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SWIFT, invalid) == 0 &&
                            table->last_error == TYPE_ERROR_OPERAND, "an unknown parameter ABI is refused");
+}
+
+// A parameter's noescape and pass_object_size (#1844, clang's ExtParameterInfo), beside its ABI in its info: part of the
+// function type's key, compatible with none of either but noescape, which a composite keeps only where both have it (in
+// either order), printed before the parameter's type (noescape alone), and no Swift parameter.
+static void check_test_function_parameter_infos(CheckTest* test, TypeTable* table)
+{
+    const TypeId pointer = type_pointer(table, BUSTER_TYPE_INT);
+    const TypeId pointers[5] = { pointer, pointer, pointer, pointer, pointer };
+    const uint8_t escape[5] = { BUSTER_TYPE_PARAMETER_NOESCAPE, 0, 0, 0, BUSTER_TYPE_PARAMETER_NOESCAPE };
+    const uint8_t first[5] = { BUSTER_TYPE_PARAMETER_NOESCAPE, 0, 0, 0, 0 };
+    const uint8_t sized[5] = { BUSTER_TYPE_PARAMETER_OBJECT_SIZE, 0, 0, 0, 0 };
+    const uint8_t swift[5] = { BUSTER_TYPE_PARAMETER_NOESCAPE | TYPE_PARAMETER_ABI_SWIFT_CONTEXT, 0, 0, 0, 0 };
+    const TypeId plain = type_function(table, BUSTER_TYPE_VOID, pointers, 5, BUSTER_TYPE_FLAG_PROTOTYPE);
+    const TypeId both = type_function_full(table, BUSTER_TYPE_VOID, pointers, 5, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SYSV, escape);
+    const TypeId one = type_function_full(table, BUSTER_TYPE_VOID, pointers, 5, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SYSV, first);
+    const TypeId size = type_function_full(table, BUSTER_TYPE_VOID, pointers, 5, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SYSV, sized);
+    const TypeId context = type_function_full(table, BUSTER_TYPE_VOID, pointers, 5, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SWIFT, swift);
+    const TypeId oldstyle = type_function(table, BUSTER_TYPE_VOID, 0, 0, 0);
+    check_test_expect(test, both != 0 && one != 0 && size != 0 && context != 0 && both != plain && one != both && size != plain &&
+                           both == type_function_full(table, BUSTER_TYPE_VOID, pointers, 5, BUSTER_TYPE_FLAG_PROTOTYPE, TYPE_FUNCTION_ABI_SYSV, escape),
+                      "noescape and object sizes are part of a function type's key");
+    check_test_expect(test, type_parameter_info(table, both, 4) == BUSTER_TYPE_PARAMETER_NOESCAPE && type_parameter_info(table, both, 3) == 0 &&
+                           type_parameter_abi(table, both, 0) == TYPE_PARAMETER_ABI_ORDINARY && type_parameter_abi(table, context, 0) == TYPE_PARAMETER_ABI_SWIFT_CONTEXT &&
+                           !type_function_has_swift_parameters(table, both) && !type_function_has_swift_parameters(table, size) &&
+                           type_function_has_swift_parameters(table, context), "parameter infos read back apart from their ABIs");
+    check_test_expect(test, type_compatible(table, type_pointer(table, both), type_pointer(table, plain)) == TYPE_ANSWER_YES &&
+                           type_compatible(table, type_pointer(table, size), type_pointer(table, plain)) == TYPE_ANSWER_NO &&
+                           type_same_canonical(table, both, plain) == TYPE_ANSWER_NO && type_compatible(table, type_pointer(table, oldstyle), type_pointer(table, size)) == TYPE_ANSWER_YES,
+                      "compatibility ignores noescape alone, as clang's mergeExtParameterInfo does");
+    check_test_expect(test, type_composite(table, both, plain) == plain && type_composite(table, plain, both) == plain && type_composite(table, both, one) == one &&
+                           type_composite(table, one, both) == one && type_composite(table, both, both) == both && type_composite(table, oldstyle, both) == both,
+                      "a composite keeps noescape where both types have it");
+    check_test_expect(test, type_function_adds_noescape(table, both, plain) && type_function_adds_noescape(table, both, one) &&
+                           !type_function_adds_noescape(table, one, both) && !type_function_adds_noescape(table, plain, both) &&
+                           type_function_adds_noescape(table, one, oldstyle), "a conversion adds noescape where its source's parameter hasn't it");
+    Arena text = arena_reserve(65536);
+    const String8 printed = type_print(table, &text, both, (String8){ 0 }, 0, 0);
+    static const char expected[] = "void (__attribute__((noescape)) int *, int *, int *, int *, __attribute__((noescape)) int *)";
+    const String8 printed_size = type_print(table, &text, size, (String8){ 0 }, 0, 0);
+    static const char expected_size[] = "void (int *, int *, int *, int *, int *)";
+    check_test_expect(test, printed.length == sizeof(expected) - 1 && memcmp(printed.pointer, expected, printed.length) == 0 &&
+                           printed_size.length == sizeof(expected_size) - 1 && memcmp(printed_size.pointer, expected_size, printed_size.length) == 0,
+                      "noescape prints before its parameter's type, and an object size doesn't, as clang's TypePrinter prints them");
+    arena_release(&text);
 }
 
 static void check_test_function_abi_oracle(CheckTest* test, TypeTable* table, const char* clang)
@@ -429,6 +474,7 @@ static __attribute__((noinline)) void check_test_function_abis(CheckTest* test, 
         check_test_function_abi_relations(test, &storage.table);
         check_test_function_regparm(test, &storage.table);
         check_test_function_parameter_abis(test, &storage.table);
+        check_test_function_parameter_infos(test, &storage.table);
         check_test_function_abi_oracle(test, &storage.table, clang);
         type_test_table_close(&storage);
     }

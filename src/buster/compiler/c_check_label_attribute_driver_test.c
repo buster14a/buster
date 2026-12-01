@@ -382,6 +382,111 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         { "incompatible noreturn function pointer conversions",
           "typedef void (*N)(void) __attribute__((noreturn));\ntypedef void (*R)(void);\nvoid go(void);\nvoid die(void) __attribute__((noreturn));\n"
           "void take(N);\nvoid f(N np, R rp, int c) {\nnp = rp;\nN a = go;\nR b = die;\nN d = &go;\ntake(go);\nint *e = c ? die : go;\n(void)a; (void)b; (void)d; (void)e;\n}\n" },
+        // noescape is part of a function's type, as clang's ExtParameterInfo has it (#1844): a conversion that adds it, to a
+        // parameter or from an old-style function's type, is no function conversion in C; a composite keeps it only where both
+        // types have it, and a redeclaration without it drops it; types print it as clang's TypePrinter does.
+        { "conversions that add noescape",
+          "#define NE __attribute__((noescape))\nvoid plain(int *);\nvoid esc(int *NE);\nvoid esc(int *);\nvoid kept(int *NE);\n"
+          "void take(void (*)(int *NE));\nvoid (*ret(void))(int *NE) { return plain; }\n"
+          "void f(void (*fp)(int *), void (*fe)(int *NE), void (*fu)(), void (*fa)(int *NE, int *), void (*fb)(int *, int *NE), int c) {\n"
+          "fe = fp;\nfp = fe;\nfe = fu;\nfu = fe;\nfa = fb;\ntake(plain);\ntake(kept);\nfe = c ? fp : fe;\nfe = c ? kept : fe;\n"
+          "int x = kept;\nint y = esc;\nint z = fa;\n(void)x; (void)y; (void)z;\n}\n" },
+        // Two declarations' pass_object_size differing on a parameter, in its presence or its kind, is clang's redeclaration
+        // error after a static declaration's and before the types' (hasIdenticalPassObjectSizeAttrs, #1844).
+        { "redeclarations of other pass_object_size",
+          "#define PS __attribute__((pass_object_size(0)))\n"
+          "void g0(void *const PS);\nvoid g0(void *const __attribute__((pass_object_size(1))));\n"
+          "void g1(void *const PS);\nvoid g1(void *const __attribute__((pass_dynamic_object_size(0))));\n"
+          "void g2(void *const);\nvoid g2(void *const PS);\nvoid g3(void *const PS) {}\nvoid g3(void *const);\n"
+          "void g4(void *const PS);\nstatic void g4(void *const);\nvoid g5(void *const PS);\nint g5(void *const);\n"
+          "void g6();\nvoid g6(void *const PS);\nvoid g7(void *const PS, int);\nvoid g7(void *const PS, long);\n"
+          "void g8(void *const PS);\nvoid g8(void *const PS);\n" },
+        // A function with a pass_object_size parameter has no address: every use but a call's callee through parentheses, and
+        // sizeof's and typeof's operands, is clang's error, at its first such parameter, after an enable_if's (#1844).
+        // clang's parser refuses a standard attribute's argument list once read (ParseCXX11AttributeArgs, #1844): fallthrough's
+        // and noreturn's, any spelling, and maybe_unused's as written can have none, even an empty one; deprecated's and
+        // nodiscard's (as written) can't be empty. Each is its error at the `(`, and drops the attribute; a scoped one's count
+        // is Sema's, after its subject, and _Noreturn's is named.
+        { "standard attributes' argument lists",
+          "int f(int x) {\nswitch (x) {\ncase 0: x++; [[fallthrough(1)]];\ncase 1: x++; [[__fallthrough__()]];\ncase 2: x++; [[gnu::fallthrough(1)]];\n"
+          "case 3: x++; __attribute__((fallthrough(1)));\ncase 4: x++; [[gnu::fallthrough(1)]] x++;\ncase 5: return 1;\n}\nreturn 0;\n}\n"
+          "[[noreturn(1)]] void g(void);\n[[__noreturn__()]] void g2(void);\n[[maybe_unused()]] int h;\n[[__maybe_unused__(1)]] int h2;\n"
+          "[[deprecated()]] int a;\n[[nodiscard()]] int b(void);\n[[_Noreturn(1)]] void e(void);\n[[gnu::noreturn(1)]] void e2(void);\n"
+          "int p(int x) { [[fallthrough()]]; return x; }\n" },
+        // A GNU statement attribute whose argument names nothing is dropped by clang's parser, which then parses the statement
+        // as a declaration where no GNU attribute is left: the argument's error, then "expected identifier or '('" (#1844).
+        { "GNU statement attributes of undeclared arguments",
+          "int g(void);\nint f(int x) { __attribute__((nomerge(undeclared))) x = 1; return x; }\n"
+          "int h(int x) { __attribute__((nomerge(missing))) g(); return x; }\n"
+          "int k(int x) { __attribute__((nomerge(a, b))) __attribute__((noinline(c))) x = 1; return x; }\n" },
+        // A statement expression whose statement clang's parser drops: void where no statement before it is kept or a label
+        // keeps it, the value of a later expression statement, and invalid otherwise, the statement around it read on as
+        // clang reads it (#1844).
+        { "statement expressions of dropped statements",
+          "int g(int);\nint f1(void) { return ({ undeclared; }); }\nint f2(void) { int y = ({ missing; }); return y; }\n"
+          "int f3(int x) { if (({ absent; })) return 1; return x; }\nint f4(int x) { return g(({ gone; })); }\n"
+          "int f5(int x) { int *p = ({ x++; lost; }); return x; }\nint f6(int x) { int *p = ({ none; x; }); return x; }\n"
+          "int f7(int x) { return ({ x++; l: away; }); }\nint f8(int x) { return ({ first; second; }); }\n" },
+        // clang processes a label's attributes, and checks its redefinition, once it has read the label's statement (#1844):
+        // their errors follow the statement's, an inner label's first.
+        { "label errors after their statements",
+          "int f(int x) {\nl: __attribute__((section(\"s\"))) x = undeclared;\nm: ;\nm: return missing;\n}\n"
+          "int g(int x) {\n[[gnu::section(\"t\")]] a: b: __attribute__((section(\"u\"))) return absent;\n}\n"
+          "int h(int x) {\nL: L: return gone;\n}\n" },
+        // An inner label's attribute errors come before an outer one's, whether the inner label's lists follow the outer
+        // label's colon or come before its name.
+        { "nested labels' attribute errors",
+          "int g(int x) {\n[[gnu::section(\"t\")]] a: [[gnu::section(\"u\")]] b: return absent;\n}\n"
+          "int k(int x) {\na: __attribute__((section(\"t\"))) b: __attribute__((section(\"u\"))) c: return 0;\n}\n" },
+        // A label's handlers' errors read with its lists (an alignment's, an argument count's) wait for its statement too, in
+        // its lists' order with its subjects' and their warnings; its parser's (a string literal's, an undeclared name's)
+        // keep their places.
+        { "a label's handler errors after its statement",
+          "int g(int x) {\nb: __attribute__((section(\"u\"), aligned(3))) return absent;\n}\n"
+          "int h(int x) {\nb: __attribute__((section(1), aligned(3))) return absent;\n}\n"
+          "int i(int x) {\nb: __attribute__((noreturn(1), cold)) return absent;\n}\n"
+          "int j(int x) {\nb: __attribute__((annotate(1), unused(2))) x = absent;\n}\n"
+          "int k(int x) {\nb: __attribute__((aligned(undeclared), section(\"u\"))) return absent;\n}\n" },
+        // C23 lists after a label's GNU ones are those of what follows it: an inner label's or a statement's.
+        { "C23 lists after a label's GNU lists",
+          "int g(int x) {\nq: __attribute__((cold)) __attribute__((hot)) [[gnu::section(\"t\")]] [[gnu::cold]] r: return 0;\n}\n"
+          "int h(int x) {\nq: __attribute__((cold)) [[gnu::section(\"t\")]] return 0;\n}\n" },
+        // A standard attribute's arguments that fail to parse drop it, and clang's parser checks the attribute parsed before it
+        // instead, by that one's count, after the arguments' error (#1844); one parsed after a failed one has none before it.
+        { "a failed standard attribute's list checks the one before it", "[[deprecated(\"a\"), maybe_unused(missing)]] int y;\n" },
+        { "a failed string literal checks the attribute before it", "[[maybe_unused, deprecated(missing)]] int q;\n" },
+        { "a failed attribute before a failed list", "[[deprecated(1), maybe_unused(missing)]] int r;\n" },
+        // An argument that stops where an operand is due, or holds nothing, is the parser's "expected expression" at its end,
+        // which drops the attribute (and checks the one before it), the unit read on (#1844).
+        { "standard attributes' lists that end early",
+          "[[maybe_unused(1+)]] int a;\n[[deprecated, maybe_unused(1+)]] int b;\n[[deprecated(\"x\"), maybe_unused((int))]] int c;\n"
+          "[[noreturn(-)]] void f(void);\n[[fallthrough(1,)]] int d;\n[[maybe_unused(,1)]] int e;\nint *p = 1;\n" },
+        // Casts and type queries parse, so the list is the parser's refusal; their names are looked up as the parser does.
+        { "standard attributes' lists of casts and type queries",
+          "typedef int T;\n[[maybe_unused(sizeof(int))]] int a;\n[[maybe_unused((int)1)]] int b;\n"
+          "[[maybe_unused(sizeof(T)), deprecated()]] int c;\n[[maybe_unused(sizeof(undeclared_t))]] int d;\nint *p = 1;\n" },
+        // So are a scoped attribute's lists of the wrong count, before any count's error.
+        { "scoped attributes' lists that end early",
+          "[[gnu::cold(1+)]] int f(void);\n[[gnu::cold(1,)]] int g(void);\nint h(int x) {\n[[clang::nomerge(1+)]] return x;\n}\nint *p = 1;\n" },
+        // An undeclared name in a list's arguments drops its attribute alone: the declaration and the unit go on.
+        { "undeclared names in attribute arguments",
+          "[[maybe_unused(undeclared)]] int a;\n__attribute__((annotate(\"a\", missing))) int b;\n"
+          "[[clang::annotate(\"a\", 1, absent + 1), deprecated]] int c;\nint f(void) { return c; }\nint *p = 1;\n" },
+        // fallthrough off a statement is clang's error at each declarator, a parameter's and a label's too, before its count's,
+        // and the unit is read on past it (#1844).
+        { "fallthrough on declarations",
+          "[[fallthrough]] int a, b;\n__attribute__((fallthrough)) int c, d;\nint e [[fallthrough]], f;\nint g __attribute__((fallthrough)), h;\n"
+          "struct S { [[fallthrough]] int m; };\nvoid k(int p [[fallthrough]]);\n[[gnu::fallthrough(1)]] int n;\n__attribute__((fallthrough(2))) int o;\n"
+          "int q(int x) { lbl: __attribute__((fallthrough)) return x; }\n"
+          "int r(int x) { switch (x) { case 0: x++; [[gnu::fallthrough]] x++; case 1: return 0; } return 1; }\nint s(void) { return undeclared; }\n" },
+        { "addresses of functions with pass_object_size",
+          "void f(int *const __attribute__((pass_object_size(0))) p);\n"
+          "void h(int *, int *const __attribute__((pass_object_size(1))) p) __attribute__((enable_if(p != 0, \"p\")));\n"
+          "void k(int, int *const __attribute__((pass_dynamic_object_size(0))) p);\n"
+          "void (*a)(int *const) = f;\nvoid (*b)(int *const) = &f;\nvoid (*c)(int *const) = (f);\nvoid (*d)(int *, int *const) = h;\n"
+          "void (*e)(int, int *const) = k;\n"
+          "void g(int *x) { (f)(x); (*f)(x); (&f)(x); f(x); k(1, x); int s = sizeof(f); __typeof__(f) *t = 0; (void)s; (void)t; }\n"
+          "void m(int c, int *x) { (c ? f : f)(x); }\n" },
         // After a statement that never completes, a case or default label nested in a later statement lets control in
         // again past that statement where its path reaches the statement's end, as clang's CFG takes every case label
         // for a root: out of blocks, branches and loops that end, and past the switch or loop a break leaves (#1844).

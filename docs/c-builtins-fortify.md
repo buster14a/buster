@@ -48,8 +48,14 @@ Unevaluated pointer side effects are not executed to guess a bound.
 `pass_object_size(N)` and `pass_dynamic_object_size(N)` accept modes 0 through
 3 on pointer parameters. Definitions require a const pointer, and duplicate
 size attributes are rejected. Their parameter modes remain immutable metadata
-on the function declaration and its overload candidate; they do not alter C's
-type identity or add hidden ABI arguments. A function's metadata allocates one
+on the function declaration and its overload candidate. Their presence is the
+function type's too, as clang's `ExtParameterInfo` has it (#1844,
+`BUSTER_TYPE_PARAMETER_OBJECT_SIZE`), which makes types that differ in it
+incompatible; but they add no hidden ABI arguments. Two declarations whose
+modes differ are clang's "conflicting pass_object_size attributes on
+parameters", and a use of such a function other than a call is clang's
+"cannot take address of function" error ([the checker
+guide](c-checker.md)). A function's metadata allocates one
 byte per parameter only when at least one parameter carries a size attribute.
 The declaration index distinguishes ordinary and size-annotated signatures,
 and the existing scalar/vector conversion comparison prefers a size-annotated
