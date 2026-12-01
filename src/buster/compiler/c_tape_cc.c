@@ -365,10 +365,11 @@ static inline bool tape_cc_bitfield_plain(const TapeCC* cc, const TapeValue* v, 
 static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
 {
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
-    const uint32_t from = tape_cc_class(cc, value->type);
-    const uint32_t to = tape_cc_class(cc, type);
     if (BUSTER_TAPE_TYPES_DIFFER(value->type, type))
     {
+        // (The classes only the checks read: a static object's store takes its own below.)
+        const uint32_t from = tape_cc_class(cc, value->type);
+        const uint32_t to = tape_cc_class(cc, type);
         if (BUSTER_TAPE_POINTERS_DIFFER(value->type, type, from))
         {
             tape_cc_qualifier_check(cc, value, type);
