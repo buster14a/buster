@@ -29,6 +29,20 @@ requirements. [Command index](README.md).
   `p`) it leaves out 3.37 M stores a run and 3.06 M instructions; on the 9700X speedtest1 ran 0.13% fewer instructions
   at every padding and cycles within the spread, and sqlite3.c's `--tier1` compile 0.02% more instructions
   ([record](https://github.com/buster14a/buster-performance/tree/6bee15c4a/docs/measurements/tier1-definition-stores-3824-2026-11-30)).
+  Where such a loop carries more general values than the registers they may take together, as `sqlite3VdbeExec`'s does,
+  its rarely used values, fewer uses than half the dispatch's successors, rest in their slots at the handlers' entries
+  when defined before the loop or phis; and in any dispatch loop a counter the loop defines, as rarely used, follows its
+  first handler's entry around the loop (`tier1_cfg_dispatches`, #3824). The preparation marks the candidates for every
+  dispatch, and each assignment decides from its own problem's registers whether the dispatch is crowded
+  (`tier1_cfg_resting`, `Tier1AllocationInput.resting`), so that one preparation still serves both problems (#2538). A
+  phi web's slot takes 64 values (was 32): `sqlite3VdbeExec`'s largest, 43 once its step counter keeps a register,
+  otherwise copied one 32-bit loop phi between two slots each opcode. `encoding`'s load on every dispatch edge and the
+  step counter's store there and reload at the latch go: speedtest1 runs 8.29 M fewer instructions, all in
+  `sqlite3VdbeExec` (453.25 to 444.96 M; edge moves, stores and reloads 57.97 to 47.76 M, spills and reloads 16.05 to
+  18.21 M), whose code alone changes in speedtest1 and Lua; on the 9700X speedtest1 ran 0.36% fewer instructions at each
+  of 32 paddings and 0.67% fewer cycles (95% interval 0.43 to 0.92), and sqlite3.c's `--tier1` compile 0.04% more
+  instructions in the same executable
+  ([record](https://github.com/buster14a/buster-performance/tree/4ead9c082/docs/measurements/tier1-dispatch-rests-3824-2026-12-01)).
   `tier1_cfg_verify` is its independent checker, which simulates each block and edge, and checks
   each piece of a range cut at a split where its split's moves leave it. Its
   classes, and `tier1_allocate.c`'s, are general, vector and AVX-512's opmask
@@ -57,7 +71,10 @@ requirements. [Command index](README.md).
   the generated cases a slot asserted current that an edge doesn't bring (a mutant both refuse); #3824's dispatch loop,
   whose handler evicts a value defined before the loop: stored once at its definition (`tier1_cfg_definition_stores`),
   its slot is current where the dispatch and the handler start and no edge in the loop stores it, while its control, a
-  plain loop, keeps the value's register at its definition; every allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
+  plain loop, keeps the value's register at its definition; #3824's crowded dispatch loop, five values for four
+  registers, whose two values used once rest in their slots at its four handlers' entries and whose counter keeps one
+  register through them, no dispatch edge moving it, and its control, a fifth register, where nothing rests; every
+  allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
   alone; `test-tier1-cfg-source` adapts every function `-c`
   compiles of real C, lowered and promoted, through a machine model
   (`tier1_cfg_ir.c`) and checks each allocation, and with `--simd`
