@@ -742,6 +742,15 @@ static bool cbuiltin_atomic_rmw_test_prepare(CBuiltinAtomicRmwTest* test, Arena*
 // x86-64 doesn't), RBX kept in R9 from the first record to the one before the result's, and, natively where `run`, a
 // success that stores the desired bytes and leaves the expected ones, and a failure that stores the observed bytes to
 // the expected ones and leaves the object, both halves of each different.
+// The 16-byte compare-exchange leaf at `entry`. Generated entry points have no Clang function-type prefix, which
+// -fsanitize=function reads before the callee.
+static __attribute__((no_sanitize("function"))) uint64_t cbuiltin_atomic_rmw_test_call_cas16(void* entry, volatile void* object, void* expected, const void* desired,
+                                                                                              uint32_t weak, uint32_t order, uint32_t failure)
+{
+    uint64_t (*cas)(volatile void*, void*, const void*, uint32_t, uint32_t, uint32_t) = (uint64_t (*)(volatile void*, void*, const void*, uint32_t, uint32_t, uint32_t))entry;
+    return cas(object, expected, desired, weak, order, failure);
+}
+
 static void cbuiltin_atomic_rmw_test_cas16(CBuiltinAtomicRmwTest* test, Arena* arena, bool run)
 {
     const uint64_t mark = arena->length;
@@ -772,17 +781,15 @@ static void cbuiltin_atomic_rmw_test_cas16(CBuiltinAtomicRmwTest* test, Arena* a
     CBuiltinAtomicRmwTestProgram program = { 0 };
     if (valid && run && cbuiltin_atomic_rmw_test_map(test, &helper.code, NULL, &program, 0))
     {
-        uint64_t (*cas)(volatile void*, void*, const void*, uint32_t, uint32_t, uint32_t) =
-            (uint64_t (*)(volatile void*, void*, const void*, uint32_t, uint32_t, uint32_t))(void*)program.entry;
         _Alignas(16) uint64_t object[2] = { UINT64_C(0x0123456789abcdef), UINT64_C(0xfedcba9876543210) };
         uint64_t expected[2] = { object[0], object[1] };
         const uint64_t desired[2] = { UINT64_C(0x1111222233334444), UINT64_C(0x5555666677778888) };
-        const uint64_t stored = cas(object, expected, desired, 0, 5, 5);
+        const uint64_t stored = cbuiltin_atomic_rmw_test_call_cas16((void*)program.entry, object, expected, desired, 0, 5, 5);
         cbuiltin_atomic_rmw_test_expect(test, stored == 1 && object[0] == desired[0] && object[1] == desired[1] &&
             expected[0] == UINT64_C(0x0123456789abcdef) && expected[1] == UINT64_C(0xfedcba9876543210), "16-byte CAS success", 0);
         expected[0] = desired[0];
         expected[1] = desired[1] + 1;
-        const uint64_t failed = cas(object, expected, (const uint64_t[2]){ 0, 0 }, 1, 2, 0);
+        const uint64_t failed = cbuiltin_atomic_rmw_test_call_cas16((void*)program.entry, object, expected, (const uint64_t[2]){ 0, 0 }, 1, 2, 0);
         cbuiltin_atomic_rmw_test_expect(test, failed == 0 && object[0] == desired[0] && object[1] == desired[1] && expected[0] == desired[0] &&
             expected[1] == desired[1], "16-byte CAS failure stores the observed bytes", 0);
         munmap(program.mapping, program.mapping_bytes);
