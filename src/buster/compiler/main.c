@@ -2737,8 +2737,9 @@ static int main_driver(int argc, char** argv)
     {
         main_baked_writable();
     }
-    // Base pages on a virtual machine, or as BUSTER_HUGE_PAGES says (#1109), before any arena is reserved.
-    arena_page_policy(getenv("BUSTER_HUGE_PAGES"));
+    // Base pages on a virtual machine, or as BUSTER_HUGE_PAGES says (#1109), before any arena is reserved; a compile's
+    // huge pages unadvised where the host gives them to every mapping (#1213).
+    arena_page_policy(getenv("BUSTER_HUGE_PAGES"), source || compiles);
 #if BUSTER_SANITIZER_RESOURCES
     const char* no_threads = getenv("BUSTER_TEST_NO_LANE_THREADS");
     lane_test_resources.no_threads = no_threads != 0 && strcmp(no_threads, "1") == 0;

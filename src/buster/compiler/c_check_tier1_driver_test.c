@@ -7239,6 +7239,7 @@ static const char check_test_tier1_vectorize_source[] =
     "#include <stddef.h>\n"
     "__attribute__((noinline)) void add_i32(int32_t* d, const int32_t* a, const int32_t* b, size_t n) { for (size_t i = 0; i < n; i += 1) d[i] = (int32_t)((uint32_t)a[i] + (uint32_t)b[i]); }\n"
     "__attribute__((noinline)) void copy_u8(uint8_t* d, const uint8_t* s, size_t n) { for (size_t i = 0; i < n; i += 1) d[i] = s[i]; }\n"
+    "__attribute__((noinline)) void copy_range(uint8_t* d, const uint8_t* s, uint32_t first, uint32_t end) { for (uint32_t i = first; end != i; i += 1) d[i - first] = s[i - first]; }\n"
     "__attribute__((noinline)) void fill_u32(uint32_t* d, uint32_t v, size_t n) { for (size_t i = 0; i < n; i += 1) d[i] = v; }\n"
     "__attribute__((noinline)) int64_t sum_i32(const int32_t* a, size_t n) { int64_t s = 0; for (size_t i = 0; i < n; i += 1) s += a[i]; return s; }\n"
     "__attribute__((noinline)) uint32_t sum_u8(const uint8_t* a, size_t n) { uint32_t s = 0; for (size_t i = 0; i < n; i += 1) s += a[i]; return s; }\n"
@@ -7292,6 +7293,9 @@ static const char check_test_tier1_vectorize_source[] =
     "        copy_u8(c8, b8, n);\n"
     "        copy_u8(b8 + 1, b8, n);\n"
     "        copy_u8(b8, b8 + 17, n);\n"
+    "        copy_range(c8 + 3, b8, 11, 11 + (uint32_t)n);\n"
+    "        copy_range(c8 + 7, b8, 0xfffffff8u, 0xfffffff8u + (uint32_t)n);\n"
+    "        copy_range(b8 + 1, b8, 0xfffffff8u, 0xfffffff8u + (uint32_t)n);\n"
     "        fill_u32((uint32_t*)z + 1, (uint32_t)n * 2654435761u, n);\n"
     "        mix64((uint64_t)sum_i32(x, n));\n"
     "        mix64(sum_u8(b8, n));\n"
@@ -7332,12 +7336,12 @@ static bool check_test_tier1_vectorize_field(const char* text, const char* name,
 static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char* const targets[5] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "znver5" };
-    // The loops each target vectorizes: add_i32, copy_u8, fill_u32, scale_f32 and add_f64 at 16 or 32 bytes; at
+    // The loops each target vectorizes: add_i32, copy_u8, copy_range, fill_u32, scale_f32 and add_f64 at 16 or 32 bytes; at
     // x86-64-v4 also the sums, the dot product, the conditional sum, the clamp, the bytes' scaling, the stencil, the xor
     // reduction, the counts and the array of structs' sum (its population count is VPOPCNTDQ's and RGB to gray's byte
     // permute VBMI's, which x86-64-v4 hasn't); at znver5 those two too. main's loops call next(), and the prefix sum
     // carries a dependence: none of theirs.
-    static const uint64_t vectorized[5] = { 5, 5, 5, 16, 18 };
+    static const uint64_t vectorized[5] = { 6, 6, 6, 17, 19 };
     char unit[512];
     snprintf(unit, sizeof(unit), "%s/tier1-vectorize.c", directory);
     const bool written = parse_test_write(unit, check_test_tier1_vectorize_source, strlen(check_test_tier1_vectorize_source));

@@ -155,8 +155,8 @@ static CheckDriverRunModes check_driver_run_modes = {
 
 // What main_driver reads as a process starts: arena_page_policy's variables and transparent huge pages setting, and the
 // lanes' test hooks. A run whose differ from this process's at its start needs a start of its own: a child.
-static const char* const check_driver_start_variables[] = { "BUSTER_HUGE_PAGES", "BUSTER_TEST_HOST_BUSY", "BUSTER_TEST_MEDIUM_PAGES", "BUSTER_TEST_NO_LANE_THREADS",
-                                                            "BUSTER_TEST_LANE_FAIL_AT", "BUSTER_TEST_THREADS" };
+static const char* const check_driver_start_variables[] = { "BUSTER_HUGE_PAGES", "BUSTER_TEST_HOST_BUSY", "BUSTER_TEST_MEDIUM_PAGES", "BUSTER_TEST_HUGE_ADVICE",
+                                                            "BUSTER_TEST_NO_LANE_THREADS", "BUSTER_TEST_LANE_FAIL_AT", "BUSTER_TEST_THREADS" };
 static char* check_driver_start_values[BUSTER_ARRAY_LENGTH(check_driver_start_variables)];
 static bool check_driver_start_set[BUSTER_ARRAY_LENGTH(check_driver_start_variables)];
 static int check_driver_start_huge_pages = -1;

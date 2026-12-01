@@ -7127,17 +7127,36 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             char declared[512];
                             snprintf(declared, sizeof(declared), "'%.*s' declared here", other_length, other);
                             const uint32_t note_source = meant < count ? parse_source_index(&parser->tokens, meant) : BUSTER_CHECK_NONE;
-                            pp_history_ensure(pp);
-                            const PPDiagnosticSourceNote note = {
-                                .location = note_source < pp->output.count ? pp->output.locations[note_source] : 0,
-                                .origin = pp_history_at(pp, note_source),
-                                .message = declared,
-                            };
-                            pp_diagnostic_fixit_tokens(pp, source, source, check_warning_text(scratch, "%.*s", other_length, other));
-                            pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
-                                                              PP_DIAGNOSTIC_SEMANTIC, &note, predefined || meant < count ? 1u : 0u,
-                                                              "%s '%.*s'; did you mean '%.*s'?", unknown_type ? "unknown type name" : "use of undeclared identifier",
-                                                              (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
+                            if (report->attribute_name && meant < count)
+                            {
+                                PPOutputDiagnosticNote note = { .token = note_source, .message = declared };
+                                note.fixits[0] = (PPDiagnosticFixIt)
+                                {
+                                    .range = { .begin = source, .end = source, .pending = PP_RANGE_TOKENS },
+                                    .text = check_warning_text(scratch, "%.*s", other_length, other),
+                                };
+                                note.fixit_count = 1;
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, 1,
+                                                            "use of undeclared identifier '%.*s'; did you mean '%.*s'?",
+                                                            (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
+                            }
+                            else
+                            {
+                                pp_history_ensure(pp);
+                                const PPDiagnosticSourceNote note = {
+                                    .location = note_source < pp->output.count ? pp->output.locations[note_source] : 0,
+                                    .origin = pp_history_at(pp, note_source),
+                                    .message = declared,
+                                };
+                                if (!report->attribute_name)
+                                {
+                                    pp_diagnostic_fixit_tokens(pp, source, source, check_warning_text(scratch, "%.*s", other_length, other));
+                                }
+                                pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
+                                                                 PP_DIAGNOSTIC_SEMANTIC, &note, predefined || meant < count ? 1u : 0u,
+                                                                 "%s '%.*s'; did you mean '%.*s'?", unknown_type ? "unknown type name" : "use of undeclared identifier",
+                                                                 (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
+                            }
                         }
                         else if (kind == CHECK_INPUT_UNDECLARED && named)
                         {
@@ -7869,9 +7888,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             pp_diagnostic_phase(pp, previous, PP_DIAGNOSTIC_INITIALIZER);
                         }
-                        else if (after_extern_initializer || alias_end <= count)
+                        else if (after_extern_initializer || alias_end <= count ||
+                                 (phase == 0 && (input->reports[index].message == CHECK_INPUT_AUTO_TYPE_MISMATCH ||
+                                                 input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_MISMATCH)))
                         {
-                            // Validate constants and definition attributes after attaching the initializer.
+                            // Validate constants and definition attributes after attaching the initializer. Two
+                            // declarators' different deductions are clang's FinalizeDeclaratorGroup's, after every
+                            // initializer's diagnostics at the declaration's end, a rejected unit's view's too (#1844).
                             pp_diagnostic_phase(pp, previous, PP_DIAGNOSTIC_DECLARATION);
                         }
                     }
@@ -9031,6 +9054,23 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
         at = at < count ? parser->tree.parents[at] : at;
     }
     return valid && done;
+}
+
+// The declarator whose deduction differs from an earlier one's in its declaration (#1844, CHECK_INPUT_AUTO_TYPE_MISMATCH,
+// CHECK_INPUT_AUTO_DEDUCED_MISMATCH), for the error at `token`, its declaration's keyword; else `token`. Clang deduces
+// each declarator as it parses it and gives its initializers' warnings before that error, which a view that left out the
+// whole declaration would lose (`__auto_type d = c + "b", e = 2;`'s -Wstring-plus-int): it leaves out that declarator
+// alone, and its uses.
+static uint32_t check_driver_deduced_declarator(const CheckInput* input, uint32_t token)
+{
+    uint32_t result = token;
+    for (uint32_t r = 0; r < input->report_count && result == token; r += 1)
+    {
+        const CheckInputReport* report = input->reports + r;
+        const bool deduced = report->message == CHECK_INPUT_AUTO_TYPE_MISMATCH || report->message == CHECK_INPUT_AUTO_DEDUCED_MISMATCH;
+        result = deduced && report->token == token && report->detail < input->token_count ? report->detail : result;
+    }
+    return result;
 }
 
 // What of a rejected unit's error at `token` its view leaves out (check_driver_rejected_common): the nearest part around
@@ -10856,8 +10896,9 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         bool ready = true;
         for (uint32_t e = 0; ready && e < known_count; e += 1)
         {
-            // The body whose tokens hold the error: the last one to begin at or before it.
-            const uint32_t token = known[e];
+            // The body whose tokens hold the error: the last one to begin at or before it. (Two declarators' different
+            // deductions are the later one's, which the view leaves out alone: check_driver_deduced_declarator.)
+            const uint32_t token = check_driver_deduced_declarator(first_input, known[e]);
             uint32_t low = 0;
             uint32_t high = body_count;
             while (low < high)

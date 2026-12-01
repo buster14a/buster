@@ -1238,38 +1238,58 @@ static bool check_input_attribute_constant_error(CheckInputReader* reader, Check
 }
 
 static bool check_input_attribute_type_start(CheckInputReader* reader, uint32_t token);
-static uint32_t check_typo_distance_bits(const uint8_t* pattern, uint32_t pattern_length, const uint8_t* text, uint32_t text_length);
 static CheckOp check_input_binary(uint8_t kind);
+static uint32_t check_typo_attribute_value(CheckInputReader* reader, uint32_t token);
+static bool check_typo_attribute_suggestion(const CheckInputReader* reader, uint32_t token, uint32_t* detail, uint32_t* subject);
 
-// Whether clang's typo correction may correct the undeclared `name` (#1447, check_input_attribute_undeclared), whose error
-// then names the correction and may keep the attribute. Only visible names of the accepted kind and keywords
-// can be candidates. A cast's operand uses clang's type and keyword search (check_typo_place), so a nearby value is no candidate
-// there. Past BUSTER_CHECK_TYPO_LIMIT there are no suggestions. A deferred lane refuses the search so the
-// source-ordered run counts the names and applies the limit.
-static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t token)
+typedef enum CheckAttributeName
+{
+    CHECK_ATTRIBUTE_NAME_ABSENT,
+    CHECK_ATTRIBUTE_NAME_CORRECTED,
+    CHECK_ATTRIBUTE_NAME_UNSURE,
+} CheckAttributeName;
+
+// A value correction preserves the attribute argument's shape and leaves the handler available. A replacement that
+// changes the expression's syntax still requires a parser view. Deferred lanes replay in source order for the budget.
+static CheckAttributeName check_input_attribute_correctable(CheckInputReader* reader, uint32_t token, bool recover, uint32_t* detail, uint32_t* subject)
 {
     const Parser* parser = reader->parser;
+    CheckInput* output = reader->output;
     const uint32_t name = parser->tokens.names[token];
     const InternTable* table = reader->pp != NULL ? reader->pp->table : NULL;
     const uint32_t length = table != NULL ? intern_length(table, name) : 0;
-    const uint8_t* spelling = table != NULL ? intern_bytes(table, name) : NULL;
     const bool searched = table != NULL && length >= 3 && length <= 64;
     check_input_lane_refuse(reader, reader->lane && searched, "an undeclared name in an attribute's argument that typo correction may correct");
-    const bool spent = searched && (reader->lane || reader->attribute_typo_searches >= BUSTER_CHECK_TYPO_LIMIT);
-    reader->attribute_typo_searches += searched && !spent;
-    bool near = table == NULL || length > 64 || (reader->lane && searched);
-    const bool values = token == 0 || parser->tree.roles[token - 1] != PARSE_ROLE_CLOSE_CAST;
-    for (uint32_t other = 1; !near && searched && !spent && other < table->count; other += 1)
+    CheckAttributeName result = table == NULL || length > 64 || (reader->lane && searched) ? CHECK_ATTRIBUTE_NAME_UNSURE : CHECK_ATTRIBUTE_NAME_ABSENT;
+    if (output->declarations != NULL && output->declarations[token] < parser->tokens.count)
     {
-        const uint32_t other_length = intern_length(table, other);
-        const uint32_t difference = other_length > length ? other_length - length : length - other_length;
-        const bool comparable = other != name && difference <= length / 3;
-        const uint32_t handle = comparable ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, other) : 0;
-        const bool candidate = handle != 0 && (reader->bindings.kind[handle - 1] != C_BINDING_TYPEDEF) == values;
-        const bool close = comparable && (candidate || c_name_is_keyword(other, parser->language));
-        near = close && 3 * check_typo_distance_bits(spelling, length, intern_bytes(table, other), other_length) <= length;
+        result = CHECK_ATTRIBUTE_NAME_CORRECTED;
     }
-    return near;
+    else if (searched && !reader->lane)
+    {
+        const uint32_t event = check_typo_attribute_value(reader, token);
+        const uint32_t declaration = event != BUSTER_CHECK_NONE ? reader->bindings.declaration[event] : BUSTER_CHECK_NONE;
+        const bool suggestion = check_typo_attribute_suggestion(reader, token, detail, subject);
+        if (declaration < parser->tokens.count || ((!recover || !suggestion) && (*detail != 0 || *subject != 0)))
+        {
+            result = CHECK_ATTRIBUTE_NAME_UNSURE;
+        }
+        if (recover && declaration < parser->tokens.count && output->declarations != NULL && reader->declared_types != NULL)
+        {
+            const uint32_t before = output->report_count;
+            check_input_report(reader, token, CHECK_INPUT_UNDECLARED_CORRECTED);
+            if (output->report_count > before)
+            {
+                output->reports[before].note_token = declaration;
+                output->declarations[token] = declaration;
+                reader->declared_types[token] = reader->declared_types[declaration];
+                output->resource |= c_bindings_use(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[declaration], token,
+                                                   check_input_use_point(reader, token)) == 0;
+                result = check_input_recover_reports(reader, before) ? CHECK_ATTRIBUTE_NAME_CORRECTED : result;
+            }
+        }
+    }
+    return result;
 }
 
 // Whether an attribute operand sees open records' fields (#1447). A record's braces and the GNU lists immediately after
@@ -1364,6 +1384,9 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                                              uint32_t first, uint32_t end)
 {
     const Parser* parser = reader->parser;
+    const bool correct_value = attribute->kind != CHECK_ATTRIBUTE_MALLOC && attribute->kind != CHECK_ATTRIBUTE_CLEANUP &&
+                               (attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_LIST ||
+                                attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS);
     bool reported = false;
     // By depth past the argument's: the last `(` the reading passed at it, the opener of a `)` it then reaches there.
     const uint64_t mark = reader->scratch->length;
@@ -1468,8 +1491,12 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                            check_input_attribute_record_scope(reader, token);
         if (use && handle == 0 && !field)
         {
-            unsure = check_input_attribute_misplaced(reader, token) || check_input_attribute_correctable(reader, token);
-            if (!unsure)
+            uint32_t detail = 0;
+            uint32_t subject = 0;
+            const CheckAttributeName correction = check_input_attribute_misplaced(reader, token) ? CHECK_ATTRIBUTE_NAME_UNSURE :
+                                                  check_input_attribute_correctable(reader, token, correct_value, &detail, &subject);
+            unsure = correction == CHECK_ATTRIBUTE_NAME_UNSURE;
+            if (correction == CHECK_ATTRIBUTE_NAME_ABSENT)
             {
                 if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
                 {
@@ -1484,6 +1511,8 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                     // The name has no binding. The parser drops this attribute after reading its expression.
                     reader->output->reports[before].attribute = attribute->first;
                     reader->output->reports[before].attribute_name = true;
+                    reader->output->reports[before].detail = detail;
+                    reader->output->reports[before].subject = subject;
                     reported = true;
                 }
             }
@@ -5181,6 +5210,11 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         const CheckInputArgumentsRow* read = valid && (known || !standard) && !custom ? check_input_attribute_gnu_arguments(reader, attribute.name) : NULL;
         const uint32_t identifiers = BUSTER_CHECK_ARGUMENTS_VARIADIC_IDENTIFIER | BUSTER_CHECK_ARGUMENTS_STRICT_IDENTIFIER;
         const bool suppress = check_input_attribute_suppress_name(name);
+        if (known && rule != NULL)
+        {
+            attribute.kind = rule->kind;
+            attribute.schema = rule->schema;
+        }
         // The parser can drop an attribute on an ill-formed expression argument before consulting placement.
         // The declaration handlers also check these operands when they run.
         const bool cleanup_expression = (standard || type_name) && known && rule != NULL && rule->kind == CHECK_ATTRIBUTE_CLEANUP;
@@ -5498,8 +5532,6 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
         }
         else if (valid && rule != 0 && known)
         {
-            attribute.kind = rule->kind;
-            attribute.schema = rule->schema;
             attribute.neon = rule->kind != CHECK_ATTRIBUTE_EXT_VECTOR_TYPE ? 0u :
                              check_input_attribute_equal(name, "neon_vector_type") ? BUSTER_TYPE_FLAG_NEON :
                              check_input_attribute_equal(name, "neon_polyvector_type") ? BUSTER_TYPE_FLAG_NEON_POLY : 0u;

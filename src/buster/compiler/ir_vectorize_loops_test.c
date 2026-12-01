@@ -617,6 +617,7 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
         }
         // These cases postdate the frozen digest from #2924. Check their admission and execution at each width.
         static const IrVectorizeTestFixture minmax[] = {
+            { .name = "equal-exit", .roles = "pkn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS },
             { .name = "fma-f64", .roles = "ppkn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
             { .name = "sitofp-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
             { .name = "uitofp-i32", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },

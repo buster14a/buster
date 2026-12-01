@@ -10006,9 +10006,16 @@ clang's error at the `__auto_type` or `auto` keyword, in its words (#1844):
 in declaration of 'd'", each deduction without the specifiers' qualifiers and
 spelled as its initializer spells it (`'T' (aka 'int')`), once a declaration,
 as clang's comparison of its declarators stops there
-(`CheckInputReader.declaration_deduced_first`). The later declarator is
-invalid, its uses quiet (`check_input_invalid_declare`), and the reader goes
-on past the error. A nullability specifier on `__auto_type` checks the
+(`CheckInputReader.declaration_deduced_first`). Clang's
+`FinalizeDeclaratorGroup` gives it once the whole declaration is parsed, so it
+completes at the declaration's `;`, in the declaration phase, after every
+declarator's initializer warnings (`PP_DIAGNOSTIC_DECLARATION`). The later
+declarator is invalid, its uses quiet (`check_input_invalid_declare`), and
+the reader goes on past the error. A rejected unit's view leaves out that
+declarator alone, not the declaration its keyword starts
+(`check_driver_deduced_declarator`), so the other declarators' initializers
+give their warnings there too; the mismatched declarator's own initializer's
+are lost in a view (#1844). A nullability specifier on `__auto_type` checks the
 deduced base before the declaration applies its own qualifiers. If that base
 isn't a pointer, the diagnostic names its type and points to the specifier.
 A qualifier written next to `*` applies to that pointer level. The reader
@@ -12103,7 +12110,7 @@ arguments against the function. The checker now gives these as clang does.
     identifier" at the attribute; tls_model's other string is its
     "tls_model must be ..." at the argument. In a GNU attribute, an
     identifier argument that starts with no identifier (mode's, format's and
-    format_matches' kind, malloc's, enum_extensibility's, cpu_specific's and
+    format_matches' kind, enum_extensibility's, cpu_specific's and
     cpu_dispatch's) and cleanup's function other than a name or a literal are
     expressions to clang's parser, which no evaluator reads here: a name in
     one that names nothing to clang's lookup, after a sizeof or a cast's type
@@ -12139,12 +12146,8 @@ arguments against the function. The checker now gives these as clang does.
     - a builtin's or a library function's name that no declaration hides,
       which clang refuses uncalled or declares with its own diagnostic:
       `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
-    - an undeclared name that clang's typo correction may correct, such
-      as `mode(sizeof countr)` with a visible `counter`, or
-      `mode(sizeof sizeog)`. Ordinary values are not typo candidates
-      after a cast. The reader reports plain undeclared names after the
-      50-search limit. With `--deferred-bodies`, a body whose argument
-      needs a search is read in source order to preserve that limit.
+    - a correction to a library builtin that needs a declaration, or a
+      misspelled type name that prevents the expression from being parsed.
     - a later argument of the declaration's attributes after one it gave up
       on, whose error clang gives first, or after one that starts with an
       identifier but is more, whose "expected ')'" skips clang's list:
@@ -12154,9 +12157,7 @@ arguments against the function. The checker now gives these as clang does.
       A grouped pointer followed by flat array bounds can prove a type
       name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a nested C23 list that needs its own full type-attribute or argument
-      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`;
-    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
-      Clang numbers its scratch space's lines from its earlier spellings.
+      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`.
 
     Supported declaration-attribute lists within an operand's type specifiers
     use the usual type-placement diagnostic before parsing the outer operand.
@@ -12173,9 +12174,16 @@ arguments against the function. The checker now gives these as clang does.
     the attribute handler.
     The deallocator and argument-index operands of `malloc` are ordinary
     expressions. They can fail lookup even when they start with an identifier.
-    Clang's deallocator-signature warning and type rejection remain open.
     A GNU declaration attribute on a type name reads these operands
     before it issues the type-placement warning.
+
+    The attribute reader shares the ordered typo budget. In expression
+    operands of identifier arguments, a correction to a visible value
+    retains its declaration note and lets the handler run. A keyword or
+    type suggestion diagnoses the name and drops the item. After a cast,
+    ordinary values are outside the search. After 50 searches the reader
+    reports plain undeclared names. Deferred bodies with a name to search
+    replay in source order.
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of

@@ -42,6 +42,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,6 +53,7 @@
 #define BUSTER_FRONT_TEXT_PAD 256u              // zero bytes after every text, and the gap before the next
 #define BUSTER_FRONT_HUGE (UINT64_C(1) << 21)   // a huge page
 #define BUSTER_FRONT_SPAN_BYTES (UINT64_C(1) << 30) // the front's span: the main file, then the heap (offsets fit 32 bits)
+#define BUSTER_FRONT_MAPPED_BYTES (UINT64_C(1) << 16) // an included file this large is mapped, not read
 #define BUSTER_FRONT_FILE_DEPTH 200u            // nested includes (clang's limit)
 #define BUSTER_FRONT_CONDITIONALS 256u          // nested conditionals
 #define BUSTER_FRONT_SKIP_DEPTH 64u             // nested conditionals inside a skipped group
@@ -355,7 +358,7 @@ struct TapeFront
     // The span: the main file's mapping at `text + main_offset`, then the heap.
     uint8_t* text;
     uint64_t heap_used;        // from text
-    uint64_t heap_limit;
+    uint64_t heap_limit;       // the mapped files' floor: they are placed from the span's top down
     uint32_t main_offset;
 
     // Classification tables (front_tables).
@@ -464,6 +467,11 @@ struct TapeFront
     uint32_t directory_lengths[BUSTER_FRONT_DIRECTORIES];
     int directory_fds[BUSTER_FRONT_DIRECTORIES]; // -2: not opened yet; -1: can't be
     uint8_t directory_system[BUSTER_FRONT_DIRECTORIES];
+    // A directory's names once it has been listed (front_directory_list): their hashes, an open-addressing set.
+    const uint64_t* directory_names[BUSTER_FRONT_DIRECTORIES];
+    uint32_t directory_name_masks[BUSTER_FRONT_DIRECTORIES];
+    uint8_t directory_listed[BUSTER_FRONT_DIRECTORIES]; // BUSTER_FRONT_LISTING_*
+    uint8_t directory_misses[BUSTER_FRONT_DIRECTORIES];
     uint32_t directory_count;
     uint32_t angled_first;
     bool any_once;             // some file has #pragma once: a new file is identified by its device and inode
@@ -5998,7 +6006,7 @@ static uint32_t front_info_add(TapeFront* F, const uint8_t* path, uint32_t lengt
 }
 
 // A file's bytes read into the heap behind its text's padding: the descriptor is closed. False when it can't be read.
-static bool front_file_load(TapeFront* F, int fd, uint32_t info_index)
+static bool front_file_read(TapeFront* F, int fd, uint32_t info_index)
 {
     bool ok = false;
     const uint64_t start = (F->heap_used + 63u) & ~UINT64_C(63);
@@ -6039,6 +6047,53 @@ static bool front_file_load(TapeFront* F, int fd, uint32_t info_index)
     return ok;
 }
 
+// A large file mapped at the span's top, below the files mapped before it, instead of read into the heap: a read
+// copies every byte, onto heap pages the kernel zeroed first. Its page before and the bytes after it to the next page
+// past its padding are the span's, never written: zero. False with nothing changed when it can't be: the file is read.
+static bool front_file_map(TapeFront* F, int fd, uint32_t info_index)
+{
+    struct stat status;
+    bool ok = fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= (off_t)BUSTER_FRONT_MAPPED_BYTES && status.st_size < (off_t)(UINT64_C(1) << 31);
+    const uint64_t length = ok ? (uint64_t)status.st_size : 0;
+    const uint64_t reserve = ((length + BUSTER_FRONT_TEXT_PAD + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u)) + BUSTER_TAPE_PAGE;
+    // (The heap keeps a huge page's room below the mapped files.)
+    ok = ok && F->heap_limit >= F->heap_used + reserve + BUSTER_FRONT_HUGE;
+    if (ok)
+    {
+        const uint64_t at = F->heap_limit - reserve + BUSTER_TAPE_PAGE;
+        ok = mmap(F->text + at, length, PROT_READ, MAP_PRIVATE | MAP_FIXED | MAP_POPULATE, fd, 0) != MAP_FAILED;
+        if (ok)
+        {
+            F->heap_limit = at - BUSTER_TAPE_PAGE;
+            F->infos[info_index].text = (uint32_t)at;
+            F->infos[info_index].text_length = (uint32_t)length;
+            F->infos[info_index].loaded = 1;
+        }
+        else
+        {
+            // MAP_FIXED may have taken the span's pages there: nothing above the floor is used again.
+            F->heap_limit = at - BUSTER_TAPE_PAGE;
+        }
+    }
+    return ok;
+}
+
+// A file's bytes read into the heap behind its text's padding, or mapped where it is large: the descriptor is closed.
+// False when it can't be read.
+static bool front_file_load(TapeFront* F, int fd, uint32_t info_index)
+{
+    bool ok = front_file_map(F, fd, info_index);
+    if (ok)
+    {
+        (void)close(fd);
+    }
+    else
+    {
+        ok = front_file_read(F, fd, info_index);
+    }
+    return ok;
+}
+
 static int front_directory_fd(TapeFront* F, uint32_t directory)
 {
     if (F->directory_fds[directory] == -2)
@@ -6046,6 +6101,187 @@ static int front_directory_fd(TapeFront* F, uint32_t directory)
         F->directory_fds[directory] = open(F->directories[directory], O_PATH | O_DIRECTORY | O_CLOEXEC);
     }
     return F->directory_fds[directory];
+}
+
+static uint64_t front_include_hash(const uint8_t* name, uint32_t length, uint32_t context);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A search directory's names.
+//
+// An #include's search asks each directory before the one that has the file, and each question is an open that fails:
+// 1,950 of the 2,400 opens a unit of the RAD Debugger makes, a fifth of its time in the kernel (#3743). A directory
+// that has missed twice is listed once, and from then on a name whose first component it doesn't list is not asked for
+// there: no path is made for it, no known file looked for, no open made.
+//
+// The list stands for the lookups only where a lookup finds exactly the names a listing gives: on the file systems
+// named below (not a network's, FUSE's or an automounter's, whose lookups make their own answers), in a directory
+// whose lookups don't fold case (one probe of a listed name with a letter's case turned says), and for a component
+// of plain ASCII that isn't `.` or `..`. Everywhere else each question goes to the kernel as before. A file that
+// appears in a listed directory while the unit compiles is not found there. A directory whose size (st_size: twice its
+// names' bytes on btrfs, twenty bytes a name on tmpfs, its blocks on ext4 and XFS) says more names than a list keeps
+// isn't read at all.
+
+#define BUSTER_FRONT_LISTING_NONE 0u     // not listed yet
+#define BUSTER_FRONT_LISTING_NAMES 1u    // directory_names holds its names
+#define BUSTER_FRONT_LISTING_ASKED 2u    // its names can't stand for its lookups: every question is asked
+#define BUSTER_FRONT_LISTED_NAMES 4096u  // a directory of more names isn't listed
+#define BUSTER_FRONT_LISTED_BYTES 65536u // nor one larger than this
+#define BUSTER_FRONT_LISTING_MISSES 2u   // the misses a directory is listed at
+
+// A test's: the questions the last unit's lists answered. (The unit with debug information has no tests of its own
+// to read it.)
+#if !BUSTER_TAPE_DWARF
+static uint32_t tape_front_listing_skips;
+#endif
+
+// ext2, ext3 and ext4, btrfs, XFS, tmpfs and overlayfs.
+static bool front_listing_trusted(uint64_t type)
+{
+    return type == 0xef53u || type == 0x9123683eu || type == 0x58465342u || type == 0x01021994u || type == 0x794c7630u;
+}
+
+static __attribute__((noinline, cold)) void front_directory_list(TapeFront* F, uint32_t directory)
+{
+    uint8_t listed = BUSTER_FRONT_LISTING_ASKED;
+    const int fd = open(F->directories[directory], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    struct statfs status;
+    struct stat size;
+    if (fd >= 0 && fstatfs(fd, &status) == 0 && front_listing_trusted((uint64_t)status.f_type) && fstat(fd, &size) == 0 && size.st_size >= 0 &&
+        (uint64_t)size.st_size <= BUSTER_FRONT_LISTED_BYTES)
+    {
+        uint64_t hashes[BUSTER_FRONT_LISTED_NAMES];
+        // (Zero before the kernel writes it: a system call made by its number writes where MemorySanitizer can't see.)
+        _Alignas(8) uint8_t records[8192] = { 0 };
+        uint8_t turned[256];
+        uint32_t turned_length = 0;
+        uint32_t count = 0;
+        bool ok = true;
+        bool more = true;
+        while (ok && more)
+        {
+            const long got = syscall(SYS_getdents64, fd, records, sizeof(records));
+            ok = got >= 0;
+            more = got > 0;
+            long at = 0;
+            while (ok && at < got)
+            {
+                // A linux_dirent64: the inode and the next record's offset (8 bytes each), this record's length (2), the
+                // entry's type (1), then its name, which a zero ends.
+                uint16_t record = 0;
+                memcpy(&record, records + at + 16, 2);
+                ok = count < BUSTER_FRONT_LISTED_NAMES && record > 19u && at + record <= got;
+                if (ok)
+                {
+                    const uint8_t* const name = records + at + 19;
+                    const uint32_t length = (uint32_t)strnlen((const char*)name, record - 19u);
+                    hashes[count] = front_include_hash(name, length, 0);
+                    count += 1;
+                    // The first name with a letter, the letter's case turned: the probe below asks for it.
+                    for (uint32_t i = 0; turned_length == 0 && i < length && length < sizeof(turned); i += 1)
+                    {
+                        if ((uint8_t)((name[i] | 0x20u) - 'a') < 26u)
+                        {
+                            memcpy(turned, name, length);
+                            turned[length] = 0;
+                            turned[i] ^= 0x20u;
+                            turned_length = length;
+                        }
+                    }
+                    at += record;
+                }
+            }
+        }
+        uint32_t capacity = 16;
+        while (capacity < count * 2u)
+        {
+            capacity *= 2;
+        }
+        uint64_t* const names = ok ? (uint64_t*)front_heap(F, (uint64_t)capacity * 8u, 64) : NULL;
+        if (names != NULL)
+        {
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                uint32_t at = (uint32_t)hashes[i] & (capacity - 1u);
+                while (names[at] != 0 && names[at] != hashes[i])
+                {
+                    at = (at + 1u) & (capacity - 1u);
+                }
+                names[at] = hashes[i];
+            }
+            F->directory_names[directory] = names;
+            F->directory_name_masks[directory] = capacity - 1u;
+            // A name the list doesn't have that a lookup finds all the same: the directory's lookups fold case (or
+            // the name came since), and its list says nothing of them. A turned name the list has says nothing either.
+            bool exact = true;
+            if (turned_length != 0)
+            {
+                const uint64_t hash = front_include_hash(turned, turned_length, 0);
+                uint32_t at = (uint32_t)hash & (capacity - 1u);
+                while (names[at] != 0 && names[at] != hash)
+                {
+                    at = (at + 1u) & (capacity - 1u);
+                }
+                struct stat found;
+                exact = names[at] == 0 && fstatat(fd, (const char*)turned, &found, AT_SYMLINK_NOFOLLOW) != 0;
+            }
+            listed = exact ? BUSTER_FRONT_LISTING_NAMES : BUSTER_FRONT_LISTING_ASKED;
+        }
+    }
+    if (fd >= 0)
+    {
+        (void)close(fd);
+    }
+    F->directory_listed[directory] = listed;
+}
+
+// The hash a list keeps for the first component of the name an include gives, made once a search: 0 where no list may
+// answer for it (no component, `.`, `..`, a byte past ASCII).
+static uint64_t front_component_hash(const uint8_t* name, uint32_t length)
+{
+    uint32_t component = 0;
+    uint32_t bits = 0;
+    while (component < length && name[component] != '/')
+    {
+        bits |= name[component];
+        component += 1;
+    }
+    const bool dots = name[0] == '.' && (component == 1 || (component == 2 && name[1] == '.'));
+    return component != 0 && !dots && bits < 0x80u ? front_include_hash(name, component, 0) : 0u;
+}
+
+// Whether a search directory certainly has no file of the name whose component's hash is `component`: it is listed,
+// and the component is none of its names.
+static inline bool front_directory_lacks(const TapeFront* F, uint32_t directory, uint64_t component)
+{
+    bool lacks = false;
+    if (component != 0)
+    {
+        const uint64_t* const names = F->directory_names[directory];
+        const uint32_t mask = F->directory_name_masks[directory];
+        uint32_t at = (uint32_t)component & mask;
+        while (names[at] != 0 && names[at] != component)
+        {
+            at = (at + 1u) & mask;
+        }
+        lacks = names[at] == 0;
+#if !BUSTER_TAPE_DWARF
+        tape_front_listing_skips += lacks ? 1u : 0u;
+#endif
+    }
+    return lacks;
+}
+
+// A search directory was asked for a file it doesn't have: at its second miss it is listed.
+static inline void front_directory_missed(TapeFront* F, uint32_t directory)
+{
+    if (F->directory_listed[directory] == BUSTER_FRONT_LISTING_NONE)
+    {
+        F->directory_misses[directory] += 1;
+        if (F->directory_misses[directory] >= BUSTER_FRONT_LISTING_MISSES)
+        {
+            front_directory_list(F, directory);
+        }
+    }
 }
 
 // Whether a text has a trigraph: `??` and one of nine characters. Sixty-four bytes at a step; the text's padding makes
@@ -6202,10 +6438,20 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                 searching = found == UINT32_MAX;
             }
         }
+        // The name's component as the lists hash it, once a search needs it.
+        uint64_t component = 0;
+        bool hashed = false;
         for (uint32_t d = first_directory; searching && !F->bailed && d < F->directory_count; d += 1)
         {
             const uint32_t directory_length = F->directory_lengths[d];
-            if (directory_length + 1u + length < BUSTER_FRONT_NAME_BYTES)
+            bool lacks = false;
+            if (F->directory_listed[d] == BUSTER_FRONT_LISTING_NAMES)
+            {
+                component = hashed ? component : front_component_hash(name, length);
+                hashed = true;
+                lacks = front_directory_lacks(F, d, component);
+            }
+            if (!lacks && directory_length + 1u + length < BUSTER_FRONT_NAME_BYTES)
             {
                 memcpy(path, F->directories[d], directory_length);
                 path[directory_length] = '/';
@@ -6219,6 +6465,10 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
                     if (*fd >= 0)
                     {
                         found = front_info_add(F, path, directory_length + 1u + length, d, directory_length + 1u, F->directory_system[d] != 0);
+                    }
+                    else if (base >= 0)
+                    {
+                        front_directory_missed(F, d);
                     }
                 }
                 searching = found == UINT32_MAX;
@@ -6264,7 +6514,10 @@ static uint32_t front_include_find(TapeFront* F, const uint8_t* name, uint32_t l
     return found;
 }
 
-// __has_include's answer.
+// __has_include's answer. A file found now is not read: the question is whether it is there, and xxhash.h's, of an
+// arm_neon.h of 3.2 MB, brought the whole of it into every unit of the RAD Debugger (#3743). The include that may
+// follow opens it again by its path. What isn't a regular file (a directory opens too) leaves the path, as its read
+// did.
 static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t length, bool angled, bool next)
 {
     int fd = -1;
@@ -6272,8 +6525,9 @@ static bool front_include_exists(TapeFront* F, const uint8_t* name, uint32_t len
     bool exists = found != UINT32_MAX;
     if (fd >= 0)
     {
-        // Found now: its bytes are read while the descriptor is open, for the include that is likely to follow.
-        exists = front_file_load(F, fd, found);
+        struct stat status;
+        exists = fstat(fd, &status) == 0 && S_ISREG(status.st_mode);
+        (void)close(fd);
         if (!exists)
         {
             front_bail(F, "a file __has_include found can't be read");
@@ -7523,6 +7777,9 @@ static void tape_front_window(Tape* tape, uint32_t window_tokens, uint32_t segme
 static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* request)
 {
     memset(tape, 0, sizeof(*tape));
+#if !BUSTER_TAPE_DWARF
+    tape_front_listing_skips = 0;
+#endif
     tape->arena = arena;
     bool ok = request != NULL && request->input_path != NULL;
     if (ok && request->dependencies != NULL)

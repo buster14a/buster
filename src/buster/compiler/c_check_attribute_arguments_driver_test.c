@@ -1750,6 +1750,13 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int counter; void f(void) __attribute__((cpu_dispatch(ivybridge, (int)countr, (int)y)));\n",
         "int counter; void f(void) __attribute__((cpu_dispatch((int)countr), cpu_specific((int)y)));\n",
         "int counter; int v __attribute__((mode(sizeof counter)));\n",
+        "int counter; int v __attribute__((mode(sizeof countr))); int w = missing;\n",
+        "int counter; [[gnu::mode(sizeof conuter)]] int v;\n",
+        "int counter; int v __attribute__((mode(sizeof countr + missing)));\n",
+        "int center, banter; int v __attribute__((mode(sizeof canter)));\n",
+        "int v __attribute__((mode(sizeof sizeog)));\n",
+        "typedef int CountType; int v __attribute__((mode(sizeof(CountTyp))));\n",
+        "int counter; void f(void) { int counter = 0; int v __attribute__((mode(sizeof countr))); (void)v; }\n",
         "void g(void) { int counter = 0; (void)counter; } int v __attribute__((mode(sizeof countr)));\n",
         "/* attribute typo limit */\n"
         "int counter;\n"

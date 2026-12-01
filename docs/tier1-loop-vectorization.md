@@ -62,8 +62,11 @@ that leads back to the header through a chain of blocks, optionally containing
 a min/max reduction diamond. The induction is an `i32` or
 `i64` phi from an invariant start, `+ 1` on the back edge; the exit test is
 `iv < n` or `iv + k < n` (unsigned or signed, either operand order and either
-branch sense) against an invariant `n`. Every other header phi must be an
-integer reduction: one wrapping `add`, `mul`, `and`, `or` or `xor` of the phi
+branch sense) against an invariant `n`. A plain `iv != n` also qualifies. With a
+unit step, the unsigned trip guard proves that a vectorized induction reaches
+`n` before wrapping. When the bound is below the start, the original loop
+executes through wraparound until the values are equal. Every other header
+phi must be an integer reduction: one wrapping `add`, `mul`, `and`, `or` or `xor` of the phi
 and another value at `i32` or `i64`, or a signed or unsigned `i32` min/max.
 A count, `c += (x < y)` at either width (the comparison's `zext` from `i1`, then any extensions of that 0 or 1), is a
 reduction too (#2808, "Counts, strided loads and 32-bit indices" below).

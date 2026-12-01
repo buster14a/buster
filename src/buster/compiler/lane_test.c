@@ -2039,6 +2039,58 @@ static bool lane_test_arenas(void)
     arena_release(&wide);
     arena_pool_release(&pool);
 
+    // A compile's arenas where the host gives every mapping huge pages (arena_pages_unadvised, #1213): no MADV_HUGEPAGE,
+    // and huge pages still where an advised arena has them. An arena with 8 MB of base pages and huge pages past them
+    // isn't mapped MAP_STACK, whose VM_NOHUGEPAGE only that advice lifts: its base pages are advised `nh` by a call of
+    // their own, and its huge pages aren't. An arena of tables advises its base pages around its tables' huge pages,
+    // which no advice covers (the region's lower half, MAP_NORESERVE, has none), whether the region's upper half was
+    // advised (as this test's process, a test's, did as it started) or not (a compile's). No pool: these arenas'
+    // advice isn't an advised process's.
+    {
+        ArenaPool* const unadvised_pool = arena_pool;
+        arena_pool = 0;
+        const bool was_unadvised = arena_pages_unadvised;
+        arena_pages_unadvised = true;
+        const uint64_t unadvised_small = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
+        Arena unadvised = arena_reserve_small(BUSTER_LANE_TEST_LARGE_ARENA, unadvised_small);
+        const bool unadvised_pushed = unadvised.base != 0 && arena_push(&unadvised, unadvised_small + 1, 1) == unadvised.base;
+        lane_test_expect(&tally, unadvised_pushed, "an unadvised arena with 8 MB of base pages couldn't be pushed past them");
+        if (unadvised_pushed)
+        {
+            const bool head = lane_test_vm_flag((uintptr_t)unadvised.base, "nh", &found) && found &&
+                              lane_test_vm_flag((uintptr_t)unadvised.base + unadvised_small - 1, "nh", &found) && found;
+            const bool head_capable = lane_test_huge_capable((uintptr_t)unadvised.base + unadvised_small / 2, &found) || !found;
+            const bool tail_refused = lane_test_vm_flag((uintptr_t)unadvised.base + unadvised_small, "nh", &found) || !found;
+            lane_test_expect(&tally, head && !head_capable && !tail_refused && unadvised.huge,
+                             "an unadvised arena's base pages may take huge pages, or its huge pages may not");
+        }
+        arena_release(&unadvised);
+        ArenaTable unadvised_tables[] = {
+            { .bytes = 3 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = BUSTER_ARENA_HUGE_PAGE_BYTES / 2 },
+            { .bytes = 64, .small = BUSTER_ARENA_SMALL_BYTES },
+            { .bytes = 3 * BUSTER_ARENA_HUGE_PAGE_BYTES, .small = 2 * BUSTER_ARENA_HUGE_PAGE_BYTES },
+        };
+        Arena unadvised_arena = arena_reserve_tables(unadvised_tables, BUSTER_ARRAY_LENGTH(unadvised_tables));
+        lane_test_expect(&tally, unadvised_arena.base != 0, "an unadvised arena of tables couldn't be reserved");
+        if (unadvised_arena.base != 0)
+        {
+            const uintptr_t first = (uintptr_t)unadvised_tables[0].base;
+            const uintptr_t last = (uintptr_t)unadvised_tables[2].base;
+            const bool first_head = lane_test_vm_flag(first, "nh", &found) && found;
+            const bool first_tail = lane_test_huge_capable(first + BUSTER_ARENA_HUGE_PAGE_BYTES / 2, &found) && found &&
+                                    !lane_test_vm_flag(first + unadvised_tables[0].bytes - 1, "hg", &found) && found;
+            const bool middle = !lane_test_huge_capable((uintptr_t)unadvised_tables[1].base, &found) && found;
+            const bool last_head = lane_test_vm_flag(last, "nh", &found) && found && lane_test_vm_flag(last + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES - 1, "nh", &found) && found;
+            const bool last_tail = lane_test_huge_capable(last + 2 * BUSTER_ARENA_HUGE_PAGE_BYTES, &found) && found &&
+                                   !lane_test_vm_flag(last + unadvised_tables[2].bytes - 1, "hg", &found) && found;
+            lane_test_expect(&tally, first_head && first_tail && middle && last_head && last_tail,
+                             "an unadvised arena of tables' pages aren't an advised one's, or are advised huge");
+        }
+        arena_release(&unadvised_arena);
+        arena_pages_unadvised = was_unadvised;
+        arena_pool = unadvised_pool;
+    }
+
     // An arena of tables (arena_reserve_tables, #1128): each table zero, writable, on a page and apart from the others, in
     // the pages an arena of its own would have: base pages alone for a small table, advised against huge pages; base pages
     // to a huge-page boundary then huge pages for a larger one, with 2 MB or more of base pages advised against them. In a
@@ -2423,6 +2475,7 @@ static bool lane_test_arenas(void)
             { &arena_medium_splits, sizeof(arena_medium_splits) },
             { &arena_executable_huge_pages, sizeof(arena_executable_huge_pages) },
             { &arena_stack_base_pages, sizeof(arena_stack_base_pages) },
+            { &arena_pages_unadvised, sizeof(arena_pages_unadvised) },
             { &arena_warm, sizeof(arena_warm) },
             { &arena_limits, sizeof(arena_limits) },
             { &arena_regions, sizeof(arena_regions) },
