@@ -881,6 +881,7 @@ struct ParseDiagnostic
     // A parameter's missing or unknown type. A diagnostic-only view may recover it as int after proving the whole
     // enclosing declaration structurally complete, while preserving the original tokens and error.
     bool parameter_type;
+    bool attribute_operand_type;
     // An attributed block declaration with no type. `argument` is its complete leading attribute prefix; a private
     // view uses int to retain its expression checks. C23 keeps an invalid binding, and the original error rejects it.
     bool declaration_type;
@@ -2988,6 +2989,7 @@ typedef enum ParseRecoveredType
 {
     PARSE_RECOVERED_TYPE_NONE,
     PARSE_RECOVERED_TYPE_UNKNOWN,
+    PARSE_RECOVERED_TYPE_ATTRIBUTE_OPERAND,
     // A missing type after attributes: implicit int before C23, an invalid declaration's placeholder in C23.
     PARSE_RECOVERED_TYPE_IMPLICIT_INT,
 } ParseRecoveredType;

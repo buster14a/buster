@@ -57,6 +57,7 @@ fixits-conditions-carets-again	fixits-conditions.c	-	-fsyntax-only -Wparentheses
 fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
 fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
 fixits-typos	fixits-typos.c	-	-fsyntax-only	typo replacements belong to the correct primary or declaration note
+fixits-qualified-attribute-type	fixits-qualified-attribute-type.c	-	-std=gnu23 -fsyntax-only	unknown qualified attribute types preserve the spelling fix, note, and declaration recovery
 fixits-semicolon	fixits-semicolon.c	-	-fsyntax-only	parser insertions and extraneous-token removal
 fixits-sizeof	fixits-sizeof.c	-	-std=gnu17 -fsyntax-only	missing type parentheses retain the complete declarator boundary
 fixits-multiline	fixits-multiline.c	-	-fsyntax-only -Wparentheses-equality	fix-it endpoints on different lines widen the snippet
