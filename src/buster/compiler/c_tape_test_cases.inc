@@ -3202,6 +3202,92 @@
           "}\n",
     },
     {
+        .name = "enums' own types, compatible with their integer types (pointers, _Generic) and named again by typedefs",
+        .argument = 5,
+        .expected = INT64_C(411114),
+        .source =
+          "enum Mode { MODE_A, MODE_B = 4 };\n"
+          "typedef enum Mode Mode;\n"
+          "typedef enum Mode Mode;\n"
+          "enum Sign { SIGN_LOW = -1, SIGN_HIGH = 1 };\n"
+          "static unsigned take(unsigned* p)\n"
+          "{\n"
+          "    return *p;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Mode m = (x & 1) ? MODE_B : MODE_A;\n"
+          "    enum Mode* pm = &m;\n"
+          "    unsigned* pu = pm;\n"
+          "    enum Sign s = x > 3 ? SIGN_HIGH : SIGN_LOW;\n"
+          "    int* ps = &s;\n"
+          "    long g = _Generic(m, unsigned: 10, default: 20) + _Generic(MODE_B, int: 100, default: 200) + _Generic(s, int: 1000, default: 2000);\n"
+          "    return take(pu) + g + *ps * 10000 + (long)sizeof(Mode) * 100000;\n"
+          "}\n",
+    },
+    {
+        .name = "enums the full pipeline is silent on: one enum's comparisons, whole switches, enums' bit-fields read, stored and switched on, an int cast's switch",
+        .argument = 5,
+        .expected = INT64_C(1214704391),
+        .source =
+          "enum Kind { KIND_A, KIND_B, KIND_C = 7 };\n"
+          "enum Sign { SIGN_NEG = -1, SIGN_POS = 1 };\n"
+          "typedef enum { SHAPE_ROUND, SHAPE_SQUARE } Shape;\n"
+          "enum { LOOSE_ONE = 1, LOOSE_TWO };\n"
+          "struct Item { enum Kind kind : 4; enum Sign sign : 2; Shape shape : 1; unsigned rest : 25; };\n"
+          "static long weigh(enum Kind k)\n"
+          "{\n"
+          "    switch (k)\n"
+          "    {\n"
+          "        case KIND_A: return 1;\n"
+          "        case KIND_B: return 20;\n"
+          "        case KIND_C: return 300;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n"
+          "static Shape flip(Shape s)\n"
+          "{\n"
+          "    return s == SHAPE_ROUND ? SHAPE_SQUARE : SHAPE_ROUND;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Item items[3] = { { KIND_A, SIGN_NEG, SHAPE_ROUND, 5 }, { KIND_B, SIGN_POS, SHAPE_SQUARE, 6 }, { KIND_C, SIGN_NEG, SHAPE_SQUARE, 7 } };\n"
+          "    long r = 0;\n"
+          "    for (int i = 0; i < 3; i += 1)\n"
+          "    {\n"
+          "        struct Item* it = &items[(i + x) % 3];\n"
+          "        r += weigh(it->kind) * (i + 1);\n"
+          "        if (it->kind == KIND_C && it->sign == SIGN_NEG)\n"
+          "        {\n"
+          "            r += 4000;\n"
+          "        }\n"
+          "        switch (it->sign)\n"
+          "        {\n"
+          "            case SIGN_NEG: r += 50000; break;\n"
+          "            case SIGN_POS: r += 600000; break;\n"
+          "        }\n"
+          "        it->shape = flip(it->shape);\n"
+          "        r += it->shape == SHAPE_ROUND ? 7000000 : 0;\n"
+          "        it->kind = x > 3 ? KIND_B : KIND_A;\n"
+          "        r += (long)it->kind * 3 + it->rest;\n"
+          "    }\n"
+          "    int loose = (int)x == LOOSE_TWO ? LOOSE_ONE : LOOSE_TWO;\n"
+          "    enum Kind k = (enum Kind)loose;\n"
+          "    switch ((int)k)\n"
+          "    {\n"
+          "        case 5: r += 100000000; break;\n"
+          "        default: r += 200000000; break;\n"
+          "    }\n"
+          "    Shape s = x & 1 ? SHAPE_SQUARE : SHAPE_ROUND;\n"
+          "    switch (s)\n"
+          "    {\n"
+          "        case SHAPE_ROUND: r += 1; break;\n"
+          "        default: r += 2; break;\n"
+          "    }\n"
+          "    return r + (k == KIND_B) * 10 + (s != SHAPE_ROUND) * 1000000000L;\n"
+          "}\n",
+    },
+    {
         // Names the identifier table must tell apart where its hash once didn't: forty enumerators of 19 bytes with the
         // same first 16 bytes (one home slot before the hash took bytes 16 to 31 too, #3743), and pairs of 32 to 100
         // bytes, each the same but for its last two bytes: within the 32 the hash takes and past them, within the 80

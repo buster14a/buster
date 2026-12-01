@@ -541,9 +541,10 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
             {
                 compatible = tape_cc_types_compatible(cc, x, y) || cc->transparent_count != 0;
             }
-            else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
+            else if ((tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR) || (tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC))
             {
-                // (One type under two typedefs' handles: tape_cc_types_compatible says which vectors are.)
+                // (One type under two typedefs' handles, and an enum and its integer type: tape_cc_types_compatible
+                // says which vectors and which integers are.)
                 compatible = tape_cc_types_compatible(cc, x, y);
             }
         }
@@ -578,6 +579,11 @@ static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
 // that keeps its pointee's const. A pointer to the same type, an integer made a pointer (the conversion table's) and a
 // `void *` either way are common and fine: those tests, cheapest first, keep them from the call (#3820).
 #define BUSTER_TAPE_VOID_POINTER (BUSTER_TAPE_T_VOID + 1u)
+// Whether a value of type `from` made an object of an enum's type `to` may be another enum's (#3820): only types that
+// differ, a test POINTERS_DIFFER already makes; then the enum's handle (an `else` of POINTERS_DIFFER's, whose `to` is a
+// pointer's). The value's enum is looked at in tape_cc_enum_conversion, a bit-field's too.
+#define BUSTER_TAPE_ENUMS_DIFFER(from, to) (__builtin_expect((from) != (to), 0) && __builtin_expect((to) >= BUSTER_TAPE_ENUM_HANDLE, 0))
+
 #define BUSTER_TAPE_POINTERS_DIFFER(from, to, cls) \
     (__builtin_expect((from) != (to), 0) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
      !(((from) | BUSTER_TAPE_TYPE_CONST) == (to) && ((to) & BUSTER_TAPE_TYPE_DEPTH) == 1u) && \
@@ -1322,6 +1328,11 @@ static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeVa
     v->index = 0;
     v->flags = 0;
     v->type = width < 32u || (width == 32u && is_signed) ? BUSTER_TAPE_T_INT : (width == 32u ? BUSTER_TAPE_T_UINT : type->inner);
+    // (An enum's field: its value is the enum's to clang's warnings, #3820.)
+    if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    {
+        v->type = tape_cc_enum_view(cc, (uint32_t)(type - cc->types), v->type);
+    }
 }
 
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
@@ -1375,6 +1386,11 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
         v->index = 0;
         v->flags = 0;
         v->type = width < 32u || is_signed ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT;
+        // (An enum's field: its value is the enum's to clang's warnings, #3820.)
+        if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+        {
+            v->type = tape_cc_enum_view(cc, (uint32_t)(type - cc->types), v->type);
+        }
     }
 }
 
@@ -1463,6 +1479,11 @@ static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* val
     const uint32_t offset = type->bit_offset;
     const uint32_t width = type->bit_width;
     const uint32_t mask = width >= 32u ? 0xffffffffu : (1u << width) - 1u;
+    // A store to an enum's field is a conversion to the enum (#3820).
+    if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    {
+        tape_cc_enum_conversion(cc, value->type, type->inner);
+    }
     if (unit == 8u)
     {
         tape_cc_bitfield_store64(cc, target, value, value_class);
@@ -3043,12 +3064,21 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             {
                 tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
             }
+            if (__builtin_expect(compare && ((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0))
+            {
+                tape_cc_enum_compare(cc, a->type, b->type);
+            }
             const TapeConst r = tape_const_binary(token, x, y);
             a->imm = r.value;
             a->type = compare ? BUSTER_TAPE_T_INT : tape_class_types[cls];
         }
         else if (compare)
         {
+            // Two enums' values compared: one test of both handles' top bits (#3820).
+            if (__builtin_expect(((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0))
+            {
+                tape_cc_enum_compare(cc, a->type, b->type);
+            }
             // The constant, if there is one, on the right.
             if (a->kind == TAPE_VALUE_IMM)
             {

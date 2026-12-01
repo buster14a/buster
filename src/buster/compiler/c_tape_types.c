@@ -195,7 +195,8 @@ static inline bool tape_cc_is_pointer(uint32_t type)
 static uint32_t tape_cc_type_new(TapeCC* cc, TapeType record, uint32_t cls)
 {
     uint32_t type = BUSTER_TAPE_T_UNSUPPORTED;
-    if (cc->type_count < cc->type_capacity)
+    // (Below the enums' entries, BUSTER_TAPE_ENUM_FIRST up: one compare with a constant, as the table's size was.)
+    if (cc->type_count < BUSTER_TAPE_ENUM_FIRST)
     {
         const uint32_t base = cc->type_count;
         cc->types[base] = record;
@@ -208,6 +209,182 @@ static uint32_t tape_cc_type_new(TapeCC* cc, TapeType record, uint32_t cls)
         tape_cc_bail(cc, "the type table is full");
     }
     return type;
+}
+
+// An enum's entry (BUSTER_TAPE_ENUM_FIRST up): a copy of the integer type `base` (an enum's type, or its enumerators'
+// int), of the enum `identity` (0: this entry is the enumerators', its own identity).
+static __attribute__((noinline, cold)) uint32_t tape_cc_enum_type_new(TapeCC* cc, uint32_t base, uint32_t identity)
+{
+    uint32_t type = base;
+    if (cc->enum_type_count < BUSTER_TAPE_ENUM_TYPES)
+    {
+        const uint32_t index = BUSTER_TAPE_ENUM_FIRST + cc->enum_type_count;
+        TapeType entry = cc->types[base >> BUSTER_TAPE_TYPE_SHIFT];
+        entry.inner = base & ~BUSTER_TAPE_TYPE_CONST;
+        entry.count = identity != 0 ? identity : index;
+        cc->types[index] = entry;
+        cc->type_classes[index] = cc->type_classes[base >> BUSTER_TAPE_TYPE_SHIFT];
+        cc->enum_type_count += 1;
+        type = BUSTER_TAPE_TYPE(index);
+    }
+    else
+    {
+        tape_cc_bail(cc, "more enums than the path keeps");
+    }
+    return type;
+}
+
+// An enum's identity (its enumerators' entry), 0 for another type: a value's or an object's of depth 0 alone.
+static inline uint32_t tape_cc_enum_identity(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && type >= BUSTER_TAPE_ENUM_HANDLE ? cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].count : 0u;
+}
+
+// Whether a type is an enum's own (an object's, a cast's), not its enumerators' (int in C, as clang's switch takes it).
+static inline bool tape_cc_enum_object(const TapeCC* cc, uint32_t type)
+{
+    const uint32_t identity = tape_cc_enum_identity(cc, type);
+    return identity != 0 && identity != (type >> BUSTER_TAPE_TYPE_SHIFT);
+}
+
+// A bit-field of an enum's type read (#3820): its value is promoted to int or unsigned int (`promoted`), but clang's
+// enum warnings take it as the enum's. So it is a view of the enum with the promoted type's class: the enum's identity
+// and its enumerators' count, made once a field (the field's entry's `first`).
+static __attribute__((noinline, cold)) uint32_t tape_cc_enum_view(TapeCC* cc, uint32_t field, uint32_t promoted)
+{
+    TapeType* const entry = cc->types + field;
+    const uint32_t declared = entry->inner & ~BUSTER_TAPE_TYPE_CONST;
+    uint32_t type = promoted;
+    if (promoted == declared)
+    {
+        type = declared;
+    }
+    else if (tape_cc_enum_object(cc, declared))
+    {
+        if (entry->first == 0)
+        {
+            const uint32_t view = tape_cc_enum_type_new(cc, promoted, tape_cc_enum_identity(cc, declared));
+            if (view >= BUSTER_TAPE_ENUM_HANDLE)
+            {
+                cc->types[view >> BUSTER_TAPE_TYPE_SHIFT].first = cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].first;
+                cc->types[view >> BUSTER_TAPE_TYPE_SHIFT].tag = cc->types[declared >> BUSTER_TAPE_TYPE_SHIFT].tag;
+                entry->first = view;
+            }
+        }
+        type = entry->first != 0 ? entry->first : promoted;
+    }
+    return type;
+}
+
+// Whether an enum has a name clang's enum warnings use: a tag, or a typedef's (tape_cc_enum_name). An enum without
+// either takes no part in -Wenum-compare and -Wimplicit-enum-enum-cast.
+static inline bool tape_cc_enum_named(const TapeCC* cc, uint32_t identity)
+{
+    return identity != 0 && cc->types[identity].tag != 0;
+}
+
+// A typedef of an enum without a tag names it (#3820).
+static __attribute__((noinline, cold)) void tape_cc_enum_name(TapeCC* cc, uint32_t type, uint32_t name)
+{
+    const uint32_t identity = tape_cc_enum_identity(cc, type);
+    if (identity != 0 && cc->types[identity].tag == 0)
+    {
+        cc->types[identity].tag = name;
+        cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].tag = name;
+    }
+}
+
+// A value of one named enum converted, without a cast, to an object of another (`to`, an enum's handle or a pointer to
+// one): clang's -Wimplicit-enum-enum-cast, a warning -w turns off (#3820).
+static __attribute__((noinline, cold)) void tape_cc_enum_conversion(TapeCC* cc, uint32_t from, uint32_t to)
+{
+    // (A value not yet read may be a bit-field's, an enum's to clang.)
+    const TapeType* const field = cc->types + (from >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t read = (from & BUSTER_TAPE_TYPE_DEPTH) == 0 && field->kind == TAPE_TYPE_BITFIELD ? field->inner : from;
+    const uint32_t target = tape_cc_enum_identity(cc, to);
+    const uint32_t source = tape_cc_enum_identity(cc, read);
+    if (source != 0 && target != 0 && source != target && tape_cc_enum_named(cc, source) && tape_cc_enum_named(cc, target))
+    {
+        tape_cc_bail_warning(cc, "a value of one enum made another's without a cast (-Wimplicit-enum-enum-cast)");
+    }
+}
+
+// Two named enums' values compared: clang's -Wenum-compare, a warning -w turns off (#3820).
+static __attribute__((noinline, cold)) void tape_cc_enum_compare(TapeCC* cc, uint32_t a, uint32_t b)
+{
+    const uint32_t x = tape_cc_enum_identity(cc, a);
+    const uint32_t y = tape_cc_enum_identity(cc, b);
+    if (x != 0 && y != 0 && x != y && tape_cc_enum_named(cc, x) && tape_cc_enum_named(cc, y))
+    {
+        tape_cc_bail_warning(cc, "a comparison of two enums' values (-Wenum-compare)");
+    }
+}
+
+// A conditional's integer result of an enum's arm (#3820): the arm's handle where its class is the result's, so that a
+// conversion of it to another enum is seen (`c ? B1 : 0`), as clang looks at each arm's. Arms of two named enums leave
+// (wider than clang, which speaks only where the result is made another enum), but under -w.
+static __attribute__((noinline, cold)) uint32_t tape_cc_enum_arms(TapeCC* cc, uint32_t x, uint32_t y, uint32_t type)
+{
+    const uint32_t ix = tape_cc_enum_identity(cc, x);
+    const uint32_t iy = tape_cc_enum_identity(cc, y);
+    const uint32_t cls = tape_cc_class(cc, type);
+    uint32_t result = type;
+    if (ix != 0 && iy != 0 && ix != iy && tape_cc_enum_named(cc, ix) && tape_cc_enum_named(cc, iy))
+    {
+        tape_cc_bail_warning(cc, "a conditional of two enums' values");
+    }
+    else if (ix != 0 && tape_cc_class(cc, x) == cls)
+    {
+        result = x & ~BUSTER_TAPE_TYPE_CONST;
+    }
+    else if (iy != 0 && tape_cc_class(cc, y) == cls)
+    {
+        result = y & ~BUSTER_TAPE_TYPE_CONST;
+    }
+    return result;
+}
+
+// A switch on an enum's object (TapeControl.enumerated), at its end: a case value no enumerator has, and without a
+// default an enumerator no case has, are clang's -Wswitch, a warning -w turns off (#3820).
+static __attribute__((noinline, cold)) void tape_cc_switch_enum_check(TapeCC* cc, const TapeControl* control)
+{
+    const uint32_t identity = tape_cc_enum_identity(cc, control->enumerated);
+    const TapeType* const constants = cc->types + identity;
+    const uint32_t first = constants->first;
+    const uint32_t count = cc->types[control->enumerated >> BUSTER_TAPE_TYPE_SHIFT].first;
+    // (A case's value is kept in the switch's width, 32 bits but where the value is wider: so are the enumerators'.)
+    const bool wide = (control->c >> 24) != 0;
+    bool silent = cc->enum_values != NULL && first + count <= cc->enum_value_count;
+    for (uint32_t c = control->b; c < cc->case_count && silent; c += 1)
+    {
+        bool known = false;
+        for (uint32_t e = 0; e < count && !known; e += 1)
+        {
+            const int64_t value = cc->enum_values[first + e];
+            known = (wide ? value : (int64_t)(int32_t)value) == cc->cases[c].value;
+        }
+        silent = known;
+    }
+    for (uint32_t e = 0; e < count && silent && control->top == 0; e += 1)
+    {
+        const int64_t value = cc->enum_values[first + e];
+        bool handled = false;
+        for (uint32_t c = control->b; c < cc->case_count && !handled; c += 1)
+        {
+            handled = (wide ? value : (int64_t)(int32_t)value) == cc->cases[c].value;
+        }
+        silent = handled;
+    }
+    if (!silent)
+    {
+        tape_cc_bail_warning(cc, "a switch on an enum with a case it doesn't have, or without one of its enumerators (-Wswitch)");
+    }
+}
+
+// The integer type an enum's type (or its enumerators') is, with the handle's const; any other type as it is.
+static inline uint32_t tape_cc_unenum(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && type >= BUSTER_TAPE_ENUM_HANDLE ? cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner | (type & BUSTER_TAPE_TYPE_CONST) : type;
 }
 
 static uint32_t tape_cc_pointer_to(TapeCC* cc, uint32_t type)
@@ -312,6 +489,12 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                         }
                     }
                     same = true;
+                }
+                else if (tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC && ((x ^ y) & BUSTER_TAPE_TYPE_CONST) == 0 && ((x < BUSTER_TAPE_ENUM_HANDLE) != (y < BUSTER_TAPE_ENUM_HANDLE)))
+                {
+                    // An enum is compatible with its integer type (C11 6.7.2.2), and no two enums are (#3820).
+                    same = (x < BUSTER_TAPE_ENUM_HANDLE ? x >> BUSTER_TAPE_TYPE_SHIFT : (tx->inner >> BUSTER_TAPE_TYPE_SHIFT)) ==
+                           (y < BUSTER_TAPE_ENUM_HANDLE ? y >> BUSTER_TAPE_TYPE_SHIFT : (ty->inner >> BUSTER_TAPE_TYPE_SHIFT));
                 }
                 else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
                 {
@@ -3550,6 +3733,24 @@ static __attribute__((noinline, cold)) void tape_cc_enum_complete(TapeCC* cc, ui
     cc->forward_enum_count -= 1;
 }
 
+// An enumerator's value, after its enum's others (TapeCC.enum_values).
+static __attribute__((noinline)) void tape_cc_enum_value(TapeCC* cc, int64_t value)
+{
+    if (cc->enum_values == NULL)
+    {
+        cc->enum_values = (int64_t*)tape_arena_span(cc->arena, (uint64_t)BUSTER_TAPE_ENUM_VALUES * 8u);
+    }
+    if (cc->enum_values == NULL || cc->enum_value_count >= BUSTER_TAPE_ENUM_VALUES)
+    {
+        tape_cc_bail(cc, "more enumerators than the path keeps");
+    }
+    else
+    {
+        cc->enum_values[cc->enum_value_count] = value;
+        cc->enum_value_count += 1;
+    }
+}
+
 // An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type.
 static uint32_t tape_cc_enum_body(TapeCC* cc)
 {
@@ -3589,9 +3790,15 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
             }
             any_negative = any_negative || next < 0;
             any_wide = any_wide || next > 0xffffffffll || next < -0x80000000ll;
-            // An enumerator is an int where its value fits one.
-            const uint32_t type = next >= -0x80000000ll && next <= 0x7fffffffll ? BUSTER_TAPE_T_INT : (next >= 0 && next <= 0xffffffffll ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_LONG);
+            // An enumerator is an int where its value fits one: its enum's enumerators' int (TapeCC.enum_constant).
+            const uint32_t type = next >= -0x80000000ll && next <= 0x7fffffffll ? (cc->enum_constant != 0 ? cc->enum_constant : BUSTER_TAPE_T_INT)
+                                                                               : (next >= 0 && next <= 0xffffffffll ? BUSTER_TAPE_T_UINT : BUSTER_TAPE_T_LONG);
             tape_cc_bind(cc, ident, (TapeValue){ .type = type, .kind = TAPE_VALUE_IMM, .imm = next });
+            // (Each enum's values together, for -Wswitch: tape_cc_switch_enum_check.)
+            if (cc->enum_constant != 0)
+            {
+                tape_cc_enum_value(cc, next);
+            }
 #if BUSTER_TAPE_DWARF
             tape_dwarf_enumerator(cc, cc->dwarf->enum_open, ident, next);
 #endif
@@ -3604,6 +3811,29 @@ static uint32_t tape_cc_enum_body(TapeCC* cc)
         }
     }
     return any_wide ? (any_negative ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG) : (any_negative ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT);
+}
+
+// An enum's body and its types (BUSTER_TAPE_ENUM_FIRST up), out of tape_cc_specifiers' code (#3820): its enumerators'
+// int, then its own, a copy of the integer type its values give it (`*underlying`). Its enumerators' values follow
+// (`first` of its enumerators' entry, their count its own entry's), and its tag names it. (Inside tape_cc_specifiers,
+// with the body inlined into it, the enums' types cost every declaration's compile on the 9700X.)
+static __attribute__((noinline)) uint32_t tape_cc_enum_definition(TapeCC* cc, uint32_t tag, uint32_t* underlying)
+{
+    const uint32_t outer_constant = cc->enum_constant;
+    const uint32_t constant = tape_cc_enum_type_new(cc, BUSTER_TAPE_T_INT, 0);
+    const uint32_t first = cc->enum_value_count;
+    cc->enum_constant = constant;
+    *underlying = tape_cc_enum_body(cc);
+    cc->enum_constant = outer_constant;
+    const uint32_t type = tape_cc_enum_type_new(cc, *underlying, constant >> BUSTER_TAPE_TYPE_SHIFT);
+    if (constant >= BUSTER_TAPE_ENUM_HANDLE && type >= BUSTER_TAPE_ENUM_HANDLE)
+    {
+        cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].first = first;
+        cc->types[constant >> BUSTER_TAPE_TYPE_SHIFT].tag = tag;
+        cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].first = cc->enum_value_count - first;
+        cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].tag = tag;
+    }
+    return type;
 }
 
 // Declaration specifiers at the current token, with the records and enums they define (records inside records on an
@@ -3673,14 +3903,15 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 const uint32_t defined = tape_dwarf_enum_begin(cc, tag, place);
                 cc->dwarf->enum_open = defined;
 #endif
-                type = tape_cc_enum_body(cc);
+                uint32_t underlying = BUSTER_TAPE_T_UINT;
+                type = tape_cc_enum_definition(cc, tag, &underlying);
                 tape_cc_attributes(cc, &ignored);
                 if (tag != 0)
                 {
                     tape_cc_bind_tag(cc, tag, type);
                 }
 #if BUSTER_TAPE_DWARF
-                spec.sugar = tape_dwarf_enum_end(cc, defined, type);
+                spec.sugar = tape_dwarf_enum_end(cc, defined, underlying);
                 spec.sugar = (spec.sugar & BUSTER_TAPE_DTYPE_SUGAR) != 0 ? spec.sugar : 0u;
                 if (tag != 0)
                 {

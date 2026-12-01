@@ -30,6 +30,18 @@
 #define BUSTER_TAPE_TYPE_SHIFT 4u
 #define BUSTER_TAPE_TYPE(base) ((uint32_t)(base) << BUSTER_TAPE_TYPE_SHIFT)
 
+// The types' table, and its top BUSTER_TAPE_ENUM_TYPES entries, which are enums' (#3820): each enum's type is a copy of
+// its integer type there, its `inner` that type, and its enumerators' type a copy of int's, `inner` int's; both have
+// the enum's identity (`count`, the enumerators' entry). Every operation goes by the class, as on the integer type; a
+// handle from BUSTER_TAPE_ENUM_HANDLE up is an enum's (or a pointer to one), one compare for the checks that ask.
+#define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
+#define BUSTER_TAPE_ENUM_TYPES (UINT32_C(1) << 12)
+#define BUSTER_TAPE_ENUM_FIRST (BUSTER_TAPE_TYPES_MAX - BUSTER_TAPE_ENUM_TYPES)
+#define BUSTER_TAPE_ENUM_HANDLE BUSTER_TAPE_TYPE(BUSTER_TAPE_ENUM_FIRST)
+// The bits every enum's handle has, and no other's: two handles are enums' where their `and` has them all.
+#define BUSTER_TAPE_ENUM_BITS BUSTER_TAPE_ENUM_HANDLE
+#define BUSTER_TAPE_ENUM_VALUES (UINT32_C(1) << 20)
+
 typedef enum TapeBasic
 {
     TAPE_BASIC_VOID,
@@ -445,7 +457,7 @@ struct TapeControl
     uint32_t c;
     uint32_t undo_mark;        // the scope's first undo record
     uint32_t locals_mark;      // the frame's depth at the scope's start
-    uint32_t pad2;
+    uint32_t enumerated;       // a switch's: its value's enum's type (0: none), for -Wswitch (#3820)
 #if BUSTER_TAPE_DWARF
     uint64_t place;            // -g's: a switch's keyword's place, the row of the dispatch made at its end
 #endif
@@ -546,6 +558,10 @@ struct TapeCC
     uint8_t* type_classes;     // by type base index
     TapeType* types;
     uint32_t type_count;
+    uint32_t enum_type_count;  // the enums' entries used (BUSTER_TAPE_ENUM_FIRST up)
+    uint32_t enum_constant;    // the type of the enumerators the enum being defined binds (0: none)
+    int64_t* enum_values;      // every enum's enumerators' values, each enum's together (its enumerators' entry's `first`)
+    uint32_t enum_value_count;
     uint32_t type_capacity;
     uint32_t ident_capacity;   // the bindings' tables cover identifiers below it
 
