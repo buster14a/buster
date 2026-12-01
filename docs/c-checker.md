@@ -5612,7 +5612,9 @@ wherever their attributes appear in the list. The multiversioning diagnostics
 keep their established precedence.
 
 An excessive `sentinel` argument count waits for the ordinary declaration
-handlers, including when a shared specifier list supplies it again. The
+handlers, including when a shared specifier list supplies it again. An
+undeclared name in an operand the parser can read drops the attribute before
+the count handler runs. The
 `diagnose_if` severity and warning group are checked after its subject and
 condition. A trailing `diagnose_if` follows the declaration's other handlers.
 An option error in a declaration specifier follows that list's attribute order.
@@ -12038,8 +12040,8 @@ arguments against the function. The checker now gives these as clang does.
     `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
     place of the handler's error (#1447, `check_input_attribute_undeclared`;
     a member's name is none). After mode's, format's, format_matches',
-    cpu_specific's and cpu_dispatch's the attribute is dropped and its list
-    and declaration go on, as clang's parser does; after cleanup's,
+    cpu_specific's, cpu_dispatch's and cleanup's the attribute is dropped
+    and its list and declaration go on, as clang's parser does; after
     enum_extensibility's and malloc's the rest is read as after their
     generic error, which stopped the reader. C23 spellings use the same
     lookup for expressions of proven shape in these identifier slots and in
@@ -12092,10 +12094,8 @@ arguments against the function. The checker now gives these as clang does.
     Remaining differences where it reports: only the argument's first error
     is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
     main's `-Wunevaluated-expression` warning, which clang drops, and after
-    cleanup's, enum_extensibility's or malloc's error the errors main didn't
-    give after the generic one are still not given
-    (`cleanup((int)y), aligned(3)` lacks aligned's). An attribute in a type
-    name is not read
+    enum_extensibility's or malloc's error the errors after the generic one
+    are still missing. An attribute in a type name is not read
     (`sizeof(int __attribute__((mode(sizeof y))))`).
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function

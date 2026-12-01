@@ -2720,7 +2720,7 @@ static bool check_input_attribute_validate(CheckInputReader* reader, CheckInputA
         attributes->arguments_abandoned |= gave_up;
         if (unnamed != BUSTER_CHECK_NONE)
         {
-            check_input_attribute_undeclared_error(reader, attributes, attribute, unnamed, false);
+            check_input_attribute_undeclared_error(reader, attributes, attribute, unnamed, true);
         }
         attribute->ignored |= valid && undeclared;
         reader->output->resource |= named && !valid && !shadowed;
@@ -4872,6 +4872,32 @@ static uint32_t check_input_attribute_item_end(const Parser* parser, uint32_t it
     return t;
 }
 
+// A count check belongs to a handler. Expressions with a name the parser cannot resolve never reach that handler.
+// The ordinary expression reader checks these operands where the count is accepted.
+static bool check_input_attribute_count_names(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
+{
+    const Parser* parser = reader->parser;
+    uint32_t undeclared = BUSTER_CHECK_NONE;
+    for (uint32_t first = attribute->argument_first; first < attribute->argument_end && undeclared == BUSTER_CHECK_NONE && !attributes->arguments_abandoned;)
+    {
+        uint32_t end = first;
+        while (end < attribute->argument_end && parser->tokens.kinds[end] != PARSE_KIND_COMMA)
+        {
+            end = check_input_attribute_after_group(parser, end, attribute->argument_end);
+        }
+        if (!attribute->standard || check_input_attribute_expression_shape(reader, first, end))
+        {
+            undeclared = check_input_attribute_undeclared(reader, first, end, &attributes->arguments_abandoned);
+        }
+        first = end + 1;
+    }
+    if (undeclared != BUSTER_CHECK_NONE)
+    {
+        check_input_attribute_undeclared_error(reader, attributes, attribute, undeclared, true);
+    }
+    return undeclared != BUSTER_CHECK_NONE;
+}
+
 static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t* cursor, uint32_t end, bool standard,
                                             uint32_t place, bool definition)
 {
@@ -5397,16 +5423,20 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             }
             else if (count_check != BUSTER_CHECK_COUNT_NONE)
             {
-                const uint32_t before = reader->output->report_count;
-                check_input_report_argument(reader, attribute.first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, count_check | bound << 8);
-                if (rule->kind == CHECK_ATTRIBUTE_SENTINEL && reader->output->report_count != before)
+                const bool sentinel = rule->kind == CHECK_ATTRIBUTE_SENTINEL;
+                if (!sentinel || !check_input_attribute_count_names(reader, attributes, &attribute))
                 {
-                    reader->output->reports[before].declaration_attribute_argument = true;
+                    const uint32_t before = reader->output->report_count;
+                    check_input_report_argument(reader, attribute.first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, count_check | bound << 8);
+                    if (sentinel && reader->output->report_count != before)
+                    {
+                        reader->output->reports[before].declaration_attribute_argument = true;
+                    }
+                    attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
+                    attributes->error_first = attribute.first;
+                    attributes->error_end = attribute.end;
                 }
                 valid = false;
-                attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
-                attributes->error_first = attribute.first;
-                attributes->error_end = attribute.end;
             }
             else if (rule->kind == CHECK_ATTRIBUTE_LIFETIMEBOUND && standard && place == BUSTER_CHECK_PLACE_FUNCTION)
             {
