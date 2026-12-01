@@ -3133,10 +3133,11 @@ What the lowering covers past scalars (#145's programs):
   A generated pointer absent from the frozen type table is compared through
   its canonical pointee. The printer's transparent context uses the same
   ordinary-union rows and own-slot copies as a source call.
-  Late unions whose ABI changes also retain a named refusal when the unit
-  carries `noescape`, object-size or retained-result function
-  attributes whose extra ABI-cache metadata is not represented in the type
-  table. Ignored attributes and unions whose ABI is unchanged remain accepted.
+  A signature's parameter infos belong to its key too (#1844): `noescape` and
+  `pass_object_size` are a function type's, a function's, a pointer's, a
+  typedef's or `typeof`'s alike, as clang's `ExtParameterInfo` is part of its
+  `CGFunctionInfo` key. `ns_returns_retained` changes no arrangement in C
+  (clang's `ProducesResult` is ARC's alone, and C ignores the attribute).
   `test-checker`'s programs
   (`c_check_program_transparent_test.c`) run each kind of member value, union
   values, unnamed arguments and `va_arg`, in registers and on the stack, and
@@ -11054,7 +11055,8 @@ arguments against the function. The checker now gives these as clang does.
     `optnone`, `noescape`, `annotate`, `uninitialized`,
     `no_sanitize_memory`, `analyzer_noreturn` and `carries_dependency`. With
     them come their handlers' warnings: `noescape` on a parameter of no
-    pointer type, and `optnone` taking over `always_inline` and `minsize`,
+    pointer type (on a pointer it is its function type's, #1844, below the
+    Swift parameter attributes), and `optnone` taking over `always_inline` and `minsize`,
     "'X' attribute ignored" with a note at `optnone`. `annotate`'s first
     argument must be a string literal. Its later arguments must be constant
     expressions, including floating values and addresses. A rejected extra
@@ -11794,6 +11796,27 @@ arguments against the function. The checker now gives these as clang does.
   The nearest chunk of a parameter's, a member's or a type name's declarator is
   refused by name. Off a parameter, each is "only applies to parameters" (a
   warning).
+
+  A parameter's `noescape` and `pass_object_size` (or
+  `pass_dynamic_object_size`, of any type) are its function type's too, beside
+  its ABI (#1844, clang's `ExtParameterInfo`: `BUSTER_TYPE_PARAMETER_NOESCAPE`
+  and `_OBJECT_SIZE`, `type_parameter_info`), in a function's, a pointer's, a
+  typedef's and a type name's declarators. Two types that differ by
+  `noescape` alone are compatible, and their composite has it only where
+  both have it, so a redeclaration without it drops it, as clang's
+  `mergeExtParameterInfo` merges them; `noescape` prints before its
+  parameter's type (`void (__attribute__((noescape)) int *)`) and an object
+  size doesn't print. A conversion to a function pointer whose parameter has
+  `noescape` where the source's hasn't (an old-style function's has none) is
+  `-Wincompatible-function-pointer-types`'s error in every assignment,
+  initialization, argument and return, as one that adds noreturn is. Types
+  that differ in an object size's presence are incompatible; before that, two
+  declarations of one function, of as many parameters and more than none,
+  whose parameters' `pass_object_size` differ in presence or kind are clang's
+  "conflicting pass_object_size attributes on parameters", noted at the
+  previous declaration or definition, after a static declaration's error and
+  the conventions' and before the types' (`hasIdenticalPassObjectSizeAttrs`,
+  `check_input_object_sizes_conflict`).
 
   A definition's `-Wgcc-compat` warning comes before Sema's
   diagnostics of the same attribute.
@@ -12678,9 +12701,15 @@ clang's `diagnose_if(condition, message, "warning" | "error")` and
   give `q`'s alone); an initializer list converts each element on its own,
   once none holds a failed conversion (`check_condition_addresses`). The
   error's statement or declaration then has no later expression checks, from
-  its start. `check_input_condition_uses` finds the uses once the
+  its start. A function with a `pass_object_size` parameter, not an
+  overloadable one, takes the same path after enable_if's, as clang's
+  `checkAddressOfFunctionIsAvailable` checks it (#1844): "cannot take address
+  of function 'f' because parameter N has pass_object_size attribute", N its
+  first such parameter. `check_input_condition_uses` finds the uses once the
   unit's names are bound: the vector path gathers 16 tokens' declarations'
-  marks at a time, the scalar path its twin.
+  marks at a time, the scalar path its twin. (Where the error's expression
+  is a comma's operand, clang still gives the comma's `-Wunused-value`, which
+  the cut checks don't.)
 - **Calls.** After checking, each call whose callee names a function with a
   list (`c_check_condition_graph.c`, in the warning graph's pass over calls)
   binds each argument whose checked value is a constant (an integer, a

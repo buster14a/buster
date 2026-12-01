@@ -1234,7 +1234,7 @@ static bool node_machine_callee_refused(const NodeMachine* machine, uint32_t r, 
     bool refused = ((member & BUSTER_CHECK_LIBRARY_CALL) != 0 && (machine->renames || node_machine_call_library(machine, r, node))) || machine->overloads || function == 0 ||
                    columns->argument_counts[r] > BUSTER_TIER0_MAX_CALL_ARGUMENTS;
     refused = refused || (types->types.flags[type_index(function)] & BUSTER_TYPE_FLAG_PROTOTYPE) == 0 ||
-              type_function_abi_kind(types, function) != TYPE_FUNCTION_ABI_SYSV || type_function_has_parameter_abis(types, function);
+              type_function_abi_kind(types, function) != TYPE_FUNCTION_ABI_SYSV || type_function_has_swift_parameters(types, function);
     const uint32_t object = refused ? 0 : node_machine_direct_callee(machine, a);
     if (!refused && object != 0)
     {

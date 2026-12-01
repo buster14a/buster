@@ -6487,7 +6487,9 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // joined, with its note at the attribute ("from 'diagnose_if' attribute on 'f':") or at the
                             // function's declaration ("candidate disabled: M"); the function named by its declaration's name.
                             const CheckInputReport* report = input->reports + index;
-                            const String8 value = report->detail != 0 ? check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
+                            // (An address error's detail is a pass_object_size parameter's number, not a message.)
+                            const String8 value = report->detail != 0 && kind != CHECK_INPUT_ENABLE_IF_ADDRESS ?
+                                                  check_warning_strings_value(parser, pp, report->detail - 1, scratch) : (String8){ 0 };
                             const String8 message = check_warning_message_nuls(value, scratch);
                             const uint32_t named = kind != CHECK_INPUT_ENABLE_IF_CALL && report->value < count ? (uint32_t)report->value : token;
                             const uint32_t function = parser->tokens.names[named];
@@ -6516,6 +6518,14 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             {
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, notes, "no matching function for call to '%.*s'",
                                                             (int)function_name.length, function_name.pointer);
+                            }
+                            else if (report->detail != 0)
+                            {
+                                // A function with a pass_object_size parameter (#1844, clang's
+                                // err_address_of_function_with_pass_object_size_params): its first such parameter's number.
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, 0,
+                                                            "cannot take address of function '%.*s' because parameter %u has pass_object_size attribute",
+                                                            (int)function_name.length, function_name.pointer, report->detail);
                             }
                             else
                             {
@@ -6992,7 +7002,18 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 .token = report->note_token < count ? parse_source_index(&parser->tokens, report->note_token) : 0,
                                 .message = "previous declaration is here",
                             };
-                            if ((report->detail & BUSTER_CHECK_CONVENTION_REGPARM) != 0)
+                            if ((report->detail & BUSTER_CHECK_CONVENTION_OBJECT_SIZE) != 0)
+                            {
+                                // Parameters' other pass_object_size (#1844, clang's err_different_pass_object_size_params), noted at
+                                // the previous declaration as clang's PrevDiag names it.
+                                const PPOutputDiagnosticNote previous_note = {
+                                    .token = note.token,
+                                    .message = report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_DEFINITION ? "previous definition is here" : "previous declaration is here",
+                                };
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &previous_note, report->note_token < count ? 1u : 0u,
+                                                            "conflicting pass_object_size attributes on parameters");
+                            }
+                            else if ((report->detail & BUSTER_CHECK_CONVENTION_REGPARM) != 0)
                             {
                                 const uint32_t before = report->detail >> 8 & 0xffu;
                                 if (before != 0)

@@ -382,6 +382,35 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         { "incompatible noreturn function pointer conversions",
           "typedef void (*N)(void) __attribute__((noreturn));\ntypedef void (*R)(void);\nvoid go(void);\nvoid die(void) __attribute__((noreturn));\n"
           "void take(N);\nvoid f(N np, R rp, int c) {\nnp = rp;\nN a = go;\nR b = die;\nN d = &go;\ntake(go);\nint *e = c ? die : go;\n(void)a; (void)b; (void)d; (void)e;\n}\n" },
+        // noescape is part of a function's type, as clang's ExtParameterInfo has it (#1844): a conversion that adds it, to a
+        // parameter or from an old-style function's type, is no function conversion in C; a composite keeps it only where both
+        // types have it, and a redeclaration without it drops it; types print it as clang's TypePrinter does.
+        { "conversions that add noescape",
+          "#define NE __attribute__((noescape))\nvoid plain(int *);\nvoid esc(int *NE);\nvoid esc(int *);\nvoid kept(int *NE);\n"
+          "void take(void (*)(int *NE));\nvoid (*ret(void))(int *NE) { return plain; }\n"
+          "void f(void (*fp)(int *), void (*fe)(int *NE), void (*fu)(), void (*fa)(int *NE, int *), void (*fb)(int *, int *NE), int c) {\n"
+          "fe = fp;\nfp = fe;\nfe = fu;\nfu = fe;\nfa = fb;\ntake(plain);\ntake(kept);\nfe = c ? fp : fe;\nfe = c ? kept : fe;\n"
+          "int x = kept;\nint y = esc;\nint z = fa;\n(void)x; (void)y; (void)z;\n}\n" },
+        // Two declarations' pass_object_size differing on a parameter, in its presence or its kind, is clang's redeclaration
+        // error after a static declaration's and before the types' (hasIdenticalPassObjectSizeAttrs, #1844).
+        { "redeclarations of other pass_object_size",
+          "#define PS __attribute__((pass_object_size(0)))\n"
+          "void g0(void *const PS);\nvoid g0(void *const __attribute__((pass_object_size(1))));\n"
+          "void g1(void *const PS);\nvoid g1(void *const __attribute__((pass_dynamic_object_size(0))));\n"
+          "void g2(void *const);\nvoid g2(void *const PS);\nvoid g3(void *const PS) {}\nvoid g3(void *const);\n"
+          "void g4(void *const PS);\nstatic void g4(void *const);\nvoid g5(void *const PS);\nint g5(void *const);\n"
+          "void g6();\nvoid g6(void *const PS);\nvoid g7(void *const PS, int);\nvoid g7(void *const PS, long);\n"
+          "void g8(void *const PS);\nvoid g8(void *const PS);\n" },
+        // A function with a pass_object_size parameter has no address: every use but a call's callee through parentheses, and
+        // sizeof's and typeof's operands, is clang's error, at its first such parameter, after an enable_if's (#1844).
+        { "addresses of functions with pass_object_size",
+          "void f(int *const __attribute__((pass_object_size(0))) p);\n"
+          "void h(int *, int *const __attribute__((pass_object_size(1))) p) __attribute__((enable_if(p != 0, \"p\")));\n"
+          "void k(int, int *const __attribute__((pass_dynamic_object_size(0))) p);\n"
+          "void (*a)(int *const) = f;\nvoid (*b)(int *const) = &f;\nvoid (*c)(int *const) = (f);\nvoid (*d)(int *, int *const) = h;\n"
+          "void (*e)(int, int *const) = k;\n"
+          "void g(int *x) { (f)(x); (*f)(x); (&f)(x); f(x); k(1, x); int s = sizeof(f); __typeof__(f) *t = 0; (void)s; (void)t; }\n"
+          "void m(int c, int *x) { (c ? f : f)(x); }\n" },
         // After a statement that never completes, a case or default label nested in a later statement lets control in
         // again past that statement where its path reaches the statement's end, as clang's CFG takes every case label
         // for a root: out of blocks, branches and loops that end, and past the switch or loop a break leaves (#1844).

@@ -2100,12 +2100,13 @@ registers than System V's callee does.
 
 The function type's convention is no longer three flag bits, all of whose
 values the first eight took (#1447): a function whose convention isn't System
-V's, or whose parameters have Swift ABIs, has `BUSTER_TYPE_FLAG_FUNCTION_INFO`
+V's, or whose parameters have infos, has `BUSTER_TYPE_FLAG_FUNCTION_INFO`
 and an info word after its parameters, the convention in its low byte, then a
-word of eight 4-bit parameter ABIs (`TypeParameterABI`, clang's
-`ParameterABI`) per eight parameters where any isn't ordinary. A System V
-function without them, almost every function, is hashed, stored and compared
-as before.
+word of four 8-bit parameter infos per four parameters where any isn't
+ordinary: a Swift ABI (`TypeParameterABI`, clang's `ParameterABI`) in the low
+bits, and `noescape` and `pass_object_size` (#1844), clang's
+`ExtParameterInfo`. A System V function without them, almost every function,
+is hashed, stored and compared as before.
 
 The producer refuses each of the first six by name
 (`check_lower_convention`): a definition, and a call through a function type

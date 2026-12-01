@@ -24,6 +24,8 @@
     "unsigned long external_late_tail_own(int k,ExternalLateOwn u){return k+external_late_own(u);}" \
     "unsigned long external_late_zero(ExternalLateNew u){return (unsigned long)(u.q.a*67+u.q.b*71);}" \
     "unsigned long external_late_zero_own(ExternalLateNewOwn u){return (unsigned long)(u.q.a*73+u.q.b*79);}" \
+    "unsigned long external_late_escape_plain(ExternalLatePlain u,int*p){return (unsigned long)(u.q.a*83+u.q.b*89+*p*97);}" \
+    "unsigned long external_late_escape_new(ExternalLateNew u,int*p){return (unsigned long)(u.q.a*101+u.q.b*103+*p*107);}" \
     "static unsigned external_late_dump_sum;" \
     "void external_late_dump_reset(void){external_late_dump_sum=0;}" \
     "unsigned external_late_dump_result(void){return external_late_dump_sum;}" \

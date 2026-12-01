@@ -12,6 +12,7 @@ overloads	overloads.c	-	transparent-late-selected-overload-addresses
 static-chain	static-chain.c	-	transparent-late-separate-static-chain-signatures
 regparm-distinct	regparm-distinct.c	-	transparent-late-regparm-signature-separation
 regparm-retained	regparm-retained.c	-	transparent-late-regparm-inherited-and-deferred-signatures
+noescape-distinct	noescape-distinct.c	-	transparent-late-noescape-signature-separation
 dump-source	dump-source.c	-	transparent-late-source-before-generated-printer-signatures
 dump-before	dump-before.c	-	transparent-late-generated-printer-before-source-signatures
 dump-signatures	dump-signatures.c	-	transparent-late-distinct-generated-printer-tails
