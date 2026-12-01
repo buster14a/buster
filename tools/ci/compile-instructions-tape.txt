@@ -7,6 +7,7 @@
 # read 162,915,547), and its sixth, merged with #3883 and #3900, 162,996,127 (main 25f4e4f3c read 162,842,655). Its
 # seventh, enums' own types and their warnings, read 163,263,654 (main c2ac22d79 read 163,118,104); its eighth,
 # pointers compared with integers and cast to smaller ones, abs, a statement expression's 0 and a type name's
-# attributes, 163,186,475 (main 18f6be70c read 163,098,586).
+# attributes, 163,186,475 (main 18f6be70c read 163,098,586). Step 1's first payback, a statement's end and the
+# conversions' checks behind one test of their types, read 163,238,811 (main 6297a6f08 read 163,370,847).
 # #3817 holds step 1's moves to zero or less.
-163186475
+163238811

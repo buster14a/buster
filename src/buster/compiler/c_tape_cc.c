@@ -367,19 +367,22 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     const TapeValue* const value = target->is_static ? constant : cc->vtop;
     const uint32_t from = tape_cc_class(cc, value->type);
     const uint32_t to = tape_cc_class(cc, type);
-    if (BUSTER_TAPE_POINTERS_DIFFER(value->type, type, from))
+    if (BUSTER_TAPE_TYPES_DIFFER(value->type, type))
     {
-        tape_cc_qualifier_check(cc, value, type);
-    }
-    else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, type))
-    {
-        tape_cc_enum_conversion(cc, value->type, type);
-    }
-    if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last) && !tape_cc_bitfield_plain(cc, value, from, to, type, cc->last))
-    {
-        // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
-        // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
-        tape_cc_conversion_check(cc, value, type, cc->last, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
+        if (BUSTER_TAPE_POINTERS_DIFFER(value->type, type, from))
+        {
+            tape_cc_qualifier_check(cc, value, type);
+        }
+        else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, type))
+        {
+            tape_cc_enum_conversion(cc, value->type, type);
+        }
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last) && !tape_cc_bitfield_plain(cc, value, from, to, type, cc->last))
+        {
+            // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
+            // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
+            tape_cc_conversion_check(cc, value, type, cc->last, target->is_static ? BUSTER_TAPE_GATE_NONE : BUSTER_TAPE_GATE_REACHED);
+        }
     }
     if (!target->is_static)
     {
@@ -3645,17 +3648,20 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_bail(cc, "a void function's return of a value (-Wreturn-mismatch)");
         }
-        if (BUSTER_TAPE_POINTERS_DIFFER(v->type, result_type, from))
+        if (BUSTER_TAPE_TYPES_DIFFER(v->type, result_type))
         {
-            tape_cc_qualifier_check(cc, v, result_type);
-        }
-        else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, result_type))
-        {
-            tape_cc_enum_conversion(cc, v->type, result_type);
-        }
-        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, result_class), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
-        {
-            tape_cc_conversion_check(cc, v, result_type, cc->last, BUSTER_TAPE_GATE_EVALUATED);
+            if (BUSTER_TAPE_POINTERS_DIFFER(v->type, result_type, from))
+            {
+                tape_cc_qualifier_check(cc, v, result_type);
+            }
+            else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, result_type))
+            {
+                tape_cc_enum_conversion(cc, v->type, result_type);
+            }
+            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, result_class), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
+            {
+                tape_cc_conversion_check(cc, v, result_type, cc->last, BUSTER_TAPE_GATE_EVALUATED);
+            }
         }
         if (__builtin_expect(from >= TAPE_CLASS_F80, 0) && ((tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE128) && tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP)) || (from == TAPE_CLASS_F80 && tape_class_in(result_class, BUSTER_TAPE_CLASSES_ARITHMETIC))))
         {
@@ -4522,7 +4528,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 ended = true;
                 break;
         }
-        if (ended)
+        // Only an if, else, loop or switch whose body the statement was closes at its end; a statement inside a block
+        // (most of them) or the function's own leaves its controls as they are (#3820).
+        if (ended && cc->control_count != 0 && cc->controls[cc->control_count - 1u].kind >= TAPE_CONTROL_IF)
         {
             tape_cc_statement_end(cc);
         }
