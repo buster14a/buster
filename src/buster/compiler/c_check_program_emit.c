@@ -569,8 +569,8 @@ struct CheckEmitGrowth
 // output and the steps' scratch, reserved at the
 // lane's first body and emptied for each, and the forms the lane's last target allows (X86_FORM_COUNT entries). Every
 // lane reserves the first BUSTER_CHECK_TIER1_STEPS_ALWAYS steps; the others are the optional passes' outputs, reserved
-// only where the pass runs: step 7 #866's solver's (--tier1-gvn), 8 SROA's, 9 LICM's, 10 the loop vectorizer's (on by
-// default) and 11 the unroller's (--tier1-passes=). #2781's passes on vector and mask values take steps 7 and 9 too, reserved at
+// only where the pass runs: step 7 #866's solver's (--tier1-gvn), 8 SROA's, 9 LICM's, 10 the default loop vectorizer's
+// at the lane's first candidate loop, and 11 the unroller's (--tier1-passes=). #2781's passes on vector and mask values take steps 7 and 9 too, reserved at
 // the lane's first function that has such values (check_tier1_lane_reserve), so that a unit without any maps neither;
 // and step 12 is loop store motion's (#3309), reserved at the lane's first function that names a listed symbol. LICM's
 // pressure policy (HOIST, #2719) takes step 9 too, reserved at the lane's first function its screen finds a loop without
