@@ -6817,7 +6817,9 @@ The later phases are left:
   and a left-out expression statement's or initializer's complete operands'
   (#2120, #1447, above). The private view's automatic pointer initializer
   keeps its complete operands and takes the replacement value's type from
-  the declared pointer. A static or thread-local object's initializer's
+  the declared pointer. It inspects each rejected initializer once after
+  marking the paths from its errors and groups the retained comma operands
+  to bound the replacement expression's depth. A static or thread-local object's initializer's
   operands and a declaration of a typedef's type among a statement expression's
   earlier statements, whose sugar the view's reading loses, are still left out;
   and a statement expression under another operator of a condition
