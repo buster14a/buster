@@ -66,6 +66,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->ident_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
     cc->bindings = (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue));
     cc->tags = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+    cc->attribute_actions = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
     cc->globals = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
     cc->types = (TapeType*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_TYPES_MAX * sizeof(TapeType));
     cc->type_classes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_TYPES_MAX);
@@ -97,7 +98,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
+    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
               cc->f80_values != NULL;
 #if BUSTER_TAPE_DWARF
@@ -201,7 +202,13 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
             memcpy(wrapped + 2 + length, "__", 2);
             cc->attribute_ids[i * 2u] = tape_intern(idents, tape_attribute_names[i].text, length);
             cc->attribute_ids[i * 2u + 1u] = tape_intern(idents, wrapped, length + 4u);
-            ok = cc->attribute_ids[i * 2u] != 0 && cc->attribute_ids[i * 2u + 1u] != 0;
+            ok = cc->attribute_ids[i * 2u] != 0 && cc->attribute_ids[i * 2u + 1u] != 0 && cc->attribute_ids[i * 2u] < cc->ident_capacity &&
+                 cc->attribute_ids[i * 2u + 1u] < cc->ident_capacity;
+            if (ok)
+            {
+                cc->attribute_actions[cc->attribute_ids[i * 2u]] = (uint8_t)(tape_attribute_names[i].action + 1u);
+                cc->attribute_actions[cc->attribute_ids[i * 2u + 1u]] = (uint8_t)(tape_attribute_names[i].action + 1u);
+            }
         }
         for (uint32_t i = 0; i < BUSTER_TAPE_MODE_NAMES && ok; i += 1)
         {

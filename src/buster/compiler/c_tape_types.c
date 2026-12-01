@@ -881,14 +881,11 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                     uint32_t action = name_kind == TAPE_KW_CONST ? (uint32_t)TAPE_ATTRIBUTE_IGNORE : UINT32_MAX;
                     if (name_kind == TAPE_IDENT)
                     {
+                        // The action by the identifier's slot, filled for both spellings when the unit starts (#3820):
+                        // the names' table was searched in a loop, 46 steps for glibc's __leaf__.
                         const uint32_t ident = cc->data[cc->pos];
-                        for (uint32_t i = 0; i < BUSTER_TAPE_ATTRIBUTE_NAMES * 2u && action == UINT32_MAX; i += 1)
-                        {
-                            if (cc->attribute_ids[i] == ident)
-                            {
-                                action = tape_attribute_names[i / 2u].action;
-                            }
-                        }
+                        const uint32_t found = ident < cc->ident_capacity ? cc->attribute_actions[ident] : 0u;
+                        action = found != 0 ? found - 1u : UINT32_MAX;
                     }
                     cc->pos += 1;
                     if (action == UINT32_MAX)

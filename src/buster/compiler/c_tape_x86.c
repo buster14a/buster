@@ -682,6 +682,7 @@ struct TapeCC
     uint32_t id_memcpy;
     uint32_t id_memset;
     uint32_t attribute_ids[128];
+    uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];
