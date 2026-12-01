@@ -869,6 +869,9 @@ typedef enum CheckWarningUnitEnd
 // An error by default, clang's DefaultError (#2213: -Welaborated-enum-base), which -Wno-error=NAME demotes to a warning;
 // its flag has no "-Werror," while it is one.
 #define BUSTER_CHECK_WARNING_DEFAULT_ERROR 0x40u
+// A statement attribute's Sema warning. detail holds its subject's syntax-tree root plus one; rejected statements
+// discard these warnings before severity mapping. The location and completion remain independent of that subject.
+#define BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE 0x80u
 #define BUSTER_CHECK_WARNING_NO_SOURCE UINT32_MAX
 // CHECK_WARNING_EVENT_DIAGNOSE_IF's payload.data bit of a grouped diagnose_if's "error" (#1447): its low bits are its
 // warning group's index in pp_features_warning plus one, 0 for none.
@@ -905,7 +908,8 @@ struct CheckWarningEvent
     uint32_t completion_kind;
     // Parser token for AT_TOKEN/AFTER_DELIMITER; NO_SOURCE for TU_END. Attached notes inherit this completion.
     uint32_t completion;
-    // A kind's extra datum, in what was the padding before suborder: an -Winteger-overflow MESSAGE's result's high half.
+    // A kind's extra datum: an overflow result's high half, a selected union member, or a statement attribute's root
+    // plus one when BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE is set.
     uint32_t detail;
     // Optional order inside a completed construct, independent of its source location and publication boundary.
     uint64_t suborder;
@@ -959,6 +963,17 @@ static __attribute__((unused)) CheckWarningEvents check_warning_view(const Check
     return result;
 }
 
+// Statement-handler warnings use no kind-specific detail field. Their subject can share that field without adding
+// storage to the common warning representation; argument expression warnings keep their original payload contract.
+static bool check_warning_statement_attribute(uint32_t kind)
+{
+    return kind == CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE || kind == CHECK_WARNING_EVENT_NO_CALLS ||
+           kind == CHECK_WARNING_EVENT_NOINLINE_STATEMENT || kind == CHECK_WARNING_EVENT_ALWAYS_INLINE_STATEMENT ||
+           kind == CHECK_WARNING_EVENT_PRECEDENCE_ALWAYS_INLINE || kind == CHECK_WARNING_EVENT_PRECEDENCE_NOINLINE ||
+           kind == CHECK_WARNING_EVENT_PRECEDENCE_FLATTEN || kind == CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED ||
+           kind == CHECK_WARNING_EVENT_ASSUME_SIDE_EFFECTS || kind == CHECK_WARNING_EVENT_LIKELIHOOD_CONFLICT;
+}
+
 // Carrier publication and diagnostic rendering share the same flag contract. History discriminators describe a
 // pragma's payload without affecting its warning policy, and are invalid on every other event kind.
 static bool check_warning_flags_valid(uint32_t kind, uint32_t flags)
@@ -966,8 +981,9 @@ static bool check_warning_flags_valid(uint32_t kind, uint32_t flags)
     const uint32_t histories = BUSTER_CHECK_WARNING_SYMBOL_PRAGMA | BUSTER_CHECK_WARNING_MS_PRAGMA | BUSTER_CHECK_WARNING_PACK_PRAGMA;
     const uint32_t payload = flags & histories;
     return (flags & ~(BUSTER_CHECK_WARNING_DEFAULT_IGNORED | BUSTER_CHECK_WARNING_SUPPRESSED | histories | BUSTER_CHECK_WARNING_UNLOCATED |
-                      BUSTER_CHECK_WARNING_DEFAULT_ERROR)) == 0 &&
+                      BUSTER_CHECK_WARNING_DEFAULT_ERROR | BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE)) == 0 &&
            (payload == 0 || kind == CHECK_WARNING_EVENT_PRAGMA) && (payload & (payload - 1)) == 0 &&
+           ((flags & BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE) == 0 || check_warning_statement_attribute(kind)) &&
            ((flags & BUSTER_CHECK_WARNING_UNLOCATED) == 0 || kind == CHECK_WARNING_EVENT_LATE_ATTRIBUTE) &&
            ((flags & BUSTER_CHECK_WARNING_DEFAULT_ERROR) == 0 || (flags & BUSTER_CHECK_WARNING_DEFAULT_IGNORED) == 0);
 }

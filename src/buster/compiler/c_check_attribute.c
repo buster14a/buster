@@ -3283,21 +3283,24 @@ static uint8_t check_input_attribute_late_mask(const CheckInputAttributes* attri
     return mask;
 }
 
-// clang's musttail attribute (#147) as its attribute's reading has it, clang's errors at the attribute (its scope's name
-// for clang::musttail): one of arguments, which it takes none of, and one of its place anywhere but a statement's
-// attributes (CheckInputReader.statement_attributes), a declaration's (a label's among them). Its statement is a return's,
-// or another's (check_input_statement_attributes). Whether it is valid; an error reported is the attributes' (no second
-// one for them).
+// clang's musttail attribute (#147): a declaration (a label among them) is rejected before its argument count is
+// checked. A statement's subject and count are checked together after reading the statement, in
+// check_input_statement_attribute_kinds, so an invalid attribute does not stop reading the statement or later source.
 static bool check_input_attribute_musttail(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
 {
-    const bool arguments = attribute->argument_end > attribute->argument_first;
-    const bool valid = !arguments && reader->statement_attributes;
+    const bool valid = reader->statement_attributes;
     if (!valid)
     {
-        check_input_report(reader, attribute->first, arguments ? CHECK_INPUT_MUSTTAIL_ARGUMENTS : CHECK_INPUT_MUSTTAIL_DECLARATION);
+        const uint32_t before = reader->output->report_count;
+        check_input_report(reader, attribute->first, CHECK_INPUT_MUSTTAIL_DECLARATION);
+        if (reader->output->report_count > before)
+        {
+            // This eager subject check belongs to each completed declarator, including a shared list's later ones.
+            reader->output->reports[before].declaration_attribute_argument = true;
+        }
         if (attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
         {
-            attributes->error = arguments ? CHECK_ATTRIBUTE_ERROR_ARGUMENTS : CHECK_ATTRIBUTE_ERROR_SUBJECT;
+            attributes->error = CHECK_ATTRIBUTE_ERROR_SUBJECT;
             attributes->error_first = attribute->first;
             attributes->error_end = attribute->end;
         }
@@ -4712,6 +4715,7 @@ static bool check_input_attribute_recoverable(const CheckInputReport* report)
                            message == CHECK_INPUT_ATTRIBUTE_ANNOTATE_STRING || message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT ||
                            message == CHECK_INPUT_ATTRIBUTE_INT_OR_BOOL || message == CHECK_INPUT_ATTRIBUTE_TYPES ||
                            message == CHECK_INPUT_INTERRUPT_HANDLER || message == CHECK_INPUT_UNEVALUATED_ESCAPE ||
+                           message == CHECK_INPUT_MUSTTAIL_DECLARATION ||
                            // (Not beside a multiversioning attribute, whose check after it still names the alias: its report
                            // is ordered after the function's name then, check_input_attribute_definition.)
                            ((message == CHECK_INPUT_ALIAS_DEFINITION || message == CHECK_INPUT_IFUNC_DEFINITION) && report->sort == 0);

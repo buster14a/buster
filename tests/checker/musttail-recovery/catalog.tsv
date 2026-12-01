@@ -1,0 +1,13 @@
+buster-fixtures v2 checker-warnings
+subjects-gnu17	subjects.c	0	7	0	-	-	musttail checks statement subjects before argument counts
+subjects-gnu23	subjects.c	0	7	0	-	-std=gnu23	GNU23 musttail statement subjects precede argument counts
+returns-gnu17	returns.c	0	6	0	-	-	invalid musttail counts retain return and later statement diagnostics
+returns-gnu23	returns.c	0	6	0	-	-std=gnu23	GNU23 musttail count recovery keeps later diagnostics
+declarations-gnu17	declarations.c	0	8	0	-	-	musttail declarations reject the subject before the argument count
+declarations-gnu23	declarations.c	0	8	0	-	-std=gnu23	GNU23 musttail declaration subject order
+siblings-gnu17	siblings.c	0	6	0	-	-	invalid musttail counts keep sibling attributes and their semantics
+siblings-gnu23	siblings.c	0	6	0	-	-std=gnu23	GNU23 musttail siblings keep their original diagnostics
+dropped-gnu17	dropped.c	0	4	0	-	-	musttail diagnostics follow statement recovery and assignment survival
+dropped-gnu23	dropped.c	0	4	0	-	-std=gnu23	GNU23 dropped and surviving musttail statements
+valid-gnu17	valid.c	0	0	0	-	-	empty musttail argument lists retain valid tail calls
+valid-gnu23	valid.c	0	0	0	-	-std=gnu23	GNU23 valid musttail spellings retain their tail calls
