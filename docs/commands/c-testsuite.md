@@ -201,6 +201,18 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   and written the run's own outputs, so that two failures can't agree. A
   compile and a link have 600 s, a run 120 s. `DIR` is a new directory under
   `--directory` (`$TMPDIR`, or `/tmp`), kept on a failure or with `--keep`.
+- **`radlink` is not reproducible run to run** under load, whoever built it:
+  its threads print their "File ... written" lines in the order they finish,
+  and its PDB numbers two modules' streams in that order too. The merge queue's
+  ASan row found the PDB's (#3885's first candidate); a 4-CPU container with
+  four busy loops changed the lines' order in about half of 20 links, with
+  `/RAD_WORKERS:1` too. So its lines are compared sorted, and its PDB as
+  clang's build's `radbin --rdi` of it, made in the run's directory after each
+  build's link (`diff -r` skips the PDB itself). Its PE and RDI are still
+  compared byte for byte. Planted faults: a changed line, a changed PE, a
+  truncated PDB and PDB bytes that the conversion reads all fail the run; PDB
+  bytes it doesn't read (the free-page map, some pages past its streams'
+  records) don't.
 - **The Windows program** is original to the harness (`rad_test_windows`):
   five files of a record type, a table of strings and 48 functions each, an
   entry that calls them, and `memset` and `_fltused` for what clang's code asks

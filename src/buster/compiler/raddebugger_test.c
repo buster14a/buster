@@ -30,7 +30,10 @@
 // Every run of a command happens in the same directory, DIR/run, with HOME there too (metagen and radlink print the
 // directory they work in): a copy of its inputs, its standard input /dev/null, its standard output and errors into one
 // file. Each build's run must have clang's build's exit status and output, and leave the same files, byte for byte
-// (diff -r); clang's run must have exited 0 and written the run's own outputs, so that two failures don't agree. A
+// (diff -r); clang's run must have exited 0 and written the run's own outputs, so that two failures don't agree.
+// radlink's threads make two things no build decides: the order of its printed lines, compared sorted, and its PDB's
+// numbers for its modules' streams, so the PDB is compared as clang's build's radbin --rdi of it, made in the run's
+// directory after each build's link (its PE and RDI are compared as they are). A
 // compile, a link or a run has 600 s, 600 s or 120 s. DIR is a new directory under --directory ($TMPDIR, or /tmp),
 // removed at the end unless --keep or a failure; each compile's errors are in DIR/BUILD/NAME.log, printed on a failure.
 //
@@ -145,8 +148,11 @@ struct RadTestRun
     const char* input;           // RAD_TEST_INPUT_PROGRAM's program
     const char* directory;       // where it runs under the run's directory, or NULL for there
     bool beside;                 // the program runs as a copy in that directory (removed after the run)
+    bool unordered;              // its threads print lines in the order they finish: its outputs' lines are compared sorted
+    const char* converted;       // a file whose bytes change from run to run of one build: compared as the reference
+                                 // build's radbin --rdi of it, NAME.rdi, made in the run's directory (diff -r skips NAME)
     const char* arguments[16];   // NULL-ended; RAD_TEST_INPUT_WINDOWS's runs get the objects' names after these
-    const char* outputs[4];      // files clang's run must write, NULL-ended
+    const char* outputs[5];      // files clang's run must write, NULL-ended
 };
 
 static const RadTestRun rad_test_runs[] = {
@@ -205,13 +211,18 @@ static const RadTestRun rad_test_runs[] = {
         .outputs = { "raddbg_server.rdi", NULL },
     },
     {
-        // (radlink reads an argument that starts with a slash as an option: the objects are named from the directory.)
+        // (radlink reads an argument that starts with a slash as an option: the objects are named from the directory.
+        // Its threads write the PE and the PDB and print their lines in the order they finish, and the PDB numbers its
+        // modules' streams so: two runs of one build differ there under load, the buster#3880 merge queue's ASan row
+        // found. The PE and the RDI are the same bytes every time.)
         .name = "radlink /BREPRO of the Windows program",
         .slug = "radlink",
         .program = RAD_TEST_RADLINK,
         .inputs = RAD_TEST_INPUT_WINDOWS,
+        .unordered = true,
+        .converted = "windows.pdb",
         .arguments = { "/BREPRO", "/NODEFAULTLIB", "/ENTRY:mainCRTStartup", "/SUBSYSTEM:CONSOLE", "/DEBUG:FULL", "/RAD_DEBUG", "/OUT:windows.exe", NULL },
-        .outputs = { "windows.exe", "windows.pdb", "windows.rdi", NULL },
+        .outputs = { "windows.exe", "windows.pdb", "windows.rdi", "windows.pdb.rdi", NULL },
     },
     {
         .name = "radbin --rdi of radlink's PDB",
@@ -635,6 +646,60 @@ static bool rad_test_inputs(RadTest* t, uint32_t r, const char* inputs)
     return ok;
 }
 
+// Orders two lines (qsort's comparison of `char*`s).
+static int rad_test_line_order(const void* a, const void* b)
+{
+    return strcmp(*(char* const*)a, *(char* const*)b);
+}
+
+// Whether the files `a` and `b` hold the same lines in some order: a program whose threads print as they finish
+// prints its lines in an order no build decides (radlink's "File ... written").
+static bool rad_test_same_lines(Arena* arena, const char* a, const char* b)
+{
+    const uint64_t mark = arena->length;
+    char* texts[2] = { measure_compile_read(arena, a), measure_compile_read(arena, b) };
+    char** lines[2] = { NULL, NULL };
+    uint64_t counts[2] = { 0, 0 };
+    bool same = texts[0] != NULL && texts[1] != NULL;
+    for (uint32_t f = 0; same && f < 2u; f += 1)
+    {
+        uint64_t newlines = 0;
+        for (const char* c = texts[f]; *c != 0; c += 1)
+        {
+            newlines += *c == '\n';
+        }
+        lines[f] = BUSTER_ARENA_PUSH_ARRAY(arena, char*, newlines + 1);
+        same = lines[f] != NULL;
+        char* start = texts[f];
+        for (char* c = texts[f]; same && *c != 0; c += 1)
+        {
+            if (*c == '\n')
+            {
+                *c = 0;
+                lines[f][counts[f]] = start;
+                counts[f] += 1;
+                start = c + 1;
+            }
+        }
+        if (same && *start != 0)
+        {
+            lines[f][counts[f]] = start;
+            counts[f] += 1;
+        }
+        if (same)
+        {
+            qsort(lines[f], counts[f], sizeof(char*), rad_test_line_order);
+        }
+    }
+    same = same && counts[0] == counts[1];
+    for (uint64_t i = 0; same && i < counts[0]; i += 1)
+    {
+        same = strcmp(lines[0][i], lines[1][i]) == 0;
+    }
+    arena_pop_to(arena, mark);
+    return same;
+}
+
 // Runs run `r` by every build, each in DIR/run (a copy of its inputs, which then becomes DIR/results/SLUG-BUILD, its
 // output DIR/results/SLUG-BUILD.txt), and checks the others' against clang's. Returns whether they agree.
 static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
@@ -650,6 +715,12 @@ static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
     char results[BUSTER_RAD_TEST_BUILDS][PATH_MAX];
     char outputs[BUSTER_RAD_TEST_BUILDS][PATH_MAX];
     int statuses[BUSTER_RAD_TEST_BUILDS] = { 0 };
+    // run->converted's conversion, by the reference build's radbin, in each build's run directory.
+    int conversions[BUSTER_RAD_TEST_BUILDS] = { 0 };
+    char converter[PATH_MAX];
+    char converted_output[PATH_MAX + 8];
+    ok = ok && sqlite_test_path(converter, "%s/clang/%s", t->directory, rad_test_programs[RAD_TEST_RADBIN].name) &&
+         snprintf(converted_output, sizeof(converted_output), "--out:%s.rdi", run->converted != NULL ? run->converted : "") < (int)sizeof(converted_output);
     for (uint32_t b = 0; ok && b < BUSTER_RAD_TEST_BUILDS; b += 1)
     {
         if (b == RAD_TEST_CLANG || t->builds[b])
@@ -683,11 +754,15 @@ static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
             }
             arguments[count] = NULL;
             statuses[b] = ok ? sqlite_test_spawn_with(arguments, working, outputs[b], NULL, home, BUSTER_RAD_TEST_RUN_SECONDS) : -1;
-            ok = ok && statuses[b] != -1 && (!run->beside || unlink(program) == 0) && rename(directory, results[b]) == 0;
+            char* convert[] = { converter, "--rdi", (char*)run->converted, converted_output, NULL };
+            char log[PATH_MAX];
+            ok = ok && statuses[b] != -1 && (run->converted == NULL || sqlite_test_path(log, "%s/%s.log", directory, run->converted));
+            conversions[b] = ok && run->converted != NULL ? sqlite_test_spawn_with(convert, directory, log, NULL, home, BUSTER_RAD_TEST_RUN_SECONDS) : 0;
+            ok = ok && conversions[b] != -1 && (!run->beside || unlink(program) == 0) && rename(directory, results[b]) == 0;
         }
     }
     // The reference must have done its work: status 0 and the run's own outputs, so that two failures don't agree.
-    for (uint32_t o = 0; ok && o < 4u && run->outputs[o] != NULL; o += 1)
+    for (uint32_t o = 0; ok && o < 5u && run->outputs[o] != NULL; o += 1)
     {
         char output[PATH_MAX];
         struct stat status;
@@ -698,9 +773,9 @@ static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
         }
         ok = written;
     }
-    if (ok && statuses[RAD_TEST_CLANG] != 0)
+    if (ok && (statuses[RAD_TEST_CLANG] != 0 || conversions[RAD_TEST_CLANG] != 0))
     {
-        printf("test-raddebugger: run %s: clang -O0's run exited %d (FAILED)\n", run->name, statuses[RAD_TEST_CLANG]);
+        printf("test-raddebugger: run %s: clang -O0's run exited %d, its conversion %d (FAILED)\n", run->name, statuses[RAD_TEST_CLANG], conversions[RAD_TEST_CLANG]);
         ok = false;
     }
     const bool reference = ok;
@@ -711,9 +786,10 @@ static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
             char differences[PATH_MAX];
             const bool named = rad_test_path(differences, "%s/results/%s-%s.diff", t->directory, run->slug, rad_test_build_files[b]);
             char* compare[] = { "diff", "-r", "-q", results[RAD_TEST_CLANG], results[b], NULL };
-            const bool files = named && sqlite_test_spawn_with(compare, NULL, differences, NULL, NULL, BUSTER_RAD_TEST_RUN_SECONDS) == 0;
-            const bool printed = measure_compile_same(arena, outputs[b], outputs[RAD_TEST_CLANG]);
-            const bool same = statuses[b] == statuses[RAD_TEST_CLANG] && printed && files;
+            char* compare_converted[] = { "diff", "-r", "-q", "-x", (char*)run->converted, results[RAD_TEST_CLANG], results[b], NULL };
+            const bool files = named && sqlite_test_spawn_with(run->converted != NULL ? compare_converted : compare, NULL, differences, NULL, NULL, BUSTER_RAD_TEST_RUN_SECONDS) == 0;
+            const bool printed = run->unordered ? rad_test_same_lines(arena, outputs[b], outputs[RAD_TEST_CLANG]) : measure_compile_same(arena, outputs[b], outputs[RAD_TEST_CLANG]);
+            const bool same = statuses[b] == statuses[RAD_TEST_CLANG] && conversions[b] == conversions[RAD_TEST_CLANG] && printed && files;
             if (!same)
             {
                 const uint64_t mark = arena->length;
@@ -723,8 +799,9 @@ static bool rad_test_check(Arena* arena, RadTest* t, uint32_t r)
                 char output[64];
                 snprintf(output, sizeof(output), printed ? "the same" : "different from line %llu",
                          (unsigned long long)(printed || reference_text == NULL || text == NULL ? 0 : sqlite_test_first_difference(reference_text, text)));
-                printf("test-raddebugger: run %s: %s's DIFFERS from clang -O0's: status %d against %d, output %s (%s against %s), files %s\n%s", run->name, rad_test_build_names[b],
-                       statuses[b], statuses[RAD_TEST_CLANG], output, outputs[b], outputs[RAD_TEST_CLANG], files ? "the same" : "different:", files || listed == NULL ? "" : listed);
+                printf("test-raddebugger: run %s: %s's DIFFERS from clang -O0's: status %d against %d (conversion %d against %d), output %s (%s against %s), files %s\n%s", run->name,
+                       rad_test_build_names[b], statuses[b], statuses[RAD_TEST_CLANG], conversions[b], conversions[RAD_TEST_CLANG], output, outputs[b], outputs[RAD_TEST_CLANG],
+                       files ? "the same" : "different:", files || listed == NULL ? "" : listed);
                 arena_pop_to(arena, mark);
             }
             ok = ok && same;
