@@ -1911,8 +1911,10 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
         { "__attribute__((alloc_size(1), format(printf, 1, 2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
         { "__attribute__((alloc_size(1), aligned(3))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "__attribute__((regparm(9), alloc_size(1))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
         { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((alloc_size(1))), int n);\n", NULL },
         { "void h(__attribute__((alloc_size(1))) int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2))), ...));\n", NULL },
+        { "void f(__attribute__((regparm(9), alloc_size(1))) int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2)))));\n", NULL },
         { "__attribute__((alloc_size(2))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n) { return p(n); }\n"
           "int g(int n) { return n && 1 || 2; }\n", NULL },
         // Valid attributes and a warning on an otherwise valid declaration.

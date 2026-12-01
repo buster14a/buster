@@ -9575,6 +9575,7 @@ struct CheckAttributeOrder
     // The specifiers can own attribute reports before the declarator's first token.
     uint32_t begin;
     uint32_t completion;
+    uint32_t parameter_completion;
     bool diagnosed;
 };
 
@@ -9610,6 +9611,12 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
             report->suborder = (uint64_t)(report->sort != 0 ? report->sort : report->completion != 0 ? report->completion : report->token) + 1;
             const uint32_t boundary = ordering != NULL && report->declaration_attribute_argument ? completion : last;
             report->completion = report->completion < boundary ? boundary : report->completion;
+            // The final parameter's delimiter can also be this declarator's last token. Its declaration diagnostics
+            // still precede this declarator's type errors, with each list ordered by its own attribute tokens.
+            if (ordering != NULL && ordering->parameter_completion == last && report->completion == last)
+            {
+                report->suborder += (uint64_t)parser->tokens.count + 1;
+            }
             report->pending = false;
             completed = report->token < completed ? report->token : completed;
             if (ordering != NULL)
