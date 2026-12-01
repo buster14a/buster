@@ -4530,8 +4530,9 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 break;
         }
         // Only an if, else, loop or switch whose body the statement was closes at its end; a statement inside a block
-        // (most of them) or the function's own leaves its controls as they are (#3820).
-        if (ended && cc->control_count != 0 && cc->controls[cc->control_count - 1u].kind >= TAPE_CONTROL_IF)
+        // (most of them) or the function's own leaves its controls as they are (#3820). A statement that ended is
+        // inside the function, whose control stays until its closing brace (which doesn't end one).
+        if (ended && cc->controls[cc->control_count - 1u].kind >= TAPE_CONTROL_IF)
         {
             tape_cc_statement_end(cc);
         }
