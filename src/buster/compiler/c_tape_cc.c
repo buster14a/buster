@@ -2208,6 +2208,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             cc->scope_depth -= 1;
             cc->stmt_expr_count -= 1;
             cc->otop -= 1;
+            // Its value is no literal, as a cast's isn't: a 0 is no null pointer constant (clang's -Wint-conversion
+            // error, `int *p = ({ 0; })`), #3820.
+            cc->last |= BUSTER_TAPE_LAST_CAST;
             state = TAPE_EXPR_OPERATOR;
         }
         else

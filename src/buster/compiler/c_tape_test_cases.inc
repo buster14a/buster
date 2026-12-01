@@ -3226,6 +3226,41 @@
           "}\n",
     },
     {
+        .name = "values clang is quiet on: parenthesized commas read, pointers compared with null, void* and their own type, pointers cast to wide integers and _Bool, a statement expression's value",
+        .argument = 6,
+        .expected = INT64_C(5103201702),
+        .source =
+          "struct Pair { int a; long b; };\n"
+          "static int counter;\n"
+          "static int bump(void)\n"
+          "{\n"
+          "    counter += 1;\n"
+          "    return counter;\n"
+          "}\n"
+          "static long pick(const char* s, const char* t)\n"
+          "{\n"
+          "    return s == t ? 1 : (s < t ? 2 : 3);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long table[4] = { 3, 5, 7, 11 };\n"
+          "    struct Pair pair = { 2, 40 };\n"
+          "    int value = (int)x;\n"
+          "    long* cursor = table;\n"
+          "    void* opaque = cursor;\n"
+          "    static const char text[] = \"ab\";\n"
+          "    long r = (bump(), value) + (bump(), table)[1];\n"
+          "    r += (long)((void)0, pair.b);\n"
+          "    r = r * 10 + (cursor == 0) + (cursor != opaque) * 2 + (opaque == (void*)0) * 4;\n"
+          "    r = r * 10 + (cursor < table + 2) + (cursor + 3 >= table) * 2;\n"
+          "    r = r * 10 + pick(text, &text[1]);\n"
+          "    r = r * 100 + (long)(unsigned long)cursor % 8 + (long)(_Bool)cursor;\n"
+          "    r = r * 10 + ({ int t = value; t + 1; });\n"
+          "    r = r * 100 + counter;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
         .name = "enums the full pipeline is silent on: one enum's comparisons, whole switches, enums' bit-fields read, stored and switched on, an int cast's switch",
         .argument = 5,
         .expected = INT64_C(1214704391),

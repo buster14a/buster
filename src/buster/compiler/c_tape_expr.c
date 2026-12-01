@@ -637,6 +637,29 @@ static bool tape_cc_format_takes(const TapeCC* cc, const TapeValue* v, uint32_t 
     return takes;
 }
 
+// A call of the library's abs, labs, llabs, fabs, fabsf or fabsl (#3820): clang's -Wabsolute-value, a warning -w turns
+// off, where the argument's type, before its promotion, is unsigned (`_Bool`, an unsigned char), of the other kind
+// (an integer for fabs, a floating value for abs) or wider than the parameter (a long for abs, a long double for fabs).
+static __attribute__((noinline, cold)) void tape_cc_absolute_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc)
+{
+    const uint32_t function_type = cc->compiled->syms[sym].type;
+    const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
+    if (argc == 1u && tape_cc_class(cc, function_type) == TAPE_CLASS_FUNCTION && function->count == 1u)
+    {
+        const uint32_t parameter = tape_cc_class(cc, cc->params[function->first]);
+        const uint32_t argument = tape_cc_class(cc, args[0].type);
+        const uint32_t floats = BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80);
+        const bool integer = tape_class_in(argument, BUSTER_TAPE_CLASSES_INTEGER);
+        const bool unsigned_argument = integer && (!tape_class_in(argument, BUSTER_TAPE_CLASSES_SIGNED) || argument == TAPE_CLASS_BOOL);
+        const bool kind = integer != tape_class_in(parameter, BUSTER_TAPE_CLASSES_INTEGER) || tape_class_in(argument, floats) != tape_class_in(parameter, floats);
+        const bool wider = tape_class_in(argument, BUSTER_TAPE_CLASSES_INTEGER | floats) && tape_class_sizes[argument] > tape_class_sizes[parameter];
+        if (unsigned_argument || kind || wider)
+        {
+            tape_cc_bail_warning(cc, "an absolute value function's argument of an unsigned type, of the other kind or wider than its parameter (-Wabsolute-value)");
+        }
+    }
+}
+
 // A printf's or a scanf's call, `sym` the callee, `args` its `argc` arguments (#3820): the unit leaves where clang's
 // -Wformat family (on by default) would say something. A literal format's conversions are read against the data
 // arguments: a type the conversion doesn't take, too few or too many arguments, a conversion clang doesn't know, a
@@ -644,10 +667,15 @@ static bool tape_cc_format_takes(const TapeCC* cc, const TapeValue* v, uint32_t 
 // follows it. Positional arguments (`%1$d`) and scanf's sets are wider: the unit leaves.
 static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc)
 {
-    // (A deprecated or unavailable function's call rides the same mark: -Wdeprecated-declarations, #3820.)
+    // (A deprecated or unavailable function's call rides the same mark: -Wdeprecated-declarations, #3820. So does an
+    // absolute value function's.)
     if ((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_DEPRECATED) != 0)
     {
         tape_cc_bail(cc, "a call of a deprecated or unavailable function (-Wdeprecated-declarations)");
+    }
+    if ((cc->compiled->sym_calls[sym] & BUSTER_TAPE_CALL_ABS) != 0)
+    {
+        tape_cc_absolute_check(cc, sym, args, argc);
     }
     uint32_t at = (sym * 2654435761u) >> 22;
     while (cc->format_syms[at] != sym && cc->format_syms[at] != 0)
@@ -896,6 +924,17 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
             calls |= BUSTER_TAPE_CALL_FORMAT;
         }
     }
+    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0)
+    {
+        // The library's absolute value functions, by their names (#3820).
+        static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
+        const char* const text = tape_ident_text(&cc->tape->idents, symbol->ident);
+        const uint32_t length = tape_ident_length(&cc->tape->idents, symbol->ident);
+        for (uint32_t i = 0; i < sizeof(absolutes) / sizeof(absolutes[0]); i += 1)
+        {
+            calls |= strlen(absolutes[i]) == length && memcmp(absolutes[i], text, length) == 0 ? BUSTER_TAPE_CALL_ABS : 0u;
+        }
+    }
     compiled->sym_calls[sym] = (uint8_t)calls;
     return calls;
 }
@@ -922,7 +961,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
-    if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED)) != 0, 0))
+    if (__builtin_expect((calls & (BUSTER_TAPE_CALL_FORMAT | BUSTER_TAPE_CALL_DEPRECATED | BUSTER_TAPE_CALL_ABS)) != 0, 0))
     {
         tape_cc_format_check(cc, callee->sym, args, argc);
     }
@@ -2821,6 +2860,11 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             else
             {
                 const uint32_t from = tape_cc_decay(cc, v);
+                // A pointer cast to an integer narrower than itself, but _Bool: clang's -Wpointer-to-int-cast (#3820).
+                if (__builtin_expect(from == TAPE_CLASS_PTR, 0) && to != TAPE_CLASS_BOOL && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && tape_class_sizes[to] < 8u)
+                {
+                    tape_cc_bail_warning(cc, "a pointer cast to a smaller integer (-Wpointer-to-int-cast)");
+                }
                 if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH | BUSTER_TAPE_CLASSES_WIDE128) && !(to == TAPE_CLASS_RECORD && from == TAPE_CLASS_RECORD))
                 {
                     tape_cc_bail(cc, "a cast to a type that isn't scalar");
@@ -3131,6 +3175,42 @@ typedef enum TapeExprState
     TAPE_EXPR_SPECIAL_CLOSE    // or a _Generic's parenthesis
 } TapeExprState;
 
+// A parenthesis with a comma operator at its level closes (#3820). Its value, the comma's right operand, is no object:
+// clang's "cannot take the address of an rvalue" and "expression is not assignable", of `&(f(), x)` and of
+// `((void)0, s).field = 1`. A scalar object is read into a register, as its use would; a record (whose member stays an
+// object to the path) or a vector leaves, wider than clang. Then the parenthesis's marks, as tape_expr_close_paren's
+// with a comma.
+static __attribute__((noinline, cold)) void tape_cc_comma_close(TapeCC* cc)
+{
+    TapeValue* const v = cc->vtop;
+    const uint32_t last = cc->last;
+    const uint32_t flags = cc->otop->flags;
+    if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+    {
+        const uint32_t cls = tape_cc_decay(cc, v);
+        if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0)
+        {
+            // (An array or a function decayed to its address.)
+        }
+        else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP & ~BUSTER_TAPE_CLASSES_WIDE128))
+        {
+            tape_cc_to_reg(cc, v, cls);
+        }
+        else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
+        {
+            tape_cc_to_xmm(cc, v, cls);
+        }
+        else if (cls != TAPE_CLASS_F80)
+        {
+            // (A long double's value is an object on the path, as every operator reads it: it stays one, narrower.)
+            tape_cc_bail(cc, "a comma's value that is a record or another object the path keeps in memory");
+        }
+    }
+    const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
+    cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~BUSTER_TAPE_LAST_SIGN_BITS) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+    cc->otop -= 1;
+}
+
 // `)`: a parenthesis or a call closes (the token is the caller's to take), or the expression ends before it.
 static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren(TapeCC* cc)
 {
@@ -3167,6 +3247,11 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
     else if (kind == TAPE_OP_CALL)
     {
         tape_cc_call(cc);
+        state = TAPE_EXPR_OPERATOR;
+    }
+    else if (__builtin_expect(kind == TAPE_OP_PAREN_COMMA, 0))
+    {
+        tape_cc_comma_close(cc);
         state = TAPE_EXPR_OPERATOR;
     }
     return state;
@@ -3228,6 +3313,8 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         if (kind == TAPE_OP_PAREN || kind == TAPE_OP_BASE)
         {
             cc->otop->flags |= BUSTER_TAPE_OP_COMMA;
+            // (A parenthesis's frame closes on its rare way then: tape_cc_comma_close.)
+            cc->otop->kind = kind == TAPE_OP_PAREN ? (uint8_t)TAPE_OP_PAREN_COMMA : cc->otop->kind;
         }
         // The right operand's operations are the value's; a literal 0 has none, and hides the left one's.
         cc->last = __builtin_expect(cc->kinds[comma + 1u] == TAPE_INT || cc->kinds[comma + 1u] == TAPE_LPAREN, 0) && tape_cc_literal_zero_at(cc, comma + 1u) ? BUSTER_TAPE_LAST_EFFECT : 0u;
@@ -3543,12 +3630,22 @@ static uint32_t tape_cc_type_name(TapeCC* cc)
         {
             (void)tape_cc_specifiers_list(cc, &spec);
         }
+        // A declaration's attribute in a type name is clang's -Wignored-attributes (#3820): the single reader takes
+        // none, so its type names aren't looked at.
+        if (__builtin_expect((spec.attributes.flags & BUSTER_TAPE_ATTR_DECLARATION) != 0, 0))
+        {
+            tape_cc_bail_warning(cc, "a declaration's attribute in a type name (-Wignored-attributes)");
+        }
     }
     TapeDeclarator declarator;
     tape_cc_declarator(cc, spec.type, &declarator);
-    if (declarator.name != 0)
+    if (__builtin_expect((declarator.name | (declarator.attributes.flags & BUSTER_TAPE_ATTR_DECLARATION)) != 0, 0))
     {
-        tape_cc_bail(cc, "a name inside a type name");
+        if (declarator.name != 0)
+        {
+            tape_cc_bail(cc, "a name inside a type name");
+        }
+        tape_cc_bail_warning(cc, "a declaration's attribute in a type name (-Wignored-attributes)");
     }
 #if BUSTER_TAPE_DWARF
     cc->dwarf->type_name_dtype = declarator.dtype;

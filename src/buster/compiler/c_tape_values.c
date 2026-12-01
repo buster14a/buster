@@ -2453,6 +2453,23 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, ui
     }
 }
 
+// A comparison of a pointer whose operands' types differ, the right one no null pointer constant (#3820): a pointer and
+// an integer are clang's -Wpointer-integer-compare (== and !=) or its ordered comparison's warning, and pointers to
+// types that aren't compatible, neither a void*, -Wcompare-distinct-pointer-types; each a warning -w turns off.
+static __attribute__((noinline, cold)) void tape_cc_pointer_compare_check(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb)
+{
+    if (ca != TAPE_CLASS_PTR || cb != TAPE_CLASS_PTR)
+    {
+        tape_cc_bail_warning(cc, token == TAPE_EQ || token == TAPE_NE ? "a comparison of a pointer and an integer (-Wpointer-integer-compare)" : "an ordered comparison of a pointer and an integer");
+    }
+    else if ((a->type & ~BUSTER_TAPE_TYPE_CONST) != BUSTER_TAPE_VOID_POINTER && (b->type & ~BUSTER_TAPE_TYPE_CONST) != BUSTER_TAPE_VOID_POINTER &&
+             (!tape_cc_pointees_compatible(cc, a->type, b->type) || ((a->type & BUSTER_TAPE_TYPE_DEPTH) >= 2u && ((a->type ^ b->type) & BUSTER_TAPE_TYPE_CONST) != 0)))
+    {
+        // (Below the pointee's own level a const makes another type: `char **` and `const char **`.)
+        tape_cc_bail_warning(cc, "a comparison of pointers to distinct types (-Wcompare-distinct-pointer-types)");
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* b, uint32_t ca, uint32_t cb)
 {
     if (__builtin_expect((((BUSTER_TAPE_KINDS_ADDRESS >> a->kind) | (BUSTER_TAPE_KINDS_ADDRESS >> b->kind)) & 1u) != 0, 0))
@@ -2600,6 +2617,13 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             ca = cb;
             cb = c;
             token = tape_token_swapped[token];
+        }
+        // Operands of two types but for a null pointer constant on the right (an integer 0, or void*'s): a pointer and
+        // another integer, or pointers of distinct types, are looked at further (#3820).
+        if (__builtin_expect(a->type != b->type, 0) &&
+            !(b->kind == TAPE_VALUE_IMM && b->imm == 0 && (cb != TAPE_CLASS_PTR || (b->type & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER)))
+        {
+            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
         }
         if (ca != TAPE_CLASS_PTR)
         {
