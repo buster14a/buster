@@ -50,6 +50,8 @@
 //    or every path to the block's start stored it and the block keeps it (tier1_cfg_current_slots, #2553, a forward
 //    must-analysis that the allocation publishes per block as assertions, for its checkers and the emitter). An operand
 //    of a phi whose slot it shares counts as the value: the slot is its own. A changed phi operand still writes it.
+//    A value that a dispatch loop carries unchanged and holds in its slot is stored once, just after its definition
+//    before the loop (tier1_cfg_definition_stores, #3824), so that its slot is current throughout the loop.
 //    Those boundary locations are one forward sweep of each value's intervals (#1399), not a binary search per live
 //    value per edge. Emission resolves a position from the first interval that overlaps its block, when that
 //    column fits. tier1_resolve_moves orders each class's moves, breaking a
@@ -3962,6 +3964,196 @@ static bool tier1_cfg_current_slots(const Tier1CfgInput* input, Tier1CfgAllocati
     return ready;
 }
 
+// A value that a dispatch loop carries unchanged, defined before the loop, and that the loop's blocks hold in its slot, is
+// stored once where it is defined (#3824): its defining range goes to its slot just after the definition, and comes back
+// at its next use there. Its slot then holds it on every path into the loop (tier1_cfg_current_slots), and no edge or
+// eviction in the loop stores it again. A dispatch: a block that ends in a multiway branch (BUSTER_TIER1_CFG_MULTIWAY
+// successors), one of which is laid out no later than it, as a bytecode interpreter's dispatch follows its handlers. The
+// loop runs once per bytecode, the definition once per call. sqlite3VdbeExec's `db`, `encoding` and `p` were stored on
+// the dispatch's edges and where handlers evicted them: 3.37 M stores a speedtest1 run, then three a call. Without the
+// dispatch, the rule lost: a value
+// defined at yy_reduce's entry, evicted in a loop that one of its cases inlines, paid the store and the reload on every
+// call (+7.7 M instructions). A loop's block is one that a backward edge in layout spans (as for #3479's looped values).
+// A phi changes in the loop, a recipe is recomputed rather than stored, and a vector or mask value no such loop was found
+// to carry. Where an arena is short, the allocation stays as it was. Scalar: a block's successors are read only where it
+// has a dispatch's many, which few functions have (7 of sqlite3.c's 1,234 allocated over a CFG); with one, a spilled
+// value's range at each dispatch's exit and at its definition are lookups, and its intervals (sqlite3VdbeExec's carried
+// values have one in nearly each of its 3,591 blocks) are read only up to the first loop's block that holds it in its
+// slot. Only the intervals it cuts are visited again: the fragments between them are copied in runs, and the other
+// intervals' offsets shifted in plain loops (one call per interval, of four empty copies, had cost sqlite3VdbeExec's
+// allocation 6.1 M instructions, counted by single steps).
+static void tier1_cfg_definition_stores(const Tier1CfgInput* input, Tier1CfgAllocation* result, Arena* output, Arena* scratch)
+{
+    Tier1Allocation* allocation = &result->allocation;
+    const uint64_t output_mark = output->length;
+    const uint64_t mark = scratch->length;
+    const uint32_t blocks = input->block_count;
+    const uint32_t values = input->value_count;
+    const uint32_t intervals = allocation->interval_count;
+    // A dispatch's successors are read only where a block has that many: most functions have none.
+    bool dispatched = false;
+    for (uint32_t b = 0; b < blocks; b += 1)
+    {
+        const bool wide = input->successor_offsets[b + 1] - input->successor_offsets[b] >= BUSTER_TIER1_CFG_MULTIWAY;
+        for (uint32_t e = wide ? input->successor_offsets[b] : 0; wide && e < input->successor_offsets[b + 1]; e += 1)
+        {
+            dispatched |= input->successors[e] <= b;
+        }
+    }
+    // Per block, whether a backward edge in layout spans it (`looped`), and the dispatches; per value, whether it is a phi;
+    // and the defining intervals cut (`cuts`, ascending, as values are), where each one's slot takes it after the definition
+    // (`stores`) and gives it back (`reloads`).
+    uint8_t* looped = dispatched ? arena_push(scratch, (uint64_t)blocks + 1, 1) : 0;
+    int32_t* depths = dispatched ? arena_push_array(scratch, (uint64_t)blocks + 2, sizeof(int32_t), _Alignof(int32_t)) : 0;
+    uint32_t* dispatch_list = dispatched ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t dispatch_count = 0;
+    uint8_t* phis = dispatched ? arena_push(scratch, (uint64_t)values + 1, 1) : 0;
+    uint32_t* cuts = dispatched ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* stores = dispatched ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* reloads = dispatched ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    bool ready = looped != 0 && depths != 0 && dispatch_list != 0 && phis != 0 && cuts != 0 && stores != 0 && reloads != 0 && allocation->spill_ids != 0;
+    uint32_t cut_count = 0;
+    if (ready)
+    {
+        memset(depths, 0, ((uint64_t)blocks + 2) * sizeof(int32_t));
+        memset(phis, 0, (uint64_t)values + 1);
+        for (uint32_t b = 0; b < blocks; b += 1)
+        {
+            bool back = false;
+            for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+            {
+                const uint32_t s = input->successors[e];
+                back |= s <= b;
+                depths[s] += s <= b ? 1 : 0;
+                depths[b + 1] -= s <= b ? 1 : 0;
+            }
+            const bool dispatch = back && input->successor_offsets[b + 1] - input->successor_offsets[b] >= BUSTER_TIER1_CFG_MULTIWAY;
+            dispatch_list[dispatch_count] = b;
+            dispatch_count += dispatch ? 1 : 0;
+        }
+        int32_t depth = 0;
+        for (uint32_t b = 0; b < blocks; b += 1)
+        {
+            depth += depths[b];
+            looped[b] = depth != 0;
+        }
+        for (uint32_t k = 0; k < input->phi_count; k += 1)
+        {
+            phis[input->phi_values[k]] = 1;
+        }
+    }
+    for (uint32_t v = 0; ready && v < values; v += 1)
+    {
+        const uint32_t definition = input->definitions[v];
+        const bool recipe = input->rematerializable != 0 && input->rematerializable[v] != 0;
+        const bool candidate = allocation->spill_ids[v] != UINT32_MAX && phis[v] == 0 && !recipe && input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && !looped[tier1_cfg_block_at(input, result, definition)];
+        // Live out of a dispatch: its range at the dispatch's last position goes on past it (a range may run on into
+        // blocks merged after it). Then its range from the definition, and a loop's block that holds it in its slot.
+        bool carried = false;
+        for (uint32_t k = 0; candidate && !carried && k < dispatch_count; k += 1)
+        {
+            const uint32_t d = dispatch_list[k];
+            const uint32_t covering = tier1_cfg_interval_at(result, v, input->block_starts[d + 1] - 1);
+            carried = covering != BUSTER_TIER1_CFG_NONE && result->intervals.ends[covering] >= input->block_starts[d + 1];
+        }
+        const uint32_t defining = carried ? tier1_cfg_interval_at(result, v, definition) : BUSTER_TIER1_CFG_NONE;
+        const uint32_t f = defining != BUSTER_TIER1_CFG_NONE ? allocation->fragment_offsets[defining] : 0;
+        const bool opens = defining != BUSTER_TIER1_CFG_NONE && result->intervals.starts[defining] == definition && allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && allocation->starts[f] == definition;
+        bool held = false;
+        for (uint32_t i = opens ? result->value_interval_offsets[v] : 0; opens && !held && i < result->value_interval_offsets[v + 1]; i += 1)
+        {
+            const bool inside = looped[tier1_cfg_block_at(input, result, result->intervals.starts[i])] != 0;
+            for (uint32_t g = allocation->fragment_offsets[i]; inside && !held && g < allocation->fragment_offsets[i + 1]; g += 1)
+            {
+                held = allocation->kinds[g] == BUSTER_TIER1_ALLOCATE_SPILL;
+            }
+        }
+        if (held)
+        {
+            // Stored at the first position past the definition that no use reads, in the definition's block, and reloaded
+            // at the next use after it in the fragment.
+            const uint32_t home = tier1_cfg_block_at(input, result, definition);
+            uint32_t store = definition + 1;
+            uint32_t reload = allocation->ends[f];
+            for (uint32_t u = input->use_offsets[v]; u < input->use_offsets[v + 1]; u += 1)
+            {
+                const uint32_t at = input->use_positions[u];
+                store = at == store ? store + 1 : store;
+                reload = at > store && at < reload ? at : reload;
+            }
+            const bool cut = store < reload && store < input->block_starts[home + 1];
+            cuts[cut_count] = defining;
+            stores[cut_count] = store;
+            reloads[cut_count] = reload;
+            cut_count += cut ? 1 : 0;
+        }
+    }
+    // The fragments again, with each cut interval's first one in three: its register up to the store, its slot up to the
+    // reload, its register after (none where the reload is the fragment's end; a slot fragment after it then continues the
+    // slot). The runs between the cuts are copied whole, and their intervals' offsets shifted by the fragments added before.
+    const uint32_t count = allocation->fragment_count + 2 * cut_count;
+    uint32_t* offsets = cut_count != 0 ? arena_push_array(output, (uint64_t)intervals + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* starts = offsets != 0 ? arena_push_array(output, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* ends = starts != 0 ? arena_push_array(output, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint8_t* kinds = ends != 0 ? arena_push(output, (uint64_t)count + 1, 1) : 0;
+    uint8_t* registers = kinds != 0 ? arena_push(output, (uint64_t)count + 1, 1) : 0;
+    if (registers != 0)
+    {
+        uint32_t next = 0;
+        uint32_t copied = 0;
+        uint32_t shift = 0;
+        uint32_t first = 0;
+        for (uint32_t k = 0; k <= cut_count; k += 1)
+        {
+            const uint32_t i = k < cut_count ? cuts[k] : intervals;
+            for (uint32_t j = first; j <= i; j += 1)
+            {
+                offsets[j] = allocation->fragment_offsets[j] + shift;
+            }
+            first = i + 1;
+            const uint32_t run = allocation->fragment_offsets[i] - copied;
+            memcpy(starts + next, allocation->starts + copied, (uint64_t)run * sizeof(uint32_t));
+            memcpy(ends + next, allocation->ends + copied, (uint64_t)run * sizeof(uint32_t));
+            memcpy(kinds + next, allocation->kinds + copied, run);
+            memcpy(registers + next, allocation->registers + copied, run);
+            next += run;
+            copied += run;
+            const bool split = k < cut_count;
+            const uint32_t g = copied;
+            const uint32_t last = split ? allocation->fragment_offsets[i + 1] : g;
+            const bool after = split && reloads[k] < allocation->ends[g];
+            const bool joined = split && !after && g + 1 < last && allocation->kinds[g + 1] == BUSTER_TIER1_ALLOCATE_SPILL;
+            for (uint32_t part = 0; split && part < 3; part += 1)
+            {
+                const bool kept = part != 2 || after;
+                starts[next] = part == 0 ? allocation->starts[g] : part == 1 ? stores[k] : reloads[k];
+                ends[next] = part == 0 ? stores[k] : part == 1 ? (joined ? allocation->ends[g + 1] : reloads[k]) : allocation->ends[g];
+                kinds[next] = part == 1 ? BUSTER_TIER1_ALLOCATE_SPILL : allocation->kinds[g];
+                registers[next] = part == 1 ? UINT8_MAX : allocation->registers[g];
+                next += kept ? 1 : 0;
+            }
+            copied += split ? (joined ? 2 : 1) : 0;
+            shift += split ? (after ? 2 : 1) - (joined ? 1 : 0) : 0;
+            if (split && allocation->value_registers != 0)
+            {
+                allocation->value_registers[result->intervals.values[i]] = UINT8_MAX;
+            }
+        }
+        allocation->fragment_offsets = offsets;
+        allocation->starts = starts;
+        allocation->ends = ends;
+        allocation->kinds = kinds;
+        allocation->registers = registers;
+        allocation->splits += next - allocation->fragment_count;
+        allocation->fragment_count = next;
+    }
+    else
+    {
+        arena_pop_to(output, output_mark);
+    }
+    arena_pop_to(scratch, mark);
+}
+
 // Lookup columns, slot sharing, the splits' and the edges' moves (4. and 5. above) for an assignment of the prepared
 // intervals, `result` as tier1_cfg_assign left it, with `input` its problem. The scratch arena goes back to where this
 // found it, the preparation's state kept; failure restores the output arena too and leaves the result unchanged.
@@ -3982,6 +4174,7 @@ static Tier1CfgError tier1_cfg_finish(const Tier1CfgInput* input, const Tier1Cfg
     if (ready)
     {
         tier1_cfg_carried_unread(input, &candidate, output, scratch);
+        tier1_cfg_definition_stores(input, &candidate, output, scratch);
     }
     // Splits by position, counted then filled: the values whose ranges are cut there, and the distinct positions.
     const uint32_t splits = ready ? prepared->splits : 0;

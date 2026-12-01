@@ -21,6 +21,14 @@ requirements. [Command index](README.md).
   A late non-phi, non-recipe definition with no existing value or register hint
   follows its earlier body range's opening (`tier1_cfg_definition_hints`, #2553);
   the allocator's guarded recipe yielding can keep that register at the definition too.
+  A value that a dispatch loop carries unchanged (its multiway branch goes back to a handler laid out before it),
+  defined before the loop and held in its slot somewhere in it, is stored once just after its definition and reloaded
+  at its next use there (`tier1_cfg_definition_stores`, #3824): its slot is then current throughout the loop, and no
+  edge or eviction in the loop stores it again. Without the dispatch the rule lost, where the definition runs more
+  often than the loop's stores (speedtest1's `yy_reduce`). In speedtest1's `sqlite3VdbeExec` (`db`, `encoding` and
+  `p`) it leaves out 3.37 M stores a run and 3.06 M instructions; on the 9700X speedtest1 ran 0.13% fewer instructions
+  at every padding and cycles within the spread, and sqlite3.c's `--tier1` compile 0.02% more instructions
+  ([record](https://github.com/buster14a/buster-performance/tree/6bee15c4a/docs/measurements/tier1-definition-stores-3824-2026-11-30)).
   `tier1_cfg_verify` is its independent checker, which simulates each block and edge, and checks
   each piece of a range cut at a split where its split's moves leave it. Its
   classes, and `tier1_allocate.c`'s, are general, vector and AVX-512's opmask
@@ -46,7 +54,10 @@ requirements. [Command index](README.md).
   in its slot where it hasn't; #2553's
   current slots (`tier1_cfg_current_slots`): a loop whose body reloads a value its header keeps in its slot, whose back
   edge stores nothing, refused by both checkers without the body's assertion and with one the entry doesn't give, and in
-  the generated cases a slot asserted current that an edge doesn't bring (a mutant both refuse); every allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
+  the generated cases a slot asserted current that an edge doesn't bring (a mutant both refuse); #3824's dispatch loop,
+  whose handler evicts a value defined before the loop: stored once at its definition (`tier1_cfg_definition_stores`),
+  its slot is current where the dispatch and the handler start and no edge in the loop stores it, while its control, a
+  plain loop, keeps the value's register at its definition; every allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
   alone; `test-tier1-cfg-source` adapts every function `-c`
   compiles of real C, lowered and promoted, through a machine model
   (`tier1_cfg_ir.c`) and checks each allocation, and with `--simd`
