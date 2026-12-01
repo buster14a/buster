@@ -5459,6 +5459,8 @@ static uint32_t check_driver_weak_alias_candidates(const Parser* parser, const C
     return listed_count;
 }
 
+static uint32_t check_driver_fallthrough_analysed(const Parser* parser, const CheckInput* input, uint32_t later, uint32_t from, uint64_t* firsts, uint32_t count);
+
 // `from`: the first token whose reports, warnings, pragmas' diagnostics and packed members' warnings it publishes, 0 for
 // all of them (check_driver_rejected_common's second reading publishes those past where the first one stopped).
 // `construction`: the first reading owns all typed conditional conversions; a reread uses its original-owner filter.
@@ -5689,6 +5691,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                 firsts[first_count - 1] = earlier ? firsts[i] : firsts[first_count - 1];
             }
         }
+        first_count = check_driver_fallthrough_analysed(parser, input, stream_reports + extra_count, from, firsts, first_count);
         uint32_t skipped = 0;
         while (from != 0 && skipped < first_count && (firsts[skipped] >> 32) < from)
         {
@@ -9597,6 +9600,64 @@ static bool check_driver_rejected_changed(const Parser* parser, const CheckInput
     return changed;
 }
 
+// The reports `firsts` (by token, then sequence: the reader's `input` reports, then `later` ones of the type checker and
+// the views) that clang gives, of `count`, written back in order; their count. Clang's analysis of a function, which
+// gives a misplaced fallthrough's error, runs at its end only where no error came before that end
+// (hasUncompilableErrorOccurred, #1844): the reader's own errors already stop it (check_input_fallthrough_placements),
+// but not the type checker's or the views', found later (`x = &1;` before the fallthrough, an earlier function's
+// `int *p = 1.5;`), nor an earlier function's misplaced fallthrough this drops in turn. A function's end is its top
+// node, as the reader's pass takes it. A reading that publishes from token `from` on, past 0, is a rejected unit's
+// later one (check_driver_rejected_common), whose earlier reading gave an error before `from`: no analysis it reports
+// runs.
+static uint32_t check_driver_fallthrough_analysed(const Parser* parser, const CheckInput* input, uint32_t later, uint32_t from, uint64_t* firsts, uint32_t count)
+{
+    const uint32_t tokens = parser->tokens.count;
+    uint32_t first_error = from != 0 ? 0 : tokens;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t sequence = (uint32_t)firsts[i];
+        const bool placement = sequence < input->report_count && input->reports[sequence].message == CHECK_INPUT_FALLTHROUGH_PLACEMENT;
+        const uint32_t token = (uint32_t)(firsts[i] >> 32);
+        first_error = !placement && sequence < input->report_count + later && token < first_error ? token : first_error;
+    }
+    uint32_t kept = 0;
+    uint32_t analysed = BUSTER_CHECK_NONE;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint32_t sequence = (uint32_t)firsts[i];
+        const bool placement = sequence < input->report_count && input->reports[sequence].message == CHECK_INPUT_FALLTHROUGH_PLACEMENT;
+        uint32_t end = placement ? input->reports[sequence].token : tokens;
+        while (placement && end < tokens && parser->tree.parents[end] < tokens)
+        {
+            end = parser->tree.parents[end];
+        }
+        // Another function's kept misplaced fallthrough came before this one's: its error stops this analysis.
+        const bool keep = !placement || (end < first_error && (analysed == BUSTER_CHECK_NONE || analysed == end));
+        analysed = placement && keep ? end : analysed;
+        firsts[kept] = firsts[i];
+        kept += keep ? 1 : 0;
+    }
+    return kept;
+}
+
+// Whether clang's analysis of the function around the unit's `token` runs (#1844): no known error (`errors`) comes before
+// the function's end, its top node, as the reader's pass takes it (check_input_fallthrough_placements).
+static bool check_driver_rejected_analysed(const Parser* parser, const uint32_t* errors, uint32_t error_count, uint32_t token)
+{
+    const uint32_t count = parser->tokens.count;
+    uint32_t end = token;
+    while (end < count && parser->tree.parents[end] < count)
+    {
+        end = parser->tree.parents[end];
+    }
+    bool analysed = end < count;
+    for (uint32_t e = 0; analysed && e < error_count; e += 1)
+    {
+        analysed = errors[e] > end;
+    }
+    return analysed;
+}
+
 // Whether a reader's report is one clang makes of the whole function at its end (#2120): its labels' (each undeclared one
 // once, at its first use), its jumps', and its analysis' (a misplaced fallthrough, which runs only in a body without an
 // earlier error). A view that leaves out a part of the body changes them.
@@ -9951,7 +10012,10 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
             const bool unread_escape = at >= unread_literals &&
                                        (message == CHECK_INPUT_UNEVALUATED_ESCAPE || message == CHECK_INPUT_UNEVALUATED_KEPT);
             // (Not a repaired view's error at its synthetic or incomplete statements', which may be the view's: CheckCommonView.)
-            const bool fresh = at < count && !literal && check_common_view_keeps(parser, token) && !check_driver_rejected_known(errors, error_count, at) &&
+            // A misplaced fallthrough's error, which clang's analysis of its function gives only where no error came
+            // before that function's end (#1844): not after a known error, which the view left out.
+            const bool analysed = phase != 0 || message != CHECK_INPUT_FALLTHROUGH_PLACEMENT || check_driver_rejected_analysed(unit, errors, error_count, at);
+            const bool fresh = at < count && !literal && analysed && check_common_view_keeps(parser, token) && !check_driver_rejected_known(errors, error_count, at) &&
                                !check_driver_rejected_known(found, *found_count, at) &&
                                (trusting ? check_driver_rejected_trusted(unit, first_input, edits, casts, errors, error_count, at,
                                                                          phase == 0 && check_driver_rejected_function_wide(input.reports[index].message)) :
