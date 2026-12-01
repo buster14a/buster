@@ -1836,7 +1836,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
 // attribute's error, a later declaration's, and an undeclared name's error that ends the declaration keep their order.
 // A parameter's declaration handlers share its delimiter and precede the enclosing declarator's handlers. The type
 // name controls exercise the same syntax without an enclosing declaration's handlers. Abstract declarators exercise
-// validation without a binding for the parameter.
+// validation without a binding for the parameter. The format range fixtures also compare the full caret output.
 typedef struct CheckAttributeOrderUnit CheckAttributeOrderUnit;
 struct CheckAttributeOrderUnit
 {
@@ -1954,22 +1954,55 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "void h(int p, int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
         { "__attribute__((alloc_size(2))) int f(int (*)(int, ...) __attribute__((format(printf, 1, 2))), int);\n", NULL },
     };
+    static const CheckAttributeOrderUnit ranges[] = {
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", "-Werror" },
+        { "int f(unsigned long x, ...) __attribute__((format(printf, (1 + 0), 2)));\n", NULL },
+        { "int f(__attribute__((unused)) unsigned long x __attribute__((aligned(8))), ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int x[static 3], ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int (*x)(int, int), ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(\n    int x,\n    ...) __attribute__((format(printf,\n                              (1 + 0), 2)));\n", NULL },
+        { "#define FORMAT(N) __attribute__((format(printf, N, 2)))\nint f(int p, ...) FORMAT(1);\n", NULL },
+        { "#define INDEX(N) (N + 0)\nint f(int p, ...) __attribute__((format(printf, INDEX(1), 2)));\n", NULL },
+        { "const char *f(int) __attribute__((format_arg(1)));\n", NULL },
+        { "int f(const char *s) __attribute__((format_arg(1)));\n", NULL },
+        { "int f(int) __attribute__((format_matches(printf, 1, \"%d\")));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 2, 3)));\n", NULL },
+        { "const char *f(const char *) __attribute__((format_arg((-1))));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1.0, 2)));\n", NULL },
+        { "int n;\nint f(const char *, ...) __attribute__((format(printf, n, 2)));\n", NULL },
+        { "int f(const char *p, ...) __attribute__((format(printf, 1, (1 + 0))));\n", NULL },
+        { "int f(const char *p, ...) __attribute__((format(strftime, 1, 2)));\n", NULL },
+        { "int f(const char *p, int q) __attribute__((format(printf, 1, 1)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2))) int f(int p, ...);\n", NULL },
+        { "int (f)(int p, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "typedef int F(int p, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int (*f)(int p, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int a, int b, ...) __attribute__((format(printf, 1, 3), format(printf, 2, 3)));\n", NULL },
+        { "int g(void) {\n    missing;\n    int f(int x, ...) __attribute__((format(printf, 1, 2)));\n    return 0;\n}\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1, 2)));\n", NULL },
+        { "int f(int, ...) __attribute__((alloc_size(1)));\n", NULL },
+    };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
     char* actual_lines = malloc(LINES);
     char source[PATH_MAX];
     snprintf(source, sizeof(source), "%s/attribute-order.c", directory);
-    for (uint32_t unit = 0; expected_lines != NULL && actual_lines != NULL && unit < BUSTER_ARRAY_LENGTH(units); unit += 1)
+    const uint32_t ordinary = BUSTER_ARRAY_LENGTH(units);
+    for (uint32_t unit = 0; expected_lines != NULL && actual_lines != NULL && unit < ordinary + BUSTER_ARRAY_LENGTH(ranges); unit += 1)
     {
-        const CheckAttributeOrderUnit* fixture = units + unit;
+        const bool caret = unit >= ordinary;
+        const CheckAttributeOrderUnit* fixture = caret ? ranges + (unit - ordinary) : units + unit;
         const bool made = parse_test_write(source, fixture->source, strlen(fixture->source));
         // The option's place, then the path's: -fsyntax-only's by each reader, and -c's.
-        char* arguments[] = { (char*)clang, "-std=gnu23", "-fno-caret-diagnostics", source, (char*)fixture->option, NULL, NULL, NULL, NULL };
+        char* arguments[] = { (char*)clang, "-std=gnu23", caret ? "-fcaret-diagnostics" : "-fno-caret-diagnostics", source,
+                              (char*)fixture->option, NULL, NULL, NULL, NULL };
         const uint32_t path = fixture->option != NULL ? 4 : 3;
         arguments[path + 1] = "-fsyntax-only";
         char* expected = NULL;
         const int oracle = made ? check_test_driver_spawn(arguments, &expected) : -1;
-        const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
+        const bool lines = expected != NULL && (caret || check_test_diagnostic_lines(expected, expected_lines, LINES));
+        const char* expected_text = caret ? expected : expected_lines;
         char description[4096];
         snprintf(description, sizeof(description), "attribute order %u: clang's lines read", unit);
         check_test_expect(test, made && lines, description);
@@ -1982,10 +2015,11 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
             arguments[path + 3] = way == 2 ? "/dev/null" : NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
-            const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
-            snprintf(description, sizeof(description), "attribute order %u (%s %s), %s: status %d (clang %d), lines\n%s(clang\n%s)", unit, fixture->source,
-                     fixture->option != NULL ? fixture->option : "", ways[way], status, oracle, actual_lines, expected_lines);
-            check_test_expect(test, same && (status != 0) == (oracle != 0), description);
+            const char* actual_text = caret ? actual : actual_lines;
+            const bool same = actual != NULL && (caret || check_test_diagnostic_lines(actual, actual_lines, LINES)) && strcmp(expected_text, actual_text) == 0;
+            snprintf(description, sizeof(description), "attribute order %u (%s %s), %s: status %d (clang %d)\n%s(clang\n%s)", unit, fixture->source,
+                     fixture->option != NULL ? fixture->option : "", ways[way], status, oracle, actual_text != NULL ? actual_text : "", expected_text);
+            check_test_expect(test, same && (caret ? status == oracle : (status != 0) == (oracle != 0)), description);
             free(actual);
         }
         free(expected);

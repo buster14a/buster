@@ -825,17 +825,6 @@ static const char* check_driver_interrupt_message(uint32_t detail)
     return messages[rule < BUSTER_ARRAY_LENGTH(messages) ? rule : 0];
 }
 
-// The highlighted ranges clang's diagnostic of an input report has (#2376), as tokens of the output, before its
-// publication at output token `source`; the caller clears them after it (pp_diagnostic_ranges_clear).
-static void check_driver_input_ranges(Preprocessor* pp, const CheckInputReport* report, uint32_t source)
-{
-    // A name that names nothing: the name (clang's Sema::DiagnoseEmptyLookup, its lookup's name range).
-    if (report->message == CHECK_INPUT_UNDECLARED || report->message == CHECK_INPUT_UNDECLARED_CORRECTED)
-    {
-        pp_diagnostic_range_tokens(pp, source, source);
-    }
-}
-
 static const char* check_driver_input_report_message(const CheckInput* input, const CheckInputReport* report)
 {
     const CheckInputLoopDiagnostic* loop = input->loop_diagnostic;
@@ -1266,6 +1255,36 @@ static uint32_t check_driver_callee_declaration(const CheckInput* input, uint32_
 
 #include "c_check_warning_render.c"
 #include "c_check_semantic_diagnostic.c"
+
+// The highlighted ranges clang's diagnostic of an input report has (#2376), as tokens of the output, before its
+// publication at output token `source`; the caller clears them after it (pp_diagnostic_ranges_clear).
+static void check_driver_input_ranges(const Parser* parser, Preprocessor* pp, const CheckInputReport* report, uint32_t source, Arena* scratch)
+{
+    // A name that names nothing: the name (clang's Sema::DiagnoseEmptyLookup, its lookup's name range).
+    if (report->message == CHECK_INPUT_UNDECLARED || report->message == CHECK_INPUT_UNDECLARED_CORRECTED)
+    {
+        pp_diagnostic_range_tokens(pp, source, source);
+    }
+    if (report->format_ranges)
+    {
+        const CheckInputTokenRange parameter = report->format_parameter_range;
+        if (parameter.first < parameter.end && parameter.end <= parser->tokens.count)
+        {
+            pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, parameter.first), parse_source_index(&parser->tokens, parameter.end - 1));
+        }
+        const CheckInputTokenRange argument = report->format_argument_range;
+        if (argument.first < argument.end && argument.end <= parser->tokens.count)
+        {
+            const uint32_t first = parse_source_index(&parser->tokens, argument.first);
+            const uint32_t last = parse_source_index(&parser->tokens, argument.end - 1);
+            pp_diagnostic_range_tokens(pp, first, last);
+            if (report->format_index_fixit != 0)
+            {
+                pp_diagnostic_fixit_tokens(pp, first, last, check_warning_text(scratch, "%u", report->format_index_fixit - 1));
+            }
+        }
+    }
+}
 
 // Each failing asm statement's error (check_asms_diagnose_all, #1447) in clang's words, after the unit's `*count`
 // additional diagnostics, before `before`; false where the diagnosis lists none, for the caller's generic one.
@@ -6192,7 +6211,7 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         // Its highlighted ranges (#2376), for the kinds whose branch below publishes it alone.
                         if (phase == 0)
                         {
-                            check_driver_input_ranges(pp, input->reports + index, source);
+                            check_driver_input_ranges(parser, pp, input->reports + index, source, scratch);
                             if (kind == CHECK_INPUT_CONSTANT_INITIALIZER)
                             {
                                 check_semantic_range(parser, pp, located, false);
