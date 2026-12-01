@@ -223,8 +223,7 @@ static void foreign_link_maps_lanes(ForeignLinkLanes* state)
 
 // An object's fixups and relocation entries, as foreign_link_relocations imports them: its relocation sections' with an
 // atom (but the bound ones, which foreign_link_bounds_relocations imports), every entry but R_X86_64_NONE's a fixup.
-static void foreign_link_count_relocations(const ForeignLink* output, const Foreign* foreign, const ForeignLinkBounds* bounds, uint32_t id, uint64_t* fixups,
-                                           uint64_t* entries)
+static void foreign_link_count_relocations(const ForeignLink* output, const Foreign* foreign, uint32_t id, uint64_t* fixups, uint64_t* entries)
 {
     const ForeignObject* input = &foreign->objects[id];
     const ImportObject* object = &output->objects[id];
@@ -233,9 +232,9 @@ static void foreign_link_count_relocations(const ForeignLink* output, const Fore
     for (uint32_t i = 0; input->library == 0 && i < input->relocation_count; i += 1)
     {
         const Elf64_Shdr header = import_section_header(&input->elf, input->relocations[i]);
-        const bool bound = foreign_link_bound_section(bounds, id, header.sh_info);
-        const AtomId atom = !bound && header.sh_info < object->section_count ? object->section_atoms[header.sh_info] : 0;
-        const String8 bytes = atom != 0 ? foreign_link_relocation_bytes(output, input, id, &header) : (String8){ 0 };
+        const AtomId atom = object->section_atoms[header.sh_info];
+        const bool ordinary = atom != 0 && output->link.atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED;
+        const String8 bytes = ordinary ? foreign_link_relocation_bytes(output, input, id, &header) : (String8){ 0 };
         const uint64_t count = bytes.length / sizeof(Elf64_Rela);
         for (uint64_t r = 0; r < count; r += 1)
         {
@@ -261,7 +260,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
     for (uint64_t at = range.begin; at < range.end; at += 1)
     {
         const uint32_t id = (uint32_t)at + 1;
-        foreign_link_count_relocations(output, foreign, &build->bounds, id, &state->fixups[id], &state->entries[id]);
+        foreign_link_count_relocations(output, foreign, id, &state->fixups[id], &state->entries[id]);
     }
     lane_sync();
     if (lane == 0)
@@ -297,8 +296,7 @@ static void foreign_link_relocations_lanes(ForeignLinkLanes* state)
             view->fixups.wide_count = (uint32_t)state->entries[id];
             view->fixups.wide_capacity = (uint32_t)state->entries[id + 1];
             view->error = LINK_ERROR_NONE;
-            const ImportResult imported = foreign->objects[id].library == 0 ? foreign_link_relocations(&view_output, foreign, &build->bounds, id, foreign->path, scratch.arena) :
-                                                                              (ImportResult){ 0 };
+            const ImportResult imported = foreign->objects[id].library == 0 ? foreign_link_relocations(&view_output, foreign, id, foreign->path, scratch.arena) : (ImportResult){ 0 };
             const bool placed = imported.error != IMPORT_ERROR_NONE || view->fixups.count == view->fixups.capacity;
             if (imported.error != IMPORT_ERROR_NONE || !placed)
             {
