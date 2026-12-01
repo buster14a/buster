@@ -195,6 +195,8 @@ typedef enum CheckInputAttributeSchema
     CHECK_ATTRIBUTE_IDENTIFIER_LIST,
     // One expression, read where the declaration is (the counted_by family's, #148), never evaluated as a constant.
     CHECK_ATTRIBUTE_EXPRESSION,
+    // An expression list whose handler receives the parsed operands.
+    CHECK_ATTRIBUTE_EXPRESSION_LIST,
     // A deferred condition followed by message/severity strings, without executing the condition.
     CHECK_ATTRIBUTE_CONDITION_STRINGS,
 } CheckInputAttributeSchema;
@@ -350,6 +352,7 @@ struct CheckInputAttribute
     // reach from the constant evaluator: whether the first is an integer constant (its value in `value`), and bit N of
     // `constants` the Nth's (its value in `argument_values`). Bit N of `wide` is where the GPU kernels' Nth (bit 0 the
     // first's) needs more than 32 bits (check_input_constant_u32), its value then those bits as clang prints them.
+    // malloc uses constant_argument and value for its optional deallocator parameter index.
     bool constant_argument;
     uint32_t constants;
     uint32_t wide;
@@ -361,8 +364,8 @@ struct CheckInputAttribute
     // destructor's and assume_aligned's integers), which the attributes' reader made and moved here
     // (check_input_attribute_defer), for check_input_attribute_subjects to give; or NULL.
     struct CheckInputReport* deferred;
-    // A type argument's type (#147: vec_type_hint's and preferred_type's, check_input_type_argument), read where its
-    // attributes are read (check_input_read_attributes), or 0.
+    // A type argument's type (#147: vec_type_hint's and preferred_type's), or malloc's direct deallocator function
+    // type, resolved where the attribute is read. Zero when the argument supplies neither.
     TypeId argument_type;
     // alias's or ifunc's target plus one, 0 for none (#3300): the function or variable its string names where the
     // attribute is read, which clang's markUsedForAliasOrIfunc marks used (check_input_attribute_alias_target). In
@@ -579,7 +582,7 @@ static const CheckInputAttributeRule check_input_attribute_rules[] =
     { "nothrow", CHECK_ATTRIBUTE_NOTHROW, CHECK_ATTRIBUTE_NO_ARGUMENTS, 0, 0 },
     { "const", CHECK_ATTRIBUTE_CONST, CHECK_ATTRIBUTE_NO_ARGUMENTS, 0, 0 },
     { "pure", CHECK_ATTRIBUTE_PURE, CHECK_ATTRIBUTE_NO_ARGUMENTS, 0, 0 },
-    { "malloc", CHECK_ATTRIBUTE_MALLOC, CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS, 0, 2 },
+    { "malloc", CHECK_ATTRIBUTE_MALLOC, CHECK_ATTRIBUTE_EXPRESSION_LIST, 0, 2 },
     { "alloc_size", CHECK_ATTRIBUTE_ALLOC_SIZE, CHECK_ATTRIBUTE_INTEGER_LIST, 1, 2 },
     { "alloc_align", CHECK_ATTRIBUTE_ALLOC_ALIGN, CHECK_ATTRIBUTE_INTEGER, 1, 1 },
     { "assume_aligned", CHECK_ATTRIBUTE_ASSUME_ALIGNED, CHECK_ATTRIBUTE_INTEGER_LIST, 1, 2 },
@@ -1053,6 +1056,9 @@ typedef enum CheckAttributeArgumentError
     // cfi_salt on a function type without a prototype (#1447, check_input_attribute_salt), "'X' attribute only applies to
     // non-K&R-style functions", at the attribute.
     CHECK_ARGUMENT_NON_KR,
+    CHECK_ARGUMENT_MALLOC_DEALLOCATOR,
+    CHECK_ARGUMENT_MALLOC_FIRST_PARAMETER,
+    CHECK_ARGUMENT_MALLOC_NONPOINTER_PARAMETER,
     // A suppress argument tail that leaves a GNU attribute's outer `)` as a declaration's first token (#2332).
     CHECK_ARGUMENT_EXPECTED_DECLARATOR,
     CHECK_ARGUMENT_COUNT,
@@ -6939,6 +6945,103 @@ static inline __attribute__((always_inline)) TypeId check_input_attribute_abi(Ch
     return check_input_attribute_abi_with_override(reader, attributes, type, false);
 }
 
+static uint32_t check_input_interrupt_result(const Parser* parser, uint32_t first, uint32_t name, uint32_t list);
+
+// The parser reads both operands where the attribute appears. The handler runs only once the subject takes it.
+static bool check_input_attribute_malloc(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute, TypeId function,
+                                         uint32_t begin, uint32_t name)
+{
+    // Source spelling is supplemental. Bound each lookup even when many attributes reference one long declarator.
+    enum { SPELLING_TOKENS = 96 };
+    const Parser* parser = reader->parser;
+    const TypeTable* types = reader->types;
+    const TypeId bare = function != 0 ? type_strip_aligned(types, function) : 0;
+    const TypeId result = bare != 0 && type_kind(types, bare) == BUSTER_TYPE_KIND_FUNCTION ? type_return(types, bare) : 0;
+    bool valid = true;
+    if (result != 0 && type_kind(types, type_strip_aligned(types, result)) != BUSTER_TYPE_KIND_POINTER)
+    {
+        const uint32_t warned = reader->warning_events.count;
+        check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_RETURN_POINTERS);
+        const uint32_t list = reader->subject_function_list;
+        if (reader->warning_events.count > warned && list < parser->tokens.count && list - name <= SPELLING_TOKENS &&
+            name >= begin && name - begin <= SPELLING_TOKENS)
+        {
+            const uint32_t first = check_input_interrupt_result(parser, begin, name, list);
+            if (first < name)
+            {
+                uint32_t end = first + 1;
+                const uint8_t kind = parser->tokens.kinds[first];
+                if ((kind == PARSE_KIND_STRUCT || kind == PARSE_KIND_ENUM) && end < name && parser->tokens.kinds[end] == PARSE_KIND_IDENTIFIER)
+                {
+                    end += 1;
+                }
+                while (end < name && parser->tokens.kinds[end] == PARSE_KIND_TYPE)
+                {
+                    end += 1;
+                }
+                reader->warning_events.events[warned].range_begin = first;
+                reader->warning_events.events[warned].range_end = end;
+            }
+        }
+    }
+    else if (result != 0 && attribute->argument_count != 0)
+    {
+        const uint32_t first = attribute->argument_first;
+        const TypeId deallocator = attribute->argument_type;
+        const bool explicit_index = attribute->argument_count == 2;
+        const int64_t index = explicit_index ? attribute->value : 1;
+        uint32_t parameter_count = 0;
+        const bool prototyped = deallocator != 0 && (types->types.flags[type_index(deallocator)] & BUSTER_TYPE_FLAG_PROTOTYPE) != 0;
+        const TypeId* parameters = prototyped ? type_parameters(types, deallocator, &parameter_count) : NULL;
+        const TypeId parameter = index > 0 && index <= parameter_count ? parameters[index - 1] : 0;
+        const uint32_t before = reader->output->report_count;
+        if (deallocator == 0)
+        {
+            const uint32_t end = explicit_index ? attribute->argument_ends[0] : attribute->argument_end;
+            const bool named = first + 1 == end && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER &&
+                               reader->output->declarations[first] < parser->tokens.count;
+            const uint32_t at = check_input_expression_location(parser, first, end);
+            check_input_attribute_argument_error(reader, attributes, attribute, at, CHECK_ARGUMENT_MALLOC_DEALLOCATOR, named);
+            valid = false;
+        }
+        else if (explicit_index && (!attribute->constant_argument || parameter == 0))
+        {
+            check_input_attribute_argument_error(reader, attributes, attribute, attribute->first,
+                                                 attribute->constant_argument ? CHECK_ARGUMENT_OUT_OF_BOUNDS : CHECK_ARGUMENT_PARAMETER_INTEGER, 2);
+            valid = false;
+        }
+        else if (parameter == 0 || type_kind(types, type_strip_aligned(types, parameter)) != BUSTER_TYPE_KIND_POINTER)
+        {
+            check_input_attribute_argument_error(reader, attributes, attribute, first,
+                                                 explicit_index ? CHECK_ARGUMENT_MALLOC_NONPOINTER_PARAMETER : CHECK_ARGUMENT_MALLOC_FIRST_PARAMETER,
+                                                 explicit_index ? (uint32_t)index : 0);
+            valid = false;
+        }
+        else
+        {
+            check_input_attribute_named_event(reader, attribute, CHECK_WARNING_ID_IGNORED_ATTRIBUTES, CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED);
+        }
+        if (reader->output->report_count > before)
+        {
+            CheckInputReport* report = reader->output->reports + before;
+            report->sort = attribute->first;
+            report->value = first;
+            report->type = parameter;
+            if (explicit_index && parameter != 0)
+            {
+                const uint32_t declaration = reader->output->declarations[first];
+                const uint32_t source = check_driver_parameter_source_until(parser, reader->output, declaration, (uint32_t)index - 1, declaration + SPELLING_TOKENS);
+                report->type_spelling = source < parser->tokens.count ? check_driver_parameter_spelling(parser, reader->output, source) : 0;
+            }
+            if (explicit_index && deallocator != 0 && (!attribute->constant_argument || parameter == 0))
+            {
+                check_input_format_argument_range(report, attribute->argument_ends[0] + 1, attribute->argument_end, 0);
+            }
+        }
+    }
+    return valid;
+}
+
 // The declaration whose attributes check_input_attribute_definition checks: its name's token; whether it is a function's
 // (not a typedef's), a typedef's, and at file scope; whether it defines a function (a body) or a variable (an
 // initializer, or at file scope a tentative definition with external linkage); and whether a variable has external
@@ -10166,6 +10269,10 @@ static bool check_input_attribute_subjects_ordered(CheckInputReader* reader, Che
         else if (kept && attribute->kind == CHECK_ATTRIBUTE_THREAD_SAFETY)
         {
             valid = check_input_thread_attribute(reader, attribute, declaration, type);
+        }
+        else if (kept && attribute->kind == CHECK_ATTRIBUTE_MALLOC)
+        {
+            valid = check_input_attribute_malloc(reader, attributes, attribute, type, begin, name);
         }
         else if (kept && attribute->kind == CHECK_ATTRIBUTE_TARGET_CLONES)
         {

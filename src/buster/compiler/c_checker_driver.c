@@ -480,6 +480,26 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             snprintf(text, capacity, "%s attribute can only be applied to a variable with static or thread storage duration", number != 0 ? "always_destroy" : "no_destroy");
             break;
         case CHECK_ARGUMENT_PERSONALITY: snprintf(text, capacity, "'personality' argument is not a function"); break;
+        case CHECK_ARGUMENT_MALLOC_DEALLOCATOR:
+            if (number != 0)
+            {
+                snprintf(text, capacity, "'malloc' argument '%.*s' is not a function", (int)literal.length, literal.pointer);
+            }
+            else
+            {
+                snprintf(text, capacity, "'malloc' argument for deallocator is not a function");
+            }
+            break;
+        case CHECK_ARGUMENT_MALLOC_FIRST_PARAMETER:
+            snprintf(text, capacity, "'malloc' argument '%.*s' must take a pointer type as its first argument", (int)literal.length, literal.pointer);
+            break;
+        case CHECK_ARGUMENT_MALLOC_NONPOINTER_PARAMETER:
+        {
+            const String8 deallocator = value < count ? check_driver_attribute_spelling(parser, pp, (uint32_t)value, false) : (String8){ "", 0 };
+            snprintf(text, capacity, "'malloc' argument '%u' refers to non-pointer type %.*s of '%.*s'", number, (int)literal.length, literal.pointer,
+                     (int)deallocator.length, deallocator.pointer);
+            break;
+        }
         case CHECK_ARGUMENT_CODE_MODEL: snprintf(text, capacity, "code model '%.*s' is not supported on this target", (int)literal.length, literal.pointer); break;
         case CHECK_ARGUMENT_INVALID_ON_DECLARATION: snprintf(text, capacity, "'%s' attribute cannot be applied to a declaration", parsed); break;
         case CHECK_ARGUMENT_EFFECT_CONSTANT: snprintf(text, capacity, "%.*s attribute requires an integer constant", (int)bare.length, bare.pointer); break;
@@ -3422,36 +3442,42 @@ static uint32_t check_driver_parameter_declarator(const Parser* parser, uint32_t
 // placed it (check_driver_parameter_declarator), found where a warning or an error gives the note rather than kept for
 // every prototype. BUSTER_CHECK_NONE where the declaration's own list, right after its name, has no such parameter: an
 // empty-list redeclaration's notes are none even where the prototype it inherits has them.
-static uint32_t check_driver_parameter_source(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index)
+static uint32_t check_driver_parameter_source_until(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index, uint32_t limit)
 {
     const uint32_t count = parser->tokens.count < input->token_count ? parser->tokens.count : input->token_count;
+    limit = limit < count ? limit : count;
     uint32_t open = declaration + 1;
-    while (open < count && parser->tokens.kinds[open] == PARSE_KIND_R_PAREN)
+    while (open < limit && parser->tokens.kinds[open] == PARSE_KIND_R_PAREN)
     {
         open += 1;
     }
-    open = check_input_skip_attributes(parser, open, count);
-    const bool listed = open < count && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN;
+    open = check_input_skip_attributes(parser, open, limit);
+    const bool listed = open < limit && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN;
     const uint32_t close = listed ? parser->tree.parents[open] : 0;
     uint32_t result = BUSTER_CHECK_NONE;
     uint32_t begin = open + 1;
     uint32_t ordinal = 0;
     bool done = !listed || close >= count || close <= open;
-    while (!done)
+    while (!done && begin < limit)
     {
         uint32_t end = begin;
-        while (end < close && parser->tokens.kinds[end] != PARSE_KIND_COMMA)
+        while (end < close && end < limit && parser->tokens.kinds[end] != PARSE_KIND_COMMA)
         {
             const uint8_t role = parser->tree.roles[end];
             const uint32_t closer = parser->tree.parents[end];
             end = role < PARSE_ROLE_COUNT && parse_closer_roles[role] != PARSE_ROLE_NONE && closer > end && closer < close ? closer + 1 : end + 1;
         }
-        result = ordinal == index ? check_driver_parameter_declarator(parser, begin, end) : BUSTER_CHECK_NONE;
+        result = ordinal == index && end < limit ? check_driver_parameter_declarator(parser, begin, end) : BUSTER_CHECK_NONE;
         done = ordinal == index || end >= close;
         ordinal += 1;
         begin = end + 1;
     }
     return result;
+}
+
+static uint32_t check_driver_parameter_source(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index)
+{
+    return check_driver_parameter_source_until(parser, input, declaration, index, parser->tokens.count);
 }
 
 // The declaration whose parameters a direct call names: a target overload set's visible default (#2424), otherwise
@@ -7383,7 +7409,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_CALLBACK_COUNT ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_SWIFT_ASYNC_BLOCK ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_SWIFT_PARAMETER_TYPE ||
-                                                (report->detail & 0xffu) == CHECK_ARGUMENT_BUILTIN_TYPES) &&
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_BUILTIN_TYPES ||
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_MALLOC_NONPOINTER_PARAMETER) &&
                                                report->type != 0;
                             CheckWarningSpelling spell = { .count = pp->table->count };
                             spell.bytes = typed ? BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, spell.count) : NULL;
@@ -7398,6 +7425,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const uint32_t argument_error = report->detail & 0xffu;
                             const bool captured = (argument_error == CHECK_ARGUMENT_CAPTURE_UNKNOWN || argument_error == CHECK_ARGUMENT_ATOMIC_OPTION ||
                                                    argument_error == CHECK_ARGUMENT_CALLBACK_UNKNOWN ||
+                                                   (argument_error == CHECK_ARGUMENT_MALLOC_DEALLOCATOR && (report->detail >> 8) != 0) ||
+                                                   argument_error == CHECK_ARGUMENT_MALLOC_FIRST_PARAMETER ||
                                                    (argument_error == CHECK_ARGUMENT_ERROR_DOMAIN && (report->detail >> 8) != 0) ||
                                                    argument_error == CHECK_ARGUMENT_AVAILABILITY_REDUNDANT || argument_error == CHECK_ARGUMENT_AVAILABILITY_EQUAL ||
                                                    argument_error == CHECK_ARGUMENT_AVAILABILITY_STAGE || argument_error == CHECK_ARGUMENT_AVAILABILITY_ANY_APPLE ||

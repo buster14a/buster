@@ -12169,7 +12169,7 @@ arguments against the function. The checker now gives these as clang does.
   (-Wignored-attributes): "'X' attribute argument not supported: Y" (a
   visibility clang doesn't know, at the string; a format kind it doesn't
   know, at the attribute: its ignored `gcc_diag` kinds are silent), "'X'
-  attribute only applies to return values that are pointers" (alloc_size)
+  attribute only applies to return values that are pointers" (alloc_size and malloc)
   and "... pointers or references" (alloc_align, and assume_aligned's before
   its arguments' errors), "'visibility' attribute
   ignored" on a typedef, target's strings clang's `checkTargetAttr` doesn't
@@ -12190,6 +12190,13 @@ arguments against the function. The checker now gives these as clang does.
   earlier attribute's error of its own lists comes after that error, in the
   list's order (#1447, `BUSTER_CHECK_WARNING_HELD`, "Semantic error
   recovery"), compared with clang by `check_test_driver_attribute_order`.
+- **Allocation and deallocator signatures.** The `malloc` handler first
+  checks the allocator's result type, then looks at
+  the deallocator and parameter index parsed in the attribute's scope. The
+  deallocator must name a function and the selected parameter must be a
+  pointer. A valid deallocator signature gives `-Wignored-attributes` as in
+  clang. The parameter type uses its written typedef within the bounded
+  declaration lookup and its canonical spelling otherwise.
 - **Subject before arguments** (`CheckInputAttribute.deferred`). The
   handlers clang runs once an attribute's subject takes it give their
   arguments' errors only then: tls_model's model, constructor's, destructor's,
