@@ -124,6 +124,24 @@
           "}\n",
     },
     {
+        .name = "an array parameter's element size, a pointer's size apart from memory functions",
+        .argument = 5,
+        .expected = INT64_C(21),
+        .source =
+          "static long first(long values[4], long* p)\n"
+          "{\n"
+          "    long copy[2] = { values[0], *p };\n"
+          "    *p = 0;\n"
+          "    return copy[1] + (long)sizeof(values[0]) + (long)sizeof(p);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long values[4] = { x, x, x, x };\n"
+          "    long y = x;\n"
+          "    return first(values, &y) + y;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

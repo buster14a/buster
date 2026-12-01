@@ -549,6 +549,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Builtins and attributes**: va_arg of a pointer that isn't a va_list's, `__builtin_assume` of a value that isn't
   scalar, `__builtin_prefetch`'s access or locality that isn't a constant in range, and a `warn_unused_result` typedef
   (the full pipeline makes the calls of its functions must-use ones; the path's call marks don't carry that).
+- **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the
+  declarator marks such a definition's parameters, and their bindings get `BUSTER_TAPE_LOCAL_ARRAY_PARAM` only where
+  one has it), and of a pointer object as a memory function's length beside the same object as its pointer
+  (`-Wsizeof-pointer-memaccess`: `tape_cc_sizeof_pointer`, cold, finds the call's frame and its arguments, which
+  wait unevaluated on the value stack; wider where the sizeof is only part of the length).
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,

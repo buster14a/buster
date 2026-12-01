@@ -2615,6 +2615,8 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                         if (cls == TAPE_CLASS_ARRAY)
                         {
                             staged_types[staged] = tape_cc_pointer_to(cc, cc->types[staged_types[staged] >> BUSTER_TAPE_TYPE_SHIFT].inner);
+                            const uint32_t index = staged - f->param_base;
+                            cc->array_params |= f->names_wanted != 0 && depth == 0 && index < 32u ? UINT32_C(1) << index : 0u;
                         }
                         else if (cls == TAPE_CLASS_FUNCTION)
                         {
@@ -2896,7 +2898,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             }
             else
             {
-                // A parameter: arrays and functions become pointers.
+                // A parameter: arrays and functions become pointers (the definition's own array is marked, #3820).
                 const uint32_t cls = tape_cc_class(cc, type);
 #if BUSTER_TAPE_DWARF
                 const uint32_t declared = type;
@@ -2904,6 +2906,8 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 if (cls == TAPE_CLASS_ARRAY)
                 {
                     type = tape_cc_pointer_to(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner);
+                    const uint32_t index = staged - frames[depth - 1u].param_base;
+                    cc->array_params |= frames[depth - 1u].names_wanted != 0 && depth == 1u && index < 32u ? UINT32_C(1) << index : 0u;
                 }
                 else if (cls == TAPE_CLASS_FUNCTION)
                 {

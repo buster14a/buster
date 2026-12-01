@@ -309,8 +309,10 @@ typedef enum TapeValueKind
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 
-// A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken (#3820).
+// A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken, and a parameter declared as
+// an array, which is a pointer: sizeof of it is -Wsizeof-array-argument's (#3820).
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
+#define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -631,6 +633,7 @@ struct TapeCC
     uint32_t block_symbol_count;
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
+    uint32_t array_params;     // ... and declared as arrays
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.

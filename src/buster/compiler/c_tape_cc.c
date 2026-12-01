@@ -2343,6 +2343,7 @@ static bool tape_cc_declaration(TapeCC* cc)
     }
     bool was_function = false;
     cc->register_params = 0;
+    cc->array_params = 0;
     while (more && cc->bail == NULL)
     {
         TapeDeclarator declarator;
@@ -3530,6 +3531,15 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
             tape_dwarf_parameter(cc, function, i, name, &binding);
         }
 #endif
+    }
+    // A parameter declared as an array is marked on its binding (#3820): only a definition that has one looks.
+    for (uint32_t marks = cc->array_params; __builtin_expect(marks != 0, 0) && cc->bail == NULL; marks &= marks - 1u)
+    {
+        const uint32_t i = (uint32_t)__builtin_ctz(marks);
+        if (i < function->count && cc->param_names[i] != 0)
+        {
+            cc->bindings[cc->param_names[i]].sym |= BUSTER_TAPE_LOCAL_ARRAY_PARAM;
+        }
     }
 #if BUSTER_TAPE_DWARF
     tape_dwarf_parameters_end(cc, function);

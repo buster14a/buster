@@ -2650,6 +2650,57 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
 
+
+// The memory functions whose length clang compares with their pointers' (CheckMemaccessArguments): the name, the
+// length's argument and the pointers' (a bit each, from the first), #3820.
+typedef struct TapeMemaccess TapeMemaccess;
+struct TapeMemaccess
+{
+    const char* name;
+    uint8_t length;
+    uint8_t pointers;
+};
+
+static const TapeMemaccess tape_memaccess[] = {
+    { "memset", 3, 1 }, { "memcpy", 3, 3 }, { "memmove", 3, 3 }, { "memcmp", 3, 3 }, { "bcmp", 3, 3 }, { "mempcpy", 3, 3 },
+    { "strncmp", 3, 3 }, { "strncasecmp", 3, 3 }, { "strncpy", 3, 3 }, { "strncat", 3, 3 }, { "bzero", 2, 1 }, { "bcopy", 3, 3 },
+    { "strndup", 2, 1 },
+};
+
+// sizeof of a pointer object `v` (#3820): as a call's whole length argument, of a memory function whose pointer argument
+// is the same object, clang asks whether the pointee's size was meant (-Wsizeof-pointer-memaccess). The arguments
+// before it wait unevaluated on the value stack, below the call's frame. (Wider than clang where the sizeof is only
+// part of the length.)
+static __attribute__((noinline, cold)) void tape_cc_sizeof_pointer(TapeCC* cc, const TapeValue* v)
+{
+    const TapeOp* op = cc->otop;
+    while (op > cc->ops && op->kind != TAPE_OP_CALL && op->kind != TAPE_OP_BASE)
+    {
+        op -= 1;
+    }
+    const TapeValue* const callee = cc->values + op->a;
+    if (op->kind == TAPE_OP_CALL && callee->kind == TAPE_VALUE_GLOBAL && v > callee)
+    {
+        const uint32_t position = (uint32_t)(v - callee);
+        const uint32_t ident = cc->compiled->syms[callee->sym].ident;
+        const char* const name = ident != 0 ? tape_ident_text(&cc->tape->idents, ident) : "";
+        bool same = false;
+        for (uint32_t i = 0; i < sizeof(tape_memaccess) / sizeof(tape_memaccess[0]); i += 1)
+        {
+            const TapeMemaccess* const f = tape_memaccess + i;
+            for (uint32_t k = 1; f->length == position && strcmp(f->name, name) == 0 && k < position; k += 1)
+            {
+                const TapeValue* const arg = callee + k;
+                same |= ((f->pointers >> (k - 1u)) & 1u) != 0 && arg->kind == v->kind && arg->reg == v->reg && arg->disp == v->disp && arg->sym == v->sym;
+            }
+        }
+        if (same)
+        {
+            tape_cc_bail(cc, "sizeof of a memory function's pointer as its length (-Wsizeof-pointer-memaccess)");
+        }
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
 {
     const TapeOp op = *cc->otop;
@@ -3003,6 +3054,16 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             TapeValue* const v = cc->vtop;
             const uint32_t cls = tape_cc_class(cc, v->type);
             uint64_t value = 1;
+            // A parameter declared as an array is a pointer: clang asks whether its size was meant (#3820). So does
+            // a pointer object's size as a memory function's length beside the same pointer (tape_cc_sizeof_pointer).
+            if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && (v->sym & BUSTER_TAPE_LOCAL_ARRAY_PARAM) != 0, 0))
+            {
+                tape_cc_bail(cc, "sizeof of a parameter declared as an array (-Wsizeof-array-argument)");
+            }
+            if (__builtin_expect(cls == TAPE_CLASS_PTR && (v->kind == TAPE_VALUE_LOCAL || v->kind == TAPE_VALUE_GLOBAL), 0))
+            {
+                tape_cc_sizeof_pointer(cc, v);
+            }
             if (cls == TAPE_CLASS_BITFIELD || cls == TAPE_CLASS_UNSUPPORTED || (cls != TAPE_CLASS_VOID && cls != TAPE_CLASS_FUNCTION && !tape_cc_type_complete(cc, v->type)))
             {
                 tape_cc_bail(cc, "sizeof of a value whose type has no size");

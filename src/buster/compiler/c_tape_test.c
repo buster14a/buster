@@ -590,6 +590,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "warn_unused_result",
     },
     {
+        .name = "sizeof of a parameter declared as an array (-Wsizeof-array-argument)",
+        .source = "long run(long x, long values[4])\n{\n    return x + (long)sizeof(values);\n}\n",
+        .reason = "-Wsizeof-array-argument",
+    },
+    {
+        .name = "sizeof of memset's pointer as its length (-Wsizeof-pointer-memaccess)",
+        .source = "typedef unsigned long size_t;\nvoid* memset(void*, int, size_t);\nlong run(long x)\n{\n    long* p = &x;\n    memset(p, 0, sizeof(p));\n    return x;\n}\n",
+        .reason = "-Wsizeof-pointer-memaccess",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
