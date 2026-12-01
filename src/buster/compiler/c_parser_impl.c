@@ -5714,6 +5714,20 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
                        parser->kinds[specifier->opener - 1] == PARSE_KIND_ATTRIBUTE;
     bool stray_balanced = stray;
     const uint32_t stray_argument_end = stray ? parse_scalar_attribute_skip_group(parser, call->opener, &stray_balanced, false) : 0;
+    const uint32_t argument = stray_balanced && at >= 3 ? at - 3 : 0;
+    const bool argument_start = stray_balanced && (argument == call->opener + 1 ||
+                                (argument > call->opener + 1 && parser->kinds[argument - 1] == PARSE_KIND_COMMA &&
+                                 parser->roles[argument - 1] == PARSE_ROLE_SEPARATOR));
+    const bool cast_candidate = argument_start &&
+                                specifier->continuation != PARSE_MODE_BLOCK_ATTRIBUTE &&
+                                (outer->role == PARSE_ROLE_NONE || parse_frame_is_block(outer)) &&
+                                parse_parenthesized_name_before_primary(parser->kinds, argument, stray_argument_end - 1) &&
+                                parser->meanings[parser->names[argument + 1]] == PARSE_MEANING_ORDINARY;
+    const IdentId attribute_name = cast_candidate ? parser->names[call->opener - 1] : 0;
+    const ParseAttributeArguments* cast_arguments = cast_candidate ? parse_attribute_arguments(parser->table, attribute_name) : NULL;
+    const uint32_t attribute_operand_end = cast_arguments != NULL && (cast_arguments->flags & 3u) != 0 && cast_arguments->strings == 0 &&
+                                           parse_attribute_identifier_slot(parser->table, attribute_name, true) ?
+                                           stray_argument_end - 1 : 0;
     const uint32_t stray_list_end = stray_balanced ? parse_scalar_attribute_skip_group(parser, list->opener, &stray_balanced, false) : 0;
     const uint32_t stray_end = stray_balanced ? parse_scalar_attribute_skip_group(parser, specifier->opener, &stray_balanced, false) : 0;
     // (The specifier's last `)`, which clang leaves over; and the end of the declaration, its `;`.)
@@ -5795,6 +5809,7 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .resume_closers = parser->error_resume_closers,
             .resume_follow = parser->error_resume_follow,
             .resume_attribute = parser->error_resume_attribute,
+            .attribute_operand_end = attribute_operand_end,
             .resume_statement = parser->error_resume_statement,
             .resume_colon = parser->error_resume_colon,
             .resume_terminate = stray_resumed && !drop_attribute && semicolon == parser->count,

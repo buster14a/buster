@@ -1240,6 +1240,7 @@ static bool check_input_attribute_constant_error(CheckInputReader* reader, Check
 static bool check_input_attribute_type_start(CheckInputReader* reader, uint32_t token);
 static CheckOp check_input_binary(uint8_t kind);
 static uint32_t check_typo_attribute_value(CheckInputReader* reader, uint32_t token);
+static uint32_t check_typo_attribute_cast(CheckInputReader* reader, uint32_t token);
 static bool check_typo_attribute_suggestion(const CheckInputReader* reader, uint32_t token, uint32_t* detail, uint32_t* subject);
 
 typedef enum CheckAttributeName
@@ -1267,14 +1268,20 @@ static CheckAttributeName check_input_attribute_correctable(CheckInputReader* re
     }
     else if (searched && !reader->lane)
     {
-        const uint32_t event = check_typo_attribute_value(reader, token);
+        const uint8_t* kinds = parser->tokens.kinds;
+        const uint32_t count = parser->tokens.count;
+        const bool group = token != 0 && token + 2 < count && kinds[token - 1] == PARSE_KIND_L_PAREN && kinds[token + 1] == PARSE_KIND_R_PAREN;
+        const bool retained = group && kinds[token + 2] == PARSE_KIND_R_PAREN &&
+                              (parser->tokens.flags[token + 2] & BUSTER_PARSE_DROPPED_ATTRIBUTE) != 0;
+        const bool cast = retained || (group && parse_parenthesized_name_before_primary(kinds, token - 1, count));
+        const uint32_t event = cast ? check_typo_attribute_cast(reader, token) : check_typo_attribute_value(reader, token);
         const uint32_t declaration = event != BUSTER_CHECK_NONE ? reader->bindings.declaration[event] : BUSTER_CHECK_NONE;
         const bool suggestion = check_typo_attribute_suggestion(reader, token, detail, subject);
         if (declaration < parser->tokens.count || ((!recover || !suggestion) && (*detail != 0 || *subject != 0)))
         {
             result = CHECK_ATTRIBUTE_NAME_UNSURE;
         }
-        if (recover && declaration < parser->tokens.count && output->declarations != NULL && reader->declared_types != NULL)
+        if (recover && !cast && declaration < parser->tokens.count && output->declarations != NULL && reader->declared_types != NULL)
         {
             const uint32_t before = output->report_count;
             check_input_report(reader, token, CHECK_INPUT_UNDECLARED_CORRECTED);
@@ -5095,6 +5102,24 @@ static bool check_input_attribute_count_names(CheckInputReader* reader, CheckInp
     return undeclared;
 }
 
+// An adjacent primary after a parenthesized name cannot parse as a cast unless the name is a type. Clang
+// looks up the inner name before rejecting the operand. The GNU recovery view marks the retained group.
+static bool check_input_attribute_cast_operand(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute,
+                                               uint32_t first, uint32_t end, bool retained)
+{
+    const Parser* parser = reader->parser;
+    const bool group = retained ? end == first + 3 && parser->tokens.kinds[first] == PARSE_KIND_L_PAREN &&
+                                 parser->tokens.kinds[first + 1] == PARSE_KIND_IDENTIFIER && parser->tokens.kinds[first + 2] == PARSE_KIND_R_PAREN :
+                                 parse_parenthesized_name_before_primary(parser->tokens.kinds, first, end);
+    const uint32_t name = group ? parser->tokens.names[first + 1] : 0;
+    const bool unbound = group && c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name) == 0;
+    const bool abandoned = attributes->arguments_abandoned;
+    const bool diagnosed = unbound && check_input_attribute_undeclared(reader, attributes, attribute, first, first + 3);
+    // An unconfirmed probe leaves ordinary item reading in charge of the rest of the list.
+    attributes->arguments_abandoned = abandoned;
+    return diagnosed;
+}
+
 static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t* cursor, uint32_t end, bool standard,
                                             uint32_t place, bool definition)
 {
@@ -5252,7 +5277,15 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             literal_argument = argument;
             const bool named_expression = identifier_expression && identifier_slot && parser->tokens.kinds[argument] != PARSE_KIND_IDENTIFIER;
             const bool expression = malloc_expressions || (cleanup_expression && !lone) || named_expression;
-            if (expression && !attributes->arguments_abandoned && (!standard || check_input_attribute_expression_shape(reader, argument, stop)))
+            const bool retained_cast = !standard && known && stop == attribute.argument_end && stop == argument + 3 &&
+                                       (parser->tokens.flags[stop] & BUSTER_PARSE_DROPPED_ATTRIBUTE) != 0;
+            if (!reader->statement_attributes && !attributes->arguments_abandoned &&
+                ((standard && identifier_expression && !string) || retained_cast))
+            {
+                undeclared = check_input_attribute_cast_operand(reader, attributes, &attribute, argument, stop, retained_cast);
+            }
+            if (!undeclared && !retained_cast && expression && !attributes->arguments_abandoned &&
+                (!standard || check_input_attribute_expression_shape(reader, argument, stop)))
             {
                 undeclared = check_input_attribute_undeclared(reader, attributes, &attribute, argument, stop);
             }

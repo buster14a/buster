@@ -576,6 +576,8 @@ static ParseDiagnostic check_prefix_original_diagnostic(const ParseDiagnostic* d
         result.publication = diagnostic->publication != 0 ? (diagnostic->publication < count ? origin[diagnostic->publication] : original_count) : 0;
         result.fixit_type_end = diagnostic->fixit_type_end != 0 && diagnostic->fixit_type_end <= count ? origin[diagnostic->fixit_type_end - 1] + 1 : 0;
         result.resume_callee = diagnostic->resume_call && diagnostic->resume_callee < count ? origin[diagnostic->resume_callee] : diagnostic->resume_callee;
+        result.attribute_operand_end = diagnostic->attribute_operand_end != 0 && diagnostic->attribute_operand_end < count ?
+                                       origin[diagnostic->attribute_operand_end] : diagnostic->attribute_operand_end;
         result.recovery_expression_begin = diagnostic->recovery_expression_begin != 0 && diagnostic->recovery_expression_begin < count ?
                                            origin[diagnostic->recovery_expression_begin] : diagnostic->recovery_expression_begin;
     }
@@ -787,7 +789,8 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                 uint32_t begin = diagnostic.token;
                 uint32_t name = BUSTER_PARSE_NONE;
                 // (A resumed error's consequent one is its recovery's, no name's tail of its own.)
-                const uint32_t end = diagnostic.error && !diagnostic.consequent && (!diagnostic.resumed || diagnostic.resume_at != 0) ?
+                const uint32_t end = diagnostic.error && !diagnostic.consequent &&
+                                     (!diagnostic.resumed || diagnostic.resume_at != 0 || diagnostic.attribute_operand_end != 0) ?
                                      tails->end(current, origin, &diagnostic, &begin, &name, tails->context) : 0;
                 diagnostic.token = end != 0 ? begin : diagnostic.token;
                 diagnostic.argument = end != 0 ? name : diagnostic.argument;
@@ -838,7 +841,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
             const ParseDiagnostic* diagnostic = diagnostics + d;
             const bool taken = check_prefix_resumes(current, diagnostic, limit);
             consequents += diagnostic->consequent && owner_taken;
-            owner_taken = diagnostic->consequent ? owner_taken : taken;
+            owner_taken = diagnostic->consequent ? owner_taken : taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0);
             const uint32_t at = diagnostic->resume_at != 0 ? diagnostic->resume_at : diagnostic->token;
             const uint32_t begin = diagnostic->resume_begin != 0 ? diagnostic->resume_begin : at;
             ordered &= !taken || begin > last;
@@ -884,6 +887,7 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
             uint32_t unknown = 0;
             uint32_t dropped_declarator = BUSTER_PARSE_NONE;
             uint32_t marked_member = BUSTER_PARSE_NONE;
+            uint32_t marked_attribute = BUSTER_PARSE_NONE;
             for (uint32_t d = 0; preserve_begin != 0 && d < current->diagnostic_count; d += 1)
             {
                 const ParseDiagnostic* diagnostic = diagnostics + d;
@@ -905,7 +909,8 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     pending[pending_count] = check_prefix_original_diagnostic(diagnostic, origin, count, original_count);
                     pending_count += 1;
                 }
-                consequent_owner = diagnostic != 0 && diagnostic->consequent ? consequent_owner : diagnostic != 0 && taken;
+                consequent_owner = diagnostic != 0 && diagnostic->consequent ? consequent_owner :
+                                   diagnostic != 0 && taken && !(diagnostic->tail && diagnostic->attribute_operand_end != 0);
                 const uint32_t at = diagnostic != NULL && diagnostic->resume_at != 0 ? diagnostic->resume_at : diagnostic != NULL ? diagnostic->token : count;
                 const uint32_t to = diagnostic != 0 ? (diagnostic->resume_begin != 0 ? diagnostic->resume_begin : at) : count;
                 if (taken)
@@ -918,6 +923,10 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     if (marked_member >= from && marked_member < to)
                     {
                         view->tokens.flags[written + marked_member - from] |= BUSTER_PARSE_MEMBER_RECOVERY;
+                    }
+                    if (marked_attribute >= from && marked_attribute < to)
+                    {
+                        view->tokens.flags[written + marked_attribute - from] |= BUSTER_PARSE_DROPPED_ATTRIBUTE;
                     }
                     if (dropped_declarator >= from && dropped_declarator < to)
                     {
@@ -947,6 +956,10 @@ static CheckPrefixStatus check_prefix_resume(CheckResumed* resumed, const Parser
                     written += length;
                     if (diagnostic != 0)
                     {
+                        if (diagnostic->tail && diagnostic->attribute_operand_end != 0)
+                        {
+                            marked_attribute = diagnostic->resume_end;
+                        }
                         // A failed declarator immediately after GNU/C23 attributes leaves only the original ';'.
                         // Mark that retained token so the reader checks the prefix without treating it as a genuine
                         // attribute-only null declaration. On identifiers this private bit instead preserves a type.

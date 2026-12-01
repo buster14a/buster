@@ -44,6 +44,8 @@ typedef enum CheckTypoMode
     CHECK_TYPO_VALUE,
     // An attribute operand during the walk, with the ordinary binding map at the operand's scope.
     CHECK_TYPO_ATTRIBUTE_VALUE,
+    // A name in a parenthesized attribute expression where the parser could not form a cast.
+    CHECK_TYPO_ATTRIBUTE_CAST,
     // An undeclared function's call: a function alone (DeclFilterCCC<FunctionDecl>).
     CHECK_TYPO_FUNCTION,
     // A parameter's unknown type name (Sema::DiagnoseUnknownTypeName's): a typedef's name, or a type specifier's or a
@@ -740,7 +742,7 @@ static uint32_t check_typo_scopes(const CheckInputReader* reader, uint32_t token
     return result;
 }
 
-static CheckTypoPlace check_typo_place(const CheckInputReader* reader, uint32_t token)
+static CheckTypoPlace check_typo_place(const CheckInputReader* reader, uint32_t token, bool attribute_cast)
 {
     const Parser* parser = reader->parser;
     // The token after the name as clang's parser sees it: past a `;` a recovery view put in before it (check_prefix_resume,
@@ -753,7 +755,7 @@ static CheckTypoPlace check_typo_place(const CheckInputReader* reader, uint32_t 
     const bool statement = check_typo_statement_start(parser, token);
     const bool member = next == PARSE_KIND_ARROW || next == PARSE_KIND_PERIOD;
     const bool cast = before == PARSE_ROLE_CLOSE_CAST;
-    const bool parenthesized = before == PARSE_ROLE_OPEN_GROUP || before == PARSE_ROLE_OPEN_SIZEOF;
+    const bool parenthesized = attribute_cast || before == PARSE_ROLE_OPEN_GROUP || before == PARSE_ROLE_OPEN_SIZEOF;
     uint32_t group = token;
     while (group != 0 && parser->tree.roles[group - 1] == PARSE_ROLE_OPEN_GROUP)
     {
@@ -832,8 +834,8 @@ static uint32_t check_typo_search(CheckInputReader* reader, CheckTypoScope* scop
         // Each name's innermost declaration (the latest kept of its key) that the place takes, and the keywords it offers
         // (check_typo_place); the nearest is taken where it is the only one that near, a statement start's typedef or
         // keyword counting as near without being taken.
-        const bool attribute = mode == CHECK_TYPO_ATTRIBUTE_VALUE;
-        const CheckTypoPlace place = mode == CHECK_TYPO_VALUE || attribute ? check_typo_place(reader, token) :
+        const bool attribute = mode == CHECK_TYPO_ATTRIBUTE_VALUE || mode == CHECK_TYPO_ATTRIBUTE_CAST;
+        const CheckTypoPlace place = mode == CHECK_TYPO_VALUE || attribute ? check_typo_place(reader, token, mode == CHECK_TYPO_ATTRIBUTE_CAST) :
                                      mode == CHECK_TYPO_TYPE ? (CheckTypoPlace){ .keywords = CHECK_TYPO_KEYWORD_TYPE, .types = true, .statement = true } :
                                                                (CheckTypoPlace){ .values = true };
         uint32_t best = UINT32_MAX;
@@ -1098,6 +1100,11 @@ static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token)
 static uint32_t check_typo_attribute_value(CheckInputReader* reader, uint32_t token)
 {
     return check_typo_walk_value_in(reader, token, CHECK_TYPO_ATTRIBUTE_VALUE);
+}
+
+static uint32_t check_typo_attribute_cast(CheckInputReader* reader, uint32_t token)
+{
+    return check_typo_walk_value_in(reader, token, CHECK_TYPO_ATTRIBUTE_CAST);
 }
 
 // Array completion needs a negative lookup before the binding answers publish the diagnostic. A possible correction
