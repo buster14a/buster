@@ -18,13 +18,27 @@ static bool check_input_builtin_constant_prepare(CheckInputReader* reader, uint3
     const bool named = name == C_NAME_BUILTIN_FILE || name == C_NAME_BUILTIN_FILE_NAME || name == C_NAME_BUILTIN_FUNCTION;
     const bool shaped = (name == C_NAME_BUILTIN_TYPES_COMPATIBLE_P || name == C_NAME_BUILTIN_OFFSETOF || check_input_source_builtin(name)) &&
                         open < close && close < parser->tokens.count && parser->tree.roles[open] == PARSE_ROLE_OPEN_KEYWORD;
+    // GNU's offsetof whose array indices aren't all constants (#3880, the RAD Debugger's OffsetOf(LNX_DMN_UserX64,
+    // u_debugreg[n])): its evaluation records each such index after the head's entry (check_constant_offsetof_index), its
+    // value the constant part, and the walk computes the rest from the indices' nodes (check_input_offsetof_runtime).
+    CheckInputOffsetofRecord record = { .first = reader->cached_constant_count + 1 };
+    reader->offsetof_record = name == C_NAME_BUILTIN_OFFSETOF && reader->cached_constant_count < reader->cached_constant_capacity ? &record : NULL;
     const bool valid = shaped && (!named || check_input_source_string(reader, keyword) != 0) && check_input_evaluate(reader, keyword, close + 1, &value) &&
                        (named ? value.constant_kind == CHECK_CONSTANT_ADDRESS : check_input_integer_constant(reader, &value) ||
-                        (name == C_NAME_BUILTIN_OFFSETOF && (value.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0));
+                        (name == C_NAME_BUILTIN_OFFSETOF && (value.flags & BUSTER_CHECK_INVALID_RECORD_LAYOUT) != 0)) &&
+                       !record.full;
+    reader->offsetof_record = NULL;
     if (valid)
     {
-        const uint32_t index = reader->cached_constant_count++;
+        const uint32_t index = reader->cached_constant_count;
+        reader->cached_constant_count += 1 + record.count;
         reader->cached_constants[index] = value;
+        if (record.count != 0)
+        {
+            reader->cached_constants[index].flags |= BUSTER_CHECK_RUNTIME_OFFSETOF;
+            reader->cached_constants[index].flags &= ~BUSTER_CHECK_ICE;
+            reader->cached_constants[index].object = record.count;
+        }
         check_input_rare_claim(reader, &reader->constant_present[close]);
         reader->constant_present[close] = index + 1;
         check_input_sparse_mark(reader, close, true);
@@ -32,12 +46,71 @@ static bool check_input_builtin_constant_prepare(CheckInputReader* reader, uint3
         {
             reader->ignored[token] = true;
         }
+        // A runtime index's tokens are the walk's expression (the `[` and `]` around it stay out of it).
+        for (uint32_t k = 0; k < record.count; k += 1)
+        {
+            const CheckValue* entry = &reader->cached_constants[record.first + k];
+            for (uint32_t token = (uint32_t)entry->integer + 1; token < (uint32_t)entry->offset; token += 1)
+            {
+                reader->ignored[token] = false;
+            }
+        }
     }
     else
     {
         check_input_report(reader, keyword, CHECK_INPUT_DECLARATION);
     }
     return valid;
+}
+
+static uint32_t check_input_add(CheckInputReader* reader, CheckOp op, uint32_t token, uint32_t a, uint32_t b, uint32_t c);
+
+// A runtime __builtin_offsetof's value at its `)`, `token` (#3880, GNU's offsetof with array indices that aren't
+// constants, check_input_builtin_constant_prepare's `head` and its entries after it): its constant part plus each
+// index's offset, (size_t)&((E *)0)[index], as clang computes the index's scaled offset in size_t (CGExprScalar's
+// OffsetOfExpr). The subscript's action gives the index its checks and conversions (an integer, as clang requires), and no
+// load is made. Each node is the `)`'s, no `]`'s, so that no warning of a subscript's own (-Wchar-subscripts, of a
+// written `]`) is clang's but not here. The index's own node is the walk's, where its tokens are an expression; none of
+// these is a constant. BUSTER_CHECK_NONE where one of them is missing.
+static uint32_t check_input_offsetof_runtime(CheckInputReader* reader, uint32_t token, const CheckValue* head)
+{
+    CheckGraph* graph = &reader->output->graph;
+    const uint32_t tokens = reader->parser->tokens.count;
+    const CheckValue constant = { .type = BUSTER_TYPE_ULONG, .category = CHECK_RVALUE, .flags = BUSTER_CHECK_ICE, .constant_kind = CHECK_CONSTANT_INTEGER,
+                                  .integer = head->integer };
+    const CheckValue zero = { .type = BUSTER_TYPE_ULONG, .category = CHECK_RVALUE, .flags = BUSTER_CHECK_ICE, .constant_kind = CHECK_CONSTANT_INTEGER };
+    uint32_t result = check_input_add(reader, CHECK_OP_VALUE, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
+    if (result != BUSTER_CHECK_NONE)
+    {
+        check_graph_set_leaf(graph, result, &constant);
+    }
+    for (uint32_t k = 0; result != BUSTER_CHECK_NONE && k < head->object; k += 1)
+    {
+        const CheckValue* entry = head + 1 + k;
+        const uint32_t index = entry->object < tokens ? reader->output->token_nodes[entry->object] : BUSTER_CHECK_NONE;
+        const uint32_t base = index != BUSTER_CHECK_NONE ? check_input_add(reader, CHECK_OP_VALUE, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE) :
+                                                          BUSTER_CHECK_NONE;
+        if (base != BUSTER_CHECK_NONE)
+        {
+            check_graph_set_leaf(graph, base, &zero);
+        }
+        const uint32_t pointer = base != BUSTER_CHECK_NONE ? check_input_add(reader, CHECK_OP_CAST, token, base, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE) : BUSTER_CHECK_NONE;
+        if (pointer != BUSTER_CHECK_NONE)
+        {
+            graph->types[pointer] = entry->type;
+        }
+        const uint32_t element = pointer != BUSTER_CHECK_NONE ? check_input_add(reader, CHECK_OP_SUBSCRIPT, token, pointer, index, BUSTER_CHECK_NONE) : BUSTER_CHECK_NONE;
+        const uint32_t address = element != BUSTER_CHECK_NONE ? check_input_add(reader, CHECK_OP_ADDRESS, token, element, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE) :
+                                                               BUSTER_CHECK_NONE;
+        const uint32_t offset = address != BUSTER_CHECK_NONE ? check_input_add(reader, CHECK_OP_CAST, token, address, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE) :
+                                                              BUSTER_CHECK_NONE;
+        if (offset != BUSTER_CHECK_NONE)
+        {
+            graph->types[offset] = BUSTER_TYPE_ULONG;
+        }
+        result = offset != BUSTER_CHECK_NONE ? check_input_add(reader, CHECK_OP_ADD, token, result, offset, BUSTER_CHECK_NONE) : BUSTER_CHECK_NONE;
+    }
+    return result;
 }
 
 static bool check_input_selection_prepare(CheckInputReader* reader, uint32_t keyword)

@@ -1957,6 +1957,16 @@ struct CheckDeclarationStarts
 };
 
 typedef struct CheckInputReader CheckInputReader;
+
+// A runtime __builtin_offsetof's indices as its evaluation finds them (#3880): `count` entries of
+// CheckInputReader.cached_constants from `first` on (BUSTER_CHECK_RUNTIME_OFFSETOF's), or `full` where there was no room.
+typedef struct CheckInputOffsetofRecord CheckInputOffsetofRecord;
+struct CheckInputOffsetofRecord
+{
+    uint32_t first;
+    uint32_t count;
+    bool full;
+};
 typedef struct CheckTypo CheckTypo;
 // #113's deferred bodies (c_check_deferred.c, included after this file): the top level's walk records where it
 // skips each body, and the bodies are read and merged before the walk's later phases.
@@ -2293,6 +2303,11 @@ struct CheckInputReader
     CheckValue* cached_constants;
     uint32_t* constant_present;
     uint32_t cached_constant_count;
+    // The room in cached_constants (#3880): a runtime offsetof takes an entry for each index past its head's.
+    uint32_t cached_constant_capacity;
+    // The __builtin_offsetof whose value check_input_builtin_constant_prepare evaluates, while it does (#3880): where its
+    // indices that aren't constants go (check_constant_builtin_type), which a nested one's evaluation doesn't take.
+    CheckInputOffsetofRecord* offsetof_record;
     uint16_t* builtin_names;
     uint32_t* intrinsic_names;
     // Per row of the intrinsic catalogue (builtin_intrinsic_infos), whether a declared name's builtin stays the builtin
@@ -17247,10 +17262,20 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
     }
     else if (sparse && reader->constant_present[token] != 0)
     {
-        node = check_input_add(reader, CHECK_OP_VALUE, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
-        if (node != BUSTER_CHECK_NONE)
+        const CheckValue* cached = &reader->cached_constants[reader->constant_present[token] - 1];
+        if ((cached->flags & BUSTER_CHECK_RUNTIME_OFFSETOF) != 0)
         {
-            check_graph_set_leaf(graph, node, &reader->cached_constants[reader->constant_present[token] - 1]);
+            // GNU's offsetof with indices that aren't constants (#3880).
+            node = check_input_offsetof_runtime(reader, token, cached);
+            supported = node != BUSTER_CHECK_NONE;
+        }
+        else
+        {
+            node = check_input_add(reader, CHECK_OP_VALUE, token, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
+            if (node != BUSTER_CHECK_NONE)
+            {
+                check_graph_set_leaf(graph, node, cached);
+            }
         }
     }
     else if (sparse && check_input_selection_at(reader, token) < parser->tokens.count)
@@ -19699,7 +19724,10 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
         input->asm_statements = arena_push_array(arena, input->asm_capacity, sizeof(CheckInputAsm), _Alignof(CheckInputAsm));
         valid = input->asm_statements != 0;
     }
-    reader.cached_constants = valid ? arena_push_array(scratch, (uint64_t)builtin_constants + 1, sizeof(CheckValue), _Alignof(CheckValue)) : 0;
+    // An entry a builtin, and a runtime offsetof's indices one more each (#3880), at most one a `[` (counts.subscripts
+    // counts them): the entries past those written are pages the arena never touches.
+    reader.cached_constant_capacity = builtin_constants + counts.subscripts + 1;
+    reader.cached_constants = valid ? arena_push_array(scratch, reader.cached_constant_capacity, sizeof(CheckValue), _Alignof(CheckValue)) : 0;
     valid &= reader.cached_constants != 0;
     reader.parameter_seen = valid ? arena_push_array(scratch, pp->table->count, sizeof(uint32_t), 64) : 0;
     valid &= reader.parameter_seen != 0;

@@ -809,6 +809,7 @@ static bool check_deferred_lane_prepare(CheckDeferred* deferred, CheckDeferredLa
     reader->vararg_capacity = (uint32_t)(top->vararg_count + room);
     reader->varargs = input->asm_statements != 0 ? check_deferred_copy(arena, top->varargs, top->vararg_count, reader->vararg_capacity, sizeof(CheckInputVarargs)) : 0;
     const uint64_t constants = (uint64_t)top->cached_constant_count + room;
+    reader->cached_constant_capacity = constants <= UINT32_MAX ? (uint32_t)constants : UINT32_MAX;
     reader->cached_constants = reader->varargs != 0 ? check_deferred_copy(arena, top->cached_constants, top->cached_constant_count, constants, sizeof(CheckValue)) : 0;
     valid = reader->cached_constants != 0;
     return valid;
@@ -2508,6 +2509,7 @@ static bool check_deferred_merge(CheckDeferred* deferred, CheckInputReader* read
         reader->vararg_count = vararg_total;
         reader->cached_constants = constants;
         reader->cached_constant_count = constant_total;
+        reader->cached_constant_capacity = constant_total + 1;
         reader->tag_completions = completions;
         reader->transparent_unions = transparent != 0 ? transparent : reader->transparent_unions;
         reader->types = deferred->table;

@@ -3053,6 +3053,49 @@ static bool check_constant_selection(CheckConstantInput* input, uint32_t keyword
     return valid;
 }
 
+// A GNU __builtin_offsetof's index that isn't an integer constant (#3880), from `[` at `open` to its `]` at `close`, of an
+// array of `type`, which the evaluation that check_input_builtin_constant_prepare runs records (`record`) for the walk to
+// compute (check_input_offsetof_runtime): an entry of the element's pointer type, made here where the reader makes
+// types, with the index's root token, the one of its tokens whose parent is past them (its expression's node), and the
+// `]`. False where the index has no single root or there is no room.
+static bool check_constant_offsetof_index(CheckInputReader* reader, CheckInputOffsetofRecord* record, TypeId type, uint32_t open, uint32_t close)
+{
+    const Parser* parser = reader->parser;
+    uint32_t root = BUSTER_CHECK_NONE;
+    uint32_t roots = 0;
+    for (uint32_t t = open + 1; t < close; t += 1)
+    {
+        const uint32_t parent = parser->tree.parents[t];
+        if (parent <= open || parent >= close)
+        {
+            root = t;
+            roots += 1;
+        }
+    }
+    // An index an evaluation reads again is recorded once.
+    bool recorded = false;
+    for (uint32_t k = 0; k < record->count; k += 1)
+    {
+        recorded |= reader->cached_constants[record->first + k].offset == (int64_t)close;
+    }
+    const uint32_t slot = record->first + record->count;
+    record->full |= !recorded && slot >= reader->cached_constant_capacity;
+    const TypeId pointer = roots == 1 && !recorded && !record->full ? check_input_type_result(reader, type_pointer(reader->types, type_element(reader->types, type))) : 0;
+    if (pointer != 0)
+    {
+        reader->cached_constants[slot] = (CheckValue){
+            .type = pointer,
+            .category = CHECK_RVALUE,
+            .flags = BUSTER_CHECK_RUNTIME_OFFSETOF,
+            .integer = open,
+            .object = root,
+            .offset = (int64_t)close,
+        };
+        record->count += 1;
+    }
+    return recorded || pointer != 0;
+}
+
 static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t token, uint32_t name, uint32_t first, uint32_t separator, CheckValue* value)
 {
     CheckInputReader* reader = input->reader;
@@ -3131,15 +3174,23 @@ static bool check_constant_builtin_type(CheckConstantInput* input, uint32_t toke
                 const uint32_t close = parser->tree.parents[i];
                 CheckValue bound = { 0 };
                 int64_t index = 0;
-                valid = close > i && close < token && type_kind_is_array(type_kind(reader->types, type)) &&
-                        check_constant_range_value(input, i + 1, close, &bound) && check_input_const_rvalue(reader, close, &bound) && check_input_integer_constant(reader, &bound) &&
-                        check_action_i64(reader->types, &bound, &index) && index >= 0;
+                // The index's own evaluation, a nested offsetof's among it, records nothing of this one's.
+                CheckInputOffsetofRecord* record = reader->offsetof_record;
+                reader->offsetof_record = NULL;
+                const bool array = close > i && close < token && type_kind_is_array(type_kind(reader->types, type));
+                const bool constant = array && check_constant_range_value(input, i + 1, close, &bound) && check_input_const_rvalue(reader, close, &bound) &&
+                                      check_input_integer_constant(reader, &bound);
+                reader->offsetof_record = record;
+                // GNU's index that isn't a constant (#3880), where the prepare asks: recorded for the walk, 0 here.
+                const bool runtime = array && !constant && record != NULL && name == C_NAME_BUILTIN_OFFSETOF &&
+                                     check_constant_offsetof_index(reader, record, type, i, close);
+                valid = runtime || (constant && check_action_i64(reader->types, &bound, &index) && index >= 0);
                 if (valid)
                 {
                     type = type_element(reader->types, type);
                     const uint64_t size = type_size(reader->types, type);
-                    valid = size == 0 || (uint64_t)index <= (UINT64_MAX - number) / size;
-                    number += (uint64_t)index * size;
+                    valid = runtime || size == 0 || (uint64_t)index <= (UINT64_MAX - number) / size;
+                    number += runtime ? 0 : (uint64_t)index * size;
                 }
                 i = close + 1;
             }
