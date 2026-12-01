@@ -133,6 +133,9 @@ and word the lexer gives a token of that name**. One cache line read answers "wh
 - **Directives and macros.** The preprocessor is an engine with explicit frames, not recursive calls. An object-like
   macro whose body is one token is answered by its name's slot (the lexer writes the body's token and never sees a
   macro); an object-like macro's expansion is kept while no name it read is defined again (an *epoch*).
+- **Lazy macros.** A system header's function-like `#define` whose line can't make the front or clang say anything is
+  recorded without being read: its name, `(`, its file and where its line starts (`front_define_lazy`). The line is read
+  where the macro is first used, from the same text and so into the same tokens (`front_macro_use`). [Below](#function-like-macros-read-where-they-are-used-3743).
 - **Plans.** A function-like macro's uses run from a plan, made once an epoch by the engine itself: it expands an
   invocation whose arguments are *markers*, one token each that no rule of the expansion looks into, and what comes
   out is the plan, the expansion's tokens with the markers among them. A `##` that meets a marker leaves a marker of
@@ -141,8 +144,8 @@ and word the lexer gives a token of that name**. One cache line read answers "wh
   use checks that its arguments are what one token would have been (final tokens and object-like macros' names whose
   kept expansions have their parentheses in pairs and their commas inside them; a `##` operand of one token or none)
   and is the engine's when they are not, so the plan never has to be right about what it cannot see.
-- **Files.** The main file is mapped; headers are read (below); a header's guard is remembered so that a second
-  `#include` of it opens nothing.
+- **Files.** The main file is mapped; headers are read, and those of 64 KiB or more mapped (below); a header's guard
+  is remembered so that a second `#include` of it opens nothing.
 
 ### The generator (`c_tape_cc.c` and its parts)
 
@@ -530,6 +533,55 @@ the machine in two states: in the second the kernel had 79 M cycles of `raddbg_m
 after, in the first 54 M and 40 M, and a header read into fresh heap pages costs more where huge pages are scarce.
 User cycles are within 0.4% either way: the listing's lookups take fewer instructions than the opens did (3.6 M
 fewer in `metagen_main.c`), and reading a mapped file's pages costs the lexer about what the copy saved it.
+
+### Function-like macros read where they are used (#3743)
+
+Every one of the RAD Debugger's units includes `<immintrin.h>`, and a unit of that line alone costs 23 M user cycles
+on the 9700X: 166 files, 3.25 MB, 5,189 inline functions and 3,567 `#define`s, of which 2,460 are function-like
+(`_mm512_mask_shuffle_epi32` and their kind, most of them spliced over several lines). A unit uses a few. Each
+definition was lexed, its names looked up and its body copied, a quarter of that header's cost.
+
+A function-like `#define` in a system header is now recorded without its line being read, where the line is one that
+nothing can be said of (`front_define_lazy`): a name of ASCII letters, digits and underscores and `(` right after it,
+which an object-like macro's line hasn't (its bytes aren't looked at then); its bytes, 64 a step, by a class table and
+masks (`front_lazy_line_end`): such names, numbers, white space, spliced lines' ends and the punctuators
+`()[]{},;+-*<>=!&|^~.:?`, so no `#` or `%` (a `#`, `##` or `%:` to check), no `/` (a comment, which may go on past a
+newline), no quote, no other backslash (a space before a newline is a splice the front doesn't take), no byte past
+ASCII, no `$`, no `__VA_`, and a newline at its end; then distinct parameters' names (no `...`); and a name that is no
+macro yet (a redefinition is compared at once) and not `defined`. The record is the macro's name, its file and where
+its line starts after `define`; until it is read it looks like a macro of no parameters and an empty body. A user's
+file's `#define`s are read at once: such a file uses most of its macros, and each would be read twice.
+
+The line is read where the macro's body is first wanted: by the engine, the fast expansion and the planner, which
+look a macro up through `front_macro_use`. Where only whether a name is a macro matters (`#ifdef`, `defined`, a
+guard, `#undef`, `push_macro`) the plain lookup doesn't read it. The read lexes the line from the same text, so it
+makes the same tokens (a directive's line gives a name its own kind whatever macro it is now), into a line sink and a
+token table of its own, since it may happen while a directive's own line is being expanded (`#if F(1)`); and it fills
+the record in place (`front_define_from`), with the same bails as a `#define` read at once. A body the front doesn't
+take leaves the unit at the use; where the macro is never used it doesn't, and clang says nothing of an unused body's
+numbers either. Identifiers are numbered in another order (a body's names are interned when it is read), and no
+object depends on it: the RAD Debugger's five units, plain and `-g`, and `sqlite3.c` are the same bytes.
+
+On the 9700X, against the tree before (#3904's), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lazy-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 12.43 ms | 11.75 ms | -5.4% | 13.58 ms | 12.51 ms | -7.9% |
+| `raddbg_server_main.c` | 13.80 ms | 13.13 ms | -4.9% | 15.15 ms | 13.87 ms | -8.4% |
+| `radbin_main.c` | 21.35 ms | 20.49 ms | -4.0% | 23.05 ms | 21.48 ms | -6.8% |
+| `lnk.c` | 24.35 ms | 23.55 ms | -3.3% | 26.91 ms | 25.26 ms | -6.1% |
+| `raddbg_main.c` | 72.59 ms | 71.55 ms | -1.4% | 74.59 ms | 72.93 ms | -2.2% |
+| the five | 144.51 ms | 140.46 ms | -2.8% | 153.27 ms | 146.05 ms | -4.7% |
+| `sqlite3.c` | 13.26 ms | 13.36 ms | +0.8% | 13.97 ms | 13.83 ms | -1.0% |
+
+A unit of `#include <immintrin.h>` alone takes 19.18 M user cycles for 23.60 M, and 59.8 M instructions for 76.5 M.
+`sqlite3.c` runs 0.32 M more instructions (+0.2%, the macro lookups' check), its user cycles within 0.5%.
+
+The first form deferred every qualifying `#define`, in a user's file too, and checked a line with a byte loop that
+called `memchr` for each byte: the five units 1.4% faster in time but `sqlite3.c` 2.4% slower in user cycles (4 M more
+instructions), since a user's file uses most of its macros and each was then scanned and read. Only a system header's
+are deferred now, and the line is scanned as the lexer scans, 64 bytes a step (`front_lazy_line_end`).
 
 ## Debug information (#3743)
 

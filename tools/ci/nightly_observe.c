@@ -299,7 +299,8 @@ static NightlyObserverCycle nightly_observe_cycle(const NightlyObserverInput* in
         cycle.reason = "evidence-unavailable: record does not prove the full native inventory and measurement";
     }
     else if (!attempt->hardware_present || !attempt->hardware_completed || attempt->hardware_conclusion != NIGHTLY_CONCLUSION_SUCCESS ||
-             attempt->job == 0 || attempt->started < run->created || attempt->started <= 0 || attempt->started > attempt->hardware_started ||
+             attempt->job == 0 || attempt->started < run->created || attempt->started <= 0 || attempt->started > run->updated ||
+             attempt->hardware_started < run->created || (!nightly_is(record, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign") && attempt->started > attempt->hardware_started) ||
              attempt->hardware_started <= 0 || attempt->hardware_finished < attempt->hardware_started ||
              attempt->published < attempt->hardware_finished || attempt->published > input->collected_end ||
              run->updated < run->created || run->updated > input->collected_end)
@@ -653,5 +654,16 @@ static void nightly_observer_load_attempt(NightlyObserverAttempt* attempt, const
             attempt->record_state = NIGHTLY_OBSERVER_RECORD_UNAVAILABLE;
         }
         free(text.data);
+    }
+    if (attempt->facts_valid)
+    {
+        const bool campaign = attempt->record != NULL && nightly_is(attempt->record, NIGHTLY_FIELD_HARDWARE_PROTOCOL, "campaign");
+        const bool campaign_present = nightly_campaign_present(facts, run, false);
+        // v2's familiar job name belongs to a hosted verifier. Its pass cannot substitute for the declared native
+        // jobs, and a campaign with no record cannot be mistaken for a historical monolithic worker.
+        if (attempt->hardware_conclusion == NIGHTLY_CONCLUSION_SUCCESS && (campaign || campaign_present))
+        {
+            attempt->hardware_completed = attempt->hardware_completed && campaign && nightly_campaign_complete(facts, run);
+        }
     }
 }

@@ -3128,6 +3128,54 @@
           "}\n",
     },
     {
+        // Function-like macros used in an #if's line, in another's body and as another's argument; a body that names a
+        // macro defined after it; one defined twice the same, one undefined and defined again, one put away and given
+        // back (push_macro, pop_macro); one asked of #ifdef; one of no parameters; a line spliced three times; and two
+        // never used, one with a number the front doesn't take. Defined here, they are read at once; tape_test_lazy
+        // defines them in system headers, where they are read where first used (#3743), and must give the same 176.
+        .name = "function-like macros read where they are first used",
+        .argument = 5,
+        .expected = INT64_C(176),
+        .source =
+          "#define ADD(a, b) ((a) + (b))\n"
+          "#define TWICE(x) ADD(x, x)\n"
+          "#define UNUSED_ONE(x) ((x) * 1.2.3e)\n"
+          "#define UNUSED_TWO(p, q) (p ## q)\n"
+          "#define SPLICED(a, \\\n"
+          "                b) \\\n"
+          "    ((a) * \\\n"
+          "     (b))\n"
+          "#define LATER(x) (x + LATE_CONSTANT)\n"
+          "#define LATE_CONSTANT 100\n"
+          "#define SAME(x) (x - 1)\n"
+          "#define SAME(x) (x - 1)\n"
+          "#define GONE(x) (x)\n"
+          "#undef GONE\n"
+          "#define GONE(x) (x * 7)\n"
+          "#define NONE() 9\n"
+          "#pragma push_macro(\"ADD\")\n"
+          "#undef ADD\n"
+          "#define ADD(a, b) ((a) - (b))\n"
+          "static long sub_result(long v)\n"
+          "{\n"
+          "    return ADD(v, 3);\n"
+          "}\n"
+          "#pragma pop_macro(\"ADD\")\n"
+          "#if TWICE(2) == 4\n"
+          "#define CHECK 1\n"
+          "#else\n"
+          "#define CHECK 0\n"
+          "#endif\n"
+          "#ifdef UNUSED_ONE\n"
+          "#define DEFINED 10\n"
+          "#endif\n"
+          "#define APPLY(f, x) f(x)\n"
+          "long run(long v)\n"
+          "{\n"
+          "    return TWICE(v) + SPLICED(v, 3) + LATER(1) + SAME(5) + GONE(2) + sub_result(v) + CHECK + DEFINED + ADD(1, 2) + NONE() + APPLY(GONE, 1);\n"
+          "}\n",
+    },
+    {
         // Packed rows of nine bytes, eight of them: a bit-field's unit of 2 or 4 bytes lies at every byte of an 8-byte
         // word in turn, and some cross into the next word (#3743): every field's value must be what it was given.
         .name = "packed static rows whose bit-fields' units cross 8-byte words",

@@ -88,7 +88,7 @@ behavioral equivalence. Its manual dispatch optionally accepts a full base SHA.
 It never requests Benchpress. The existing
 `9700x.yml` dispatch has an explicit `measurement_bundle=qualify` option:
 
-1. Hosted preparation finishes before the benchmark job can request the runner.
+1. Hosted preparation finishes before `benchmark-prepare` can request the runner.
 2. The existing runner hooks acquire the shared lock. Host identity, admission
    window and correctness obligations stay in force.
 3. The trusted generic `zen5-capabilities.c` probe checks the complete pinned
@@ -99,13 +99,19 @@ It never requests Benchpress. The existing
    against their host-built counterparts for every requested placement: own
    headers, preprocessing, parsing, checking, object generation, program
    execution, diagnostics, baked-table sanity and the frozen SQLite checker
-   workload. The received bundle remains unchanged.
+   workload. It runs from the campaign's saved source tree and uses its verified
+   host-built binaries, including when native preparation is resumed. Each
+   qualification attempt gets a fresh capture in that job's artifact directory.
+   The received bundle remains unchanged.
 5. A hosted job checks the exact capture inventory and independent capture
-   digest, compares outputs and reports header/flag/probe differences. It
-   reports incomplete evidence as failure and never promotes the product.
+   digest from `benchmark-prepare`, compares outputs and reports
+   header/flag/probe differences. It reports incomplete evidence as failure
+   and never promotes the product.
 
 The report separates hosted preparation/build time, consumer verification,
 residual baking, qualification capture and original host preparation time.
+On a resumed native preparation, the last duration is unknown because that
+attempt performs no reference build; the current bundle capture still runs.
 The existing #2034 timing collector reads the runner-hook acquisition/release
 records for actual lock occupation. Missing lock evidence remains unknown;
 adding phase durations is not a measurement of lock savings. After a reviewed

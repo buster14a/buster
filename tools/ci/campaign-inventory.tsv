@@ -1,0 +1,79 @@
+# buster-campaign-inventory 1
+# block	bound_seconds	case	step_name
+machine	300	c001	Benchmark the C lexer on the repository sources
+machine	300	c002	Reproduce a sample of the Zen 5 model's rows
+machine	300	c003	Reproduce the Zen 5 sample in two more processes
+machine	300	c004	Benchmark Zen 5 cost lookup
+machine	300	c005	Measure mask spills to memory and to general registers
+machine	300	c006	Benchmark Zen 5 cost lookup in isolation and after scalar work
+machine	300	c007	Benchmark x86-64 disassembly
+machine	300	c008	Benchmark the x86-64 encoder
+machine	300	c009	Benchmark assembly phases
+machine	300	c010	Check out pinned branch-sizing measurement harnesses
+machine	300	c011	Benchmark branch sizing
+object	300	c012	Benchmark the x86 semantics
+object	300	c013	Benchmark the lanes
+object	300	c014	Benchmark dataflow bitsets
+object	300	c015	Benchmark local SSA construction on synthetic CFGs
+object	300	c016	Benchmark dominator analysis on synthetic and exported source CFGs
+object	300	c017	Benchmark the preprocessor fuzz harness
+object	300	c018	Benchmark the object writer
+object	300	c019	Benchmark DWARF validation, sizing, emission and final addresses
+object	300	c020	Benchmark the import path
+object	300	c021	Benchmark binding
+object	300	c022	Benchmark the direct path's executables
+object	300	c023	Benchmark the runtime snapshot
+object	300	c024	Benchmark the foreign inputs against mold and wild
+object	300	c025	Benchmark the foreign inputs
+object	300	c026	Benchmark foreign string pooling through executable output
+object	300	c027	Benchmark the whole link against GNU ld, lld, mold and wild
+object	300	c028	Benchmark the whole link by the direct path
+object	300	c029	Benchmark the floors
+frontend	300	c030	Benchmark token refinement on the repository sources
+frontend	300	c031	Benchmark the preprocessor on main.c against clang -E
+frontend	300	c032	Benchmark the preprocessor on main.c
+frontend	300	c033	Benchmark the printer on main.c and the frozen sqlite3.c, with line markers and without
+frontend	300	c034	Benchmark the directive tables on the repository sources
+frontend	300	c035	Benchmark the per-file jobs on the repository's translation units
+frontend	300	c036	Benchmark the per-file jobs on musl, sqlite3.c and the flat C library corpus
+frontend	300	c037	Benchmark the parser on main.c
+frontend	300	c038	Benchmark selective lowering on synthetic graphs
+frontend	300	c039	Benchmark GNU syntax metadata and parser handoff
+frontend	300	c040	Benchmark C-source binding production and resolution
+frontend	300	c041	Benchmark C-source binding resolution in isolation and after scalar work
+frontend	300	c042	Benchmark the C type table
+frontend	300	c043	Benchmark source-position environments
+frontend	300	c044	Benchmark source-position environments in isolation and after scalar work
+frontend	300	c045	Benchmark the calling convention
+frontend	300	c046	Benchmark typed postorder checking on synthetic graphs
+frontend	300	c047	Benchmark typed checking on frozen SQLite bodies
+frontend	300	c048	Benchmark what lowering only the referenced definitions saves on c-testsuite's programs
+frontend	300	c049	Benchmark typed checking on frozen SQLite bodies in isolation and after scalar work
+paired	150	c050	Capture the paired checker comparison
+checker-compare	420	c051	Compare check-expressions with the pull request's base over placements
+compiler	300	c052	Benchmark the C driver's source rows
+compiler	300	c053	Benchmark the C driver's source rows in isolation and after scalar work
+compiler	300	c054	Benchmark the deferred bodies' reader on frozen SQLite
+compiler	300	c055	Benchmark the functions' lanes on frozen SQLite
+compiler	300	c056	Benchmark the translation units' lanes
+compiler	300	c057	Attribute sqlite3.c's compile time to the compiler's stages, against tcc, clang -O0 and gcc -O0
+compiler	300	c058	Gauge sqlite3.c's compile at one worker and at eight, by stage
+compiler	300	c059	Benchmark the checker's binding handoff
+compiler	300	c060	Benchmark the checker's binding handoff in repeated processes, in isolation and after scalar work
+compiler	300	c061	Benchmark binding handoffs through parsing, checking and cleanup
+backend	300	c062	Benchmark the backend (Tier 0, branch sizing and encoding)
+backend	300	c063	Benchmark streaming on distinct physical cores
+backend	300	c064	Benchmark the backend on the frozen SQLite source's functions
+backend	300	c065	Benchmark the IR verifier and derived arrays
+backend	300	c066	Benchmark the IR verifier alone
+backend	300	c067	Benchmark typed-stream lowering through IR verification
+backend	300	c068	Benchmark the IR of the frozen SQLite source's functions
+backend	300	c069	Benchmark the IR lowering of the frozen SQLite source's functions alone
+backend	300	c070	Benchmark the allocation certificates of the frozen SQLite source's functions
+backend	300	c071	Benchmark the code certificates of the frozen SQLite source's functions
+programs	360	c072	Check out the pinned Lua scripts of Tier 1's program measurement
+programs	360	c073	Time speedtest1 and Lua's scripts by both tiers, clang -O0 and -O2 and tcc
+vectors	420	c074	Time vector code by both tiers and the base's Tier 1, with the moves around Tier 1's machine rows
+helpers	360	c075	Time the direct forms against their helpers by both tiers
+backend	300	c076	Benchmark the verified Tier 1 optimization passes
+backend	300	c077	Hold sqlite3.c's compile to its instructions' baseline

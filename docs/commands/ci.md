@@ -545,11 +545,11 @@ there at a time, so everything takes one lock:
   locally with `cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
   tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
   benchmark's step, the tables, the rows or the shards. Its oracle policy pins the 9700X
-  job's `needs` (`[changes, evidence, test, fuzz]`), its `if:` (the `evidence`
-  job's success and admission, hosted rows skipped only by evidenced reuse on a
+  preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),
+  its `if:` (the `evidence` job's success and admission, hosted rows skipped only by evidenced reuse on a
   dispatch, fuzzing only in the plain scope), the native correctness step's
-  skip on pull requests alone and the oracle cache's modes, with
-  counterexamples for each.
+  skip on pull requests and verified resumed preparations, and the oracle
+  cache's modes, with counterexamples for each.
 - `~/buster-fast-bench/README-9700x.md` on the host describes the setup and how
   to undo it.
 
@@ -1050,6 +1050,14 @@ repository's retired `docs/measurements` path.
 
 ## Requested and nightly paired checker reports
 
+Native campaigns now use the [bounded, resumable block protocol](../ci-campaigns.md)
+(#2036). Its guide documents the `campaign` C command, fixed 77-case inventory,
+immutable preparation, budgets, cancellation, artifacts and offline replay.
+The hardware preparation runs native correctness once; separate measurement
+jobs release the existing runner-hook lock between complete blocks. The
+optional `campaign_request` dispatch input resumes an unchanged request.
+Failed-job reruns retain accepted blocks and their original observations.
+
 PR comments have a separate optional request path: exact commands, code
 trust, immutable identities, bounded native blocks and hosted reporting are in
 [Requested PR benchmarks](../ci.md#requested-pr-benchmarks). Its controller is
@@ -1090,6 +1098,12 @@ existing lock and compares it in a hosted job. Ordinary requests, merge
 qualification, nightly inventories and production measurements retain their
 current path. Missing/corrupt/mismatched bundles and incomplete captures fail;
 there is no fallback build that silently passes qualification.
+
+The capture runs inside `benchmark-prepare`, against the campaign's saved
+source and host-built binaries. Resuming that preparation still captures the
+current bundle attempt; its original preparation duration is reported as
+unknown when no build runs. The capture artifact stays in the preparation
+job's temporary directory, and `zen5-bundle-report` consumes that job's digest.
 
 The product keeps both source revisions, placements, runtime resources and
 their content identities. Target baking is deferred to a qualified CPU and

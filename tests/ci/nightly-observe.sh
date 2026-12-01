@@ -85,6 +85,39 @@ coverage	full
 outcome	complete
 EOF
 (cd "$fixtures" && zip -q record-1.zip record.tsv)
+sed 's/buster-coverage-record-1/buster-coverage-record-2/' "$fixtures/record.tsv" > "$fixtures/campaign-record.tsv"
+printf 'hardware_protocol\tcampaign\n' >> "$fixtures/campaign-record.tsv"
+mkdir "$fixtures/campaign-record"
+cp "$fixtures/campaign-record.tsv" "$fixtures/campaign-record/record.tsv"
+(cd "$fixtures/campaign-record" && zip -q ../campaign-record.zip record.tsv)
+# The native blocks finish by 08:00 Madrid. Their hosted aggregation and publication may use the reporting grace.
+jq '.updated_at="2026-11-26T07:25:00Z"' "$fixtures/run-1.json" > "$fixtures/campaign-run.json"
+jq '
+    .jobs[0].started_at="2026-11-26T07:05:00Z" | .jobs[0].completed_at="2026-11-26T07:10:00Z" |
+    .jobs += [{id:1100,run_id:700,run_attempt:1,status:"completed",conclusion:"success",
+               name:"Prepare native campaign on Benchpress (Ryzen 7 9700X)",
+               started_at:"2026-11-26T01:20:00Z",completed_at:"2026-11-26T01:30:00Z"}] |
+    ["machine","object","frontend","paired","checker-compare","compiler","backend","programs","vectors","helpers"] as $blocks |
+    .jobs += [range(0;10) as $i | {id:(1101+$i),run_id:700,run_attempt:1,status:"completed",conclusion:"success",
+                  name:("Native measurement block ("+$blocks[$i]+")"),
+                  started_at:(("2026-11-26T02:00:00Z"|fromdateiso8601)+($i*60)|todateiso8601),
+                  completed_at:(("2026-11-26T02:01:00Z"|fromdateiso8601)+($i*60)|todateiso8601)}] |
+    .jobs[-1].started_at="2026-11-26T06:54:00Z" | .jobs[-1].completed_at="2026-11-26T07:00:00Z" |
+    .total_count=(.jobs|length)' "$fixtures/jobs-1.json" > "$fixtures/campaign-jobs.json"
+# A failed-job rerun keeps the first attempt's preparation and nine successful blocks. Only helpers and the
+# hosted aggregate rerun; the independently fetched old job list must not be confused with attempt two's list.
+jq '.conclusion="failure" | .updated_at="2026-11-26T06:39:00Z"' "$fixtures/campaign-run.json" > "$fixtures/campaign-rerun-1.json"
+jq '.run_attempt=2 | .run_started_at="2026-11-26T06:40:00Z"' "$fixtures/campaign-run.json" > "$fixtures/campaign-rerun-2.json"
+jq '.jobs[0].conclusion="failure" | .jobs[0].started_at="2026-11-26T06:36:00Z" | .jobs[0].completed_at="2026-11-26T06:38:00Z" |
+    .jobs[-1].conclusion="failure" | .jobs[-1].started_at="2026-11-26T06:30:00Z" | .jobs[-1].completed_at="2026-11-26T06:35:00Z"' \
+    "$fixtures/campaign-jobs.json" > "$fixtures/campaign-rerun-jobs-1.json"
+jq '.jobs=[.jobs[0],.jobs[-1]] | .jobs |= map(.id += 1000 | .run_attempt=2) | .total_count=(.jobs|length)' \
+    "$fixtures/campaign-jobs.json" > "$fixtures/campaign-rerun-jobs-2.json"
+sed -e $'s/^benchmark_result\tsuccess$/benchmark_result\tfailure/' -e $'s/^outcome\tcomplete$/outcome\tfailed/' \
+    "$fixtures/campaign-record.tsv" > "$fixtures/campaign-record/record.tsv"
+(cd "$fixtures/campaign-record" && zip -q ../campaign-rerun-record-1.zip record.tsv)
+sed $'s/^attempt\t1$/attempt\t2/' "$fixtures/campaign-record.tsv" > "$fixtures/campaign-record/record.tsv"
+(cd "$fixtures/campaign-record" && zip -q ../campaign-rerun-record-2.zip record.tsv)
 sed -i -e $'s/^attempt\t1$/attempt\t2/' -e $'s/^benchmark_result\tsuccess$/benchmark_result\tfailure/' -e $'s/^native\tpassed$/native\tstarted/' -e $'s/^outcome\tcomplete$/outcome\tblocked-native/' "$fixtures/record.tsv"
 (cd "$fixtures" && zip -q record-2.zip record.tsv)
 
@@ -127,9 +160,11 @@ case "$endpoint" in
             printf '{"total_count":0,"workflow_runs":[]}\n'
         fi ;;
     repos/buster14a/buster/actions/runs/700)
-        if [[ "$CASE" == rerun || "$CASE" == inherited ]]; then cat "$FIXTURES/run-2.json"; else cat "$FIXTURES/run-1.json"; fi ;;
+        if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-2.json"; elif [[ "$CASE" == campaign-* ]]; then cat "$FIXTURES/campaign-run.json"; elif [[ "$CASE" == rerun || "$CASE" == inherited ]]; then cat "$FIXTURES/run-2.json"; else cat "$FIXTURES/run-1.json"; fi ;;
     repos/buster14a/buster/actions/runs/700/attempts/1)
         case "$CASE" in
+            campaign-rerun-*) cat "$FIXTURES/campaign-rerun-1.json" ;;
+            campaign-*) cat "$FIXTURES/campaign-run.json" ;;
             created-skew) jq '.created_at="2026-11-26T01:15:01Z"' "$FIXTURES/run-1.json" ;;
             wrong-run) jq '.id=701' "$FIXTURES/run-1.json" ;;
             wrong-attempt-metadata) jq '.run_attempt=2' "$FIXTURES/run-1.json" ;;
@@ -137,13 +172,39 @@ case "$endpoint" in
             invalid-created) jq '.created_at="not-a-date"' "$FIXTURES/run-1.json" ;;
             *) cat "$FIXTURES/run-1.json" ;;
         esac ;;
-    repos/buster14a/buster/actions/runs/700/attempts/2) cat "$FIXTURES/run-2.json" ;;
+    repos/buster14a/buster/actions/runs/700/attempts/2)
+        if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-2.json"; else cat "$FIXTURES/run-2.json"; fi ;;
     repos/buster14a/buster/actions/runs/700/attempts/1/jobs*)
-        if [[ "$CASE" == wrong-attempt ]]; then jq '.jobs[0].run_attempt=2' "$FIXTURES/jobs-1.json"; else cat "$FIXTURES/jobs-1.json"; fi ;;
+        if [[ "$CASE" == campaign-* ]]; then
+            case "$CASE" in
+                campaign-rerun-unavailable) printf '{"message":"earlier jobs unavailable"}'; exit 1 ;;
+                campaign-rerun-latest-failed) jq '.jobs[-1].conclusion="success"' "$FIXTURES/campaign-rerun-jobs-1.json" ;;
+                campaign-rerun-missing-finish) jq '(.jobs[] | select(.name == "Native measurement block (machine)")) |= del(.completed_at)' "$FIXTURES/campaign-rerun-jobs-1.json" ;;
+                campaign-rerun-*) cat "$FIXTURES/campaign-rerun-jobs-1.json" ;;
+                campaign-missing) jq 'del(.jobs[-1]) | .total_count=(.jobs|length)' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-late) jq '.jobs[-1].completed_at="2026-11-26T07:00:01Z"' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-skipped) jq '.jobs[-1].conclusion="skipped"' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-null-finish) jq '(.jobs[] | select(.name == "Native measurement block (machine)").completed_at)=null' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-missing-finish) jq '(.jobs[] | select(.name == "Native measurement block (machine)")) |= del(.completed_at)' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-reversed-times) jq '(.jobs[] | select(.name == "Native measurement block (machine)").completed_at)="2026-11-26T01:59:59Z"' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-summary-only) cat "$FIXTURES/jobs-1.json" ;;
+                *) cat "$FIXTURES/campaign-jobs.json" ;;
+            esac
+        elif [[ "$CASE" == wrong-attempt ]]; then jq '.jobs[0].run_attempt=2' "$FIXTURES/jobs-1.json"; else cat "$FIXTURES/jobs-1.json"; fi ;;
     repos/buster14a/buster/actions/runs/700/attempts/2/jobs*)
-        if [[ "$CASE" == inherited ]]; then cat "$FIXTURES/jobs-1.json"; else cat "$FIXTURES/jobs-2.json"; fi ;;
+        if [[ "$CASE" == campaign-rerun-* ]]; then
+            case "$CASE" in
+                campaign-rerun-latest-failed) jq '.jobs[-1].conclusion="failure"' "$FIXTURES/campaign-rerun-jobs-2.json" ;;
+                campaign-rerun-wrong-attempt) jq '.jobs[-1].run_attempt=1' "$FIXTURES/campaign-rerun-jobs-2.json" ;;
+                *) cat "$FIXTURES/campaign-rerun-jobs-2.json" ;;
+            esac
+        elif [[ "$CASE" == inherited ]]; then cat "$FIXTURES/jobs-1.json"; else cat "$FIXTURES/jobs-2.json"; fi ;;
     repos/buster14a/buster/actions/runs/700/artifacts*)
-        if [[ "$CASE" == bad-publication ]]; then
+        if [[ "$CASE" == campaign-rerun-* ]]; then
+            printf '{"total_count":2,"artifacts":[{"id":701,"name":"coverage-record-1","expired":false,"created_at":"2026-11-26T06:39:00Z"},{"id":702,"name":"coverage-record-2","expired":false,"created_at":"2026-11-26T07:20:00Z"}]}\n'
+        elif [[ "$CASE" == campaign-* ]]; then
+            printf '{"total_count":1,"artifacts":[{"id":701,"name":"coverage-record-1","expired":false,"created_at":"2026-11-26T07:20:00Z"}]}\n'
+        elif [[ "$CASE" == bad-publication ]]; then
             printf '{"total_count":1,"artifacts":[{"id":701,"name":"coverage-record-1","expired":false,"created_at":"not-a-date"}]}\n'
         elif [[ "$CASE" == missing-record ]]; then
             printf '{"total_count":0,"artifacts":[]}\n'
@@ -154,8 +215,10 @@ case "$endpoint" in
         else
             printf '{"total_count":1,"artifacts":[{"id":701,"name":"coverage-record-1","expired":false,"created_at":"2026-11-26T01:55:00Z"}]}\n'
         fi ;;
-    repos/buster14a/buster/actions/artifacts/701/zip) cat "$FIXTURES/record-1.zip" ;;
-    repos/buster14a/buster/actions/artifacts/702/zip) cat "$FIXTURES/record-2.zip" ;;
+    repos/buster14a/buster/actions/artifacts/701/zip)
+        if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-record-1.zip"; elif [[ "$CASE" == campaign-* ]]; then cat "$FIXTURES/campaign-record.zip"; else cat "$FIXTURES/record-1.zip"; fi ;;
+    repos/buster14a/buster/actions/artifacts/702/zip)
+        if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-record-2.zip"; else cat "$FIXTURES/record-2.zip"; fi ;;
     repos/buster14a/buster/contents/tools/ci/nightly.c*)
         if [[ "$CASE" == wrong-worker ]]; then jq '.sha="0000000000000000000000000000000000000000"' "$FIXTURES/worker.json"; else cat "$FIXTURES/worker.json"; fi ;;
     *) printf 'unexpected endpoint: %s\n' "$endpoint" >&2; exit 1 ;;
@@ -220,6 +283,27 @@ expect "$work/rerun/observations.tsv" $'^attempt\t700\t2\t' 'later rerun preserv
 expect "$fixtures/calls.log" '/attempts/2/jobs' 'latest jobs never substitute for earlier attempts'
 [[ -s "$work/rerun/records/700-1.tsv" && -s "$work/rerun/records/700-2.tsv" ]] || fail 'rerun erased an original record'
 run_case inherited 2
+run_case campaign-complete 0
+expect "$work/campaign-complete/report.md" 'complete-at-pin' 'all native blocks complete independently of later hosted reporting'
+expect "$work/campaign-complete/observations.tsv" $'^attempt\t700\t1\t[0-9]+\t1100\t1795656000\t1795676400\tcomplete\tpresent\t' 'campaign timing uses actual hardware, not the hosted aggregate'
+run_case campaign-missing 2
+run_case campaign-skipped 2
+run_case campaign-summary-only 2
+run_case campaign-late 1
+expect "$work/campaign-late/report.md" 'hardware outside the original window' 'a late block cannot use the hosted reporting grace'
+run_case campaign-rerun-complete 0
+expect "$work/campaign-rerun-complete/report.md" 'complete-at-pin' 'failed-job rerun reuses independently verified prior preparation and successful blocks'
+expect "$work/campaign-rerun-complete/observations.tsv" $'^attempt\t700\t2\t[0-9]+\t1100\t1795656000\t1795676400\tcomplete\tpresent\t' 'rerun hardware timing retains the original preparation and current final block'
+test "$(grep -c '^job' "$work/campaign-rerun-complete/attempts/700-2.tsv")" -eq 12 || fail 'rerun does not contain exactly the latest twelve hardware/aggregate jobs'
+expect "$fixtures/calls.log" '/attempts/1/jobs' 'campaign rerun reads the first attempt independently'
+expect "$fixtures/calls.log" '/attempts/2/jobs' 'campaign rerun reads the latest attempt independently'
+run_case campaign-rerun-latest-failed 2
+run_case campaign-rerun-wrong-attempt 2
+run_case campaign-rerun-unavailable 2
+for name in campaign-null-finish campaign-missing-finish campaign-reversed-times campaign-rerun-missing-finish; do
+    run_case "$name" 2
+    expect "$work/$name/notes.tsv" 'Native job timestamps are invalid' 'every successful native block needs valid ordered timestamps, including inherited jobs'
+done
 
 status=0
 GITHUB_REPOSITORY=buster14a/buster bash tools/ci/nightly-observe.sh "$work/complete" > "$work/reused.log" 2>&1 || status=$?
