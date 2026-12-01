@@ -614,6 +614,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the placeholder (`tape_cc_enum_forward`, cold). The definition gives the file-scope typedefs of the placeholder the
   enum's type, and with `-g` their entries the enum's (`tape_cc_enum_complete`). A block's definition of such a tag
   leaves.
+- **Packed members' addresses** (`-Waddress-of-packed-member`): a packed record's members, and a member with its own
+  packed attribute (laid out at alignment 1, or its aligned attribute's), are keyed apart in the members' table
+  (`BUSTER_TAPE_MEMBER_PACKED`), so a member access's lookup misses them and its cold path finds them
+  (`tape_cc_member_packed`). There, `&` waiting for the operand (through parentheses) of a member whose type wants
+  more alignment leaves, unless a cast to an integer or to a pointer to bytes or void waits for the address, as clang
+  takes it. Wider than clang: a subscript of such a member, and the address made `void*` without a cast. A record packed
+  after its body has its members keyed again; one with an anonymous member leaves, as does a packed bit-field member.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

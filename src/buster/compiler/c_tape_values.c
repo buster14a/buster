@@ -3312,6 +3312,41 @@ static void tape_cc_address(TapeCC* cc, TapeValue* v)
     }
 }
 
+// A packed record's member (BUSTER_TAPE_MEMBER_PACKED), which a member access's lookup misses (#3820). Where `&`
+// waits for this operand (through parentheses), the address of a member whose type wants more alignment than a packed
+// record gives is clang's -Waddress-of-packed-member, unless a cast waits for that address that makes it an integer or
+// a pointer to bytes or void, which clang takes as said on purpose: the unit leaves. (Wider than clang: a subscript of
+// such a member, and the address converted to void* without a cast, an argument's or an initializer's, leave too.)
+static __attribute__((noinline, cold)) void tape_cc_member_packed(TapeCC* cc, TapeValue* v, uint32_t type, uint32_t name)
+{
+    const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, (type >> BUSTER_TAPE_TYPE_SHIFT) | BUSTER_TAPE_MEMBER_PACKED, name) : NULL;
+    const TapeOp* op = cc->otop;
+    while (op > cc->ops && op->kind == TAPE_OP_PAREN)
+    {
+        op -= 1;
+    }
+    const TapeOp* cast = op > cc->ops ? op - 1 : op;
+    while (cast > cc->ops && cast->kind == TAPE_OP_PAREN)
+    {
+        cast -= 1;
+    }
+    const bool said = cast->kind == TAPE_OP_CAST &&
+                      (tape_class_in(tape_cc_class(cc, cast->a), BUSTER_TAPE_CLASSES_INTEGER) || ((cast->a & BUSTER_TAPE_TYPE_DEPTH) != 0 && tape_cc_align(cc, cast->a - 1u) <= 1u));
+    if (member == NULL)
+    {
+        tape_cc_bail(cc, "a member the value's type doesn't have");
+    }
+    else if (op->kind == TAPE_OP_UNARY && op->token == TAPE_AMP && tape_cc_align(cc, member->type) > 1u && !said)
+    {
+        tape_cc_bail(cc, "the address of a packed record's member (-Waddress-of-packed-member)");
+    }
+    else
+    {
+        v->disp += (int32_t)member->offset;
+        v->type = (type & BUSTER_TAPE_TYPE_CONST) != 0 && (member->type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? member->type | BUSTER_TAPE_TYPE_CONST : member->type;
+    }
+}
+
 // x.name (arrow false) or p->name.
 static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool arrow)
 {
@@ -3323,7 +3358,7 @@ static inline void tape_cc_member(TapeCC* cc, TapeValue* v, uint32_t name, bool 
     const TapeMemberSlot* const member = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, name) : NULL;
     if (__builtin_expect(member == NULL, 0))
     {
-        tape_cc_bail(cc, "a member the value's type doesn't have");
+        tape_cc_member_packed(cc, v, type, name);
     }
     else
     {

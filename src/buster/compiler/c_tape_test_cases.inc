@@ -2945,3 +2945,23 @@
           "    return classify(k, sign) + (long)(Kind)(x % 2) * 1000;\n"
           "}\n",
     },
+    {
+        .name = "packed members, a packed record's anonymous member and a record packed after its body",
+        .argument = 5,
+        .expected = INT64_C(121208290),
+        .source =
+          "struct Member { char c; int i __attribute__((packed)); char d; short h __attribute__((packed, aligned(2))); };\n"
+          "struct __attribute__((packed)) Whole { char c; int i; struct { short s; }; };\n"
+          "struct Late { int a; long long b; } __attribute__((packed));\n"
+          "static struct Whole whole = { .i = 40, .s = 2 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Member m = { 1, (int)x * 3, 5, (short)(x - 7) };\n"
+          "    struct Late late = { .b = x };\n"
+          "    m.i += (int)x;\n"
+          "    whole.c = (char)x;\n"
+          "    long r = (long)sizeof(struct Member) * 1000 + (long)_Alignof(struct Member) * 100000 + m.i * 10 + m.c + m.d + m.h;\n"
+          "    r += whole.i + whole.s * 3 + whole.c + (long)((char*)&whole.i - (char*)&whole) * 1000000 + late.b * 7 + (long)sizeof late * 10000000;\n"
+          "    return r;\n"
+          "}\n",
+    },
