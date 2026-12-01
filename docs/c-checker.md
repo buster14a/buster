@@ -5934,7 +5934,10 @@ diagnostic retains the written result type and notes its tag's first
 declaration. A call diagnoses an incomplete fixed parameter's declared type
 before conversion, or the value type for default-promoted arguments. Type
 spelling retains the applicable typedef and qualifiers. Forward-declaration
-notes use the diagnostic pass's shared tag table.
+notes use the diagnostic pass's shared tag table. A variadic prototype
+diagnoses each incomplete value in its variadic arguments in source order.
+The first incomplete fixed parameter or unprototyped argument ends its
+call's argument diagnostics.
 
 An unbound direct callee in a declaration's `typeof` operand goes through
 ordinary name lookup in C23. Earlier modes still use the implicit-function

@@ -4225,10 +4225,12 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
     // (A library builtin's node is a call of its prototype, #2914.)
     const TypeId library = op == CHECK_OP_BUILTIN_X86 ? check_driver_library_call_type(graph, types, node) : 0;
     const bool call = op == CHECK_OP_CALL || library != 0;
-    uint32_t argument_index = call ? stream->diagnostic_operands[node] : 0;
-    const bool located_argument = call && argument_index != 0 && graph->argument_tokens != NULL &&
+    const bool later_variadic = op == CHECK_OP_CALL && report->message == CHECK_MESSAGE_ACTION && report->diagnostic == CHECK_DIAG_INCOMPLETE &&
+                                report->call_argument != 0;
+    uint32_t argument_index = later_variadic ? report->call_argument : call ? stream->diagnostic_operands[node] : 0;
+    const bool located_argument = later_variadic || (call && argument_index != 0 && graph->argument_tokens != NULL &&
                                   argument_index <= graph->argument_counts[node] &&
-                                  graph->argument_tokens[graph->argument_offsets[node] + argument_index - 1] == token;
+                                  graph->argument_tokens[graph->argument_offsets[node] + argument_index - 1] == token);
     for (uint32_t i = 0; call && !located_argument && graph->argument_tokens != NULL && i < graph->argument_counts[node]; i += 1)
     {
         argument_index = graph->argument_tokens[graph->argument_offsets[node] + i] == token ? i + 1 : argument_index;
@@ -4284,6 +4286,15 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
         target_spelling = function < input->token_count ? check_input_typedef_spelling(input, parser, function) : 0;
         at = source < stream->count ? check_warning_graph_first(graph, parser, source) : token;
     }
+    else if (applies && later_variadic)
+    {
+        const uint32_t index = argument_index - 1;
+        source = graph->argument_nodes[graph->argument_offsets[node] + index];
+        *argument = source;
+        incomplete = check_driver_conversion_source(types, stream, source);
+        const uint32_t begin = check_semantic_argument_begin(parser, graph, node, index);
+        at = check_warning_expression_location(parser, types, stream, source, begin, graph->source_positions[source]);
+    }
     else if (applies)
     {
         // The callee's type's parameter, and its declaration's source where the callee is a function's own name
@@ -4302,7 +4313,7 @@ static const char* check_driver_conversion_error(const Parser* parser, Preproces
                      stream->overloads + k : NULL;
         }
         TypeId function = library != 0 ? library : chosen != NULL ? type_strip_aligned(types, chosen->selected.type) :
-                          callee < stream->count ? type_strip_aligned(types, check_stream_type(stream, callee)) : 0;
+                          callee < stream->count ? type_strip_aligned(types, check_driver_conversion_source(types, stream, callee)) : 0;
         function = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_POINTER ? type_strip_aligned(types, type_element(types, function)) : function;
         uint32_t parameter_count = 0;
         const TypeId* parameters = function != 0 && type_kind(types, function) == BUSTER_TYPE_KIND_FUNCTION ? type_parameters(types, function, &parameter_count) : NULL;
