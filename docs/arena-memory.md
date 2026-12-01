@@ -124,12 +124,21 @@ reclaim, which the advice allows too, found for it
 So the region's upper half isn't advised and commits advise nothing. A
 reservation with base pages of 2 MB or more and huge pages past them isn't
 mapped `MAP_STACK`, whose `VM_NOHUGEPAGE` only `MADV_HUGEPAGE` lifts; its base
-pages are advised by a call instead. An arena of tables advises the base pages
-around its tables' huge pages, a call for each stretch. The base pages are the
-same as before. Tests and benchmarks keep the advice, whose flags `test-lanes`
-and `test-checker-deferred` read; `BUSTER_TEST_HUGE_ADVICE` (`0` or `1`)
-decides instead of the host's knob, and `test-lanes` checks an arena and an
-arena of tables in the unadvised mode too.
+pages are advised by a call instead. An arena of tables of a thread without a
+pool (a compile of one source, a link) advises the base pages around its
+tables' huge pages, a call for each stretch, and is carved from the region's
+upper half. The lower half is mapped `MAP_STACK`, and so `VM_NOHUGEPAGE` whole,
+which only `MADV_HUGEPAGE` lifts for a part of it. Left there, `sqlite3.c`'s
+compile took 11 huge pages fewer and 1.6% more time on the 9700X. A units lane's
+arena of tables stays base pages, in the lower half, as on a busy host: a
+lane's tables are written sparsely and given back after each unit, and 2 MB
+pages for them cost musl's units 0.2% to 0.8% more time and 2% to 5% more peak
+RSS. The base pages are the same as before. Tests and benchmarks keep the
+advice, whose flags `test-lanes` and `test-checker-deferred` read;
+`BUSTER_TEST_HUGE_ADVICE` (`0` or `1`) decides instead of the host's knob, and
+`test-lanes` checks an arena and an arena of tables in the unadvised mode, and,
+in a process of its own, a compile's reservations from a region mapped
+unadvised, a lane's and those of a thread without a pool.
 
 An arena that stays in its base pages, as most of a small unit's do, takes one
 `mmap` and one `mprotect` and no advice. An empty file's `-fsyntax-only` made

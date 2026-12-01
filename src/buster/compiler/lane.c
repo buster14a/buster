@@ -369,7 +369,8 @@ static bool arena_stack_base_pages;
 // With little free memory, the 9700X's eight lanes stalled in compaction 56 to 171 times a command, nearly always in
 // vain, and every page it moved was a TLB shootdown to the lanes. So then the arenas give no MADV_HUGEPAGE: their
 // region (arena_reservation_map), their commits (arena_commit, arena_extend) and an arena of tables (whose base pages
-// are advised around its huge pages instead) take huge pages as the host gives them, and an arena whose base pages are
+// are advised around its huge pages instead, carved from the region's upper half; a units lane's stays base pages) take
+// huge pages as the host gives them, and an arena whose base pages are
 // 2 MB or more isn't mapped MAP_STACK where it has huge pages past them (arena_reservation_flags): a mapping MAP_STACK
 // made VM_NOHUGEPAGE takes huge pages only by that advice. Base pages stay advised (MADV_NOHUGEPAGE) or mapped so as
 // before. Only a command that compiles a source decides so (a test or a benchmark keeps the advice, whose flags it
@@ -1015,7 +1016,8 @@ static int arena_reservation_flags(uint64_t capacity, uint64_t small, uint64_t m
 }
 
 // `bytes` of inaccessible address space for a reservation that would map them with `flags`: from the stretch above,
-// mapped at its first reservation (its lower half for MAP_STACK's and MAP_NORESERVE's mappings, its upper half for the
+// mapped at its first reservation (its lower half for MAP_STACK's and, where huge pages are advised, MAP_NORESERVE's
+// mappings, its upper half for the
 // others), or else by an mmap of the reservation's own, whose failure is the result (MAP_FAILED, with errno). `pool`
 // is the reserving thread's, or null: its limits are read here if they haven't been, as its releases read them. *huge
 // is whether the bytes are advised huge pages already, as the upper half's are: an arena's base pages stay base pages
@@ -1032,7 +1034,11 @@ static uint8_t* arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool
                           (pool == 0 || pool->keeps_commits) && bytes <= BUSTER_ARENA_REGION_BYTES;
     if (together)
     {
-        const uint32_t down = (flags & (MAP_STACK | MAP_NORESERVE)) != 0 ? 1 : 0;
+        // Where huge pages are taken unadvised (arena_pages_unadvised), a mapping without MAP_STACK takes the upper half
+        // whatever its flags: the lower half is mapped MAP_STACK, and so VM_NOHUGEPAGE whole, which only MADV_HUGEPAGE
+        // would lift for a part of it (#1213: an arena of tables carved there kept its huge pages base pages).
+        const bool stack = (flags & MAP_STACK) != 0;
+        const uint32_t down = stack || ((flags & MAP_NORESERVE) != 0 && !arena_pages_unadvised) ? 1 : 0;
         uintptr_t middle = __atomic_load_n(&arena_regions.middle, __ATOMIC_ACQUIRE);
         if (middle == 0)
         {
@@ -1475,9 +1481,13 @@ static Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
         errno = ENOMEM;
         // Base pages but where a table's huge pages are advised below: from 2 MB, by the mapping itself
         // (arena_stack_base_pages: MAP_STACK) or else by advice. Where huge pages are taken unadvised
-        // (arena_pages_unadvised), tables with huge pages have their base pages advised around them instead.
+        // (arena_pages_unadvised), a thread without a pool's tables with huge pages have their base pages advised around
+        // them instead, and a units lane's stay base pages, as on a busy host: a lane's tables are written sparsely and
+        // given back after each unit, and taking 2 MB pages for them cost musl's units 0.2% to 0.8% more time and 2% to 5%
+        // more peak RSS on the 9700X, where they won sqlite3.c's compile 1.6% (#1213).
         const bool advised = bytes >= BUSTER_ARENA_HUGE_PAGE_BYTES;
-        const bool unadvised = huge && arena_pages_unadvised;
+        const bool lane = arena_pages_unadvised && arena_pool != 0;
+        const bool unadvised = huge && arena_pages_unadvised && !lane;
         const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (advised && arena_stack_base_pages && !unadvised ? MAP_STACK : 0);
         bool advised_huge = false;
         uint8_t* mapping = allowed ? arena_reservation_map(mapping_bytes, flags, pool, &advised_huge) : MAP_FAILED;
@@ -1494,7 +1504,7 @@ static Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
             // Unadvised, the base pages from the tables' start to each table's huge pages and past the last, each a
             // call; advised, each table's huge pages.
             uint64_t cursor = 0;
-            for (uint32_t i = 0; !arena_pages_busy && !arena_pages_medium && i < count; i += 1)
+            for (uint32_t i = 0; !arena_pages_busy && !arena_pages_medium && !lane && i < count; i += 1)
             {
                 if (ends[i] > smalls[i] && unadvised)
                 {
