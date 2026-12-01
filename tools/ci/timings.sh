@@ -351,7 +351,7 @@ if request nightly-reports 'repos/buster14a/buster-performance/contents/nightly/
     if [[ "$report" != - ]] && request nightly-report "repos/buster14a/buster-performance/contents/nightly/reports/$report?ref=nightly-ledger" && jq -e '.encoding == "base64" and (.content | type) == "string"' "$output/nightly-report.json" > /dev/null; then
         if jq -r '.content' "$output/nightly-report.json" | base64 -d > "$output/nightly-report.md"; then
             note nightly "Existing #1439 report, as of cycle ${report%.md}: https://github.com/buster14a/buster-performance/blob/nightly-ledger/nightly/reports/$report"
-            while IFS= read -r line; do note nightly "${line//$'\t'/ }"; done < <(sed -n '/^Carried over: /p; /^Capacity: /p' "$output/nightly-report.md")
+            while IFS= read -r line; do note nightly "${line//$'\t'/ }"; done < <(sed -n '/^Carried over: /p; /^Outstanding code coverage: /p; /^Capacity: /p' "$output/nightly-report.md")
         else
             note nightly 'Existing nightly report could not be decoded; oldest-state backlog age is unknown here.'
         fi

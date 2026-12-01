@@ -551,10 +551,11 @@ saxpy body ran at 6.0 cycles an element after a 512-bit instruction, against 1.0
 after `vzeroupper` ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tier1-unroll-2755-2026-11-15),
 `9700x/forms/`). Tier 1 keeps the state clean in two ways, as clang does:
 
-- **`vzeroupper` on the way out.** `tier1_emit_function` predicts from the
-  function's value types whether its code will name a ymm or zmm register below
-  16 (`tier1_emit_upper_likely`: a 32- or 64-byte vector value), and emits it
-  with `Tier1EmitResult.zero_upper` if so. It then checks the code
+- **`vzeroupper` on the way out.** `tier1_emit_function` predicts whether the
+  function's code will name a ymm or zmm register below 16 and emits it with
+  `Tier1EmitResult.zero_upper` if so: never where no value is a 32- or 64-byte
+  vector (`tier1_emit_upper_likely`), from its allocation in the CFG consumer
+  (below), and always in the straight-line one. It then checks the code
   (`x86_upper_dirty`, sixteen records at a time, each form's operand
   classes gathered from the form table) and emits the function again only where
   the prediction was wrong. Emitting every such function twice instead cost
@@ -567,6 +568,46 @@ after `vzeroupper` ([the record](https://github.com/buster14a/buster-performance
   certificate regenerates the call's `vzeroupper` and accepts the epilogue's.
   The placement is one per call and ret, not clang's per-block analysis: a
   function that is dirty anywhere clears the state at every exit.
+- **Wide vectors above xmm15 (#3826).** So a function with a vectorized loop
+  stays clean where the target has AVX512VL and its vectors may take zmm16 to
+  zmm31. A vectorized loop in `sqlite3VdbeExec` had put a `vzeroupper` before
+  each of its 650 calls: 4.6 M instructions in a speedtest1 run at znver5.
+  - Every range of a 32- or 64-byte vector avoids ymm0 to ymm15
+    (`Tier1CfgInput.avoided_wide`), the allocator's soft preference
+    (#2767), as `avoided_general` is: it takes one only where none of the
+    others is free. Only where the function can then be clean: no wide
+    vector must stay below xmm16 (a VEX kernel's or a row's operand), its
+    ABI passes none in a vector register, and its wide vectors never
+    outnumber the upper registers left to them (`tier1_cfg_wide_peak`).
+    Elsewhere the preference only bent the allocation into copies: without
+    these tests main.c's `--tier1` compile at znver5 made 649 more vector
+    copies and 530 more edge moves.
+  - Such a function's vectors are allocated by the scan, not the coloring
+    (`Tier1AllocationInput.scan_classes`), as they were while every splat
+    stayed below xmm16. The coloring gives a start the register of the
+    interval that ended last at its level, often a two-table permute's
+    dying second table, which its kernel then saves through the scratch:
+    main.c's `x86_encode_16` made 392 more copies so.
+  - zmm31 is the function's wide scratch, which no value then takes
+    (`Tier1EmitPrepared.wide_scratch`). A kernel whose records name the
+    vector scratch xmm15 in EVEX forms alone names xmm31 in its place
+    (`tier1_select_wide_scratch`, after `tier1_emit_cfg_kernel`'s
+    expansion, which the code certificate's regeneration shares). So do an
+    edge's moves of a wide vector through the class's scratch.
+  - A reduction keeps its 32-byte half in the scratch, so its destination, a
+    16-byte value, is written as an xmm register alone.
+  - A call saves a vector register at its value's own width, at least 16
+    bytes (`tier1_emit_cfg_vector_save_form`), not at the function's widest:
+    a scalar `double` saved as zmm0 made every such call's reload dirty.
+  - An EVEX splat of a constant qualifies for an upper register. The record
+    its constant's request holds until `x86_choose_forms` fills it had failed
+    `tier1_select_upper_vector_roles`' allowlist, so every splat stayed low.
+
+  The CFG consumer then predicts `zero_upper` from its allocation, before
+  its records (`tier1_emit_cfg_upper_allocated`): dirty where a 32- or
+  64-byte vector has a fragment in a register below 16, where the function
+  has no wide scratch, or where the ABI passes such a vector in a vector
+  register or an asm body may name one (`Tier1EmitPrepared.upper_named`).
 - **VEX forms.** At a target with AVX, `tier1_emit_vex` rewrites the finished
   code's legacy SSE records as their VEX twins, one record for one, so that no
   index into the records changes. The pairs are the `BUSTER_X86_VEX_TWINS`

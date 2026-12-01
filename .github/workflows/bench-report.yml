@@ -1,0 +1,40 @@
+name: Requested benchmark reports
+
+# A distinct third workflow avoids a workflow_run echo back into the worker.
+on:
+  workflow_run:
+    workflows: ["Requested Zen 5 benchmarks"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    if: >-
+      github.repository_id == '1421805693' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'workflow_run' &&
+      github.event.workflow_run.head_repository.id == 1421805693
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: buster-fast-9700x-report-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Check out the default-branch result reader
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate evidence and update this request's result comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BENCH_REPORT_RUN: ${{ github.event.workflow_run.id }}
+          BENCH_REPORT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: bash tools/ci/bench-request.sh report "$RUNNER_TEMP/bench-report" "$BENCH_REPORT_RUN" "$BENCH_REPORT_ATTEMPT"

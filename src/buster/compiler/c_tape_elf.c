@@ -59,9 +59,12 @@ struct TapeSectionBytes
 
 // What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
 // ends what follows it; one of a const or pure function has no effect; a warn_unused_result one's value must be used.
-#define BUSTER_TAPE_CALL_NORETURN 0x01u
-#define BUSTER_TAPE_CALL_PURE     0x02u
+// The three are an expression's shapes' bits (TapeCC.last, c_tape_values.c), a pure call's taking the effect away.
+#define BUSTER_TAPE_CALL_PURE     0x01u
+#define BUSTER_TAPE_CALL_NORETURN 0x02u
 #define BUSTER_TAPE_CALL_MUST_USE 0x04u
+// A printf's or a scanf's, its format checked at each call (TapeCC.format_syms, tape_cc_format_check).
+#define BUSTER_TAPE_CALL_FORMAT   0x08u
 // The driver was asked whether the function is one of the library's builtins that are const or pure (`abs`, `isalpha`).
 #define BUSTER_TAPE_CALL_ASKED    0x80u
 

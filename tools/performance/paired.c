@@ -82,6 +82,8 @@ struct PairReport
     bool measured_pass;
     bool warmups_verified;
     bool promotable;
+    double measured_wall_ms;
+    char samples_sha256[65];
     PairSamples *unit_medians;
 };
 
@@ -694,14 +696,26 @@ static void paired_report(FILE *out, const PairPlan *p, const char *manifest, Pa
         }
         if (valid && r->complete_units == p->units && perf_json_is(json, status, "complete"))
         {
-            r->reason = "fixed sampling plan complete";
-            paired_statistics(out, p, r, samples, scratch);
-            r->measured_pass = r->status == PAIR_PASS && measured;
-            r->promotable = v2 && r->measured_pass;
-            if (legacy && !imported && !r->warmups_verified)
+            PerfSha256 digest = perf_sha256_start();
+            for (size_t i = 0; valid && i < p->units * p->inner * PAIRED_ROLES; ++i)
             {
-                r->status = PAIR_INVALID;
-                r->reason = "legacy capture does not verify completed warmups";
+                r->measured_wall_ms += samples[i].value[0];
+                char values[160];
+                int bytes = snprintf(values, sizeof(values), "%.17g %.17g %.17g\n", samples[i].value[0], samples[i].value[1], samples[i].value[2]);
+                valid = bytes > 0 && (size_t)bytes < sizeof(values) && perf_sha256_add(&digest, (PerfBytes){.data = (const unsigned char *)values, .size = (size_t)bytes});
+            }
+            if (valid)
+            {
+                perf_sha256_finish(&digest, r->samples_sha256);
+                r->reason = "fixed sampling plan complete";
+                paired_statistics(out, p, r, samples, scratch);
+                r->measured_pass = r->status == PAIR_PASS && measured;
+                r->promotable = v2 && r->measured_pass;
+                if (legacy && !imported && !r->warmups_verified)
+                {
+                    r->status = PAIR_INVALID;
+                    r->reason = "legacy capture does not verify completed warmups";
+                }
             }
         }
         free(samples);
@@ -760,14 +774,21 @@ static bool paired_overlap(FILE *out, const PairPlan *p, const char *old_path, c
 
 #include "paired_history.c"
 #include "paired_test.c"
+#include "canary.c"
+#include "canary_test.c"
 
 int main(int argc, char **argv)
 {
     PairPlan plan = {0};
-    bool valid = argc >= 4 && paired_plan(argv[2], &plan);
+    bool canary = argc >= 2 && strcmp(argv[1], "canary") == 0;
+    bool valid = !canary && argc >= 4 && paired_plan(argv[2], &plan);
     if (argc == 2 && strcmp(argv[1], "--self-test") == 0)
     {
-        valid = paired_self_test();
+        valid = paired_self_test() && canary_self_test();
+    }
+    else if (canary && (argc == 4 || (argc == 6 && strcmp(argv[4], "--evidence-root") == 0)))
+    {
+        valid = canary_report(stdout, argv[2], argv[3], argc == 6 ? argv[5] : NULL);
     }
     else if (valid && (argc == 4 || (argc == 6 && strcmp(argv[4], "--evidence-root") == 0)) && strcmp(argv[1], "report") == 0)
     {
@@ -788,7 +809,7 @@ int main(int argc, char **argv)
     }
     else
     {
-        fputs("usage: paired --self-test | paired report PLAN MANIFEST [--evidence-root DIR] | paired overlap PLAN OLD_MANIFEST NEW_MANIFEST | paired record PLAN DIRECTORY CANDIDATE_SOURCE LATEST_MANIFEST ANCHOR_MANIFEST\n", stderr);
+        fputs("usage: paired --self-test | paired report PLAN MANIFEST [--evidence-root DIR] | paired canary EXPERIMENT CAMPAIGN [--evidence-root DIR] | paired overlap PLAN OLD_MANIFEST NEW_MANIFEST | paired record PLAN DIRECTORY CANDIDATE_SOURCE LATEST_MANIFEST ANCHOR_MANIFEST\n", stderr);
         valid = false;
     }
     perf_json_free(&plan.json);

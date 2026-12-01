@@ -113,6 +113,7 @@ test "$(awk -F '\t' '$1=="job" {n++} END {print n}' "$facts")" -eq 114
 test "$(awk -F '\t' '$1=="step"&&($3~/^Compare /||$3~/^Time /||$3~/^Attribute /) {n++} END {print n}' "$facts")" -eq 4
 grep -Fq 'https://github.com/buster14a/buster/actions/runs/1/attempts/1' "$work/report/run-links.tsv"
 grep -Fq 'Carried over: 3 states;' "$work/report/notes.tsv"
+grep -Fq 'Outstanding code coverage: 8 unmeasured states (3 retryable, 5 blocked or failed);' "$work/report/notes.tsv"
 grep -Fq 'unknown' "$work/report/summary.md"
 grep -Fq 'jobs-9-1-1' "$work/report/requests.tsv"
 test "$(grep -Fc 'runs/9/attempts/1/jobs' "$work/calls")" -eq 2

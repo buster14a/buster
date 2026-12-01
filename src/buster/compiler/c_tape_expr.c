@@ -84,6 +84,7 @@ typedef enum TapeBuiltin
     TAPE_BUILTIN_ATOMIC_XOR_FETCH,
     TAPE_BUILTIN_INFL,
     TAPE_BUILTIN_NANL,
+    TAPE_BUILTIN_ISNAN,
     TAPE_BUILTIN_COUNT,
     // The vector builtins (c_tape_vector.c's TapeVectorBuiltin from here on), bound once a unit has the intrinsic
     // headers.
@@ -113,6 +114,7 @@ static const TapeBuiltinName tape_builtin_names[] = {
     { "__builtin_infl", TAPE_BUILTIN_INFL },
     { "__builtin_huge_vall", TAPE_BUILTIN_INFL },
     { "__builtin_nanl", TAPE_BUILTIN_NANL },
+    { "__builtin_isnan", TAPE_BUILTIN_ISNAN },
     { "__builtin_clz", TAPE_BUILTIN_CLZ },
     { "__builtin_clzl", TAPE_BUILTIN_CLZLL },
     { "__builtin_clzll", TAPE_BUILTIN_CLZLL },
@@ -285,6 +287,16 @@ static uint32_t tape_cc_load_copy(TapeCC* cc, TapeValue* place, TapeValue* out)
     return cls;
 }
 
+// An assignment, ++ or -- of a const object: clang's error (#3820). The handle's const bit is the object's own where
+// it isn't a pointer (a const record's members and a const array's elements have it too).
+static inline void tape_cc_const_place_check(TapeCC* cc, const TapeValue* place)
+{
+    if (__builtin_expect((place->type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST, 0))
+    {
+        tape_cc_bail(cc, "an assignment, ++ or -- of a const object");
+    }
+}
+
 // An assignment, ++ or -- in an operand that isn't evaluated: -Wunevaluated-expression's (#3820).
 static inline void tape_cc_effect_check(TapeCC* cc)
 {
@@ -384,11 +396,15 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         const uint32_t from = tape_cc_class(cc, value->type);
         const bool constant = value->kind == TAPE_VALUE_IMM && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER);
         const int64_t imm = value->imm;
-        if (__builtin_expect(from != to, 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, before))
         {
             tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
         }
-        tape_cc_store(cc, place, value);
+        if (BUSTER_TAPE_POINTERS_DIFFER(value->type, place->type, from))
+        {
+            tape_cc_qualifier_check(cc, value, place->type);
+        }
+        tape_cc_store_classes(cc, place, value, to, from);
         if (constant)
         {
             // The assignment's value is the constant, as the object's type holds it: no reading back.
@@ -431,6 +447,7 @@ static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uin
 static void tape_cc_incdec(TapeCC* cc, uint32_t token, bool postfix, bool used)
 {
     tape_cc_effect_check(cc);
+    tape_cc_const_place_check(cc, cc->vtop);
     cc->last = BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const place = cc->vtop;
     const uint32_t cls = tape_cc_class(cc, place->type);
@@ -544,6 +561,303 @@ static void tape_cc_builtin(TapeCC* cc, TapeValue* callee, TapeValue* args, uint
 // A function symbol's calls' marks at its first call (#3820): an external function the unit doesn't define may be one
 // of the library's builtins that are const or pure (`abs`, `isalpha`), whose discarded call the full pipeline warns of
 // as of an attributed one, or that don't return (`abort`, `exit`). The driver says (its feature query), once a symbol.
+static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t mark, uint32_t nonnull);
+
+// The basic type a value's type is, past its const: TAPE_BASIC_COUNT where it isn't one (a pointer, a record, an enum).
+static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
+{
+    (void)cc;
+    const uint32_t bare = type & ~BUSTER_TAPE_TYPE_CONST;
+    return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
+}
+
+// Whether a data argument has a type a conversion of `want` takes, as clang's -Wformat asks (#3820). `want`: 'i' an
+// int (what promotes to one: a narrower integer, a _Bool, an enum), 'l' a long, 'L' a long long, 'd' a double (a float
+// promotes), 'D' a long double, 's' a pointer to a char of any signedness (an array of them), 'w' a pointer to a
+// wchar_t (int), 'p' any pointer, 'n' a pointer to `basic`.
+static bool tape_cc_format_takes(const TapeCC* cc, const TapeValue* v, uint32_t want, uint32_t basic)
+{
+    const uint32_t cls = tape_cc_class(cc, v->type);
+    const uint32_t own = tape_cc_format_basic(cc, v->type);
+    bool takes = false;
+    if (want == 'i')
+    {
+        takes = (tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) && !tape_class_in(cls, BUSTER_TAPE_CLASSES_WIDE)) || cls == TAPE_CLASS_BITFIELD;
+    }
+    else if (want == 'l' || want == 'L')
+    {
+        takes = want == 'l' ? own == TAPE_BASIC_LONG || own == TAPE_BASIC_ULONG : own == TAPE_BASIC_LLONG || own == TAPE_BASIC_ULLONG;
+    }
+    else if (want == 'd' || want == 'D')
+    {
+        takes = want == 'd' ? own == TAPE_BASIC_DOUBLE || own == TAPE_BASIC_FLOAT : own == TAPE_BASIC_LDOUBLE;
+    }
+    else
+    {
+        // A pointer's pointee, or an array's element.
+        uint32_t pointee = BUSTER_TAPE_T_UNSUPPORTED;
+        if ((v->type & BUSTER_TAPE_TYPE_DEPTH) != 0)
+        {
+            pointee = v->type - 1u;
+        }
+        else if (cls == TAPE_CLASS_ARRAY)
+        {
+            pointee = cc->types[v->type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+        }
+        const bool pointer = pointee != BUSTER_TAPE_T_UNSUPPORTED || cls == TAPE_CLASS_FUNCTION;
+        const uint32_t pointee_basic = pointee != BUSTER_TAPE_T_UNSUPPORTED ? tape_cc_format_basic(cc, pointee) : TAPE_BASIC_COUNT;
+        if (want == 'p')
+        {
+            takes = pointer;
+        }
+        else if (want == 's')
+        {
+            takes = pointee_basic == TAPE_BASIC_CHAR || pointee_basic == TAPE_BASIC_SCHAR || pointee_basic == TAPE_BASIC_UCHAR;
+        }
+        else if (want == 'w')
+        {
+            takes = pointee_basic == TAPE_BASIC_INT;
+        }
+        else
+        {
+            takes = pointee_basic == basic;
+        }
+    }
+    return takes;
+}
+
+// A printf's or a scanf's call, `sym` the callee, `args` its `argc` arguments (#3820): the unit leaves where clang's
+// -Wformat family (on by default) would say something. A literal format's conversions are read against the data
+// arguments: a type the conversion doesn't take, too few or too many arguments, a conversion clang doesn't know, a
+// '\0' in the format, a '%c' of a _Bool. A format that isn't a literal is -Wformat-security's where no data argument
+// follows it. Positional arguments (`%1$d`) and scanf's sets are wider: the unit leaves.
+static __attribute__((noinline, cold)) void tape_cc_format_check(TapeCC* cc, uint32_t sym, const TapeValue* args, uint32_t argc)
+{
+    uint32_t at = (sym * 2654435761u) >> 22;
+    while (cc->format_syms[at] != sym && cc->format_syms[at] != 0)
+    {
+        at = (at + 1u) & (BUSTER_TAPE_CALL_TABLE - 1u);
+    }
+    const uint32_t mark = cc->format_syms[at] == sym ? cc->format_marks[at] : 0u;
+    const uint32_t nonnull = cc->format_syms[at] == sym ? cc->format_nonnull[at] : 0u;
+    // A null pointer constant for a nonnull parameter: an integer 0, or one made a pointer (-Wnonnull). The
+    // parameters are the callee's type's; nonnull without indices names its pointers.
+    const uint32_t function_type = cc->compiled->syms[sym].type;
+    const bool prototyped = tape_cc_class(cc, function_type) == TAPE_CLASS_FUNCTION;
+    const TapeType* const function = cc->types + (function_type >> BUSTER_TAPE_TYPE_SHIFT);
+    for (uint32_t i = 0; i < argc && i < 32u && nonnull != 0 && prototyped; i += 1)
+    {
+        // (A constant 0 first: most arguments aren't one, and their types aren't looked at.)
+        if (args[i].kind != TAPE_VALUE_IMM || args[i].imm != 0 || ((nonnull >> i) & 1u) == 0)
+        {
+            continue;
+        }
+        const bool null = tape_class_in(tape_cc_class(cc, args[i].type), BUSTER_TAPE_CLASSES_INTEGER) || tape_cc_class(cc, args[i].type) == TAPE_CLASS_PTR;
+        const bool pointer = i < function->count && tape_cc_class(cc, cc->params[function->first + i]) == TAPE_CLASS_PTR;
+        if (null && (pointer || nonnull != UINT32_MAX))
+        {
+            tape_cc_bail(cc, "a null pointer constant for a nonnull parameter (-Wnonnull)");
+        }
+    }
+    const uint32_t kind = mark & 255u;
+    const uint32_t index = (mark >> 8) & 255u;
+    const uint32_t first = (mark >> 16) & 255u;
+    const bool scan = kind == BUSTER_TAPE_FORMAT_SCANF || kind == BUSTER_TAPE_FORMAT_VSCANF;
+    const bool listed = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF;
+    const char* reason = NULL;
+    if (kind != 0 && index < argc)
+    {
+        const TapeValue* const format = args + index;
+        TapeCompiled* const compiled = cc->compiled;
+        const bool literal = format->kind == TAPE_VALUE_GLOBAL && format->sym == compiled->section_syms[TAPE_SECTION_STRINGS] &&
+                             (format->type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, format->type) == TAPE_CLASS_ARRAY &&
+                             tape_cc_format_basic(cc, cc->types[format->type >> BUSTER_TAPE_TYPE_SHIFT].inner) == TAPE_BASIC_CHAR;
+        if (!literal)
+        {
+            reason = listed && argc == first ? "a format that isn't a string literal, without data arguments (-Wformat-security)" : NULL;
+        }
+        else
+        {
+            const uint8_t* const text = compiled->sections[TAPE_SECTION_STRINGS].bytes + format->disp;
+            const uint32_t length = cc->types[format->type >> BUSTER_TAPE_TYPE_SHIFT].count - 1u;
+            uint32_t next = listed ? first : UINT32_MAX;
+            for (uint32_t i = 0; i < length && reason == NULL; i += 1)
+            {
+                if (text[i] == 0)
+                {
+                    reason = "a format with a '\\0' in its body (-Wformat)";
+                }
+                else if (text[i] == '%')
+                {
+                    i += 1;
+                    if (i < length && text[i] == '%')
+                    {
+                        continue;
+                    }
+                    uint32_t digits = i;
+                    while (digits < length && text[digits] >= '0' && text[digits] <= '9')
+                    {
+                        digits += 1;
+                    }
+                    const bool suppressed = scan && i < length && text[i] == '*';
+                    // Flags, the width and the precision (a '*' takes an int argument of its own).
+                    while (!scan && i < length && (text[i] == '-' || text[i] == '+' || text[i] == ' ' || text[i] == '#' || text[i] == '0'))
+                    {
+                        i += 1;
+                    }
+                    i += suppressed;
+                    for (uint32_t part = 0; part < 2u && reason == NULL; part += 1)
+                    {
+                        if (part == 1u && !(i < length && text[i] == '.' && !scan))
+                        {
+                            break;
+                        }
+                        i += part;
+                        if (i < length && text[i] == '*' && !scan)
+                        {
+                            i += 1;
+                            if (next != UINT32_MAX)
+                            {
+                                reason = next >= argc ? "a format with more conversions than data arguments (-Wformat-insufficient-args)"
+                                                      : (tape_cc_class(cc, args[next].type) == TAPE_CLASS_I32 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_I16 ||
+                                                         tape_cc_class(cc, args[next].type) == TAPE_CLASS_I8 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_U8 ||
+                                                         tape_cc_class(cc, args[next].type) == TAPE_CLASS_U16 || tape_cc_class(cc, args[next].type) == TAPE_CLASS_BOOL)
+                                                            ? NULL
+                                                            : "a format's field width or precision of a type that isn't int (-Wformat)";
+                                next += 1;
+                            }
+                        }
+                        while (i < length && text[i] >= '0' && text[i] <= '9')
+                        {
+                            i += 1;
+                        }
+                    }
+                    if (reason != NULL)
+                    {
+                        break;
+                    }
+                    if (digits < length && text[digits] == '$')
+                    {
+                        reason = "a format with positional arguments, which the path doesn't read";
+                        break;
+                    }
+                    // The length modifier.
+                    uint32_t size = 0; // 0 none, 1 hh, 2 h, 3 l, 4 ll (q, L for an integer), 5 L, 6 j z t
+                    if (i < length && text[i] == 'h')
+                    {
+                        size = i + 1u < length && text[i + 1u] == 'h' ? 1u : 2u;
+                        i += size == 1u ? 2u : 1u;
+                    }
+                    else if (i < length && text[i] == 'l')
+                    {
+                        size = i + 1u < length && text[i + 1u] == 'l' ? 4u : 3u;
+                        i += size == 4u ? 2u : 1u;
+                    }
+                    else if (i < length && (text[i] == 'q' || text[i] == 'L'))
+                    {
+                        size = text[i] == 'q' ? 4u : 5u;
+                        i += 1;
+                    }
+                    else if (i < length && (text[i] == 'j' || text[i] == 'z' || text[i] == 't'))
+                    {
+                        size = 6;
+                        i += 1;
+                    }
+                    const uint8_t conversion = i < length ? text[i] : 0u;
+                    static const uint8_t integer_wants[7] = { 'i', 'i', 'i', 'l', 'L', 'L', 'l' };
+                    static const uint8_t pointee_basics[7] = { TAPE_BASIC_INT, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, TAPE_BASIC_LONG, TAPE_BASIC_LLONG, TAPE_BASIC_LLONG, TAPE_BASIC_LONG };
+                    uint32_t want = 0;
+                    uint32_t basic = TAPE_BASIC_COUNT;
+                    bool character = false;
+                    if (scan)
+                    {
+                        // scanf: every conversion takes a pointer, to what it reads.
+                        if (conversion == 'd' || conversion == 'i' || conversion == 'o' || conversion == 'u' || conversion == 'x' || conversion == 'X' || conversion == 'n')
+                        {
+                            static const uint8_t scan_basics[7] = { TAPE_BASIC_INT, TAPE_BASIC_SCHAR, TAPE_BASIC_SHORT, TAPE_BASIC_LONG, TAPE_BASIC_LLONG, TAPE_BASIC_LLONG, TAPE_BASIC_LONG };
+                            want = 'n';
+                            basic = scan_basics[size];
+                        }
+                        else if ((conversion == 's' || conversion == 'c') && size == 0u)
+                        {
+                            want = 's';
+                        }
+                        else if ((conversion == 'f' || conversion == 'e' || conversion == 'g' || conversion == 'a' || conversion == 'E' || conversion == 'G' || conversion == 'F' || conversion == 'A') &&
+                                 (size == 0u || size == 3u || size == 5u))
+                        {
+                            want = 'n';
+                            basic = size == 0u ? TAPE_BASIC_FLOAT : (size == 3u ? TAPE_BASIC_DOUBLE : TAPE_BASIC_LDOUBLE);
+                        }
+                        else if (conversion == 'p' && size == 0u)
+                        {
+                            want = 'p';
+                        }
+                        else
+                        {
+                            reason = "a scanf's conversion the path doesn't read";
+                        }
+                    }
+                    else if (conversion == 'd' || conversion == 'i' || conversion == 'o' || conversion == 'u' || conversion == 'x' || conversion == 'X')
+                    {
+                        want = size == 5u ? 'L' : integer_wants[size];
+                    }
+                    else if (conversion == 'c' && (size == 0u || size == 3u))
+                    {
+                        want = 'i';
+                        character = size == 0u;
+                    }
+                    else if (conversion == 's' && (size == 0u || size == 3u))
+                    {
+                        want = size == 0u ? 's' : 'w';
+                    }
+                    else if (conversion == 'p' && size == 0u)
+                    {
+                        want = 'p';
+                    }
+                    else if (conversion == 'n' && size != 5u)
+                    {
+                        want = 'n';
+                        basic = pointee_basics[size];
+                    }
+                    else if ((conversion == 'f' || conversion == 'F' || conversion == 'e' || conversion == 'E' || conversion == 'g' || conversion == 'G' || conversion == 'a' ||
+                              conversion == 'A') && (size == 0u || size == 3u || size == 5u))
+                    {
+                        want = size == 5u ? 'D' : 'd';
+                    }
+                    else
+                    {
+                        reason = "a format's conversion clang doesn't take (-Wformat-invalid-specifier, -Wformat)";
+                    }
+                    if (reason == NULL && next != UINT32_MAX && !suppressed)
+                    {
+                        if (next >= argc)
+                        {
+                            reason = "a format with more conversions than data arguments (-Wformat-insufficient-args)";
+                        }
+                        else if (!tape_cc_format_takes(cc, args + next, want, basic) || (character && tape_cc_class(cc, args[next].type) == TAPE_CLASS_BOOL))
+                        {
+                            reason = "a format's conversion of a data argument of another type (-Wformat)";
+                        }
+                        next += 1;
+                    }
+                    if (scan && conversion == '[')
+                    {
+                        reason = "a scanf's set, which the path doesn't read";
+                    }
+                }
+            }
+            if (reason == NULL && next != UINT32_MAX && next < argc)
+            {
+                reason = "a format with more data arguments than conversions (-Wformat-extra-args)";
+            }
+        }
+    }
+    if (reason != NULL)
+    {
+        tape_cc_bail(cc, reason);
+    }
+}
+
 static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uint32_t sym)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -556,6 +870,15 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
         const uint32_t marks = request->feature_query(request->feature_context, C_DIRECT_QUERY_LIBRARY_FUNCTION_MARKS,
                                                       (const uint8_t*)tape_ident_text(&cc->tape->idents, symbol->ident), tape_ident_length(&cc->tape->idents, symbol->ident));
         calls |= ((marks & BUSTER_C_DIRECT_LIBRARY_PURE) != 0 ? BUSTER_TAPE_CALL_PURE : 0u) | ((marks & BUSTER_C_DIRECT_LIBRARY_NORETURN) != 0 ? BUSTER_TAPE_CALL_NORETURN : 0u);
+        if ((marks & BUSTER_C_DIRECT_LIBRARY_FORMAT) != 0 && (calls & BUSTER_TAPE_CALL_FORMAT) == 0)
+        {
+            // A library printf or scanf: its format's index, and its data arguments after it unless a va_list's.
+            const uint32_t kind = (marks >> 4) & 15u;
+            const uint32_t index = (marks >> 8) & 255u;
+            const uint32_t first = kind == BUSTER_TAPE_FORMAT_PRINTF || kind == BUSTER_TAPE_FORMAT_SCANF ? index + 1u : 0xffu;
+            tape_cc_call_record(cc, sym, kind | (index << 8) | (first << 16), 0u);
+            calls |= BUSTER_TAPE_CALL_FORMAT;
+        }
     }
     compiled->sym_calls[sym] = (uint8_t)calls;
     return calls;
@@ -578,10 +901,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         // No path goes on past __builtin_unreachable or __builtin_trap.
         calls |= BUSTER_TAPE_CALL_NORETURN;
     }
-    cc->last = ((calls & BUSTER_TAPE_CALL_PURE) != 0 ? 0u : BUSTER_TAPE_LAST_EFFECT) | ((calls & BUSTER_TAPE_CALL_NORETURN) != 0 ? BUSTER_TAPE_LAST_NORETURN : 0u) |
-               ((calls & BUSTER_TAPE_CALL_MUST_USE) != 0 ? BUSTER_TAPE_LAST_MUST_USE : 0u);
+    _Static_assert(BUSTER_TAPE_CALL_PURE == BUSTER_TAPE_LAST_EFFECT && BUSTER_TAPE_CALL_NORETURN == BUSTER_TAPE_LAST_NORETURN &&
+                   BUSTER_TAPE_CALL_MUST_USE == BUSTER_TAPE_LAST_MUST_USE, "a call's marks are its shape's bits, a pure one's the effect's");
+    cc->last = (calls & (BUSTER_TAPE_CALL_PURE | BUSTER_TAPE_CALL_NORETURN | BUSTER_TAPE_CALL_MUST_USE)) ^ BUSTER_TAPE_LAST_EFFECT;
     TapeValue* const args = callee + 1;
     const uint32_t argc = (uint32_t)(cc->vtop - callee);
+    if (__builtin_expect((calls & BUSTER_TAPE_CALL_FORMAT) != 0, 0))
+    {
+        tape_cc_format_check(cc, callee->sym, args, argc);
+    }
     tape_cc_dead_check(cc);
     if (cc->vtop->kind == TAPE_VALUE_FLAGS)
     {
@@ -620,7 +948,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     const uint32_t* const params = cc->params + function->first;
     const uint32_t result_type = function->inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
-    if (!old_style && (argc < param_count || (argc > param_count && !variadic)))
+    if (__builtin_expect(old_style, 0))
+    {
+        if (argc != 0)
+        {
+            // Arguments for a function declared without a prototype (-Wdeprecated-non-prototype, #3820).
+            tape_cc_bail(cc, "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)");
+        }
+    }
+    else if (argc < param_count || (argc > param_count && !variadic))
     {
         tape_cc_bail(cc, "a call with the wrong number of arguments");
     }
@@ -649,9 +985,13 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             TapeValue* const v = args + i;
             const uint32_t from = tape_cc_decay(cc, v);
             const uint32_t to = i < param_count ? tape_cc_class(cc, params[i]) : tape_class_promote(from);
-            if (__builtin_expect(from != to, 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+            if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
             {
                 tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
+            }
+            if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from) && i < param_count)
+            {
+                tape_cc_qualifier_check(cc, v, params[i]);
             }
             simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
@@ -764,9 +1104,14 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             to_type = BUSTER_TAPE_T_DOUBLE;
         }
         uint32_t to = tape_cc_class(cc, to_type);
-        if (__builtin_expect(from != to, 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
+        if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
         {
             tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
+        }
+        // (Against the parameter's own type: a transparent union's takes any of its members' types.)
+        if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
+        {
+            tape_cc_qualifier_check(cc, v, params[i]);
         }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
@@ -1514,6 +1859,31 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
     TapeValue result = { .type = BUSTER_TAPE_T_VOID, .kind = TAPE_VALUE_VOID };
     switch (builtin)
     {
+        case TAPE_BUILTIN_ISNAN:
+        {
+            // glibc's isnan(x), whatever x's floating type: x compared with itself, once computed, is unordered where
+            // it is a NaN, which the comparison's parity flag says.
+            const uint32_t cls = argc == 1u ? tape_cc_decay(cc, args) : TAPE_CLASS_VOID;
+            if (cls == TAPE_CLASS_F32 || cls == TAPE_CLASS_F64)
+            {
+                tape_cc_to_xmm(cc, args, cls);
+                tape_x_rr(cc, 0x2e | BUSTER_TAPE_X_0F | (cls == TAPE_CLASS_F64 ? BUSTER_TAPE_X_66 : 0u), args->reg, args->reg);
+                tape_cc_release(cc, args);
+            }
+            else if (cls == TAPE_CLASS_F80)
+            {
+                // fucomip st(0), st(0): the value on the x87 stack against itself, and popped.
+                tape_cc_f80_push(cc, args, cls);
+                tape_x_x87(cc, 0xdf, 0xe8);
+            }
+            else
+            {
+                tape_cc_bail(cc, "__builtin_isnan of a value that isn't floating");
+            }
+            result = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_FLAGS, .reg = TAPE_CC_P };
+            args[0].kind = TAPE_VALUE_VOID;
+            break;
+        }
         case TAPE_BUILTIN_POPCOUNT:
         case TAPE_BUILTIN_POPCOUNTLL:
         {
@@ -1993,6 +2363,7 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
         case TAPE_BUILTIN_ATOMIC_OR_FETCH:
         case TAPE_BUILTIN_ATOMIC_AND_FETCH:
         case TAPE_BUILTIN_ATOMIC_XOR_FETCH:
+        case TAPE_BUILTIN_ISNAN:
             result = tape_cc_builtin_more(cc, builtin, args, argc);
             break;
         case TAPE_BUILTIN_SYNCHRONIZE:
@@ -2167,24 +2538,11 @@ static __attribute__((noinline, cold)) void tape_cc_precedence_check(TapeCC* cc,
     }
 }
 
-// The value range of each integer class, for a comparison's operand of that type (a bit-field's: its declared type's).
-static const int64_t tape_class_low[TAPE_CLASS_COUNT] = {
-    [TAPE_CLASS_I8] = -128, [TAPE_CLASS_I16] = -32768, [TAPE_CLASS_I32] = INT32_MIN, [TAPE_CLASS_I64] = INT64_MIN,
-};
-static const int64_t tape_class_high[TAPE_CLASS_COUNT] = {
-    [TAPE_CLASS_I8] = 127, [TAPE_CLASS_U8] = 255, [TAPE_CLASS_I16] = 32767, [TAPE_CLASS_U16] = 65535, [TAPE_CLASS_I32] = INT32_MAX,
-    [TAPE_CLASS_U32] = UINT32_MAX, [TAPE_CLASS_I64] = INT64_MAX, [TAPE_CLASS_BOOL] = 1,
-};
-
 // A comparison of an operand with a constant its type's range doesn't hold, the constant converted as the comparison
 // converts it (-Wtautological-constant-out-of-range-compare, quiet where it isn't evaluated), and of an object with itself
 // (-Wtautological-compare: the same place, not a floating one) (#3820). The operands are the top two, not yet promoted.
 static __attribute__((noinline, cold)) void tape_cc_compare_questioned(TapeCC* cc, uint32_t token, const TapeValue* other, const TapeValue* constant)
 {
-    if (constant->imm == 0 && (token == TAPE_EQ || token == TAPE_NE) && tape_cc_designator_known(cc, other))
-    {
-        tape_cc_bail(cc, "an array or a function compared with null (-Wtautological-pointer-compare)");
-    }
     uint32_t to = tape_cc_class(cc, other->type);
     if (to == TAPE_CLASS_BITFIELD)
     {
@@ -2236,11 +2594,10 @@ static inline uint32_t tape_cc_eq_object(const TapeCC* cc, uint32_t left)
     return object * BUSTER_TAPE_LAST_EQ_OBJECT;
 }
 
-// A comparison's or a shift's operands, the top two values, not yet decayed (#3820): a comparison with a constant out of
-// the other operand's promoted range, an array's or a function's designator compared with a null pointer constant
-// (-Wtautological-pointer-compare), an object compared with itself, and a shift of the constant 0. Only those operators
-// come here, by one bit of a table (tape_cc_reduce). What it returns is the result's shape beside its operator's: a
-// shift of 0 is a truth clang knows, and an == of a modifiable object is -Wparentheses-equality's.
+// A comparison's or a shift's operands, the top two values, not yet decayed (#3820): an object compared with itself, and a
+// shift of the constant 0. Only those operators come here, by one bit of a table (tape_cc_reduce); a comparison with a
+// constant is looked at in tape_cc_binary's path for it. What this returns is the result's shape beside its
+// operator's: a shift of 0 is a truth clang knows, and an == of a modifiable object is -Wparentheses-equality's.
 static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32_t left)
 {
     const TapeValue* const a = cc->vtop - 1;
@@ -2248,18 +2605,8 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
     uint32_t shape = 0;
     if (__builtin_expect(token == TAPE_SHL, 0))
     {
-        shape = (uint32_t)((a->kind == TAPE_VALUE_IMM) & (a->imm == 0)) * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
-    }
-    else if (__builtin_expect((a->kind == TAPE_VALUE_IMM) != (b->kind == TAPE_VALUE_IMM), 0))
-    {
-        const TapeValue* const constant = a->kind == TAPE_VALUE_IMM ? a : b;
-        const TapeValue* const other = a->kind == TAPE_VALUE_IMM ? b : a;
-        const uint32_t cls = tape_cc_class(cc, other->type);
-        if (__builtin_expect((constant->imm < tape_class_low[cls]) | (constant->imm > tape_class_high[cls]) | (cls == TAPE_CLASS_BITFIELD) |
-                             (((BUSTER_TAPE_CLASSES_UNREAD >> tape_cc_class(cc, constant->type)) & 1u) != 0) | ((cls >= TAPE_CLASS_ARRAY) & (constant->imm == 0)), 0))
-        {
-            tape_cc_compare_questioned(cc, token, other, constant);
-        }
+        // (A shift of 0, or of a constant by a constant, as a truth is one clang knows: -Wtautological-constant-compare.)
+        shape = (uint32_t)((a->kind == TAPE_VALUE_IMM) & ((a->imm == 0) | (b->kind == TAPE_VALUE_IMM))) * BUSTER_TAPE_LAST_CONSTANT_TRUTH;
     }
     else if (__builtin_expect(a->kind == b->kind && ((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0 && a->disp == b->disp && a->sym == b->sym &&
                               (a->reg == b->reg || (a->kind == TAPE_VALUE_IND && a->sym != 0)) && a->index == b->index && a->type == b->type &&
@@ -2669,10 +3016,15 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
             // Parentheses keep a value's effects and truth, and make an == in them one in parentheses; a comma at
             // their level makes it the value, no unary operator's (#3820).
             // A parenthesis a macro wrote makes no == one in parentheses, as clang's.
+            // (The marks the frame's flags change are rare: one test, then the frame's flags.)
             const uint32_t last = cc->last;
-            const uint32_t flags = cc->otop->flags;
-            const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
-            cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+            cc->last = last & BUSTER_TAPE_LAST_THROUGH_PARENS;
+            if (__builtin_expect((last & (BUSTER_TAPE_LAST_SIGN_BITS | BUSTER_TAPE_LAST_EQ_OBJECT | BUSTER_TAPE_LAST_PAREN_EQ)) != 0, 0))
+            {
+                const uint32_t flags = cc->otop->flags;
+                const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
+                cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~((flags & BUSTER_TAPE_OP_COMMA) * BUSTER_TAPE_LAST_SIGN_BITS)) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
+            }
             cc->otop -= 1;
             state = TAPE_EXPR_OPERATOR;
         }
@@ -2767,6 +3119,7 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         const bool is_and = token == TAPE_AMPAMP;
         // The left operand's effect, for the value's (#3820); the right one's are its own.
         TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT };
+        const uint32_t left = cc->last;
         cc->last = 0;
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
         {
@@ -2774,6 +3127,11 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         }
         else if (a->kind == TAPE_VALUE_IMM)
         {
+            if (__builtin_expect((left & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
+            {
+                // A constant operand clang knows the truth of by its shape, as tape_cc_to_flags asks (#3820).
+                tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+            }
             const bool truth = tape_cc_imm_truth(cc, a, cls);
             op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));
             if (truth != is_and)
@@ -2806,6 +3164,7 @@ static inline __attribute__((always_inline)) void tape_expr_assign(TapeCC* cc, u
     {
         tape_cc_reduce(cc);
     }
+    tape_cc_const_place_check(cc, cc->vtop);
     tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_ASSIGN, .prec = 2, .token = (uint8_t)token });
 }
 
@@ -2826,6 +3185,11 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
     }
     else if (c->kind == TAPE_VALUE_IMM)
     {
+        if (__builtin_expect((cc->last & (BUSTER_TAPE_LAST_ADDRESS | BUSTER_TAPE_LAST_CONSTANT_TRUTH)) != 0, 0))
+        {
+            // A constant condition clang knows the truth of by its shape, as tape_cc_to_flags asks (#3820).
+            tape_cc_bail(cc, "a truth clang knows: an address, a conditional of nonzero constants, a shift of constants");
+        }
         const bool truth = tape_cc_imm_truth(cc, c, cls);
         op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));
         if (!truth)

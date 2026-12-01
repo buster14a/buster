@@ -243,8 +243,11 @@ worker_window()
 
 run_facts()
 {
+    # Keep the canonical run creation time for ordering and pin chronology. The
+    # exact-attempt endpoint can report created_at one second later, even for
+    # attempt 1; its run_started_at, status and conclusion remain attempt facts.
     jq -er '["run", .id, .run_attempt, .event, .status, (.conclusion // "-"), .head_sha, .path, .head_branch,
-        (.created_at | fromdateiso8601), (.updated_at | fromdateiso8601), .head_repository.id, .display_title] | @tsv' "$1"
+        ($original[0].created_at | fromdateiso8601), (.updated_at | fromdateiso8601), .head_repository.id, .display_title] | @tsv' --slurpfile original "$2" "$1"
 }
 
 load_attempts()
@@ -265,12 +268,12 @@ load_attempts()
     for (( attempt=1; attempt<=latest; attempt+=1 )); do
         if ! read_api "run-$run-$attempt" "repos/$repository/actions/runs/$run/attempts/$attempt" json; then continue; fi
         if ! valid_runs "$output/raw/run-$run-$attempt.json" false ||
-           ! jq -e "$run_schema .id == \$run and .run_attempt == \$attempt and .head_sha == \$sha and .display_title == \$original[0].display_title and .created_at == \$original[0].created_at and (.run_started_at | instant)" --argjson run "$run" --argjson attempt "$attempt" --arg sha "$sha" --slurpfile original "$output/raw/run-$run.json" "$output/raw/run-$run-$attempt.json" > /dev/null; then
+           ! jq -e "$run_schema .id == \$run and .run_attempt == \$attempt and .head_sha == \$sha and .display_title == \$original[0].display_title and (.run_started_at | instant)" --argjson run "$run" --argjson attempt "$attempt" --arg sha "$sha" --slurpfile original "$output/raw/run-$run.json" "$output/raw/run-$run-$attempt.json" > /dev/null; then
             unavailable "run-$run-$attempt" 'Attempt metadata disagrees with its run.'
             continue
         fi
         run_started=$(jq -er '.run_started_at | fromdateiso8601' "$output/raw/run-$run-$attempt.json")
-        if ! run_facts "$output/raw/run-$run-$attempt.json" > "$output/attempts/$run-$attempt.tsv"; then
+        if ! run_facts "$output/raw/run-$run-$attempt.json" "$output/raw/run-$run.json" > "$output/attempts/$run-$attempt.tsv"; then
             unavailable "run-$run-$attempt" 'Attempt facts could not be normalized.'
             continue
         fi
@@ -332,13 +335,19 @@ load_attempts()
         if [[ "$count" -eq 1 ]]; then
             # A campaign's named aggregate is hosted. Bound actual hardware from the first preparation/block start
             # through the last block completion; publication may use its separate grace after hardware has yielded.
-            if ! read -r job_id native_started native_finished < <(jq -er '
+            if ! read -r job_id native_started native_finished < <(jq -er "$run_schema"'
                 def epoch: if . == null then 0 else fromdateiso8601 end;
+                def ordered_times:
+                    try ((.started_at | instant) and (.completed_at | instant) and
+                        ((.started_at | fromdateiso8601) <= (.completed_at | fromdateiso8601))) catch false;
                 [.jobs[] | select(.name == "Prepare native campaign on Benchpress (Ryzen 7 9700X)" or (.name | startswith("Native measurement block (")))] as $native |
                 if ($native | length) != 0 then
-                    [($native | sort_by(.started_at | epoch) | .[0].id),
-                     ($native | map(.started_at | epoch) | min),
-                     ($native | map(.completed_at | epoch) | max)]
+                    # A maximum must not hide a successful block whose finish time is missing or precedes its start.
+                    if all($native[]; if .status == "completed" and .conclusion == "success" then ordered_times else true end) then
+                        [($native | sort_by(.started_at | epoch) | .[0].id),
+                         ($native | map(.started_at | epoch) | min),
+                         ($native | map(.completed_at | epoch) | max)]
+                    else error("Successful native job has invalid timestamps") end
                 else
                     .jobs[] | select(.name == "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)") |
                     [.id, (.started_at | epoch), (.completed_at | epoch)]

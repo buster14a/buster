@@ -38,7 +38,7 @@ static void check_test_driver_prefix_meanings(CheckTest* test)
         {
             memcpy(saved, parser.meanings.meanings, parser.meanings.capacity);
             CheckDriverRejectedView view = { 0 };
-            const bool reparsed = check_driver_rejected_view(&view, &prefix.parser, edits, NULL, &output, &scratch);
+            const bool reparsed = check_driver_rejected_view(&view, &prefix.parser, edits, NULL, NULL, NULL, &output, &scratch);
             bool own = reparsed && view.parser.meanings.meanings != parser.meanings.meanings &&
                        view.parser.meanings.capacity == parser.meanings.capacity && view.parser.meanings.table == parser.meanings.table &&
                        memcmp(view.parser.meanings.custom_attributes, parser.meanings.custom_attributes, sizeof(parser.meanings.custom_attributes)) == 0 &&

@@ -68,6 +68,112 @@ static CheckDriverDiagnosticCounts check_test_driver_diagnostic_counts(const cha
     return counts;
 }
 
+// A later erroneous body's synthetic semicolons must keep that body's cutoff mask. Otherwise the repaired view is
+// discarded and the first body's preceding warnings are lost (#1447). File-scope replacement semicolons stay unmasked.
+static void check_test_driver_fatal_recovery(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    static const struct
+    {
+        const char* file;
+        uint32_t warnings;
+    } fixtures[] =
+    {
+        { "two-bodies.c", 1 },
+        { "condition-mask.c", 2 },
+        { "scope-mask.c", 1 },
+    };
+    static const char* const standards[] =
+    {
+        "-std=gnu17",
+        "-std=gnu23",
+    };
+    static const char* const policies[][2] =
+    {
+        { "-Wfatal-errors", NULL },
+        { "-Wfatal-errors", "-Wno-fatal-errors" },
+        { "-Wno-fatal-errors", "-Wfatal-errors" },
+        { "-Wfatal-errors", "-ferror-limit=1" },
+        { "-Wfatal-errors", "-ferror-limit=0" },
+        { "-Wfatal-errors", "-w" },
+        { "-Wfatal-errors", "-Werror" },
+        { "-Wno-fatal-errors", "-ferror-limit=1" },
+    };
+    char source[PATH_MAX];
+    char object[PATH_MAX];
+    snprintf(object, sizeof(object), "%s/fatal-recovery.o", directory);
+    for (uint32_t fixture = 0; fixture < BUSTER_ARRAY_LENGTH(fixtures); fixture += 1)
+    {
+        char relative[256];
+        snprintf(relative, sizeof(relative), "checker/fatal-recovery/%s", fixtures[fixture].file);
+        const bool found = check_test_fixture_path(source, sizeof(source), relative);
+        check_test_expect(test, found, "fatal recovery: runtime fixture is available");
+        for (uint32_t standard = 0; found && standard < BUSTER_ARRAY_LENGTH(standards); standard += 1)
+        {
+            for (uint32_t policy = 0; policy < BUSTER_ARRAY_LENGTH(policies); policy += 1)
+            {
+                char* arguments[16] = { (char*)clang, (char*)standards[standard], "-Wall", "-Wextra", "-fno-caret-diagnostics", "-fno-color-diagnostics" };
+                uint32_t count = 6;
+                for (uint32_t flag = 0; flag < BUSTER_ARRAY_LENGTH(policies[policy]); flag += 1)
+                {
+                    if (policies[policy][flag] != NULL)
+                    {
+                        arguments[count++] = (char*)policies[policy][flag];
+                    }
+                }
+                arguments[count++] = "-fsyntax-only";
+                arguments[count++] = source;
+                char* expected = NULL;
+                const int oracle = check_test_driver_spawn(arguments, &expected);
+                const CheckDriverDiagnosticCounts counts = check_test_driver_diagnostic_counts(expected);
+                const bool fatal = policy == 0 || policy == 2 || policy == 3 || policy == 4;
+                check_test_expect(test, oracle == 1 && expected != NULL && (!fatal || (counts.warnings == fixtures[fixture].warnings && counts.errors == 1 && counts.fatal == 1 && !counts.after_fatal)),
+                                  "fatal recovery: Clang retains the warnings before its first fatal error");
+                // Ordinary syntax and object checks, plus deferred bodies on one and three lanes. A rejected unit
+                // must never create an object, even when the publication budget masks all bodies after the first.
+                for (uint32_t route = 0; route < 4; route += 1)
+                {
+                    char* checked[24] = { (char*)(executable != NULL ? executable : "/proc/self/exe"), (char*)standards[standard], "-Wall", "-Wextra", "-fno-caret-diagnostics", "-fno-color-diagnostics" };
+                    uint32_t used = 6;
+                    for (uint32_t flag = 0; flag < BUSTER_ARRAY_LENGTH(policies[policy]); flag += 1)
+                    {
+                        if (policies[policy][flag] != NULL)
+                        {
+                            checked[used++] = (char*)policies[policy][flag];
+                        }
+                    }
+                    checked[used++] = route == 0 ? "-fsyntax-only" : "-c";
+                    checked[used++] = source;
+                    if (route != 0)
+                    {
+                        checked[used++] = "-o";
+                        checked[used++] = object;
+                    }
+                    if (route >= 2)
+                    {
+                        checked[used++] = "--deferred-bodies";
+                        checked[used++] = "--lanes";
+                        checked[used++] = route == 2 ? "1" : "3";
+                    }
+                    unlink(object);
+                    char* actual = NULL;
+                    const int status = check_test_driver_spawn(checked, &actual);
+                    const bool same = oracle == 1 && status == oracle && expected != NULL && actual != NULL && strcmp(actual, expected) == 0 && access(object, F_OK) != 0;
+                    char description[256];
+                    snprintf(description, sizeof(description), "fatal recovery %s %s policy=%u route=%u: complete Clang diagnostics, refused object", fixtures[fixture].file, standards[standard], policy, route);
+                    check_test_expect(test, same, description);
+                    if (!same)
+                    {
+                        fprintf(stderr, "  status=%d Clang=%d\nClang:\n%s\nActual:\n%s\n", status, oracle, expected != NULL ? expected : "(missing)", actual != NULL ? actual : "(missing)");
+                    }
+                    free(actual);
+                }
+                free(expected);
+            }
+        }
+    }
+    unlink(object);
+}
+
 // Compose system visibility with the publication budget and attached-note entry point. The second fixture keeps
 // an invocation open across a system-header exit, forcing canonical replay before the final counts are published.
 static void check_test_driver_system_error_limits(CheckTest* test, const char* clang, const char* executable, const char* directory)
@@ -827,6 +933,10 @@ static void check_test_driver_error_limits(CheckTest* test, const char* clang, c
     }
     unlink(source);
     unlink(object);
+    if (check_test_driver_takes())
+    {
+        check_test_driver_fatal_recovery(test, clang, executable, directory);
+    }
     if (check_test_driver_takes_weighing(740))
     {
         check_test_driver_fatal_errors(test, clang, executable, directory);

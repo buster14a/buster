@@ -255,45 +255,60 @@ static inline uint32_t tape_cc_pointee(const TapeCC* cc, uint32_t type)
 }
 
 // Whether two types are compatible, as far as the path tells types apart: the same handle, or arrays and functions
-// (whose records aren't shared) of the same shape. A qualifier on the base type counts.
+// (whose records aren't shared) of the same shape, a function's parameters and result compared the same way (a
+// parameter's own qualifier doesn't count, #3820). A qualifier on the base type counts. The pairs still to compare wait
+// on a stack of their own; a type deeper than it holds is called incompatible.
+#define BUSTER_TAPE_COMPATIBLE_PAIRS 32u
+
 static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
 {
-    bool same = a == b;
-    bool comparing = !same;
-    uint32_t x = a;
-    uint32_t y = b;
-    uint32_t steps = 0;
-    while (comparing && steps < 8u)
+    uint32_t xs[BUSTER_TAPE_COMPATIBLE_PAIRS];
+    uint32_t ys[BUSTER_TAPE_COMPATIBLE_PAIRS];
+    xs[0] = a;
+    ys[0] = b;
+    uint32_t pending = 1;
+    bool same = true;
+    while (same && pending != 0)
     {
-        steps += 1;
-        comparing = false;
-        if (x == y)
+        pending -= 1;
+        const uint32_t x = xs[pending];
+        const uint32_t y = ys[pending];
+        if (x != y)
         {
-            same = true;
-        }
-        else if ((x & 15u) == (y & 15u))
-        {
-            const TapeType* const tx = cc->types + (x >> BUSTER_TAPE_TYPE_SHIFT);
-            const TapeType* const ty = cc->types + (y >> BUSTER_TAPE_TYPE_SHIFT);
-            if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY && (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
+            same = false;
+            if ((x & 15u) == (y & 15u))
             {
-                x = tx->inner;
-                y = ty->inner;
-                comparing = true;
-            }
-            else if (tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION && tx->count == ty->count &&
-                     ((tx->flags ^ ty->flags) & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0)
-            {
-                bool params = true;
-                for (uint32_t i = 0; i < tx->count && params; i += 1)
+                const TapeType* const tx = cc->types + (x >> BUSTER_TAPE_TYPE_SHIFT);
+                const TapeType* const ty = cc->types + (y >> BUSTER_TAPE_TYPE_SHIFT);
+                if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY && (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
                 {
-                    params = cc->params[tx->first + i] == cc->params[ty->first + i];
+                    xs[pending] = tx->inner;
+                    ys[pending] = ty->inner;
+                    pending += 1;
+                    same = true;
                 }
-                if (params)
+                else if (tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION && tx->count == ty->count &&
+                         ((tx->flags ^ ty->flags) & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0 &&
+                         pending + 1u + tx->count <= BUSTER_TAPE_COMPATIBLE_PAIRS)
                 {
-                    x = tx->inner;
-                    y = ty->inner;
-                    comparing = true;
+                    // (Most parameters are the same handle: only the others wait on the stack.)
+                    xs[pending] = tx->inner;
+                    ys[pending] = ty->inner;
+                    pending += tx->inner != ty->inner;
+                    for (uint32_t i = 0; i < tx->count; i += 1)
+                    {
+                        const uint32_t px = cc->params[tx->first + i];
+                        const uint32_t py = cc->params[ty->first + i];
+                        if (px != py)
+                        {
+                            // (A parameter's own const, a value's at depth 0, isn't its type's for the function's.)
+                            const uint32_t own = (px & BUSTER_TAPE_TYPE_DEPTH) == 0 && (py & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u;
+                            xs[pending] = px & ~own;
+                            ys[pending] = py & ~own;
+                            pending += 1;
+                        }
+                    }
+                    same = true;
                 }
             }
         }
@@ -516,6 +531,9 @@ struct TapeAttributes
     uint32_t mode;             // 0, or a mode attribute's size in bytes (0xff: a mode the path has no type for), and
                                // BUSTER_TAPE_MODE_*
     uint32_t alias;            // 0, or the symbol's name an alias attribute gives (TapeCompiled.names)
+    uint32_t format;           // 0, or a format attribute's kind | its string's index << 8 | first data argument's << 16
+                               // (0xff: none), the indices from 0 (#3820)
+    uint32_t nonnull;          // the parameters a nonnull attribute names, a bit each from 0 (all: every pointer's), #3820
 };
 
 typedef enum TapeAttributeAction
@@ -536,6 +554,8 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_ALIAS,
     TAPE_ATTRIBUTE_PURE,
     TAPE_ATTRIBUTE_MUST_USE,
+    TAPE_ATTRIBUTE_FORMAT,
+    TAPE_ATTRIBUTE_NONNULL,
     TAPE_ATTRIBUTE_TARGET
 } TapeAttributeAction;
 
@@ -560,11 +580,11 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "mode", TAPE_ATTRIBUTE_MODE },
     { "fallthrough", TAPE_ATTRIBUTE_FALLTHROUGH },
     { "nothrow", TAPE_ATTRIBUTE_IGNORE },
-    { "nonnull", TAPE_ATTRIBUTE_IGNORE },
+    { "nonnull", TAPE_ATTRIBUTE_NONNULL },
     { "const", TAPE_ATTRIBUTE_PURE },
     { "pure", TAPE_ATTRIBUTE_PURE },
     { "malloc", TAPE_ATTRIBUTE_IGNORE },
-    { "format", TAPE_ATTRIBUTE_IGNORE },
+    { "format", TAPE_ATTRIBUTE_FORMAT },
     { "format_arg", TAPE_ATTRIBUTE_IGNORE },
     { "warn_unused_result", TAPE_ATTRIBUTE_MUST_USE },
     { "deprecated", TAPE_ATTRIBUTE_IGNORE },
@@ -593,7 +613,6 @@ static const TapeAttributeName tape_attribute_names[] = {
     { "nodiscard", TAPE_ATTRIBUTE_IGNORE },
     { "maybe_unused", TAPE_ATTRIBUTE_IGNORE },
     { "flatten", TAPE_ATTRIBUTE_IGNORE },
-    { "stdcall", TAPE_ATTRIBUTE_IGNORE },
     { "cdecl", TAPE_ATTRIBUTE_IGNORE },
     { "optimize", TAPE_ATTRIBUTE_IGNORE },
     // The intrinsic headers' (clang's immintrin.h): their functions, each static and nodebug, wait for a use.
@@ -713,6 +732,64 @@ static __attribute__((noinline, cold)) void tape_cc_alignas(TapeCC* cc, TapeAttr
     }
 }
 
+// The format kinds a call's format is checked by (#3820): a printf's, a vprintf's (its arguments a va_list), a scanf's
+// and a vscanf's.
+#define BUSTER_TAPE_FORMAT_PRINTF 1u
+#define BUSTER_TAPE_FORMAT_VPRINTF 2u
+#define BUSTER_TAPE_FORMAT_SCANF 3u
+#define BUSTER_TAPE_FORMAT_VSCANF 4u
+
+// nonnull, or nonnull(i, j, ...) at its open parenthesis when `arguments`: the parameters a null pointer constant
+// mustn't be passed to (-Wnonnull, #3820). Without indices, every pointer parameter; an index past 32 is dropped.
+static __attribute__((noinline, cold)) void tape_cc_attribute_nonnull(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    if (!arguments)
+    {
+        attributes->nonnull = UINT32_MAX;
+    }
+    else
+    {
+        do
+        {
+            cc->pos += 1;
+            const int64_t index = tape_cc_const_int_value(cc);
+            attributes->nonnull |= index >= 1 && index <= 32 ? UINT32_C(1) << (index - 1) : 0u;
+        } while (cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_COMMA);
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a nonnull attribute");
+    }
+}
+
+// format(archetype, string index, first data argument), at its open parenthesis when `arguments`: a printf's or a
+// scanf's is kept (#3820); another archetype's (strftime, strfmon) isn't checked.
+static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc, TapeAttributes* attributes, bool arguments)
+{
+    if (!arguments || tape_cc_peek(cc, 1) != TAPE_IDENT)
+    {
+        tape_cc_bail(cc, "a format attribute the path doesn't read");
+    }
+    else
+    {
+        cc->pos += 1;
+        const char* const text = tape_ident_text(&cc->tape->idents, cc->data[cc->pos]);
+        const uint32_t length = tape_ident_length(&cc->tape->idents, cc->data[cc->pos]);
+        const uint32_t trimmed = length >= 4u && text[0] == '_' && text[1] == '_' && text[length - 1u] == '_' && text[length - 2u] == '_' ? length - 4u : length;
+        const char* const word = trimmed != length ? text + 2 : text;
+        const bool printf = (trimmed == 6u && memcmp(word, "printf", 6) == 0) || (trimmed == 10u && memcmp(word, "gnu_printf", 10) == 0);
+        const bool scanf = (trimmed == 5u && memcmp(word, "scanf", 5) == 0) || (trimmed == 9u && memcmp(word, "gnu_scanf", 9) == 0);
+        cc->pos += 1;
+        tape_cc_expect(cc, TAPE_COMMA, "expected , in a format attribute");
+        const int64_t index = tape_cc_const_int_value(cc);
+        tape_cc_expect(cc, TAPE_COMMA, "expected , in a format attribute");
+        const int64_t first = tape_cc_const_int_value(cc);
+        tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a format attribute");
+        if ((printf || scanf) && index >= 1 && index <= 64 && first >= 0 && first <= 64 && (first == 0 || first > index))
+        {
+            const uint32_t kind = printf ? (first == 0 ? BUSTER_TAPE_FORMAT_VPRINTF : BUSTER_TAPE_FORMAT_PRINTF) : (first == 0 ? BUSTER_TAPE_FORMAT_VSCANF : BUSTER_TAPE_FORMAT_SCANF);
+            attributes->format = kind | ((uint32_t)(index - 1) << 8) | ((first == 0 ? 0xffu : (uint32_t)(first - 1)) << 16);
+        }
+    }
+}
+
 // Zero or more `__attribute__((...))` lists and asm labels at the current token.
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
 {
@@ -828,6 +905,14 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                             {
                                 attributes->aligned = 16;
                             }
+                        }
+                        else if (action == TAPE_ATTRIBUTE_FORMAT)
+                        {
+                            tape_cc_attribute_format(cc, attributes, arguments);
+                        }
+                        else if (action == TAPE_ATTRIBUTE_NONNULL)
+                        {
+                            tape_cc_attribute_nonnull(cc, attributes, arguments);
                         }
                         else if (action == TAPE_ATTRIBUTE_VECTOR_SIZE)
                         {
@@ -3383,11 +3468,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             }
             else
             {
-                // The member declaration's declarators.
-                const uint32_t member_base = tape_cc_spec_type(cc, &spec);
+                // The member declaration's declarators. A const member's handle is const, as a declaration's is
+                // (tape_cc_specifiers_end): an assignment of it, and a pointer's conversion dropping its pointee's
+                // const, are checked by it (#3820).
+                const uint32_t unqualified = tape_cc_spec_type(cc, &spec);
+                const uint32_t member_base = unqualified | ((spec.flags & BUSTER_TAPE_SPEC_CONST) != 0 && (unqualified & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u);
 #if BUSTER_TAPE_DWARF
-                // (A member's handle has no qualifier; its type as spelled has.)
-                spec.dtype = tape_dwarf_spec(cc, member_base, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
+                // (Its type as spelled has every qualifier.)
+                spec.dtype = tape_dwarf_spec(cc, unqualified, spec.sugar, BUSTER_TAPE_SPEC_QUALIFIERS(spec.flags));
 #endif
                 bool declaring = true;
                 if (tape_cc_peek(cc, 0) == TAPE_SEMI)

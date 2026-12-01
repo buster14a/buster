@@ -1,0 +1,16 @@
+buster-fixtures v2 checker-warnings
+# Original recovery fixtures; expected counts are pinned Clang 23.1.4 with -Wall.
+arms-gnu17	arms.c	6	3	0	-	-Wall	selected and unselected choice arms retain earlier complete statements
+arms-gnu23	arms.c	6	3	0	-	-Wall -std=gnu23	selected and unselected choice arms retain earlier complete statements
+operators-gnu17	operators.c	6	3	0	-	-Wall	choice recovery keeps earlier statements beneath arithmetic and cast wrappers
+operators-gnu23	operators.c	6	3	0	-	-Wall -std=gnu23	choice recovery keeps earlier statements beneath arithmetic and cast wrappers
+bindings-gnu17	bindings.c	2	1	0	-	-Wall	choice recovery retains local typedefs and their written diagnostic types
+bindings-gnu23	bindings.c	2	1	0	-	-Wall -std=gnu23	choice recovery retains local typedefs and their written diagnostic types
+nested-query-gnu17	nested-query.c	2	2	0	-	-Wall	nested queries and selections retain unevaluated warning policy
+nested-query-gnu23	nested-query.c	2	2	0	-	-Wall -std=gnu23	nested queries and selections retain unevaluated warning policy
+suppression-gnu17	suppression.c	6	1	0	-	-Wall	completed statements retain queued runtime warnings before a choice fails
+suppression-gnu23	suppression.c	6	1	0	-	-Wall -std=gnu23	completed statements retain queued runtime warnings before a choice fails
+macros-gnu17	macros.c	2	1	1	-	-Wall	choice recovery keeps macro notes without creating suppressed self assignment warnings
+macros-gnu23	macros.c	2	1	1	-	-Wall -std=gnu23	choice recovery keeps macro notes without creating suppressed self assignment warnings
+valid-gnu17	valid.c	0	0	0	-	-Wall	valid choices emit the same objects across readers and lane requests
+valid-gnu23	valid.c	0	0	0	-	-Wall -std=gnu23	valid choices emit the same objects across readers and lane requests

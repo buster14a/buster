@@ -140,3 +140,33 @@ inside the same witnessed window. Reexecuting the definition independently
 must also remove its older same-ID spill.
 Full-emission certificate mutation tests live in
 `test-tier1-emit` ([the certificate command guide](tier1-certificate.md)).
+
+## Parallel debug publication (#2540)
+
+Run the parallel producer and its object-format checks alone with:
+
+```sh
+./build/compiler test-check-debug --parallel-only --cross-check
+```
+
+This focused command needs llvm-dwarfdump for `--cross-check`; the full
+command's GDB-dependent checks remain in `test-check-debug --cross-check`.
+
+`c_check_debug_parallel_test.c` forces two, three and eight debug lanes on the
+same emitted functions, independently of the driver's cost threshold. It
+compares all six sections, file numbers, source rows, function addresses,
+range/location offsets and static-object relocations, then the complete ELF
+object, with the one-lane publication. The fixtures cover no functions, one
+small function, uneven generated bodies, macros and named `#line` files,
+includes inside functions, failed `__has_include` probes with no loaded file,
+target-clone copies sharing source tokens, and
+both earlier and forward inline callees whose out-of-line bodies are dead.
+Each runs with retained parser statement ends and with the driver's derived
+ends. A failed CPU-pinning run checks that a scheduling fallback preserves
+parts workers already completed. A three-lane units board also requires idle
+unit workers to take actual debug parts and publish the same complete object.
+The bounded-scratch check finds room sufficient for the serial producer and
+requires a parallel attempt with that room to fall back without changing its
+publication. With `--cross-check`, llvm-dwarfdump also
+verifies each fixture's forced parallel object; the existing GDB fixtures
+check source frames, inline origins and value visibility.

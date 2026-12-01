@@ -2221,8 +2221,10 @@ __attribute__((cold, noinline)) static AbiRare abi_finish_rare(AbiTable* abi, co
 // size where clang has no general register left, as it is alone, and its copy's bytes are none of the union's. Every
 // union of a GROWN member differs: its stack bytes are 8 where its member's are 16 or more, unless its own alignment of
 // 16 or more sets them, which differs from the member's. An atomic scalar passes as its value without clang counting
-// registers, and spills into that value's slot, never a byval copy of the union. Unsupported member representations
-// keep their refusal (check_lower_transparent_passed).
+// registers, and spills into that value's slot, never a byval copy of the union. A member of no size passes as it does
+// alone: an empty struct's union is IGNORE, even one END_MEMORY would make MEMORY inside a record, and a flexible
+// array's alone is the union's byval slot where clang has a general register left and an i0 of no slot (EMPTY) where it
+// has none. Unsupported member representations keep their refusal (check_lower_transparent_passed).
 static uint32_t abi_finish_transparent(const AbiTable* abi, const TypeTable* table, uint32_t index)
 {
     uint32_t result = 0;
@@ -2230,14 +2232,12 @@ static uint32_t abi_finish_transparent(const AbiTable* abi, const TypeTable* tab
     {
         const uint32_t tag = table->types.index[index];
         const uint32_t member = table->tags.member_count[tag] != 0 ? table->members.type[table->tags.member_begin[tag]] >> BUSTER_TYPE_INDEX_SHIFT : 0;
-        const uint32_t refused = BUSTER_ABI_PASS_IGNORE | BUSTER_ABI_PASS_UNSUPPORTED | BUSTER_ABI_PASS_EMPTY |
-                                 BUSTER_ABI_PASS_END_MEMORY;
         const uint32_t larger = BUSTER_ABI_PASS_LARGER | BUSTER_ABI_PASS_GROWN;
         const uint32_t pass = member != 0 && member < abi->capacity ? abi->pass[member] : 0;
         const bool in_memory = (pass & BUSTER_ABI_PASS_MEMORY) != 0;
         const bool value = (pass & BUSTER_ABI_PASS_VALUE) != 0 && (pass & larger) == 0;
         const bool placed = in_memory ? (pass & BUSTER_ABI_PASS_AGGREGATE) != 0 || value : (pass & larger) == 0;
-        const bool simple = (pass & BUSTER_ABI_PASS_CLASSIFIED) != 0 && (pass & refused) == 0 && placed;
+        const bool simple = (pass & BUSTER_ABI_PASS_CLASSIFIED) != 0 && (pass & BUSTER_ABI_PASS_UNSUPPORTED) == 0 && placed;
         const bool differs = simple && (abi->stack_bytes[index] != abi->stack_bytes[member] || abi->alignment_log2[index] != abi->alignment_log2[member]);
         result = differs ? member : 0;
     }

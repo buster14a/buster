@@ -3,12 +3,17 @@
 # resumed attempt starts complete warmups and main/head/main-again observations.
 # The campaign supervisor reaps descendants before this job releases its lock.
 set -euo pipefail
-plan=tools/performance/plans/checker-sqlite.json
-out="${RUNNER_TEMP:?}/paired-checker"
+control=${BUSTER_PAIRED_CONTROL_ROOT:-$PWD}
+head_root=${BUSTER_PAIRED_HEAD_ROOT:-$PWD}
+collector=${BUSTER_PAIRED_COLLECTOR:-./build/compiler}
+plan="$control/tools/performance/plans/checker-sqlite.json"
+out=${BUSTER_PAIRED_OUTPUT:-${RUNNER_TEMP:?}/paired-checker}
 mkdir "$out"
 ab=${BUSTER_BENCHMARK_BUILDS:?}
 base=$(git -C "$ab/base" rev-parse HEAD)
-head=$(git rev-parse HEAD)
+head=$(git -C "$head_root" rev-parse HEAD)
+collector_revision=${BUSTER_PAIRED_COLLECTOR_REVISION:-$head}
+[[ "$collector_revision" =~ ^[0-9a-f]{40}$ ]]
 [[ "$base" == "${PAIRED_BASE:?}" && "$head" == "${GITHUB_SHA:?}" ]]
 hash() { sha256sum | cut -d' ' -f1; }
 manifest="$out/manifest.bmf.json"
@@ -37,17 +42,17 @@ bins() {
 }
 toolchain=$( { sha256sum < "$(command -v clang)"; sha256sum < "$(command -v ld)"; clang --version; } | hash)
 host=$( { printf '%s\n' "${PAIRED_HOST:?}"; cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor /sys/kernel/mm/transparent_hugepage/enabled; } | hash)
-harness=$(sha256sum src/buster/compiler/profile.c src/buster/compiler/profile_order.h | hash)
-base_config=$(bash tools/ci/build-benchmarks.sh config-id "$base")
-head_config=$(bash tools/ci/build-benchmarks.sh config-id "$head")
-recipe=$( { printf '%s\n' "$head_config" "$BUSTER_HOST_ARCH" "$BUSTER_DEBUG_INFO"; sha256sum tools/ci/paired-checker.sh tools/ci/build-benchmarks.sh; } | hash)
+harness=$(cd "$control" && sha256sum src/buster/compiler/profile.c src/buster/compiler/profile_order.h | hash)
+base_config=$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$base")
+head_config=$(bash "$control/tools/ci/build-benchmarks.sh" --source-root "$head_root" config-id "$head")
+recipe=$( { printf '%s\n' "$head_config" "$BUSTER_HOST_ARCH" "$BUSTER_DEBUG_INFO"; cd "$control" && sha256sum tools/ci/paired-checker.sh tools/ci/build-benchmarks.sh; } | hash)
 jq -n --arg id "paired-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --arg date "$(date -u +%FT%TZ)" \
-   --arg base "$base" --arg head "$head" --argjson a "$(bins main)" --argjson b "$(bins head)" \
+   --arg base "$base" --arg head "$head" --arg collector "$collector_revision" --argjson a "$(bins main)" --argjson b "$(bins head)" \
    --arg plan "$(hash < "$plan")" --arg toolchain "$toolchain" --arg corpus "$corpus_hash" \
    --arg host "$host" --arg host_label "$PAIRED_HOST" --arg harness "$harness" --arg recipe "$recipe" \
    --arg base_config "$base_config" --arg head_config "$head_config" \
    '{format:"buster-benchmark",version:1,id:$id,kind:"measured",status:"partial",recorded_at:$date,
-     producer:{name:"time-runs",version:"2",revision:$head},resources:[],limitations:["One CPU and four verified checker offsets"],
+     producer:{name:"time-runs",version:"2",revision:$collector},resources:[],limitations:["One CPU and four verified checker offsets"],
      extensions:{paired:{plan_sha256:$plan,toolchain:$toolchain,corpus:$corpus,host:$host,harness:$harness,recipe:$recipe,
        host_label:$host_label,build_config:{main:$base_config,head:$head_config},
        main:{source:$base,binaries:$a},head:{source:$head,binaries:$b},"main-again":{source:$base,binaries:$a}}}}' > "$manifest"
@@ -56,7 +61,7 @@ status=complete
 rounds=$(jq -er .rounds "$plan")
 copies=$(jq -er .copies "$plan")
 warmups=$(jq -er .warmups "$plan")
-timeout --kill-after=5s 90s taskset -c 2 ./build/compiler time-runs --runs "$rounds" --warmups "$warmups" --copies "$copies" "${builds[@]}" --list "${options[@]}" > "$out/observations.txt" || status=partial
+timeout --kill-after=5s 90s taskset -c 2 "$collector" time-runs --runs "$rounds" --warmups "$warmups" --copies "$copies" "${builds[@]}" --list "${options[@]}" > "$out/observations.txt" || status=partial
 jq --arg status "$status" --arg sha "$(hash < "$out/observations.txt")" --arg bytes "$(stat -c %s "$out/observations.txt")" \
    '.status=$status | .resources=[{id:"observations",format:"time-runs-v2",path:"observations.txt",sha256:$sha,bytes:$bytes}]' "$manifest" > "$manifest.tmp"
 mv "$manifest.tmp" "$manifest"

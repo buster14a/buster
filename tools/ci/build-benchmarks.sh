@@ -2,8 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # Git/toolchain glue for the budgeted build barrier. Measurements stay in 9700x.yml; see docs/ci-builds.md.
 set -euo pipefail
-root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-script="$root/tools/ci/build-benchmarks.sh"
+control=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+root=$control
+if [ "${1:-}" = --source-root ]; then
+    [ "$#" -ge 2 ]
+    root=$(cd -- "$2" && pwd)
+    shift 2
+fi
+script="$control/tools/ci/build-benchmarks.sh"
 
 cleanup()
 {
@@ -45,7 +51,8 @@ case "${1:-prepare}" in
         ;;
     oracle)
         [ "$#" -eq 2 ]
-        cd -- "$root"
+        # A requested run builds the reviewed candidate with a pinned controller's oracle and supervisor.
+        cd -- "$control"
         # The official libclang-cpp includes LLVM's dependencies.
         flags=$(llvm-config --cxxflags --ldflags)
         read -r -a flags_array <<< "${flags//$'\n'/ }"
@@ -54,7 +61,7 @@ case "${1:-prepare}" in
         exit 0
         ;;
     prepare) [ "$#" -le 1 ] ;;
-    *) echo "usage: build-benchmarks.sh [prepare|cleanup DIRECTORY|config-id COMMIT]" >&2; exit 2 ;;
+    *) echo "usage: build-benchmarks.sh [--source-root DIR] [prepare|cleanup DIRECTORY|config-id COMMIT]" >&2; exit 2 ;;
 esac
 
 cd -- "$root"
@@ -96,7 +103,7 @@ trap 'interrupted 143' TERM
 trap 'interrupted 129' HUP
 # Bash waits for the supervisor as a tracked job; the supervisor forwards cancellation and reaps its build groups.
 # Do not remove their worktree from a signal trap before the supervisor has finished.
-cc -std=c17 -O2 -Wall -Wextra -Werror "$root/tools/ci/build-budget.c" -o "$directory/build-budget"
+cc -std=c17 -O2 -Wall -Wextra -Werror "$control/tools/ci/build-budget.c" -o "$directory/build-budget"
 if [ "$base" = true ]; then
     if ! git cat-file -e "${AB_BASE_SHA}^{commit}" 2>/dev/null; then
         GIT_TERMINAL_PROMPT=0 timeout 60s git -c credential.helper= -c http.extraHeader= fetch \

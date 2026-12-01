@@ -68,6 +68,8 @@ fixture_main()
     if [ "${1:-}" = --all ]; then force=true; shift; fi
     [ "$#" -eq 0 ] || { printf 'unexpected fixture argument\n' >&2; return 2; }
     cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+    # Hosted runners' CPUs differ: a suite's times compare between runs on the same model (#3873).
+    printf 'fixtures: %s: host %s, %s CPUs\n' "$suite" "$(sed -n '/^model name/{s/^[^:]*:[[:space:]]*//p;q}' /proc/cpuinfo 2> /dev/null)" "$(nproc 2> /dev/null)"
     fixture_scratch=$(mktemp -d)
     trap 'rm -rf -- "$fixture_scratch"' EXIT
     # This cheap regression suite is never selected away, even on a compiler-only PR.

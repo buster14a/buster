@@ -798,34 +798,35 @@ static executable's) in `$XDG_CACHE_HOME/buster`, or `$HOME/.cache/buster`
 without it, made private (mode 0700) when it is missing. Each holds its
 kind, which the loader checks: the other kind's file at its name is stale.
 
-- **The file** is the runtime's records as the compiler lays them out in
-  memory, each region of the directory at a multiple of 64 bytes and each
-  of the pieces' records at its elements' alignment, in two parts:
+- **The file** keeps the runtime's record widths and global ids, with each
+  directory region at a multiple of 64 bytes and each piece's packet and
+  columns at a multiple of 8 bytes (format 9, #2546), in two parts:
   - **the directory,** what every link reads: a header (the counts, the paths
     and each region's place), then from the second page the probes,
     `libc.so.6`'s versions, the members, the strings, the pieces (the crt
     objects and the members, each a range of every table's records), each
     piece's hash, the global names with their index and filter, the exports,
     and the pieces' references and COMDAT groups;
-  - **the pieces' records,** of which a link reads those of the pieces it
-    joins. Every link joins the crt objects, and most join no member, so
-    their records come first and together (#490, format 6): each column
-    binding reads (the link's and the symbols' global names) over the crt
-    objects' records, from each table's record 0; then the data, the crt
-    objects' names, every piece's atoms' bytes and the members' names; then
-    the same columns over the members' records; then the columns nothing
-    reads of a loaded runtime (the atoms' addresses, the symbols' GOT slots,
-    dynamic indices, versions and references, and the bindings), whole. A
-    loaded runtime's `link` points at the crt objects' regions, and its
-    `member_link` at the members', placed so that the runtime's ids index
-    both; binding reads each piece through `runtime_piece_link` and each
-    symbol through `runtime_symbol_link`.
+  - **the pieces' packets,** of which a link reads those it joins. Each
+    holds the piece's 24 binding columns (including the symbols' global
+    names), followed by its name bytes and atom bytes. The crt objects'
+    packets come first and together, preserving #490's compact prefix for
+    dynamic links; archive members follow in their existing order. The
+    first packet owns every table's record 0. After the packets are the
+    columns nothing reads of a loaded runtime (the atoms' addresses, the
+    symbols' GOT slots, dynamic indices, versions and references, and the
+    bindings), whole. `runtime_piece_view` constructs a checked piece's
+    columns once per join, biased so that the runtime's unchanged global
+    ids index them. A join keeps its symbol remap in scratch space for
+    that piece alone, through its fixups, instead of a sparse array over
+    all the runtime's symbols.
 
-  The dynamic runtime's is 198 KB on the 9700X: 2,685 global names with their
-  index and filter, and `libc.so.6`'s 2,630 exports and the loader's 38. The
+  Earlier measurements on the 9700X put the dynamic runtime's snapshot at
+  198 KB: 2,685 global names with their index and filter, and `libc.so.6`'s
+  2,630 exports and the loader's 38. The
   "few tens of kilobytes" this
   section first expected were the exports' columns alone. The static
-  runtime's is 8.6 MB, 5 MB of it the members' bytes.
+  runtime's was 8.6 MB, 5 MB of it the members' bytes.
 - **Loading** maps it privately. The runtime's columns point into the mapping
   and are used where they are, which is why the global names hold their bytes
   as offsets into one string pool rather than as pointers. The probes and
@@ -833,14 +834,17 @@ kind, which the loader checks: the other kind's file at its name is stale.
   rebased where they are, which copies their page alone. The members' names
   and the link's names' and atoms' bytes hold such offsets too, but stay as
   they are: the runtime's deltas make them pointers where binding reads them
-  (`runtime_name_bytes`, `runtime_atom_bytes` and `runtime_member_name`), so
-  loading writes none of those columns' pages.
+  (`runtime_view_name_bytes`, `runtime_view_atom_bytes` and
+  `runtime_member_name`), so loading writes none of those columns' pages.
 - **It is trusted a piece at a time:**
   - the directory, whole, when it loads: its magic, version and size must be
     right, its 128-bit hash (the build ID's chunk hash, over the file up to
     the pieces' records with the hash's field as zeros) must be its bytes',
     the executable that wrote it must be this one, its kind the one asked for,
-    and every probe as it was;
+    and every probe as it was. The authenticated directory's packet bounds
+    must be aligned, monotone and within the data region; their contiguous
+    record ranges must cover the tables, and each packet must hold all its
+    columns and names. These checks read no packet bytes;
   - each piece when binding first reads it (`runtime_piece_current`, in
     `bind_join`, and in `bind_begin` for `crtend.o`'s and `crtn.o`'s, whose
     symbols binding reads before they join): its records must hash as the
@@ -854,11 +858,13 @@ kind, which the loader checks: the other kind's file at its name is stale.
     whose caller discards the file (`snapshot_discard`) and opens the runtime
     again.
 
-  The piece hash takes what binding reads, 26 slices of the piece's columns
-  and data, each a 64-byte block at a time, through masked loads, into eight
-  accumulators that rotate after every block. Each block is two AES rounds,
-  as the chunk hash takes them. The chunk hash's stream with a carry would
-  copy every slice's tail. The columns nothing reads of a loaded runtime are
+  The piece hash takes one contiguous packet, including its internal and
+  trailing padding, into eight accumulators. Whole 512-byte strides update
+  all eight without rotations or masked loads; the tail uses bounded masked
+  loads, and the packet length participates in the final fold. Each block is
+  two AES rounds, as the chunk hash takes them. This replaces format 6's
+  26 separately padded slices per piece and their repeated accumulator
+  rotations. The columns nothing reads of a loaded runtime are
   in no piece's hash: the atoms' addresses, the symbols' GOT slots, dynamic
   indices, versions and references (the linker's, which the runtime leaves
   0), and the bindings, which only the import uses.
@@ -876,7 +882,28 @@ kind, which the loader checks: the other kind's file at its name is stale.
   snapshot. Explicit cache paths passed to `runtime_open` retain recursive
   directory creation.
 
-On the 9700X (`benchmark-snapshot`, one CPU, medians of 41 runs, on tmpfs; on
+**Contiguous piece packets (#2546).** Two balanced local campaigns compared
+format 9 with `cde94d260`, using the same real `printf` object, borrowed
+binding, `link_check` and regular-file writes. On the EPYC Zen 4 workspace,
+the first campaign's 80 fresh processes per kind gave these medians:
+
+| Kind | Previous link stages | Packet link stages | Binding's minor faults |
+| --- | ---: | ---: | ---: |
+| static | 1.598 ms | 1.412 ms | 215 → 187 |
+| static PIE | 1.684 ms | 1.494 ms | 216 → 187 |
+
+The second campaign's 48 processes per kind repeated the 10–12% improvement.
+The totals include runtime loading, binding/checking and writing, with
+preparation measured separately. Binding/checking improved about 18%; the
+extra directory bounds checks cost roughly 10–25 µs in most static cases.
+Warm dynamic linking cost about 0.9 µs more. These are local internal-stage
+diagnostics, not full-driver timings or the issue's 9700X acceptance result.
+The [record](https://github.com/buster14a/buster-performance/tree/1539e0e958220902edc7159b9ee8ca021afe6ecb/docs/measurements/static-link-packets-2546-2026-11-30)
+keeps every sample, identical-output witnesses, sanitizer and corruption
+checks, larger-program follow-up, and an unlanded staging-population trial
+whose small fresh-process gain came with extra warm-path cost.
+
+Earlier on the 9700X (`benchmark-snapshot`, one CPU, medians of 41 runs, on tmpfs; on
 btrfs, the cache directory's file system there, within 0.4 µs but for the
 write), in µs, with a program of one worker bound against each. The static
 PIE's runtime (`runtime_open_static_pie`, in `runtime-static-pie.snapshot`)

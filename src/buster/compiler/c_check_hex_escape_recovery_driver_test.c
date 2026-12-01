@@ -80,6 +80,20 @@ static void check_test_driver_hex_escape_recovery(CheckTest* test, const char* c
         { "unknown.c", "-Werror=unknown-escape-sequence", { 7, 7 }, { 1, 1 }, { 1, 1 } },
         { "raw.c", NULL, { 3, 3 }, { 1, 1 }, { 1, 1 } },
         { "evaluated.c", NULL, { 1, 1 }, { 0, 0 }, { 0, 0 } },
+        // A walk-ending literal error must not hide the suffix's hard diagnostics when warnings are suppressed.
+        { "unread-escapes.c", NULL, { 6, 6 }, { 1, 1 }, { 0, 0 } },
+        { "unread-escapes.c", "-w", { 6, 6 }, { 0, 0 }, { 0, 0 } },
+        { "unread-escapes.c", "-Werror", { 7, 7 }, { 0, 0 }, { 0, 0 } },
+        { "unread-body.c", NULL, { 5, 5 }, { 1, 1 }, { 0, 0 } },
+        { "unread-body.c", "-w", { 5, 5 }, { 0, 0 }, { 0, 0 } },
+        { "unread-body.c", "-Werror", { 6, 6 }, { 0, 0 }, { 0, 0 } },
+        { "unread-macros.c", NULL, { 5, 5 }, { 1, 1 }, { 6, 6 } },
+        { "unread-macros.c", "-w", { 5, 5 }, { 0, 0 }, { 5, 5 } },
+        { "unread-numbers.c", NULL, { 3, 3 }, { 0, 0 }, { 0, 0 } },
+        { "unread-numbers.c", "-w", { 3, 3 }, { 0, 0 }, { 0, 0 } },
+        { "unread-valid.c", NULL, { 0, 0 }, { 1, 1 }, { 0, 0 } },
+        { "unread-valid.c", "-w", { 0, 0 }, { 0, 0 }, { 0, 0 } },
+        { "unread-valid.c", "-Werror", { 1, 1 }, { 0, 0 }, { 0, 0 } },
         { "valid.c", NULL, { 0, 0 }, { 0, 0 }, { 0, 0 } },
     };
     char object[PATH_MAX];

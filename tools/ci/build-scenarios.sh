@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # The reviewed #2040 scenario bundle. Stage it on a hosted runner or before requesting the Benchpress lock.
 set -euo pipefail
-pin=2a0981217bc0f05181eb6ae95b791e7fed7efee0
+pin=ae8d331e8a2cbc3e6cd8f512b736d981d08d358b
 directory=docs/measurements/build-scenarios-2040
 fetch=$(dirname -- "$0")/fetch-performance.sh
 

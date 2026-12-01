@@ -309,6 +309,9 @@ required aggregate waits for. In the evidence job they held every row back by
 about 4 minutes (merge-queue run 43481767714: 236 s of its 246 s, the rows
 starting at 298 s), when neither a pull request nor a candidate uses the
 9700X; a candidate's pull request has passed the same fixtures.
+The glue job has a 20-minute limit for the full offline fixture inventory,
+including its deliberate timeout tests and cleanup. Every selected fixture
+must finish successfully; cancellation or timeout makes qualification fail.
 Within a shard, a pull request's or a candidate's runner stops at its first
 failing command too (`parallel --fail-fast`, #2703): it starts nothing more and
 kills the commands running beside the failure, so the failure ends its job at
@@ -568,8 +571,17 @@ the item the candidate holds:
    its model. A probe that stops (a CPU without AVX2 may meet an instruction
    the flags let it use) doesn't qualify either. Its record: the level, the
    candidate, the runner, the CPU model, the verdict and the missing features.
+   An ISA-qualified candidate also runs `vector-probe --speed`: three fixed
+   amounts of dependent integer work, timed with `CLOCK_MONOTONIC`, with their
+   median, all three samples and checksum in the record. The probe checks a
+   two-second deadline between small blocks of work; the shell stops it after
+   three seconds (and kills it one second later if necessary). A timing failure
+   means an unknown speed, never an ISA failure. The no-argument probe that
+   product installation repeats still prints only its feature answers.
 2. **Publish**: every candidate uploads its record as
-   `vector-OOPT-ATTEMPT-probe-LEVEL-CANDIDATE-yes|no`.
+   `vector-OOPT-ATTEMPT-probe-LEVEL-CANDIDATE-yesK-tN|no`, with model class K
+   and median nanoseconds N. An unavailable measurement uses `yesK`; the
+   older `yes` and `yesK` records remain accepted.
 3. **Take or redraw**: a qualifying candidate waits for its draw's assignment
    and takes the item it names: its configuration (`BUSTER_SANITIZER`), its
    shard (`BUSTER_SHARD`) of its configuration's items (`BUSTER_VECTOR_SHARDS`)
@@ -604,12 +616,32 @@ fallback. The script and action come from the triggering commit through a
 sparse git checkout. The collector waits until as many candidates qualified as items are
 missing, or every candidate has published its verdict or ended, at most 25
 minutes. Only when the artifacts cannot decide does it read one optional jobs
-snapshot, within the page allowance below. Then it assigns: the qualifying candidates, the fastest CPUs first and then
-by their numbers, get the missing items, the costliest first (`BUSTER_VECTOR_ITEMS`). A candidate's verdict carries its
+snapshot, within the page allowance below. Then it assigns: the qualifying candidates get the missing items,
+the costliest first (`BUSTER_VECTOR_ITEMS`). A candidate's verdict carries its
 CPU's speed class (`-yesK`, `vector_speed`, #2658): 1 for an EPYC 9V45, 2 for an EPYC 9V74 or a Xeon 6973P-C (which
 built the MSan product in 510 s against a 9V45's 348-439 s), 3 for any other. In candidate 46311997032's sanitizer pool 30 of 48 candidates qualified (7 9V45s, 14 9V74s, 8 8573Cs and an
 8370C), and by number alone the 16 items took 4 8573Cs and the 8370C while 2 9V45s and 8 9V74s went unused. One
-job decides, and it uploads the decision once, as an artifact whose name holds
+model name can also conceal a degraded runner: candidate 46344192874's 9V45
+MSan builder took 45.7 minutes (#2658). The collector therefore applies the
+short speed measurement before the model preference:
+
+- Medians at most twice the fastest valid median in this draw rank first.
+- Medians greater than twice that baseline rank after them.
+- Unknown or malformed times rank last. They still qualify, as do slow
+  runners; neither causes another draw when enough CPUs already qualified.
+
+Each group keeps the existing model-class and numeric-candidate ordering.
+The arithmetic loop only detects conspicuous current CPU degradation; it
+does not replace the compiler measurements behind the model classes or
+predict four-CPU build throughput. The collector does not wait for additional
+candidates to finish their probes once it can assign every missing item.
+Only this row, attempt and draw contribute to its baseline. Valid times are
+canonical positive integers no greater than the probe's two-second deadline;
+duplicate artifacts count once and contradictory times become unknown. The
+assignment record includes the baseline and each candidate's classification.
+When every time is unknown, the original class/number ordering applies.
+
+One job decides, and it uploads the decision once, as an artifact whose name holds
 it: `-assign-LEVEL-ITEMxCANDIDATE...`. Nothing can take an item twice. It never
 waits for an item's tests. The next draw starts candidates for the items still
 missing alone: 3 per item in the first draw (12 on a pull request, 48 for the
@@ -1475,9 +1507,13 @@ to a branch that doesn't exist yet, never forced over one that does.
 
 **The report** gives each status's count; this cycle's selected, completed,
 failed and deferred runs and hosted preparations; reuse; the oldest carried-over
-state; the remaining states; and evidence links. It warns when the week's
-arrivals exceed the completions observed per cycle, or when the oldest pending
-state is over three days old.
+state; the remaining states; and evidence links. `Carried over` names the
+retryable work. `Outstanding code coverage` also counts blocked and failed
+states and names the oldest code state still lacking a completed targeted or
+full measurement. An exhausted measurement links its latest admitted run and
+the failed/interrupted attempt count. Stopping retries does not satisfy its
+coverage obligation. The capacity alert includes these terminal gaps, even
+when no work remains retryable.
 
 **Full snapshot measurement** separately reports the latest admitted `snapshot`
 attempt for the report's cycle: its exact target SHA, whether it is the pin or
@@ -1495,12 +1531,44 @@ deferred full hosted/sanitizer/fuzz run. It uses the existing ledger and does
 not detect missing past cycles or change admission, retry or recovery policy.
 The independent calendar observer below supplies that historical observation.
 
-**Capacity.** In late October main gained 31 to 82 first-parent commits a day.
-Before the block protocol, nightly hardware jobs were bounded at 25 minutes,
-but historical PR jobs took 4 to 5 minutes. A
-three-hour window holds about 25 to 30 such runs, so the backlog drains only
-where pushes measure most states during the day. The report's alert
-shows when they don't.
+**Capacity.** The report compares incoming code states with distinct states
+first covered by nightly measurements over the latest seven **closed Madrid
+calendar cycles**, or the shorter history since the worker's epoch. A cycle
+closes at 08:00; neither a currently open cycle nor tomorrow's pin enters the
+rate. Dates with no admissions or no surviving pin remain in the denominator
+with zero observed completions. A missing record is not a successful run.
+The report names both inclusive dates, the arrival and completion numerators,
+and the calendar denominator. Before the first eligible cycle closes, the rate
+is unavailable.
+
+Arrival demand uses each enumerated first-parent code state's commit timestamp
+in the half-open interval from 08:00 before the first cycle to 08:00 of the last.
+It includes enumerated states after the current pin: they still add future
+work. The report names the captured main head; it cannot infer arrivals beyond
+that state list. The duration follows Madrid's civil clock through DST, while
+the divisor remains the number of calendar cycles. Documentation-only states
+add no demand.
+
+The completion numerator concerns the pinned obligations. For each code SHA,
+its earliest completed targeted/full ledger row decides when coverage was
+first gained, ordered by completion timestamp rather than run creation, run ID
+or ledger order. It contributes once only if that first row is an admitted
+nightly backlog/snapshot request for a date in the closed interval. Repeated
+snapshots, repeated successful measurements and previously covered states add no throughput;
+earlier manual or other qualifying coverage also prevents counting a later
+nightly repeat. PR evidence, plain-only coverage, documentation and states
+outside the pin add no nightly completion. The request names the cycle; the
+ledger completion timestamp may be later than hardware execution because
+report publication follows it. A future timestamp is not observed yet, and an
+unknown first-completion timestamp is reported separately without adding
+capacity. This accounting changes no admission, retry or coverage policy.
+
+The report warns when arrivals exceed observed capacity or when the oldest
+unmeasured code state, including blocked/failed states, is over three days old.
+These are observed rates and gaps, not a forecast that old failing source can
+complete unchanged. Production verification and historical replay decisions
+remain tracked in [#1439](https://github.com/buster14a/buster/issues/1439) and
+[#2029](https://github.com/buster14a/buster/issues/2029).
 
 **Rollout.** The switch is `vars.BUSTER_NIGHTLY`. Until it is `on`, scheduled
 coordinator runs are dry runs: they harvest, plan and report, and pushes measure
@@ -1832,3 +1900,205 @@ matching executable, and on those runs must pass before hardware qualification c
 ## Hosted toolchain delivery
 
 See [the hosted toolchain guide](hosted-toolchain.md) for verified preparation, the digest-pinned GHCR mirror and its promotion, cache/handoff recovery and offline shard installation.
+
+## Requested PR benchmarks
+
+An ordinary PR, its later pushes, and the merge queue continue to use hosted
+correctness independently of optional timing. An explicit comment on an open,
+ready PR targeting `main` can request measurements on the existing 9700X.
+The commands are the complete comment, case-sensitive, with at most one final
+newline. A quoted command, a command embedded in prose, additional flags, or
+multiple commands is not accepted.
+
+| Comment | Selection and result |
+| --- | --- |
+| `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
+| `/bench lexer` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. Other examples include `parser`, `checker`, `ir`, and `tier1_programs`. |
+| `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
+| `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
+
+### Permission and code review
+
+The requester must currently have repository `write`, `maintain` or `admin`
+permission. Being the author, an organization member, or having an association
+label in a webhook is insufficient. Fork PRs, drafts, closed PRs and PRs
+retargeted away from `main` are refused before native admission.
+
+Code trust is a separate condition. Before posting the command, establish one
+of the following against the exact head SHA:
+
+- An `APPROVED` GitHub PR review from a different current repository writer.
+- A GitHub PR **review** with state `COMMENTED`, tied to the exact commit, whose
+  complete body is `Reviewed for shared runner: FULL_HEAD_SHA`. This explicit
+  review attestation can be submitted by the PR author, so a sole maintainer
+  can review their own changes. It attests that the entire revision, including
+  its build scripts and generated tools, has been reviewed for execution on
+  the persistent shared runner. An ordinary issue comment is not a review.
+
+The review must precede the request. A later approval needs a fresh command.
+Dismissals and later decisive reviews replace earlier trust from that reviewer;
+a current trusted `CHANGES_REQUESTED` review vetoes admission. Current
+permissions, review state and PR state are checked again before each native
+block. Authorization of the `/bench` comment itself never supplies code trust.
+
+### Identity and request lifetime
+
+`bench-request.yml` runs control code from the event's default-branch commit.
+A first hosted probe rejects malformed or untrusted requests before they can
+occupy a per-PR concurrency slot. The admitted request pins the PR head and
+base commits and trees, controller commit, recipe and corpus digests, changed
+paths, exact selection, original comment and requester. The recipe digest
+covers the native workflow, CI helpers, performance readers/plans and the
+`time-runs` protocol. External harness revisions remain the existing exact
+pins in the workflow; the corpus keeps its existing content checks.
+
+GitHub's `issue_comment` payload does not contain a historical PR head. The
+controller therefore explicitly records the time it resolves the live PR; it
+does not claim to reconstruct the head at the comment's creation time. The
+required review predates the comment and names the resolved head. Subsequent
+pushes or retargeting never substitute another revision. A stale request stops
+before another block, and historical observations retain their original SHA
+identities. The measured candidate is the **PR head**, not a prospective merge
+with a different base or queue candidate.
+
+One fresh command authorizes one worker attempt. Re-running an Actions run or
+editing an old command does not create authorization. Identical pending/active
+requests are deduplicated. A newer admitted request supersedes older optional
+work for that PR; an older command delivered late cannot cancel newer work.
+Other PRs have independent request ownership and share the existing host lock.
+The hosted claim job authenticates an older worker's workflow, source request,
+PR and receipt before cancelling it; it cannot cancel nightly or correctness
+work through this path.
+
+Requests expire two hours after creation. An orphaned pending receipt whose
+upload/worker was lost no longer deduplicates a new comment after that lifetime;
+replaying the original comment remains forbidden. A full request has a
+six-hour cooldown per PR, including failed/cancelled attempts. Native admission
+is closed during the 02:00–08:00 Europe/Madrid nightly reservation and for the
+preceding 30 minutes. A request that waits into that reservation is refused
+under the lock before preparation; request it again after 08:00. No nightly
+snapshot, first-parent backlog entry, reservation, or deadline is removed.
+
+### Execution and evidence
+
+`bench-run.yml` is triggered only by a successful command workflow, with no
+PR, merge-group, push or schedule trigger. Its hosted resolver validates the
+source workflow ID/path/event/repository/default branch, original run attempt,
+controller ancestry and the exact bounded request artifact. Artifacts are data:
+only named members are read, and extra/duplicate/traversal members, identity
+changes, oversized data and missing evidence are rejected. A serialized hosted
+claim binds one worker to the receipt. The native jobs have read-only repository
+permissions; only hosted jobs can post comments or cancel superseded optional
+workers. `bench-report.yml` is a distinct completion workflow, avoiding a
+workflow-trigger loop and reporting cancellations as well as successes.
+
+The worker extracts the existing scripts from the **pinned trusted**
+`.github/workflows/9700x.yml`, using a deliberately limited parser that rejects
+unknown conditions, environment substitutions and execution forms. It never
+executes command text from a comment, artifact, or candidate workflow. The
+full inventory includes conditioned samples and external references, not just
+the plain `measure` list. At most eight blocks run, one at a time per worker.
+Every block is a separate native job, so the existing runner hook releases the
+real shared lock between blocks. There is no nested-lock release or new
+priority controller.
+
+Each block uses the existing pinned Clang 23.1.4/toolchain staging,
+`build-benchmarks.sh` CPU-budgeted preparation, explicit `znver5` target and
+AVX-512 eligibility check, verified frozen corpus, and native smoke inventory
+for both binaries. Base and candidate are built once per block. The existing
+9700X recipes retain their CPU placement, internal repetitions, conditioning,
+reference tools and checks. Both sides run in the same pinned controller
+source/corpus directory; a source edit must not change the lexer's workload
+between sides. A candidate's benchmark/profiling implementation changes make
+a generic comparison incompatible rather than a claimed compiler speedup.
+The protected-main base supplies the matching `time-runs` collector, so the
+candidate does not supply its own sample-accounting executable.
+
+Default/named/compare requests use one warmup and three measured rounds per
+recipe group. A comparison adds the repeated base control in Williams order.
+Full requests use one outer measured round plus warmup; the existing recipes
+keep their own repetitions. Reported outer values are **complete recipe process
+wall times in milliseconds**, including startup, validation, internal sampling
+and any external reference tools. They are distinct from the kernel throughput
+rows retained in each invocation's raw output. Repeated process samples of one
+binary are not independent code layouts.
+
+Each native job has a 25-minute Actions bound. Its supervised execution is
+limited to 18 minutes for selected/named/compare work and 23 minutes for full
+work, including preparation, with cleanup afterward. Existing per-step bounds
+are retained; otherwise a recipe step is bounded to six minutes. The shared
+build supervisor forwards cancellation and reaps descendants before worktrees
+are removed. Interrupted or failed blocks remain incomplete; they do not
+contribute a passing comparison.
+
+The result comment includes exact source/tree identities, selection/recipe
+identity, base/PR medians, units, signed deltas, sample counts, observed ranges,
+base-control drift, run/artifact links, stale state and unavailable cases. For
+latency a negative delta means lower observed time, but no generic delta is
+labelled a regression or improvement: ranges are not confidence intervals and
+these rows have no calibrated regression budget. The hosted reader reconstructs
+expected coverage from the original controller, checks every record's identity,
+verifies the raw timing resource size/digest, and replays that controller's
+reader to reproduce values, ordering, warmups and exit status. Missing artifacts
+cannot shrink the expected coverage or manufacture a complete result.
+
+When a comparison selects the checker group, it additionally reuses the
+existing `paired-checker.sh` capture, declared checker plan and #2037 reader.
+Its BMF evidence and calibrated verdict are separate artifacts within that
+block; generic recipe-wall numbers do not replace that verdict or promote a
+baseline. Host identity, binary/configuration digests, lock owner, process/load
+snapshots, smoke outcomes, per-invocation logs and incomplete captures stay with
+the block. The existing all-core stray-process detector surrounds each cohort;
+its existing half-a-CPU rule makes detected interference incomplete. An absence
+of detected strays does not establish perfect isolation: snapshots can miss
+short-lived interference. Inspect the retained diagnostics and the applicable
+control/uncertainty evidence before making a performance claim.
+
+Artifacts are retained for 90 days. Preserve long-lived raw measurements in
+`buster-performance/docs/measurements`, not this repository. An unavailable or
+expired artifact produces an unavailable report, never reused numbers from
+another head. A deleted/edited command revokes future execution but does not
+prevent the immutable receipt's historical result from being finalized.
+
+### Activation, recovery and local checks
+
+The new workflows become comment handlers after they reach the default branch.
+The native job uses the existing `buster-9700x-service-dispatch` runner group.
+If that group restricts allowed workflows, an administrator must authorize
+`bench-run.yml` on protected `main`; allowing `9700x.yml` alone does not grant
+a different workflow access. Keep the same runner hook and shared lock. Hosted
+fixture success does not establish that this organization-level allowance or
+native acceptance has been exercised.
+
+After an incomplete, stale, expired or failed attempt, read its result and raw
+logs, fix the cause, review the new exact head if it changed, and post a fresh
+command. Do not retry by rerunning the Actions workflow. A failed build/smoke,
+unsupported recipe form, incompatible collector/harness, absent prerequisite,
+lost lock-time eligibility or exhausted block budget produces no passing
+performance result. The existing manual full dispatch and nightly paths remain
+available.
+
+The implementation keeps preparation under the host lock until #2035's
+immutable prepared bundles are qualified. It yields between complete jobs but
+does not claim #2036's resumable transport, block-cost qualification or hardware
+fairness evidence. Those packages remain separate work; no second artifact
+service or scheduling controller is introduced here. Production acceptance of
+#1432 still requires real selective/named/comparison/full requests, their
+returned evidence, and observation of the shared runner and nightly obligations.
+
+Run the network-free request/selection, workflow-boundary, evidence-replay and
+recipe fixtures locally or in the existing hosted CI glue job:
+
+```sh
+bash tests/ci/bench-request.sh
+bash tests/ci/bench-run.sh
+bash tests/ci/build-benchmarks.sh
+```
+
+The first two build their C tools with warnings as errors and exercise malformed
+commands, permission/review changes, forks, closed/retargeted PRs, SHA/tree
+changes, duplicate/competing requests, expiry/cooldown, hostile archives,
+missing/partial/corrupt observations, wrong ordering and hosted/native permission
+separation. Existing selector, qualification and nightly fixtures continue to
+check that required PR/merge-group correctness never depends on optional
+hardware.

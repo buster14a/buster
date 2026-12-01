@@ -159,6 +159,7 @@ static uint64_t snapshot_benchmark_unhashed(const char* path, const RuntimeProbe
     }
     SnapshotColumn columns[SNAPSHOT_REGIONS];
     bool loaded = file != MAP_FAILED && snapshot_valid_header((const SnapshotHeader*)file, bytes, &runtime, columns) &&
+                  snapshot_valid_packets((const SnapshotHeader*)file) &&
                   snapshot_same_identity(&((const SnapshotHeader*)file)->compiler, compiler);
     if (loaded)
     {

@@ -1,0 +1,129 @@
+name: Requested Zen 5 benchmarks
+run-name: Bench request ${{ github.event.workflow_run.id }}
+
+# This optional workflow has no pull_request, merge_group, push or schedule
+# trigger. Only a successful, provenance-checked command artifact can admit a
+# native job. No candidate workflow definition or script controls admission.
+on:
+  workflow_run:
+    workflows: ["Requested benchmark commands"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: >-
+      github.repository_id == '1421805693' &&
+      github.event.workflow_run.event == 'issue_comment' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == 1421805693 &&
+      github.event.workflow_run.path == '.github/workflows/bench-request.yml' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      admitted: ${{ steps.resolve.outputs.admitted }}
+      pr: ${{ steps.resolve.outputs.pr }}
+      controller: ${{ steps.resolve.outputs.controller }}
+      key: ${{ steps.resolve.outputs.key }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Check out the command's pinned controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source run, bounded data artifact and current trust
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: bash tools/ci/bench-request.sh admit "$RUNNER_TEMP/bench-admission" "$BENCH_SOURCE_RUN" 1
+
+  claim:
+    needs: resolve
+    if: needs.resolve.outputs.admitted == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: buster-fast-9700x-admission-pr-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: write
+    outputs:
+      admitted: ${{ steps.claim.outputs.admitted }}
+    steps:
+      - name: Check out the admitted controller
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ needs.resolve.outputs.controller }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind one worker and supersede older optional work for this PR
+        id: claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: bash tools/ci/bench-request.sh claim "$RUNNER_TEMP/bench-claim" "$BENCH_SOURCE_RUN" 1
+
+  native:
+    needs: [resolve, claim]
+    if: needs.claim.outputs.admitted == 'true'
+    name: Requested block ${{ matrix.group }}
+    runs-on:
+      group: buster-9700x-service-dispatch
+      labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
+    timeout-minutes: 25
+    # Each complete bounded block is one native job. The existing runner hook
+    # owns the real shared lock and releases it between jobs, not inside one.
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - name: Verify the native host before any preparation
+        run: |
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          grep -Eq '^model name[[:space:]]*:[[:space:]]*AMD Ryzen 7 9700X([[:space:]]|$)' /proc/cpuinfo
+      - name: Check out the immutable trusted control code
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ needs.resolve.outputs.controller }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Recheck trust, ownership, revision and nightly window under the lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BENCH_SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: bash tools/ci/bench-request.sh preflight "$RUNNER_TEMP/bench-native" "$BENCH_SOURCE_RUN" 1
+      - name: Prepare, qualify and measure the pinned block
+        env:
+          BENCH_GROUP: ${{ matrix.group }}
+          BUSTER_HOST_ARCH: znver5
+          BUSTER_DEBUG_INFO: '0'
+        run: |
+          bash tools/ci/bench-run.sh "$RUNNER_TEMP/bench-native/request/request.tsv" \
+            "$RUNNER_TEMP/bench-native/request/selection.txt" "$BENCH_GROUP" "$RUNNER_TEMP/bench-output"
+      - name: Retain raw observations and incomplete outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bench-result-${{ needs.resolve.outputs.key }}-${{ matrix.group }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bench-output/
+          if-no-files-found: warn
+          retention-days: 90

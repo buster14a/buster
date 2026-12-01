@@ -162,7 +162,16 @@ case "$endpoint" in
     repos/buster14a/buster/actions/runs/700)
         if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-2.json"; elif [[ "$CASE" == campaign-* ]]; then cat "$FIXTURES/campaign-run.json"; elif [[ "$CASE" == rerun || "$CASE" == inherited ]]; then cat "$FIXTURES/run-2.json"; else cat "$FIXTURES/run-1.json"; fi ;;
     repos/buster14a/buster/actions/runs/700/attempts/1)
-        if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-1.json"; elif [[ "$CASE" == campaign-* ]]; then cat "$FIXTURES/campaign-run.json"; else cat "$FIXTURES/run-1.json"; fi ;;
+        case "$CASE" in
+            campaign-rerun-*) cat "$FIXTURES/campaign-rerun-1.json" ;;
+            campaign-*) cat "$FIXTURES/campaign-run.json" ;;
+            created-skew) jq '.created_at="2026-11-26T01:15:01Z"' "$FIXTURES/run-1.json" ;;
+            wrong-run) jq '.id=701' "$FIXTURES/run-1.json" ;;
+            wrong-attempt-metadata) jq '.run_attempt=2' "$FIXTURES/run-1.json" ;;
+            wrong-target) jq '.head_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .head_branch=("nightly/"+.head_sha) | .display_title |= sub("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")' "$FIXTURES/run-1.json" ;;
+            invalid-created) jq '.created_at="not-a-date"' "$FIXTURES/run-1.json" ;;
+            *) cat "$FIXTURES/run-1.json" ;;
+        esac ;;
     repos/buster14a/buster/actions/runs/700/attempts/2)
         if [[ "$CASE" == campaign-rerun-* ]]; then cat "$FIXTURES/campaign-rerun-2.json"; else cat "$FIXTURES/run-2.json"; fi ;;
     repos/buster14a/buster/actions/runs/700/attempts/1/jobs*)
@@ -170,10 +179,14 @@ case "$endpoint" in
             case "$CASE" in
                 campaign-rerun-unavailable) printf '{"message":"earlier jobs unavailable"}'; exit 1 ;;
                 campaign-rerun-latest-failed) jq '.jobs[-1].conclusion="success"' "$FIXTURES/campaign-rerun-jobs-1.json" ;;
+                campaign-rerun-missing-finish) jq '(.jobs[] | select(.name == "Native measurement block (machine)")) |= del(.completed_at)' "$FIXTURES/campaign-rerun-jobs-1.json" ;;
                 campaign-rerun-*) cat "$FIXTURES/campaign-rerun-jobs-1.json" ;;
                 campaign-missing) jq 'del(.jobs[-1]) | .total_count=(.jobs|length)' "$FIXTURES/campaign-jobs.json" ;;
                 campaign-late) jq '.jobs[-1].completed_at="2026-11-26T07:00:01Z"' "$FIXTURES/campaign-jobs.json" ;;
                 campaign-skipped) jq '.jobs[-1].conclusion="skipped"' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-null-finish) jq '(.jobs[] | select(.name == "Native measurement block (machine)").completed_at)=null' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-missing-finish) jq '(.jobs[] | select(.name == "Native measurement block (machine)")) |= del(.completed_at)' "$FIXTURES/campaign-jobs.json" ;;
+                campaign-reversed-times) jq '(.jobs[] | select(.name == "Native measurement block (machine)").completed_at)="2026-11-26T01:59:59Z"' "$FIXTURES/campaign-jobs.json" ;;
                 campaign-summary-only) cat "$FIXTURES/jobs-1.json" ;;
                 *) cat "$FIXTURES/campaign-jobs.json" ;;
             esac
@@ -212,12 +225,16 @@ case "$endpoint" in
 esac
 SH
 chmod +x "$work/bin/gh"
+# A failed read's pause before it is tried again, logged instead of waited (#3873): a `sleep` on the collector's PATH.
+mkdir "$work/sleeping"
+printf '#!/bin/sh\necho "sleep $*" >> "$FIXTURES/calls.log"\n' > "$work/sleeping/sleep"
+chmod +x "$work/sleeping/sleep"
 
 run_case()
 {
     local name=$1 expected=$2 status=0
     : > "$fixtures/calls.log"
-    FIXTURES="$fixtures" CASE="$name" GITHUB_REPOSITORY=buster14a/buster NIGHTLY_OBSERVE_GH="$work/bin/gh" NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW="$snapshot" NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL="$work/nightly" \
+    PATH="$work/sleeping:$PATH" FIXTURES="$fixtures" CASE="$name" GITHUB_REPOSITORY=buster14a/buster NIGHTLY_OBSERVE_GH="$work/bin/gh" NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW="$snapshot" NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL="$work/nightly" \
         bash tools/ci/nightly-observe.sh "$work/$name" > "$work/$name.log" 2>&1 || status=$?
     if [[ "$status" -ne "$expected" ]]; then cat "$work/$name.log" >&2; fail "$name returned $status, expected $expected"; fi
     [[ -s "$work/$name/report.md" ]] || fail "$name left no explicit report"
@@ -229,6 +246,18 @@ expect "$work/complete/observations.tsv" $'^attempt\t700\t1\t[0-9]+\t1001\t[0-9]
 expect "$fixtures/calls.log" '/attempts/1/jobs' 'collection asks for the exact attempt jobs'
 [[ -s "$work/complete/records/700-1.tsv" ]] || fail 'raw coverage record not retained'
 expect "$work/complete/raw/ledger-coordinators.json" 'failure' 'fixture used a failed coordinator'
+if grep -q '^sleep ' "$fixtures/calls.log"; then fail 'a collection whose reads all succeed paused'; fi
+run_case created-skew 0
+expect "$work/created-skew/report.md" 'complete-at-pin' 'attempt creation skew does not erase full native evidence'
+expect "$work/created-skew/raw/run-700-1.json" '2026-11-26T01:15:01Z' 'original attempt creation retained unchanged'
+cmp "$work/complete/attempts/700-1.tsv" "$work/created-skew/attempts/700-1.tsv" || fail 'normalized facts lost the canonical run creation'
+run_case wrong-run 2
+run_case wrong-attempt-metadata 2
+run_case wrong-target 2
+run_case invalid-created 2
+for name in wrong-run wrong-attempt-metadata wrong-target invalid-created; do
+    expect "$work/$name/notes.tsv" 'Attempt metadata disagrees with its run' 'true attempt metadata mismatch must remain unavailable'
+done
 run_case no-attempt 1
 expect "$work/no-attempt/report.md" 'not-attempted' 'whole missing date is not success'
 expect "$work/no-attempt/report.md" 'no pin and no snapshot admission' 'missing dates are not inferred from retained pins'
@@ -236,6 +265,9 @@ run_case targeted 1
 expect "$work/targeted/report.md" 'not-attempted' 'targeted work supplies no full obligation'
 run_case api-failure 2
 expect "$work/api-failure/observations.tsv" $'^collection\t[0-9]+\t[0-9]+\tunavailable$' 'API failure stays explicit'
+expect "$work/api-failure/requests.tsv" $'^runs-2026-11-26-1\t2\tfailed\t' 'a failed read is tried again'
+[[ "$(grep -c '^sleep ' "$fixtures/calls.log")" -eq "$(grep -c $'\t1\tfailed\t' "$work/api-failure/requests.tsv")" ]] && ! grep -v -e '^sleep 1$' -e '^repos/' "$fixtures/calls.log" > /dev/null ||
+    { cat "$fixtures/calls.log" >&2; fail 'each failed first read pauses 1 s before its second, and nothing else pauses'; }
 run_case stale 2
 run_case cap 2
 run_case wrong-repository 2
@@ -268,6 +300,10 @@ expect "$fixtures/calls.log" '/attempts/2/jobs' 'campaign rerun reads the latest
 run_case campaign-rerun-latest-failed 2
 run_case campaign-rerun-wrong-attempt 2
 run_case campaign-rerun-unavailable 2
+for name in campaign-null-finish campaign-missing-finish campaign-reversed-times campaign-rerun-missing-finish; do
+    run_case "$name" 2
+    expect "$work/$name/notes.tsv" 'Native job timestamps are invalid' 'every successful native block needs valid ordered timestamps, including inherited jobs'
+done
 
 status=0
 GITHUB_REPOSITORY=buster14a/buster bash tools/ci/nightly-observe.sh "$work/complete" > "$work/reused.log" 2>&1 || status=$?

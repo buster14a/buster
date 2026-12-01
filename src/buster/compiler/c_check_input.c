@@ -732,6 +732,14 @@ struct CheckInputAvailabilityText
     CheckVersionTuple second;
 };
 
+typedef struct CheckInputTokenRange CheckInputTokenRange;
+struct CheckInputTokenRange
+{
+    // Half-open parser-token range.
+    uint32_t first;
+    uint32_t end;
+};
+
 typedef struct CheckInputReport CheckInputReport;
 struct CheckInputReport
 {
@@ -752,13 +760,31 @@ struct CheckInputReport
     uint32_t detail;
     // The value a message prints (CHECK_ARGUMENT_TOO_LARGE's), the times a CHECK_INPUT_UNAVAILABLE_USE is given again
     // (a tag's, once for each declarator, #147), CHECK_INPUT_FP_EVAL_USE's pragma output token, or 0.
-    uint64_t value;
+    union
+    {
+        uint64_t value;
+        // The expression highlighted by a format attribute argument diagnostic.
+        CheckInputTokenRange format_argument_range;
+    };
     // The type a message names (CHECK_INPUT_VECTOR_ELEMENT's), and its typedef specifier's declaration
     // (check_input_typedef_spelling), or 0.
-    TypeId type;
-    uint32_t type_spelling;
+    union
+    {
+        struct
+        {
+            TypeId type;
+            uint32_t type_spelling;
+        };
+        // The declaration of the referenced parameter when the attribute is on a function declaration.
+        CheckInputTokenRange format_parameter_range;
+    };
     // The note's token and kind (CheckInputNoteKind), or BUSTER_CHECK_NONE and CHECK_INPUT_NOTE_NONE.
-    uint32_t note_token;
+    union
+    {
+        uint32_t note_token;
+        // A format index's replacement value plus one, or zero.
+        uint32_t format_index_fixit;
+    };
     uint8_t note_kind;
     // The multiversioning kind a message names (CheckInputMultiversionKind, c_check_attribute.c), or 0.
     uint8_t multiversion;
@@ -781,6 +807,8 @@ struct CheckInputReport
     bool recovered;
     // A recovered error that waits for its declarator's completion (CheckInputReader.recovered_pending).
     bool pending;
+    // Its value was checked eagerly, but Clang diagnoses it with the declaration's other attributes.
+    bool declaration_attribute_argument;
     // An undeclared name in an attribute's argument, whose attribute clang's parser drops and whose declaration stays
     // valid (#2251, #2468): a rejected unit's readings keep that declaration (check_driver_report_keeps_valid).
     bool attribute_name;
@@ -789,6 +817,8 @@ struct CheckInputReport
     bool member_operand;
     // A rejected definition's body is still checked after its declaration fails redeclaration checks.
     bool keeps_body;
+    // The report carries format attribute ranges and an optional replacement index.
+    bool format_ranges;
     // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
     // the high half; else 0.
     uint32_t bit_widths;
@@ -1011,17 +1041,11 @@ struct CheckInputWindowSummary
     uint32_t count;
 };
 
-// CheckInput.private_visibility's byte (#1447). __private_extern__ is no attribute but a declaration's storage class:
-// clang hides a definition's symbol by the defining declaration's (its own, or for a variable's declaration without a
-// storage class after any __private_extern__ one, inherited), whatever the attributes and pragmas say. The rest take
-// the checker's first-wins visibility of the attributes and pragmas (object_visibility folds __private_extern__ in),
-// which also counts a pragma over a redeclaration after the definition, where clang ignores it.
-// The visibility the attributes and pragmas alone give the object (0 for none, else ELF's STV_ value plus one).
-#define BUSTER_CHECK_PRIVATE_GIVEN 0x07u
+// A program's reference visibility encodes the ELF STV_ value plus one, or zero when no reference decides it.
+#define BUSTER_CHECK_PRIVATE_REFERENCE_GIVEN 0x07u
+// CheckInput.private_visibility tracks __private_extern__ storage separately from attribute and pragma visibility.
 // A declaration of the object read so far said __private_extern__.
 #define BUSTER_CHECK_PRIVATE_SEEN 0x08u
-// Its declarations disagree about __private_extern__: one said it and another, before or after, didn't.
-#define BUSTER_CHECK_PRIVATE_MIXED 0x10u
 // The declaration that defines the object (its body's, its initialized one's, else its last tentative definition's) is
 // hidden by __private_extern__.
 #define BUSTER_CHECK_PRIVATE_HIDDEN 0x20u
@@ -2005,6 +2029,8 @@ struct CheckInputSpecifierJob
 // initializer's finish, which is what a later use's constant reading needs; a unit without constexpr pays one null
 // compare per identifier leaf.
 #define BUSTER_CHECK_DECLARATION_AUTO_GROUP 0x08u
+// A function definition's inline rules when the reader encounters it. Only visibility pragmas need this bit.
+#define BUSTER_CHECK_DECLARATION_GNU_INLINE 0x08u
 #define BUSTER_CHECK_DECLARATION_DEDUCED 0x10u
 // At a continuation comma (never a deduced declaration's name), carry an invalid recovered base type (#2509).
 #define BUSTER_CHECK_DECLARATION_INVALID_TYPE_GROUP 0x10u
@@ -2202,6 +2228,14 @@ struct CheckInputReader
     uint32_t* fallthrough_block_next;
     uint32_t* fallthrough_block_last;
     uint8_t* fallthrough_block_state;
+    // The plain labels whose statements control can enter, as clang's CFG has it (#1844): by the label's token, 1 where a
+    // goto names it, or a label's address where its function has an indirect goto (check_input_fallthrough_targets). For
+    // the placement pass alone, like the scans above; null outside it, where each query scans.
+    uint8_t* fallthrough_targets;
+    // The enumerations' definitions in token order (their tag's type and braces), for a switch's enumeration coverage
+    // (check_input_fallthrough_covered, #1844): for the placement pass alone, made at its start; null outside it.
+    CheckInputEnumDefinition* fallthrough_enums;
+    uint32_t fallthrough_enum_count;
     uint32_t fallthrough_capacity;
     // The statement attributes' checks of a statement with a _Generic or __builtin_choose_expr in it (#147: nomerge's, and
     // clang's statement noinline's and always_inline's), whose calls are its selections' selected arms' alone: recorded
@@ -2332,6 +2366,8 @@ struct CheckInputReader
     CheckInputAttributes* declarator_common;
     // The current complete declarator's end: type and declaration attribute warnings follow its parameters (#147).
     uint32_t attribute_completion;
+    // The latest parameter delimiter at which the completed declarator published an attribute diagnostic.
+    uint32_t declarator_parameter_attribute_completion;
     // The first of the unit's recovered reports (CheckInput.recovered_reports, #1447) that may wait for its declarator's
     // completion (CheckInputReport.pending): an attribute's error clang's Sema gives where it processes the declaration's
     // attributes, which the subject checks of the declaration whose tokens hold it give it (check_input_attribute_subjects).
@@ -3227,6 +3263,16 @@ static uint32_t check_input_typedef_spelling(const CheckInput* input, const Pars
 {
     uint32_t use = 0;
     return check_input_typedef_use(input, parser, declaration, &use);
+}
+
+// The written name of a checked identifier specifier. A target typedef has no source declaration,
+// so its use token carries the name and the type directly.
+static uint32_t check_input_typedef_origin(const CheckInput* input, uint32_t token, uint32_t declaration)
+{
+    const bool source = declaration < token && declaration < input->token_count && input->declaration_kinds != NULL &&
+                        input->declaration_kinds[declaration] == C_BINDING_TYPEDEF;
+    const bool predefined = declaration == BUSTER_CHECK_NONE && token < input->token_count && input->declared_types != NULL && input->declared_types[token] != 0;
+    return source ? declaration : predefined ? token : BUSTER_CHECK_NONE;
 }
 
 // The qualifiers a declaration's specifiers write beside its typedef name `use` (#1447): `const CI`'s const, which clang
@@ -8236,13 +8282,23 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             .error_first = saved_first,
             .error_end = saved_end,
         };
+        // A declaration attribute's argument check may precede the declarator that owns its diagnostic.
+        const bool argument_error = !valid && reader->output->report_count == before + 1 &&
+                                    reader->output->reports[before].message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+                                    reader->output->reports[before].attribute == attribute->first;
+        const bool type_argument_error = attribute->kind == CHECK_ATTRIBUTE_REGPARM || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE ||
+                                         attribute->kind == CHECK_ATTRIBUTE_VECTOR_SIZE || attribute->kind == CHECK_ATTRIBUTE_ADDRESS_SPACE;
+        if (argument_error && !type_argument_error)
+        {
+            reader->output->reports[before].declaration_attribute_argument = true;
+        }
         // An aligned's, which each later declarator gives again (CheckInputAttributeRepeat), as it was made.
         const bool alignment = !valid && attribute->kind == CHECK_ATTRIBUTE_ALIGNED && reader->output->report_count == before + 1;
         const CheckInputReport made = alignment ? reader->output->reports[before] : (CheckInputReport){ 0 };
         const bool dropped = !valid && check_input_attribute_errors_recover(reader, &parsed, &recovery, 0);
         if (dropped && alignment)
         {
-            check_input_attribute_repeat_add(reader, &parsed, &made);
+            check_input_attribute_repeat_add(reader, &parsed, &made, false);
         }
         if (dropped)
         {
@@ -8254,7 +8310,7 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         }
     }
     // (A list whose every attribute was dropped adds nothing, #2251.)
-    const bool emptied = valid && parsed.count == 0 && parsed.repeats == NULL && names_dropped;
+    const bool emptied = valid && parsed.count == 0 && parsed.repeats == NULL && parsed.count_repeats == NULL && names_dropped;
     CheckInputAttributes* combined = valid && !emptied ? arena_push(reader->arena, sizeof(CheckInputAttributes), 8) : 0;
     reader->output->resource |= valid && !emptied && combined == 0;
     valid &= emptied || combined != 0;
@@ -8264,6 +8320,10 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         valid = check_input_attribute_merge(reader, *attributes != 0 ? *attributes : &empty, &parsed, combined);
         // (A list's groups are joined before its declarators take it.)
         combined->repeats = *attributes != 0 && parsed.repeats != NULL ? check_input_attribute_repeats_join(reader, (*attributes)->repeats, parsed.repeats) : combined->repeats;
+        if (*attributes != NULL && (*attributes)->count_repeats != NULL && parsed.count_repeats != NULL)
+        {
+            combined->count_repeats = check_input_attribute_repeats_join(reader, parsed.count_repeats, (*attributes)->count_repeats);
+        }
         *attributes = combined;
     }
     return valid;
@@ -8603,6 +8663,7 @@ struct CheckDeclaratorRun
     uint32_t definition;
     uint32_t definition_end;
     uint32_t suspended_bound;
+    uint32_t parameter_attribute_completion;
     uint8_t abi_origin;
     bool overloadable;
     // A complete run whose declared name's own function declarator has a K&R identifier list.
@@ -9209,7 +9270,8 @@ static bool check_input_attribute_objc(CheckInputReader* reader, CheckInputAttri
 // unit goes to source order to recover there.
 static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclaratorPart* function, CheckDeclaratorParameter* parameters,
                                           uint32_t index, const CheckDeclaratorFrame* frame, TypeId type, uint8_t abi_origin,
-                                          const CheckNoderefType* noderef, uint32_t after, bool recover)
+                                          const CheckNoderefType* noderef, uint32_t after, bool attribute_diagnostic,
+                                          uint32_t* parameter_attribute_completion, bool recover)
 {
     bool valid = true;
     if (function->parameter_last != BUSTER_CHECK_NONE)
@@ -9252,11 +9314,11 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         named = !recovered;
         valid = recovered;
     }
+    const uint32_t token = frame->name;
+    const TypeId adjusted = parameters[index].type;
     if (named)
     {
-        const uint32_t token = frame->name;
         const uint8_t kind = type_kind(reader->types, type);
-        const TypeId adjusted = parameters[index].type;
         if (__builtin_expect(frame->invalid_parameter, 0))
         {
             // Its uses in a definition's body are quiet (#1447).
@@ -9282,11 +9344,31 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         reader->output->declarations[token] = token;
         reader->output->explicit_abis[token] = abi_origin;
         check_input_noderef_set(reader->output, token, check_input_noderef_adjust_parameter(reader, type, noderef));
-        check_input_set_attributes_at(reader->output, token, check_input_merge_attributes(reader, frame->common_attributes, frame->attributes));
-        if (check_input_attributes_at(reader->output, token) != 0)
+    }
+    // Attribute handlers apply to the parameter's adjusted type independently of whether it introduces a binding.
+    CheckInputAttributes* attributes = named || valid ? check_input_merge_attributes(reader, frame->common_attributes, frame->attributes) : NULL;
+    if (named)
+    {
+        check_input_set_attributes_at(reader->output, token, attributes);
+        attributes = check_input_attributes_at(reader->output, token);
+    }
+    if (attributes != NULL && (check_input_type_subjects(reader->types, adjusted) & BUSTER_CHECK_SUBJECT_FUNCTION_LIKE) != 0)
+    {
+        const uint32_t recovered = reader->output->recovered_count;
+        const uint32_t warnings = reader->warning_events.count;
+        uint32_t place = named ? token : parameters[index].place;
+        // For an abstract function declarator Clang locates its parameter at the first token inside the prototype.
+        const Parser* parser = reader->parser;
+        if (!named && place < after && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION &&
+            (parser->tree.roles[place] == PARSE_ROLE_OPEN_FUNCTION || parser->tree.roles[place] == PARSE_ROLE_OPEN_CALL))
         {
-            valid &= check_input_attribute_function(reader, check_input_attributes_at(reader->output, token), adjusted, token, BUSTER_CHECK_NONE);
+            place += 1;
         }
+        valid &= check_input_attribute_function(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after, BUSTER_CHECK_NONE, NULL);
+        attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
+    }
+    if (named)
+    {
         check_sparse_set(reader->output->sparse_pool, reader->parameters, token, function->parameter_count - 1);
         check_sparse_set(reader->output->sparse_pool, reader->parameter_next, token, BUSTER_CHECK_NONE);
         if (function->last_name != BUSTER_CHECK_NONE)
@@ -9303,6 +9385,10 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
             reader->output->resource = true;
             valid = false;
         }
+    }
+    if (attribute_diagnostic)
+    {
+        *parameter_attribute_completion = after;
     }
     return valid;
 }
@@ -9359,7 +9445,8 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         .object_size_token = BUSTER_CHECK_NONE,
                         .const_pointer = (qualifiers & BUSTER_TYPE_CONST) != 0,
                     };
-                    valid = check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, 0, NULL, after, run->recover);
+                    valid = check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, 0, NULL, after,
+                                                          false, &run->parameter_attribute_completion, run->recover);
                 }
                 parent->cursor = after;
                 if (after < frame->end)
@@ -9488,15 +9575,34 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         function->last_declaration = declaration;
                     }
                 }
-                valid = c_bindings_restore(&reader->bindings, frame->binding_mark, close);
-                reader->output->resource |= !valid;
+                // A standard list attached to the function chunk still sees its prototype's names.
+                // A following GNU list belongs to the declarator and is read after the scope closes.
+                uint32_t suffix = close + 1;
+                uint32_t chunk_end = suffix;
+                while (chunk_end < frame->end && parser->tokens.kinds[chunk_end] == PARSE_KIND_L_SQUARE &&
+                       check_input_attribute_starts(parser, chunk_end, frame->end))
+                {
+                    const uint32_t last = parser->tree.parents[chunk_end];
+                    if (last <= chunk_end || last >= frame->end)
+                    {
+                        break;
+                    }
+                    chunk_end = last + 1;
+                }
+                if (chunk_end > suffix)
+                {
+                    valid = check_input_read_attributes(reader, &suffix, chunk_end, &frame->attributes);
+                }
+                const bool restored = c_bindings_restore(&reader->bindings, frame->binding_mark, suffix > close + 1 ? suffix : close);
+                reader->output->resource |= !restored;
+                valid &= restored;
                 reader->prototype_depth -= 1;
                 for (uint32_t parameter = function->names; parameter != BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
                 {
                     reader->parameter_seen[parser->tokens.names[parameter]] = reader->parameter_previous[parameter];
                 }
                 reader->ignored[close] = true;
-                frame->cursor = close + 1;
+                frame->cursor = suffix;
                 frame->state = 1;
             }
             else if (i < close && parser->tokens.kinds[i] == PARSE_KIND_ELLIPSIS)
@@ -10230,10 +10336,16 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         // A parameter's subjects as clang's attributes name them (#147), function-like by its adjusted type.
                         const uint32_t subjects = BUSTER_CHECK_SUBJECT_VARIABLE | BUSTER_CHECK_SUBJECT_PARAMETER | (valid ? check_input_type_subjects(reader->types, adjusted) : 0);
                         const uint32_t begin = check_input_attribute_begin(parser, frame->start, frame->end);
+                        CheckAttributeOrder order = {
+                            .begin = frame->start,
+                            .completion = i,
+                            .parameter_completion = run->parameter_attribute_completion,
+                        };
+                        CheckAttributeOrder* ordering = frame->common_attributes != NULL || frame->attributes != NULL ? &order : NULL;
                         valid = valid && check_input_thread_names(reader, frame->common_attributes, BUSTER_CHECK_NONE, NULL, 0, NULL, 0) &&
                                 check_input_thread_names(reader, frame->attributes, BUSTER_CHECK_NONE, NULL, 0, NULL, 0) &&
-                                check_input_attribute_subjects(reader, frame->common_attributes, subjects, adjusted, begin, frame->name) &&
-                                check_input_attribute_subjects(reader, frame->attributes, subjects, adjusted, begin, frame->name);
+                                check_input_attribute_subjects_ordered(reader, frame->common_attributes, subjects, adjusted, begin, frame->name, ordering) &&
+                                check_input_attribute_subjects_ordered(reader, frame->attributes, subjects, adjusted, begin, frame->name, ordering);
                         if (valid)
                         {
                             check_input_attribute_nonnull_parameter(reader, frame->common_attributes, adjusted);
@@ -10308,7 +10420,8 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                                 .nonnull = nonnull,
                                 .nonnull_type = nonnull_type,
                             };
-                            valid &= check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, abi_origin, noderef, i, run->recover);
+                            valid &= check_input_publish_parameter(reader, function, parameters, parameter_count++, frame, type, abi_origin, noderef, i,
+                                                                   order.diagnosed, &run->parameter_attribute_completion, run->recover);
                         }
                     }
                     parent->cursor = i;
@@ -10497,6 +10610,7 @@ static inline __attribute__((always_inline)) TypeId check_input_declarator_end(C
     *name = complete ? run->name : BUSTER_CHECK_NONE;
     *names = complete ? run->names : BUSTER_CHECK_NONE;
     reader->declarator_attributes = complete ? run->attributes : 0;
+    reader->declarator_parameter_attribute_completion = complete ? run->parameter_attribute_completion : 0;
     reader->declarator_declarations = complete ? run->declarations : BUSTER_CHECK_NONE;
     reader->declarator_abi_origin = complete ? run->abi_origin : 0;
     reader->declarator_noderef = complete ? run->noderef : NULL;
@@ -13025,6 +13139,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         constexpr_token = reader->specifier_constexpr;
     }
     const bool private_extern = storage == C_NAME_PRIVATE_EXTERN;
+    const bool explicit_extern = storage == C_NAME_EXTERN;
     storage = private_extern ? C_NAME_EXTERN : storage;
     CheckInputAttributes* common_attributes = continuation ? BUSTER_CHECK_RARE(reader, attribute_bases, first) : reader->specifier_attributes;
     const uint8_t base_abi = continuation ? BUSTER_CHECK_RARE(reader, declaration_abis, first) : reader->specifier_abi_origin;
@@ -13145,6 +13260,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
         reader->declarator_swift_deferrable = true;
         uint32_t group_end = BUSTER_CHECK_NONE;
         TypeId type = check_input_declarator(reader, base, &i, count, &name, &parameters);
+        const uint32_t parameter_attribute_completion = type != 0 ? reader->declarator_parameter_attribute_completion : 0;
+        // Type construction precedes declaration handlers, which all publish at the completed declarator.
+        const uint32_t attribute_completion = i;
         reader->declarator_swift_deferrable = false;
         bool invalid = reader->declarator_invalid || invalid_specifiers;
         bool group_invalid = reader->declarator_group_invalid && !reader->declarator_names;
@@ -13354,9 +13472,23 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 reader->output->kr_parameter_count += valid ? parameter_count : 0;
             }
         }
+        CheckAttributeOrder order = {
+            .begin = declaration_group,
+            .completion = attribute_completion,
+            .parameter_completion = parameter_attribute_completion,
+            .prefix_end = common_attributes != NULL && common_attributes->count != 0 ? common_attributes->records[common_attributes->count - 1].end : 0,
+            .warning_begin = reader->warning_events.count,
+            .recovered_begin = reader->output->recovered_count,
+        };
+        if (common_attributes != NULL && common_attributes->unknown_end != NULL && common_attributes->unknown_end->end > order.prefix_end)
+        {
+            order.prefix_end = common_attributes->unknown_end->end;
+        }
         if (valid && attributes != 0)
         {
-            valid = check_input_attribute_function(reader, attributes, type, name, first);
+            const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
+            CheckInputAttributes* shared_counts = parser->tokens.kinds[first] == PARSE_KIND_COMMA ? common_attributes : NULL;
+            valid = check_input_attribute_function(reader, attributes, type, name, first, attribute_completion, format_parameters, shared_counts);
             valid &= (check_input_overload_flags(attributes) & BUSTER_CHECK_OVERLOADABLE) == 0 ||
                      (!is_typedef && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION);
             // _Alignas's errors, each declarator's (#1447): a typedef's or a register variable's place, else its values'; a
@@ -13596,15 +13728,16 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             reader->attribute_parameters = function && parameters != BUSTER_CHECK_NONE ? parameters + 1 : 0;
             reader->subject_function_list = function && !is_typedef ? function_list : BUSTER_CHECK_NONE;
             reader->subject_identifier_list = identifier_list;
-            valid = valid && check_input_attribute_subjects(reader, attributes, subjects, type, check_input_attribute_begin(parser, declaration_group, count), name);
+            const uint32_t attribute_begin = check_input_attribute_begin(parser, declaration_group, count);
+            valid = valid && check_input_attribute_subjects_ordered(reader, attributes, subjects, type, attribute_begin, name, &order);
             reader->attribute_parameters = 0;
             reader->subject_function_list = BUSTER_CHECK_NONE;
-            valid = valid && check_input_attribute_definition(reader, attributes, subject);
+            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_completion, &order);
             // diagnose_if's and enable_if's conditions (#1447, c_check_condition.c), in the function's parameter scope, after the
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
             {
-                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration);
+                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration, attribute_completion);
             }
             // The type tags' rules and tags (#1447, c_check_type_safety_input.c), its own or its previous declaration's.
             if (valid && reader->type_tag_attributes && !is_typedef)
@@ -13650,8 +13783,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
                 valid = false;
             }
-            // A file-scope extern variable's initializer: clang's warning at its name, after its attributes' (AddInitializerToDecl).
-            if (valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized)
+            // AddInitializerToDecl warns at the variable name after the initializer expression has been built.
+            const bool extern_initializer = valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized;
+            const uint32_t extern_warning = reader->warning_events.count;
+            if (extern_initializer)
             {
                 check_input_warning(reader, CHECK_WARNING_ID_EXTERN_INITIALIZER, CHECK_WARNING_EVENT_EXTERN_INITIALIZER, name, CHECK_WARNING_COMPLETE_AT_TOKEN, name + 1);
             }
@@ -13807,24 +13942,23 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // definitions here, as clang reports a later one as a redefinition, and so is an extern inline
                 // definition after one.
                 const bool prior_definition = previous_declaration != BUSTER_CHECK_NONE && reader->definition_origins[previous_declaration] != 0;
-                const bool gnu_inline_definition = function && !is_typedef && kind == PARSE_KIND_L_BRACE && is_inline && storage == C_NAME_EXTERN && !prior_definition &&
-                                                   (predefines_gnu_inline(&reader->pp->options.predefines, reader->pp->options.language) ||
-                                                    check_input_attribute_gnu_inline(attributes) || check_input_attribute_gnu_inline(previous_attributes));
+                const bool track_visibility = reader->output->visibility_pragmas != NULL;
+                const bool gnu_inline = function && !is_typedef && kind == PARSE_KIND_L_BRACE && is_inline &&
+                    ((explicit_extern && !prior_definition) || track_visibility) &&
+                    (predefines_gnu_inline(&reader->pp->options.predefines, reader->pp->options.language) ||
+                     check_input_attribute_gnu_inline(attributes) || check_input_attribute_gnu_inline(previous_attributes));
+                const bool gnu_inline_only = gnu_inline && explicit_extern && !prior_definition;
+                if (gnu_inline && track_visibility)
+                {
+                    check_input_rare_claim(reader, &reader->declaration_flags[name]);
+                    reader->declaration_flags[name] |= BUSTER_CHECK_DECLARATION_GNU_INLINE;
+                }
                 // A loader_uninitialized variable's declaration defines it, without an initializer (#147).
                 // A global register variable (#1846) defines no object, its initializer ignored as clang's is.
-                const bool defines = ((((initialized && !function) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_definition) ||
+                const bool defines = ((((initialized && !function) || (function && kind == PARSE_KIND_L_BRACE)) && !gnu_inline_only) ||
                                       (!is_typedef && !function && !file && is_static) || loader != NULL) &&
                                      !global_register;
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED, defines);
-                // A function's or variable's alias, ifunc or weakref target defines it (#147).
-                const bool alias_definition = !is_typedef && check_input_attribute_alias_definition(attributes);
-                // A block-scope alias changes the linked entity's definition history outside this body. A deferred
-                // lane cannot publish that change in source order, so let the serial reader handle the unit.
-                check_input_lane_refuse(reader, reader->lane && alias_definition, "a body's alias changes its linked entity's definition history");
-                reader->definition_origins[name] = check_input_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED) || alias_definition ? name + 1 : 0;
-                // A static variable's alias or weakref is its definition, not a tentative one: it has no storage of its own.
-                check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_TENTATIVE, !is_typedef && !function && file && storage != C_NAME_EXTERN && !global_register && !initialized && !alias_definition &&
-                                    loader == NULL);
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_STATIC, !is_typedef && (is_static || function || storage == C_NAME_EXTERN || reader->function_result == 0));
                 check_input_set_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_REGISTER, storage == C_NAME_REGISTER);
                 check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_THREAD_LOCAL, thread_local);
@@ -13832,9 +13966,9 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 if (reader->output->function_flags != NULL)
                 {
                     reader->output->function_flags[name] = function ? (is_inline ? CHECK_INPUT_FUNCTION_INLINE : 0) |
-                                                      (storage == C_NAME_EXTERN ? CHECK_INPUT_FUNCTION_EXTERN : 0) |
+                                                      (explicit_extern ? CHECK_INPUT_FUNCTION_EXTERN : 0) |
                                                       (kr_definition ? CHECK_INPUT_FUNCTION_KR : 0) |
-                                                      (file && (!is_inline || storage == C_NAME_EXTERN) ? CHECK_INPUT_FUNCTION_EXTERNAL_DEFINITION : 0) : 0;
+                                                      (file && (!is_inline || explicit_extern) ? CHECK_INPUT_FUNCTION_EXTERNAL_DEFINITION : 0) : 0;
                     if (function && !is_typedef && check_input_naked_attribute(attributes) != NULL)
                     {
                         reader->output->function_flags[name] |= CHECK_INPUT_FUNCTION_NAKED;
@@ -13871,28 +14005,21 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 // GNU's weak attribute needs external linkage (#147). A redeclaration of an already defined linked
                 // entity is different: clang drops a new attribute before checking its linkage. The binding walk later
                 // diagnoses and drops it (check_input_attribute_late). Do not use a shadowed local as that entity.
-                // GNU's weakref attribute needs internal linkage: clang's error at the attribute, after its others
-                // (checkAttributesAfterMerging).
+                // Clang's checkAttributesAfterMerging drops an external weakref and its alias. Its declaration stays
+                // available to later lookup, with the remaining attributes and an ordinary address.
+                const CheckInputAttribute* external_weakref = NULL;
                 for (uint32_t a = 0; reader->weak_attributes && attributes != 0 && a < attributes->count; a += 1)
                 {
                     CheckInputAttribute* attribute = attributes->records + a;
                     attribute->ignored |= attribute->kind == CHECK_ATTRIBUTE_WEAK && is_typedef;
-                    const bool weak_address = !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_WEAK || attribute->kind == CHECK_ATTRIBUTE_WEAKREF ||
+                    const bool weakref = !attribute->ignored && attribute->kind == CHECK_ATTRIBUTE_WEAKREF;
+                    const bool external = weakref && check_input_linkage(reader->declaration_bits, name) != 1;
+                    external_weakref = external && external_weakref == NULL ? attribute : external_weakref;
+                    const bool weak_address = !attribute->ignored && (attribute->kind == CHECK_ATTRIBUTE_WEAK || (weakref && !external) ||
                                                                        attribute->kind == CHECK_ATTRIBUTE_WEAK_IMPORT);
                     if (weak_address)
                     {
                         check_input_note_weak_name(reader, parser->tokens.names[name], name);
-                    }
-                    if (valid && attribute->kind == CHECK_ATTRIBUTE_WEAKREF && !attribute->ignored && check_input_linkage(reader->declaration_bits, name) != 1)
-                    {
-                        const uint32_t reports = reader->output->report_count;
-                        check_input_report(reader, attribute->name_token, CHECK_INPUT_WEAKREF_LINKAGE);
-                        // clang's multiversioning check comes before the weakref's linkage error (#839).
-                        if (reader->output->report_count != reports && check_input_attribute_multiversion_present(attributes))
-                        {
-                            reader->output->reports[reports].sort = name + 1;
-                        }
-                        valid = false;
                     }
                     if (attribute->kind == CHECK_ATTRIBUTE_WEAK && !attribute->ignored && check_input_linkage(reader->declaration_bits, name) != 2)
                     {
@@ -13908,6 +14035,25 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                         }
                     }
                 }
+                if (valid && external_weakref != NULL)
+                {
+                    valid = check_input_attribute_after_handlers(reader, attributes, external_weakref, CHECK_INPUT_WEAKREF_LINKAGE, name, attribute_completion);
+                    if (valid)
+                    {
+                        attributes = check_input_attribute_drop_weakref(reader, attributes, attributes == common_attributes);
+                        valid = attributes != NULL;
+                        check_input_set_attributes_at(reader->output, name, attributes);
+                    }
+                }
+                // A function's or variable's retained alias, ifunc or weakref target defines it (#147).
+                const bool alias_definition = !is_typedef && check_input_attribute_alias_definition(attributes);
+                // A block-scope alias changes the linked entity's definition history outside this body. A deferred
+                // lane cannot publish that change in source order, so let the serial reader handle the unit.
+                check_input_lane_refuse(reader, reader->lane && alias_definition, "a body's alias changes its linked entity's definition history");
+                reader->definition_origins[name] = check_input_bit(reader->declaration_bits, name, BUSTER_CHECK_BITS_DEFINED) || alias_definition ? name + 1 : 0;
+                // A static variable's alias or weakref is its definition, not a tentative one: it has no storage of its own.
+                check_input_set_bit(reader->output->declaration_bits, name, BUSTER_CHECK_BITS_TENTATIVE, !is_typedef && !function && file && storage != C_NAME_EXTERN && !global_register && !initialized && !alias_definition &&
+                                    loader == NULL);
                 if (function && kind == PARSE_KIND_L_BRACE)
                 {
                     reader->parameter_vla_begin = vla_begin;
@@ -14010,6 +14156,14 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     }
                     check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, name, i + 1);
                     check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, name, end);
+                    if (valid && extern_initializer && extern_warning < reader->warning_events.count)
+                    {
+                        CheckWarningEvent* event = reader->warning_events.events + extern_warning;
+                        if (event->kind == CHECK_WARNING_EVENT_EXTERN_INITIALIZER && event->token == name)
+                        {
+                            event->completion = end;
+                        }
+                    }
                     if (valid && constexpr_decl && file)
                     {
                         // Clang declines runtime diagnostics for a file-scope constexpr initializer, including
@@ -14180,7 +14334,7 @@ static void check_input_alias_tentative(CheckInputReader* reader, uint32_t token
 }
 
 static void check_input_attribute_merge_checks(CheckInputReader* reader, uint32_t token, uint32_t previous, bool visible, uint32_t point);
-static void check_input_modular_format(CheckInputReader* reader, uint32_t token);
+static void check_input_modular_format(CheckInputReader* reader, uint32_t token, uint32_t completion);
 
 // Whether a function's name could be a builtin's (#1843): every builtin a declaration keeps (check_input_builtin_function)
 // is spelled with a leading underscore, which few of a unit's functions are; their names are looked up. A reader without
@@ -14931,7 +15085,7 @@ static void check_input_bind_checked(CheckInputReader* reader, uint32_t token, u
     }
     if (reader->merged_attributes && kind == C_BINDING_FUNCTION)
     {
-        check_input_modular_format(reader, token);
+        check_input_modular_format(reader, token, point);
     }
     check_input_overload_declare(reader, token, point, old, overload);
     // Lazy library declarations have file scope. Their lexical cache can be restored and rebuilt, but a local
@@ -17675,6 +17829,10 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
                 {
                     reader->output->resource = true;
                 }
+            }
+            if (op == CHECK_OP_SELECT && parser->tokens.kinds[token] == PARSE_KIND_EXTENSION)
+            {
+                graph->members[node] = BUSTER_CHECK_SELECT_EXTENSION;
             }
             if (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW)
             {

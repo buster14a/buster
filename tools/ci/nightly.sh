@@ -24,8 +24,14 @@ shift 2
 mkdir -p "$work"
 gh=${NIGHTLY_GH:-gh}
 tool="$work/nightly"
-# The tool beside this script: the evidence and record jobs run in the checkout, tests elsewhere.
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "${BASH_SOURCE[0]}")/nightly.c" -o "$tool"
+# The tool beside this script: the evidence and record jobs run in the checkout, tests elsewhere. Of
+# tests/ci/nightly.sh's 126 calls, the first builds it here and the others copy that build (NIGHTLY_TEST_TOOL), as
+# tests/ci/nightly-observe.sh's do: each build took about 2.8 s (#3873).
+if [ -n "${NIGHTLY_TEST_TOOL:-}" ]; then
+    cp "$NIGHTLY_TEST_TOOL" "$tool"
+else
+    cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$(dirname "${BASH_SOURCE[0]}")/nightly.c" -o "$tool"
+fi
 
 now() { printf '%s\n' "${NIGHTLY_NOW:-$(date +%s)}"; }
 # A failed `gh api` still prints the response's body on standard output: read an answer only from a call that succeeded.
@@ -49,10 +55,30 @@ jobs_facts()
 {
     jq -r --arg run "$1" '.jobs[]? | ["job", $run, .status, (.conclusion // "-"), .name] | @tsv'
 }
-# The jobs of the run's latest attempt, every page.
+# The jobs of the run's latest attempt, every page. An absent retired row can be legitimate, so neither reuse nor
+# harvest may interpret an incomplete listing as evidence that the row never ran. Preserve and validate the API
+# envelopes before dropping their counts and identities; a failed fetch emits no facts, even after a valid page.
 fetch_jobs()
 {
-    "$gh" api --paginate "repos/$repository/actions/runs/$1/jobs?per_page=100&filter=latest" | jobs_facts "$1"
+    local run=$1 pages="$work/job-pages.json"
+    "$gh" api --paginate "repos/$repository/actions/runs/$run/jobs?per_page=100&filter=latest" > "$pages" || return 1
+    # BUSTER_NIGHTLY_JOBS bounds the combined facts; JSON job IDs must remain exact integers in jq.
+    jq -e -s --argjson run "$run" '
+        def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
+        def id: whole(9007199254740991) and . > 0;
+        if length > 0 and all(.[];
+            type == "object" and (.total_count | whole(65536)) and
+            (.jobs | type == "array" and length <= 100) and
+            all(.jobs[]; type == "object" and (.id | id) and .run_id == $run and
+                (.name | type == "string") and (.status | type == "string") and
+                has("conclusion") and (.conclusion == null or (.conclusion | type == "string")))) then
+            .[0].total_count as $expected | [.[].jobs[]] as $jobs |
+            if all(.[]; .total_count == $expected) and ($jobs | length) == $expected and
+                ($jobs | map(.id) | unique | length) == $expected then true
+            else error("incomplete or inconsistent nightly job pages") end
+        else error("malformed nightly job pages") end
+    ' "$pages" > /dev/null || return 1
+    jobs_facts "$run" < "$pages"
 }
 # Campaign reruns keep completed jobs from earlier attempts of this immutable run. Normalize the complete API
 # history by latest numeric attempt per stable name; never choose an older pass over a later failure. Ties remain
@@ -73,13 +99,18 @@ fetch_campaign_jobs()
         printf '\n' >> "$work/campaign-jobs.json"
         if (( received >= total || count < 100 )); then break; fi
     done
+    # Keep the shared job reader's schema and exact numeric identities before grouping historical attempts.
+    # Otherwise a malformed extra job could disappear from the facts while its siblings prove coverage.
     jq -e -s --argjson run "$run" --argjson attempt "$attempt" '
+        def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
+        def id: whole(9007199254740991) and . > 0;
         length > 0 and length <= 10 and
-        all(.[]; (.jobs | type == "array" and length <= 100) and (.total_count | type == "number" and . >= 0 and floor == .)) and
+        all(.[]; type == "object" and (.jobs | type == "array" and length <= 100) and (.total_count | whole(1000))) and
         ([.[].total_count] | unique | length) == 1 and
         ([.[].jobs[]] | length) == .[0].total_count and
-        all(.[].jobs[]; .run_id == $run and (.run_attempt | type == "number" and . >= 1 and . <= $attempt and floor == .) and
-            (.id | type == "number" and . > 0 and floor == .)) and
+        all(.[].jobs[]; type == "object" and .run_id == $run and (.run_attempt | whole($attempt) and . >= 1) and
+            (.id | id) and (.name | type == "string") and (.status | type == "string") and
+            has("conclusion") and (.conclusion == null or (.conclusion | type == "string"))) and
         ([.[].jobs[].id] | length == (unique | length))' "$work/campaign-jobs.json" > /dev/null || return 1
     jq -s '{jobs: ([.[].jobs[]] | group_by(.name) | [.[] | (map(.run_attempt) | max) as $latest | .[] | select(.run_attempt == $latest)])} |
         if (.jobs | length) == (.jobs | map(.name) | unique | length) then . else error("duplicate latest campaign job") end' \

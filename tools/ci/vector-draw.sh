@@ -7,8 +7,9 @@
 # names carry every fact, so that a job reads them all with one listing of the run's artifacts, and nothing needs write
 # access but the run's own artifacts:
 #
-#   PREFIX-ATTEMPT-probe-LEVEL-CANDIDATE-yesK|no   a candidate's probe verdict, which it publishes first, K its CPU's
-#                                                  speed class (vector_speed), or none
+#   PREFIX-ATTEMPT-probe-LEVEL-CANDIDATE-yesK-tN|no a candidate's probe verdict, which it publishes first, K its CPU's
+#                                                  speed class (vector_speed), N its speed probe's median nanoseconds;
+#                                                  yesK without a measurement and the older yes remain qualified
 #   PREFIX-ATTEMPT-assign-LEVEL[-ITEMxCANDIDATE]... the collector's assignment of the draw's items, the only one
 #   PREFIX-ATTEMPT-draw-LEVEL-CANDIDATE            a candidate's record: its CPU, probe verdict and decision
 #   PREFIX-ATTEMPT-evidence-ITEM                   an item's passing execution: the record, and its build's and run's
@@ -36,7 +37,7 @@
 #   vector-draw.sh assign LEVEL CANDIDATES NEXT
 #       The collector of draw LEVEL, whose CANDIDATES candidates it waits for: until as many have qualified as items
 #       are missing, or every candidate has published its verdict or ended, at most 25 minutes. The qualifying
-#       candidates by rank (their numbers) get the missing items, the costliest first. Writes the assignment's
+#       candidates by measured health, model class and number get the missing items, the costliest first. Writes the assignment's
 #       artifact name (`name`), and the next draw's size, NEXT candidates per item still missing (`count`,
 #       `candidates`), to GITHUB_OUTPUT, and the assignment's table to RUNNER_TEMP/vector-assignment. The first draw
 #       has at least 3 candidates per item (the row's 3; the race fixture's 4).
@@ -52,7 +53,7 @@
 #       An item other than its configuration's first, after its setup: waits for the product that the holder of the
 #       configuration's item 1 publishes (in the attempt that holder last ran in), confirms that the download's own
 #       lookup serves it (#3301), and writes its artifact's name and SHA-256 to GITHUB_OUTPUT (`name`, `digest`).
-#       Polls every 30 s. Fails, without waiting further, when no candidate
+#       Polls every 10 s. Fails, without waiting further, when no candidate
 #       can hold item 1 any more, when its holder ended without one, or when the attempt has two; at most 90 minutes.
 #   vector-draw.sh settle
 #       The verdict job's wait, before its download: until the run's listing, the one the download makes, names every
@@ -373,10 +374,39 @@ ended_candidates()
         sed -n "s/.*Vector draw $level, candidate \([0-9][0-9]*\) ${row//[()]/[()]}\$/\1/p"
 }
 
+# This draw's probe facts: candidate, ISA qualification, model class and median nanoseconds (0 means unknown).
+# Timing never qualifies a CPU or excludes a qualified one. Keep legacy verdicts, and treat malformed times as
+# unknown. The two-second bound is the C probe's deadline; canonical integers below it are exact in awk arithmetic.
+# Duplicate artifacts count once; contradictory ISA answers fail closed, and contradictory times become unknown.
+probe_facts()
+{
+    local names=$1 level=$2
+    sed -nE "s/^$prefix-$attempt-probe-$level-([0-9]+)-(no|yes|yes[1-9](-t.*)?)\$/\1 \2/p" <<< "$names" |
+        awk '{
+            candidate = $1; verdict = substr($0, length(candidate) + 2); qualified = verdict != "no";
+            model = verdict ~ /^yes[1-9]/ ? substr(verdict, 4, 1) + 0 : 9;
+            ns = verdict ~ /^yes[1-9]-t/ ? substr(verdict, 7) : "";
+            ns = ns ~ /^[1-9][0-9]*$/ && length(ns) <= 10 && ns + 0 <= 2000000000 ? ns + 0 : 0;
+            if (candidate in qualifies) {
+                qualifies[candidate] = qualifies[candidate] && qualified;
+                if (model > classes[candidate]) classes[candidate] = model;
+                if (ns != times[candidate]) times[candidate] = 0;
+            } else {
+                qualifies[candidate] = qualified;
+                classes[candidate] = model;
+                times[candidate] = ns;
+            }
+        }
+        END {
+            for (candidate in qualifies)
+                printf "%s %d %d %.0f\n", candidate, qualifies[candidate], classes[candidate], times[candidate];
+        }' | sort -k1,1n
+}
+
 assign()
 {
     local level=$1 candidates=$2 next=$3 start=$SECONDS polls=0 names k item pair taken decided count i list='' name
-    local jobs_read=0 ended='' complete assignments
+    local jobs_read=0 ended='' complete assignments facts fastest ranked
     local -a missing qualified pairs
     [[ "$level" =~ ^[1-9]$ && "$candidates" =~ ^[0-9]+$ && "$next" =~ ^[0-9]+$ ]] || die "assign: bad arguments: $*"
     [ "$level" -ne 1 ] || [ "$candidates" -ge $((3 * ${#items[@]})) ] ||
@@ -417,10 +447,17 @@ assign()
                 missing+=("$item")
             fi
         done
-        # The qualifying candidates by speed class (vector_speed; a verdict without one last), then by number.
-        mapfile -t qualified < <(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-yes\([1-9]\{0,1\}\)\$/\2 \1/p" <<< "$names" |
-            awk 'NF == 1 { print 9, $1; next } { print $1, $2 }' | sort -k1,1n -k2,2n | awk '!seen[$2]++ { print $2 }')
-        decided=$(sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes[1-9]\{0,1\}\|no\)\$/\1/p" <<< "$names" | sort -n -u | grep -c . || true)
+        facts=$(probe_facts "$names" "$level")
+        fastest=$(awk '$2 == 1 && $4 > 0 && (fastest == 0 || $4 < fastest) { fastest = $4 } END { printf "%.0f\n", fastest }' <<< "$facts")
+        # A short arithmetic loop detects conspicuous degradation, not compiler throughput: preserve the measured
+        # model preference among normal runners. More than twice this draw's fastest median goes after them;
+        # unavailable measurements go last. Every qualified CPU stays eligible, with the old class/number ties.
+        ranked=$(awk -v fastest="$fastest" '$2 == 1 {
+            group = $4 == 0 ? 2 : $4 > 2 * fastest ? 1 : 0;
+            printf "%d %d %s %.0f\n", group, $3, $1, $4;
+        }' <<< "$facts" | sort -k1,1n -k2,2n -k3,3n)
+        mapfile -t qualified < <(awk 'NF == 4 { print $3 }' <<< "$ranked")
+        decided=$(awk 'NF == 4 { count += 1 } END { print count + 0 }' <<< "$facts")
         if [ "${#qualified[@]}" -ge "${#missing[@]}" ] || [ "$decided" -ge "$candidates" ]; then
             break
         fi
@@ -430,7 +467,7 @@ assign()
             ended=$(ended_candidates "$level") || ended=''
             jobs_read=1
         fi
-        decided=$( { sed -n "s/^$prefix-$attempt-probe-$level-\([0-9][0-9]*\)-\(yes[1-9]\{0,1\}\|no\)\$/\1/p" <<< "$names"
+        decided=$( { awk 'NF == 4 { print $1 }' <<< "$facts"
             printf '%s\n' "$ended"; } | sort -n -u | grep -c . || true)
         if [ "$decided" -ge "$candidates" ]; then break; fi
         if [ $((SECONDS - start)) -ge "$collect_limit" ]; then
@@ -440,7 +477,7 @@ assign()
         fi
         sleep "$pause"
     done
-    # By rank: the i-th qualifying candidate, the fastest class first, gets the i-th missing item, the costliest first.
+    # By rank: the i-th qualifying candidate gets the i-th missing item, the costliest first.
     pairs=()
     name="$prefix-$attempt-assign-$level"
     for ((i = 0; i < ${#missing[@]} && i < ${#qualified[@]}; i += 1)); do
@@ -462,6 +499,8 @@ assign()
         printf 'decided\t%s\n' "$decided"
         printf 'qualified\t%s\n' "${qualified[*]:-none}"
         printf 'missing\t%s\n' "${missing[*]:-none}"
+        printf 'probe_fastest_ns\t%s\n' "$fastest"
+        awk 'NF == 4 { printf "probe_rank\tcandidate %s class %s median_ns %s %s\n", $3, $2, $4, $1 == 0 ? "normal" : $1 == 1 ? "degraded" : "unknown" }' <<< "$ranked"
         for pair in "${pairs[@]}"; do
             printf 'item %s\tcandidate %s\n' "${pair%x*}" "${pair#*x}"
         done
@@ -578,7 +617,7 @@ vector_speed()
 # BUSTER_VECTOR_PROBE, which a shared product's install runs again (tools/ci/hosted-product.sh).
 probe()
 {
-    local level=$1 candidate=$2 draw="${RUNNER_TEMP:?}/vector-draw" source status=0 verdict=qualified missing cpu speed
+    local level=$1 candidate=$2 draw="${RUNNER_TEMP:?}/vector-draw" source status=0 verdict=qualified missing cpu speed speed_status=skipped speed_ns=''
     [[ "$level" =~ ^[1-9]$ && "$candidate" =~ ^[1-9][0-9]*$ ]] || die "probe: bad arguments: $*"
     : "${GITHUB_OUTPUT:?}" "${GITHUB_ENV:?}"
     source="$(dirname -- "${BASH_SOURCE[0]}")/vector-probe.c"
@@ -593,6 +632,21 @@ probe()
     fi
     cpu=$(sed -n '/^model name[[:space:]]*:[[:space:]]*/{s///p;q}' "${VECTOR_DRAW_CPUINFO:-/proc/cpuinfo}")
     speed=$(vector_speed "$cpu")
+    : > "$draw/speed"
+    if [ "$status" -eq 0 ]; then
+        # Product installation reruns the no-argument ISA probe. Timing is a separate, optional invocation so a
+        # stopped clock or an overloaded runner cannot change that qualification or the product's identity.
+        speed_status=0
+        timeout --kill-after=1s 3s "$draw/probe" --speed > "$draw/speed" 2>&1 || speed_status=$?
+        cat "$draw/speed"
+        if [ "$speed_status" -eq 0 ]; then
+            speed_ns=$(awk -F '\t' '$1 == "speed_ns" {
+                count += 1;
+                if (NF == 2 && $2 ~ /^[1-9][0-9]*$/ && length($2) <= 10 && $2 + 0 <= 2000000000) ns = $2;
+            } END { if (count == 1 && ns != "") print ns }' "$draw/speed")
+        fi
+        if [ -n "$speed_ns" ]; then speed+="-t$speed_ns"; fi
+    fi
     {
         printf 'level\t%s\n' "$level"
         printf 'candidate\t%s\n' "$candidate"
@@ -602,8 +656,15 @@ probe()
         printf 'probe\t%s\n' "$verdict"
         printf 'missing\t%s\n' "${missing:-none}"
         printf 'speed\t%s\n' "$speed"
+        printf 'speed_status\t%s\n' "$speed_status"
+        awk -F '\t' '$1 ~ /^speed_(sample_[123]_ns|rounds|checksum)$/ { print }' "$draw/speed"
+        if [ -n "$speed_ns" ]; then
+            printf 'speed_ns\t%s\n' "$speed_ns"
+        else
+            printf 'speed_ns\tunknown\n'
+        fi
     } > "$draw/record"
-    summary "draw $level, candidate $candidate: $cpu, $verdict"
+    summary "draw $level, candidate $candidate: $cpu, $verdict, speed $speed (measurement status $speed_status)"
     {
         printf 'verdict=%s\n' "${verdict%% *}"
         printf 'speed=%s\n' "$speed"

@@ -316,6 +316,17 @@ reports request ledgers and shared-quota headers; see [Vector REST
 budget](../ci.md#vector-rest-budget-2309). After changes, run the shell
 fixture above and `node tests/ci/vector-runtime.cjs`; both run in the PR's
 `CI glue fixtures` job.
+The draw also times three fixed amounts of work on each qualified CPU
+(`vector-probe --speed`, #2658). It puts candidates with a median greater than
+twice this draw's fastest median after normal candidates, and unavailable
+measurements last; each group keeps the established CPU-model and candidate
+order. Timing is bounded and advisory: it changes neither ISA qualification
+nor the number of items or draws. The probe record retains the samples and
+checksum, and the assignment records its baseline and classifications. The
+no-argument probe used by product installation remains feature-only. The
+same shell fixture runs the deterministic C probe tests and covers malformed
+measurements, the exact threshold, timeouts, old artifacts and duplicate
+records. See [The vector row](../ci.md#the-vector-row) for the format and limits.
 Each row (`.github/workflows/hosted-correctness.yml`, which the test job calls
 per row) runs its inventory as its own number of shards, a runner each:
 `parallel --shard K/N --costs tools/ci/costs/ROW.costs` deals the commands by
@@ -939,7 +950,8 @@ the policy. In short:
   beside the rows, which don't wait for them, and the required aggregate
   requires them (#2658); `changes` runs
   `nightly --self-test`, which also fails if the build or the inventory ever
-  calls `git`.
+  calls `git`. Where the suite's time goes, and how its glue calls share one
+  build of the tool: [fixture latency](../ci-evidence-fixtures.md#nightly-fixture-time).
 
 ## Observe closed nightly calendar cycles
 
@@ -1036,6 +1048,13 @@ jobs release the existing runner-hook lock between complete blocks. The
 optional `campaign_request` dispatch input resumes an unchanged request.
 Failed-job reruns retain accepted blocks and their original observations.
 
+PR comments have a separate optional request path: exact commands, code
+trust, immutable identities, bounded native blocks and hosted reporting are in
+[Requested PR benchmarks](../ci.md#requested-pr-benchmarks). Its controller is
+`tools/ci/bench.c`; its API glue is `bench-request.sh`; `bench-run.c` extracts the
+existing native recipes and replays their `time-runs` evidence. The following
+manual dispatch interface remains available.
+
 A trusted author can request a SQLite checker comparison by dispatching
 `9700x.yml` on the PR branch with purpose `full` and `paired_base` set to a
 full commit SHA from protected main. The dispatch measures its resolved head
@@ -1052,3 +1071,9 @@ preparation or capture reports incomplete coverage. Ordinary PRs and the merge
 queue use their existing correctness checks. The nightly ledger continues to
 record which jobs ran. Baseline promotion uses the explicit two-reference
 decision in the [paired reader guide](../performance/readers.md#input-identity-and-baseline-promotion).
+
+The [disabled integration-canary study](../performance/integration-canary.md)
+(#2042) adds an offline `paired canary` evaluator for frozen whole-suite
+calibration trials. Its result is informational only; it requests no hardware
+and changes no required check or nightly obligation. Native detection and
+capacity evidence remain outstanding.

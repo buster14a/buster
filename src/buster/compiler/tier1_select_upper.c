@@ -93,12 +93,16 @@ static uint32_t tier1_select_upper_vector_roles(const Tier1SelectPlan* plan, uin
         }
         const Tier1SelectRecords selected = tier1_select_expand(&holes);
         upper = selected.overflowed ? 0 : upper;
+        // A constant's request (tier1_select_request) holds an empty record until x86_choose_forms picks its general
+        // register's mov, which names no vector: a splat's lane into the scratch register (#3826: it kept every splat,
+        // whose broadcast is EVEX, below xmm16).
         for (uint32_t r = 0; upper != 0 && r < selected.count; r += 1)
         {
+            const bool requested = selected.requested && r == selected.request;
             X86Instruction record = selected.records[r];
             const X86FormDescription* form = x86_form_description(record.form);
-            const Tier0Fields fields = tier0_operation_fields(&record);
-            if (!x86_target_form_allowed(allowed_forms, record.form) || fields.is4)
+            const Tier0Fields fields = requested ? (Tier0Fields){ 0 } : tier0_operation_fields(&record);
+            if (!requested && (!x86_target_form_allowed(allowed_forms, record.form) || fields.is4))
             {
                 // /is4 has only four register bits. It cannot name an upper mask-vector operand either.
                 upper = 0;

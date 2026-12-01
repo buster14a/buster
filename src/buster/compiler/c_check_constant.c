@@ -4027,7 +4027,10 @@ static bool check_constant_evaluate(CheckConstantInput* input)
                 case PARSE_KIND_STAR: action.op = CHECK_OP_DEREFERENCE; break;
                 case PARSE_KIND_PLUSPLUS: action.op = CHECK_OP_PRE_INCREMENT; break;
                 case PARSE_KIND_MINUSMINUS: action.op = CHECK_OP_PRE_DECREMENT; break;
-                case PARSE_KIND_EXTENSION: action.op = CHECK_OP_SELECT; break;
+                case PARSE_KIND_EXTENSION:
+                    action.op = CHECK_OP_SELECT;
+                    action.member = BUSTER_CHECK_SELECT_EXTENSION;
+                    break;
                 case PARSE_KIND_REAL_IMAG:
                     action.op = parser->tokens.names[token] == C_NAME_GNU_IMAG || parser->tokens.names[token] == C_NAME_GNU_IMAG2 ? CHECK_OP_IMAGINARY : CHECK_OP_REAL;
                     break;
@@ -4572,6 +4575,7 @@ static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOp
             {
                 .op = operation.op,
                 .type = operation.type,
+                .member = operation.op == CHECK_OP_SELECT && reader->parser->tokens.kinds[operation.token] == PARSE_KIND_EXTENSION ? BUSTER_CHECK_SELECT_EXTENSION : 0,
                 .node = operation.token,
                 .context = check_input_context(reader, input->end, operation.token, true),
             };

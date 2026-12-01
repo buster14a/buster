@@ -88,6 +88,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        .name = "a nonhex digit in a short hexadecimal integer",
+        .source = "int value = 0x1g;\n",
+    },
+    {
+        .name = "a sign after hexadecimal e in the same preprocessing number",
+        .source = "int value = 0x1e+2;\n",
+    },
+    {
         .name = "a label's address outside a function",
         .source = "void* place = &&here;\nlong run(long x)\n{\nhere:\n    return x;\n}\n",
     },
@@ -329,8 +337,116 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x + (long)__alignof__(({ x++; 1; }));\n}\n",
     },
     {
+        .name = "an extern array compared with null, its address loaded through the GOT (-Wtautological-pointer-compare)",
+        .source = "extern int table[];\nlong run(long x)\n{\n    return x + (table != 0);\n}\n",
+    },
+    {
+        .name = "a char compared with a constant it can't hold (-Wtautological-constant-out-of-range-compare)",
+        .source = "long run(long x)\n{\n    signed char c = (signed char)x;\n    return c == 300;\n}\n",
+    },
+    {
+        .name = "an int constant made a short (-Wconstant-conversion)",
+        .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
+    },
+    {
+        .name = "a narrowing value inside a group of signed char initializers",
+        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+    },
+    {
+        .name = "a byte after a full array of sixteen elements",
+        .source = "unsigned char bytes[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };\n",
+    },
+    {
+        .name = "an assignment of a const record's member through a pointer",
+        .source = "struct S { long value; };\nstatic void set(const struct S* p, long x)\n{\n    p->value = x;\n}\nlong run(long x)\n{\n    struct S s = { 0 };\n    set(&s, x);\n    return s.value;\n}\n",
+    },
+    {
+        .name = "an increment of a const array's element",
+        .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    return x + table[1]++;\n}\n",
+    },
+    {
+        .name = "a pointer to const passed where a pointer to non-const is (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "static long first(long* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    const long y = x;\n    return first(&y);\n}\n",
+    },
+    {
+        .name = "a const array made a pointer to non-const (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "static const long table[2] = { 1, 2 };\nlong run(long x)\n{\n    long* p = table;\n    return x + p[1];\n}\n",
+    },
+    {
+        .name = "a nested pointer's const dropped (-Wincompatible-pointer-types-discards-qualifiers)",
+        .source = "long run(long x)\n{\n    const long* a = &x;\n    const long** b = &a;\n    long** c = b;\n    return **c;\n}\n",
+    },
+    {
+        .name = "a format attribute's function: %d given a string (-Wformat)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\\n\", \"x\");\n    return x;\n}\n",
+    },
+    {
+        .name = "a format attribute's function given a long for %d (-Wformat)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    say(\"%d\", x);\n    return x;\n}\n",
+    },
+    {
+        .name = "a format attribute's function: a format that isn't a literal, without data arguments (-Wformat-security)",
+        .source = "__attribute__((format(printf, 1, 2))) int say(const char* format, ...);\nlong run(long x)\n{\n    const char* f = \"hi\";\n    say(f);\n    return x;\n}\n",
+    },
+    {
+        .name = "an attribute declared after its symbol's definition (-Wignored-attributes)",
+        .source = "long value = 3;\nextern long value __attribute__((used));\nlong run(long x)\n{\n    return x + value;\n}\n",
+    },
+    {
+        .name = "a stdcall attribute, which x86-64 ignores (-Wignored-attributes)",
+        .source = "long run(long x) __attribute__((stdcall));\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a null pointer constant for a nonnull parameter (-Wnonnull)",
+        .source = "static long first(long a, long* p) __attribute__((nonnull(2)));\nstatic long first(long a, long* p)\n{\n    return a + (p != 0);\n}\nlong run(long x)\n{\n    return first(x, 0);\n}\n",
+    },
+    {
+        .name = "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)",
+        .source = "long twice();\nlong run(long x)\n{\n    return twice(x);\n}\nlong twice(long y)\n{\n    return y * 2;\n}\n",
+    },
+    {
+        .name = "a function declared without a prototype and with parameters (-Wdeprecated-non-prototype)",
+        .source = "static long twice();\nstatic long twice(long y)\n{\n    return y * 2;\n}\nlong run(long x)\n{\n    return x + twice;\n}\n",
+    },
+    {
+        .name = "a shift of constants as a constant conditional's truth (-Wtautological-constant-compare)",
+        .source = "long run(long x)\n{\n    return x + ((1 << 2) ? 3 : 4);\n}\n",
+    },
+    {
+        .name = "a const automatic object without an initializer (-Wdefault-const-init-var-unsafe)",
+        .source = "long run(long x)\n{\n    const long y;\n    return x + (&y != 0);\n}\n",
+    },
+    {
+        .name = "an integer made a pointer without a cast (-Wint-conversion)",
+        .source = "long run(long x)\n{\n    long* p = x;\n    return p != 0;\n}\n",
+    },
+    {
+        .name = "a pointer made an integer without a cast (-Wint-conversion)",
+        .source = "long run(long x)\n{\n    long y = &x;\n    return y != 0;\n}\n",
+    },
+    {
+        .name = "a pointer to long made a pointer to int (-Wincompatible-pointer-types)",
+        .source = "static int first(int* p)\n{\n    return *p;\n}\nlong run(long x)\n{\n    return first(&x);\n}\n",
+    },
+    {
+        .name = "a pointer to char made a pointer to unsigned char (-Wpointer-sign)",
+        .source = "long run(long x)\n{\n    char c = (char)x;\n    unsigned char* u = &c;\n    return *u;\n}\n",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
+    },
+    {
+        .name = "__builtin_isnan of an integer",
+        .source = "long run(long x)\n{\n    return __builtin_isnan(x);\n}\n",
+    },
+    {
+        .name = "__builtin_isnanf, which clang doesn't have",
+        .source = "long run(long x)\n{\n    float f = (float)x;\n    return __builtin_isnanf(f);\n}\n",
+    },
+    {
+        .name = "__builtin_isnan of two arguments",
+        .source = "long run(long x)\n{\n    double d = (double)x;\n    return __builtin_isnan(d, d);\n}\n",
     },
 };
 
