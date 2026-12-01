@@ -1835,7 +1835,8 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
 // the full pipeline's), in GNU C23, with -Werror too: warnings before a later attribute's error, a warning and its own
 // attribute's error, a later declaration's, and an undeclared name's error that ends the declaration keep their order.
 // A parameter's declaration handlers share its delimiter and precede the enclosing declarator's handlers. The type
-// name controls exercise the same syntax without an enclosing declaration's handlers.
+// name controls exercise the same syntax without an enclosing declaration's handlers. Abstract declarators exercise
+// validation without a binding for the parameter.
 typedef struct CheckAttributeOrderUnit CheckAttributeOrderUnit;
 struct CheckAttributeOrderUnit
 {
@@ -1934,6 +1935,24 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "void h([[gnu::unknown_attr_xyz]] int (*p)(int (*q)(int, ...) __attribute__((format(printf, 1, 2)))));\n", NULL },
         { "int x = sizeof(void (*)(int (*p)(int, ...) __attribute__((format(printf, 1, 2), sentinel(-1)))));\n", NULL },
         { "void g(void) { (void)sizeof(void (*)([[gnu::format(printf, 1, 2)]] int (*p)(int, ...) __attribute__((sentinel(-1))))); }\n", NULL },
+        // An unnamed parameter uses the same subject and argument checks as a named one.
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", "-Werror" },
+        { "void h(__attribute__((alloc_size(1))) int (*)(int, ...) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), aligned(3), alloc_size(1))));\n", NULL },
+        { "void h([[gnu::format(printf, 1, 2), gnu::unknown_attr_xyz]] int (*)(int, ...) __attribute__((alloc_size(1))));\n", NULL },
+        { "void h(void *(*)(int) __attribute__((alloc_align(2))));\n", NULL },
+        { "void h(int (*)(const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int (\n      const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "typedef int F(const char *, int);\nvoid h(__attribute__((format(printf, 1, 2))) F *);\n", "-Werror" },
+        { "void h(int (*[])(const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int (**)(const char *, int) __attribute__((format(printf, 1, 2))));\n", NULL },
+        { "void h(int *(*)(int) __attribute__((alloc_size(1))));\n", NULL },
+        // The same declaration checks run in a type name, a definition and after a duplicate name is dropped.
+        { "int x = sizeof(void (*)(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)))));\n", NULL },
+        { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)))) {}\n", NULL },
+        { "void h(int p, int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
+        { "__attribute__((alloc_size(2))) int f(int (*)(int, ...) __attribute__((format(printf, 1, 2))), int);\n", NULL },
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
