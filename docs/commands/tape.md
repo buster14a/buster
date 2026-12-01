@@ -714,17 +714,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   parameters too (`tape_cc_local_again`, cold). A parameter whose name a parameter before it took leaves the same way.
   Narrower: a prototype's parameters named twice, and a static's, an extern's or an overaligned local's name again.
 - **Enums' own types**: each enum's type is a copy of its integer type, and its enumerators' type a copy of int's, in
-  the types' table's top `BUSTER_TAPE_ENUM_TYPES` entries (`tape_cc_enum_type_new`, cold), so that a handle from
-  `BUSTER_TAPE_ENUM_HANDLE` up is an enum's with one compare. Every operation goes by the class, as on the integer
+  the types' table's top `BUSTER_TAPE_ENUM_TYPES` entries (`tape_cc_enum_type_new`, cold; `tape_cc_enum_definition`
+  out of `tape_cc_specifiers`), so that a handle from `BUSTER_TAPE_ENUM_HANDLE` up is an enum's with one compare. The
+  other types stop below `BUSTER_TAPE_ENUM_FIRST`, a constant: against the table's size less the enums' it cost 107 K
+  instructions on `sqlite3.c`. Every operation goes by the class, as on the integer
   type, and the objects are the same. An enum is compatible with its integer type (pointers, `_Generic`'s
   associations, redeclarations), no two enums are, and a typedef named again must name the same enum.
 - **Enums' warnings** (`-Wenum-compare`, `-Wimplicit-enum-enum-cast`, `-Wswitch`), on the enums' handles:
   - An enum's entry and its enumerators' keep its tag, or the first typedef's of an enum without one (clang's name
     for linkage), and the enumerators' entry is the enum's identity. Only named enums take part in the first two.
   - A comparison's operands are both enums' where the `and` of their handles has `BUSTER_TAPE_ENUM_BITS`: one test in
-    `tape_cc_operands_check`. A bit-field's, read later, is looked at in `tape_cc_binary`'s rare path.
+    `tape_cc_binary`'s integer comparison, where they are read (a bit-field's too), and one where both are constants.
   - An assignment, an initializer, an argument and a return whose target's handle is an enum's look at the value's
-    enum (`tape_cc_enum_conversion`, cold). A store to an enum's bit-field does too.
+    enum (`tape_cc_enum_conversion`, cold), inside the branch `BUSTER_TAPE_POINTERS_DIFFER` takes where the types
+    differ (`BUSTER_TAPE_ENUMS_DIFFER`). A store to an enum's bit-field does too.
   - A conditional's integer result keeps an enum arm's handle where its class is the result's, as clang looks at
     each arm's conversion (`c ? B1 : 0`). Arms of two named enums leave, wider than clang.
   - A bit-field of an enum's type reads as a view of the enum with the promoted type's class, made once a field.

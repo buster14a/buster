@@ -1,1 +1,1 @@
-+0.03 #3820, step 1's sixth part: enums declared before their definitions, packed members and their addresses (through packed views of their types), packed bit-fields at a record's end and names declared twice in one scope; step 1 stated +1.34, -0.08, +0.17, +0.26 and -0.38 before
++0.08 #3820, step 1's seventh part: enums' own types and their warnings (-Wenum-compare, -Wimplicit-enum-enum-cast and -Wswitch); step 1 stated +1.34, -0.08, +0.17, +0.26, -0.38 and +0.03 before
