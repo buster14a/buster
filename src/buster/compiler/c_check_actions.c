@@ -1443,7 +1443,10 @@ static inline __attribute__((always_inline)) bool check_action_pointer_assignabl
     const uint32_t from_word = type_object_qualifiers(table, from);
     const uint32_t extended = __builtin_expect(to_word != from_word, 0) ?
                               check_action_extended_pointees(table, to, from, to_word, from_word, strict, action, result, &warning) : CHECK_EXTENDED_SAME;
-    if (extended == CHECK_EXTENDED_REFUSED)
+    // A pointer to a function that returns doesn't convert to one to a noreturn function: clang's IsFunctionConversion,
+    // which drops noreturn alone, refuses it in C (`np = rp`, -Wincompatible-function-pointer-types, #1844).
+    const bool noreturn_added = tk == BUSTER_TYPE_KIND_FUNCTION && fk == BUSTER_TYPE_KIND_FUNCTION && type_callee_noreturn(table, to) && !type_callee_noreturn(table, from);
+    if (extended == CHECK_EXTENDED_REFUSED || noreturn_added)
     {
     }
     else if (extended == CHECK_EXTENDED_ACCEPTED)

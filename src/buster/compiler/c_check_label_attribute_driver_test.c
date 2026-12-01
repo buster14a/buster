@@ -368,6 +368,11 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 5: y++; switch (c) { case 1: default: l: return 0; } __attribute__((fallthrough)); x++;\n"
           "case 6: y++; switch (c) default: return 0; __attribute__((fallthrough)); x++;\n"
           "case 7: y++; { y++; case 8: return 0; } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        // A pointer to a function that returns converts to one to a noreturn function in no assignment, initialization or
+        // call, as clang's IsFunctionConversion refuses it in C; types print their noreturn as clang's TypePrinter does (#1844).
+        { "incompatible noreturn function pointer conversions",
+          "typedef void (*N)(void) __attribute__((noreturn));\ntypedef void (*R)(void);\nvoid go(void);\nvoid die(void) __attribute__((noreturn));\n"
+          "void take(N);\nvoid f(N np, R rp, int c) {\nnp = rp;\nN a = go;\nR b = die;\nN d = &go;\ntake(go);\nint *e = c ? die : go;\n(void)a; (void)b; (void)d; (void)e;\n}\n" },
         // After a statement that never completes, a case or default label nested in a later statement lets control in
         // again past that statement where its path reaches the statement's end, as clang's CFG takes every case label
         // for a root: out of blocks, branches and loops that end, and past the switch or loop a break leaves (#1844).
