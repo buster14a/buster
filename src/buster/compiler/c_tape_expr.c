@@ -900,6 +900,36 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
     return calls;
 }
 
+// A call's rare cases, by its function type's flags (#3820): arguments for a function declared without a prototype
+// (-Wdeprecated-non-prototype); and a prototype with a parameter of an enum's type, whose arguments' enums are looked
+// at here, out of the arguments' loops (a cold call there made clang allocate their registers worse).
+static __attribute__((noinline, cold)) void tape_cc_call_rare(TapeCC* cc, const TapeType* function, const TapeValue* args, uint32_t argc)
+{
+    if ((function->flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0)
+    {
+        if (argc != 0)
+        {
+            tape_cc_bail(cc, "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)");
+        }
+    }
+    else
+    {
+        const uint32_t* const params = cc->params + function->first;
+        const uint32_t count = function->count;
+        if (argc < count || (argc > count && (function->flags & BUSTER_TAPE_TYPE_VARIADIC) == 0))
+        {
+            tape_cc_bail(cc, "a call with the wrong number of arguments");
+        }
+        for (uint32_t i = 0; i < argc && i < count; i += 1)
+        {
+            if (params[i] >= BUSTER_TAPE_ENUM_HANDLE)
+            {
+                tape_cc_enum_conversion(cc, args[i].type, params[i]);
+            }
+        }
+    }
+}
+
 static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
 {
     TapeOp* const op = cc->otop;
@@ -964,13 +994,9 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
     const uint32_t* const params = cc->params + function->first;
     const uint32_t result_type = function->inner;
     const uint32_t result_class = tape_cc_class(cc, result_type);
-    if (__builtin_expect(old_style, 0))
+    if (__builtin_expect((function->flags & (BUSTER_TAPE_TYPE_OLD_STYLE | BUSTER_TAPE_TYPE_ENUM_PARAMS)) != 0, 0))
     {
-        if (argc != 0)
-        {
-            // Arguments for a function declared without a prototype (-Wdeprecated-non-prototype, #3820).
-            tape_cc_bail(cc, "arguments passed to a function without a prototype (-Wdeprecated-non-prototype)");
-        }
+        tape_cc_call_rare(cc, function, args, argc);
     }
     else if (argc < param_count || (argc > param_count && !variadic))
     {
@@ -1004,10 +1030,6 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
             {
                 tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
-            }
-            if (__builtin_expect(i < param_count && params[i] >= BUSTER_TAPE_ENUM_HANDLE, 0))
-            {
-                tape_cc_enum_conversion(cc, v->type, params[i]);
             }
             if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from) && i < param_count)
             {
@@ -1127,10 +1149,6 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && (i < param_count) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, 0u))
         {
             tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
-        }
-        if (__builtin_expect(i < param_count && params[i] >= BUSTER_TAPE_ENUM_HANDLE, 0))
-        {
-            tape_cc_enum_conversion(cc, v->type, params[i]);
         }
         // (Against the parameter's own type: a transparent union's takes any of its members' types.)
         if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
