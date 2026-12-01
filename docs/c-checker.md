@@ -5590,13 +5590,17 @@ declaration's completion boundary. They follow the ordinary attribute handlers
 wherever their attributes appear in the list. The multiversioning diagnostics
 keep their established precedence.
 
+An excessive `sentinel` argument count waits for the ordinary declaration
+handlers, including when a shared specifier list supplies it again. The
+`diagnose_if` severity and warning group are checked after its subject and
+condition. A trailing `diagnose_if` follows the declaration's other handlers.
+An option error in a declaration specifier follows that list's attribute order.
+
 On other declarators, the subject checks' errors (`format(printf,
 1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
 attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
 every waiting error and the warnings held with them, wherever their attributes
-are. The `sentinel` argument count and `diagnose_if` diagnostic type errors
-complete before the earlier attributes' waiting errors and held warnings. A
-shared specifier list's aligned error, given again for a later
+are. A shared specifier list's aligned error, given again for a later
 declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
 that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
 g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that

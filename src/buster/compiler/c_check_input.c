@@ -13703,7 +13703,8 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
             {
-                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration);
+                valid = check_input_conditions(reader, attributes, name, type, parameters, function_list, previous_declaration,
+                                               first, recovered_mark, attribute_completion);
             }
             // The type tags' rules and tags (#1447, c_check_type_safety_input.c), its own or its previous declaration's.
             if (valid && reader->type_tag_attributes && !is_typedef)

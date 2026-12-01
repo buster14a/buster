@@ -2015,6 +2015,22 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "int f(void) __attribute__((no_builtin(1)));\nint g = missing;\n", NULL },
         { "__attribute__((no_builtin(\"strlen\"))) int f(const char *s) { return __builtin_strlen(s) == 3; }\n"
           "int main(void) { return !f(\"abc\"); }\n", NULL },
+        // The sentinel count belongs to the ordinary handler list, including a shared specifier list.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), sentinel(1, 2, 3)));\n", NULL },
+        { "int f(int, ...) __attribute__((format(bar, 1, 2), sentinel(1, 2, 3), format(bar, 1, 2)));\n", "-Werror" },
+        { "void g(int (*f)(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), sentinel(1, 2, 3))));\n", NULL },
+        { "__attribute__((sentinel(1, 2, 3))) int f(int, ...) __attribute__((format(printf, 1, 2))),\n"
+          "    g(int, ...) __attribute__((format(bar, 1, 2)));\nint datum = missing;\n", NULL },
+        { "int v __attribute__((sentinel(1, 2, 3)));\n", NULL },
+        // Trailing diagnose_if is late, while a specifier's instance follows its position in the handler list.
+        { "int f(int, ...) __attribute__((diagnose_if(1, \"bad\", \"notice\"), format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", \"notice\"), format(bar, 1, 2))) int f(int, ...);\n", NULL },
+        { "__attribute__((diagnose_if(1, \"bad\", \"notice\"))) int f(int, ...) __attribute__((format(bar, 1, 2))),\n"
+          "    g(int, ...) __attribute__((format(printf, 1, 2)));\nint datum = missing;\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", (\"notice\"))));\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(missing, \"bad\", \"notice\")));\nint g = other;\n", NULL },
+        { "void g(int (*f)(int, ...) __attribute__((format(printf, 1, 2), diagnose_if(1, \"bad\", \"notice\"))));\n", NULL },
+        { "int f(const char *, ...) __attribute__((format(printf, 1, 2), sentinel(0, 0), diagnose_if(1, \"bad\", \"warning\")));\n", NULL },
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
