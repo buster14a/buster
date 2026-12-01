@@ -2271,6 +2271,12 @@ struct CheckInputReader
     uint32_t* initializer_finish_next;
     TypeId* incomplete_array_types;
     uint32_t inference_end;
+    // The latest queued finish of a braced initializer that can complete an array, and the last definitely
+    // unbound name visited before such a finish, plus one. Source order lets each finish test its own slice.
+    uint32_t array_inference_end;
+    uint32_t array_inference_missing;
+    // Before the value of an initializer's statement expression, a rejected statement does not cut the array.
+    uint32_t array_inference_quiet_end;
     CheckSparseColumn string_ids;
     uint64_t* designator_indices;
     uint8_t* designator_valid;
@@ -15899,6 +15905,12 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
             else if (reader->specifier_query_depth != 0)
             {
                 check_input_report(reader, i, CHECK_INPUT_UNDECLARED);
+            }
+            else if (role == PARSE_ROLE_OPERAND && i < reader->array_inference_end && i >= reader->array_inference_quiet_end &&
+                     !reader->lane && reader->deferred == NULL &&
+                     !check_typo_initializer_may_correct(reader, i))
+            {
+                reader->array_inference_missing = i + 1;
             }
         }
     }

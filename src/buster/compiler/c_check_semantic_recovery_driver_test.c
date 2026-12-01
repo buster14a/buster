@@ -673,6 +673,15 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "int a6[] = (int[2]){1, 2, 3};\n"
         "char a7[] = (char[2]){\"abc\"};\n"
         "int a8[] = (int[2]){1} + 0;\n",
+        // An unresolved initializer element leaves its array incomplete before a later redeclaration or constant query.
+        "int a[] = { missing, 2 }; int a[3]; int q = sizeof(a);\n",
+        "int a[] = { missing, 2 }; enum { N = sizeof(a) }; int q = missing2;\n",
+        "typedef int A[]; A a = { missing, 2 }; enum { N = sizeof(a) };\n",
+        "extern int a[]; enum { N = sizeof(a), P }; _Static_assert(P == 1, \"\"); int q = missing;\n",
+        "int a[2]; int a[] = { missing, 2 }; enum { N = sizeof(a) };\n",
+        "enum { counter = 3 }; int a[] = { countr, 2 }; enum { N = sizeof(a) / sizeof(int) }; _Static_assert(N == 2, \"\");\n",
+        "enum { value = 3 }; int a[] = { value, 2 }; enum { N = sizeof(a) / sizeof(int) }; _Static_assert(N == 2, \"\"); int q = missing;\n",
+        "int f(void) { int a[] = { ({ missing; 2; }), 3 }; return sizeof(a); }\n",
         // An enumerator whose name is another kind of the scope's (an object, a typedef, a parameter, a local): clang's
         // "redefinition of 'K'" with its note at the earlier declaration, the enumerator dropped and the next implicit
         // value restarting at 0, of int or of the fixed type (#1447).
