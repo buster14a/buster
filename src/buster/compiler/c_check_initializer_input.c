@@ -704,6 +704,19 @@ static bool check_initializers_diagnose_walk(CheckInitDiagnostic* result, const 
     {
         cutoff = before_token;
     }
+    // A walk that stopped inside a statement expression didn't establish its value. Operands of its nested
+    // declarations can be visible in the graph prefix, but cannot supply the outer initializer's value.
+    if (valid && input->diagnostic_limits == NULL && input->walk_end != 0 && input->walk_end < cutoff)
+    {
+        for (uint32_t r = 0; r < input->region_count && input->walk_end < cutoff; r += 1)
+        {
+            const CheckInputRegion* region = input->regions + r;
+            if (region->opening < input->walk_end && input->walk_end <= region->closing)
+            {
+                cutoff = input->walk_end;
+            }
+        }
+    }
     uint8_t* complete = valid && stream->count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, stream->count) : 0;
     if (valid && stream->count != 0 && complete == 0)
     {

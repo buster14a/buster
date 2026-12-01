@@ -1338,7 +1338,7 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "typeof(zzz) x; typeof(yyy) w; int f(void) { int unused; return 0; }\n",
         "int a[zzz]; int a[3];\n",
         "static int a[zzz]; int f(void) { return a[0]; }\n",
-        // A declarator's constant that fails ends the walk with clang's error in its words (#1447,
+        // A declarator's constant that fails reports clang's error in its words (#1447,
         // check_input_constant_failure_report), as an attribute argument's: a missing member, `->` of no pointer and a
         // member access's base, pointer arithmetic on an incomplete pointee, `sizeof` of an incomplete type, a call's
         // argument count (too many at the first extra one) and a binary operator's operands; in a bound, a typedef's, a
@@ -1357,6 +1357,16 @@ static void check_test_driver_semantic_recovery(CheckTest* test, const char* cla
         "int f(int); int a[f(1, 2)];\n",
         "int f(int, int); int a[f(1)];\n",
         "int f(void);\nint a[f(5)];\n",
+        // A diagnosed call-arity failure in an array bound leaves its declaration invalid but bound, retains its tag
+        // and any following declarator, and preserves the later diagnostic. A well-formed bound still forms an array.
+        "int k(int);\nstruct S { int m; } s[sizeof(k())];\nint later = unavailable_name;\n",
+        "int k(int);\nunion U { int m; } s[sizeof(k(1, 2))], good = { 1 };\n"
+        "union U valid = { 2 };\nint f(void) { return s[0].m + good.m + valid.m; }\nint later = unavailable_name;\n",
+        "int k(int);\nint f(void) { enum E { member = 3 } e[sizeof(k())];\n"
+        "enum E valid = member;\nreturn valid + e[0] + unavailable_name; }\n",
+        "int k(int);\nstruct M;\nstruct M s[sizeof(k())];\nint later = unavailable_name;\n",
+        "int k(int);\nstruct S { int m; } s[sizeof(k(1))], good = { 1 };\n"
+        "struct S valid = { 2 };\nint f(void) { return s[0].m + good.m + valid.m; }\nint later = unavailable_name;\n",
         "int f(void);\nint x __attribute__((aligned(f(5, 6))));\n",
         // The forward declaration's note at the diagnosed type's own declaration, which an inner definition shadows, and a
         // sizeof's operand's typedef spelling, as clang's (review on #1900).
