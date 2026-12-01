@@ -12122,9 +12122,8 @@ arguments against the function. The checker now gives these as clang does.
     - a call's or a function declarator's parentheses, or nested
       grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;
-    - a builtin's or a library function's name that no declaration hides,
-      which clang refuses uncalled or declares with its own diagnostic:
-      `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
+    - a library function that needs an implicit declaration, such as
+      `mode(sizeof printf)`, or a builtin outside the operand reader's catalog;
     - a correction to a library builtin that needs a declaration, or a
       misspelled type name that prevents the expression from being parsed.
     - a later argument of the declaration's attributes after one it gave up
@@ -12146,6 +12145,12 @@ arguments against the function. The checker now gives these as clang does.
     The name's diagnostic uses its lexed start. An adjacent line splice
     begins the token at the backslash. Whitespace after a splice leaves
     the caret on the identifier's physical line.
+
+    An unbound compiler builtin consumed as a value in a bounded operand
+    gives "builtin functions must be directly called". Parentheses around
+    a callee still allow a call. A cast or type query drops the rejected
+    direct operand's attribute, while a recovered subexpression can leave
+    the handler available.
 
     An unevaluated operand that contains a name diagnosed by this scan
     has no side-effect warning. Other valid operands retain that warning.
