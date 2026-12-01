@@ -964,12 +964,12 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "the address of a parenthesized comma's value (clang's error)",
         .source = "long g;\nlong run(long x)\n{\n    long* q = &((void)0, g);\n    return x + *q;\n}\n",
-        .reason = "the address of something that isn't an object",
+        .reason = "a comma's value, which is no object",
     },
     {
         .name = "a parenthesized comma's value assigned (clang's error)",
         .source = "long g;\nlong run(long x)\n{\n    ((void)0, g) = x;\n    return g;\n}\n",
-        .reason = "an assignment to something that isn't an object",
+        .reason = "a comma's value, which is no object",
     },
     {
         .name = "a member of a parenthesized comma's record (an rvalue to clang)",

@@ -3176,43 +3176,34 @@ typedef enum TapeExprState
 } TapeExprState;
 
 // A parenthesis with a comma operator at its level closes (#3820). Its value, the comma's right operand, is no object:
-// clang's "cannot take the address of an rvalue" and "expression is not assignable", of `&(f(), x)` and of
-// `((void)0, s).field = 1`. A scalar object is read into a register, as its use would; a record (whose member stays an
-// object to the path) or a vector leaves, wider than clang. Then the parenthesis's marks, as tape_expr_close_paren's
-// with a comma.
-static __attribute__((noinline, cold)) void tape_cc_comma_close(TapeCC* cc)
+// clang's "cannot take the address of an rvalue" and "expression is not assignable", of `&(f(), x)`, `(f(), x) = 1`,
+// `++(f(), x)` and `((void)0, s).field = 1`. The value stays as it is (a read of it makes the same code); the operator
+// below the parenthesis (a prefix &, ++ or --) and the token after it (an assignment, a postfix ++ or --) are looked at,
+// and a record leaves, wider than clang. Then the parenthesis's marks, as tape_expr_close_paren's with a comma.
+static __attribute__((noinline, cold)) void tape_cc_comma_close(TapeCC* cc, uint32_t after)
 {
-    TapeValue* const v = cc->vtop;
+    const TapeValue* const v = cc->vtop;
     const uint32_t last = cc->last;
     const uint32_t flags = cc->otop->flags;
-    if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0)
+    cc->otop -= 1;
+    const TapeOp* const below = cc->otop;
+    const bool prefix = below->kind == TAPE_OP_UNARY && (below->token == TAPE_AMP || below->token == TAPE_INC || below->token == TAPE_DEC);
+    const bool assigned = (after >= TAPE_ASSIGN && after <= TAPE_PIPE_ASSIGN) || after == TAPE_INC || after == TAPE_DEC;
+    if (prefix || assigned)
     {
-        const uint32_t cls = tape_cc_decay(cc, v);
-        if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) == 0)
-        {
-            // (An array or a function decayed to its address.)
-        }
-        else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP & ~BUSTER_TAPE_CLASSES_WIDE128))
-        {
-            tape_cc_to_reg(cc, v, cls);
-        }
-        else if (tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT))
-        {
-            tape_cc_to_xmm(cc, v, cls);
-        }
-        else if (cls != TAPE_CLASS_F80)
-        {
-            // (A long double's value is an object on the path, as every operator reads it: it stays one, narrower.)
-            tape_cc_bail(cc, "a comma's value that is a record or another object the path keeps in memory");
-        }
+        tape_cc_bail(cc, "the address, an assignment, ++ or -- of a comma's value, which is no object");
+    }
+    else if (((BUSTER_TAPE_KINDS_MEMORY >> v->kind) & 1u) != 0 && tape_cc_class(cc, v->type) == TAPE_CLASS_RECORD)
+    {
+        tape_cc_bail(cc, "a comma's value that is a record, whose member stays an object on the path");
     }
     const uint32_t equality = ((last >> 10) | (last >> 11)) & 1u & ~(flags >> 1);
     cc->last = (last & BUSTER_TAPE_LAST_THROUGH_PARENS & ~BUSTER_TAPE_LAST_SIGN_BITS) | (equality * BUSTER_TAPE_LAST_PAREN_EQ);
-    cc->otop -= 1;
 }
 
-// `)`: a parenthesis or a call closes (the token is the caller's to take), or the expression ends before it.
-static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren(TapeCC* cc)
+// `)`: a parenthesis or a call closes (the token is the caller's to take), or the expression ends before it. `after`
+// is the token's kind after it.
+static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren(TapeCC* cc, uint32_t after)
 {
     while (cc->otop->prec != 0)
     {
@@ -3251,7 +3242,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
     }
     else if (__builtin_expect(kind == TAPE_OP_PAREN_COMMA, 0))
     {
-        tape_cc_comma_close(cc);
+        tape_cc_comma_close(cc, after);
         state = TAPE_EXPR_OPERATOR;
     }
     return state;
@@ -4593,7 +4584,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
-                    state = tape_expr_close_paren(cc);
+                    state = tape_expr_close_paren(cc, kinds[pos + 2u]);
                     pos += 1u + (state != TAPE_EXPR_END);
                     if (state == TAPE_EXPR_OPERATOR)
                     {
@@ -4720,7 +4711,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operator_labels[operator_nexts[kinds[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
-                    state = tape_expr_close_paren(cc);
+                    state = tape_expr_close_paren(cc, kinds[pos + 2u]);
                     pos += 1u + (state != TAPE_EXPR_END);
                     if (state == TAPE_EXPR_OPERATOR)
                     {
@@ -4863,7 +4854,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operator_rparen:
                 {
                     const void* const next = operator_labels[operator_nexts[kinds[pos + 1u]]];
-                    state = tape_expr_close_paren(cc);
+                    state = tape_expr_close_paren(cc, kinds[pos + 1u]);
                     pos += state != TAPE_EXPR_END;
                     if (state == TAPE_EXPR_OPERATOR)
                     {
