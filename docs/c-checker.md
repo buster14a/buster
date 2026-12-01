@@ -12477,7 +12477,9 @@ arguments against the function. The checker now gives these as clang does.
     the constant reader reads (a file-scope initializer's) gives none. A
     `typeof`'s or `sizeof`'s type name that starts with a GNU attribute is
     read as one (`check_constant_type_start`), with its attributes' type
-    warnings ("'aligned' attribute ignored when parsing type"). As everywhere, a
+    warnings ("'aligned' attribute ignored when parsing type"). In raw
+    attribute expressions, the cast operator forms its target type after
+    resolving the operand. Type queries form their types directly. As everywhere, a
     declaration's first error ends the unit: a shared specifiers'
     `objc_ownership` with a count's error warns and errs for the first
     declarator alone, and a TCB function's call clang declares implicitly

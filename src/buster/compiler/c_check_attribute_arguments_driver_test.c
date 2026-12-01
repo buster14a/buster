@@ -1860,6 +1860,19 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "struct S; int v [[__gnu__::__aligned__(__alignof(struct S))]];\n",
         "struct S; int v[_Alignof(struct S)];\n",
         "struct S; int v[__alignof__(struct S)];\n",
+        // A raw cast's target handler runs only after its operand resolves. Type queries form their types directly.
+        "[[gnu::aligned((int [[clang::address_space(-1)]])missing)]] int v;\n",
+        "int v __attribute__((aligned((int [[clang::address_space(-1)]])missing)));\n",
+        "[[gnu::aligned((int [[clang::address_space(-1)]])(3 + missing))]] int v;\n",
+        "[[gnu::aligned((int [[clang::address_space(-1)]])(int)missing)]] int v;\n",
+        "[[gnu::aligned((int [[clang::address_space(-1)]])(int)4)]] int v;\n",
+        "[[gnu::aligned(sizeof(int [[clang::address_space(-1)]]))]] int v;\n",
+        "[[gnu::aligned((int)(long)4)]] int v; _Static_assert(__alignof__(v) == 4, \"cast value\");\n",
+        "[[gnu::aligned(sizeof((int)1))]] int v; _Static_assert(__alignof__(v) == sizeof(int), \"cast query\");\n",
+        "[[gnu::aligned(sizeof(int (*)(int)))]] int v;\n",
+        "[[gnu::aligned((typeof((long)4))4)]] int v;\n",
+        "[[gnu::aligned(__builtin_bit_cast(unsigned int, (int)4))]] int v;\n",
+        "[[gnu::aligned(sizeof((int (*)[2])0))]] int v;\n",
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
