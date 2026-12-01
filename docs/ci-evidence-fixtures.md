@@ -2,11 +2,12 @@
 
 `tests/ci/nightly.sh`, `tests/ci/caches.sh` and
 `tests/ci/build-benchmarks.sh` remain the public commands used by `9700x.yml`.
-Their existing suite bodies are retained byte-for-byte in the sibling
-`*-fixtures.sh` files. The entry points use `evidence-fixtures.sh` for selection
-and start/completion logging. The elapsed time includes the child script's
-EXIT cleanup. Failures retain their original exit status and stop the workflow
-step before admission; neither cleanup nor coverage assertions are removed.
+Their suite bodies are the sibling `*-fixtures.sh` files. The entry points use
+`evidence-fixtures.sh` for selection and start/completion logging, and print the
+runner's CPU model and count first, so that a suite's time compares between runs
+on the same model. The elapsed time includes the child script's EXIT cleanup.
+Failures retain their original exit status and stop the workflow step before
+admission; neither cleanup nor coverage assertions are removed.
 
 ## Selection boundary
 
@@ -41,6 +42,38 @@ This selects **infrastructure regression fixtures only**. The actual
 Hosted compiler correctness, sanitizer scope, hardware admission, required
 aggregate checks, host locks and nightly windows are unchanged. No main-push
 path filter or prior-run success cache is introduced.
+
+## Nightly fixture time
+
+The nightly suite took 382 s in hosted run
+[46634067505](https://github.com/buster14a/buster/actions/runs/46634067505/job/142595839972)
+and 402 s on a 4-CPU cloud machine, almost all of it one CPU's (#3873). A
+timestamped trace of its top-level lines and a timing stand-in for `cc` put 357 s
+of that machine's 405 s in compiling `tools/ci/nightly.c` at `-O2`, once in each
+of its 126 calls of `tools/ci/nightly.sh`. Now the first call builds the tool
+with the script's own command, as every job does, and the later calls copy that
+build (`NIGHTLY_TEST_TOOL`), as `tests/ci/nightly-observe.sh`'s cases already
+reused one (`NIGHTLY_OBSERVE_TEST_TOOL`). A broken compile line still fails the
+suite at its first call.
+
+The build with ASan and UBSan and its self-test, 8 s of one CPU, run in the
+background beside the glue's cases. The suite waits for them, shows their output
+and fails on their status before the planner's cases use that build; an early
+failure waits for them before removing their directory. The observer's
+`api-failure` case logs the collector's one-second pause before a failed read's
+second try through a `sleep` on its PATH, instead of waiting it, and checks
+that each failed first try pauses and that a successful collection doesn't.
+The production pause is unchanged.
+
+On that machine `bash tests/ci/nightly.sh --all` went from 419 s (nightly 402 s,
+observer 16 s) to 55 s (40 s and 14 s). On a hosted AMD EPYC 9V45 runner the
+fixtures took 33 s and 10 s, where main's latest 15 runs took 232-382 s and
+12-16 s. What remains is real work: the `-O2` build and its checks (6 s), the
+evidence cases with the first call's build (8 s), the host identity step's runs
+(12 s: each hashes the runner's real toolchain files), the coordinator's 39
+calls (13 s) and the observer's 22 calls (11 s). The measurements and the
+profiling harness are in buster-performance's
+[`docs/measurements/ci-nightly-fixtures-3873-2026-12-01`](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/ci-nightly-fixtures-3873-2026-12-01).
 
 ## Download regression
 

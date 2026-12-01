@@ -5,26 +5,39 @@
 # ASan/UBSan, and tools/ci/nightly.sh's glue against a fake `gh` and a local Git history with merges.
 set -euo pipefail
 shopt -s inherit_errexit
+# The first call of tools/ci/nightly.sh must build its tool itself (the evidence section below).
+unset NIGHTLY_TEST_TOOL
 root=$(pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o "$work/nightly"
-"$work/nightly" --self-test
-cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/nightly.c -o "$work/nightly-sanitize"
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$work/nightly-sanitize" --self-test
-bash -n tools/ci/nightly.sh
+# The sanitized build's checks run in the background (below): an early exit waits for them before removing their files.
+trap 'wait || true; rm -rf "$work"' EXIT
 
 fail() { printf 'tests/ci/nightly.sh: %s\n' "$1" >&2; exit 1; }
 expect_line() { grep -Fx -- "$2" "$1" > /dev/null || { cat "$1" >&2; fail "$3"; }; }
 expect_match() { grep -E -- "$2" "$1" > /dev/null || { cat "$1" >&2; fail "$3"; }; }
 expect_no_match() { if grep -E -- "$2" "$1" > /dev/null; then cat "$1" >&2; fail "$3"; fi; }
 
-for binary in "$work/nightly" "$work/nightly-sanitize"; do
-    "$binary" worker-window < tools/ci/nightly.c > "$work/worker-current.tsv"
-    expect_line "$work/worker-current.tsv" $'worker-window\t2\t8' 'the source reader recognizes the actual current worker'
-    printf 'unknown historical source\n' | "$binary" worker-window > "$work/worker-unknown.tsv"
-    expect_line "$work/worker-unknown.tsv" $'worker-window\t-\t-' 'unrecognized historical source stays unknown'
-done
+# A build's own checks: nightly.c's self-test and its reader of the workers' window declarations.
+tool_checks()
+{
+    local binary=$1
+    "$binary" --self-test
+    "$binary" worker-window < tools/ci/nightly.c > "$binary-worker-current.tsv"
+    expect_line "$binary-worker-current.tsv" $'worker-window\t2\t8' 'the source reader recognizes the actual current worker'
+    printf 'unknown historical source\n' | "$binary" worker-window > "$binary-worker-unknown.tsv"
+    expect_line "$binary-worker-unknown.tsv" $'worker-window\t-\t-' 'unrecognized historical source stays unknown'
+}
+# The build with ASan and UBSan and its checks take 8 s of one CPU. They run beside the tests of the glue below, on
+# another of a hosted runner's four (#3873); the suite shows their output and requires them to have passed before it
+# uses that build again, for the planner's pending dispatches.
+(
+    cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/nightly.c -o "$work/nightly-sanitize"
+    ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 tool_checks "$work/nightly-sanitize"
+) > "$work/sanitized.log" 2>&1 &
+sanitized=$!
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o "$work/nightly"
+tool_checks "$work/nightly"
+bash -n tools/ci/nightly.sh
 
 # The fake `gh`: each endpoint answers from $FIXTURES, or with nothing found; every call is logged.
 mkdir "$work/bin" "$work/fixtures"
@@ -233,7 +246,8 @@ export GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" GITHUB_R
 run_evidence()
 {
     : > "$GITHUB_OUTPUT"
-    (cd "$1" && bash "$root/tools/ci/nightly.sh" evidence "$work/evidence-$RANDOM") > "$work/evidence.log" || return $?
+    evidence_work="$work/evidence-$RANDOM"
+    (cd "$1" && bash "$root/tools/ci/nightly.sh" evidence "$evidence_work") > "$work/evidence.log" || return $?
     # Main's hosted rows are never reused, independently of hardware admission and nightly mode. In the nightly mode a
     # push runs the plain rows, its sanitizer rows and fuzzing the nightly snapshot's (#2057); before it, every row.
     if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
@@ -258,6 +272,12 @@ for draft in true false ''; do
     expect_line "$GITHUB_OUTPUT" 'hardware_reason=pull-request' 'and says why'
     expect_line "$GITHUB_OUTPUT" 'native=-' 'a pull request runs no native correctness'
     expect_line "$GITHUB_OUTPUT" 'measurement=-' 'and no measurements'
+    # The first call built the tool with nightly.sh's own command, as every job does. The 125 later calls copy that
+    # build (NIGHTLY_TEST_TOOL): compiling nightly.c in each took 357 of this suite's 405 s (#3873).
+    if [ -z "${NIGHTLY_TEST_TOOL:-}" ]; then
+        cp "$evidence_work/nightly" "$work/nightly-glue"
+        export NIGHTLY_TEST_TOOL="$work/nightly-glue"
+    fi
 done
 expect_no_match "$fixtures/calls.log" 'commits/|actions/' 'a pull request reads no API'
 # A merge-queue candidate (#1430), documentation alone or not: the full hosted scope, its own, and no hardware, whose
@@ -1301,6 +1321,10 @@ plan_pending()
         --facts "$facts" --now "$pending_now" --main "$head" --mode run --coordinator 9740 \
         --pending "$pending" --report "$work/pending-report.md" "$@"
 }
+sanitized_status=0
+wait "$sanitized" || sanitized_status=$?
+cat "$work/sanitized.log"
+[ "$sanitized_status" -eq 0 ] || fail "the ASan and UBSan build of nightly.c or its checks failed (status $sanitized_status)"
 for binary in "$work/nightly" "$work/nightly-sanitize"; do
     cat "$work/pending-visible.tsv" "$work/pending-unseen.tsv" > "$work/pending-input.tsv"
     ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 plan_pending "$binary" "$work/pending-facts.tsv" "$work/pending-input.tsv" > "$work/pending-plan.tsv"

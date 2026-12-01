@@ -950,7 +950,8 @@ the policy. In short:
   beside the rows, which don't wait for them, and the required aggregate
   requires them (#2658); `changes` runs
   `nightly --self-test`, which also fails if the build or the inventory ever
-  calls `git`.
+  calls `git`. Where the suite's time goes, and how its glue calls share one
+  build of the tool: [fixture latency](../ci-evidence-fixtures.md#nightly-fixture-time).
 
 ## Observe closed nightly calendar cycles
 
