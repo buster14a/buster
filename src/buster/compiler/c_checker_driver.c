@@ -583,6 +583,15 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             snprintf(text, capacity, "use of '%.*s' with tag type that does not match previous declaration", (int)intern_length(pp->table, (uint32_t)value),
                      intern_bytes(pp->table, (uint32_t)value));
             break;
+        case CHECK_ARGUMENT_EXPRESSION_ARRAY_INCOMPLETE:
+            snprintf(text, capacity, "array has incomplete element type %.*s", (int)literal.length, literal.pointer);
+            break;
+        case CHECK_ARGUMENT_EXPRESSION_ARRAY_NEGATIVE:
+            snprintf(text, capacity, "array size is negative");
+            break;
+        case CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER:
+            snprintf(text, capacity, "size of array has non-integer type %.*s", (int)literal.length, literal.pointer);
+            break;
         case CHECK_ARGUMENT_EXPRESSION_SIZEOF:
         {
             // The keyword as clang names it (#1447, the value its name: check_constant_failure_error): `alignof` for _Alignof
@@ -7439,6 +7448,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_MEMBER_BASE ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_SIZEOF ||
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_INCOMPLETE ||
+                                                (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_BINARY ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC ||
@@ -7495,6 +7506,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             check_driver_attribute_argument(parser, pp, report->attribute, report->detail, report->value, literal, &library_named, text, sizeof(text));
                             const bool tag_query = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF &&
                                                    located + 1 < report->subject && report->subject <= count;
+                            const bool array_bound = (argument_error == CHECK_ARGUMENT_EXPRESSION_ARRAY_NEGATIVE || argument_error == CHECK_ARGUMENT_EXPRESSION_ARRAY_NON_INTEGER) &&
+                                                     located < report->subject && report->subject <= count;
                             if (report->message == CHECK_INPUT_CONSTANT_EXPRESSION && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF &&
                                 report->subject > located && report->subject <= count)
                             {
@@ -7503,6 +7516,10 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             else if (tag_query)
                             {
                                 pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, located + 1), parse_source_index(&parser->tokens, report->subject - 1));
+                            }
+                            else if (array_bound)
+                            {
+                                pp_diagnostic_range_tokens(pp, source, parse_source_index(&parser->tokens, report->subject - 1));
                             }
                             const bool tag_kind = argument_error == CHECK_ARGUMENT_EXPRESSION_TAG_KIND;
                             if (tag_kind)
@@ -7572,9 +7589,10 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             }
                             else
                             {
-                                // Keep the macro argument note for the whole query. The attached declaration and subsequent diagnostics have their own locations.
+                                // Keep the macro argument note for a query or a bound with a highlighted range.
+                                // The attached declaration and subsequent diagnostics have their own locations.
                                 const bool spans = pp->diagnostic_spans;
-                                pp->diagnostic_spans |= tag_query;
+                                pp->diagnostic_spans |= tag_query || array_bound;
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, matched ? 1u : 0u, "%s", text);
                                 pp->diagnostic_spans = spans;
                             }

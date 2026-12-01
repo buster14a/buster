@@ -12150,9 +12150,12 @@ arguments against the function. The checker now gives these as clang does.
     A named tag in a bounded type operand uses its ordinary tag identity, so
     `mode(sizeof(struct S *) + y)` introduces `S` if needed and finds `y`
     in the surrounding expression's scope. A bare incomplete tag query or a
-    different tag kind gives its error before lookup of later names. Array
-    declarators in these operands prove the lookup shape. Their full semantic
-    diagnostics still need declarator evaluation.
+    different tag kind gives its error before lookup of later names. A
+    `sizeof` or `alignof` query of a named tag array evaluates its flat
+    bounds and diagnoses incomplete elements, negative bounds and
+    non-integer bounds inside out. An unresolved bound still takes its
+    name diagnostic first. Cast arrays, richer bound syntax and the full
+    array-size and extension checks remain separate.
 
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
