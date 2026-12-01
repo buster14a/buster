@@ -12136,11 +12136,16 @@ arguments against the function. The checker now gives these as clang does.
       A grouped pointer followed by flat array bounds can prove a type
       name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a nested C23 list that needs its own full type-attribute or argument
-      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`.
+      evaluation, such as `mode((int [[clang::address_space(1)]])y)`, or
+      a cast operand whose own diagnostics need full expression checking.
 
     Supported declaration-attribute lists within an operand's type specifiers
     use the usual type-placement diagnostic before parsing the outer operand.
     A C23 list's extension warning precedes those type-placement diagnostics.
+    An unknown C23 attribute, including `gnu::address_space`, skips its
+    balanced arguments. Its warning completes with the type query or after
+    the cast's simple operand resolves. A rejected cast operand suppresses
+    that warning.
 
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
