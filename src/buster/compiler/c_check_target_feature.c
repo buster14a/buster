@@ -799,18 +799,21 @@ struct CheckTargetFeatureEmission
     // EnsureInsertPoint leaves the result's, or none). check_target_feature_emission_prepare computes the body's
     // regions innermost first, so the analysis never descends into a statement expression's own walk.
     uint8_t* regions;
-    // The parse tree's subtree answers, computed once per program (check_target_feature_columns): per token, its
-    // subtree's first token (the extent's low end) and last token (the high end), the subtree bits below, and the
-    // smallest switch token owning a case label inside the subtree, BUSTER_CHECK_NONE for none; and its first child
-    // and next sibling, which check_target_feature_arms reads. The C driver's parse is tree_only and the reader's own
-    // columns are its scratch's, so the check derives the three columns it keeps from the parents.
+    // The parse tree's subtree answers (check_target_feature_columns_fill), each top-level declaration's once, the
+    // first time a walk reaches its tokens: per token, its subtree's first token (the extent's low end) and last token
+    // (the high end), the subtree bits below, and the smallest switch token owning a case label inside the subtree,
+    // BUSTER_CHECK_NONE for none; and its first child and next sibling, which check_target_feature_arms reads. The C
+    // driver's parse is tree_only and the reader's own columns are its scratch's, so the check derives the three
+    // columns it keeps from the parents. Each is a column of the unit's tokens, but only the filled declarations'
+    // pages are written.
     uint32_t* extent_first;
     uint32_t* ends;
     uint32_t* first_child;
     uint32_t* next_child;
     uint8_t* subtree_bits;
     uint32_t* min_case_owner;
-    // A prefix count of the unit's labels (check_target_feature_label_between's ranges are arbitrary, not subtrees).
+    // A prefix count of the labels of each filled declaration, from its first token (check_target_feature_label_between's
+    // ranges are arbitrary, not subtrees, but always inside one declaration).
     uint32_t* label_prefix;
     // A statement head's first control, in its body's numbering, or BUSTER_CHECK_NONE until found. A source head
     // belongs to one body, including its appended regions. Several labels can share its ancestor chain; cache the
@@ -828,6 +831,18 @@ struct CheckTargetFeatureEmission
     uint32_t* type_names;
     // The unit's options, for the library builtins' gate (check_target_feature_library_noreturn).
     const PPOptions* options;
+    // The filled declarations' postorder and their tokens' positions in it (parse_tree_columns_range's), columns of
+    // the unit's tokens as the answers are.
+    uint32_t* postorder;
+    uint32_t* positions;
+    // A bit per top-level root whose declaration is filled, and whether the whole unit is (a run that isn't closed under
+    // its parents fills it all).
+    uint64_t* filled;
+    bool whole;
+    // The switches' default labels, each its switch's token and its own, which a fill writes into `defaults` for its
+    // declaration's switches.
+    uint32_t* fallbacks;
+    uint32_t fallback_count;
 };
 
 #define BUSTER_CHECK_TARGET_FEATURE_DEAD 1u
@@ -1131,11 +1146,127 @@ static bool check_target_feature_file_scope(const Parser* parser, uint32_t token
     return parent < count && parser->tree.parents[parent] == BUSTER_PARSE_ROOT;
 }
 
-// The answers `check_target_feature_columns` computes once for the program, where the check's repeated parent walks
-// and token scans were quadratic in a deeply nested function (#891): each token's subtree's first token, the subtree
-// bits (a label inside; a `do`), each subtree's smallest case owner, the labels' prefix count, and each expression's
-// label answer. Regions' statement expressions nest only inward, so a region's answer's parts precede it in the
-// postorder; an expression's operands precede it in the graph. Returns false without room.
+// The first token of the top-level declaration that holds `token`: the one after the previous root (a token whose
+// parent is the parse tree's root), which ends the declaration before it, or 0. 16 parents at a time, back from
+// `token`.
+static uint32_t check_target_feature_run_start(const uint32_t* parents, uint32_t token)
+{
+    uint32_t start = 0;
+    uint32_t at = token;
+    bool found = false;
+    while (!found && at > 0)
+    {
+        const uint32_t width = at < 16 ? at : 16;
+        const uint32_t from = at - width;
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, width);
+        const __mmask16 roots = _mm512_mask_cmpeq_epi32_mask(live, _mm512_maskz_loadu_epi32(live, parents + from), _mm512_set1_epi32(-1));
+        found = roots != 0;
+        start = found ? from + 32 - (uint32_t)__builtin_clz((uint32_t)roots) : start;
+        at = from;
+    }
+    return start;
+}
+
+// Whether every parent of tokens [`low`, `high`] is one of them or the root: the run is a forest of its own.
+static bool check_target_feature_run_own(const uint32_t* parents, uint32_t low, uint32_t high)
+{
+    const __m512i none = _mm512_set1_epi32(-1);
+    bool own = true;
+    for (uint32_t t = low; own && t <= high; t += 16)
+    {
+        const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffffu, high - t + 1 < 16 ? high - t + 1 : 16);
+        const __m512i parent = _mm512_maskz_loadu_epi32(lanes, parents + t);
+        const __mmask16 inside = _mm512_mask_cmpge_epu32_mask(lanes, parent, _mm512_set1_epi32((int32_t)low)) &
+                                 _mm512_mask_cmple_epu32_mask(lanes, parent, _mm512_set1_epi32((int32_t)high));
+        own = (__mmask16)(inside | _mm512_mask_cmpeq_epi32_mask(lanes, parent, none)) == lanes;
+    }
+    return own;
+}
+
+// Fills the subtree answers of the top-level declaration whose tokens hold `token`, once (CheckTargetFeatureEmission's
+// columns). The parse tree's roots are the declarations' last tokens (a declaration's `;`, a function's `}`): each
+// declaration's tokens are a run from the one after the previous root to its own, closed under parents. A walk reads
+// the answers of its body's tokens alone (its statements, labels, cases and statement expressions), so the check
+// fills the runs of the bodies it walks rather than the unit's: RAD's raddbg_main.c walks 324 bodies of its 6.3 million
+// tokens (#3880), where the unit's ten columns took a tenth of its Tier 0 compile. A run whose parents leave it, or
+// that the token after its root belongs to, fills the whole unit instead. Returns false where `token` has no root.
+static bool check_target_feature_columns_fill(const CheckProgram* program, CheckTargetFeatureEmission* emission, uint32_t token)
+{
+    const Parser* parser = program->parser;
+    const CheckInput* input = program->input;
+    const uint32_t* parents = parser->tree.parents;
+    const uint32_t count = parser->tokens.count;
+    uint32_t root = token < count ? token : BUSTER_CHECK_NONE;
+    uint32_t steps = 0;
+    while (root < count && parents[root] < count && steps < count)
+    {
+        root = parents[root];
+        steps += 1;
+    }
+    const bool valid = emission->whole || (root < count && parents[root] == BUSTER_PARSE_ROOT);
+    if (valid && !emission->whole && ((emission->filled[root / 64] >> (root % 64)) & 1) == 0)
+    {
+        uint32_t low = check_target_feature_run_start(parents, token);
+        uint32_t high = root;
+        uint32_t after = root + 1;
+        steps = 0;
+        while (after < count && after != root && steps < count)
+        {
+            after = parents[after];
+            steps += 1;
+        }
+        const bool closed = after != root && check_target_feature_run_own(parents, low, high);
+        low = closed ? low : 0;
+        high = closed ? high : count - 1;
+        emission->whole = !closed;
+        emission->filled[root / 64] |= 1ull << (root % 64);
+        parse_tree_columns_range(parents, low, high + 1, emission->postorder, emission->positions, emission->ends, emission->first_child,
+                                 emission->next_child, NULL);
+        // The postorder computes the subtree answers bottom up: a token's children all precede it.
+        for (uint32_t p = low; p <= high; p += 1)
+        {
+            const uint32_t at = emission->postorder[p];
+            const uint8_t role = parser->tree.roles[at];
+            uint32_t first = at;
+            uint8_t bits = role == PARSE_ROLE_LABEL ? BUSTER_CHECK_TARGET_FEATURE_LABEL : role == PARSE_ROLE_DO ? BUSTER_CHECK_TARGET_FEATURE_DO : 0;
+            uint32_t owner = role == PARSE_ROLE_CLOSE_CASE ? check_sparse_get(input->control_owners, at) : BUSTER_CHECK_NONE;
+            for (uint32_t child = emission->first_child[at]; child != BUSTER_CHECK_NONE; child = emission->next_child[child])
+            {
+                first = emission->extent_first[child] < first ? emission->extent_first[child] : first;
+                bits |= emission->subtree_bits[child];
+                owner = emission->min_case_owner[child] < owner ? emission->min_case_owner[child] : owner;
+            }
+            emission->extent_first[at] = first;
+            emission->subtree_bits[at] = bits;
+            emission->min_case_owner[at] = owner;
+        }
+        uint32_t labels = 0;
+        for (uint32_t t = low; t <= high; t += 1)
+        {
+            labels += parser->tree.roles[t] == PARSE_ROLE_LABEL;
+            emission->label_prefix[t] = labels;
+        }
+        const uint64_t bytes = ((uint64_t)high - low + 1) * sizeof(uint32_t);
+        memset(emission->starts + low, 0xff, bytes);
+        memset(emission->defaults + low, 0xff, bytes);
+        for (uint32_t i = 0; i < emission->fallback_count; i += 1)
+        {
+            const uint32_t owner = emission->fallbacks[2 * i];
+            if (low <= owner && owner <= high)
+            {
+                emission->defaults[owner] = emission->fallbacks[2 * i + 1];
+            }
+        }
+    }
+    return valid;
+}
+
+// The answers the check computes for the program, where its repeated parent walks and token scans were quadratic in a
+// deeply nested function (#891): the subtree columns, which check_target_feature_columns_fill writes for each
+// declaration a walk reaches, each token's subtree's first token, the subtree bits (a label inside; a `do`), each
+// subtree's smallest case owner and the labels' prefix count; and, once for the unit, each expression's label answer.
+// Regions' statement expressions nest only inward, so a region's answer's parts precede it in the postorder; an
+// expression's operands precede it in the graph. Returns false without room.
 static bool check_target_feature_columns(CheckProgram* program, CheckTargetFeatureEmission* emission, Arena* scratch)
 {
     const Parser* parser = program->parser;
@@ -1144,7 +1275,13 @@ static bool check_target_feature_columns(CheckProgram* program, CheckTargetFeatu
     bool valid = true;
     if (emission->extent_first == NULL)
     {
+        // The unit's columns, of which a fill writes its declarations' pages alone.
         const uint64_t slots = (uint64_t)count + 1;
+        uint32_t fallbacks = 0;
+        for (uint32_t i = 0; i < program->case_count; i += 1)
+        {
+            fallbacks += program->cases[i].fallback && program->cases[i].owner < count;
+        }
         emission->extent_first = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
         emission->ends = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
         emission->first_child = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
@@ -1154,70 +1291,43 @@ static bool check_target_feature_columns(CheckProgram* program, CheckTargetFeatu
         emission->label_prefix = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
         emission->starts = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
         emission->defaults = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
+        emission->postorder = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
+        emission->positions = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
+        emission->filled = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, slots / 64 + 1);
+        emission->fallbacks = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, 2 * (uint64_t)fallbacks + 2);
         emission->type_names = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, BUSTER_CHECK_TARGET_FEATURE_TYPE_NAMES);
         emission->node_labeled = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, input->graph.count);
-        // The postorder and the positions column parse_tree_links writes are this fill's alone: the kept columns
-        // precede them in the scratch, so they go back to it after the fill.
-        const uint64_t mark = scratch->length;
-        uint32_t* postorder = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
-        uint32_t* positions = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
-        uint32_t* last_children = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, slots);
-        valid = emission->extent_first != NULL && emission->ends != NULL && emission->first_child != NULL &&
-                emission->next_child != NULL && emission->subtree_bits != NULL && emission->min_case_owner != NULL &&
-                emission->label_prefix != NULL && emission->starts != NULL && emission->defaults != NULL && emission->type_names != NULL && emission->node_labeled != NULL &&
-                postorder != NULL && positions != NULL && last_children != NULL;
+        valid = emission->extent_first != NULL && emission->ends != NULL && emission->first_child != NULL && emission->next_child != NULL &&
+                emission->subtree_bits != NULL && emission->min_case_owner != NULL && emission->label_prefix != NULL && emission->starts != NULL &&
+                emission->defaults != NULL && emission->postorder != NULL && emission->positions != NULL && emission->filled != NULL &&
+                emission->fallbacks != NULL && emission->type_names != NULL && emission->node_labeled != NULL;
         if (valid)
         {
-            // The tree's columns the tree_only parse did not keep (parse_postorder and parse_tree_links, the checker
-            // reader's own pair), which the subtree answers' bottom-up fill below consumes.
-            const uint32_t written = parse_postorder(parser->tree.parents, count, last_children, postorder);
-            parse_tree_links(parser->tree.parents, postorder, count, positions, emission->ends, emission->first_child,
-                             emission->next_child);
-            valid = written == count;
-        }
-        if (valid)
-        {
-            memset(emission->subtree_bits, 0, (uint64_t)count + 1);
-            memset(emission->min_case_owner, 0xff, ((uint64_t)count + 1) * sizeof(uint32_t));
-            memset(emission->starts, 0xff, slots * sizeof(uint32_t));
-            memset(emission->defaults, 0xff, slots * sizeof(uint32_t));
+            memset(emission->filled, 0, (slots / 64 + 1) * sizeof(uint64_t));
+            emission->whole = false;
+            emission->fallback_count = 0;
             for (uint32_t i = 0; i < program->case_count; i += 1)
             {
                 const CheckProgramCase* item = program->cases + i;
                 if (item->fallback && item->owner < count)
                 {
-                    emission->defaults[item->owner] = item->token;
+                    emission->fallbacks[2 * emission->fallback_count] = item->owner;
+                    emission->fallbacks[2 * emission->fallback_count + 1] = item->token;
+                    emission->fallback_count += 1;
                 }
             }
+            // The sentinel answers past the unit's last token.
+            emission->extent_first[count] = count;
+            emission->ends[count] = count;
+            emission->first_child[count] = BUSTER_CHECK_NONE;
+            emission->next_child[count] = BUSTER_CHECK_NONE;
+            emission->subtree_bits[count] = 0;
+            emission->min_case_owner[count] = BUSTER_CHECK_NONE;
+            emission->label_prefix[count] = 0;
+            emission->starts[count] = BUSTER_CHECK_NONE;
+            emission->defaults[count] = BUSTER_CHECK_NONE;
             memset(emission->type_names, 0xff, BUSTER_CHECK_TARGET_FEATURE_TYPE_NAMES * sizeof(uint32_t));
             memset(emission->node_labeled, 0, input->graph.count);
-            // The postorder computes the subtree answers bottom up: a token's children all precede it.
-            for (uint32_t p = 0; p < count; p += 1)
-            {
-                const uint32_t token = postorder[p];
-                const uint8_t role = parser->tree.roles[token];
-                uint32_t first = token;
-                uint8_t bits = role == PARSE_ROLE_LABEL ? BUSTER_CHECK_TARGET_FEATURE_LABEL :
-                               role == PARSE_ROLE_DO ? BUSTER_CHECK_TARGET_FEATURE_DO : 0;
-                uint32_t owner = role == PARSE_ROLE_CLOSE_CASE ? check_sparse_get(input->control_owners, token) : BUSTER_CHECK_NONE;
-                for (uint32_t child = emission->first_child[token]; child != BUSTER_CHECK_NONE; child = emission->next_child[child])
-                {
-                    first = emission->extent_first[child] < first ? emission->extent_first[child] : first;
-                    bits |= emission->subtree_bits[child];
-                    owner = emission->min_case_owner[child] < owner ? emission->min_case_owner[child] : owner;
-                }
-                emission->extent_first[token] = first;
-                emission->subtree_bits[token] = bits;
-                emission->min_case_owner[token] = owner;
-            }
-            emission->extent_first[count] = count;
-            uint32_t labels = 0;
-            for (uint32_t token = 0; token < count; token += 1)
-            {
-                labels += parser->tree.roles[token] == PARSE_ROLE_LABEL;
-                emission->label_prefix[token] = labels;
-            }
-            emission->label_prefix[count] = labels;
             // The library builtins' named typedefs (Sema::LookupNecessaryTypesForBuiltin): the first file-scope
             // `jmp_buf` or `sigjmp_buf` typedef declaration, which the noreturn gate compares with the function's
             // declaration. A block-scope one is a different type name and builds no builtin (Longjmp's
@@ -1234,16 +1344,17 @@ static bool check_target_feature_columns(CheckProgram* program, CheckTargetFeatu
                 }
             }
             // Each expression's label answer: an operand precedes its node, so a node's is its operands' answers' or,
-            // for a statement expression, whether its block's subtree is enterable.
-            for (uint32_t node = 0; node < input->graph.count; node += 1)
+            // for a statement expression, whether its block's subtree is enterable, from its declaration's answers.
+            for (uint32_t node = 0; valid && node < input->graph.count; node += 1)
             {
                 const CheckOp op = input->graph.ops[node];
                 bool labeled = false;
                 if (op == CHECK_OP_STATEMENT_VALUE && input->graph.tokens[node] < input->token_count)
                 {
                     const uint32_t region = input->expression_regions[input->graph.tokens[node]];
-                    labeled = region != 0 && region <= input->region_count &&
-                              check_target_feature_enterable(emission, program, input->regions[region - 1].block);
+                    const bool held = region != 0 && region <= input->region_count;
+                    valid = !held || check_target_feature_columns_fill(program, emission, input->regions[region - 1].block);
+                    labeled = held && valid && check_target_feature_enterable(emission, program, input->regions[region - 1].block);
                 }
                 else
                 {
@@ -1261,8 +1372,6 @@ static bool check_target_feature_columns(CheckProgram* program, CheckTargetFeatu
                 emission->node_labeled[node] = labeled;
             }
         }
-        // The fill's own columns go back; the kept ones were pushed before them.
-        arena_pop_to(scratch, mark);
     }
     return valid;
 }
@@ -1462,7 +1571,8 @@ static bool check_target_feature_emission_prepare(CheckX86DiagnosticWalk* walk, 
     const uint32_t count = body->count;
     emission->first = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
     emission->next = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
-    bool valid = emission->first != 0 && emission->next != 0;
+    // The body's declaration's subtree answers, which its walk reads.
+    bool valid = emission->first != 0 && emission->next != 0 && check_target_feature_columns_fill(program, emission, body->opening);
     if (valid)
     {
         memset(emission->first, 0xff, (uint64_t)count * sizeof(uint32_t));
