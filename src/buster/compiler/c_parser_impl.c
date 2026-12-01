@@ -5764,6 +5764,8 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .place = parser->error_place,
             .error = true,
             .note = parser->error_note,
+            .fixit_gnu_attribute_closer = call != NULL && call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
+                                          parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS,
             .resumed = parser->error_resumed,
             .resume_delete = parser->error_resume_delete,
             .resume_end = parser->error_resume_end,

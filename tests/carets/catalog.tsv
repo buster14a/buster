@@ -62,6 +62,8 @@ fixits-multiline-lines-2	fixits-multiline.c	-	-fsyntax-only -Wparentheses-equali
 fixits-columns	fixits-columns.c	-	-fsyntax-only	tab and Unicode source columns align fix-it text
 fixits-columns-no-numbers	fixits-columns.c	-	-fsyntax-only -fno-diagnostics-show-line-numbers	fix-it text without line-number gutters
 fixits-macros	fixits-macros.c	-	-fsyntax-only	caller spellings and complete macro boundaries are editable
+fixits-gnu-attribute-list	fixits-gnu-attribute-list.c	-	-std=gnu23 -fsyntax-only	GNU attribute list closers preserve insertions and macro notes
+fixits-gnu-attribute-list-object	fixits-gnu-attribute-list.c	-	-std=gnu17 -c -o /dev/null	GNU attribute list recovery also diagnoses later declarations in object mode
 fixits-initializers	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	initializer suggestions follow type and declaration-visible macros
 fixits-initializers-eager	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -H	eager history preserves the same initializer macro visibility
 fixits-initializers-header	fixits-initializers-header.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	included macro definitions choose pointer and Boolean initializers
