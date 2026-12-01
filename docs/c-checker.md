@@ -12216,7 +12216,7 @@ arguments against the function. The checker now gives these as clang does.
       which clang refuses uncalled or declares with its own diagnostic:
       `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
     - a correction to a library builtin that needs a declaration, or a
-      misspelled type name that prevents the expression from being parsed.
+      misspelling in a more complex type name, such as a typo after `const`.
     - a later argument of the declaration's attributes after one it gave up
       on, whose error clang gives first;
     - a C23 attribute whose balanced tokens don't prove the operand and
@@ -12262,6 +12262,10 @@ arguments against the function. The checker now gives these as clang does.
     ordinary values are outside the search. After 50 searches the reader
     reports plain undeclared names. Deferred bodies with a name to search
     replay in source order.
+    If an unbound parenthesized name precedes a primary in an identifier
+    argument, the parser's recovery retains that name for lookup. A keyword
+    or typedef suggestion drops the attribute before the next list item,
+    as in `mode((CountreType)operand)`.
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of

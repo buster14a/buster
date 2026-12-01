@@ -14880,10 +14880,17 @@ static uint32_t check_driver_typo_tail(const Parser* view, const uint32_t* origi
 {
     const CheckDriverTypoEdits* edits = context;
     check_driver_suppress_argument(view, diagnostic, edits->preprocessor, edits->scratch);
-    const bool ordinary = !diagnostic->resumed;
     const InternTable* table = edits->table;
     const uint32_t count = view->tokens.count;
     const uint32_t at = diagnostic->token;
+    bool cast_probe = diagnostic->attribute_operand_end != 0 && edits->rejected_count < BUSTER_CHECK_DRIVER_TYPO_EDITS;
+    const uint32_t cast_name = cast_probe ? at - 2 : BUSTER_CHECK_NONE;
+    const uint32_t original_cast_name = cast_probe && origin != NULL ? origin[cast_name] : cast_name;
+    for (uint32_t r = 0; cast_probe && r < edits->rejected_count; r += 1)
+    {
+        cast_probe = edits->rejected[r] != original_cast_name;
+    }
+    const bool ordinary = !diagnostic->resumed && !cast_probe;
     const uint8_t argument_kind = at < count ? view->tokens.kinds[at] : PARSE_KIND_END;
     const bool type_argument = argument_kind == PARSE_KIND_TYPE || argument_kind == PARSE_KIND_QUALIFIER || argument_kind == PARSE_KIND_ATOMIC ||
                                argument_kind == PARSE_KIND_STRUCT || argument_kind == PARSE_KIND_ENUM || argument_kind == PARSE_KIND_TYPEOF;
@@ -14892,7 +14899,7 @@ static uint32_t check_driver_typo_tail(const Parser* view, const uint32_t* origi
     {
         check_driver_invalid_call(view, diagnostic, malformed, malformed, true, edits);
     }
-    if (origin != NULL && !diagnostic->resumed && !diagnostic->resume_colon)
+    if (!cast_probe && origin != NULL && !diagnostic->resumed && !diagnostic->resume_colon)
     {
         check_driver_recover_call_argument(view, diagnostic);
     }
@@ -14992,6 +14999,15 @@ static uint32_t check_driver_typo_tail(const Parser* view, const uint32_t* origi
         stop = k == PARSE_KIND_COMMA && depth == 0 && t < stop ? t : stop;
     }
     result = keyword && stop < count && stop > at ? stop : result;
+    if (cast_probe)
+    {
+        diagnostic->resume_begin = 0;
+        diagnostic->resume_closers = 0;
+        diagnostic->resume_terminate = false;
+        *begin = at;
+        *name_of = cast_name;
+        result = diagnostic->attribute_operand_end;
+    }
     return result;
 }
 
@@ -15030,6 +15046,30 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
     };
     const uint32_t count = original->tokens.count;
     bool added = false;
+    bool cast_operands = false;
+    for (uint32_t d = 0; !cast_operands && d < diagnostic_count; d += 1)
+    {
+        cast_operands = diagnostics[d].tail && diagnostics[d].attribute_operand_end != 0;
+    }
+    const uint64_t mark = edits->scratch->length;
+    const uint32_t sources = cast_operands ? edits->preprocessor->output.count : 0;
+    uint8_t* cast_names = cast_operands ? BUSTER_ARENA_PUSH_ARRAY(edits->scratch, uint8_t, sources) : NULL;
+    if (cast_names != NULL)
+    {
+        memset(cast_names, 0, sources);
+        for (uint32_t r = 0; r < input->report_count; r += 1)
+        {
+            const CheckInputReport* report = input->reports + r;
+            if (report->message == CHECK_INPUT_UNDECLARED && report->attribute_name && report->token < checking->tokens.count)
+            {
+                const uint32_t source = parse_source_index(&checking->tokens, report->token);
+                if (source < sources)
+                {
+                    cast_names[source] = 1;
+                }
+            }
+        }
+    }
     // The tails left out (ParseDiagnostic.tail, check_driver_typo_tail): an expression's stands where the name stays
     // undeclared (a keyword suggested, a tie, or nothing near), as clang's expression is invalid and its rest skipped, and
     // the next view keeps it, with its error, where the name was declared or a correction took a value. A block item's
@@ -15040,9 +15080,11 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
         const ParseDiagnostic* diagnostic = diagnostics + d;
         const uint32_t name = diagnostic->tail ? diagnostic->argument : BUSTER_CHECK_NONE;
         const bool attributes = diagnostic->message == PARSE_MESSAGE_TYPE_SPECIFIER_MISSING || diagnostic->message == PARSE_MESSAGE_TYPE_SPECIFIER_REQUIRED;
-        bool confirmed = false;
+        const bool cast = diagnostic->attribute_operand_end != 0;
+        const uint32_t source = cast && name < count ? parse_source_index(&original->tokens, name) : sources;
+        bool confirmed = cast_names != NULL && source < sources && cast_names[source] != 0;
         uint32_t taken = BUSTER_CHECK_NONE;
-        for (uint32_t r = 0; name < count && r < input->report_count; r += 1)
+        for (uint32_t r = 0; !cast && name < count && r < input->report_count; r += 1)
         {
             const CheckInputReport* report = input->reports + r;
             const bool at_name = check_driver_original_token(original, checking, report->token) == name;
@@ -15069,6 +15111,7 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
             added = true;
         }
     }
+    arena_pop_to(edits->scratch, mark);
     // A statement whose expression has an undeclared name that no correction took: its rest is left out.
     uint32_t first_removed = count;
     for (uint32_t d = 0; d < diagnostic_count; d += 1)

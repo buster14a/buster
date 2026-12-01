@@ -350,9 +350,9 @@ static const char* const parse_predeclared_typedefs[] =
 // resume. On a placeholder operand or member name, it tells the checker to cut the invalid expression.
 #define BUSTER_PARSE_RECOVERY_ARGUMENT BUSTER_PARSE_RECOVERED_TYPE
 _Static_assert(BUSTER_PARSE_RECOVERED_TYPE == BUSTER_PP_NAME_LINE, "private parser flag cleared during preprocessing-token conversion");
-// Private recovery views mark an inserted suppress argument ')' when clang dropped the attribute. Its original
-// arguments still produce diagnostics; the repaired closer must not make the attribute applicable. The parser
-// does not need the preprocessor printer's NAME_SPACE/NAME_LINE flags, so conversion clears those two bits first.
+// Private recovery views mark a repaired argument ')' when clang dropped the attribute. The retained tokens
+// still produce their own diagnostics. The parser does not need the preprocessor printer's NAME_SPACE/NAME_LINE
+// flags, so conversion clears those two bits first.
 #define BUSTER_PARSE_DROPPED_ATTRIBUTE 0x20u
 // On an opening bracket a diagnostic view reads a nameless member's array bound. On a ']' or ';' it
 // retained the preceding member operand up to a malformed tail. The original delimiters keep their sources.
@@ -363,6 +363,17 @@ _Static_assert(BUSTER_PARSE_DROPPED_ATTRIBUTE == BUSTER_PP_NAME_SPACE, "private 
 BUSTER_INLINE bool parse_argument_delimiter(uint8_t kind)
 {
     return kind == PARSE_KIND_COMMA || kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE;
+}
+
+// A primary without an operator cannot follow a parenthesized value. A type spelling in the parentheses
+// would instead make it the cast's operand.
+BUSTER_INLINE bool parse_parenthesized_name_before_primary(const uint8_t* kinds, uint32_t first, uint32_t end)
+{
+    const bool complete = first < end && end - first > 3;
+    const uint8_t after = complete ? kinds[first + 3] : PARSE_KIND_END;
+    return complete && kinds[first] == PARSE_KIND_L_PAREN &&
+           kinds[first + 1] == PARSE_KIND_IDENTIFIER && kinds[first + 2] == PARSE_KIND_R_PAREN &&
+           (after == PARSE_KIND_IDENTIFIER || after == PARSE_KIND_NUMBER || after == PARSE_KIND_CHARACTER || after == PARSE_KIND_STRING);
 }
 
 // A `#pragma pack` comes just before the token (parse_mark_pragma_packs, #1127): clang reads it among a declaration's
@@ -913,6 +924,9 @@ struct ParseDiagnostic
     uint32_t resume_begin;
     // A suppress argument's diagnostic can precede the missing delimiter repaired at this token. Zero uses token.
     uint32_t resume_at;
+    // Closing token of a GNU declaration attribute whose argument began with an unbound parenthesized name.
+    // The diagnostic view can retain that name and probe its lookup before deciding whether the syntax error stands.
+    uint32_t attribute_operand_end;
     // A missing C23 attribute-list end needs one or two brackets. Zero keeps the ordinary single-token insertion.
     uint8_t resume_closers;
     // With resume_delete, resume_closers counts the `)`s put after the deletion instead (a GNU attribute list's entries
