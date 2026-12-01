@@ -2260,7 +2260,9 @@ first: "hex escape sequence out of range" and "octal escape sequence out of
 range" (the characters are a byte wide whatever the prefix), a delimited
 escape's, "\x used with no following hex digits" (with no unevaluated error).
 Each is at its escape's backslash, in source order across the literal's
-concatenated tokens. clang's literal-wide error state is kept across them:
+concatenated tokens. The unevaluated escape diagnostic highlights the
+rejected escape's spelling inside its token. clang's literal-wide error
+state is kept across the concatenation:
 after any earlier error of the literal, hexadecimal and delimited octal
 escapes have no range error (a plain octal one still does), and `\x` without
 digits sets none. `check_literal_unevaluated_escapes`
@@ -10286,6 +10288,8 @@ change, it refused such a declaration by name.
   error at the same token. A direct expansion's definition note is at line 2
   of `<built-in>`; wrapped and redefined macros keep their recorded expansion
   provenance.
+  In a declaration list, the warning replaces the directly written invocation
+  with `_Clang` through the usual macro-aware fix-it renderer.
   In a GNU list, `__attribute__((__clang__::x))`, the number stays one, where
   clang's list ends with "expected ')'" at it.
 - **Statements.** C23 attributes alone before a statement are the
@@ -11763,7 +11767,8 @@ arguments against the function. The checker now gives these as clang does.
   function types" off one; `pcs`'s argument is checked first where it meets a
   function or a tag ("'pcs' attribute takes one argument", "invalid PCS
   type"). An identifier there (`pcs(x)`) is "'pcs' attribute requires a
-  string" at it, then clang's handler goes on with its text: `aapcs`'s
+  string" at it, with quote insertions at editable endpoints. Clang's handler
+  then goes on with the identifier's text: `aapcs`'s
   unsupported convention warning (and on a tag the one of no function), any
   other's "invalid PCS type" at the attribute (`check_input_attribute_pcs`,
   CheckInputAttribute.deferred); on another type the attribute's warning alone,
@@ -12130,14 +12135,14 @@ arguments against the function. The checker now gives these as clang does.
   (`(1+)`, `((int))`, `(1,)`), is the parser's "expected expression" at its
   end, a failed parse too, as it is before a scoped attribute's count
   (`[[clang::nomerge(1+)]]`: `check_input_attribute_dangling`); casts and type
-  queries parse (`(sizeof(int))`, `((int)1)`), their names looked up as the
-  parser does, an undeclared one's error a failed parse
+  queries parse (`(sizeof(int))`, `((int)1)`), and so do conditionals
+  (`(1 ? 2 : 3)`), their names looked up as the parser does, an undeclared one's error a failed parse
   (`check_input_attribute_expression_form`,
   `check_input_attribute_unbound_name`). An undeclared name in a list's
   arguments, `annotate`'s later ones too, drops its attribute alone, the
   declaration read on (`CheckInputReport.attribute_name`). A list of a shape
-  the reader can't tell (a call, a conditional, `(1 ? 2 : 3)`) keeps the
-  count's error or the later parse's, and the GNU spelling's syntax errors
+  the reader can't tell (a call, `(f(1))`, or a conditional without its `:`)
+  keeps the count's error or the later parse's, and the GNU spelling's syntax errors
   stay its parser's, which stop the unit where clang's parser skips to the
   list's `)` and reads on.
   A scoped one's count is Sema's, after its subject: `fallthrough` off a
@@ -12207,20 +12212,24 @@ arguments against the function. The checker now gives these as clang does.
     keeping main's error, at what it doesn't follow, one example each:
     - in a GNU prefix or C23 list, an identifier slot with a trailing operator:
       `mode(y + 1)` (clang's "expected ')'");
-    - a tag, a brace, `_Generic` or `_Atomic`:
-      `mode(sizeof(struct S *) + y)`;
+    - an inline tag definition, a brace, `_Generic` or `_Atomic`, as in
+      `mode(sizeof(struct S { int field; } *) + y)`;
     - a call's or a function declarator's parentheses, or nested
       grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;
-    - a builtin's or a library function's name that no declaration hides,
-      which clang refuses uncalled or declares with its own diagnostic:
-      `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
+    - a library function that needs an implicit declaration, such as
+      `mode(sizeof printf)`, or a builtin outside the operand reader's catalog;
     - a correction to a library builtin that needs a declaration, or a
       misspelling in a more complex type name, such as a typo after `const`.
     - a later argument of the declaration's attributes after one it gave up
       on, whose error clang gives first;
     - a C23 attribute whose balanced tokens don't prove the operand and
-      operator shape checked here, for example `[[gnu::mode(-1 y)]]`.
+      operator shape checked here. A GNU-scoped file-scope identifier slot
+      diagnoses a stray token after its initial identifier or an integer
+      arithmetic expression, as in `[[gnu::mode(-1 y)]]`. Recovery retains
+      earlier items and skips the rest of that list. A dangling arithmetic
+      operand gives "expected expression" and drops only its own item.
+      Prefixes that need type or value lookup still require full evaluation.
       A grouped pointer followed by flat array bounds can prove a type
       name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a nested C23 list that needs its own full type-attribute or argument
@@ -12241,10 +12250,23 @@ arguments against the function. The checker now gives these as clang does.
     the cast's simple operand resolves. A rejected cast operand suppresses
     that warning.
 
+    A named tag in a bounded type operand uses its ordinary tag identity, so
+    `mode(sizeof(struct S *) + y)` introduces `S` if needed and finds `y`
+    in the surrounding expression's scope. A bare incomplete tag query or a
+    different tag kind gives its error before lookup of later names. Array
+    declarators in these operands prove the lookup shape. Their full semantic
+    diagnostics still need declarator evaluation.
+
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
     begins the token at the backslash. Whitespace after a splice leaves
     the caret on the identifier's physical line.
+
+    An unbound compiler builtin consumed as a value in a bounded operand
+    gives "builtin functions must be directly called". Parentheses around
+    a callee still allow a call. A cast or type query drops the rejected
+    direct operand's attribute, while a recovered subexpression can leave
+    the handler available.
 
     An unevaluated operand that contains a name diagnosed by this scan
     has no side-effect warning. Other valid operands retain that warning.
@@ -12583,7 +12605,9 @@ arguments against the function. The checker now gives these as clang does.
     the constant reader reads (a file-scope initializer's) gives none. A
     `typeof`'s or `sizeof`'s type name that starts with a GNU attribute is
     read as one (`check_constant_type_start`), with its attributes' type
-    warnings ("'aligned' attribute ignored when parsing type"). As everywhere, a
+    warnings ("'aligned' attribute ignored when parsing type"). In raw
+    attribute expressions, the cast operator forms its target type after
+    resolving the operand. Type queries form their types directly. As everywhere, a
     declaration's first error ends the unit: a shared specifiers'
     `objc_ownership` with a count's error warns and errs for the first
     declarator alone, and a TCB function's call clang declares implicitly

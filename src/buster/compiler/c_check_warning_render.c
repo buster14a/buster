@@ -261,7 +261,11 @@ static void check_warning_event_fixits(const Parser* parser, Preprocessor* pp, c
     const uint32_t count = parser->tokens.count;
     const uint32_t token = event->token;
     const uint32_t source = event->source != BUSTER_CHECK_WARNING_NO_SOURCE ? event->source : parse_source_index(&parser->tokens, token);
-    if (event->kind == CHECK_WARNING_EVENT_DUPLICATE_DECLSPEC)
+    if (event->kind == CHECK_WARNING_EVENT_CLANG_MACRO_SCOPE && event->payload.data != 0)
+    {
+        pp_diagnostic_fixit_tokens(pp, source, source, "_Clang");
+    }
+    else if (event->kind == CHECK_WARNING_EVENT_DUPLICATE_DECLSPEC)
     {
         const uint32_t name = event->payload.name;
         const bool qualifier = name == C_NAME_CONST || name == C_NAME_VOLATILE || name == C_NAME_RESTRICT || name == C_NAME_ATOMIC;

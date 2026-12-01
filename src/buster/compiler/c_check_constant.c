@@ -4567,8 +4567,22 @@ static bool check_constant_raw_reduce(CheckConstantInput* input, CheckConstantOp
     bool valid = *operator_count != 0;
     if (valid)
     {
-        const CheckConstantOperator operation = operators[--*operator_count];
+        CheckConstantOperator operation = operators[--*operator_count];
         valid = operation.marker == 0 && operation.arity <= *value_count;
+        if (valid && operation.op == CHECK_OP_CAST && operation.type == 0)
+        {
+            // The cast's operand is available now. Form the target type here so a rejected operand cannot
+            // expose a type handler's diagnostics that depend on the cast being built.
+            const uint32_t close = parser->tree.parents[operation.token];
+            const uint32_t index = close - input->first;
+            operation.type = check_constant_type(input, input->type_begin[index], close);
+            operation.abi_origin = reader->constant_abi_origin;
+            operation.noderef = reader->constant_noderef;
+            input->queries[index] = operation.type;
+            input->abi_origins[index] = operation.abi_origin;
+            check_input_noderef_set(reader->output, close, operation.noderef);
+            valid = operation.type != 0;
+        }
         if (valid)
         {
             CheckAction action =
@@ -4901,6 +4915,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
             const uint32_t open = query ? token + 1 : token;
             const uint32_t close = open < end && parser->tokens.kinds[open] == PARSE_KIND_L_PAREN ? parser->tree.parents[open] : BUSTER_CHECK_NONE;
             TypeId type = close > open && close < end ? input->queries[close - input->first] : 0;
+            const bool cast = !query && close > open && close < end && input->type_begin[close - input->first] != BUSTER_CHECK_NONE;
             if (query && type == 0 && close > open + 1 && close < input->end && check_constant_raw_type_start(input, open + 1))
             {
                 // A type-name query read here before its source-order pass: form it now, so that a variably modified
@@ -4911,7 +4926,7 @@ static bool check_constant_raw_expression(CheckConstantInput* input, uint32_t fi
                     input->queries[close - input->first] = type;
                 }
             }
-            if (type != 0)
+            if (type != 0 || cast)
             {
                 operators[operator_count++] = (CheckConstantOperator)
                 {
@@ -5310,6 +5325,9 @@ static bool check_constant_raw_prepare(CheckConstantInput* input)
             const uint32_t previous_kind = token > input->first ? parser->tokens.kinds[token - 1] : 0;
             const uint32_t name = token > input->first ? parser->tokens.names[token - 1] : 0;
             const bool specifier = previous_kind == PARSE_KIND_TYPEOF || previous_kind == PARSE_KIND_ATOMIC;
+            const bool cast = !input->syntax[token - input->first] && !specifier && previous_kind != PARSE_KIND_SIZEOF &&
+                              previous_kind != PARSE_KIND_IDENTIFIER && previous_kind != PARSE_KIND_TYPE_ARGUMENT &&
+                              reader->builtins[close] == CBUILTIN_NONE;
             TypeId type = 0;
             if (first != BUSTER_CHECK_NONE)
             {
@@ -5333,10 +5351,13 @@ static bool check_constant_raw_prepare(CheckConstantInput* input)
                         item = finish;
                     }
                 }
-                type = valid ? check_constant_type(input, first, type_end) : 0;
-                input->abi_origins[close - input->first] = reader->constant_abi_origin;
-                check_input_noderef_set(reader->output, close, reader->constant_noderef);
-                valid &= type != 0;
+                if (!cast)
+                {
+                    type = valid ? check_constant_type(input, first, type_end) : 0;
+                    input->abi_origins[close - input->first] = reader->constant_abi_origin;
+                    check_input_noderef_set(reader->output, close, reader->constant_noderef);
+                    valid &= type != 0;
+                }
             }
             else if (specifier)
             {

@@ -1806,6 +1806,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void c(int *); void g(void) { int v [[__gnu__::__cleanup__(c + y)]]; }\n",
         "void c(int *); void g(void) { int v [[gnu::cleanup((int)y), gnu::aligned(3)]]; int w = missing; }\n",
         "int v [[gnu::mode(QI)]];\n",
+        "int v [[gnu::mode(-1 y)]];\n",
         "int y; int v [[gnu::mode(sizeof y)]];\n",
         "int f(const char *, ...) [[gnu::format(printf, 1, 2)]];\n",
         "int f(int x, ...) [[gnu::format((int)x, 1, 2)]];\n",
@@ -1821,6 +1822,15 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "typedef int T; int f(const char *, ...) __attribute__((format((const T)y, 1, 2)));\n",
         "int v __attribute__((mode(sizeof(int (*)[y]))));\n",
         "int v __attribute__((mode(sizeof(const int (**)[y]))));\n",
+        "int v __attribute__((mode(sizeof(struct S *) + y)));\n"
+        "int w __attribute__((mode(sizeof(const struct S) + z)));\n",
+        "union U { int member; }; [[gnu::mode(sizeof(union U) + y)]] int v;\n",
+        "enum E { one }; [[gnu::mode(sizeof(enum E *) + y)]] int v;\n",
+        "struct S { int member; }; int v __attribute__((mode(sizeof(struct S (*const)[y]))));\n",
+        "struct S; struct S { int member; }; int v __attribute__((mode(sizeof(union S *) + y)));\n",
+        "struct S; [[gnu::mode(sizeof(enum S *) + y)]] int v;\n",
+        "struct S { int member; }; [[gnu::mode((struct S *)y)]] int v;\n",
+        "struct S { int member; }; int y; int v __attribute__((mode(sizeof(struct S *) + y)));\n",
         "void c(int *); void g(void) { int v __attribute__((cleanup(sizeof(int (*)[y])))); }\n",
         "int v __attribute__((mode(sizeof undeclared)));\n",
         "int v __attribute__((mode(sizeof yy)));\n",
@@ -1881,6 +1891,13 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void g(void) { lab:; int v __attribute__((mode(&&lab))); }\n",
         "int v __attribute__((mode(sizeof(__int128_t))));\n",
         "int v __attribute__((mode(__builtin_offsetof(struct { int a; }, a))));\n",
+        "int v __attribute__((mode(sizeof __sync_fetch_and_add), zz_unknown_attr)); int next = missing;\n",
+        "[[gnu::mode(sizeof(__builtin_popcount))]] int v;\n",
+        "int v __attribute__((mode((int)__builtin_unreachable)));\n",
+        "int v __attribute__((mode(sizeof(__builtin_expect(0, 0)))));\n",
+        "int v __attribute__((mode(sizeof((__builtin_expect)(0, 0)))));\n",
+        "int n; int v __attribute__((mode(sizeof(++n + __builtin_expect))));\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_expect, (int)y)));\n",
         "int n; int f(const char *, ...) __attribute__((format((int)n, 1, 2)));\n",
         // An incomplete type's alignment is named by its keyword as clang spells it: alignof, or __alignof for GNU's.
         "struct S; int v __attribute__((aligned(_Alignof(struct S))));\n",
@@ -1889,6 +1906,19 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "struct S; int v [[__gnu__::__aligned__(__alignof(struct S))]];\n",
         "struct S; int v[_Alignof(struct S)];\n",
         "struct S; int v[__alignof__(struct S)];\n",
+        // A raw cast's target handler runs only after its operand resolves. Type queries form their types directly.
+        "[[gnu::aligned((int [[clang::address_space(-1)]])missing)]] int v;\n",
+        "int v __attribute__((aligned((int [[clang::address_space(-1)]])missing)));\n",
+        "[[gnu::aligned((int [[clang::address_space(-1)]])(3 + missing))]] int v;\n",
+        "[[gnu::aligned((int [[clang::address_space(-1)]])(int)missing)]] int v;\n",
+        "[[gnu::aligned((int [[clang::address_space(-1)]])(int)4)]] int v;\n",
+        "[[gnu::aligned(sizeof(int [[clang::address_space(-1)]]))]] int v;\n",
+        "[[gnu::aligned((int)(long)4)]] int v; _Static_assert(__alignof__(v) == 4, \"cast value\");\n",
+        "[[gnu::aligned(sizeof((int)1))]] int v; _Static_assert(__alignof__(v) == sizeof(int), \"cast query\");\n",
+        "[[gnu::aligned(sizeof(int (*)(int)))]] int v;\n",
+        "[[gnu::aligned((typeof((long)4))4)]] int v;\n",
+        "[[gnu::aligned(__builtin_bit_cast(unsigned int, (int)4))]] int v;\n",
+        "[[gnu::aligned(sizeof((int (*)[2])0))]] int v;\n",
     };
     enum { LINES = 16384 };
     char* expected_lines = malloc(LINES);
@@ -1930,14 +1960,14 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
     // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
     // clang, or none), a C23 attribute's `[[` in a type name, and a paste's name;
-    // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
+    // an invalid C23-spelled expression argument inside nested parentheses; and the declaration's later arguments
+    // after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
     // clang gives first.
     static const char* const frozen[][2] = {
-        { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
-        { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_expect, (int)y)));\n",
+        { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_unknown_attribute_operand, (int)y)));\n",
           "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
         { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
     };

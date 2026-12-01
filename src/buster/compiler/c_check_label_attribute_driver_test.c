@@ -465,6 +465,10 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
         { "standard attributes' lists of casts and type queries",
           "typedef int T;\n[[maybe_unused(sizeof(int))]] int a;\n[[maybe_unused((int)1)]] int b;\n"
           "[[maybe_unused(sizeof(T)), deprecated()]] int c;\n[[maybe_unused(sizeof(undeclared_t))]] int d;\nint *p = 1;\n" },
+        // So do conditionals, their names looked up.
+        { "standard attributes' lists of conditionals",
+          "[[maybe_unused(1 ? 2 : 3)]] int a;\n[[maybe_unused(1 ? undeclared : 3)]] int b;\n"
+          "[[deprecated, maybe_unused(1 ? 2 : 3 +)]] int c;\nint *p = 1;\n" },
         // So are a scoped attribute's lists of the wrong count, before any count's error.
         { "scoped attributes' lists that end early",
           "[[gnu::cold(1+)]] int f(void);\n[[gnu::cold(1,)]] int g(void);\nint h(int x) {\n[[clang::nomerge(1+)]] return x;\n}\nint *p = 1;\n" },

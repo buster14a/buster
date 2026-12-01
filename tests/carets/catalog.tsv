@@ -42,6 +42,8 @@ ranges-names	ranges-names.c	-	-fsyntax-only	a name that names nothing, directly 
 ranges-expressions	ranges-expressions.c	-	-fsyntax-only	operands, counts and divisors, with parentheses, through a macro and over lines
 ranges-expressions-lines	ranges-expressions.c	-	-fsyntax-only -fcaret-diagnostics-max-lines=2	a range's lines cut to the line limit
 ranges-literals	ranges-literals.c	-	-fsyntax-only	an escape sequence's characters in a literal
+unevaluated-escape-ranges	unevaluated-escape-ranges.c	-	-std=gnu23 -fsyntax-only -ferror-limit=0	complete numeric escape ranges in unevaluated strings
+unevaluated-escape-ranges-object	unevaluated-escape-ranges.c	-	-std=gnu17 -c -o /dev/null -ferror-limit=0	unevaluated escape ranges through object emission
 ranges-include	ranges-include.c	-	-fsyntax-only	a quoted header name not found
 ranges-include-angled	ranges-include-angled.c	-	-E -o /dev/null	an angled header name not found, under -E
 ranges-assignments	ranges-assignments.c	-	-fsyntax-only	the expression assigned to, a register variable's operand, a conversion's source
@@ -52,6 +54,8 @@ fixits-conditions	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality	ass
 fixits-conditions-quiet	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -w	suppressed warnings leave no hints
 fixits-conditions-no-carets	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics	fix-it metadata leaves diagnostics without carets unchanged
 fixits-conditions-carets-again	fixits-conditions.c	-	-fsyntax-only -Wparentheses-equality -fno-caret-diagnostics -fcaret-diagnostics	reenabling carets restores fix-it lines
+fixits-c23-attribute-operands	fixits-c23-attribute-operands.c	-	-std=gnu23 -fsyntax-only	C23 declaration operand boundaries and attribute-list recovery
+fixits-c23-attribute-operands-object	fixits-c23-attribute-operands.c	-	-std=gnu17 -c -o /dev/null	C23 attribute delimiter locations and expansion notes in object mode
 fixits-typos	fixits-typos.c	-	-fsyntax-only	typo replacements belong to the correct primary or declaration note
 fixits-semicolon	fixits-semicolon.c	-	-fsyntax-only	parser insertions and extraneous-token removal
 fixits-sizeof	fixits-sizeof.c	-	-std=gnu17 -fsyntax-only	missing type parentheses retain the complete declarator boundary
@@ -61,9 +65,14 @@ fixits-multiline-lines-1	fixits-multiline.c	-	-fsyntax-only -Wparentheses-equali
 fixits-multiline-lines-2	fixits-multiline.c	-	-fsyntax-only -Wparentheses-equality -fcaret-diagnostics-max-lines=2	fix-it snippets respect a two-line limit
 fixits-columns	fixits-columns.c	-	-fsyntax-only	tab and Unicode source columns align fix-it text
 fixits-columns-no-numbers	fixits-columns.c	-	-fsyntax-only -fno-diagnostics-show-line-numbers	fix-it text without line-number gutters
+fixits-pcs-identifier	fixits-pcs-identifier.c	-	-std=gnu23 -fsyntax-only	quote insertions around editable PCS identifiers and diagnostic ordering
+fixits-pcs-identifier-object	fixits-pcs-identifier.c	-	-std=gnu17 -c -o /dev/null	PCS identifier diagnostics and macro expansion notes in object mode
 fixits-macros	fixits-macros.c	-	-fsyntax-only	caller spellings and complete macro boundaries are editable
 fixits-gnu-attribute-list	fixits-gnu-attribute-list.c	-	-std=gnu23 -fsyntax-only	GNU attribute list closers preserve insertions and macro notes
 fixits-gnu-attribute-list-object	fixits-gnu-attribute-list.c	-	-std=gnu17 -c -o /dev/null	GNU attribute list recovery also diagnoses later declarations in object mode
+fixits-clang-attribute-macro	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only	editable direct C23 declaration scopes, grouped names, and macro notes
+fixits-clang-attribute-macro-object	fixits-clang-attribute-macro.c	-	-std=gnu23 -c -o /dev/null	C23 declaration scope fix-its and later errors in object mode
+fixits-clang-attribute-macro-no-carets	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics	C23 declaration scope diagnostics without caret rendering
 fixits-initializers	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	initializer suggestions follow type and declaration-visible macros
 fixits-initializers-eager	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -H	eager history preserves the same initializer macro visibility
 fixits-initializers-header	fixits-initializers-header.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	included macro definitions choose pointer and Boolean initializers
@@ -93,6 +102,8 @@ fixits-conversions	fixits-conversions.c	-	-fsyntax-only	address and dereference 
 ranges-const-notes	ranges-const-notes.c	-	-fsyntax-only	const declaration notes and lvalue-cast operands have independent ranges
 fixits-warning-events	fixits-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wmissing-variable-declarations	retained logical, absolute-value and linkage suggestions
 ranges-warning-events	ranges-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wextra -Wpedantic -Wmissing-variable-declarations	retained warning operand ranges
+attribute-tag-operands	attribute-tag-operands.c	-	-std=gnu23 -fsyntax-only -Wpedantic	attribute operand tag lookup, incomplete query ranges and kind fix-its
+attribute-tag-operands-valid	attribute-tag-operands-valid.c	-	-std=gnu23 -c -o /dev/null	valid named tag queries as allocation attribute indices
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 embedded-directive-pedantic	embedded-directives.c	-	-E -o /dev/null -pedantic	active directives in macro arguments under -pedantic

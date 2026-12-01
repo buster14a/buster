@@ -579,6 +579,10 @@ static void check_driver_attribute_argument(const Parser* parser, const Preproce
             snprintf(text, capacity, "no member named '%.*s' in %.*s", (int)intern_length(pp->table, (uint32_t)value), intern_bytes(pp->table, (uint32_t)value),
                      (int)literal.length, literal.pointer);
             break;
+        case CHECK_ARGUMENT_EXPRESSION_TAG_KIND:
+            snprintf(text, capacity, "use of '%.*s' with tag type that does not match previous declaration", (int)intern_length(pp->table, (uint32_t)value),
+                     intern_bytes(pp->table, (uint32_t)value));
+            break;
         case CHECK_ARGUMENT_EXPRESSION_SIZEOF:
         {
             // The keyword as clang names it (#1447, the value its name: check_constant_failure_error): `alignof` for _Alignof
@@ -1520,8 +1524,10 @@ static void check_driver_escape(const Parser* parser, Preprocessor* pp, const Ch
                                          character);
             break;
         default:
+            pp_diagnostic_range_offsets(pp, source, offset, diagnostic->length);
             pp_diagnose_output_offset_at(pp, PP_SEVERITY_ERROR, source, offset, publication, "invalid escape sequence '%.*s' in an unevaluated string literal",
                                          (int)diagnostic->length, spelling.pointer + offset);
+            pp_diagnostic_ranges_clear(pp);
             break;
     }
     pp->diagnostic_arguments = false;
@@ -7481,7 +7487,6 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // its note at the arguments' `(`.
                             char text[768];
                             const CheckInputReport* report = input->reports + index;
-                            const uint64_t type_mark = scratch->length;
                             // (The type an underaligned _Alignas names, as clang prints it: check_driver_warning_type.)
                             const bool typed = ((report->detail & 0xffu) == CHECK_ARGUMENT_ALIGNAS_UNDERALIGNED || (report->detail & 0xffu) == CHECK_ARGUMENT_PRECISE_LIFETIME ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_NOT_BOOL || (report->detail & 0xffu) == CHECK_ARGUMENT_INCOMPLETE_TYPE ||
@@ -7497,15 +7502,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_BUILTIN_TYPES ||
                                                 (report->detail & 0xffu) == CHECK_ARGUMENT_MALLOC_NONPOINTER_PARAMETER) &&
                                                report->type != 0;
-                            CheckWarningSpelling spell = { .count = pp->table->count };
-                            spell.bytes = typed ? BUSTER_ARENA_PUSH_ARRAY(scratch, const uint8_t*, spell.count) : NULL;
-                            spell.lengths = spell.bytes != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, spell.count) : NULL;
-                            for (uint32_t s = 0; spell.lengths != NULL && s < spell.count; s += 1)
-                            {
-                                spell.bytes[s] = intern_bytes(pp->table, s);
-                                spell.lengths[s] = intern_length(pp->table, s);
-                            }
-                            const bool spelled = spell.lengths != NULL && check_driver_spelling_build(parser, pp, input, types, &spell, scratch);
+                            const bool spelled = typed && check_driver_spelling_ready(parser, pp, input, types, &spell, scratch);
+                            const uint64_t type_mark = scratch->length;
                             // (lifetime_capture_by's argument as written: its token's spelling.)
                             const uint32_t argument_error = report->detail & 0xffu;
                             const bool captured = (argument_error == CHECK_ARGUMENT_CAPTURE_UNKNOWN || argument_error == CHECK_ARGUMENT_ATOMIC_OPTION ||
@@ -7549,10 +7547,25 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const CBuiltinLibraryNamed library_named = (report->detail & 0xffu) == CHECK_ARGUMENT_BUILTIN_TYPES ? check_driver_library_named(pp, types, input, scratch) :
                                                                                                                      (CBuiltinLibraryNamed){ 0 };
                             check_driver_attribute_argument(parser, pp, report->attribute, report->detail, report->value, literal, &library_named, text, sizeof(text));
+                            const bool tag_query = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF &&
+                                                   located + 1 < report->subject && report->subject <= count;
                             if (report->message == CHECK_INPUT_CONSTANT_EXPRESSION && argument_error == CHECK_ARGUMENT_EXPRESSION_SIZEOF &&
                                 report->subject > located && report->subject <= count)
                             {
                                 pp_diagnostic_range_tokens(pp, source, parse_source_index(&parser->tokens, report->subject - 1));
+                            }
+                            else if (tag_query)
+                            {
+                                pp_diagnostic_range_tokens(pp, parse_source_index(&parser->tokens, located + 1), parse_source_index(&parser->tokens, report->subject - 1));
+                            }
+                            const bool tag_kind = argument_error == CHECK_ARGUMENT_EXPRESSION_TAG_KIND;
+                            if (tag_kind)
+                            {
+                                const uint32_t corrected = report->detail >> 8;
+                                if (corrected != BUSTER_TYPE_KIND_ENUM && located < count && parser->tokens.kinds[located] != PARSE_KIND_ENUM)
+                                {
+                                    pp_diagnostic_fixit_tokens(pp, source, source, corrected == BUSTER_TYPE_KIND_UNION ? "union" : "struct");
+                                }
                             }
                             // (An incomplete tag's declaration, named by its type alone: preferred_type's, #147.)
                             const bool forward = report->note_kind == CHECK_INPUT_NOTE_FORWARD_DECLARATION && spelled;
@@ -7569,24 +7582,41 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             const bool constant = report->note_kind == CHECK_INPUT_NOTE_CONSTANT_SUBEXPRESSION || report->note_kind == CHECK_INPUT_NOTE_CONSTANT_DIVISION ||
                                                   report->note_kind == CHECK_INPUT_NOTE_CONSTANT_VOID || report->note_kind == CHECK_INPUT_NOTE_CONSTANT_CONVERSION;
                             const bool matched = (report->note_kind == CHECK_INPUT_NOTE_MATCH_PAREN || report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_ATTRIBUTE ||
-                                                  report->note_kind == CHECK_INPUT_NOTE_CONFLICTING_ATTRIBUTE || forward || function || constant) &&
+                                                  report->note_kind == CHECK_INPUT_NOTE_CONFLICTING_ATTRIBUTE || forward || function || constant || tag_kind) &&
                                                  report->note_token < count;
                             const PPOutputDiagnosticNote note = {
                                 .token = matched ? parse_source_index(&parser->tokens, report->note_token) : 0,
-                                .message = forward || function ? declared : report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_ATTRIBUTE ? "previous attribute is here" :
+                                .message = forward || function ? declared : tag_kind ? "previous use is here" :
+                                           report->note_kind == CHECK_INPUT_NOTE_PREVIOUS_ATTRIBUTE ? "previous attribute is here" :
                                            report->note_kind == CHECK_INPUT_NOTE_CONFLICTING_ATTRIBUTE ? "conflicting attribute is here" :
                                            report->note_kind == CHECK_INPUT_NOTE_CONSTANT_DIVISION ? "division by zero" :
                                            report->note_kind == CHECK_INPUT_NOTE_CONSTANT_VOID ? "non-literal type 'void' cannot be used in a constant expression" :
                                            report->note_kind == CHECK_INPUT_NOTE_CONSTANT_CONVERSION ? "this conversion is not allowed in a constant expression" :
                                            constant ? "subexpression not valid in a constant expression" : "to match this '('",
                             };
-                            // A missing outer delimiter of suppress's string list (#2332), located just after the
-                            // preceding token by the same adapter as the parser's ExpectAndConsume diagnostics.
+                            // A missing outer attribute delimiter starts after the preceding token, like the parser's
+                            // ExpectAndConsume diagnostics.
                             const bool delimiter = (argument_error == CHECK_ARGUMENT_EXPECTED_PAREN || argument_error == CHECK_ARGUMENT_EXPECTED_SQUARE || argument_error == CHECK_ARGUMENT_EXPECTED_COMMA) &&
                                                    (report->detail >> 8) != 0;
                             // (A `,` or `=` clang's ExpectAndConsume expects just past the token before: past the identifier's end.)
                             const bool past = (argument_error == CHECK_ARGUMENT_AVAILABILITY_COMMA || argument_error == CHECK_ARGUMENT_SOURCE_EQUAL) && token < count &&
                                               parser->tokens.names[token] != 0;
+                            const uint32_t named = report->attribute;
+                            const bool scoped = named + 2 < count && parser->tokens.kinds[named + 1] == PARSE_KIND_COLON;
+                            const uint32_t name = !scoped ? named : parser->tokens.kinds[named + 2] == PARSE_KIND_COLON && named + 3 < count ? named + 3 : named + 2;
+                            const bool pcs_string = argument_error == CHECK_ARGUMENT_STRING && token < count &&
+                                check_input_attribute_equal(check_warning_attribute_normalized(check_driver_attribute_spelling(parser, pp, name, false)), "pcs");
+                            if (pcs_string && pp_history_ensure(pp))
+                            {
+                                // The two quote insertions enclose a written identifier or a full macro invocation.
+                                // Clang's end-of-token lookup cannot cross the end of a substituted macro argument.
+                                const uint32_t origin = pp_history_at(pp, source);
+                                pp_diagnostic_fixit_insert(pp, source, false, "\"");
+                                if ((origin & ~BUSTER_PP_ORIGIN_INDEX) != BUSTER_PP_ORIGIN_ARGUMENT)
+                                {
+                                    pp_diagnostic_fixit_insert(pp, source, true, "\"");
+                                }
+                            }
                             if (delimiter)
                             {
                                 // The primary invocation place is not a token spelling: attaching the token's origin
@@ -7602,8 +7632,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 else
                                 {
                                     const ParseDiagnostic diagnostic = { .token = located, .place = BUSTER_PARSE_AFTER_PREVIOUS };
-                                    pp_diagnose_placed_notes_phase(pp, PP_SEVERITY_ERROR, parse_diagnostic_location(parser, pp, &diagnostic), 0, publication,
-                                                                 PP_DIAGNOSTIC_SEMANTIC, NULL, 0, "%s", text);
+                                    const uint32_t location = parse_diagnostic_location(parser, pp, &diagnostic);
+                                    if ((report->detail >> 8) == BUSTER_CHECK_ATTRIBUTE_INSERT_DELIMITER)
+                                    {
+                                        const char* fixit = argument_error == CHECK_ARGUMENT_EXPECTED_PAREN ? ")" : argument_error == CHECK_ARGUMENT_EXPECTED_SQUARE ? "]" : ",";
+                                        pp_diagnostic_fixit_characters(pp, location, 0, fixit);
+                                    }
+                                    pp_diagnose_placed_notes_phase(pp, PP_SEVERITY_ERROR, location, 0, publication, PP_DIAGNOSTIC_SEMANTIC, NULL, 0, "%s", text);
                                 }
                             }
                             else if (past)
@@ -7612,18 +7647,19 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             }
                             else
                             {
+                                // Keep the macro argument note for the whole query. The attached declaration and subsequent diagnostics have their own locations.
+                                const bool spans = pp->diagnostic_spans;
+                                pp->diagnostic_spans |= tag_query;
                                 pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, matched ? 1u : 0u, "%s", text);
+                                pp->diagnostic_spans = spans;
                             }
                             // pcs's argument that is no string (#147): clang's checkStringLiteralArgumentAttr goes on with the
                             // identifier's text, and CheckCallingConvAttr then words it at the attribute's first token: aapcs a
                             // convention x86-64 warns of and ignores (on a tag, `value` 1, then one of no function), any other
                             // "invalid PCS type".
-                            const uint32_t named = report->attribute;
-                            const bool scoped = named + 2 < count && parser->tokens.kinds[named + 1] == PARSE_KIND_COLON;
-                            const uint32_t name = !scoped ? named : parser->tokens.kinds[named + 2] == PARSE_KIND_COLON && named + 3 < count ? named + 3 : named + 2;
-                            if ((report->detail & 0xffu) == CHECK_ARGUMENT_STRING && token < count &&
-                                check_input_attribute_equal(check_warning_attribute_normalized(check_driver_attribute_spelling(parser, pp, name, false)), "pcs"))
+                            if (pcs_string)
                             {
+                                pp_diagnostic_fixits_clear(pp);
                                 const uint32_t at = parse_source_index(&parser->tokens, named);
                                 if (check_input_attribute_equal(check_driver_attribute_spelling(parser, pp, token, false), "aapcs"))
                                 {
