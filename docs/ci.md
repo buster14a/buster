@@ -1881,3 +1881,205 @@ matching executable, and on those runs must pass before hardware qualification c
 ## Hosted toolchain delivery
 
 See [the hosted toolchain guide](hosted-toolchain.md) for verified preparation, the digest-pinned GHCR mirror and its promotion, cache/handoff recovery and offline shard installation.
+
+## Requested PR benchmarks
+
+An ordinary PR, its later pushes, and the merge queue continue to use hosted
+correctness independently of optional timing. An explicit comment on an open,
+ready PR targeting `main` can request measurements on the existing 9700X.
+The commands are the complete comment, case-sensitive, with at most one final
+newline. A quoted command, a command embedded in prose, additional flags, or
+multiple commands is not accepted.
+
+| Comment | Selection and result |
+| --- | --- |
+| `/bench` | Existing `tools/ci/changes.c` selection for the pinned PR change. Documentation-only changes can select nothing; that is reported as unmeasured and schedules no native job. |
+| `/bench lexer` | The named benchmark or group from the existing selector vocabulary. Unknown names get the allowlist. Other examples include `parser`, `checker`, `ir`, and `tier1_programs`. |
+| `/bench compare` | The selected recipes on pinned base/head/base-control binaries, with matched warmups and repeated Williams ordering through the existing `time-runs` tool. |
+| `/bench full` | The comprehensive existing native measurement inventory, including conditioned and external-harness recipes. It does not rerun every hosted sanitizer just to collect optional numbers. |
+
+### Permission and code review
+
+The requester must currently have repository `write`, `maintain` or `admin`
+permission. Being the author, an organization member, or having an association
+label in a webhook is insufficient. Fork PRs, drafts, closed PRs and PRs
+retargeted away from `main` are refused before native admission.
+
+Code trust is a separate condition. Before posting the command, establish one
+of the following against the exact head SHA:
+
+- An `APPROVED` GitHub PR review from a different current repository writer.
+- A GitHub PR **review** with state `COMMENTED`, tied to the exact commit, whose
+  complete body is `Reviewed for shared runner: FULL_HEAD_SHA`. This explicit
+  review attestation can be submitted by the PR author, so a sole maintainer
+  can review their own changes. It attests that the entire revision, including
+  its build scripts and generated tools, has been reviewed for execution on
+  the persistent shared runner. An ordinary issue comment is not a review.
+
+The review must precede the request. A later approval needs a fresh command.
+Dismissals and later decisive reviews replace earlier trust from that reviewer;
+a current trusted `CHANGES_REQUESTED` review vetoes admission. Current
+permissions, review state and PR state are checked again before each native
+block. Authorization of the `/bench` comment itself never supplies code trust.
+
+### Identity and request lifetime
+
+`bench-request.yml` runs control code from the event's default-branch commit.
+A first hosted probe rejects malformed or untrusted requests before they can
+occupy a per-PR concurrency slot. The admitted request pins the PR head and
+base commits and trees, controller commit, recipe and corpus digests, changed
+paths, exact selection, original comment and requester. The recipe digest
+covers the native workflow, CI helpers, performance readers/plans and the
+`time-runs` protocol. External harness revisions remain the existing exact
+pins in the workflow; the corpus keeps its existing content checks.
+
+GitHub's `issue_comment` payload does not contain a historical PR head. The
+controller therefore explicitly records the time it resolves the live PR; it
+does not claim to reconstruct the head at the comment's creation time. The
+required review predates the comment and names the resolved head. Subsequent
+pushes or retargeting never substitute another revision. A stale request stops
+before another block, and historical observations retain their original SHA
+identities. The measured candidate is the **PR head**, not a prospective merge
+with a different base or queue candidate.
+
+One fresh command authorizes one worker attempt. Re-running an Actions run or
+editing an old command does not create authorization. Identical pending/active
+requests are deduplicated. A newer admitted request supersedes older optional
+work for that PR; an older command delivered late cannot cancel newer work.
+Other PRs have independent request ownership and share the existing host lock.
+The hosted claim job authenticates an older worker's workflow, source request,
+PR and receipt before cancelling it; it cannot cancel nightly or correctness
+work through this path.
+
+Requests expire two hours after creation. An orphaned pending receipt whose
+upload/worker was lost no longer deduplicates a new comment after that lifetime;
+replaying the original comment remains forbidden. A full request has a
+six-hour cooldown per PR, including failed/cancelled attempts. Native admission
+is closed during the 02:00–08:00 Europe/Madrid nightly reservation and for the
+preceding 30 minutes. A request that waits into that reservation is refused
+under the lock before preparation; request it again after 08:00. No nightly
+snapshot, first-parent backlog entry, reservation, or deadline is removed.
+
+### Execution and evidence
+
+`bench-run.yml` is triggered only by a successful command workflow, with no
+PR, merge-group, push or schedule trigger. Its hosted resolver validates the
+source workflow ID/path/event/repository/default branch, original run attempt,
+controller ancestry and the exact bounded request artifact. Artifacts are data:
+only named members are read, and extra/duplicate/traversal members, identity
+changes, oversized data and missing evidence are rejected. A serialized hosted
+claim binds one worker to the receipt. The native jobs have read-only repository
+permissions; only hosted jobs can post comments or cancel superseded optional
+workers. `bench-report.yml` is a distinct completion workflow, avoiding a
+workflow-trigger loop and reporting cancellations as well as successes.
+
+The worker extracts the existing scripts from the **pinned trusted**
+`.github/workflows/9700x.yml`, using a deliberately limited parser that rejects
+unknown conditions, environment substitutions and execution forms. It never
+executes command text from a comment, artifact, or candidate workflow. The
+full inventory includes conditioned samples and external references, not just
+the plain `measure` list. At most eight blocks run, one at a time per worker.
+Every block is a separate native job, so the existing runner hook releases the
+real shared lock between blocks. There is no nested-lock release or new
+priority controller.
+
+Each block uses the existing pinned Clang 23.1.4/toolchain staging,
+`build-benchmarks.sh` CPU-budgeted preparation, explicit `znver5` target and
+AVX-512 eligibility check, verified frozen corpus, and native smoke inventory
+for both binaries. Base and candidate are built once per block. The existing
+9700X recipes retain their CPU placement, internal repetitions, conditioning,
+reference tools and checks. Both sides run in the same pinned controller
+source/corpus directory; a source edit must not change the lexer's workload
+between sides. A candidate's benchmark/profiling implementation changes make
+a generic comparison incompatible rather than a claimed compiler speedup.
+The protected-main base supplies the matching `time-runs` collector, so the
+candidate does not supply its own sample-accounting executable.
+
+Default/named/compare requests use one warmup and three measured rounds per
+recipe group. A comparison adds the repeated base control in Williams order.
+Full requests use one outer measured round plus warmup; the existing recipes
+keep their own repetitions. Reported outer values are **complete recipe process
+wall times in milliseconds**, including startup, validation, internal sampling
+and any external reference tools. They are distinct from the kernel throughput
+rows retained in each invocation's raw output. Repeated process samples of one
+binary are not independent code layouts.
+
+Each native job has a 25-minute Actions bound. Its supervised execution is
+limited to 18 minutes for selected/named/compare work and 23 minutes for full
+work, including preparation, with cleanup afterward. Existing per-step bounds
+are retained; otherwise a recipe step is bounded to six minutes. The shared
+build supervisor forwards cancellation and reaps descendants before worktrees
+are removed. Interrupted or failed blocks remain incomplete; they do not
+contribute a passing comparison.
+
+The result comment includes exact source/tree identities, selection/recipe
+identity, base/PR medians, units, signed deltas, sample counts, observed ranges,
+base-control drift, run/artifact links, stale state and unavailable cases. For
+latency a negative delta means lower observed time, but no generic delta is
+labelled a regression or improvement: ranges are not confidence intervals and
+these rows have no calibrated regression budget. The hosted reader reconstructs
+expected coverage from the original controller, checks every record's identity,
+verifies the raw timing resource size/digest, and replays that controller's
+reader to reproduce values, ordering, warmups and exit status. Missing artifacts
+cannot shrink the expected coverage or manufacture a complete result.
+
+When a comparison selects the checker group, it additionally reuses the
+existing `paired-checker.sh` capture, declared checker plan and #2037 reader.
+Its BMF evidence and calibrated verdict are separate artifacts within that
+block; generic recipe-wall numbers do not replace that verdict or promote a
+baseline. Host identity, binary/configuration digests, lock owner, process/load
+snapshots, smoke outcomes, per-invocation logs and incomplete captures stay with
+the block. The existing all-core stray-process detector surrounds each cohort;
+its existing half-a-CPU rule makes detected interference incomplete. An absence
+of detected strays does not establish perfect isolation: snapshots can miss
+short-lived interference. Inspect the retained diagnostics and the applicable
+control/uncertainty evidence before making a performance claim.
+
+Artifacts are retained for 90 days. Preserve long-lived raw measurements in
+`buster-performance/docs/measurements`, not this repository. An unavailable or
+expired artifact produces an unavailable report, never reused numbers from
+another head. A deleted/edited command revokes future execution but does not
+prevent the immutable receipt's historical result from being finalized.
+
+### Activation, recovery and local checks
+
+The new workflows become comment handlers after they reach the default branch.
+The native job uses the existing `buster-9700x-service-dispatch` runner group.
+If that group restricts allowed workflows, an administrator must authorize
+`bench-run.yml` on protected `main`; allowing `9700x.yml` alone does not grant
+a different workflow access. Keep the same runner hook and shared lock. Hosted
+fixture success does not establish that this organization-level allowance or
+native acceptance has been exercised.
+
+After an incomplete, stale, expired or failed attempt, read its result and raw
+logs, fix the cause, review the new exact head if it changed, and post a fresh
+command. Do not retry by rerunning the Actions workflow. A failed build/smoke,
+unsupported recipe form, incompatible collector/harness, absent prerequisite,
+lost lock-time eligibility or exhausted block budget produces no passing
+performance result. The existing manual full dispatch and nightly paths remain
+available.
+
+The implementation keeps preparation under the host lock until #2035's
+immutable prepared bundles are qualified. It yields between complete jobs but
+does not claim #2036's resumable transport, block-cost qualification or hardware
+fairness evidence. Those packages remain separate work; no second artifact
+service or scheduling controller is introduced here. Production acceptance of
+#1432 still requires real selective/named/comparison/full requests, their
+returned evidence, and observation of the shared runner and nightly obligations.
+
+Run the network-free request/selection, workflow-boundary, evidence-replay and
+recipe fixtures locally or in the existing hosted CI glue job:
+
+```sh
+bash tests/ci/bench-request.sh
+bash tests/ci/bench-run.sh
+bash tests/ci/build-benchmarks.sh
+```
+
+The first two build their C tools with warnings as errors and exercise malformed
+commands, permission/review changes, forks, closed/retargeted PRs, SHA/tree
+changes, duplicate/competing requests, expiry/cooldown, hostile archives,
+missing/partial/corrupt observations, wrong ordering and hosted/native permission
+separation. Existing selector, qualification and nightly fixtures continue to
+check that required PR/merge-group correctness never depends on optional
+hardware.
