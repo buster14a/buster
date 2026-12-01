@@ -208,7 +208,7 @@ resolve Ubuntu's mirrors failed every hosted job of four main runs in setup.
 | --- | --- | --- |
 | apt closure of `setup-hosted.sh`'s packages, and the image's packages it pins exactly | `apt-get install --download-only` and `apt-get download` on the preparation's runner | the package list (in `hosted-offline.sh`) and the runner image |
 | frozen corpus | `fetch-corpus.sh`, through `cached-download.sh` | its SHA-256 digest |
-| c-testsuite and SQLite | `fetch-c-testsuite.sh`, `fetch-sqlite.sh` | their commits |
+| c-testsuite, SQLite and the RAD Debugger | `fetch-c-testsuite.sh`, `fetch-sqlite.sh`, `fetch-raddebugger.sh` | their commits |
 | Lua 5.4.8 | `hosted-offline.sh lua`, through `cached-download.sh` | the release archive's SHA-256 digest |
 
 **Layout.** The bundle's `apt/` holds the downloaded `.deb`s and `MANIFEST`,
@@ -275,7 +275,8 @@ It then sets `BUSTER_HOSTED_OFFLINE`, `BUSTER_CI_CACHE` and
   version with dpkg's, and lists them in the step summary. Where the bundle
   replaced the image's own version, the summary says so ("the image had …").
 - With `BUSTER_CI_OFFLINE=1`, `cached-download.sh`, `fetch-c-testsuite.sh`,
-  `fetch-sqlite.sh` and `hosted-offline.sh lua DIR` read the bundle alone. A
+  `fetch-sqlite.sh`, `fetch-raddebugger.sh` and `hosted-offline.sh lua DIR`
+  read the bundle alone. A
   missing file, a hash that doesn't match or a broken mirror fails the step.
   Nothing is deleted or fetched again.
 - `hosted-offline.sh lua DIR` verifies the same Lua 5.4.8 archive as the

@@ -534,6 +534,12 @@ jobs:
         if: env.BUSTER_SHARD != ''
         run: bash tools/ci/fetch-sqlite.sh build/sqlite
 
+      - name: Fetch the RAD Debugger's sources at their pinned commit
+        # #3880: the tree whose five Linux units test-raddebugger builds by clang and the tape path (the test list): a
+        # shallow fetch of that one commit, from the run's offline inputs as SQLite's above (fetch-raddebugger.sh).
+        if: env.BUSTER_SHARD != ''
+        run: bash tools/ci/fetch-raddebugger.sh build/raddebugger
+
       - name: Check constrained arenas and command diagnostics
         # On the native plain row's shard 1, as on the x86-64 row's before #2924. Valgrind (the harness's --valgrind,
         # Callgrind) runs no AVX-512 code, so it ran the scalar host's compiler alone, and is gone with it.

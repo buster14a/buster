@@ -501,7 +501,7 @@ static bool check_input_attribute_expression(CheckInputReader* reader, CheckInpu
     return valid;
 }
 
-static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
+static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute)
 {
     const Parser* parser = reader->parser;
     const uint8_t schema = attribute->parse_arguments ? attribute->parsed_schema : (uint8_t)attribute->schema;
@@ -525,6 +525,24 @@ static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInp
         {
             CheckValue value = { 0 };
             valid = check_input_attribute_expression(reader, attributes, attribute, first, end, false, &value, &call_failure);
+            if (valid && attribute->kind == CHECK_ATTRIBUTE_MALLOC)
+            {
+                if (index == 0 && first + 1 == end && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER)
+                {
+                    const uint32_t declaration = reader->output->declarations[first];
+                    if (declaration < parser->tokens.count && reader->declaration_kinds[declaration] == C_BINDING_FUNCTION)
+                    {
+                        attribute->argument_type = type_strip_aligned(reader->types, reader->declared_types[declaration]);
+                    }
+                }
+                else if (index == 1)
+                {
+                    attribute->constant_argument = check_input_const_rvalue(reader, end, &value) && check_input_integer_attribute(reader, &value);
+                    // An integer beyond the represented index range is out of bounds.
+                    int64_t number = 0;
+                    attribute->value = attribute->constant_argument && check_action_i64(reader->types, &value, &number) ? number : 0;
+                }
+            }
         }
         first = end + 1;
         index += 1;

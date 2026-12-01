@@ -3057,3 +3057,73 @@
           "    return r;\n"
           "}\n",
     },
+    {
+        // Static tables whose entries are one token each (tape_cc_constant_token): integer constants, numbers with a
+        // suffix or past an int, enumerators, into bit-fields of units of 1, 2, 3 and 4 bytes at their widths' edges,
+        // into integers, a double, a float and a pointer; rows in braces, a row written flat, designators, a last entry
+        // without a comma. One row is of entries that are not one token (an operator after the first, parentheses, an
+        // array's name), which the expression's engine still reads; and the last row's 0 for a pointer comes after a
+        // negated entry, whose shape it must not take (a 0 an operation made is no null pointer constant to clang).
+        .name = "static tables of one-token entries in bit-fields",
+        .argument = 1,
+        .expected = INT64_C(1491696336),
+        .source =
+          "enum Kind { KIND_NONE, KIND_A, KIND_B = 5, KIND_WIDE = 0x12345, KIND_LAST = 15 };\n"
+          "typedef struct Row Row;\n"
+          "struct Row\n"
+          "{\n"
+          "    unsigned kind : 4;\n"
+          "    unsigned small : 3;\n"
+          "    unsigned wide : 20;\n"
+          "    unsigned flag : 1;\n"
+          "    signed int balance : 5;\n"
+          "    unsigned short pair : 9;\n"
+          "    unsigned char tiny : 2;\n"
+          "    unsigned char nibble : 4;\n"
+          "    unsigned full;\n"
+          "    unsigned long long huge;\n"
+          "    double scale;\n"
+          "    float ratio;\n"
+          "    const char* name;\n"
+          "    unsigned char bytes[3];\n"
+          "    struct { unsigned char x : 3; unsigned char y : 5; } inner;\n"
+          "};\n"
+          "#pragma pack(1)\n"
+          "typedef struct Packed Packed;\n"
+          "struct Packed\n"
+          "{\n"
+          "    unsigned a : 5;\n"
+          "    unsigned b : 11;\n"
+          "    unsigned c : 7;\n"
+          "    unsigned char after;\n"
+          "};\n"
+          "#pragma pack()\n"
+          "static const char label[] = \"label\";\n"
+          "static const Row rows[] = {\n"
+          "    { KIND_A, 3, 0x12345, 1, 7, 300, 1, 9, 0x80000000, 4294967296, 1.5, 2.5f, 0, { 1, 2, 3 }, { 5, 17 } },\n"
+          "    { KIND_B, 1u, KIND_WIDE, 0, -4, 0x1ff, 2, KIND_LAST, 7u, 5l, 2, 3, \"two\", 4, 5, 6, 7, 31 },\n"
+          "    { .small = KIND_A, .wide = 0xfffff, .balance = 15, .full = KIND_WIDE, .inner = { KIND_A, KIND_B } },\n"
+          "    { KIND_NONE },\n"
+          "    { KIND_A + 1, 1 + 2, 2u * 3, KIND_A == 1, KIND_NONE - 2, KIND_B | 8, (1), (KIND_A), 9, 10, 11, 12, label, { KIND_B }, { 1 } },\n"
+          "    { KIND_LAST, 7, 1048575, 1, -16, 511, 3, 15, 4294967295u, 18446744073709551615ull, 1e3, 1, 0, { 255, 0, 128 }, { 7, KIND_LAST } }\n"
+          "};\n"
+          "static const Packed packed[] = { { 31, 2047, 127, 255 }, { KIND_A, KIND_B, KIND_LAST, 1 }, { 1u, 2u, 3u, KIND_B } };\n"
+          "static Row one = { KIND_B, KIND_A };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long r = (unsigned long)x + sizeof(Row) * 1000 + sizeof(Packed);\n"
+          "    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i += 1)\n"
+          "    {\n"
+          "        const Row* const row = &rows[i];\n"
+          "        r = r * 3 + row->kind + row->small * 2 + row->wide * 3 + row->flag * 5 + (unsigned long)(row->balance + 16) * 7 + row->pair * 11 + row->tiny * 13 + row->nibble * 17;\n"
+          "        r = r * 3 + (row->full >> 3) + (unsigned long)(row->huge >> 7) + (unsigned long)(row->scale * 4) + (unsigned long)(row->ratio * 8) + (unsigned long)(row->name != 0 ? row->name[1] : 1);\n"
+          "        r = r * 3 + row->bytes[0] + row->bytes[1] * 2 + row->bytes[2] * 3 + row->inner.x * 5 + row->inner.y * 7;\n"
+          "    }\n"
+          "    for (unsigned i = 0; i < sizeof(packed) / sizeof(packed[0]); i += 1)\n"
+          "    {\n"
+          "        r = r * 3 + packed[i].a + packed[i].b * 2 + packed[i].c * 3 + packed[i].after * 5;\n"
+          "    }\n"
+          "    one.kind += 1;\n"
+          "    return (long)((r + one.kind * 100 + one.small) % 2147483629ul);\n"
+          "}\n",
+    },

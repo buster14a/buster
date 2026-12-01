@@ -1665,6 +1665,22 @@ static bool check_warning_graph_type_name(const CheckInputReader* reader, uint32
             reader->output->declaration_kinds[declaration] == C_BINDING_TYPEDEF);
 }
 
+// Advance the cursor of diagnosed attribute operand names. The query scan visits both cursors in source order.
+static uint32_t check_warning_graph_failed_name(const uint64_t* words, uint32_t count, uint32_t token)
+{
+    uint32_t found = count;
+    for (uint32_t first = token / 64; words != NULL && first <= count / 64 && found == count; first += 1)
+    {
+        const uint64_t above = first == token / 64 ? UINT64_MAX << (token & 63u) : UINT64_MAX;
+        const uint64_t selected = words[first] & above;
+        if (selected != 0)
+        {
+            found = first * 64 + (uint32_t)__builtin_ctzll(selected);
+        }
+    }
+    return found;
+}
+
 // The sizeof and alignof operations the constant reader reads (#1447): an array bound's, an enumerator's value's, which
 // have no node (check_warning_graph_operand warns of the graph's). Their keywords found 64 tokens at a time; an expression
 // operand with a side effect warns as clang's
@@ -1674,6 +1690,31 @@ static void check_warning_graph_constant_queries(CheckInputReader* reader)
     const Parser* parser = reader->parser;
     const CheckInput* input = reader->output;
     const uint32_t count = parser->tokens.count;
+    const uint64_t mark = reader->scratch->length;
+    uint64_t* failed = NULL;
+    for (uint32_t i = 0; i < input->report_count && !reader->output->resource; i += 1)
+    {
+        const CheckInputReport* report = input->reports + i;
+        if (report->message == CHECK_INPUT_UNDECLARED && report->attribute_name &&
+            report->attribute != 0 && report->attribute != BUSTER_CHECK_NONE && report->token < count)
+        {
+            if (failed == NULL)
+            {
+                const uint64_t words = (uint64_t)count / 64 + 1;
+                failed = BUSTER_ARENA_PUSH_ARRAY(reader->scratch, uint64_t, words);
+                reader->output->resource |= failed == NULL;
+                if (failed != NULL)
+                {
+                    memset(failed, 0, words * sizeof(*failed));
+                }
+            }
+            if (failed != NULL)
+            {
+                failed[report->token >> 6] |= UINT64_C(1) << (report->token & 63u);
+            }
+        }
+    }
+    uint32_t failure = check_warning_graph_failed_name(failed, count, 0);
     for (uint32_t first = 0; input->token_nodes != NULL && first < count && !reader->output->resource; first += 64)
     {
         uint64_t active = check_input_scan_equal(parser->tokens.kinds, first, count, PARSE_KIND_SIZEOF);
@@ -1684,9 +1725,16 @@ static void check_warning_graph_constant_queries(CheckInputReader* reader)
             const bool query = nodeless && parser->tokens.kinds[keyword] == PARSE_KIND_SIZEOF && parser->tree.roles[keyword] == PARSE_ROLE_PREFIX && keyword + 1 < count;
             const bool grouped = query && parser->tree.roles[keyword + 1] == PARSE_ROLE_OPEN_SIZEOF;
             const uint32_t close = grouped ? parser->tree.parents[keyword + 1] : BUSTER_CHECK_NONE;
+            if (failure <= keyword)
+            {
+                failure = check_warning_graph_failed_name(failed, count, keyword + 1);
+            }
             if (grouped && close < count && close > keyword + 2 && !check_warning_graph_type_name(reader, keyword + 2))
             {
-                check_warning_graph_unevaluated(reader, keyword + 2, close, close, keyword + 1, close + 1);
+                if (failure >= close)
+                {
+                    check_warning_graph_unevaluated(reader, keyword + 2, close, close, keyword + 1, close + 1);
+                }
             }
             else if (query && !grouped && !check_warning_graph_type_name(reader, keyword + 1))
             {
@@ -1703,13 +1751,14 @@ static void check_warning_graph_constant_queries(CheckInputReader* reader)
                     }
                     under = at == keyword;
                 }
-                if (root < end)
+                if (root < end && failure >= end)
                 {
                     check_warning_graph_unevaluated(reader, keyword + 1, end, keyword, check_warning_graph_location(input, parser, root), end);
                 }
             }
         }
     }
+    arena_pop_to(reader->scratch, mark);
 }
 
 // The controlling expression of each _Generic (check_warning_graph_unevaluated): its keyword's kind found 64 tokens at a

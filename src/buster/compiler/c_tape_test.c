@@ -90,6 +90,38 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        .name = "an int constant an unsigned bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
+        .source = "struct S { unsigned a : 3; unsigned b : 5; };\nstatic const struct S s = { 7, 32 };\nlong run(long x)\n{\n    return x + s.a + s.b;\n}\n",
+    },
+    {
+        .name = "a suffixed constant a bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
+        .source = "struct S { unsigned a : 3; };\nstatic const struct S s[] = { { 7u }, { 8u } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+    },
+    {
+        .name = "an enumerator a bit-field doesn't hold, a table's entry of one token (-Wbitfield-constant-conversion)",
+        .source = "enum Kind { KIND_A = 7, KIND_B = 9 };\nstruct S { unsigned a : 3; };\nstatic const struct S s[] = { { KIND_A }, { KIND_B } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+    },
+    {
+        .name = "a constant that takes a signed bit-field's sign bit, a table's entry of one token (-Wbitfield-constant-conversion)",
+        .source = "struct S { int a : 4; };\nstatic const struct S s[] = { { 7 }, { 8 } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+    },
+    {
+        // (After a negated entry, whose shape would have the field take the constant as one unary - or ~ made.)
+        .name = "an unsigned constant a bit-field doesn't hold, a table's entry of one token after a negated one (-Wbitfield-constant-conversion)",
+        .source = "struct S { int a : 5; unsigned b : 4; };\nstatic const struct S s[] = { { -1, 0xffffffffu } };\nlong run(long x)\n{\n    return x + s[0].a + s[0].b;\n}\n",
+        .reason = "-Wbitfield-constant-conversion",
+    },
+    {
+        // (The constant is one a bit-field's width holds: what made it is asked for all the same.)
+        .name = "an address's truth that a constant skips, in a _Bool bit-field (-Wpointer-bool-conversion)",
+        .source = "static int x;\nstatic struct { _Bool b : 1; unsigned c : 3; } s = { 0 && &x, 1 };\nlong run(long v)\n{\n    return v + s.b + s.c + x;\n}\n",
+        .reason = "-Wpointer-bool-conversion",
+    },
+    {
+        .name = "a one in a signed bit-field of one bit, a table's entry of one token (-Wsingle-bit-bitfield-constant-conversion)",
+        .source = "struct S { int a : 1; };\nstatic const struct S s[] = { { 0 }, { 1 } };\nlong run(long x)\n{\n    return x + s[1].a;\n}\n",
+    },
+    {
         .name = "a statement's value without an effect, without -w (-Wunused-value)",
         .source = "long run(long x)\n{\n    x;\n    return x;\n}\n",
         .loud = true,

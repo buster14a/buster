@@ -426,6 +426,7 @@ typedef enum CheckWarningEventKind
     // alloc_size's and alloc_align's function that returns no pointer (#147, -Wignored-attributes), at the attribute, named
     // as CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE's are.
     CHECK_WARNING_EVENT_RETURN_POINTERS,
+    CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED,
     CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES,
     // An argument clang's handler doesn't know (#147, -Wignored-attributes): visibility's string, at it, and format's kind,
     // at the attribute; named as CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE's are, the argument's token in the payload's token

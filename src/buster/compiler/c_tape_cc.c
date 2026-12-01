@@ -251,6 +251,48 @@ static bool tape_cc_constant(TapeCC* cc, TapeValue* out)
     return ok;
 }
 
+// tape_cc_constant for the commonest entry of a static table: one token, a number or an enumerator's name, with a `,`
+// or a `}` after it. The expression's engine would clear the last operation's shape, push that one operand and end, so
+// the value is the operand's, read here: of Zydis's tables in the RAD Debugger, a million and a half tokens of rows of
+// bit-fields, most entries are such a token (#3743). False, with nothing taken, for any other entry.
+static inline bool tape_cc_constant_token(TapeCC* cc, TapeValue* out)
+{
+    const uint32_t after = tape_cc_peek(cc, 1);
+    const uint32_t kind = tape_cc_peek(cc, 0);
+    bool taken = false;
+    if (after == TAPE_COMMA || after == TAPE_RBRACE)
+    {
+        const uint32_t word = cc->data[cc->pos];
+        if (kind == TAPE_INT)
+        {
+            *out = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)word };
+            taken = true;
+        }
+        else if (kind == TAPE_IDENT && cc->bindings[word].kind == TAPE_VALUE_IMM)
+        {
+            // (An enumerator: the one name bound to a constant.)
+            tape_value_copy(out, cc->bindings + word);
+#if BUSTER_TAPE_DWARF
+            tape_dwarf_enumerator_used(cc, word);
+#endif
+            taken = true;
+        }
+        else if (kind == TAPE_NUMBER)
+        {
+            *out = tape_cc_number_operand(cc, cc->tape->numbers + word);
+            taken = cc->bail == NULL;
+        }
+        if (taken)
+        {
+            // (As the engine's first step does, tape_cc_push_op: an entry starts with no operation of its own. What
+            // the store asks of the value reads that shape, and the entry before may have left one.)
+            cc->last = 0;
+            cc->pos += 1;
+        }
+    }
+    return taken;
+}
+
 // An integer constant expression (a case's value, a static assertion's).
 static int64_t tape_cc_constant_int(TapeCC* cc)
 {
@@ -303,6 +345,23 @@ static uint8_t* tape_cc_static_bytes(TapeCC* cc, TapeInitTarget* target, uint64_
     return result;
 }
 
+// Whether a bit-field certainly holds a constant: an integer that isn't negative and leaves a signed field its sign
+// bit, and that no address's truth made (`shape`: `0 && &x` is a constant with the address's mark, which a _Bool's
+// field asks of). tape_cc_conversion_check finds nothing to ask of such a constant (tape_bitfield_holds takes a value
+// in the field's range, and the field's declared type is no narrower than the field), and every constant for a
+// bit-field is sent to it otherwise, a table's rows one entry after another.
+static inline bool tape_cc_bitfield_plain(const TapeCC* cc, const TapeValue* v, uint32_t from, uint32_t to, uint32_t type, uint32_t shape)
+{
+    bool plain = false;
+    if (to == TAPE_CLASS_BITFIELD && v->kind == TAPE_VALUE_IMM && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) && (shape & BUSTER_TAPE_LAST_ADDRESS) == 0)
+    {
+        const TapeType* const field = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        const uint32_t sign = (field->flags & BUSTER_TAPE_TYPE_SIGNED) != 0 ? 1u : 0u;
+        plain = field->bit_width > sign && field->bit_width - sign < 64u && ((uint64_t)v->imm >> (field->bit_width - sign)) == 0;
+    }
+    return plain;
+}
+
 // The top value stored into the sub-object of `type` at `offset` of the target, and popped.
 static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint64_t offset, const TapeValue* constant)
 {
@@ -313,7 +372,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     {
         tape_cc_qualifier_check(cc, value, type);
     }
-    if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last))
+    if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last) && !tape_cc_bitfield_plain(cc, value, from, to, type, cc->last))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
         // clang's, which keeps a brace initializer's warning in an operand a constant skips, `0 && (char){300}`.
@@ -368,17 +427,55 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
             }
             else
             {
-                // (A unit of up to 8 bytes, a long's too, #3820.)
-                // (A packed one's unit that would pass its record's end has only its bytes in the record, TapeType.count.)
-                const uint32_t span = field->count != 0 ? field->count : field->size;
-                uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + span);
-                uint64_t unit = 0;
-                memcpy(&unit, bytes + offset, span);
+                // The unit, of 1, 2, 4 or 8 bytes (a long's too, #3820), is read and written by its size's own load
+                // and store. A copy of `size` bytes through a word of the stack is written in pieces that the word's
+                // load then waits for; and a table's row fills one unit field after field, so the next read of it
+                // must be able to take this write from the store buffer: Zydis's rows in the RAD Debugger spent 5% of
+                // that unit's compile waiting there (#3743). (A packed one's unit that would pass its record's end has
+                // only its bytes in the record, TapeType.count, copied through a word: those are rare.)
                 const uint64_t mask = field->bit_width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << field->bit_width) - 1u;
                 // (A _Bool bit-field's value is its truth.)
                 const uint64_t value = tape_cc_class(cc, field->inner) == TAPE_CLASS_BOOL ? (uint64_t)(v.imm != 0) : (uint64_t)v.imm;
-                unit = (unit & ~(mask << field->bit_offset)) | ((value & mask) << field->bit_offset);
-                memcpy(bytes + offset, &unit, span);
+                const uint64_t keep = ~(mask << field->bit_offset);
+                const uint64_t put = (value & mask) << field->bit_offset;
+                if (__builtin_expect(field->count != 0, 0))
+                {
+                    uint8_t* const span_bytes = tape_cc_static_bytes(cc, target, offset + field->count) + offset;
+                    uint64_t unit = 0;
+                    memcpy(&unit, span_bytes, field->count);
+                    unit = (unit & keep) | put;
+                    memcpy(span_bytes, &unit, field->count);
+                }
+                else
+                {
+                    uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + field->size) + offset;
+                    if (field->size == 4u)
+                    {
+                        uint32_t unit;
+                        memcpy(&unit, unit_bytes, 4);
+                        unit = (uint32_t)((unit & keep) | put);
+                        memcpy(unit_bytes, &unit, 4);
+                    }
+                    else if (field->size == 8u)
+                    {
+                        uint64_t unit;
+                        memcpy(&unit, unit_bytes, 8);
+                        unit = (unit & keep) | put;
+                        memcpy(unit_bytes, &unit, 8);
+                    }
+                    else if (field->size == 2u)
+                    {
+                        uint16_t unit;
+                        memcpy(&unit, unit_bytes, 2);
+                        unit = (uint16_t)((unit & keep) | put);
+                        memcpy(unit_bytes, &unit, 2);
+                    }
+                    else
+                    {
+                        // (One byte.)
+                        unit_bytes[0] = (uint8_t)((unit_bytes[0] & keep) | put);
+                    }
+                }
             }
         }
         else if (!tape_class_in(to, BUSTER_TAPE_CLASSES_TRUTH) || !tape_class_in(from, BUSTER_TAPE_CLASSES_TRUTH))
@@ -924,7 +1021,10 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                         bool whole = false;
                         if (target->is_static)
                         {
-                            (void)tape_cc_constant(cc, &constant);
+                            if (!tape_cc_constant_token(cc, &constant))
+                            {
+                                (void)tape_cc_constant(cc, &constant);
+                            }
                         }
                         else
                         {

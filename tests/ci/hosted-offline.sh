@@ -3,8 +3,8 @@
 # Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 #
 # Network-free fixtures for the hosted jobs' offline inputs (#2275): tools/ci/hosted-offline.sh's preparation, handoff
-# check and offline apt install, and the offline modes of cached-download.sh, fetch-c-testsuite.sh, fetch-sqlite.sh and
-# hosted-offline.sh lua.
+# check and offline apt install, and the offline modes of cached-download.sh, fetch-c-testsuite.sh, fetch-sqlite.sh,
+# fetch-raddebugger.sh and hosted-offline.sh lua.
 # They cover a cold preparation (a cache miss, through retried failures), a warm one (a hit, with every source gone), a
 # consumer through an artifact-shaped copy, a missing file, a bad hash, a changed runner image, the image's packages
 # that the closure pins exactly (carried, and moved on another image, #2974) and a changed package list. apt-get, dpkg-query, sudo and curl are stand-ins; the .debs are real ones that dpkg-deb builds and reads, and
@@ -20,7 +20,7 @@ fail()
 }
 mkdir -p "$work/tools/ci" "$work/bin" "$work/upstream" "$work/repository" "$work/sources"
 cp "$root/tools/ci/hosted-offline.sh" "$root/tools/ci/cached-download.sh" "$root/tools/ci/fetch-c-testsuite.sh" \
-    "$root/tools/ci/fetch-sqlite.sh" "$work/tools/ci/"
+    "$root/tools/ci/fetch-sqlite.sh" "$root/tools/ci/fetch-raddebugger.sh" "$work/tools/ci/"
 offline="$work/tools/ci/hosted-offline.sh"
 packages=$(sed -n 's/^packages=(\(.*\))$/\1/p' "$offline")
 [ -n "$packages" ] || fail 'hosted-offline.sh has no package list'
@@ -69,9 +69,20 @@ git_upstream "$work/sources/c-testsuite" suite
 git_upstream "$work/sources/sqlite" 3.53.2
 export BUSTER_C_TESTSUITE_URL="file://$work/sources/c-testsuite" BUSTER_C_TESTSUITE_COMMIT=$(git -C "$work/sources/c-testsuite" rev-parse HEAD)
 export BUSTER_SQLITE_URL="file://$work/sources/sqlite" BUSTER_SQLITE_COMMIT=$(git -C "$work/sources/sqlite" rev-parse HEAD)
+# The RAD Debugger's, with the files fetch-raddebugger.sh requires of its tree.
+git init -q -b main "$work/sources/raddebugger"
+for file in raddbg/raddbg_main.c radbin/radbin_main.c raddbg_server/raddbg_server_main.c linker/lnk.c metagen/metagen_main.c \
+    third_party/blake3/blake3_avx512_x86-64_unix.S; do
+    mkdir -p "$work/sources/raddebugger/src/$(dirname "$file")"
+    printf 'int unit;\n' > "$work/sources/raddebugger/src/$file"
+done
+git -C "$work/sources/raddebugger" add -A
+git -C "$work/sources/raddebugger" -c user.name=t -c user.email=t@example.com commit -q -m tree
+git -C "$work/sources/raddebugger" config uploadpack.allowAnySHA1InWant true
+export BUSTER_RADDEBUGGER_URL="file://$work/sources/raddebugger" BUSTER_RADDEBUGGER_COMMIT=$(git -C "$work/sources/raddebugger" rev-parse HEAD)
 
 # The runner image's packages (FIXTURE/status: NAME ARCH VERSION [DEPENDS]) and the archive's .debs, real ones. The image
-# has the list's toolchain packages, an older zstd, and libimage, which tcl8.6 needs but the bundle doesn't hold. It also
+# has the list's toolchain packages and the RAD Debugger's build packages, an older zstd, and libimage, which tcl8.6 needs but the bundle doesn't hold. It also
 # has libpinned, which tcl8.6-dev pins exactly, as the real tcl8.6-dev pins the image's libtcl8.6 (and libc6-dbg pinned
 # its libc6, #2974), and pinner, which pins libpinned exactly: the bundle must carry both.
 make_deb()
@@ -89,7 +100,8 @@ native=$(dpkg --print-architecture)
 image_status()
 {
     local name
-    for name in gcc g++ binutils libc6-dev libzstd-dev libxml2-dev zlib1g-dev; do
+    for name in gcc g++ binutils libc6-dev libzstd-dev libxml2-dev zlib1g-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev \
+        libxrandr-dev libgl-dev libegl-dev; do
         printf '%s %s 1.0\n' "$name" "$native"
     done
     printf 'zstd %s 1.0\nlibimage %s 1.0\n' "$native" "$native"
@@ -366,7 +378,7 @@ echo 2 > "$work/fail-update"
 echo 1 > "$work/fail-curl"
 reset_requests
 bash "$offline" prepare "$bundle" 2> "$work/log" || { cat "$work/log" >&2; fail 'a cold preparation failed'; }
-for input in apt corpus c-testsuite sqlite lua; do
+for input in apt corpus c-testsuite sqlite raddebugger lua; do
     grep -q "input=$input source=network" "$work/log" || fail "$input was not acquired"
 done
 grep -q 'apt-get update failed with status 100 (attempt 2 of 3)' "$work/log" || fail 'the update was not retried'
@@ -391,7 +403,8 @@ grep -q "^bundle libpinned:$native 1.0 " "$manifest" && grep -q "^bundle pinner:
 
 grep -q '^bundle gdb-common:all 2.0 [0-9a-f]\{64\} gdb-common_2.0_all.deb$' "$manifest" || fail 'the bundle lacks gdb-common'
 grep -qx "bundle qemu-user:$native 1:2.0 [0-9a-f]\{64\} qemu-user_1:2.0_$native.deb" "$manifest" || fail 'qemu-user is not recorded as dpkg-deb reads it'
-for name in gcc g++ binutils libc6-dev libzstd-dev libxml2-dev zlib1g-dev; do
+for name in gcc g++ binutils libc6-dev libzstd-dev libxml2-dev zlib1g-dev pkg-config libfreetype-dev libx11-dev libxext-dev libxfixes-dev \
+    libxrandr-dev libgl-dev libegl-dev; do
     grep -qx "image $name:$native 1.0" "$manifest" || fail "the image's $name is not recorded"
 done
 ! grep -q 'libimage' "$manifest" || fail 'a dependency the image satisfies was recorded'
@@ -401,12 +414,13 @@ test -f "$bundle/ci/downloads/$corpus_digest" || fail 'the corpus is not in the 
 test -f "$bundle/ci/downloads/$lua_digest" || fail 'Lua is not in the bundle'
 git -C "$bundle/ci/c-testsuite.git" cat-file -e "refs/pinned/$BUSTER_C_TESTSUITE_COMMIT^{commit}" || fail 'the c-testsuite mirror lacks its commit'
 git -C "$bundle/ci/sqlite.git" cat-file -e "refs/pinned/$BUSTER_SQLITE_COMMIT^{commit}" || fail 'the SQLite mirror lacks its commit'
+git -C "$bundle/ci/raddebugger.git" cat-file -e "refs/pinned/$BUSTER_RADDEBUGGER_COMMIT^{commit}" || fail 'the RAD Debugger mirror lacks its commit'
 
 # A cache hit: with every source gone, nothing is requested and every input is the cache's.
 hide_sources
 reset_requests
 bash "$offline" prepare "$bundle" 2> "$work/log" || { cat "$work/log" >&2; fail 'a warm preparation failed'; }
-for input in apt corpus c-testsuite sqlite lua; do
+for input in apt corpus c-testsuite sqlite raddebugger lua; do
     grep -q "input=$input source=cache" "$work/log" || fail "$input did not come from the cache"
 done
 [ "$(requests apt-requests)" = 0 ] && [ "$(requests curl-requests)" = 0 ] || fail 'a warm preparation made a request'
@@ -434,6 +448,7 @@ read_inputs()
     offline_env bash "$work/tools/ci/fetch-corpus.sh" "$work/read/corpus" > /dev/null &&
         offline_env bash "$work/tools/ci/fetch-c-testsuite.sh" "$work/read/c-testsuite" &&
         offline_env bash "$work/tools/ci/fetch-sqlite.sh" "$work/read/sqlite" &&
+        offline_env bash "$work/tools/ci/fetch-raddebugger.sh" "$work/read/raddebugger" &&
         offline_env bash "$offline" lua "$work/read/lua"
 }
 consume
@@ -454,7 +469,8 @@ grep -qx "| \`zstd:$native\` | \`1.1\` | the bundle (the image had 1.0) |" "$wor
 grep -qx "| \`tcl8.6-dev:$native\` | \`2.0\` | the bundle |" "$work/summary" || fail 'the summary does not list the bundle'"'"'s versions'
 grep -qx "| \`gcc:$native\` | \`1.0\` | the runner image |" "$work/summary" || fail 'the summary does not list the image'"'"'s versions'
 read_inputs || fail 'a consumer could not read its inputs offline'
-test -f "$work/read/corpus/a.c" && test -f "$work/read/c-testsuite/00001.c" && test -f "$work/read/sqlite/VERSION" || fail 'an input was not read'
+test -f "$work/read/corpus/a.c" && test -f "$work/read/c-testsuite/00001.c" && test -f "$work/read/sqlite/VERSION" &&
+    test -f "$work/read/raddebugger/src/linker/lnk.c" || fail 'an input was not read'
 test -f "$work/read/lua/src/lua.c" && test -f "$work/read/lua/src/luac.c" || fail 'the Lua tree was not extracted'
 [ "$(requests curl-requests)" = 0 ] || fail 'a consumer downloaded'
 unset GITHUB_STEP_SUMMARY
@@ -479,6 +495,10 @@ rm -rf "$work/consumer/ci/sqlite.git"
 if offline_env bash "$work/tools/ci/fetch-sqlite.sh" "$work/read/no-sqlite" 2> "$work/log"; then fail 'a missing mirror was fetched around'; fi
 grep -q 'forbids fetching it' "$work/log" || fail 'the missing mirror was not reported'
 test ! -e "$work/consumer/ci/sqlite.git" || fail 'an offline fetch created a mirror'
+rm -rf "$work/consumer/ci/raddebugger.git"
+if offline_env bash "$work/tools/ci/fetch-raddebugger.sh" "$work/read/no-raddebugger" 2> "$work/log"; then fail 'a missing RAD Debugger mirror was fetched around'; fi
+grep -q 'forbids fetching it' "$work/log" || fail 'the missing RAD Debugger mirror was not reported'
+test ! -e "$work/consumer/ci/raddebugger.git" || fail 'an offline fetch created a RAD Debugger mirror'
 [ "$(requests curl-requests)" = 0 ] || fail 'a missing file was downloaded'
 printf 'stray\n' > "$work/consumer/apt/stray.deb"
 if bash "$offline" verify "$work/consumer" 2> "$work/log"; then fail 'an unlisted .deb was accepted'; fi
@@ -519,7 +539,7 @@ reset_requests
 bash "$offline" prepare "$work/damaged" 2> "$work/log" || { cat "$work/log" >&2; fail 'a damaged bundle was not repaired'; }
 grep -q 'input=apt source=network reason=.*tcc_2.0.* is missing' "$work/log" || fail 'the missing .deb was not the reason'
 grep -q 'input=corpus source=network' "$work/log" || fail 'the tampered corpus was not acquired again'
-for input in c-testsuite sqlite lua; do
+for input in c-testsuite sqlite raddebugger lua; do
     grep -q "input=$input source=cache" "$work/log" || fail "the intact $input was acquired again"
 done
 [ "$(grep -c . "$work/curl-requests")" = 1 ] && grep -q 'corpus.tar' "$work/curl-requests" || fail 'the repair downloaded more than the corpus'
@@ -531,7 +551,7 @@ reset_requests
 ImageVersion=20261108.2 bash "$offline" prepare "$work/rolled" 2> "$work/log" || { cat "$work/log" >&2; fail 'a new image'"'"'s preparation failed'; }
 grep -q 'input=apt source=network reason=it was resolved on runner image ubuntu26 20261101.1 ' "$work/log" || fail 'the image change was not the reason'
 grep -qx "runner ubuntu26 20261108.2 .* $native" "$work/rolled/apt/MANIFEST" || fail 'the new image was not recorded'
-for input in corpus c-testsuite sqlite lua; do
+for input in corpus c-testsuite sqlite raddebugger lua; do
     grep -q "input=$input source=cache" "$work/log" || fail "$input was acquired again for a new image"
 done
 [ "$(requests curl-requests)" = 0 ] || fail 'a new image downloaded the pinned files'

@@ -73,7 +73,9 @@ direct path writes no debug information).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
 options (with `-g` or without). The design records which Buster revisions compiled them and how the resulting
-programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743)
+programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743) Every correctness row builds
+them with `-g -w` and compares the programs' runs with clang's build's (`test-raddebugger`,
+[its guide](c-testsuite.md#the-rad-debuggers-programs-3880)).
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
@@ -118,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 96 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 97 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -246,6 +248,17 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   and `__m128i_u`, which `_mm_loadu_si128` takes), directly and through
   pointers to functions. Each check's gate taken out in turn, the path
   refuses the program.
+  One is static tables whose entries are one token each, which the
+  generator reads without its expression engine
+  ([what that is for](../tape-path.md#static-tables-entries-3743)): integer
+  constants, numbers with a suffix or past an `int`, and enumerators, into
+  bit-fields of units of 1, 2 and 4 bytes at their widths' edges (a packed
+  record's too), into integers, a `double`, a `float` and a pointer; rows in
+  braces, a row written flat, designators, and a last entry without a comma.
+  One row is of entries that are not one token (an operator after the
+  first, parentheses, an array's name), which the engine still reads; its
+  `0` for a pointer comes after a negated entry, whose shape it must not
+  take.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -282,7 +295,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 161 units the path must leave (a syntax error, an
+- **Refusals.** 168 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -336,9 +349,18 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   are warnings that `-w` turns off, compiled without it, as no other
   refusal is: a statement's value without an effect, a comma's left operand
   without one, an object compared with itself, a modifiable static object
-  in a C99 inline definition and three packed members' addresses. Each must leave, and the same unit must compile
-  when `-w` is given. Two are pointers to vectors of other elements and of
-  another size, which is clang's error and stays one under `-w`.
+  in a C99 inline definition and three packed members' addresses. Each must
+  leave, and the same unit must compile when `-w` is given. Two are pointers
+  to vectors of other elements and of another size, which is clang's error
+  and stays one under `-w`. Five are a table's entries of one token that a
+  bit-field doesn't hold: an `int` constant, a suffixed one and an enumerator
+  past an unsigned field's width, a constant that takes a signed field's sign
+  bit, and a one in a signed field of one bit. Each unit also has the largest
+  value its field does hold, which must not be what leaves it. Two are what
+  the entry's shortcuts must not hide: an unsigned constant past a field's
+  width after a negated entry (the shape of the entry before would pass it
+  as one unary `-` made), and `0 && &x` in a `_Bool`'s field, a constant
+  the field's width holds that an address's truth made.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
@@ -377,7 +399,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   no member has; a type only a cast names, and not one a cast in `sizeof`'s
   operand names; `__uint128_t`; a declaration's later declarators after an
   initializer's or a bit-field's width's type name; a `typeof` of an
-  expression). That last program's text has the unit's typedefs, records and
+  expression; an enum that only a static table's entries name, which is
+  written as an enumerator named in code makes its enum written). That last
+  program's text has the unit's typedefs, records and
   enums too, a line each and a child under its parent. Each text was checked
   against gdb's reading of the same object linked into a program (break in
   the probe, `up`, `info args`, `info locals`, `bt`, `ptype`). To freeze one

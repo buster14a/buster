@@ -525,7 +525,9 @@
           "        (long)held + inner.inside + taken.mark;\n"
           "    });\n"
           "    return local.wday + local.pair.b + local.link->q + local.nest.u1 + local.flag + storage[1] + storage[2] + (long)wide + outer.tail + holder.level + kept + local.vol.v + local.low + local.high;\n"
-          "}\n",
+          "}\n"
+          "enum TableOnly { TABLE_A = 3, TABLE_B };\n"
+          "static const struct { unsigned k : 3; unsigned m : 3; } table_rows[] = { { TABLE_A, 1 }, { TABLE_B } };\n",
         .seen =
           "at line 86\n"
           "  #0 run (line 86)\n"
@@ -547,6 +549,7 @@
           "    later: struct Later = {taken = {back = null, mark = 4}, end = 1}\n"
           "    storage: int[4] = [2, 10, 4, 0]\n"
           "    initial: Wide = 4\n"
+          "    table_rows: struct {} const[2] = [{k = 3, m = 1}, {k = 4, m = 0}]\n"
           "rows of run: 37 38^ 39 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 86 89 90\n"
           "types:\n"
           "  typedef Wide = unsigned long, line 3\n"
@@ -624,6 +627,9 @@
           "    end: int at 16\n"
           "  struct Back, 24 bytes\n"
           "    later: struct Later at 0\n"
+          "  struct {}, 4 bytes\n"
+          "    k: unsigned int at bit 0, 3 bits\n"
+          "    m: unsigned int at bit 3, 3 bits\n"
           "  enum {}, 4 bytes\n"
           "    LOW = 0\n"
           "    HIGH = 1\n"
@@ -631,5 +637,8 @@
           "    n: int at 0\n"
           "  enum {}, 4 bytes\n"
           "    NEVER_A = 0\n"
-          "    NEVER_B = 5\n",
+          "    NEVER_B = 5\n"
+          "  enum TableOnly, 4 bytes\n"
+          "    TABLE_A = 3\n"
+          "    TABLE_B = 4\n",
     },

@@ -10353,9 +10353,25 @@ change, it refused such a declaration by name.
   attribute-argument diagnostics keep their original publication rules.
   `check_input_statement_dropped` handles unresolved operands and bare
   builtin references after binding; `check_driver_statement_attributes`
-  handles nonrecovering cast/subscript errors once typed graph diagnostics
-  are available. Both use `c_check_statement_recovery.c`'s bounded iterative
-  parser-tree reduction, only for rejected units with affected diagnostics.
+  handles nonrecovering cast/subscript errors, sizeof's and alignof's of an
+  incomplete type and unmatched generic selections once typed graph
+  diagnostics are available. Both use `c_check_statement_recovery.c`'s
+  bounded iterative parser-tree reduction, only for rejected units with
+  affected diagnostics. Its operators follow clang 23's AST dumps of
+  `ParseRHSOfBinaryExpression`'s recovery: an operator whose right operand
+  failed is a RecoveryExpr of its left operand (bit 3), which fails in turn as
+  an operator's left operand and as any other node's operand (parentheses, a
+  unary operator, a cast, a member, a subscript), but is taken as an
+  operator's right operand and by a statement; and a right operand whose
+  first leaf failed with operators after it (bit 4) fails its operator:
+  `x = 1 + undeclared + 2;` and `x = g(1) + undeclared;` keep their
+  statements, `x = undeclared + 1;`, `x + undeclared * 2;` and
+  `undeclared, x;` don't. Such a RecoveryExpr leaves its right operand's calls
+  out of the call finder's statement (nomerge's "no call expression"
+  warning), and an implicitly declared function's call stays a call. A
+  rejected unit's view that leaves out an attributed statement's first
+  tokens moves its attributes' warnings, which it takes for the first
+  reading's by their statement (`check_driver_statement_event_known`).
   The driver replaces private report/event views; it never mutates already
   published buffers, and suppressed warnings retain their identities.
   A failed operand can discard a unary expression, return, call callee or
@@ -12075,10 +12091,11 @@ arguments against the function. The checker now gives these as clang does.
     `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
     place of the handler's error (#1447, `check_input_attribute_undeclared`;
     a member's name is none). After mode's, format's, format_matches',
-    cpu_specific's, cpu_dispatch's and cleanup's the attribute is dropped
-    and its list and declaration go on, as clang's parser does; after
-    enum_extensibility's and malloc's the rest is read as after their
-    generic error, which stopped the reader. C23 spellings use the same
+    cpu_specific's, cpu_dispatch's, cleanup's, enum_extensibility's and
+    malloc's the attribute is dropped after a diagnosed operand. Its list
+    and declaration go on. The scan also reports
+    later unresolved operands it can classify in the same expression.
+    C23 spellings use the same
     lookup for expressions of proven shape in these identifier slots and in
     cleanup's expression slot, before a placement warning or a handler could
     consume the attribute. A parser error drops that item and continues
@@ -12091,13 +12108,12 @@ arguments against the function. The checker now gives these as clang does.
     `mode` before the handler checks whether its argument is an identifier.
     The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
-    - an argument that starts with an identifier: `mode(y + 1)` (clang's
-      "expected ')'"); malloc's, which clang reads as an expression all the
-      same, keeps the generic error (`malloc(y + 1)`) or none (`malloc(y)`);
+    - an argument in an identifier slot that starts with an identifier:
+      `mode(y + 1)` (clang's "expected ')'");
     - a tag, a brace, `_Generic` or `_Atomic`:
       `mode(sizeof(struct S *) + y)`;
-    - a call's or a function declarator's parentheses, or other grouping
-      parentheses of an abstract declarator: `mode(sizeof(int (*const)[y]))`;
+    - a call's or a function declarator's parentheses, or nested
+      grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;
     - a builtin's or a library function's name that no declaration hides,
       which clang refuses uncalled or declares with its own diagnostic:
@@ -12113,23 +12129,32 @@ arguments against the function. The checker now gives these as clang does.
       identifier but is more, whose "expected ')'" skips clang's list:
       `mode(a + 1), mode((int)y)`;
     - a C23 attribute whose balanced tokens don't prove the operand and
-      operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
-      an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
-    - a C23 attribute's `[[`, whose names aren't uses and whose own errors
-      clang may give first, or `__auto_type`, which clang refuses in a type
-      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`.
+      operator shape checked here, for example `[[gnu::mode(-1 y)]]`.
+      A grouped pointer followed by flat array bounds can prove a type
+      name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
+    - a nested C23 list that needs its own full type-attribute or argument
+      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`;
+    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
+      Clang numbers its scratch space's lines from its earlier spellings.
+
+    Supported declaration-attribute lists within an operand's type specifiers
+    use the usual type-placement diagnostic before parsing the outer operand.
+    A C23 list's extension warning precedes those type-placement diagnostics.
 
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
     begins the token at the backslash. Whitespace after a splice leaves
     the caret on the identifier's physical line.
 
-    Remaining differences where it reports: only the argument's first error
-    is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
-    main's `-Wunevaluated-expression` warning, which clang drops, and after
-    enum_extensibility's or malloc's error the errors after the generic one
-    are still missing. An attribute in a type name is not read
-    (`sizeof(int __attribute__((mode(sizeof y))))`).
+    An unevaluated operand that contains a name diagnosed by this scan
+    has no side-effect warning. Other valid operands retain that warning.
+    The operand parser reports an invalid `__auto_type` type name before
+    the attribute handler.
+    The deallocator and argument-index operands of `malloc` are ordinary
+    expressions. They can fail lookup even when they start with an identifier.
+    Clang's deallocator-signature warning and type rejection remain open.
+    A GNU declaration attribute on a type name reads these operands
+    before it issues the type-placement warning.
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of
@@ -12169,7 +12194,7 @@ arguments against the function. The checker now gives these as clang does.
   (-Wignored-attributes): "'X' attribute argument not supported: Y" (a
   visibility clang doesn't know, at the string; a format kind it doesn't
   know, at the attribute: its ignored `gcc_diag` kinds are silent), "'X'
-  attribute only applies to return values that are pointers" (alloc_size)
+  attribute only applies to return values that are pointers" (alloc_size and malloc)
   and "... pointers or references" (alloc_align, and assume_aligned's before
   its arguments' errors), "'visibility' attribute
   ignored" on a typedef, target's strings clang's `checkTargetAttr` doesn't
@@ -12190,6 +12215,13 @@ arguments against the function. The checker now gives these as clang does.
   earlier attribute's error of its own lists comes after that error, in the
   list's order (#1447, `BUSTER_CHECK_WARNING_HELD`, "Semantic error
   recovery"), compared with clang by `check_test_driver_attribute_order`.
+- **Allocation and deallocator signatures.** The `malloc` handler first
+  checks the allocator's result type, then looks at
+  the deallocator and parameter index parsed in the attribute's scope. The
+  deallocator must name a function and the selected parameter must be a
+  pointer. A valid deallocator signature gives `-Wignored-attributes` as in
+  clang. The parameter type uses its written typedef within the bounded
+  declaration lookup and its canonical spelling otherwise.
 - **Subject before arguments** (`CheckInputAttribute.deferred`). The
   handlers clang runs once an attribute's subject takes it give their
   arguments' errors only then: tls_model's model, constructor's, destructor's,

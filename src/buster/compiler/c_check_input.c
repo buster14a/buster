@@ -3488,6 +3488,7 @@ static uint32_t check_input_operand_spelling(CheckInputReader* reader, uint32_t 
 
 // c_checker_driver.c's, which a call argument's parameter spelling shares (#1100).
 static uint32_t check_driver_parameter_source(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index);
+static uint32_t check_driver_parameter_source_until(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index, uint32_t limit);
 static uint32_t check_driver_parameter_place(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index);
 static uint32_t check_driver_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t token);
 
@@ -8036,7 +8037,8 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             check_input_type_tag_type(reader, &parsed, attribute);
         }
         const bool expressions = attribute->parse_arguments || attribute->schema == CHECK_ATTRIBUTE_INTEGER ||
-                                 attribute->schema == CHECK_ATTRIBUTE_INTEGER_LIST || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS;
+                                 attribute->schema == CHECK_ATTRIBUTE_INTEGER_LIST || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS ||
+                                 attribute->schema == CHECK_ATTRIBUTE_EXPRESSION_LIST;
         if (expressions && attribute->kind != CHECK_ATTRIBUTE_ALIGNAS)
         {
             const uint32_t reported = reader->output->report_count;
