@@ -2260,7 +2260,9 @@ first: "hex escape sequence out of range" and "octal escape sequence out of
 range" (the characters are a byte wide whatever the prefix), a delimited
 escape's, "\x used with no following hex digits" (with no unevaluated error).
 Each is at its escape's backslash, in source order across the literal's
-concatenated tokens. clang's literal-wide error state is kept across them:
+concatenated tokens. The unevaluated escape diagnostic highlights the
+rejected escape's spelling inside its token. clang's literal-wide error
+state is kept across the concatenation:
 after any earlier error of the literal, hexadecimal and delimited octal
 escapes have no range error (a plain octal one still does), and `\x` without
 digits sets none. `check_literal_unevaluated_escapes`

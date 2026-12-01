@@ -1520,8 +1520,10 @@ static void check_driver_escape(const Parser* parser, Preprocessor* pp, const Ch
                                          character);
             break;
         default:
+            pp_diagnostic_range_offsets(pp, source, offset, diagnostic->length);
             pp_diagnose_output_offset_at(pp, PP_SEVERITY_ERROR, source, offset, publication, "invalid escape sequence '%.*s' in an unevaluated string literal",
                                          (int)diagnostic->length, spelling.pointer + offset);
+            pp_diagnostic_ranges_clear(pp);
             break;
     }
     pp->diagnostic_arguments = false;
