@@ -46,6 +46,9 @@ compound-relaxed-dependencies.c	0	8	0	recoverable literal-body conversions retai
 compound-relaxed-accepted.c	0	2	0	recoverable compound conversions retain executable values when demoted
 compound-static-relaxed.c	0	4	0	nonconstant static literal conversions poison dependencies while automatic values remain usable
 block-listless-recovery.c	3	3	2	an invalid array retains its incomplete type and independent warnings after another error
+block-listless-shadow.c	3	3	2	a local shadow retains the rejected array's diagnostics and its body's independent warnings
+rejected-global-local-scopes.c	2	1	0	a local shadow expires at its brace and starts after its complete declarator
+rejected-tentative-shadow.c	2	1	1	a local binding keeps body warnings before an incomplete tentative-definition error
 block-listless-scope.c	1	2	1	a recovered array counts in its own warning scope after an earlier reader error
 block-listless-invalid-source.c	1	2	0	an invalid initializer expression has only its own error alongside an earlier one
 block-listless-accepted.c	0	0	0	complete local arrays inferred from a list, string or compound literal

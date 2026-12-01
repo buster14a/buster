@@ -6916,11 +6916,15 @@ The later phases are left:
   such an initializer alone. A file-scope declaration's error that no smaller part holds (its
   specifiers', its declarator's, an invalid type's or an unsized array's
   initializer's) leaves the whole declaration out of the view, to its `;`
-  (`check_driver_rejected_declaration`, #1447), and every body that names one
-  of its names (not the words in its attributes' lists, `noinline` or an
-  argument, which declare nothing, #2137: another declaration's attribute that
-  spells the same word outside every body no longer refuses the view); a
-  dropped part's error counts just before the token after it,
+  (`check_driver_rejected_declaration`, #1447), and the bodies that may depend
+  on its removed bindings. The mask uses the first reading's resolved
+  declarations where available. A bounded walk over a local name's parser
+  declarator path can establish a shadow even when the reader stopped before
+  the body. The shadow starts after the complete declarator and ends at its
+  block's closing brace. A single token scan checks all the removed names.
+  An uncertain declaration shape retains the conservative mask. Only the
+  removed declaration's declared names contribute, as in #2137.
+  A dropped part's error counts just before the token after it,
   so the definition that follows keeps its unused variables. An error in a
   function definition outside its body (its declarator's, its parameters')
   leaves the whole definition out the same way, to its body's `}`, so its own
