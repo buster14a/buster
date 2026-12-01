@@ -863,6 +863,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        .name = "an enum's typedef named again as its integer type (clang's typedef redefinition)",
+        .source = "enum E { E0, E1 };\ntypedef enum E T;\ntypedef unsigned T;\nlong run(long x)\n{\n    T t = (T)x;\n    return t;\n}\n",
+        .reason = "a typedef named again with another type",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

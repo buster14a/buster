@@ -541,9 +541,10 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
             {
                 compatible = tape_cc_types_compatible(cc, x, y) || cc->transparent_count != 0;
             }
-            else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
+            else if ((tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR) || (tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC))
             {
-                // (One type under two typedefs' handles: tape_cc_types_compatible says which vectors are.)
+                // (One type under two typedefs' handles, and an enum and its integer type: tape_cc_types_compatible
+                // says which vectors and which integers are.)
                 compatible = tape_cc_types_compatible(cc, x, y);
             }
         }

@@ -28,7 +28,6 @@
 #include "buster/compiler/c_tape_vector.c"
 #include "buster/compiler/c_tape_asm.c"
 
-#define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_PARAMS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_UNDO_MAX (UINT32_C(1) << 18)
@@ -1123,7 +1122,8 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 // count, where compatibility would let them differ. clang's "typedef redefinition with different types".
 static __attribute__((noinline, cold)) void tape_cc_typedef_again(TapeCC* cc, uint32_t before, uint32_t type)
 {
-    bool same = tape_cc_types_compatible(cc, before, type);
+    // (An enum and its integer type are compatible, but a typedef named again must be the same type: one enum's.)
+    bool same = tape_cc_types_compatible(cc, before, type) && ((before & ~15u) >= BUSTER_TAPE_ENUM_HANDLE) == ((type & ~15u) >= BUSTER_TAPE_ENUM_HANDLE);
     for (uint32_t steps = 0; same && steps < 8u && ((before | type) & BUSTER_TAPE_TYPE_DEPTH) == 0; steps += 1)
     {
         const TapeType* const a = cc->types + (before >> BUSTER_TAPE_TYPE_SHIFT);

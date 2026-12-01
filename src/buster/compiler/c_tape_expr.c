@@ -573,8 +573,8 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 // The basic type a value's type is, past its const: TAPE_BASIC_COUNT where it isn't one (a pointer, a record, an enum).
 static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
 {
-    (void)cc;
-    const uint32_t bare = type & ~BUSTER_TAPE_TYPE_CONST;
+    // (An enum is its integer type here.)
+    const uint32_t bare = tape_cc_unenum(cc, type) & ~BUSTER_TAPE_TYPE_CONST;
     return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
 }
 

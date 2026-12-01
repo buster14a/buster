@@ -692,6 +692,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
   the innermost control's start, or where that control is the function's, whose body's outermost block holds the
   parameters too (`tape_cc_local_again`, cold). A parameter whose name a parameter before it took leaves the same way.
   Narrower: a prototype's parameters named twice, and a static's, an extern's or an overaligned local's name again.
+- **Enums' own types**: each enum's type is a copy of its integer type, and its enumerators' type a copy of int's, in
+  the types' table's top `BUSTER_TAPE_ENUM_TYPES` entries (`tape_cc_enum_type_new`, cold), so that a handle from
+  `BUSTER_TAPE_ENUM_HANDLE` up is an enum's with one compare. Every operation goes by the class, as on the integer
+  type, and the objects are the same. An enum is compatible with its integer type (pointers, `_Generic`'s
+  associations, redeclarations), no two enums are, and a typedef named again must name the same enum.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

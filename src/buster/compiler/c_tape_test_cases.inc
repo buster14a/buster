@@ -3153,3 +3153,27 @@
           "    return sum;\n"
           "}\n",
     },
+    {
+        .name = "enums' own types, compatible with their integer types (pointers, _Generic) and named again by typedefs",
+        .argument = 5,
+        .expected = INT64_C(411114),
+        .source =
+          "enum Mode { MODE_A, MODE_B = 4 };\n"
+          "typedef enum Mode Mode;\n"
+          "typedef enum Mode Mode;\n"
+          "enum Sign { SIGN_LOW = -1, SIGN_HIGH = 1 };\n"
+          "static unsigned take(unsigned* p)\n"
+          "{\n"
+          "    return *p;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Mode m = (x & 1) ? MODE_B : MODE_A;\n"
+          "    enum Mode* pm = &m;\n"
+          "    unsigned* pu = pm;\n"
+          "    enum Sign s = x > 3 ? SIGN_HIGH : SIGN_LOW;\n"
+          "    int* ps = &s;\n"
+          "    long g = _Generic(m, unsigned: 10, default: 20) + _Generic(MODE_B, int: 100, default: 200) + _Generic(s, int: 1000, default: 2000);\n"
+          "    return take(pu) + g + *ps * 10000 + (long)sizeof(Mode) * 100000;\n"
+          "}\n",
+    },
