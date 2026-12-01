@@ -291,18 +291,22 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                          ((tx->flags ^ ty->flags) & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0 &&
                          pending + 1u + tx->count <= BUSTER_TAPE_COMPATIBLE_PAIRS)
                 {
+                    // (Most parameters are the same handle: only the others wait on the stack.)
                     xs[pending] = tx->inner;
                     ys[pending] = ty->inner;
-                    pending += 1;
+                    pending += tx->inner != ty->inner;
                     for (uint32_t i = 0; i < tx->count; i += 1)
                     {
                         const uint32_t px = cc->params[tx->first + i];
                         const uint32_t py = cc->params[ty->first + i];
-                        // (A parameter's own const, a value's at depth 0, isn't its type's for the function's.)
-                        const uint32_t own = (px & BUSTER_TAPE_TYPE_DEPTH) == 0 && (py & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u;
-                        xs[pending] = px & ~own;
-                        ys[pending] = py & ~own;
-                        pending += 1;
+                        if (px != py)
+                        {
+                            // (A parameter's own const, a value's at depth 0, isn't its type's for the function's.)
+                            const uint32_t own = (px & BUSTER_TAPE_TYPE_DEPTH) == 0 && (py & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u;
+                            xs[pending] = px & ~own;
+                            ys[pending] = py & ~own;
+                            pending += 1;
+                        }
                     }
                     same = true;
                 }
