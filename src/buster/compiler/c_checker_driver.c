@@ -7601,6 +7601,22 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // (A `,` or `=` clang's ExpectAndConsume expects just past the token before: past the identifier's end.)
                             const bool past = (argument_error == CHECK_ARGUMENT_AVAILABILITY_COMMA || argument_error == CHECK_ARGUMENT_SOURCE_EQUAL) && token < count &&
                                               parser->tokens.names[token] != 0;
+                            const uint32_t named = report->attribute;
+                            const bool scoped = named + 2 < count && parser->tokens.kinds[named + 1] == PARSE_KIND_COLON;
+                            const uint32_t name = !scoped ? named : parser->tokens.kinds[named + 2] == PARSE_KIND_COLON && named + 3 < count ? named + 3 : named + 2;
+                            const bool pcs_string = argument_error == CHECK_ARGUMENT_STRING && token < count &&
+                                check_input_attribute_equal(check_warning_attribute_normalized(check_driver_attribute_spelling(parser, pp, name, false)), "pcs");
+                            if (pcs_string && pp_history_ensure(pp))
+                            {
+                                // The two quote insertions enclose a written identifier or a full macro invocation.
+                                // Clang's end-of-token lookup cannot cross the end of a substituted macro argument.
+                                const uint32_t origin = pp_history_at(pp, source);
+                                pp_diagnostic_fixit_insert(pp, source, false, "\"");
+                                if ((origin & ~BUSTER_PP_ORIGIN_INDEX) != BUSTER_PP_ORIGIN_ARGUMENT)
+                                {
+                                    pp_diagnostic_fixit_insert(pp, source, true, "\"");
+                                }
+                            }
                             if (delimiter)
                             {
                                 // The primary invocation place is not a token spelling: attaching the token's origin
@@ -7641,12 +7657,9 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             // identifier's text, and CheckCallingConvAttr then words it at the attribute's first token: aapcs a
                             // convention x86-64 warns of and ignores (on a tag, `value` 1, then one of no function), any other
                             // "invalid PCS type".
-                            const uint32_t named = report->attribute;
-                            const bool scoped = named + 2 < count && parser->tokens.kinds[named + 1] == PARSE_KIND_COLON;
-                            const uint32_t name = !scoped ? named : parser->tokens.kinds[named + 2] == PARSE_KIND_COLON && named + 3 < count ? named + 3 : named + 2;
-                            if ((report->detail & 0xffu) == CHECK_ARGUMENT_STRING && token < count &&
-                                check_input_attribute_equal(check_warning_attribute_normalized(check_driver_attribute_spelling(parser, pp, name, false)), "pcs"))
+                            if (pcs_string)
                             {
+                                pp_diagnostic_fixits_clear(pp);
                                 const uint32_t at = parse_source_index(&parser->tokens, named);
                                 if (check_input_attribute_equal(check_driver_attribute_spelling(parser, pp, token, false), "aapcs"))
                                 {

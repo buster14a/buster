@@ -11765,7 +11765,8 @@ arguments against the function. The checker now gives these as clang does.
   function types" off one; `pcs`'s argument is checked first where it meets a
   function or a tag ("'pcs' attribute takes one argument", "invalid PCS
   type"). An identifier there (`pcs(x)`) is "'pcs' attribute requires a
-  string" at it, then clang's handler goes on with its text: `aapcs`'s
+  string" at it, with quote insertions at editable endpoints. Clang's handler
+  then goes on with the identifier's text: `aapcs`'s
   unsupported convention warning (and on a tag the one of no function), any
   other's "invalid PCS type" at the attribute (`check_input_attribute_pcs`,
   CheckInputAttribute.deferred); on another type the attribute's warning alone,
