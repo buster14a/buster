@@ -364,12 +364,28 @@ static bool check_vector_lower_lanewise(const X86Target* target, uint32_t op, Ch
     return lanewise;
 }
 
+// An operator's row: the EVEX one at a target with AVX-512F and AVX512VL, else the baseline one, but a 64-byte vector's
+// EVEX row at a target with AVX-512F alone where AVX-512F's forms have it (#3880, check_vector_wide_row), as clang's code
+// takes a zmm register there.
 static const char* check_vector_lower_row(const TypeTable* types, const X86Target* target, bool excess, uint32_t op, TypeId vector, uint8_t scalar_class,
                                          Tier0Operation* row)
 {
     const uint64_t evex = BUSTER_X86_FEATURE(AVX512F) | BUSTER_X86_FEATURE(AVX512VL);
-    return (target->features & evex) == evex ? check_vector_lower_evex_row(types, target, excess, op, vector, scalar_class, row) :
-                                             check_vector_lower_baseline_row(types, target, op, vector, scalar_class, row);
+    const bool full = (target->features & evex) == evex;
+    const bool zmm = !full && (target->features & BUSTER_X86_FEATURE(AVX512F)) != 0 && type_size(types, type_unqualified(type_strip_aligned(types, vector))) == 64;
+    Tier0Operation wide;
+    const bool taken = zmm && check_vector_lower_evex_row(types, target, excess, op, vector, scalar_class, &wide) == NULL && check_vector_wide_row(target, &wide);
+    const char* reason = NULL;
+    if (taken)
+    {
+        *row = wide;
+    }
+    else
+    {
+        reason = full ? check_vector_lower_evex_row(types, target, excess, op, vector, scalar_class, row) :
+                        check_vector_lower_baseline_row(types, target, op, vector, scalar_class, row);
+    }
+    return reason;
 }
 
 // Whether a vector type's elements are __bf16's (bfloat16), whose operators are check_vector_lower_brain_rows'.
