@@ -2657,7 +2657,7 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
              ((left | right) & BUSTER_TAPE_LAST_CAST) == 0)
     {
         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
-        tape_cc_bail(cc, "a comparison of an object with itself (-Wtautological-compare)");
+        tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
@@ -3202,7 +3202,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         tape_cc_dead_check(cc);
         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
         {
-            tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
+            tape_cc_bail_warning(cc, "a comma's left operand without an effect (-Wunused-value)");
         }
         if (kind == TAPE_OP_PAREN || kind == TAPE_OP_BASE)
         {

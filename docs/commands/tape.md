@@ -118,7 +118,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 77 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 96 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -236,6 +236,16 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   build calls: of a `float`, a `double` and a `long double`, of a NaN made
   at run time, an infinity and plain values, as a condition, as a value,
   negated, in `&&`, `||` and `?:`, and under a value waiting in a register.
+  One is what `-w` turns off, with one vector type under two typedefs. The
+  programs are compiled with `-w`, as the RAD Debugger's units are, and
+  this one has the three warnings [the checks let pass there](#strictness-3820):
+  a statement's value without an effect, a comma's left operand without one
+  and an object compared with itself, each in a function, in a `for` and in
+  a statement expression. Beside them a `const v2*` is passed where the
+  parameter is a `const v2u*`, the same vector aligned otherwise (`__m128i`
+  and `__m128i_u`, which `_mm_loadu_si128` takes), directly and through
+  pointers to functions. Each check's gate taken out in turn, the path
+  refuses the program.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -272,7 +282,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 87 units the path must leave (a syntax error, an
+- **Refusals.** 161 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -322,7 +332,13 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
   `vector_size` on a member, an asm statement it doesn't recognize, a packed
   bit-field across more than eight bytes, a compound literal in a static
-  object's initializer, and a `for` inside a statement expression.
+  object's initializer, and a `for` inside a statement expression. Seven
+  are warnings that `-w` turns off, compiled without it, as no other
+  refusal is: a statement's value without an effect, a comma's left operand
+  without one, an object compared with itself, a modifiable static object
+  in a C99 inline definition and three packed members' addresses. Each must leave, and the same unit must compile
+  when `-w` is given. Two are pointers to vectors of other elements and of
+  another size, which is clang's error and stays one under `-w`.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
@@ -648,6 +664,20 @@ is one test where the code is hot, without a branch inside, and a cold function 
   one has it), and of a pointer object as a memory function's length beside the same object as its pointer
   (`-Wsizeof-pointer-memaccess`: `tape_cc_sizeof_pointer`, cold, finds the call's frame and its arguments, which
   wait unevaluated on the value stack; wider where the sizeof is only part of the length).
+
+**Under `-w`** the full pipeline prints no warning, so a check of a warning alone must not leave the unit there. Three
+checks ask (`tape_cc_bail_warning`, which reads `CDirectRequest.quiet`): a statement's value without an effect, a
+comma's left operand without one, and an object compared with itself. The RAD Debugger's units have hundreds of each,
+and the paths behind this one can't compile those units. Every other check leaves the unit with `-w` as without it.
+That is right for an error and wider for a warning. A check moves to the same gate once its reason holds no error: a
+pointer's conversion holds `-Wpointer-sign` beside `-Wincompatible-pointer-types`, which is an error by default and
+which `-w` keeps. The differential above compiles without `-w` and says nothing of this; `test-tape`'s program and
+its three refusals without `-w` do.
+
+**Vectors**: a `vector_size` type is a handle of its typedef's, so two typedefs of one vector are two handles. The
+checks that compare types take vectors of the same elements and size for one type, as clang does: `__m128i` and
+`__m128i_u` differ in alignment alone, and every `_mm_loadu_si128((const __m128i*)p)` converts between pointers to
+them.
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,

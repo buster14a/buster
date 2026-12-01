@@ -2104,7 +2104,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             {
                 if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
                 {
-                    tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+                    tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
                 }
             }
             tape_cc_discard(cc, cc->vtop);
@@ -2123,7 +2123,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
         {
             if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
             {
-                tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
+                tape_cc_bail_warning(cc, "a comma's left operand without an effect (-Wunused-value)");
             }
             cc->last = 0;
         }
@@ -2217,8 +2217,9 @@ static __attribute__((noinline, cold)) void tape_cc_local_again(TapeCC* cc, uint
 static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
 {
     // A modifiable one in a C99 inline definition (its body's symbol marked, tape_cc_inline_definition):
-    // -Wstatic-local-in-inline (#3820). A pointer's own const isn't told from its target's: such a one leaves too.
-    if (__builtin_expect((cc->compiled->syms[cc->pending_sym].flags & BUSTER_TAPE_SYM_TENTATIVE) != 0, 0) &&
+    // -Wstatic-local-in-inline (#3820), a warning -w turns off. A pointer's own const isn't told from its target's: such
+    // a one leaves too.
+    if (__builtin_expect((cc->compiled->syms[cc->pending_sym].flags & BUSTER_TAPE_SYM_TENTATIVE) != 0, 0) && !cc->request->quiet &&
         !((type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_const_base(cc, type)))
     {
         tape_cc_bail(cc, "a modifiable static object in an inline definition (-Wstatic-local-in-inline)");
@@ -2989,7 +2990,7 @@ static void tape_cc_expression_statement(TapeCC* cc)
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
     if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
     {
-        tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+        tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
     }
     // A call of a noreturn function as the whole statement: no path goes on (#3820).
     if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0, 0))

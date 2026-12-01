@@ -7393,6 +7393,21 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
         unlink(objects[0]);
         unlink(objects[1]);
     }
+    // On one lane each caller can be the first to request its callee's summary. With eight lanes another lane may claim it.
+    char mixed_objects[2][512];
+    bool compiled = true;
+    for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(mixed_objects); k += 1)
+    {
+        snprintf(mixed_objects[k], sizeof(mixed_objects[k]), "%s/tier1-inline-target-%u.o", directory, k);
+        char* compile[] = { (char*)executable, "--tier1", "--tier1-strict", "--verify", "--lanes", k == 0 ? "1" : "8", "-march=x86-64", "-c",
+                            "tests/ir/vectorize/inline-target.c", "-o", mixed_objects[k], NULL };
+        text = NULL;
+        compiled = check_test_driver_spawn(compile, &text) == 0 && compiled;
+        free(text);
+    }
+    check_test_expect(test, compiled && check_test_driver_same_files(mixed_objects[0], mixed_objects[1]), "mixed-target inline summaries compile identically on one and eight lanes");
+    unlink(mixed_objects[0]);
+    unlink(mixed_objects[1]);
     unlink(reference);
     unlink(unit);
 }

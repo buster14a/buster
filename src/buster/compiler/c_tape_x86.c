@@ -761,6 +761,18 @@ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char*
     }
 }
 
+// The unit leaves for what the full pipeline only warns of, unless -w turned the warnings off (CDirectRequest.quiet):
+// the full pipeline is silent then too, and the unit stays. An error's check calls tape_cc_bail, and so does one whose
+// reason holds an error beside a warning (a pointer's conversion: -Wpointer-sign with -Wincompatible-pointer-types,
+// which -w keeps).
+static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, const char* reason)
+{
+    if (!cc->request->quiet)
+    {
+        tape_cc_bail(cc, reason);
+    }
+}
+
 static inline uint32_t tape_cc_here(const TapeCC* cc)
 {
     return (uint32_t)(cc->cp - cc->text);
