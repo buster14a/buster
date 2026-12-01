@@ -43,6 +43,15 @@ requirements. [Command index](README.md).
   of 32 paddings and 0.67% fewer cycles (95% interval 0.43 to 0.92), and sqlite3.c's `--tier1` compile 0.04% more
   instructions in the same executable
   ([record](https://github.com/buster14a/buster-performance/tree/4ead9c082/docs/measurements/tier1-dispatch-rests-3824-2026-12-01)).
+  Where the first assignment evicts a value from a register, in a block that runs on every iteration of a loop that
+  never reads it, for a value it reloads into that register there, the two change places in the loop: the reloaded value
+  takes the register over the evicted one's pieces in the loop, and the evicted one its slot (`tier1_cfg_loop_swaps`,
+  #3893). The register holds one value at each position, as before, so nothing else moves: both pay at the loop's entry
+  rather than on every iteration. The preparation keeps the dominator tree its anchors read for it. `sqlite3VdbeExec`'s
+  OP_Column header loop no longer stores `aMem` and `pOp` and reloads them each iteration: speedtest1 runs 0.26% fewer
+  instructions by callgrind, the same cycles on the 9700X, and sqlite3.c's `--tier1` compile 0.10% more instructions in
+  the same executable (the allocation guide's "A loop's unread values, evicted inside it";
+  [record](https://github.com/buster14a/buster-performance/tree/40ae8813a/docs/measurements/tier1-loop-rests-3893-2026-12-01)).
   `tier1_cfg_verify` is its independent checker, which simulates each block and edge, and checks
   each piece of a range cut at a split where its split's moves leave it. Its
   classes, and `tier1_allocate.c`'s, are general, vector and AVX-512's opmask
@@ -73,7 +82,10 @@ requirements. [Command index](README.md).
   its slot is current where the dispatch and the handler start and no edge in the loop stores it, while its control, a
   plain loop, keeps the value's register at its definition; #3824's crowded dispatch loop, five values for four
   registers, whose two values used once rest in their slots at its four handlers' entries and whose counter keeps one
-  register through them, no dispatch edge moving it, and its control, a fifth register, where nothing rests; every
+  register through them, no dispatch edge moving it, and its control, a fifth register, where nothing rests; #3893's
+  loop whose latch evicts a value the loop never reads for one its header left in its slot, where the two change places
+  so that the loop evicts, reloads and moves nothing, and its control, a third register, where the first keeps its
+  register; every
   allocation's continuations (#2774) are checked against a twin that recomputes them from the intervals
   alone; `test-tier1-cfg-source` adapts every function `-c`
   compiles of real C, lowered and promoted, through a machine model
