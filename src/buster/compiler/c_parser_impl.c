@@ -4072,6 +4072,16 @@ static bool parse_scalar_operator_refused(ParseScalar* parser, uint32_t i, Parse
     return postfix || after_width;
 }
 
+static bool parse_scalar_attribute_identifier_tail(const ParseScalar* parser, uint32_t i, const ParseFrame* frame)
+{
+    const bool first = i == frame->opener + 2;
+    const bool starts = first || (i > frame->opener + 2 && parser->roles[i - 2] == PARSE_ROLE_SEPARATOR && parser->kinds[i - 2] == PARSE_KIND_COMMA);
+    const bool declaration = frame >= parser->frames + 3 && parse_scalar_gnu_attribute_group(parser, frame) &&
+                             (frame - 2)->role == PARSE_ROLE_OPEN_ATTRIBUTE;
+    const IdentId name = starts && declaration ? parser->names[frame->opener - 1] : 0;
+    return name != 0 && parse_attribute_identifier_slot(parser->table, name, first);
+}
+
 static void parse_scalar_operator(ParseScalar* parser, uint32_t i, ParseFrame* frame, ParseStep* step)
 {
     const uint8_t kind = parser->kinds[i];
@@ -4127,6 +4137,11 @@ static void parse_scalar_operator(ParseScalar* parser, uint32_t i, ParseFrame* f
     {
         // An attribute's name is followed by its arguments, the next attribute or the list's end.
         parse_scalar_unexpected(parser, i, frame);
+    }
+    else if (group == PARSE_ROLE_OPEN_CALL && kind != PARSE_KIND_COMMA && kind != PARSE_KIND_R_PAREN &&
+             parser->kinds[(int64_t)i - 1] == PARSE_KIND_IDENTIFIER && parse_scalar_attribute_identifier_tail(parser, i, frame))
+    {
+        parse_scalar_error(parser, i, PARSE_MESSAGE_EXPECTED_R_PAREN, BUSTER_PARSE_AFTER_PREVIOUS);
     }
     else if (initializer_list && frame->statement == PARSE_ITEM_OLD_STYLE_DESIGNATOR && kind == PARSE_KIND_COLON)
     {
@@ -5803,6 +5818,8 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .publication = publication,
             .recovery_expression_begin = expression_begin,
         };
+        parser->diagnostics[parser->diagnostic_count].fixit_gnu_attribute_closer |=
+            stray_resumed && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS;
         parser->diagnostic_count += 1;
     }
     parser->errors += 1;
@@ -5810,11 +5827,11 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
     const ParseDiagnostic stray_diagnostics[3] =
     {
         { .token = parser->error_token, .argument = BUSTER_PARSE_NONE, .message = PARSE_MESSAGE_EXPECTED_R_PAREN, .place = parser->error_place, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true },
+          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_gnu_attribute_closer = parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS },
         { .token = stray_third, .argument = BUSTER_PARSE_NONE, .message = PARSE_MESSAGE_EXPECTED_R_PAREN, .place = BUSTER_PARSE_AFTER_PREVIOUS, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true },
+          .note = BUSTER_PARSE_NONE, .consequent = true, .fixit_gnu_attribute_closer = true },
         { .token = leftover, .argument = extraneous ? leftover : BUSTER_PARSE_NONE, .message = stray_message, .place = stray_place, .error = true,
-          .note = BUSTER_PARSE_NONE, .consequent = true },
+          .note = BUSTER_PARSE_NONE, .publication = extraneous ? leftover + 1 : 0, .consequent = true },
     };
     for (uint32_t d = 0; stray_resumed && d < 3; d += 1)
     {
@@ -9693,14 +9710,16 @@ static void parse_roles_avx512(ParseKernels* kernels, uint32_t count, uint8_t* t
 // K3's classification, K1's second part and K5 in AVX-512
 
 // The same with a scalar load per identifier, over the block's identifier mask.
-static void parse_classify_mask_avx512(ParseKernels* kernels, const uint8_t* kinds, const uint32_t* names, uint32_t count)
+static bool parse_classify_mask_avx512(ParseKernels* kernels, const uint8_t* kinds, const uint32_t* names, uint32_t count)
 {
     const __m512i identifier = _mm512_set1_epi8(PARSE_KIND_IDENTIFIER);
+    uint64_t attributes = 0;
     parse_classify_begin(kernels);
     uint32_t visible = 0;
     for (uint32_t block = 0; block < count; block += 64)
     {
         const __m512i kind = _mm512_loadu_si512(kinds + block);
+        attributes |= parse_equal8(kind, PARSE_KIND_ATTRIBUTE);
         uint64_t lanes = _mm512_cmpeq_epi8_mask(kind, identifier);
         uint64_t type_names = 0;
         while (lanes != 0)
@@ -9713,6 +9732,7 @@ static void parse_classify_mask_avx512(ParseKernels* kernels, const uint8_t* kin
         _mm512_storeu_si512(kernels->flags + block, _mm512_setzero_si512());
     }
     parse_classify_declarators(kernels);
+    return attributes != 0;
 }
 
 // K1's second part in AVX-512: the matching runs over the ? case default and `:` tokens only (a mask per block, then
@@ -11731,6 +11751,42 @@ static void parse_flag_custom_attributes(ParseKernels* kernels, const ParseInput
     }
 }
 
+// Flag the invalid continuation of a GNU identifier argument. Test the shape in vectors, then consult the
+// attribute's row only when bracket ownership proves this is a top-level attribute argument.
+static void parse_flag_attribute_identifier_tails(ParseKernels* kernels, const ParseInput* input, uint32_t block)
+{
+    const InternTable* table = input->meanings != NULL ? input->meanings->table : NULL;
+    if (table != NULL && input->count - block > 2)
+    {
+        const uint32_t room = input->count - block - 2;
+        const __mmask64 live = room < 64 ? (UINT64_C(1) << room) - 1 : UINT64_MAX;
+        const uint8_t* kinds = input->kinds;
+        const __m512i starts = _mm512_maskz_loadu_epi8(live, kinds + block);
+        const __m512i names = _mm512_maskz_loadu_epi8(live, kinds + block + 1);
+        const __m512i tails = _mm512_maskz_loadu_epi8(live, kinds + block + 2);
+        const __mmask64 open = parse_equal8(starts, PARSE_KIND_L_PAREN);
+        const __mmask64 comma = parse_equal8(starts, PARSE_KIND_COMMA);
+        const __mmask64 end = parse_equal8(tails, PARSE_KIND_R_PAREN) | parse_equal8(tails, PARSE_KIND_COMMA);
+        uint64_t candidates = live & (open | comma) & parse_equal8(names, PARSE_KIND_IDENTIFIER) & ~end;
+        while (candidates != 0)
+        {
+            const uint32_t token = block + (uint32_t)__builtin_ctzll(candidates);
+            candidates &= candidates - 1;
+            const bool first = kinds[token] == PARSE_KIND_L_PAREN;
+            const uint32_t argument = first ? token : kernels->enclosing[token];
+            const uint32_t list = argument < input->count && kernels->roles[argument] == PARSE_ROLE_OPEN_CALL ? kernels->enclosing[argument] : BUSTER_PARSE_NONE;
+            const bool gnu = list < input->count && kinds[list] == PARSE_KIND_L_PAREN && kernels->roles[list] == PARSE_ROLE_OPEN_ATTRIBUTE_LIST;
+            const uint32_t specifier = gnu ? kernels->enclosing[list] : BUSTER_PARSE_NONE;
+            const uint8_t role = specifier < input->count ? kernels->roles[specifier] : PARSE_ROLE_NONE;
+            if (role == PARSE_ROLE_OPEN_ATTRIBUTE && argument > 0 && (first || kernels->roles[token] == PARSE_ROLE_SEPARATOR) &&
+                parse_attribute_identifier_slot(table, input->names[argument - 1], first))
+            {
+                kernels->flags[token + 2] = 1;
+            }
+        }
+    }
+}
+
 // The kernels over `input`, a unit or a tile of one (parse_vector_tiles), whose type names from before its first token
 // are marked already: every kernel in turn, then the fallback unless `tile` and the kernels can't take the input, which
 // its caller then parses with the unit. `earlier` is whether declarations precede the input's first token.
@@ -11749,7 +11805,7 @@ static ParseKernelResult parse_vector_run(ParseKernels* kernels, const ParseInpu
     {
         parse_typedefs(kernels, kinds, names, count);
     }
-    parse_classify_mask_avx512(kernels, kinds, names, count);
+    const bool attributes = parse_classify_mask_avx512(kernels, kinds, names, count);
     // K2.
     parse_roles_avx512(kernels, count, buffers->typed, &buffers->groups, buffers->contexts, buffers->rounds);
     // K1's second part, and the roles after the colons it resolved.
@@ -11768,6 +11824,10 @@ static ParseKernelResult parse_vector_run(ParseKernels* kernels, const ParseInpu
         parse_flag_custom_attributes(kernels, input);
         for (uint32_t block = 0; block < count; block += 64)
         {
+            if (attributes)
+            {
+                parse_flag_attribute_identifier_tails(kernels, input, block);
+            }
             const __mmask64 live = count - block < 64 ? (((__mmask64)1 << (count - block)) - 1) : ~(__mmask64)0;
             const __m512i flags = _mm512_maskz_loadu_epi8(live, kernels->flags + block);
             result.flagged_tokens += (uint64_t)__builtin_popcountll(_mm512_test_epi8_mask(flags, flags));
@@ -12964,6 +13024,11 @@ BUSTER_PARSER_ENTRY void parse_print_diagnostics(const Parser* parser, Preproces
         {
             // Diagnosed after the bound expression and before the completed array type's size constraints.
             pp_diagnostic_phase(pp, previous_record, PP_DIAGNOSTIC_TYPE);
+        }
+        else if (diagnostic->consequent && diagnostic->message != PARSE_MESSAGE_EXPECTED_R_PAREN)
+        {
+            // Sema handles the list's earlier attributes before the declaration sees the residual token.
+            pp_diagnostic_phase(pp, previous_record, PP_DIAGNOSTIC_DECLARATION);
         }
         else if (diagnostic->recovery_expression_begin != 0 && diagnostic->message == PARSE_MESSAGE_EXPECTED_SEMI_AFTER_EXPRESSION &&
             token < parser->tokens.count && parser->tokens.kinds[token] != PARSE_KIND_R_PAREN)
