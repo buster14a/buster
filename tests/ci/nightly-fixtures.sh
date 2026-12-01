@@ -5,26 +5,39 @@
 # ASan/UBSan, and tools/ci/nightly.sh's glue against a fake `gh` and a local Git history with merges.
 set -euo pipefail
 shopt -s inherit_errexit
+# The first call of tools/ci/nightly.sh must build its tool itself (the evidence section below).
+unset NIGHTLY_TEST_TOOL
 root=$(pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o "$work/nightly"
-"$work/nightly" --self-test
-cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/nightly.c -o "$work/nightly-sanitize"
-ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$work/nightly-sanitize" --self-test
-bash -n tools/ci/nightly.sh
+# The sanitized build's checks run in the background (below): an early exit waits for them before removing their files.
+trap 'wait || true; rm -rf "$work"' EXIT
 
 fail() { printf 'tests/ci/nightly.sh: %s\n' "$1" >&2; exit 1; }
 expect_line() { grep -Fx -- "$2" "$1" > /dev/null || { cat "$1" >&2; fail "$3"; }; }
 expect_match() { grep -E -- "$2" "$1" > /dev/null || { cat "$1" >&2; fail "$3"; }; }
 expect_no_match() { if grep -E -- "$2" "$1" > /dev/null; then cat "$1" >&2; fail "$3"; fi; }
 
-for binary in "$work/nightly" "$work/nightly-sanitize"; do
-    "$binary" worker-window < tools/ci/nightly.c > "$work/worker-current.tsv"
-    expect_line "$work/worker-current.tsv" $'worker-window\t2\t8' 'the source reader recognizes the actual current worker'
-    printf 'unknown historical source\n' | "$binary" worker-window > "$work/worker-unknown.tsv"
-    expect_line "$work/worker-unknown.tsv" $'worker-window\t-\t-' 'unrecognized historical source stays unknown'
-done
+# A build's own checks: nightly.c's self-test and its reader of the workers' window declarations.
+tool_checks()
+{
+    local binary=$1
+    "$binary" --self-test
+    "$binary" worker-window < tools/ci/nightly.c > "$binary-worker-current.tsv"
+    expect_line "$binary-worker-current.tsv" $'worker-window\t2\t8' 'the source reader recognizes the actual current worker'
+    printf 'unknown historical source\n' | "$binary" worker-window > "$binary-worker-unknown.tsv"
+    expect_line "$binary-worker-unknown.tsv" $'worker-window\t-\t-' 'unrecognized historical source stays unknown'
+}
+# The build with ASan and UBSan and its checks take 8 s of one CPU. They run beside the tests of the glue below, on
+# another of a hosted runner's four (#3873); the suite shows their output and requires them to have passed before it
+# uses that build again, for the planner's pending dispatches.
+(
+    cc -std=c17 -O1 -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined -fno-sanitize-recover=all tools/ci/nightly.c -o "$work/nightly-sanitize"
+    ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 tool_checks "$work/nightly-sanitize"
+) > "$work/sanitized.log" 2>&1 &
+sanitized=$!
+cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing tools/ci/nightly.c -o "$work/nightly"
+tool_checks "$work/nightly"
+bash -n tools/ci/nightly.sh
 
 # The fake `gh`: each endpoint answers from $FIXTURES, or with nothing found; every call is logged.
 mkdir "$work/bin" "$work/fixtures"
@@ -78,7 +91,7 @@ case "$method $endpoint" in
     "GET repos/buster14a/buster/actions/workflows/nightly-backfill.yml/runs"*)
         fixture="$FIXTURES/coordinator-runs.json"; empty='{"workflow_runs":[]}' ;;
     "GET repos/buster14a/buster/actions/runs/"*/jobs*)
-        run=${endpoint#repos/buster14a/buster/actions/runs/}; fixture="$FIXTURES/jobs-${run%%/*}.json"; empty='{"jobs":[]}' ;;
+        run=${endpoint#repos/buster14a/buster/actions/runs/}; fixture="$FIXTURES/jobs-${run%%/*}.json"; empty='{"total_count":0,"jobs":[]}' ;;
     "GET repos/buster14a/buster/actions/runs/"*/artifacts*)
         run=${endpoint#repos/buster14a/buster/actions/runs/}; fixture="$FIXTURES/artifacts-${run%%/*}.json"; empty='{"artifacts":[]}' ;;
     "GET repos/buster14a/buster/actions/artifacts/"*/zip)
@@ -171,6 +184,14 @@ export GITHUB_REPOSITORY=buster14a/buster
 fixtures="$work/fixtures"
 : > "$fixtures/calls.log"
 
+# Fixture authors provide the rows; this adds the real API's envelope and stable, distinct job identities before
+# any corruption under test. The fake gh returns these bytes unchanged, including malformed response fixtures.
+jobs_response()
+{
+    jq --argjson run "$1" '.total_count = (.jobs | length) |
+        .jobs |= (to_entries | map(.value + {id: (.key + 1), run_id: $run}))'
+}
+
 # A history with a merge: main's first-parent states are the epoch (adding tools/ci/nightly.c), the merge, a
 # documentation change and a code change; the merged branch's own commits are not states.
 remote="$work/remote.git"
@@ -225,7 +246,8 @@ export GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" GITHUB_R
 run_evidence()
 {
     : > "$GITHUB_OUTPUT"
-    (cd "$1" && bash "$root/tools/ci/nightly.sh" evidence "$work/evidence-$RANDOM") > "$work/evidence.log" || return $?
+    evidence_work="$work/evidence-$RANDOM"
+    (cd "$1" && bash "$root/tools/ci/nightly.sh" evidence "$evidence_work") > "$work/evidence.log" || return $?
     # Main's hosted rows are never reused, independently of hardware admission and nightly mode. In the nightly mode a
     # push runs the plain rows, its sanitizer rows and fuzzing the nightly snapshot's (#2057); before it, every row.
     if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
@@ -250,6 +272,12 @@ for draft in true false ''; do
     expect_line "$GITHUB_OUTPUT" 'hardware_reason=pull-request' 'and says why'
     expect_line "$GITHUB_OUTPUT" 'native=-' 'a pull request runs no native correctness'
     expect_line "$GITHUB_OUTPUT" 'measurement=-' 'and no measurements'
+    # The first call built the tool with nightly.sh's own command, as every job does. The 125 later calls copy that
+    # build (NIGHTLY_TEST_TOOL): compiling nightly.c in each took 357 of this suite's 405 s (#3873).
+    if [ -z "${NIGHTLY_TEST_TOOL:-}" ]; then
+        cp "$evidence_work/nightly" "$work/nightly-glue"
+        export NIGHTLY_TEST_TOOL="$work/nightly-glue"
+    fi
 done
 expect_no_match "$fixtures/calls.log" 'commits/|actions/' 'a pull request reads no API'
 # A merge-queue candidate (#1430), documentation alone or not: the full hosted scope, its own, and no hardware, whose
@@ -328,7 +356,7 @@ JSON
         done
     done
     printf '{"name":"Tests on Ubuntu 26.04 (Clang 23, native, thread, O3, shard 2 of 4)","status":"completed","conclusion":"failure"}]}\n'
-} > "$fixtures/jobs-800.json"
+} | jobs_response 800 > "$fixtures/jobs-800.json"
 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA=$merge EVIDENCE_PURPOSE=backlog EVIDENCE_HARDWARE=admit EVIDENCE_SNAPSHOT=$head run_evidence "$history"
 expect_line "$GITHUB_OUTPUT" 'hosted=reused' 'a backlog run reuses its commit'"'"'s plain rows, whatever its sanitizer rows did'
 expect_line "$GITHUB_OUTPUT" 'hosted_source=800' 'naming the run'
@@ -354,6 +382,108 @@ fi
 if GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA=$head EVIDENCE_PURPOSE=backlog EVIDENCE_HARDWARE=defer EVIDENCE_SNAPSHOT=$merge run_evidence "$history" 2> /dev/null; then
     fail 'a commit after the pinned snapshot was accepted'
 fi
+
+# Historical plain credit deliberately permits an absent retired x86-64 row, but a failed row that did run must
+# not disappear in a truncated HTTP-200 response. The shared fetch_jobs boundary also serves the coordinator.
+cat > "$fixtures/runs-head-$docs.json" <<JSON
+{"workflow_runs":[{"id":100,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","head_sha":"$docs","path":".github/workflows/9700x.yml","head_branch":"main","created_at":"2026-11-03T10:00:00Z","updated_at":"2026-11-03T11:00:00Z","head_repository":{"id":1421805693},"display_title":"historical plain rows"}]}
+JSON
+jq -n '{jobs: [
+    {name:"Tests on Ubuntu 26.04 (Clang 23, native, none, O3, shard 1 of 1)",status:"completed",conclusion:"success"},
+    {name:"Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 1)",status:"completed",conclusion:"failure"}
+]}' | jobs_response 100 > "$work/reuse-failed.json"
+reuse_case()
+{
+    : > "$GITHUB_OUTPUT"
+    (cd "$history" && NIGHTLY_NOW=$(madrid '2026-11-04 04:10') GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA=$docs \
+        EVIDENCE_PURPOSE=backlog EVIDENCE_HARDWARE=admit EVIDENCE_SNAPSHOT=$head \
+        bash "$root/tools/ci/nightly.sh" evidence "$work/reuse") > "$work/reuse.log" 2> "$work/reuse-errors.log"
+    expect_line "$GITHUB_OUTPUT" "hosted=$1" "$2"
+    if [ "$1" = reused ]; then
+        expect_line "$GITHUB_OUTPUT" 'hosted_source=100' 'reuse names the verified run'
+    else
+        expect_line "$GITHUB_OUTPUT" 'hosted_source=' 'incomplete or unsuccessful evidence names no reusable run'
+    fi
+}
+reuse_rejected()
+{
+    reuse_case run "$1"
+    test ! -s "$work/reuse/jobs.tsv" || fail "unverified job facts escaped: $1"
+    expect_no_match "$work/reuse/hosted.tsv" $'^job\t' 'no partial job facts reach the hosted predicate'
+}
+cp "$work/reuse-failed.json" "$fixtures/jobs-100.json"
+reuse_case run 'a failed historical x86-64 row prevents plain reuse'
+"$work/reuse/nightly" hosted --commit "$docs" --exclude 9000 < "$work/reuse/hosted.tsv" > "$work/reuse-verdict.tsv"
+expect_line "$work/reuse-verdict.tsv" $'hosted\tfailed\t100\t-' 'the complete listing exposes the failed historical row'
+jq '.jobs |= .[:1]' "$work/reuse-failed.json" > "$fixtures/jobs-100.json"
+reuse_rejected 'an omitted failed row cannot turn a failed historical run into reusable evidence'
+expect_match "$work/reuse-errors.log" 'incomplete or inconsistent nightly job pages' 'the declared count exposes the lost row'
+jq '.jobs |= .[:1] | .total_count=1' "$work/reuse-failed.json" > "$work/reuse-native.json"
+cp "$work/reuse-native.json" "$fixtures/jobs-100.json"
+reuse_case reused 'a complete historical native-only listing remains reusable'
+test "$(wc -l < "$work/reuse/jobs.tsv")" -eq 1 || fail 'the complete single-page listing emits its one fact'
+
+# A genuine empty list and pending native work are readable, but neither proves successful plain coverage.
+printf '{"total_count":0,"jobs":[]}\n' > "$fixtures/jobs-100.json"
+reuse_case run 'a legitimate empty listing gives no plain credit'
+expect_no_match "$work/reuse-errors.log" 'nightly job pages' 'a complete empty listing is not a failed fetch'
+for status in queued in_progress; do
+    jq --arg status "$status" '.jobs[0].status=$status | .jobs[0].conclusion=null' "$work/reuse-native.json" > "$fixtures/jobs-100.json"
+    reuse_case run 'an unfinished native job gives no plain credit'
+    test "$(wc -l < "$work/reuse/jobs.tsv")" -eq 1 || fail 'unfinished jobs still emit facts'
+    expect_no_match "$work/reuse-errors.log" 'nightly job pages' 'null conclusions remain valid for unfinished jobs'
+done
+
+# The API's pages repeat their total. A complete 100+1 list succeeds; count changes, missing pages, repeated IDs,
+# and malformed later pages must emit nothing, even when the first page contains all the passing plain rows.
+jq '.jobs += [range(1;101) | {name:("Preparation " + tostring),status:"completed",conclusion:"success"}]' \
+    "$work/reuse-native.json" | jobs_response 100 > "$work/reuse-many.json"
+jq -c 'range(0; .total_count; 100) as $first | .jobs = .jobs[$first:$first + 100]' "$work/reuse-many.json" > "$work/reuse-pages.json"
+cp "$work/reuse-pages.json" "$fixtures/jobs-100.json"
+reuse_case reused 'every page of a complete listing can qualify historical plain reuse'
+test "$(wc -l < "$work/reuse/jobs.tsv")" -eq 101 || fail 'both pages reach the hosted predicate'
+for mutation in \
+    '.[0]' \
+    '.[1].total_count += 1 | .[]' \
+    '.[1].jobs[0].id = .[0].jobs[0].id | .[]' \
+    '.[1].jobs[0].run_id = 42 | .[]' \
+    '.[1] |= del(.jobs) | .[]'; do
+    jq -c -s "$mutation" "$work/reuse-pages.json" > "$fixtures/jobs-100.json"
+    reuse_rejected "untrustworthy pagination is rejected: $mutation"
+done
+cp "$work/reuse-pages.json" "$fixtures/jobs-100.json"
+touch "$fixtures/jobs-100.json.partial"
+reuse_rejected 'a transport failure after valid JSON emits no facts'
+rm "$fixtures/jobs-100.json.partial"
+for mutation in \
+    'del(.total_count)' \
+    '.total_count |= tostring' \
+    '.total_count = -1' \
+    '.total_count = 1.5' \
+    '.total_count = 65537' \
+    'del(.jobs)' \
+    '.jobs = {}' \
+    '.jobs[0].run_id = 42' \
+    '.jobs[0].id = 0' \
+    '.jobs[0].id = 9007199254740992' \
+    '.jobs[0].id |= tostring' \
+    '.jobs[0].name = 1' \
+    '.jobs[0].status = null' \
+    'del(.jobs[0].conclusion)' \
+    '.jobs[0].conclusion = false' \
+    '., []'; do
+    jq -c "$mutation" "$work/reuse-native.json" > "$fixtures/jobs-100.json"
+    reuse_rejected "malformed response is rejected: $mutation"
+    expect_match "$work/reuse-errors.log" 'malformed nightly job pages' 'the malformed envelope is diagnosed'
+done
+cp "$work/reuse-many.json" "$fixtures/jobs-100.json"
+reuse_rejected 'a page exceeding the requested API page size is malformed'
+: > "$fixtures/jobs-100.json"
+reuse_rejected 'an empty successful response is not a complete empty jobs list'
+printf '{"total_count":1,"jobs":[' > "$fixtures/jobs-100.json"
+reuse_rejected 'invalid JSON emits no facts'
+rm "$fixtures/jobs-100.json" "$fixtures/runs-head-$docs.json"
+
 # A backlog run of a state that a merge-queue candidate's run tested (#1430): main was fast-forwarded to that very
 # commit, so the candidate's plain rows are the state's own.
 cat > "$fixtures/runs-head-$docs.json" <<JSON
@@ -367,7 +497,7 @@ JSON
         done
     done
     printf '{"name":"Build and execute on Ryzen 7 9700X","status":"completed","conclusion":"success"}]}\n'
-} > "$fixtures/jobs-810.json"
+} | jobs_response 810 > "$fixtures/jobs-810.json"
 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA=$docs EVIDENCE_PURPOSE=backlog EVIDENCE_HARDWARE=admit EVIDENCE_SNAPSHOT=$head run_evidence "$history"
 expect_line "$GITHUB_OUTPUT" 'hosted=reused' 'a backlog run reuses the plain rows of its commit'"'"'s merge-queue run'
 expect_line "$GITHUB_OUTPUT" 'hosted_source=810' 'naming the candidate'"'"'s run'
@@ -376,7 +506,7 @@ expect_line "$GITHUB_OUTPUT" 'native=run' 'legacy plain shards alone require ful
 # Only the selected source run can supply the full vector verdict and aggregate.
 vector='Tests on Ubuntu 26.04 (vector, none address thread memory, O3) / Vector row verdict (Clang 23, none address thread memory, O3)'
 jq --arg name "$vector" '.jobs += [ {name:$name,status:"completed",conclusion:"success"},
-    {name:"Integration qualification",status:"completed",conclusion:"success"} ]' "$fixtures/jobs-810.json" > "$work/qualified-jobs.json"
+    {name:"Integration qualification",status:"completed",conclusion:"success"} ]' "$fixtures/jobs-810.json" | jobs_response 810 > "$work/qualified-jobs.json"
 cp "$fixtures/runs-head-$docs.json" "$work/queue-run.json"
 for variant in qualified snapshot skipped-gate failed-vector duplicate-vector wrong-caller wrong-repository wrong-sha failed-run partial-jobs; do
     cp "$work/qualified-jobs.json" "$fixtures/jobs-810.json"
@@ -386,7 +516,7 @@ for variant in qualified snapshot skipped-gate failed-vector duplicate-vector wr
         snapshot) purpose=snapshot ;;
         skipped-gate) jq '.jobs[-1].conclusion="skipped"' "$work/qualified-jobs.json" > "$fixtures/jobs-810.json" ;;
         failed-vector) jq '.jobs[-2].conclusion="failure"' "$work/qualified-jobs.json" > "$fixtures/jobs-810.json" ;;
-        duplicate-vector) jq '.jobs += [.jobs[-2] | .name |= sub("Clang 23";"Clang 24")]' "$work/qualified-jobs.json" > "$fixtures/jobs-810.json" ;;
+        duplicate-vector) jq '.jobs += [.jobs[-2] | .name |= sub("Clang 23";"Clang 24")]' "$work/qualified-jobs.json" | jobs_response 810 > "$fixtures/jobs-810.json" ;;
         wrong-caller) jq '.jobs[-2].name |= sub("vector, ";"native, ")' "$work/qualified-jobs.json" > "$fixtures/jobs-810.json" ;;
         wrong-repository) jq '.workflow_runs[0].head_repository.id=42' "$work/queue-run.json" > "$fixtures/runs-head-$docs.json" ;;
         wrong-sha) jq --arg sha "$merge" '.workflow_runs[0].head_sha=$sha' "$work/queue-run.json" > "$fixtures/runs-head-$docs.json" ;;
@@ -394,7 +524,7 @@ for variant in qualified snapshot skipped-gate failed-vector duplicate-vector wr
         partial-jobs)
             # The newer run returned a failed first page. Losing the next page cannot license reuse of run 810.
             jq '.workflow_runs += [.workflow_runs[0] | .id=811]' "$work/queue-run.json" > "$fixtures/runs-head-$docs.json"
-            jq '.jobs[0].conclusion="failure"' "$work/qualified-jobs.json" > "$fixtures/jobs-811.json"
+            jq '.jobs[0].conclusion="failure" | .jobs[].run_id=811' "$work/qualified-jobs.json" > "$fixtures/jobs-811.json"
             touch "$fixtures/jobs-811.json.partial" ;;
     esac
     NIGHTLY_NOW=$(madrid '2026-11-04 04:10') GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA=$docs EVIDENCE_PURPOSE=$purpose EVIDENCE_HARDWARE=admit EVIDENCE_SNAPSHOT=$head run_evidence "$history"
@@ -457,7 +587,7 @@ coverage_case()
     AUXILIARY=${3-,selfhost,} GITHUB_RUN_ID=$run NIGHTLY_SLEEP=0 NIGHTLY_COVERAGE_TRIES=2 bash tools/ci/nightly.sh coverage "$work/coverage-$run" > "$work/coverage.log" 2>&1 || status=$?
     [ "$status" -eq "$expected" ] || { cat "$work/coverage.log" >&2; fail "coverage of run $run: expected $expected, got $status"; }
 }
-full_jobs > "$fixtures/jobs-9100.json"
+full_jobs | jobs_response 9100 > "$fixtures/jobs-9100.json"
 coverage_case 9100 0
 expect_line "$work/coverage.log" $'coverage\tcomplete' 'a full candidate'"'"'s coverage is complete'
 expect_line "$work/coverage.log" $'native\tnone\tok' 'the native plain row, by its verdict'
@@ -469,7 +599,7 @@ expect_match "$GITHUB_STEP_SUMMARY" 'Merge-queue coverage' 'and the summary says
 test "$(grep -c 'actions/runs/9100/jobs' "$fixtures/calls.log")" -eq 1 || fail 'a complete set is read once'
 # Each way a candidate's coverage falls short fails it, after asking again.
 for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'selfhost-failed:'; do
-    full_jobs "${odd%%:*}" "${odd#*:}" > "$fixtures/jobs-9101.json"
+    full_jobs "${odd%%:*}" "${odd#*:}" | jobs_response 9101 > "$fixtures/jobs-9101.json"
     coverage_case 9101 1
     expect_line "$work/coverage.log" $'coverage\tincomplete' "a candidate with $odd is incomplete"
     expect_match "$work/coverage.log" '::error title=Merge-queue coverage' 'and says so'
@@ -477,7 +607,7 @@ for odd in 'native:' 'native-failed:' 'vector:' 'vector-failed:' 'fuzz:' 'selfho
 done
 # The selector's auxiliary list against the jobs: one it names that ran nothing, one that ran though it doesn't name it,
 # and no list at all (the selector didn't run).
-full_jobs > "$fixtures/jobs-9101.json"
+full_jobs | jobs_response 9101 > "$fixtures/jobs-9101.json"
 coverage_case 9101 1 ,build,selfhost,
 expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\tmissing\t0' 'a called auxiliary workflow that ran nothing'
 coverage_case 9101 1 ,
@@ -485,15 +615,15 @@ expect_line "$work/coverage.log" $'auxiliary\tselfhost\tnot called\tran although
 coverage_case 9101 1 ''
 expect_line "$work/coverage.log" $'auxiliary\t\tnot the selector\'s list' 'no selector list'
 # A shard beyond the row's count, or a row whose shards disagree.
-full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (native, none, O3) \/ Vector row verdict (Clang 24, none, O3)","status":"completed","conclusion":"success"},&/' > "$fixtures/jobs-9101.json"
+full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (native, none, O3) \/ Vector row verdict (Clang 24, none, O3)","status":"completed","conclusion":"success"},&/' | jobs_response 9101 > "$fixtures/jobs-9101.json"
 coverage_case 9101 1
 expect_line "$work/coverage.log" $'native\tnone\tmore than one verdict' 'two native verdicts are no coverage'
 # A run without the x86-64 rows (#2924) and an x86-64 shard that fails beside it: no row of the contract, no gap.
-full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (x86-64, none, O3) \/ Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)","status":"completed","conclusion":"failure"},&/' > "$fixtures/jobs-9103.json"
+full_jobs | sed 's/{"name":"Native tests/{"name":"Tests on Ubuntu 26.04 (x86-64, none, O3) \/ Tests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)","status":"completed","conclusion":"failure"},&/' | jobs_response 9103 > "$fixtures/jobs-9103.json"
 coverage_case 9103 0
 expect_line "$work/coverage.log" $'coverage\tcomplete' 'a retired x86-64 row counts for nothing'
 # A failed API call, then the full set: the second read passes it.
-full_jobs > "$fixtures/jobs-9102.json"
+full_jobs | jobs_response 9102 > "$fixtures/jobs-9102.json"
 touch "$fixtures/jobs-9102.json.1.fail"
 coverage_case 9102 0
 test "$(grep -c 'actions/runs/9102/jobs' "$fixtures/calls.log")" -eq 2 || fail 'a failed read is asked for again'
@@ -912,7 +1042,7 @@ prepared=$(handed)
 cat > "$fixtures/runs-workflow_dispatch.json" <<JSON
 {"workflow_runs":[{"id":900,"run_attempt":1,"event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":"$head","path":".github/workflows/9700x.yml","head_branch":"nightly/$head","created_at":"2026-11-03T21:15:00Z","updated_at":"2026-11-03T22:30:00Z","head_repository":{"id":1421805693},"display_title":"Nightly snapshot (defer) of $head [20261104.9200.1.defer]"}]}
 JSON
-cp "$fixtures/jobs-800.json" "$fixtures/jobs-900.json"
+jq '.jobs[].run_id=900' "$fixtures/jobs-800.json" > "$fixtures/jobs-900.json"
 {
     printf 'format\tbuster-coverage-record-1\nrepository\t1421805693\nrun\t900\nattempt\t1\nevent\tworkflow_dispatch\npurpose\tsnapshot\nrequest\t20261104.9200.1.defer\n'
     printf 'commit\t%s\ntree\t%s\nparent\t-\nparent_tree\t-\npr_head\t-\nsnapshot\t%s\n' "$head" "$tree" "$head"
@@ -925,6 +1055,14 @@ cp "$fixtures/jobs-800.json" "$fixtures/jobs-900.json"
 echo '{"artifacts":[{"id":9001,"name":"coverage-record-1","expired":false}]}' > "$fixtures/artifacts-900.json"
 (cd "$work/prepare" && zip -q "$fixtures/artifact-9201.zip" ledger.tsv)
 echo '{"artifacts":[{"id":9201,"name":"nightly-ledger-prepare-1","expired":false}]}' > "$fixtures/artifacts-9200.json"
+# An HTTP-200 job list missing a row must not become an immutable ledger entry. A later complete read can harvest it.
+cp "$fixtures/jobs-900.json" "$work/harvest-complete.json"
+jq '.jobs |= .[:-1]' "$work/harvest-complete.json" > "$fixtures/jobs-900.json"
+GITHUB_RUN_ID=9200 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$prepared run_coordinator "$work/harvest-incomplete" window dry-run
+expect_match "$work/coordinate.log" 'run 900 could not be read; it is harvested later' 'an incomplete successful response defers harvest'
+expect_no_match "$work/harvest-incomplete/ledger.tsv" $'^run\t900\t' 'no immutable row is written from incomplete job evidence'
+expect_no_match "$work/harvest-incomplete/harvest.tsv" $'^(run|job)\t900\t' 'the unfetched run and its partial facts are excluded'
+cp "$work/harvest-complete.json" "$fixtures/jobs-900.json"
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9200 NIGHTLY_NOW=$(madrid '2026-11-04 04:10') NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$prepared run_coordinator "$work/window" window run
 expect_match "$work/window/ledger.tsv" "^run	900	1	$head	workflow_dispatch	snapshot	20261104\.9200\.1\.defer	" 'the snapshot'"'"'s hosted run is harvested'
@@ -979,7 +1117,7 @@ JSON
 cat > "$fixtures/runs-push.json" <<JSON
 {"workflow_runs":[{"id":951,"run_attempt":1,"event":"push","status":"completed","conclusion":"failure","head_sha":"$head","path":".github/workflows/9700x.yml","head_branch":"main","created_at":"2026-11-03T20:00:00Z","updated_at":"2026-11-03T21:00:00Z","head_repository":{"id":1421805693},"display_title":"code"}]}
 JSON
-cp "$fixtures/jobs-800.json" "$fixtures/jobs-951.json"
+jq '.jobs[].run_id=951' "$fixtures/jobs-800.json" > "$fixtures/jobs-951.json"
 : > "$fixtures/runs-workflow_dispatch.json.2.fail"
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9500 NIGHTLY_NOW=$(madrid '2026-11-04 04:20') NIGHTLY_ITERATIONS=3 NIGHTLY_SLEEP=0 NIGHTLY_SNAPSHOT=$head NIGHTLY_PENDING=$none_pending run_coordinator "$work/failed-poll" window run
@@ -995,7 +1133,7 @@ JSON
 cat > "$fixtures/runs-workflow_dispatch.json.2" <<JSON
 {"workflow_runs":[{"id":960,"run_attempt":1,"event":"workflow_dispatch","status":"completed","conclusion":"success","head_sha":"$epoch","path":".github/workflows/9700x.yml","head_branch":"nightly/$epoch","created_at":"2026-11-03T21:11:00Z","updated_at":"2026-11-03T21:20:00Z","head_repository":{"id":1421805693},"display_title":"Nightly backlog (defer) of $epoch [20261104.9600.2.defer]"}]}
 JSON
-cp "$fixtures/jobs-800.json" "$fixtures/jobs-960.json"
+jq '.jobs[].run_id=960' "$fixtures/jobs-800.json" > "$fixtures/jobs-960.json"
 : > "$fixtures/calls.log"
 GITHUB_RUN_ID=9600 NIGHTLY_NOW=$(madrid '2026-11-03 22:10') NIGHTLY_ITERATIONS=2 NIGHTLY_SLEEP=0 NIGHTLY_PREPARATIONS=1 run_coordinator "$work/refill" prepare run
 expect_match "$fixtures/calls.log" "^workflow run 9700x.yml .*--ref nightly/$epoch -f purpose=backlog -f hardware=defer .*request=20261104\.9600\.2\.defer$" 'the first step prepares the oldest state, one slot'
@@ -1183,6 +1321,10 @@ plan_pending()
         --facts "$facts" --now "$pending_now" --main "$head" --mode run --coordinator 9740 \
         --pending "$pending" --report "$work/pending-report.md" "$@"
 }
+sanitized_status=0
+wait "$sanitized" || sanitized_status=$?
+cat "$work/sanitized.log"
+[ "$sanitized_status" -eq 0 ] || fail "the ASan and UBSan build of nightly.c or its checks failed (status $sanitized_status)"
 for binary in "$work/nightly" "$work/nightly-sanitize"; do
     cat "$work/pending-visible.tsv" "$work/pending-unseen.tsv" > "$work/pending-input.tsv"
     ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 plan_pending "$binary" "$work/pending-facts.tsv" "$work/pending-input.tsv" > "$work/pending-plan.tsv"

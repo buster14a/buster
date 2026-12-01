@@ -24,6 +24,8 @@ static void check_test_driver_self_assign_macros(CheckTest* test, const char* cl
     {
         { "direct assignment", "int f(int x){x=x;return x;}\n", 1 },
         { "parenthesized identifiers", "int f(int x){(x)=(x);return x;}\n", 1 },
+        { "written typedef", "typedef int T; int f(T a){T t=a; t=t; return t;}\n", 1 },
+        { "target typedef at the start of the file", "__int128_t t; int f(void){t=t;return t!=0;}\n", 1 },
         { "whole assignment from a macro body", "#define SET(v) do{v=v;}while(0)\nint f(int x){SET(x);return x;}\n", 0 },
         { "operator from a macro", "#define EQ =\nint f(int x){x EQ x;return x;}\n", 0 },
         { "left identifier from a macro body", "#define BODY x\nint f(int x){BODY=x;return x;}\n", 0 },

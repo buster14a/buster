@@ -72,7 +72,13 @@ through `testfixture` (below).
 - `test-sqlite --clang PATH --sqlite DIR --tests DIR --scripts DIR
   [--directory DIR] [--keep]` builds the `sqlite3` shell (`shell.c` and
   `sqlite3.c`, with configure's shell options and math functions) by clang -O0,
-  Tier 0 and `--tier1`. Each build runs SQLite's CLI tests (the nine `.sql`
+  Tier 0, `--tier1` and the tape path. The driver tries the tape path for one
+  unit to an object alone (a command that links ignores `--tape`), so that
+  build is each file by `-c --tape`, whose object's `.comment` must say the
+  tape path wrote it for `sqlite3.c` (a unit that path leaves is the full
+  pipeline's, which Tier 0's build already is; `shell.c` may be either's, and
+  the command says which), and the two objects linked by the driver. Each
+  build runs SQLite's CLI tests (the nine `.sql`
   files `test/shellB.test` runs, in `--tests`, each as `sqlite3 :memory:
   ".read FILE"`), which must end "N tests run with 0 errors", and the scripts
   in `--scripts` (`tests/sqlite`: the SQL engine, the bundled extensions, the
@@ -86,9 +92,22 @@ through `testfixture` (below).
 - `test-sqlite-testfixture --clang PATH --tree DIR --tcl DIR
   [--amalgamation FILE] [--subset FILE] [--jobs N] [--timeout SECONDS]
   [--directory DIR] [--keep]` (`sqlite_testfixture.c`) builds `testfixture`
-  (Tcl, `tclsqlite.c`, SQLite's test sources and the amalgamation) three
+  (Tcl, `tclsqlite.c`, SQLite's test sources and the amalgamation) four
   times by SQLite's own `configure --with-tcl=DIR` and `make testfixture`,
-  each in a directory of its own: by clang -O0, Tier 0 and `--tier1`.
+  each in a directory of its own: by clang -O0, Tier 0, `--tier1` and the
+  tape path. The Makefile compiles and links `testfixture` in one command, so
+  the tape path's `CC` is a script the harness writes (`tape-cc`): a command
+  that links has each `.c` file compiled by `-c --tape` first and then runs
+  with the objects in the files' places. That build's line says how many of
+  the units' objects the tape path wrote, and `sqlite3.c`'s must be one
+  (SQLite's test sources may be the full pipeline's where the path leaves
+  them; it writes 85 of the 86 today, all but `tclsqlite-ex.c`).
+  The inventory's row first runs the command on a stand-in tree that needs
+  no Tcl (`tests/sqlite/testfixture-stand-in`, whose `configure` writes a
+  Makefile that compiles and links as SQLite's does): the tape path's `CC`
+  must split the command and count both units as that path's, and with a
+  `sqlite3.c` the path leaves (a case range) the command must fail at that
+  build, before any run.
   `--tree` is `fetch-sqlite.sh`'s tree and `--tcl` the directory of Tcl 8.6's
   `tclConfig.sh` (`tools/ci/tcl-config.sh` finds it). The Makefile's
   `CFLAGS.core=` drops `-fPIC`, which the driver refused until #2101:
@@ -104,7 +123,8 @@ through `testfixture` (below).
   such as `all.test`, `veryquick.test` and `permutations.test`, are left
   out), or with `--subset` the scripts its file names. clang's testfixture
   reads each run's `testrunner.db`; clang's run must have run every script
-  once and passed them all, and each of the others' scripts must have clang's
+  once (at least one: a run of no script fails) and passed them all, and each
+  of the others' scripts must have clang's
   state, error count and test count (`crash.test`'s count is random and
   isn't compared). Run it as a user other than root: as root, eleven of
   SQLite's scripts that test read-only files and directories fail for every

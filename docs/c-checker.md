@@ -81,14 +81,13 @@ Uninitialized variable declarations warn under `-Wprivate-extern` with the sugge
 `visibility("hidden")` attribute as an attached note; initialized variables
 and functions retain hidden visibility without that warning. The
 warning group, `-Werror`, source pragmas and suppression apply to the note
-with its primary. The first declaration that applies a visibility, whether an
-attribute, a pragma or `__private_extern__`, gives the linked entity its symbol's
-visibility for later declarations, with one exception (#1447): a definition
-whose declarations disagree about `__private_extern__` follows clang, which reads
-it as each declaration's storage class rather than as an attribute
+with its primary. The checker records the first applicable attribute or pragma
+on the linked entity. A pragma on a redeclaration can still affect tentative
+and deferred definitions. A definition emitted when it is parsed keeps its visibility.
+The checker tracks `__private_extern__` separately as a storage class
 (`check_input_visibility_private`, the `BUSTER_CHECK_PRIVATE_*` bits of
 `CheckInput.private_visibility`, which the unit's first `__private_extern__`
-declaration makes, read by `check_program_visibility`). Such a definition is
+declaration makes, read by `check_program_visibility`). A definition is
 hidden when its defining declaration (a function's body, an object's
 initialized declaration, else its last tentative definition) says
 `__private_extern__`, or, for a variable, says no storage class after an earlier
@@ -100,36 +99,25 @@ function's plain definition after a `__private_extern__` declaration
 (`__private_extern__ int f(void); int f(void) {...}` defines a default `f`),
 `extern int x = 1;`, and a definition or tentative definition before the
 `__private_extern__` declaration (`int x; __private_extern__ int x;`).
+For C99 inline linkage, only an explicit `extern` counts as such. A definition
+that is inline in every file-scope declaration, including those spelled
+`__private_extern__ inline`, is inline-only unless one spells `extern`.
 
 For an undefined symbol, the storage class of the declaration named by the
 first emitted reference decides whether `__private_extern__` hides it. The
 shared emission walk skips unevaluated uses and dead code and follows deferred
 definitions in emission order. Static data uses the latest declaration at its
 emission point. If the reference names a plain declaration, the symbol takes
-its attribute or pragma visibility, or the default. A strong hidden private
-extern reference uses direct access, including local TLS access. Weak
-addresses retain their GOT access so that an absent symbol can resolve to null.
+its attribute or pragma visibility, or the default. For those entities a
+strong hidden or protected reference uses direct access, including local TLS
+access. Weak addresses retain GOT access so an absent symbol can resolve to null.
 
 Still unlike clang:
 
-- Where every declaration says `__private_extern__`, the first-wins rule
-  stays for definitions, which lets a visibility attribute win over it: `__private_extern__ int a
-  __attribute__((visibility("default"))) = 1;` is hidden in clang, default here.
-- A default or protected visibility attribute after a `__private_extern__`
-  declaration is a conflicting redeclaration here, an error clang doesn't give
-  (`__private_extern__ int x; int x __attribute__((visibility("protected"))) = 1;`).
 - Code reaches an undefined object hidden only by a visibility attribute through its GOT (`R_X86_64_REX_GOTPCRELX`),
   with or without `-fPIC`, where clang's reaches it directly (`R_X86_64_PC32`).
-- A `#pragma GCC visibility push` around a redeclaration after the definition
-  still sets the definition's visibility, as it does without
-  `__private_extern__`; clang ignores it (`__private_extern__ int f(void); int
-  f(void) { return 2; }` then a pragma'd `int f(void);` is default in clang,
-  protected here, hidden before this exception).
-- A function whose file-scope declarations are all inline, some saying
-  `__private_extern__`, has an external definition here (`__private_extern__
-  inline int f(void) {...}`), where clang's C99 inline rule counts only `extern`
-  and defines nothing; with a plain inline declaration too, the definition's
-  visibility follows the rule above.
+- Conflicting visibility attributes on different declarations still have
+  the generic redeclaration diagnostic. Clang points to the attributes.
 
 Units with `__private_extern__` leave the direct path, which doesn't know the
 keyword. The visibility driver fixtures (`c_check_visibility_driver_test.c`,
@@ -728,7 +716,10 @@ does, each rule checked against clang's answers on probes of it:
   for the next measurement of `main.c`.
 - **`no_builtin`**, on a function's definition only: on another declaration of
   a function it is an error, and on anything else it is ignored, as clang has
-  it.
+  it. The definitions-only error leaves the function's type and other
+  attributes available, and the reader continues checking subsequent source.
+  Multiple lists on one declaration report this error at its last `no_builtin`
+  attribute. A shared list reports it for each function declarator.
 - **`unsigned _BitInt(1)`:** the declaration's specifiers read a `_BitInt`'s
   width alone, so that their own `unsigned` decides its signedness. A typedef
   of an unsigned `_BitInt` stays unsigned where it is used, which main didn't
@@ -2414,8 +2405,12 @@ errors too. After a checker error that stops the reader, the literals it
 left unread are scanned as a failed parse's rest is
 (`check_driver_unread_literals`, from `CheckInput.walk_end` and past the last
 report's token): their errors and warnings, which clang's literal parsers give
-whatever came before. The unit's other semantic diagnostics still end there
-(semantic error recovery).
+whatever came before. This scan also runs under `-w`: warning policy suppresses
+warnings without hiding hard escape or numeric-literal errors in the unread
+suffix. The `unread-*` runtime fixtures in `tests/driver/hex_escape_recovery/`
+cover file scope, function bodies, concatenated literals, macro expansion notes,
+warning promotion and suppression, and preservation of rejected outputs.
+The unit's other semantic diagnostics still follow semantic error recovery.
 
 An ordinary character constant of more than one character
 (`CheckLiteral.characters`) has clang's warnings at it
@@ -3106,8 +3101,14 @@ What the lowering covers past scalars (#145's programs):
   that passes as a wider vector uses the target's vector registers and the
   union's own byval slot when Clang exhausts them; a named variadic vector
   uses its member's value-sized stack slot instead. Atomic members keep
-  Clang's uncounted memory convention. A tagged location records the exact
-  member prefix (including 24, 40, 48 and 56 bytes), so a union's extra
+  Clang's uncounted memory convention. A member of no size passes as it would
+  alone (#1844): an empty struct's union is ignored, even one holding an array
+  of no elements aligned past 16 bytes (which a record would put in memory at
+  offset 16, `END_MEMORY`), and that of a struct of a flexible array alone is
+  a byval slot of the union where clang has a general register left and an
+  `i0` of no slot where it has none (clang 23's own caller crashes there, so
+  the fixtures pass one only with a register left). A tagged location records
+  the exact member prefix (including 24, 40, 48 and 56 bytes), so a union's extra
   padding is never mistaken for payload.
 
   A union made transparent by a later declaration preserves Clang's first
@@ -4932,8 +4933,11 @@ What the lowering covers past scalars (#145's programs):
   declarations finds the file-scope ones with one (clang's code generation
   ignores a block-scope alias), and `check_program_aliases` makes an entry per
   object (`CheckProgram.aliases`), from its first such declaration: a weakref,
-  whose target is its argument or an alias attribute's beside it, else an
-  ifunc, else an alias. An entry's name is resolved to the unit's object whose
+  whose target is the first target-bearing `weakref` or `alias` attribute on
+  that declaration (a bare `weakref` supplies no target), else an ifunc, else
+  an alias. Repeated targeted weakrefs on one declaration keep that first
+  target; they do not turn each later attribute into a second definition.
+  An entry's name is resolved to the unit's object whose
   symbol it names: an object's asm label (from any of its declarations), or
   else its identifier, of a file-scope declaration with linkage that isn't a
   weakref's (a weakref's own name is no symbol); a block-scope static's made
@@ -5003,10 +5007,25 @@ What the lowering covers past scalars (#145's programs):
   fixture compares full diagnostic streams under both language modes,
   warning/error-limit policies, both readers and deferred bodies, including
   preservation of an existing output on rejection. The checker also diagnoses
-  a weakref with external linkage, in a block, without a target or on a typedef. A static variable's
-  alias or weakref is no tentative definition, and an alias, ifunc or weakref
-  target defines its entity for later redeclarations, functions' and
-  variables'. A variable's alias right after a tentative definition (the
+  a weakref with external linkage, in a block, without a target or on a typedef.
+  The external-linkage check uses the effective linkage, then drops the
+  weakref and its alias from the rejected declarator. Later source sees its
+  ordinary declaration and the other attributes. A bare weakref in the common
+  declaration specifiers needs its target in that same attribute phase; a
+  target on a later declarator suffix cannot satisfy it. The missing-target
+  report drops that phase's bare weakrefs and preserves the declaration,
+  later attributes and independent errors. Shared specifiers are checked for
+  each declarator. A targeted prefix followed by a bare suffix keeps its
+  original target. The runtime duplicate-weakref fixtures cover these phase
+  boundaries, GNU and C23 spellings, macros, functions and objects. Separate
+  declarations and actual definitions retain their redefinition checks. Errors
+  diagnosed in the earlier type phase retain their existing order: a suffix
+  `aligned(3)` still precedes a bare-prefix weakref's missing-target error,
+  where Clang reports the weakref error first.
+  A static variable's alias or
+  weakref is no tentative definition, and an alias, ifunc or weakref target
+  defines its entity for later redeclarations, functions' and variables'. A
+  variable's alias right after a tentative definition (the
   previous declaration one, as clang's `getActingDefinition` requires) is
   clang's "alias definition of 'w' after tentative definition" at its name,
   with "previous definition is here" at the last one
@@ -5566,25 +5585,37 @@ still comes before its own attribute's error. A warning that no completed error
 comes before keeps its own place, as do the warnings ahead of every waiting
 error.
 
-Differences left: a parameter's attributes, in a declaration or a type name,
-keep their order. Its handler's warning comes before its own earlier
-attribute's error (`void h(int (*p)(int, ...) __attribute__((format(printf, 1,
-2), alloc_size(1))));`), and its errors hold none of its function's warnings
-(`int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n)
-__attribute__((alloc_size(2)));`). The subject checks' errors (`format(printf,
-1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
-attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
-every waiting error and the warnings held with them, wherever their attributes
-are. Some handlers' errors complete before every waiting error and held
-warning, as before this hold: weakref's internal linkage, no_builtin's
-definitions only, sentinel's argument count and diagnose_if's diagnostic type
-(`int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2),
-weakref("x")));` gives weakref's error first, where clang gives it last). A shared specifier list's aligned error, given again for a later
-declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
-that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
-g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that
-clang gives with the declarator's type (`format(printf, 1, 2), regparm(9)`)
-waits after the earlier attributes' errors, where clang's comes first.
+An early argument value check for a declaration attribute, the subject checks,
+unknown attribute warnings and the function-type handlers share their
+declarator's completion boundary. They retain each attribute's place in the
+list. Parser diagnostics and type construction errors, such as `regparm(9)`,
+complete first. A shared specifier's alignment error is replayed before the
+later declarator's handlers. A parameter's unknown GNU-scoped standard
+attributes warn after its type is built and before the declaration handlers.
+When a parameter diagnoses an
+attribute, its enclosing declarator's handlers complete after the parameter
+list, including handlers for attributes written before the declarator. This
+also applies through nested prototypes. The function handlers use the
+parameter's adjusted type and its declarator location. Name binding is a
+separate step, so abstract declarators and parameters that lost a duplicate
+name receive the same validation. The handlers use the subject check's result.
+
+Format attribute diagnostics retain the index expression's source range from
+the checked argument boundaries. A function's written prototype is indexed
+once on the first error that highlights a referenced parameter. The caret
+renderer uses those ranges and the replacement index for variadic and
+`strftime` format checks.
+
+The `weakref` linkage and `no_builtin` definition checks publish at the
+declaration's completion boundary. They follow the ordinary attribute handlers
+wherever their attributes appear in the list. The multiversioning diagnostics
+keep their established precedence.
+
+An excessive `sentinel` argument count waits for the ordinary declaration
+handlers, including when a shared specifier list supplies it again. The
+`diagnose_if` severity and warning group are checked after its subject and
+condition. A trailing `diagnose_if` follows the declaration's other handlers.
+An option error in a declaration specifier follows that list's attribute order.
 
 Once the reader has run, `check_input_recovered_publish` appends the recovered
 reports to `reports`, each marked `recovered`. The unit is rejected. If they are
@@ -6196,6 +6227,11 @@ to clang's error limit's cut (the error after `-ferror-limit`'s, the first with
 `-Wfatal-errors`), past which clang gives nothing: counted in the bodies that
 hold a known error (each at least one; an error's tokens may be several), the
 bodies after the one that brings them past the limit are left out whole, and
+synthetic statement terminators inside those bodies inherit that mask. Only a
+file-scope placeholder for a dropped declaration stays unmasked. This keeps a
+later rejected body from invalidating the recovery view and hiding warnings
+before the first fatal error. The runtime fixtures in
+`tests/checker/fatal-recovery/` check that boundary against Clang.
 `BUSTER_CHECK_DRIVER_REJECTED_ROUNDS` (4) more readings find what the body
 that holds it, or file scope after it, still hides; past them the unit's
 warnings aren't given. Without a limit (`-ferror-limit=0`) the rounds go on
@@ -6821,13 +6857,46 @@ The later phases are left:
   valid. The warnings clang gives of what a left-out part builds before its
   error aren't given, but for a folded shift's, which comes at the unit's end,
   and a left-out expression statement's or initializer's complete operands'
-  (#2120, #1447, above). Differences left there: a pointer's, a static or
-  thread-local object's initializer's operands (`int *p = (printf(...),
-  s.b);`) and a declaration of a typedef's type among a statement expression's
-  earlier statements, whose sugar the view's reading loses, are still left out;
-  and a statement expression under another operator of a condition
-  (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
-  A file-scope const object's initializer with an error is left out alone,
+  (#2120, #1447, above). The private view's automatic pointer initializer
+  keeps its complete operands and takes the replacement value's type from
+  the declared pointer. It inspects each rejected initializer once after
+  marking the paths from its errors and groups the retained comma operands
+  to bound the replacement expression's depth. Static and thread-local scalar
+  expressions use the same operand selection, including in files without a
+  function. The recovery graph checks the replacement and the initializer
+  planner skips it. A declaration with no retained operands stays uninitialized
+  in the view. Earlier declarations in a statement expression retain their
+  typedef specifiers and lexical blocks. A nested statement is kept only when
+  its enclosing declarations remain available in the view. Self-assignment
+  diagnostics use the written type, indexed once over the declarator tree when
+  a warning needs it.
+  A statement expression under an evaluated operator of a condition
+  (`if (({ x = x; s.b; }) + 1)`) or a `for` increment
+  (`for (; x; ({ x = x; s.b; }))`) keeps its earlier statements in their lexical
+  blocks. The view checks them before an unknown integer value takes the place
+  of the rejected expression. The edited expression and the retained statements
+  are indexed once for all its errors. An increment with no complete statements
+  to retain stays empty, so recovery creates no discarded-value warning. The
+  `tests/checker/for-increment-recovery/` catalog checks nested scopes, typedefs,
+  sibling failures, macro locations, quiet controls and accepted increments.
+  A rejected `sizeof` expression also retains
+  complete operands and earlier simple statements of a GNU statement
+  expression, including through groups, casts and other expression operators.
+  The private view wraps those retained parts in an unevaluated query, so
+  format diagnostics survive while runtime and self-assignment warnings stay
+  suppressed. Synthetic wrapper tokens have no diagnostics of their own;
+  original tokens keep their source locations and existing macro notes. Query context
+  is memoized over the original tree, retaining the existing distinction for
+  evaluated variable-array bounds. Retained variable-array declarations also
+  retain the checker's existing warning behavior: format calls in their bounds
+  can still give a warning Clang suppresses, including in otherwise valid input.
+  A rejected `__builtin_choose_expr` argument
+  keeps the completed earlier statements of its failed statement expression,
+  in its lexical block, whether that argument is selected or unselected.
+  This does not replay independent complete choice arms or change nonconstant
+  selector recovery. Earlier control statements inside a rejected statement
+  expression keep their existing recovery boundary.
+  A file-scope const initializer outside this expression recovery is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
   clang's stays valid, and the bodies that use it keep their warnings
   (#1447). A static initializer whose only error is that it is no constant
@@ -6839,11 +6908,10 @@ The later phases are left:
   given again. A file-scope division by zero publishes at the declarator's end
   (`check_driver_file_initializer_end`, `PP_DIAGNOSTIC_RUNTIME`), as a comma's
   left operand and a shift count do, after the error, as clang's queued
-  runtime warnings do. A unit of no body takes the rounds for such an
-  initializer alone. Difference left: where the initializer's top is a comma
-  (`int z = (1 / 0, 3);`, `int w = (1 << 40, 1 / 0);`), its runtime warnings
-  publish at the comma's position, before the error, which completes at the
-  initializer's end; clang gives the error first. A file-scope declaration's error that no smaller part holds (its
+  runtime warnings do. The boundary includes the closing parentheses of a
+  grouped initializer, and an inner assignment or designator uses its
+  enclosing declarator's boundary. A unit of no body takes the rounds for
+  such an initializer alone. A file-scope declaration's error that no smaller part holds (its
   specifiers', its declarator's, an invalid type's or an unsized array's
   initializer's) leaves the whole declaration out of the view, to its `;`
   (`check_driver_rejected_declaration`, #1447), and every body that names one
@@ -8453,8 +8521,9 @@ declarator, at file scope and for a member), the ungrouped plain `_Complex` assu
 `-Wmany-braces-around-scalar-init` excess brace, `-Winitializer-overrides` with its prior-initialization note,
 `-Wundefined-internal` at the declaration with its use's note at translation-unit end, and `-Wc23-extensions`
 for an unnamed parameter before C23. Since then (#147), `-Wextern-initializer` warns of a file-scope extern
-variable's initializer at its name, after its attributes' warnings, as clang's `AddInitializerToDecl` does (a block
-scope's is an error). If binding replay finds an unresolved name in that initializer, the reader suppresses the
+variable's initializer at its name, after its attributes and initializer expression have been checked.
+Clang gives the warning before constant-initialization and alias-definition validation. A block-scope
+extern initializer is an error. If binding replay finds an unresolved name in that initializer, the reader suppresses the
 staged warning before policy and diagnostic ordering. Independent declarators and a valid expression that fails
 the later constant-initializer check retain the warning. `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
 struct's or union's definition without named members at its keyword, as clang's `ActOnFields` does when it
@@ -11966,7 +12035,12 @@ arguments against the function. The checker now gives these as clang does.
     cpu_specific's and cpu_dispatch's the attribute is dropped and its list
     and declaration go on, as clang's parser does; after cleanup's,
     enum_extensibility's and malloc's the rest is read as after their
-    generic error, which stopped the reader. The reading gives up,
+    generic error, which stopped the reader. C23 spellings use the same
+    lookup for expressions of proven shape in these identifier slots and in
+    cleanup's expression slot, before a placement warning or a handler could
+    consume the attribute. A parser error drops that item and continues
+    with the rest of the list and declaration. A function chunk's lists
+    are read with the prototype's names still in scope. The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
     - an argument that starts with an identifier: `mode(y + 1)` (clang's
       "expected ')'"); malloc's, which clang reads as an expression all the
@@ -11992,10 +12066,9 @@ arguments against the function. The checker now gives these as clang does.
       identifier but is more, whose "expected ')'" skips clang's list:
       `cpu_dispatch(ivybridge, (int)countr, (int)y)`,
       `mode(a + 1), mode((int)y)`;
-    - a C23 attribute's argument, whose syntax the checker's parser doesn't
-      check, so clang's syntax errors may come instead
-      (`[[gnu::mode(-1 y)]]`): `[[gnu::mode(sizeof y)]]` keeps main's error
-      too;
+    - a C23 attribute whose balanced tokens don't prove the operand and
+      operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
+      an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a name where clang's lookup may find a record's member, which the
       bindings don't hold: in a struct's or a union's braces, or in the GNU
       lists right after its `}`, which clang reads in the record's scope

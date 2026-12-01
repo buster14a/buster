@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
 //
-// test-check-debug [--seed N] [--programs N] [--cross-check] [--keep]: the C driver's source rows and DWARF (#395,
+// test-check-debug [--seed N] [--programs N] [--parallel-only] [--cross-check] [--keep]: the C driver's source rows and DWARF (#395,
 // c_check_debug.c).
 //
 // - Raw rows: check_debug_rows against check_debug_rows_scalar on random functions (their entries' first records
@@ -1422,11 +1422,13 @@ static void check_unwind_test_driver(CheckDebugTestTally* tally, const char* dir
 
 #include "c_check_debug_values_test.c"
 #include "c_check_debug_tier1_values_test.c"
+#include "c_check_debug_parallel_test.c"
 
 static int run_check_debug_tests(int argc, char** argv)
 {
     CheckDebugTestTally tally = { .random = 0x9e3779b97f4a7c15ull };
     bool cross_check = false;
+    bool parallel_only = false;
     bool keep = false;
     uint32_t programs = 24;
     bool options = true;
@@ -1445,6 +1447,10 @@ static int run_check_debug_tests(int argc, char** argv)
         {
             cross_check = true;
         }
+        else if (strcmp(argv[i], "--parallel-only") == 0)
+        {
+            parallel_only = true;
+        }
         else if (strcmp(argv[i], "--keep") == 0)
         {
             keep = true;
@@ -1454,7 +1460,7 @@ static int run_check_debug_tests(int argc, char** argv)
             options = false;
         }
     }
-    check_debug_test_expect(&tally, options, "options: [--seed N] [--programs N] [--cross-check] [--keep]", 0);
+    check_debug_test_expect(&tally, options, "options: [--seed N] [--programs N] [--parallel-only] [--cross-check] [--keep]", 0);
     Arena arena = arena_reserve(UINT64_C(1) << 32);
     char directory[PATH_MAX];
     const char* temporary = oracle_temporary_directory();
@@ -1465,15 +1471,22 @@ static int run_check_debug_tests(int argc, char** argv)
     {
         const bool initialized = x86_encoder_initialize() && x86_semantics_initialize() && tier0_initialize();
         check_debug_test_expect(&tally, initialized, "initialize the backend", 0);
-        check_debug_values_test_descriptors(&tally);
-        check_debug_tier1_values_locations(&tally);
-        check_debug_tier1_values_parameters(&tally);
-        check_debug_test_rows(&tally);
-        check_debug_test_keep(&tally);
-        check_debug_test_sources(&tally, directory, programs);
-        check_debug_test_empty(&tally, directory);
-        check_debug_test_unparsed(&tally, directory, &arena);
-        if (cross_check)
+        if (!parallel_only)
+        {
+            check_debug_values_test_descriptors(&tally);
+            check_debug_tier1_values_locations(&tally);
+            check_debug_tier1_values_parameters(&tally);
+            check_debug_test_rows(&tally);
+            check_debug_test_keep(&tally);
+        }
+        check_debug_test_sources(&tally, directory, parallel_only ? 0 : programs);
+        if (!parallel_only)
+        {
+            check_debug_test_empty(&tally, directory);
+            check_debug_test_unparsed(&tally, directory, &arena);
+        }
+        check_debug_parallel_test(&tally, directory, cross_check);
+        if (cross_check && !parallel_only)
         {
             check_debug_test_driver(&tally, directory, &arena);
             check_debug_test_units(&tally, directory, &arena);

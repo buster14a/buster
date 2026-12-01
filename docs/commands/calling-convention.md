@@ -136,8 +136,10 @@ The corresponding original runtime fixtures live in
 receive calls from it through pointers, and pass both converted member
 values and union objects. Every transported payload byte and the following
 arguments contribute to the result; the union's padding does not. The
-cases include packed wide members and atomic char, long, double, long
-double, 128-bit integer and vector members. Unsupported target profiles are
+cases include packed wide members, atomic char, long, double, long
+double, 128-bit integer and vector members, and members of no size: an
+empty struct, which clang ignores, and a struct of a flexible array alone,
+byval while a general register is left. Unsupported target profiles are
 still compiled for the ordinary wide records; atomic vector cases are
 enabled only where their register width is supported.
 

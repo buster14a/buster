@@ -128,7 +128,15 @@ case "$endpoint" in
         fi ;;
     repos/buster14a/buster/actions/runs/700)
         if [[ "$CASE" == rerun || "$CASE" == inherited ]]; then cat "$FIXTURES/run-2.json"; else cat "$FIXTURES/run-1.json"; fi ;;
-    repos/buster14a/buster/actions/runs/700/attempts/1) cat "$FIXTURES/run-1.json" ;;
+    repos/buster14a/buster/actions/runs/700/attempts/1)
+        case "$CASE" in
+            created-skew) jq '.created_at="2026-11-26T01:15:01Z"' "$FIXTURES/run-1.json" ;;
+            wrong-run) jq '.id=701' "$FIXTURES/run-1.json" ;;
+            wrong-attempt-metadata) jq '.run_attempt=2' "$FIXTURES/run-1.json" ;;
+            wrong-target) jq '.head_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .head_branch=("nightly/"+.head_sha) | .display_title |= sub("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")' "$FIXTURES/run-1.json" ;;
+            invalid-created) jq '.created_at="not-a-date"' "$FIXTURES/run-1.json" ;;
+            *) cat "$FIXTURES/run-1.json" ;;
+        esac ;;
     repos/buster14a/buster/actions/runs/700/attempts/2) cat "$FIXTURES/run-2.json" ;;
     repos/buster14a/buster/actions/runs/700/attempts/1/jobs*)
         if [[ "$CASE" == wrong-attempt ]]; then jq '.jobs[0].run_attempt=2' "$FIXTURES/jobs-1.json"; else cat "$FIXTURES/jobs-1.json"; fi ;;
@@ -154,12 +162,16 @@ case "$endpoint" in
 esac
 SH
 chmod +x "$work/bin/gh"
+# A failed read's pause before it is tried again, logged instead of waited (#3873): a `sleep` on the collector's PATH.
+mkdir "$work/sleeping"
+printf '#!/bin/sh\necho "sleep $*" >> "$FIXTURES/calls.log"\n' > "$work/sleeping/sleep"
+chmod +x "$work/sleeping/sleep"
 
 run_case()
 {
     local name=$1 expected=$2 status=0
     : > "$fixtures/calls.log"
-    FIXTURES="$fixtures" CASE="$name" GITHUB_REPOSITORY=buster14a/buster NIGHTLY_OBSERVE_GH="$work/bin/gh" NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW="$snapshot" NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL="$work/nightly" \
+    PATH="$work/sleeping:$PATH" FIXTURES="$fixtures" CASE="$name" GITHUB_REPOSITORY=buster14a/buster NIGHTLY_OBSERVE_GH="$work/bin/gh" NIGHTLY_OBSERVE_SINCE=2026-11-26 NIGHTLY_OBSERVE_NOW="$snapshot" NIGHTLY_OBSERVE_MAX_PAGES=1 NIGHTLY_OBSERVE_TEST_TOOL="$work/nightly" \
         bash tools/ci/nightly-observe.sh "$work/$name" > "$work/$name.log" 2>&1 || status=$?
     if [[ "$status" -ne "$expected" ]]; then cat "$work/$name.log" >&2; fail "$name returned $status, expected $expected"; fi
     [[ -s "$work/$name/report.md" ]] || fail "$name left no explicit report"
@@ -171,6 +183,18 @@ expect "$work/complete/observations.tsv" $'^attempt\t700\t1\t[0-9]+\t1001\t[0-9]
 expect "$fixtures/calls.log" '/attempts/1/jobs' 'collection asks for the exact attempt jobs'
 [[ -s "$work/complete/records/700-1.tsv" ]] || fail 'raw coverage record not retained'
 expect "$work/complete/raw/ledger-coordinators.json" 'failure' 'fixture used a failed coordinator'
+if grep -q '^sleep ' "$fixtures/calls.log"; then fail 'a collection whose reads all succeed paused'; fi
+run_case created-skew 0
+expect "$work/created-skew/report.md" 'complete-at-pin' 'attempt creation skew does not erase full native evidence'
+expect "$work/created-skew/raw/run-700-1.json" '2026-11-26T01:15:01Z' 'original attempt creation retained unchanged'
+cmp "$work/complete/attempts/700-1.tsv" "$work/created-skew/attempts/700-1.tsv" || fail 'normalized facts lost the canonical run creation'
+run_case wrong-run 2
+run_case wrong-attempt-metadata 2
+run_case wrong-target 2
+run_case invalid-created 2
+for name in wrong-run wrong-attempt-metadata wrong-target invalid-created; do
+    expect "$work/$name/notes.tsv" 'Attempt metadata disagrees with its run' 'true attempt metadata mismatch must remain unavailable'
+done
 run_case no-attempt 1
 expect "$work/no-attempt/report.md" 'not-attempted' 'whole missing date is not success'
 expect "$work/no-attempt/report.md" 'no pin and no snapshot admission' 'missing dates are not inferred from retained pins'
@@ -178,6 +202,9 @@ run_case targeted 1
 expect "$work/targeted/report.md" 'not-attempted' 'targeted work supplies no full obligation'
 run_case api-failure 2
 expect "$work/api-failure/observations.tsv" $'^collection\t[0-9]+\t[0-9]+\tunavailable$' 'API failure stays explicit'
+expect "$work/api-failure/requests.tsv" $'^runs-2026-11-26-1\t2\tfailed\t' 'a failed read is tried again'
+[[ "$(grep -c '^sleep ' "$fixtures/calls.log")" -eq "$(grep -c $'\t1\tfailed\t' "$work/api-failure/requests.tsv")" ]] && ! grep -v -e '^sleep 1$' -e '^repos/' "$fixtures/calls.log" > /dev/null ||
+    { cat "$fixtures/calls.log" >&2; fail 'each failed first read pauses 1 s before its second, and nothing else pauses'; }
 run_case stale 2
 run_case cap 2
 run_case wrong-repository 2

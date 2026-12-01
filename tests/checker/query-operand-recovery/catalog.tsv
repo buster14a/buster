@@ -1,0 +1,17 @@
+buster-fixtures v2 checker-warnings
+# Original recovery fixtures; expected counts are pinned Clang 23.1.4 with -Wall.
+operands-gnu17	operands.c	2	2	0	-	-Wall	format diagnostics survive either side of an invalid sizeof operand
+operands-gnu23	operands.c	2	2	0	-	-Wall -std=gnu23	format diagnostics survive either side of an invalid sizeof operand
+statements-gnu17	statements.c	4	4	0	-	-Wall	sizeof keeps earlier statement diagnostics under groups and arithmetic wrappers
+statements-gnu23	statements.c	4	4	0	-	-Wall -std=gnu23	sizeof keeps earlier statement diagnostics under groups and arithmetic wrappers
+bindings-gnu17	bindings.c	1	1	0	-	-Wall	sizeof recovery preserves lexical typedef and local bindings
+bindings-gnu23	bindings.c	1	1	0	-	-Wall -std=gnu23	sizeof recovery preserves lexical typedef and local bindings
+suppression-gnu17	suppression.c	1	4	0	-	-Wall	sizeof recovery suppresses runtime and self assignment warnings
+suppression-gnu23	suppression.c	1	4	0	-	-Wall -std=gnu23	sizeof recovery suppresses runtime and self assignment warnings
+macros-gnu17	macros.c	1	1	1	-	-Wall	query recovery keeps macro expansion notes and original positions
+macros-gnu23	macros.c	1	1	1	-	-Wall -std=gnu23	query recovery keeps macro expansion notes and original positions
+valid-gnu17	valid.c	1	0	0	-	-Wall	valid unevaluated side effects retain their existing warning and emitted object
+valid-gnu23	valid.c	1	0	0	-	-Wall -std=gnu23	valid unevaluated side effects retain their existing warning and emitted object
+operands-pedantic	operands.c	2	2	0	-	-Wall -pedantic	synthetic recovery wrappers introduce no GNU extension diagnostic
+operands-pedantic-errors	operands.c	2	2	0	-	-Wall -pedantic-errors	synthetic recovery wrappers introduce no GNU extension diagnostic
+suppression-one-error	suppression.c	0	2	0	-	-Wall -ferror-limit=1	query recovery keeps the compiler error limit and publication cutoff

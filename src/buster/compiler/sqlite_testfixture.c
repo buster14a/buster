@@ -9,9 +9,14 @@
 //       [--jobs N] [--timeout SECONDS] [--directory DIR] [--keep]
 //
 // --tree's DIR is SQLite's source tree at 3.53.2's commit (tools/ci/fetch-sqlite.sh's), and --tcl's the directory that
-// holds Tcl's tclConfig.sh (the distribution's tcl8.6 package, docs/commands/c-testsuite.md). testfixture is built three
+// holds Tcl's tclConfig.sh (the distribution's tcl8.6 package, docs/commands/c-testsuite.md). testfixture is built four
 // times, each by SQLite's own configure and Makefile (`configure --with-tcl=DIR CC=... CFLAGS=...`, then `make
-// testfixture`) in a directory of its own: by clang -O0 (the reference), by this compiler's Tier 0 and by its --tier1.
+// testfixture`) in a directory of its own: by clang -O0 (the reference), by this compiler's Tier 0, by its --tier1 and
+// by its tape path. The Makefile compiles and links testfixture in one command, and the driver tries the tape path for
+// one unit to an object alone, so that build's CC is a script this harness writes (testfixture_tape_cc): it compiles
+// each .c file of a command that links by `-c --tape` and then links the objects. Its sqlite3.c's object must say the
+// tape path wrote it; SQLite's test sources may be the full pipeline's where that path leaves them. The inventory's row
+// runs the command on a stand-in tree too (tests/sqlite/testfixture-stand-in), once with a sqlite3.c that path leaves.
 // The Makefile's `CFLAGS.core=` drops -fPIC, which the driver refused until #2101: testfixture is one link of its sources
 // (main.mk's T.link.tcl), which takes -fPIC since, but the override stays until a run with Tcl builds it without one. Its
 // `-rpath DIR` is the driver's since #1854. Each build's sqlite3.c is the amalgamation its Makefile generates from the
@@ -23,7 +28,7 @@
 // error count the runner records in its testrunner.db. --subset's FILE names the scripts to run instead (one per line, as
 // the runner names them, test/select1.test; '#' starts a comment), passed as anchored patterns ("^full select1.test$"). The reference's
 // testfixture reads every build's testrunner.db (a Tcl script of this harness's). It must have run every script of the
-// subset (or the permutation) once, and all of them with no errors: a failure there is the environment's (as root,
+// subset (or the permutation, at least one) once, and all of them with no errors: a failure there is the environment's (as root,
 // SQLite's tests of read-only files fail), and fails the command. Every build's scripts must then be the reference's,
 // each with the same state, error count and test count; a few scripts run a random number of tests
 // (testfixture_varying), whose counts aren't compared.
@@ -32,8 +37,9 @@
 // DIR/run-BUILD.txt, printed or named on a failure. DIR is a new directory under --directory ($TMPDIR, or /tmp),
 // removed at the end unless --keep or a failure.
 //
-// Layout: testfixture_build (one testfixture), testfixture_run (the runner by one build), testfixture_jobs (a build's
-// testrunner.db, read), testfixture_compare (a build against the reference), run_sqlite_testfixture (the command).
+// Layout: testfixture_tape_cc and testfixture_tape_units (the tape path's CC and its objects), testfixture_build (one
+// testfixture), testfixture_run (the runner by one build), testfixture_jobs (a build's testrunner.db, read),
+// testfixture_compare (a build against the reference), run_sqlite_testfixture (the command).
 
 #define BUSTER_TESTFIXTURE_JOBS 4096
 #define BUSTER_TESTFIXTURE_NAME 128
@@ -50,6 +56,7 @@ static const char* const testfixture_cflags[BUSTER_SQLITE_TEST_BUILDS] = {
     "CFLAGS=-O0",
     "CFLAGS=",
     "CFLAGS=--tier1",
+    "CFLAGS=",
 };
 
 // The Tcl script that prints a testrunner.db's jobs, by name: "NAME STATE NTEST NERR", a missing count as -1.
@@ -97,8 +104,109 @@ struct Testfixture
     uint32_t timeout;
 };
 
+// The tape path's CC, a script: a command that compiles and links (no -c, -E or -S, and a .c file among its arguments)
+// has each .c file compiled by `COMPILER -c --tape` with the command's other options into DIRECTORY/tape-objects.*/, and
+// then runs with the objects in the files' places; any other command is the compiler's, with --tape. The objects stay,
+// for testfixture_tape_units. An option is never a file, whatever it ends with (-DNAME=x.c).
+static const char testfixture_tape_cc_script[] =
+    "#!/bin/bash\n"
+    "compiler='%s'\n"
+    "links=1\n"
+    "sources=0\n"
+    "for a in \"$@\"; do\n"
+    "    case \"$a\" in\n"
+    "        -c|-E|-S|-M|-MM|-fsyntax-only) links=0 ;;\n"
+    "        -*) ;;\n"
+    "        *.c) sources=$((sources + 1)) ;;\n"
+    "    esac\n"
+    "done\n"
+    "if [ \"$links\" = 0 ] || [ \"$sources\" = 0 ]; then\n"
+    "    exec \"$compiler\" --tape \"$@\"\n"
+    "fi\n"
+    "objects=$(mktemp -d \"$PWD/tape-objects.XXXXXX\") || exit 1\n"
+    "options=()\n"
+    "skip=0\n"
+    "for a in \"$@\"; do\n"
+    "    if [ \"$skip\" = 1 ]; then skip=0; continue; fi\n"
+    "    case \"$a\" in\n"
+    "        -o|-rpath) skip=1 ;;\n"
+    "        -o*|-l*|-L*|-Wl,*) ;;\n"
+    "        -*) options+=(\"$a\") ;;\n"
+    "        *.c|*.o|*.a|*.so) ;;\n"
+    "        *) options+=(\"$a\") ;;\n"
+    "    esac\n"
+    "done\n"
+    "arguments=()\n"
+    "n=0\n"
+    "for a in \"$@\"; do\n"
+    "    case \"$a\" in\n"
+    "        -*) arguments+=(\"$a\") ;;\n"
+    "        *.c)\n"
+    "            n=$((n + 1))\n"
+    "            object=\"$objects/$n-$(basename \"$a\" .c).o\"\n"
+    "            \"$compiler\" -c --tape \"${options[@]}\" \"$a\" -o \"$object\" || exit 1\n"
+    "            arguments+=(\"$object\") ;;\n"
+    "        *) arguments+=(\"$a\") ;;\n"
+    "    esac\n"
+    "done\n"
+    "exec \"$compiler\" \"${arguments[@]}\"\n";
+
+// Writes the tape path's CC into `path`, executable. Returns whether it did.
+static bool testfixture_tape_cc(const Testfixture* t, const char* path)
+{
+    const int file = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
+    const bool ok = file != -1 && strchr(t->compiler, '\'') == NULL && dprintf(file, testfixture_tape_cc_script, t->compiler) > 0;
+    if (file != -1)
+    {
+        close(file);
+    }
+    return ok;
+}
+
+// The objects the tape path's CC left under `build` (tape-objects.*/N-NAME.o): how many there are, how many the tape
+// path wrote, and whether sqlite3.c's is one of those.
+static void testfixture_tape_units(const char* build, uint32_t* units, uint32_t* taken, bool* amalgamation)
+{
+    *units = 0;
+    *taken = 0;
+    *amalgamation = false;
+    DIR* top = opendir(build);
+    const struct dirent* entry = top != NULL ? readdir(top) : NULL;
+    while (entry != NULL)
+    {
+        char directory[PATH_MAX];
+        DIR* inner = strncmp(entry->d_name, "tape-objects.", 13) == 0 && sqlite_test_path(directory, "%s/%s", build, entry->d_name) ? opendir(directory) : NULL;
+        const struct dirent* object = inner != NULL ? readdir(inner) : NULL;
+        while (object != NULL)
+        {
+            char path[PATH_MAX];
+            const size_t length = strlen(object->d_name);
+            // configure's own test programs (conftest.c) are not testfixture's units.
+            const bool unit = length > 2 && strcmp(object->d_name + length - 2, ".o") == 0 && strstr(object->d_name, "conftest") == NULL;
+            if (unit && sqlite_test_path(path, "%s/%s", directory, object->d_name))
+            {
+                const bool tape = sqlite_test_tape_object(path);
+                *units += 1;
+                *taken += tape;
+                *amalgamation |= tape && length >= 10 && strcmp(object->d_name + length - 10, "-sqlite3.o") == 0;
+            }
+            object = readdir(inner);
+        }
+        if (inner != NULL)
+        {
+            closedir(inner);
+        }
+        entry = readdir(top);
+    }
+    if (top != NULL)
+    {
+        closedir(top);
+    }
+}
+
 // Builds build `b`'s testfixture into t->fixtures[b]: configure, then make, in DIR/build-BUILD. Returns whether it built
-// (and, with --amalgamation, whether its sqlite3.c is that file).
+// (and, with --amalgamation, whether its sqlite3.c is that file; and for the tape path's, whether that path wrote
+// sqlite3.c's object).
 static bool testfixture_build(Arena* arena, Testfixture* t, uint32_t b)
 {
     char build[PATH_MAX];
@@ -106,18 +214,29 @@ static bool testfixture_build(Arena* arena, Testfixture* t, uint32_t b)
     char with_tcl[PATH_MAX + 16];
     char compiler[PATH_MAX + 8];
     char generated[PATH_MAX];
-    const char* cc = b == SQLITE_TEST_CLANG ? t->clang : t->compiler;
+    char tape_cc[PATH_MAX];
     bool ok = sqlite_test_path(build, "%s/build-%s", t->directory, sqlite_test_build_files[b]) && sqlite_test_path(configure, "%s/%s", t->tree, "configure") &&
               sqlite_test_path(t->fixtures[b], "%s/%s", build, "testfixture") && sqlite_test_path(generated, "%s/%s", build, "sqlite3.c") &&
-              snprintf(with_tcl, sizeof(with_tcl), "--with-tcl=%s", t->tcl) < (int)sizeof(with_tcl) && snprintf(compiler, sizeof(compiler), "CC=%s", cc) < (int)sizeof(compiler) &&
-              mkdir(build, 0755) == 0;
+              sqlite_test_path(tape_cc, "%s/%s", t->directory, "tape-cc") && snprintf(with_tcl, sizeof(with_tcl), "--with-tcl=%s", t->tcl) < (int)sizeof(with_tcl) &&
+              mkdir(build, 0755) == 0 && (b != SQLITE_TEST_TAPE || testfixture_tape_cc(t, tape_cc));
+    const char* cc = b == SQLITE_TEST_CLANG ? t->clang : b == SQLITE_TEST_TAPE ? tape_cc : t->compiler;
+    ok = ok && snprintf(compiler, sizeof(compiler), "CC=%s", cc) < (int)sizeof(compiler);
     char* configure_arguments[] = { configure, with_tcl, compiler, (char*)testfixture_cflags[b], NULL };
     ok = ok && sqlite_test_spawn(configure_arguments, build, NULL, t->errors) == 0;
     char* make_arguments[] = { "make", "testfixture", "CFLAGS.core=", NULL };
     ok = ok && sqlite_test_spawn(make_arguments, build, NULL, t->errors) == 0;
     const bool same = ok && (t->amalgamation == NULL || measure_compile_same(arena, generated, t->amalgamation));
-    printf("test-sqlite-testfixture: %s's testfixture: %s\n", sqlite_test_build_names[b], same ? "built" : ok ? "built, but its sqlite3.c isn't --amalgamation's (FAILED)" : "FAILED");
-    return same;
+    uint32_t units = 0;
+    uint32_t taken = 0;
+    bool amalgamation = b != SQLITE_TEST_TAPE;
+    if (same && b == SQLITE_TEST_TAPE)
+    {
+        testfixture_tape_units(build, &units, &taken, &amalgamation);
+        printf("test-sqlite-testfixture: --tape's testfixture: the tape path wrote %u of its %u units' objects%s\n", taken, units, amalgamation ? ", sqlite3.c's among them" : "");
+    }
+    printf("test-sqlite-testfixture: %s's testfixture: %s\n", sqlite_test_build_names[b],
+           !ok ? "FAILED" : !same ? "built, but its sqlite3.c isn't --amalgamation's (FAILED)" : amalgamation ? "built" : "built, but the tape path left sqlite3.c (FAILED)");
+    return same && amalgamation;
 }
 
 // Runs SQLite's test runner by build `b`'s testfixture in DIR/run-BUILD, its output into DIR/run-BUILD.txt. Returns
@@ -227,8 +346,8 @@ static bool testfixture_varies(const char* name)
     return varies;
 }
 
-// Checks the reference's jobs: every subset script ran once (with a subset), and every job passed. Returns how many
-// failed checks.
+// Checks the reference's jobs: a script ran, every subset script ran once (with a subset), and every job passed.
+// Returns how many failed checks.
 static uint32_t testfixture_reference(const Testfixture* t, const TestfixtureJobs* reference, uint64_t* tests)
 {
     uint32_t failed = 0;
@@ -263,6 +382,13 @@ static uint32_t testfixture_reference(const Testfixture* t, const TestfixtureJob
         printf("test-sqlite-testfixture: %u scripts ran for the subset's %u (FAILED)\n", reference->count, t->subset_count);
     }
     failed += !counted;
+    // A runner that ran no script passed nothing: without a subset no count above would say so.
+    const bool ran = reference->count != 0;
+    if (!ran)
+    {
+        printf("test-sqlite-testfixture: clang -O0's testfixture ran no script (FAILED)\n");
+    }
+    failed += !ran;
     if (geteuid() == 0 && failed != 0)
     {
         printf("test-sqlite-testfixture: running as root, under which SQLite's tests of read-only files and directories fail\n");
@@ -471,7 +597,7 @@ static int run_sqlite_testfixture(int argc, char** argv)
         ok = ok && failed == 0;
         if (ok)
         {
-            printf("test-sqlite-testfixture: %u scripts, %llu tests by clang -O0's testfixture, all passed; Tier 0's and --tier1's are the same\n", jobs[SQLITE_TEST_CLANG].count,
+            printf("test-sqlite-testfixture: %u scripts, %llu tests by clang -O0's testfixture, all passed; Tier 0's, --tier1's and --tape's are the same\n", jobs[SQLITE_TEST_CLANG].count,
                    (unsigned long long)tests);
         }
         else

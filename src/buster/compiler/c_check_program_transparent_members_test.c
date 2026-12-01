@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Transparent unions whose first member is a wide vector or an atomic value (#1844), across the target's three
-// register widths. The original source fixtures call clang's harness and are called back through pointers, using
+// Transparent unions whose first member is a wide vector, an atomic value or of no size (#1844), across the target's
+// three register widths. The original source fixtures call clang's harness and are called back through pointers, using
 // member conversions and union values: registers, exhausted registers and named variadic vector slots. They read
 // every byte of the member's payload and the following arguments, never the union's padding.
 

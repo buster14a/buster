@@ -2226,8 +2226,8 @@ static uint8_t check_lower_transparent_class(const CheckLowerWriter* writer, Typ
 // Why a struct or a union can't pass as a transparent union's first member (check_lower_passed_as), or NULL (another's
 // passes as itself). A transparent union passes so where it has that member's size and alignment; one that an aligned
 // or packed attribute of its own sizes or aligns otherwise passes as clang's code passes it, its registers the member's
-// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors and atomic
-// members supported by the target. A signature arranged before the attribute keeps the ordinary union's ABI row.
+// and its stack slot the union's (getIndirectResult, AbiTable.transparent, #1844), including wide vectors, atomic
+// members supported by the target and members of no size. A signature arranged before the attribute keeps the ordinary union's ABI row.
 // Out of line: only aggregates ask.
 static __attribute__((noinline)) const char* check_lower_transparent_passed(CheckLowerWriter* writer, TypeId type, uint32_t point)
 {
@@ -20876,8 +20876,8 @@ static void check_program_defined_objects(const CheckProgram* program, uint8_t* 
 // access model, BUSTER_CHECK_LOWER_TLS_GENERAL for a thread-local another module may preempt
 // (check_program_preemptible), BUSTER_CHECK_LOWER_TLS_LOCAL for the unit's own and 0 for any other symbol, as clang's
 // -fPIC chooses general- and local-dynamic accesses; null where the code isn't position-independent or no symbol is a
-// thread-local, and `*count` the thread-locals. Under -fvisibility= (#3576, CheckProgram.visibility), whether the unit
-// defines a thread-local decides its visibility, so its definitions are found (check_program_defined_objects) only then.
+// thread-local, and `*count` the thread-locals. Visibility can depend on whether the unit defines the symbol under
+// -fvisibility= (#3576) or with __private_extern__ declarations (#1447).
 // Returns false for a failed allocation.
 static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, uint8_t** models, uint32_t* count)
 {
@@ -20889,7 +20889,7 @@ static bool check_lower_tls_models(const CheckProgram* program, Arena* scratch, 
         found += declaration != BUSTER_CHECK_NONE && check_input_bit(input->declaration_bits, declaration, BUSTER_CHECK_BITS_THREAD_LOCAL);
     }
     uint8_t* made = found != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->symbol_count + 1) : NULL;
-    const bool visibility = made != NULL && program->visibility != BUSTER_LINK_SYMBOL_DEFAULT;
+    const bool visibility = made != NULL && (program->visibility != BUSTER_LINK_SYMBOL_DEFAULT || input->private_visibility != NULL);
     uint8_t* defined = visibility ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)program->object_count + 1) : NULL;
     made = !visibility || defined != NULL ? made : NULL;
     if (defined != NULL)

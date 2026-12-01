@@ -288,10 +288,10 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 7: (r ?: die)(); __attribute__((fallthrough)); x++;\ncase 8: (c ? (x ? die : go) : 0)(); __attribute__((fallthrough)); x++;\n"
           "case 9: return 1;\n}\nreturn 0;\n}\n" },
         // A conditional's type is its arms', a comma's its right operand's: a condition or a left operand that the cached
-        // evaluator can't type (a statement expression, an assert's or a MIN macro's, va_arg, a label's address) doesn't make
-        // the call return (#1844).
+        // evaluator can't type (a statement expression, an assert's or a MIN macro's, a label's address), or a va_arg, doesn't
+        // make the call return; nor does an arm that is a va_arg of a noreturn pointer type, which it types (#1844).
         { "unreachable fallthroughs after calls through a conditional or a comma of an untyped condition or left operand",
-          "void die(void) __attribute__((noreturn));\nvoid stop(void) __attribute__((noreturn));\n"
+          "void die(void) __attribute__((noreturn));\nvoid stop(void) __attribute__((noreturn));\ntypedef void (*N)(void) __attribute__((noreturn));\n"
           "int f(int x, int c, ...) {\n__builtin_va_list ap;\n__builtin_va_start(ap, c);\nswitch (x) {\n"
           "case 1: (({ x++; }), die)(); __attribute__((fallthrough)); x++;\ncase 2: (({ c; }) ? die : stop)(); __attribute__((fallthrough)); x++;\n"
           "case 3: (({ if (c) ; else die(); }), die)(); __attribute__((fallthrough)); x++;\n"
@@ -300,7 +300,20 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 7: (({ __asm__ volatile (\"\" ::: \"memory\"); }), die)(); __attribute__((fallthrough)); x++;\n"
           "case 8: (c = ({ int a = c; a < 4 ? a : 4; }), die)(); __attribute__((fallthrough)); x++;\n"
           "case 9: (__builtin_va_arg(ap, int), die)(); __attribute__((fallthrough)); x++;\n"
-          "case 10: (x ? (({ c; }) ? die : 0) : (void *)0)(); __attribute__((fallthrough)); x++;\ncase 11: return 1;\n}\n__builtin_va_end(ap);\nreturn 0;\n}\n" },
+          "case 10: (x ? (({ c; }) ? die : 0) : (void *)0)(); __attribute__((fallthrough)); x++;\n"
+          "case 11: (c ? __builtin_va_arg(ap, N) : 0)(); __attribute__((fallthrough)); x++;\ncase 12: __builtin_va_arg(ap, N)(); __attribute__((fallthrough)); x++;\n"
+          "case 13: return 1;\n}\n__builtin_va_end(ap);\nreturn 0;\n}\n" },
+        // A call under `__extension__` is one its statement evaluates, as clang's CFG has it; and a cast is a null pointer
+        // constant only to an unqualified `void *` of an integer, as clang's isNullPointerConstant reads one: a conditional of a
+        // function pointer and `(const void *)0`, `(void *)(void *)0` or C23's `(void *)nullptr` is a `void *`, whose call
+        // is clang's error, and an initializer of one discards its qualifiers (#1844).
+        { "fallthroughs after an __extension__ call and calls through conditionals of casts that are no null pointer constant",
+          "void die(void) __attribute__((noreturn));\nvoid go(void);\nint *ip;\n"
+          "int f(int x, int c) {\nswitch (x) {\n"
+          "case 1: __extension__ die(); __attribute__((fallthrough)); x++;\ncase 2: (c ? go : (const void *)0)(); x++;\n"
+          "case 3: (c ? go : (void *)(void *)0)(); x++;\ncase 4: (c ? go : (volatile void *)0)(); x++;\n"
+          "case 5: (c ? go : (void *)(1 - 1))(); x++;\ncase 6: { int *h = (const void *)0; int *k = c ? ip : (const void *)0; (void)h; (void)k; }\n"
+          "case 7: return 1;\n}\nreturn 0;\n}\n" },
         // A statement expression's type is its last expression's, a call's its result's; `__extension__`, a generic selection and
         // __builtin_choose_expr give the type of the operand they select, `__extension__` also the direct callee (#1844).
         { "unreachable fallthroughs after calls through statement expressions, selections and a call's result",
@@ -313,6 +326,121 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 9: ({ die; })(); __attribute__((fallthrough)); x++;\ncase 10: (__extension__ quit)(); __attribute__((fallthrough)); x++;\n"
           "case 11: (c ? get() : 0)(); __attribute__((fallthrough)); x++;\ncase 12: (c ? ({ int k = x; k ? die : p; }) : 0)(); __attribute__((fallthrough)); x++;\n"
           "case 13: return 1;\n}\nreturn 0;\n}\n" },
+        // A generic selection or a __builtin_choose_expr whose selected operand names a function is the call's direct callee,
+        // as clang's IgnoreParens sees through it: one only `_Noreturn` marks ends the block; a returning one doesn't (#1844).
+        { "fallthroughs after calls of functions that selections name",
+          "_Noreturn void quit(void);\nvoid go(void);\n"
+          "int f(int x) {\nswitch (x) {\n"
+          "case 1: _Generic(0, int: quit)(); __attribute__((fallthrough)); x++;\ncase 2: __builtin_choose_expr(1, quit, go)(); __attribute__((fallthrough)); x++;\n"
+          "case 3: (_Generic(0L, int: go, long: (quit)))(); __attribute__((fallthrough)); x++;\ncase 4: (*_Generic(0, default: &quit))(); __attribute__((fallthrough)); x++;\n"
+          "case 5: __builtin_choose_expr(1, _Generic(0, int: quit), go)(); __attribute__((fallthrough)); x++;\n"
+          "case 6: __builtin_choose_expr(0, quit, go)(); __attribute__((fallthrough)); x++;\ncase 7: return 1;\n}\nreturn 0;\n}\n" },
+        // One misplaced fallthrough a function: clang orders several by its SmallPtrSet's hashing.
+        { "a fallthrough after a call of a returning function a generic selection names",
+          "_Noreturn void quit(void);\nvoid go(void);\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: _Generic(0, int: go, long: quit)(); __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        // A plain label lets control in after a statement that never completes only where a goto names it, or a label's
+        // address does where its function has an indirect goto, as clang's CFG has it; the code after a fallthrough that
+        // can't run reaches a case label out of a label's statement too (#1844).
+        { "unreachable fallthroughs after plain labels no goto names",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x) {\nswitch (x) {\n"
+          "case 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: die(); m: n: x++; __attribute__((fallthrough)); x++;\n"
+          "case 3: die(); { o: x++; __attribute__((fallthrough)); x++; }\ncase 4: die(); p: { x++; __attribute__((fallthrough)); x++; }\n"
+          "case 5: die(); q: r: { __attribute__((fallthrough)); } x++;\ncase 6: die(); s: x++; __attribute__((fallthrough)); x++; { void *a = &&s; (void)a; }\n"
+          "case 7: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a plain label a goto names",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: goto l;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a plain label whose address an indirect goto takes",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: die(); l: x++; __attribute__((fallthrough)); x++;\ncase 2: { void *a = &&l; goto *a; }\n}\nreturn 0;\n}\n" },
+        // A switch with a default label of its own whose body never completes, without a break of its own, never completes,
+        // as clang's CFG has no edge past it; a block whose last statement never completes doesn't either, through its
+        // labels (#1844).
+        { "unreachable fallthroughs after switches that never complete",
+          "void die(void) __attribute__((noreturn));\n"
+          "int f(int x, int c, int y) {\nswitch (x) {\n"
+          "case 1: y++; switch (c) { default: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: y++; switch (c) { case 1: return 1; default: die(); } __attribute__((fallthrough)); x++;\n"
+          "case 3: y++; switch (c) { case 1: y++; default: { return 0; } } __attribute__((fallthrough)); x++;\n"
+          "case 4: y++; switch (c) { default: while (y) break; switch (y) { case 1: break; } return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 5: y++; switch (c) { case 1: default: l: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 6: y++; switch (c) default: return 0; __attribute__((fallthrough)); x++;\n"
+          "case 7: y++; { y++; case 8: return 0; } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        // `__extension__`'s operand is no null pointer constant of a cast to `void *` (clang's isNullPointerConstant doesn't
+        // look through it), and an integer zero under it is a null pointer constant but no literal one, which clang's
+        // -Wnon-literal-null-conversion warns of; a generic selection passes either (#1844).
+        { "__extension__ casts are no null pointer constants",
+          "void go(void);\nint *ip;\nstatic int *sp = __extension__ 0;\n"
+          "int f(int c) {\nint *k = c ? ip : __extension__ (void *)0;\nint *m = (__extension__ 0);\nint *r = _Generic(0, int: (void *)0);\n"
+          "(c ? go : __extension__ (void *)0)();\nreturn k == m && r == sp;\n}\n" },
+        // A pointer to a function that returns converts to one to a noreturn function in no assignment, initialization or
+        // call, as clang's IsFunctionConversion refuses it in C; types print their noreturn as clang's TypePrinter does (#1844).
+        { "incompatible noreturn function pointer conversions",
+          "typedef void (*N)(void) __attribute__((noreturn));\ntypedef void (*R)(void);\nvoid go(void);\nvoid die(void) __attribute__((noreturn));\n"
+          "void take(N);\nvoid f(N np, R rp, int c) {\nnp = rp;\nN a = go;\nR b = die;\nN d = &go;\ntake(go);\nint *e = c ? die : go;\n(void)a; (void)b; (void)d; (void)e;\n}\n" },
+        // After a statement that never completes, a case or default label nested in a later statement lets control in
+        // again past that statement where its path reaches the statement's end, as clang's CFG takes every case label
+        // for a root: out of blocks, branches and loops that end, and past the switch or loop a break leaves (#1844).
+        { "a misplaced fallthrough after a block that holds a case label",
+          "void die(void) __attribute__((noreturn));\nint f(int x) {\nswitch (x) {\ncase 1: die(); { case 5: x++; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after an inner switch whose default breaks",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\ncase 1: die(); switch (c) { default: break; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a loop that holds a case label",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\ncase 1: die(); while (c) { case 7: x++; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "unreachable fallthroughs after statements whose case labels never reach their end",
+          "void die(void) __attribute__((noreturn));\nint f(int x, int c) {\nswitch (x) {\n"
+          "case 1: die(); { case 5: return 0; } __attribute__((fallthrough)); x++;\ncase 2: die(); switch (c) { default: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 3: die(); while (1) { case 9: x++; } __attribute__((fallthrough)); x++;\ncase 4: die(); { case 12: break; } __attribute__((fallthrough)); x++;\n"
+          "case 6: die(); if (c) { case 11: return 1; } else { x++; } __attribute__((fallthrough)); x++;\ncase 8: return 1;\n}\nreturn 0;\n}\n" },
+        // Clang's analysis of a function runs at its end only where no error came before it, the type checker's too: an
+        // earlier function's, or one later in the function; a later function's error doesn't stop it (#1844).
+        { "no misplaced fallthrough after an earlier function's type error",
+          "int g(void) { int *p = 1.5; return 0; }\nint f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "no misplaced fallthrough before a type error in its function",
+          "int f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++; int *p = 1.5; (void)p;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough before a later function's type error",
+          "int f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++;\ncase 2: return 1;\n}\nreturn 0;\n}\nint h(void) { int *q = 2.5; return 0; }\n" },
+        { "a misplaced fallthrough stops a later function's analysis, not its type errors",
+          "int g(int d) {\nswitch (d) {\ncase 1: __attribute__((fallthrough)); d++;\ncase 2: break;\n}\nreturn d;\n}\n"
+          "int f(int x) {\nswitch (x) {\ncase 1: __attribute__((fallthrough)); x++; int *p = 1.5; (void)p;\ncase 2: return 1;\n}\nreturn 0;\n}\n" },
+        // A switch of no default whose constant condition one of its case labels takes, or whose enumeration's every
+        // enumerator they take, closes too, its case labels and its default wherever in its body (#1844).
+        { "unreachable fallthroughs after switches a constant or an enumeration covers",
+          "enum E { A, B };\n"
+          "int f(int x, int c, int y, enum E e) {\nswitch (x) {\n"
+          "case 1: y++; switch (1) { case 1: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: y++; switch (3) { case 1: return 0; case 3: return 1; } __attribute__((fallthrough)); x++;\n"
+          "case 3: y++; switch (1) { case 0 ... 3: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 4: y++; switch (e) { case A: return 0; case B: return 1; } __attribute__((fallthrough)); x++;\n"
+          "case 5: y++; switch (e) { case A ... B: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 6: y++; switch (e) { case A: return 0; { case B: return 1; } } __attribute__((fallthrough)); x++;\n"
+          "case 7: y++; switch (c) { { default: return 0; } } __attribute__((fallthrough)); x++;\n"
+          "case 8: y++; switch (c) { case 1: { default: return 0; } } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch an enumeration doesn't cover",
+          "enum E { A, B };\nint f(int x, int y, enum E e) {\nswitch (x) {\ncase 1: y++; switch (e) { case A: return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch whose only default is an inner switch's",
+          "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { case 1: switch (y) { default: return 0; } } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch whose default breaks",
+          "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { default: if (y) break; return 0; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        { "a misplaced fallthrough after a switch of no default",
+          "int f(int x, int c, int y) {\nswitch (x) {\ncase 1: y++; switch (c) { case 1: return 1; } __attribute__((fallthrough)); x++;\n"
+          "case 2: return 1;\n}\nreturn 0;\n}\n" },
+        // A statement expression's value is its last statement's expression through its labels and its attributes, as clang's
+        // ValueStmt gives it through an AttributedStmt (#1844).
+        { "fallthroughs after calls through statement expressions whose last statement has attributes",
+          "void die(void) __attribute__((noreturn));\nvoid go(void);\n"
+          "int f(int x, int c) {\nswitch (x) {\n"
+          "case 1: ({ l: __attribute__((unused)) die; })(); __attribute__((fallthrough)); x++;\ncase 2: ({ [[]] die; })(); __attribute__((fallthrough)); x++;\n"
+          "case 3: ({ m: [[]] [[]] die; })(); __attribute__((fallthrough)); x++;\ncase 4: (c ? ({ [[]] die; }) : 0)(); __attribute__((fallthrough)); x++;\n"
+          "case 5: ({ [[]] go; })(); __attribute__((fallthrough)); x++;\ncase 6: return 1;\n}\nreturn 0;\n}\n" },
         // But not where that type returns.
         { "reachable fallthroughs after calls through returning statement expressions and call results",
           "void die(void) __attribute__((noreturn));\nvoid go(void);\n_Noreturn void quit(void);\nvoid (*getr(void))(void);\n"

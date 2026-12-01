@@ -66,7 +66,7 @@ struct CheckCondition
     // The first condition of the unit (its index in CheckInput.conditions) that clang's profile of the expression makes
     // the same as this one: the same tree, literals by value and type, parameters by place and type (compareEnableIfAttrs).
     uint32_t profile;
-    // diagnose_if's warning group (CheckInputAttribute.warning_group): its index in pp_features_warning plus one, or 0.
+    // diagnose_if's warning group: its index in pp_features_warning plus one, or 0.
     uint16_t group;
     uint8_t kind;
     uint8_t state;

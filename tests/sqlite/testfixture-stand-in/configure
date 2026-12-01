@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+# #3743: a stand-in for SQLite's configure, for test-sqlite-testfixture's own cases (tools/ci/correctness.tests). Run
+# in a build directory as `configure --with-tcl=DIR CC=COMMAND CFLAGS=OPTIONS`, it copies this tree's sources there and
+# writes a Makefile whose `testfixture` compiles one file to an object and then compiles and links the others with it
+# in one command, as SQLite's Makefile does testfixture, each with an option that ends as a source's name does
+# (-DNAME=x.c: the sources' NAME is the member c of their object x).
+cc=
+flags=
+for argument in "$@"; do
+    case "$argument" in
+        CC=*) cc=${argument#CC=} ;;
+        CFLAGS=*) flags=${argument#CFLAGS=} ;;
+    esac
+done
+cp "$(dirname "$0")"/*.c . || exit 1
+{
+    printf 'testfixture: main.c sqlite3.c extra.c\n'
+    printf '\t%s %s -c -DNAME=x.c extra.c -o extra.o\n' "$cc" "$flags"
+    printf '\t%s %s -DNAME=x.c -o testfixture main.c sqlite3.c extra.o -lm\n' "$cc" "$flags"
+} > Makefile

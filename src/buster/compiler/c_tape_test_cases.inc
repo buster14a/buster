@@ -1,4 +1,14 @@
     {
+        .name = "operands that aren't evaluated",
+        .argument = 5,
+        .expected = INT64_C(29),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    return x + (long)sizeof(({ long y = x; y; })) + (long)__alignof__(x) + (long)sizeof(int[2]);\n"
+          "}\n",
+    },
+    {
         .name = "precedence",
         .argument = 17,
         .expected = INT64_C(195),
@@ -432,7 +442,7 @@
           "    f.b = (int)x;\n"
           "    f.c = (unsigned int)(x * 100);\n"
           "    f.d = (unsigned int)x << 9;\n"
-          "    f.e = 1;\n"
+          "    f.e = -1;\n"
           "    f.c += 5;\n"
           "    f.b -= 3;\n"
           "    return f.a + f.b * 10 + f.c * 1000 + (long)(f.d >> 6) * 10000000 + f.e + (long)sizeof(struct Flags) * 100;\n"
@@ -884,8 +894,9 @@
           "{\n"
           "    _Bool a = x;\n"
           "    _Bool b = x & 0xff;\n"
-          "    _Bool c = 0.5;\n"
-          "    _Bool d = &x;\n"
+          "    _Bool c = 1.0;\n"
+          "    long* p = &x;\n"
+          "    _Bool d = p;\n"
           "    a += 5;\n"
           "    return a + b * 10 + c * 100 + d * 1000 + (long)sizeof(_Bool) * 10000 + (_Bool)(x >> 8) * 100000;\n"
           "}\n",
@@ -1049,15 +1060,33 @@
     {
         .name = "character and integer constants",
         .argument = 0,
-        .expected = INT64_C(2195933033),
+        .expected = INT64_C(4391248324),
         .source =
           "long run(long x)\n"
           "{\n"
-          "    long r = 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 2l + 3ul + 4ll + 5ull;\n"
+          "    long r = 2l + 'a' + '\\n' + '\\0' + '\\x7f' + '\\177' + L'c' + 0x7fffffff + 017 + 0b101 + 1u + 3ul + 4ll + 5ull;\n"
           "    r += (long)sizeof(1) + (long)sizeof(1l) * 10 + (long)sizeof(4294967296) * 100 + (long)sizeof(2147483648) * 1000 + (long)sizeof(0x80000000) * 10000;\n"
           "    r += (long)sizeof('a') * 100000 + (long)sizeof(1.0) * 1000000 + (long)sizeof(1.0f) * 10000000;\n"
           "    r += (-2147483647 - 1 < 0) + (0x80000000 > 0) * 2 + (18446744073709551615ull == -1ul) * 4;\n"
+          "    r += (long)0Xf + 0xA9 + 0XaBc + 0xdE0F + 0xB00B5 + 0XaBcDeF + 0x7654321 + 0X7ABCdeF0;\n"
+          "    r += (0xFFFFFFFF >> 31) + (0x80u >> 4) + (long)0x1.Ap4;\n"
           "    return r + x;\n"
+          "}\n",
+    },
+    {
+        .name = "byte array initializers across tape windows",
+        .argument = 0,
+        .expected = INT64_C(113520),
+        .source =
+          "#define ROW 0,1,15,16,31,32,63,64,127,128,129,160,192,224,254,255\n"
+          "static const unsigned char bytes[] = { ROW, ROW, [35] = (1u << 7), 7 };\n"
+          "static const signed char signs[18] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,127,-1,3 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long sum = x + (long)sizeof(bytes) * 1000 + (long)sizeof(signs);\n"
+          "    for (unsigned i = 0; i < sizeof(bytes); ++i) sum += (long)(i + 1) * bytes[i];\n"
+          "    for (unsigned i = 0; i < sizeof(signs); ++i) sum += (long)(i + 1) * signs[i];\n"
+          "    return sum;\n"
           "}\n",
     },
     {
@@ -1981,7 +2010,7 @@
           "static double takes_double(double d, float f) { return d * 4 + f; }\n"
           "static int whole(long double v) { return v; }\n"
           "static long double wide(int v) { return v; }\n"
-          "static long double silent(long double v) { if (v > 100) return v; }\n"
+          "static long double silent(long double v) { if (v > 100) return v; return 0; }\n"
           "static void out(long double* r, long double v) { *r = v; }\n"
           "static long double (*chosen)(long double, long double) = scale;\n"
           "long run(long x)\n"
@@ -2025,10 +2054,10 @@
           "static const long double folded = (1.0L + 2) * 3 - 4 / 8.0L + (long double)(int)2.9L + (double)1.1L + -(-2.5L) + (1.0L < 2.0L);\n"
           "static double from_wide = 1.1L;\n"
           "static float from_wide_f = 1.1L;\n"
-          "static int from_wide_i = 2.9L;\n"
-          "static unsigned char from_wide_c = 250.5L;\n"
+          "static int from_wide_i = (int)2.9L;\n"
+          "static unsigned char from_wide_c = (unsigned char)250.5L;\n"
           "static long double from_int = 7, from_float = 1.5f, from_double = 2.25;\n"
-          "static _Bool from_wide_b = 0.1L;\n"
+          "static _Bool from_wide_b = (_Bool)0.1L;\n"
           "static struct point origin = { 1.5L, -2, 3 };\n"
           "static long double grid[2][2] = { { 1, 2 }, { 3, 4.5L } };\n"
           "static long double counter(void) { static long double acc = 0.25L; acc = acc * 2 + 1; return acc; }\n"
@@ -2425,5 +2454,70 @@
           "        h = h * 31 + (unsigned long)all[i];\n"
           "    }\n"
           "    return (long)(h >> 1);\n"
+          "}\n",
+    },
+    {
+        .name = "__builtin_isnan of a float, a double and a long double: glibc's isnan",
+        .argument = 7,
+        .expected = INT64_C(32052715),
+        .source =
+          "/* glibc's isnan: __builtin_isnan of a float, a double and a long double (one name for the three), as a condition, as a value, negated, in\n"
+          "   && and ?:, and under values waiting in registers. The NaN is made at run time. */\n"
+          "static long count_nan(const double* values, long n)\n"
+          "{\n"
+          "    long total = 0;\n"
+          "    for (long i = 0; i < n; i++)\n"
+          "    {\n"
+          "        if (__builtin_isnan(values[i]))\n"
+          "        {\n"
+          "            total += 1;\n"
+          "        }\n"
+          "    }\n"
+          "    return total;\n"
+          "}\n"
+          "static int is_nan_long_double(long double v) { return __builtin_isnan(v); }\n"
+          "static int is_nan_float(float v) { return __builtin_isnan(v) ? 7 : 3; }\n"
+          "long run(long x)\n"
+          "{\n"
+          "    double zero = (double)(x - x);\n"
+          "    double nan = zero / zero;\n"
+          "    double inf = (double)x / zero;\n"
+          "    float nanf = (float)nan;\n"
+          "    long double nanl = (long double)zero / (long double)zero;\n"
+          "    double values[6] = { 1.5, nan, inf, -nan, (double)x, inf - inf };\n"
+          "    long r = count_nan(values, 6);\n"
+          "    r = r * 10 + __builtin_isnan(nan) + __builtin_isnan(inf) * 2 + __builtin_isnan((double)x * 0.5) * 4;\n"
+          "    r = r * 10 + is_nan_float(nanf) + is_nan_float((float)x);\n"
+          "    r = r * 10 + is_nan_long_double(nanl) + is_nan_long_double((long double)x) * 2 + __builtin_isnan(nanl * 2.0L) * 4;\n"
+          "    r = r * 10 + (!__builtin_isnan(nan)) + (!__builtin_isnan(zero)) * 2;\n"
+          "    r = r * 10 + (__builtin_isnan(nan) && x > 3 ? 5 : 1) + (__builtin_isnan(inf) || __builtin_isnan(nanf) ? 2 : 0);\n"
+          "    r = r * 10 + ((x * 3) + __builtin_isnan(nan + (double)x)) % 7;\n"
+          "    int flag = __builtin_isnan(values[x % 6]);\n"
+          "    r = r * 10 + flag + (long)sizeof(__builtin_isnan(nan));\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "a function pointer's parameter that is a function pointer, from two declarations",
+        .argument = 5,
+        .expected = INT64_C(9),
+        .source =
+          "typedef struct Api\n"
+          "{\n"
+          "    long (*bind)(long, void (*)(void*), const int);\n"
+          "} Api;\n"
+          "static long bind_one(long x, void (*destroy)(void*), int n)\n"
+          "{\n"
+          "    return x + (destroy != 0) + n;\n"
+          "}\n"
+          "static void drop(void* p)\n"
+          "{\n"
+          "    (void)p;\n"
+          "}\n"
+          "static const Api api = { bind_one };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long (*bind)(long, void (*)(void*), int) = bind_one;\n"
+          "    return api.bind(x, drop, 3) + bind(0, 0, 3) - 3;\n"
           "}\n",
     },

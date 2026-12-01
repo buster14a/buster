@@ -333,8 +333,8 @@ struct Runtime
     // For a runtime loaded from a snapshot (snapshot.c), the file, mapped, whose columns it uses where they are; 0 for one
     // runtime_import made. A loaded runtime has what binding and an executable read: none of the files' bytes, the
     // objects' and members' ImportObjects, the archives' indices, or libc.so.6's export names, sizes, references and
-    // index, which only the import uses. Its arenas are empty, and `names` is a view of the mapped names run, which
-    // bind.c copies from.
+    // index, which only the import uses. Its arenas are empty. Each piece's binding columns, names and atom bytes
+    // occupy one packet, exposed by runtime_piece_view after runtime_piece_current checks it.
     uint8_t* snapshot;
     uint64_t snapshot_bytes;
     // A loaded runtime's link holds its names' and atoms' bytes as offsets into the snapshot's data plus 1 (0 for none),
@@ -344,24 +344,67 @@ struct Runtime
     uintptr_t byte_delta;
     uintptr_t string_delta;
     // A loaded runtime's pieces' records are trusted a piece at a time, when binding first reads them
-    // (runtime_piece_current): each piece's hash, 16 bytes, and where each piece's atoms' bytes start in the snapshot's
-    // data, the pieces' count plus 1 of them, the last the end.
+    // (runtime_piece_current): each piece's hash, 16 bytes, and where each piece's packet starts in the snapshot's
+    // data, the pieces' count plus 1 of them, the last the end. The checked directory bounds every packet before
+    // hashing or constructing a view reads any packet bytes.
     const uint8_t* snapshot_data;
     const uint8_t* piece_hashes;
     const uint64_t* piece_data;
-    // A loaded runtime's members' records, which its snapshot keeps apart from the crt objects', whose records `link`,
-    // `symbol_names` and `names` hold then (snapshot.c): the columns binding reads, placed so that the runtime's ids index
-    // them (`member_link`'s counts and other columns are `link`'s), its symbols' global names, and the names run's second
-    // part, placed so that the pieces' marks' name_bytes index it. runtime_piece_link and runtime_symbol_link choose; an
-    // imported runtime's `link` holds every piece's records.
-    Link member_link;
-    uint32_t* member_symbol_names;
-    const uint8_t* member_names;
     // When it failed: the file that didn't import or couldn't be read, or the name that wasn't found, the importer's
     // result and errno.
     char failed_file[BUSTER_RUNTIME_PATH_BYTES];
     ImportResult import;
     int system_error;
+};
+
+// One piece's columns, indexed by the runtime's unchanged global ids. A loaded view owns no storage: its binding
+// columns point into the checked packet, its other columns and counts are Runtime.link's. `names` is biased so that
+// the piece's begin.name_bytes indexes its first name byte, as it does the imported runtime's name arena.
+typedef struct RuntimePieceView RuntimePieceView;
+struct RuntimePieceView
+{
+    Link link;
+    const uint32_t* symbol_names;
+    const uint8_t* names;
+};
+
+typedef enum RuntimePieceColumn
+{
+    RUNTIME_PIECE_NAME_BYTES,
+    RUNTIME_PIECE_NAME_LENGTH,
+    RUNTIME_PIECE_NAME_HASH,
+    RUNTIME_PIECE_ATOM_CLASS,
+    RUNTIME_PIECE_ATOM_ALIGNMENT,
+    RUNTIME_PIECE_ATOM_UNIT,
+    RUNTIME_PIECE_ATOM_SIZE,
+    RUNTIME_PIECE_ATOM_BYTES,
+    RUNTIME_PIECE_ATOM_FIXUP_BEGIN,
+    RUNTIME_PIECE_ATOM_FIXUP_COUNT,
+    RUNTIME_PIECE_SYMBOL_NAME,
+    RUNTIME_PIECE_SYMBOL_ATOM,
+    RUNTIME_PIECE_SYMBOL_VALUE,
+    RUNTIME_PIECE_SYMBOL_SIZE,
+    RUNTIME_PIECE_SYMBOL_FLAGS,
+    RUNTIME_PIECE_SYMBOL_SOURCE,
+    RUNTIME_PIECE_FIXUP_OFFSET,
+    RUNTIME_PIECE_FIXUP_TARGET,
+    RUNTIME_PIECE_FIXUP_ADDEND,
+    RUNTIME_PIECE_FIXUP_KIND,
+    RUNTIME_PIECE_WIDE_ADDENDS,
+    RUNTIME_PIECE_PRIORITY_ATOM,
+    RUNTIME_PIECE_PRIORITY_VALUE,
+    RUNTIME_PIECE_SYMBOL_NAMES,
+    BUSTER_RUNTIME_PIECE_COLUMNS,
+} RuntimePieceColumn;
+
+// Packet offsets follow only the directory's marks, never an unchecked packet's fields. Columns and each packet
+// begin at multiples of 8 bytes; names and atom bytes need no stronger alignment. The packet hash includes all gaps.
+typedef struct RuntimePieceLayout RuntimePieceLayout;
+struct RuntimePieceLayout
+{
+    uint64_t offsets[BUSTER_RUNTIME_PIECE_COLUMNS];
+    uint64_t names;
+    uint64_t atoms;
 };
 
 // Finds a dynamic PIE's runtime's files and imports them, with arenas of its own; runtime_release frees them (or a
@@ -536,15 +579,13 @@ static __attribute__((unused)) uint64_t runtime_name_filter_bits(uint64_t hash);
 static __attribute__((unused)) const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name);
 static __attribute__((unused)) const uint8_t* runtime_atom_bytes(const Runtime* runtime, AtomId atom);
 static __attribute__((unused)) String8 runtime_member_name(const Runtime* runtime, uint32_t member);
-// The link whose columns hold piece `piece`'s records (a crt object, or RUNTIME_OBJECTS + m for member m), by the
-// runtime's ids: Runtime.member_link for a loaded runtime's member, Runtime.link otherwise. And its symbols' global names'
-// entries plus 1 (Runtime.symbol_names), and the names run that its marks' name_bytes index.
-static __attribute__((unused)) const Link* runtime_piece_link(const Runtime* runtime, uint32_t piece);
-static __attribute__((unused)) const uint32_t* runtime_piece_symbol_names(const Runtime* runtime, uint32_t piece);
-static __attribute__((unused)) const uint8_t* runtime_piece_names(const Runtime* runtime, uint32_t piece);
-// runtime_piece_link and runtime_piece_symbol_names of the piece that holds symbol `symbol`.
-static __attribute__((unused)) const Link* runtime_symbol_link(const Runtime* runtime, SymbolId symbol);
-static __attribute__((unused)) const uint32_t* runtime_symbol_names(const Runtime* runtime, SymbolId symbol);
+// The view of piece `piece` (a crt object, or RUNTIME_OBJECTS + m for member m). A loaded piece must be checked before
+// its columns' values are read. Construct it once per join and pass it to the consumers, retaining the global ids.
+static __attribute__((unused)) void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePieceView* view);
+static __attribute__((unused)) const uint8_t* runtime_view_name_bytes(const Runtime* runtime, const RuntimePieceView* view, NameId name);
+static __attribute__((unused)) const uint8_t* runtime_view_atom_bytes(const Runtime* runtime, const RuntimePieceView* view, AtomId atom);
+// For rare references outside a current view, notably a deferred crt definition. Ordinary joins already know theirs.
+static __attribute__((unused)) uint32_t runtime_symbol_piece(const Runtime* runtime, SymbolId symbol);
 // libc's archive: libc_nonshared.a for a dynamic PIE and a shared library, libc.a for a static executable and a static
 // PIE. The archives keep the driver's order, in which it comes last.
 static __attribute__((unused)) const RuntimeArchive* runtime_libc_archive(const Runtime* runtime);
@@ -2572,50 +2613,203 @@ static bool runtime_libraries_refer(const RuntimeLibraries* libraries, uint32_t 
 // ---------------------------------------------------------------------------------------------------------------------
 // Bytes and pieces
 
-// The records of the crt objects in each table, from record 0: a loaded runtime's records from these on are the
-// members', in Runtime.member_link.
-static ImportMark runtime_object_records(const Runtime* runtime)
+// The records of the crt objects in each table, from record 0.
+static __attribute__((unused)) ImportMark runtime_object_records(const Runtime* runtime)
 {
     return runtime->pieces[RUNTIME_OBJECTS - 1].end;
 }
 
+// Record zero belongs to the first packet, so every retained column byte has exactly one owning piece.
+static ImportMark runtime_piece_first(const RuntimePiece* piece, bool first)
+{
+    return first ? (ImportMark){ 0 } : piece->begin;
+}
+
+static uint32_t runtime_piece_records(ImportMark mark, uint32_t column)
+{
+    uint32_t result = mark.symbols;
+    if (column <= RUNTIME_PIECE_NAME_HASH)
+    {
+        result = mark.names;
+    }
+    else if (column <= RUNTIME_PIECE_ATOM_FIXUP_COUNT)
+    {
+        result = mark.atoms;
+    }
+    else if (column >= RUNTIME_PIECE_FIXUP_OFFSET && column <= RUNTIME_PIECE_FIXUP_KIND)
+    {
+        result = mark.fixups;
+    }
+    else if (column == RUNTIME_PIECE_WIDE_ADDENDS)
+    {
+        result = mark.wide_addends;
+    }
+    else if (column == RUNTIME_PIECE_PRIORITY_ATOM || column == RUNTIME_PIECE_PRIORITY_VALUE)
+    {
+        result = mark.priorities;
+    }
+    return result;
+}
+
+static const uint8_t runtime_piece_widths[BUSTER_RUNTIME_PIECE_COLUMNS] = {
+    [RUNTIME_PIECE_NAME_BYTES] = 8,
+    [RUNTIME_PIECE_NAME_LENGTH] = 4,
+    [RUNTIME_PIECE_NAME_HASH] = 8,
+    [RUNTIME_PIECE_ATOM_CLASS] = 1,
+    [RUNTIME_PIECE_ATOM_ALIGNMENT] = 1,
+    [RUNTIME_PIECE_ATOM_UNIT] = 4,
+    [RUNTIME_PIECE_ATOM_SIZE] = 8,
+    [RUNTIME_PIECE_ATOM_BYTES] = 8,
+    [RUNTIME_PIECE_ATOM_FIXUP_BEGIN] = 4,
+    [RUNTIME_PIECE_ATOM_FIXUP_COUNT] = 4,
+    [RUNTIME_PIECE_SYMBOL_NAME] = 4,
+    [RUNTIME_PIECE_SYMBOL_ATOM] = 4,
+    [RUNTIME_PIECE_SYMBOL_VALUE] = 8,
+    [RUNTIME_PIECE_SYMBOL_SIZE] = 8,
+    [RUNTIME_PIECE_SYMBOL_FLAGS] = 1,
+    [RUNTIME_PIECE_SYMBOL_SOURCE] = 1,
+    [RUNTIME_PIECE_FIXUP_OFFSET] = 4,
+    [RUNTIME_PIECE_FIXUP_TARGET] = 4,
+    [RUNTIME_PIECE_FIXUP_ADDEND] = 4,
+    [RUNTIME_PIECE_FIXUP_KIND] = 1,
+    [RUNTIME_PIECE_WIDE_ADDENDS] = 8,
+    [RUNTIME_PIECE_PRIORITY_ATOM] = 4,
+    [RUNTIME_PIECE_PRIORITY_VALUE] = 2,
+    [RUNTIME_PIECE_SYMBOL_NAMES] = 4,
+};
+
+// The same layout's minimum bytes without materializing its 24 offsets. Loading validates every directory entry;
+// only pieces a link joins need their complete views. Widths are fixed by RuntimePieceColumn and checked by tests.
+static __attribute__((unused)) uint64_t runtime_piece_prefix_bytes(const RuntimePiece* piece, bool first)
+{
+    const ImportMark begin = runtime_piece_first(piece, first);
+    const ImportMark end = piece->end;
+    const uint64_t names = (uint64_t)end.names - begin.names;
+    const uint64_t atoms = (uint64_t)end.atoms - begin.atoms;
+    const uint64_t symbols = (uint64_t)end.symbols - begin.symbols;
+    const uint64_t fixups = (uint64_t)end.fixups - begin.fixups;
+    const uint64_t wide = (uint64_t)end.wide_addends - begin.wide_addends;
+    const uint64_t priorities = (uint64_t)end.priorities - begin.priorities;
+    const uint64_t name_columns = 16 * names + ((4 * names + 7) & ~7ull);
+    const uint64_t atom_columns = 16 * atoms + 2 * ((atoms + 7) & ~7ull) + 3 * ((4 * atoms + 7) & ~7ull);
+    const uint64_t symbol_columns = 16 * symbols + 2 * ((symbols + 7) & ~7ull) + 3 * ((4 * symbols + 7) & ~7ull);
+    const uint64_t fixup_columns = 3 * ((4 * fixups + 7) & ~7ull) + ((fixups + 7) & ~7ull) + 8 * wide;
+    const uint64_t priority_columns = ((4 * priorities + 7) & ~7ull) + ((2 * priorities + 7) & ~7ull);
+    return name_columns + atom_columns + symbol_columns + fixup_columns + priority_columns + end.name_bytes - begin.name_bytes;
+}
+
+// Only the checked directory determines this layout. Packet columns have their original ids, with their original
+// widths; eight-byte column alignment permits the same masked vector loads as the imported runtime's columns.
+static RuntimePieceLayout runtime_piece_layout(const RuntimePiece* piece, bool first)
+{
+    const ImportMark begin = runtime_piece_first(piece, first);
+    const ImportMark end = piece->end;
+    RuntimePieceLayout result;
+    uint64_t at = 0;
+#pragma clang loop unroll(full)
+    for (uint32_t c = 0; c < BUSTER_RUNTIME_PIECE_COLUMNS; c += 1)
+    {
+        const uint64_t count = (uint64_t)runtime_piece_records(end, c) - runtime_piece_records(begin, c);
+        at = (at + 7) & ~7ull;
+        result.offsets[c] = at;
+        at += count * runtime_piece_widths[c];
+    }
+    result.names = (at + 7) & ~7ull;
+    result.atoms = result.names + end.name_bytes - begin.name_bytes;
+    return result;
+}
+
+static void runtime_piece_view(const Runtime* runtime, uint32_t piece, RuntimePieceView* view)
+{
+    view->link = runtime->link;
+    view->symbol_names = runtime->symbol_names;
+    view->names = runtime->names.base;
+    if (runtime->snapshot != 0)
+    {
+        const RuntimePiece* records = &runtime->pieces[piece];
+        const ImportMark begin = runtime_piece_first(records, piece == 0);
+        const RuntimePieceLayout layout = runtime_piece_layout(records, piece == 0);
+        const uint8_t* packet = runtime->snapshot_data + runtime->piece_data[piece];
+        view->link.names.bytes = (const uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_NAME_BYTES] - (uint64_t)begin.names * 8);
+        view->link.names.length = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_LENGTH] - (uint64_t)begin.names * 4);
+        view->link.names.hash = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_NAME_HASH] - (uint64_t)begin.names * 8);
+        view->link.atoms.class = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_CLASS] - (uint64_t)begin.atoms * 1);
+        view->link.atoms.alignment_log2 = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_ALIGNMENT] - (uint64_t)begin.atoms * 1);
+        view->link.atoms.unit = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_UNIT] - (uint64_t)begin.atoms * 4);
+        view->link.atoms.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_SIZE] - (uint64_t)begin.atoms * 8);
+        view->link.atoms.bytes = (uint8_t**)(packet + layout.offsets[RUNTIME_PIECE_ATOM_BYTES] - (uint64_t)begin.atoms * 8);
+        view->link.atoms.fixup_begin = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_BEGIN] - (uint64_t)begin.atoms * 4);
+        view->link.atoms.fixup_count = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_ATOM_FIXUP_COUNT] - (uint64_t)begin.atoms * 4);
+        view->link.symbols.name = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAME] - (uint64_t)begin.symbols * 4);
+        view->link.symbols.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_ATOM] - (uint64_t)begin.symbols * 4);
+        view->link.symbols.value = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_VALUE] - (uint64_t)begin.symbols * 8);
+        view->link.symbols.size = (uint64_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SIZE] - (uint64_t)begin.symbols * 8);
+        view->link.symbols.flags = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_FLAGS] - (uint64_t)begin.symbols * 1);
+        view->link.symbols.source = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_SOURCE] - (uint64_t)begin.symbols * 1);
+        view->link.fixups.offset = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_OFFSET] - (uint64_t)begin.fixups * 4);
+        view->link.fixups.target = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_TARGET] - (uint64_t)begin.fixups * 4);
+        view->link.fixups.addend = (int32_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_ADDEND] - (uint64_t)begin.fixups * 4);
+        view->link.fixups.kind = (uint8_t*)(packet + layout.offsets[RUNTIME_PIECE_FIXUP_KIND] - (uint64_t)begin.fixups * 1);
+        view->link.fixups.wide_addends = (int64_t*)(packet + layout.offsets[RUNTIME_PIECE_WIDE_ADDENDS] - (uint64_t)begin.wide_addends * 8);
+        view->link.priorities.atom = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_ATOM] - (uint64_t)begin.priorities * 4);
+        view->link.priorities.priority = (uint16_t*)(packet + layout.offsets[RUNTIME_PIECE_PRIORITY_VALUE] - (uint64_t)begin.priorities * 2);
+        view->symbol_names = (uint32_t*)(packet + layout.offsets[RUNTIME_PIECE_SYMBOL_NAMES] - (uint64_t)begin.symbols * 4);
+        view->names = packet + layout.names - begin.name_bytes;
+    }
+}
+
+static const uint8_t* runtime_view_name_bytes(const Runtime* runtime, const RuntimePieceView* view, NameId name)
+{
+    const uintptr_t value = (uintptr_t)view->link.names.bytes[name];
+    return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
+}
+
+static const uint8_t* runtime_view_atom_bytes(const Runtime* runtime, const RuntimePieceView* view, AtomId atom)
+{
+    const uintptr_t value = (uintptr_t)view->link.atoms.bytes[atom];
+    return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
+}
+
+// Generic inspection helpers find a record's piece in the directory. Binding passes the current piece's view instead
+// of paying this search for each name, atom or symbol; only deferred definitions need it outside that view.
+static uint32_t runtime_record_piece(const Runtime* runtime, uint32_t record, uint32_t column)
+{
+    uint32_t first = 0;
+    uint32_t end = RUNTIME_OBJECTS + runtime->member_count;
+    while (first < end)
+    {
+        const uint32_t middle = first + (end - first) / 2;
+        if (runtime_piece_records(runtime->pieces[middle].end, column) <= record)
+        {
+            first = middle + 1;
+        }
+        else
+        {
+            end = middle;
+        }
+    }
+    return first;
+}
+
+static uint32_t runtime_symbol_piece(const Runtime* runtime, SymbolId symbol)
+{
+    return runtime->snapshot != 0 ? runtime_record_piece(runtime, symbol, RUNTIME_PIECE_SYMBOL_NAME) : 0;
+}
+
 static const uint8_t* runtime_name_bytes(const Runtime* runtime, NameId name)
 {
-    const Link* link = runtime->snapshot != 0 && name >= runtime_object_records(runtime).names ? &runtime->member_link : &runtime->link;
-    const uintptr_t value = (uintptr_t)link->names.bytes[name];
-    return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
+    RuntimePieceView view;
+    const uint32_t piece = runtime->snapshot != 0 ? runtime_record_piece(runtime, name, RUNTIME_PIECE_NAME_BYTES) : 0;
+    runtime_piece_view(runtime, piece, &view);
+    return runtime_view_name_bytes(runtime, &view, name);
 }
 
 static const uint8_t* runtime_atom_bytes(const Runtime* runtime, AtomId atom)
 {
-    const Link* link = runtime->snapshot != 0 && atom >= runtime_object_records(runtime).atoms ? &runtime->member_link : &runtime->link;
-    const uintptr_t value = (uintptr_t)link->atoms.bytes[atom];
-    return value != 0 ? (const uint8_t*)(value + runtime->byte_delta) : 0;
-}
-
-static const Link* runtime_piece_link(const Runtime* runtime, uint32_t piece)
-{
-    return runtime->snapshot != 0 && piece >= RUNTIME_OBJECTS ? &runtime->member_link : &runtime->link;
-}
-
-static const uint32_t* runtime_piece_symbol_names(const Runtime* runtime, uint32_t piece)
-{
-    return runtime->snapshot != 0 && piece >= RUNTIME_OBJECTS ? runtime->member_symbol_names : runtime->symbol_names;
-}
-
-static const uint8_t* runtime_piece_names(const Runtime* runtime, uint32_t piece)
-{
-    return runtime->snapshot != 0 && piece >= RUNTIME_OBJECTS ? runtime->member_names : runtime->names.base;
-}
-
-static const Link* runtime_symbol_link(const Runtime* runtime, SymbolId symbol)
-{
-    return runtime->snapshot != 0 && symbol >= runtime_object_records(runtime).symbols ? &runtime->member_link : &runtime->link;
-}
-
-static const uint32_t* runtime_symbol_names(const Runtime* runtime, SymbolId symbol)
-{
-    return runtime->snapshot != 0 && symbol >= runtime_object_records(runtime).symbols ? runtime->member_symbol_names : runtime->symbol_names;
+    RuntimePieceView view;
+    const uint32_t piece = runtime->snapshot != 0 ? runtime_record_piece(runtime, atom, RUNTIME_PIECE_ATOM_BYTES) : 0;
+    runtime_piece_view(runtime, piece, &view);
+    return runtime_view_atom_bytes(runtime, &view, atom);
 }
 
 static String8 runtime_member_name(const Runtime* runtime, uint32_t member)
@@ -2643,8 +2837,8 @@ static const RuntimeArchive* runtime_member_archive(const Runtime* runtime, uint
     return &runtime->archives[archive];
 }
 
-// A run of a piece's bytes that its hash takes: one table's column over the piece's records, or the piece's names' or
-// atoms' bytes.
+// A semantic run of a piece's bytes for layout inspection: one table's column over the piece's records, or the
+// piece's names' or atoms' bytes.
 typedef struct RuntimeSlice RuntimeSlice;
 struct RuntimeSlice
 {
@@ -2663,53 +2857,43 @@ static RuntimeSlice runtime_slice(const void* column, uint64_t element, uint64_t
     return result;
 }
 
-// A loaded runtime's piece as its hash takes it: what binding reads of it (bind.c's joins), each column of its link over
-// the piece's records (piece 0's from each table's record 0, which no piece has), its symbols' global names, then its
-// names' bytes in the names run and its atoms' bytes in the snapshot's data. Not the columns nothing reads of a loaded
-// runtime: the atoms' addresses and the symbols' GOT slots, dynamic indices, versions and references, the linker's,
-// which the runtime leaves 0, and the bindings, which only the import uses (hashing them too took a fifth more on the
-// 9700X, and faulted their pages in). Returns how many slices.
-static uint32_t runtime_piece_slices(const Runtime* runtime, uint32_t piece, RuntimeSlice* slices)
+// The semantic slices of a loaded packet, for layout and corruption tests. The final slice includes the packet's
+// trailing padding; production validation hashes the packet as one contiguous range instead of walking these slices.
+static __attribute__((unused)) uint32_t runtime_piece_slices(const Runtime* runtime, uint32_t piece, RuntimeSlice* slices)
 {
-    const Link* link = runtime_piece_link(runtime, piece);
-    const uint32_t* symbol_names = runtime_piece_symbol_names(runtime, piece);
-    const ImportMark begin = runtime->pieces[piece].begin;
+    RuntimePieceView view;
+    runtime_piece_view(runtime, piece, &view);
+    const Link* link = &view.link;
+    const ImportMark begin = runtime_piece_first(&runtime->pieces[piece], piece == 0);
     const ImportMark end = runtime->pieces[piece].end;
-    const bool first = piece == 0;
-    const uint64_t names = first ? 0 : begin.names;
-    const uint64_t atoms = first ? 0 : begin.atoms;
-    const uint64_t symbols = first ? 0 : begin.symbols;
-    const uint64_t fixups = first ? 0 : begin.fixups;
-    const uint64_t wide = first ? 0 : begin.wide_addends;
-    const uint64_t priorities = first ? 0 : begin.priorities;
-    const uint64_t name_bytes = first ? 0 : begin.name_bytes;
+    const RuntimePieceLayout layout = runtime_piece_layout(&runtime->pieces[piece], piece == 0);
     const RuntimeSlice all[BUSTER_RUNTIME_PIECE_SLICES] = {
-        runtime_slice(link->names.bytes, sizeof(*link->names.bytes), names, end.names),
-        runtime_slice(link->names.length, sizeof(*link->names.length), names, end.names),
-        runtime_slice(link->names.hash, sizeof(*link->names.hash), names, end.names),
-        runtime_slice(link->atoms.class, sizeof(*link->atoms.class), atoms, end.atoms),
-        runtime_slice(link->atoms.alignment_log2, sizeof(*link->atoms.alignment_log2), atoms, end.atoms),
-        runtime_slice(link->atoms.unit, sizeof(*link->atoms.unit), atoms, end.atoms),
-        runtime_slice(link->atoms.size, sizeof(*link->atoms.size), atoms, end.atoms),
-        runtime_slice(link->atoms.bytes, sizeof(*link->atoms.bytes), atoms, end.atoms),
-        runtime_slice(link->atoms.fixup_begin, sizeof(*link->atoms.fixup_begin), atoms, end.atoms),
-        runtime_slice(link->atoms.fixup_count, sizeof(*link->atoms.fixup_count), atoms, end.atoms),
-        runtime_slice(link->symbols.name, sizeof(*link->symbols.name), symbols, end.symbols),
-        runtime_slice(link->symbols.atom, sizeof(*link->symbols.atom), symbols, end.symbols),
-        runtime_slice(link->symbols.value, sizeof(*link->symbols.value), symbols, end.symbols),
-        runtime_slice(link->symbols.size, sizeof(*link->symbols.size), symbols, end.symbols),
-        runtime_slice(link->symbols.flags, sizeof(*link->symbols.flags), symbols, end.symbols),
-        runtime_slice(link->symbols.source, sizeof(*link->symbols.source), symbols, end.symbols),
-        runtime_slice(link->fixups.offset, sizeof(*link->fixups.offset), fixups, end.fixups),
-        runtime_slice(link->fixups.target, sizeof(*link->fixups.target), fixups, end.fixups),
-        runtime_slice(link->fixups.addend, sizeof(*link->fixups.addend), fixups, end.fixups),
-        runtime_slice(link->fixups.kind, sizeof(*link->fixups.kind), fixups, end.fixups),
-        runtime_slice(link->fixups.wide_addends, sizeof(*link->fixups.wide_addends), wide, end.wide_addends),
-        runtime_slice(link->priorities.atom, sizeof(*link->priorities.atom), priorities, end.priorities),
-        runtime_slice(link->priorities.priority, sizeof(*link->priorities.priority), priorities, end.priorities),
-        runtime_slice(symbol_names, sizeof(*symbol_names), symbols, end.symbols),
-        runtime_slice(runtime_piece_names(runtime, piece), 1, name_bytes, end.name_bytes),
-        runtime_slice(runtime->snapshot_data, 1, runtime->piece_data[piece], runtime->piece_data[piece + 1]),
+        runtime_slice(link->names.bytes, 8, begin.names, end.names),
+        runtime_slice(link->names.length, 4, begin.names, end.names),
+        runtime_slice(link->names.hash, 8, begin.names, end.names),
+        runtime_slice(link->atoms.class, 1, begin.atoms, end.atoms),
+        runtime_slice(link->atoms.alignment_log2, 1, begin.atoms, end.atoms),
+        runtime_slice(link->atoms.unit, 4, begin.atoms, end.atoms),
+        runtime_slice(link->atoms.size, 8, begin.atoms, end.atoms),
+        runtime_slice(link->atoms.bytes, 8, begin.atoms, end.atoms),
+        runtime_slice(link->atoms.fixup_begin, 4, begin.atoms, end.atoms),
+        runtime_slice(link->atoms.fixup_count, 4, begin.atoms, end.atoms),
+        runtime_slice(link->symbols.name, 4, begin.symbols, end.symbols),
+        runtime_slice(link->symbols.atom, 4, begin.symbols, end.symbols),
+        runtime_slice(link->symbols.value, 8, begin.symbols, end.symbols),
+        runtime_slice(link->symbols.size, 8, begin.symbols, end.symbols),
+        runtime_slice(link->symbols.flags, 1, begin.symbols, end.symbols),
+        runtime_slice(link->symbols.source, 1, begin.symbols, end.symbols),
+        runtime_slice(link->fixups.offset, 4, begin.fixups, end.fixups),
+        runtime_slice(link->fixups.target, 4, begin.fixups, end.fixups),
+        runtime_slice(link->fixups.addend, 4, begin.fixups, end.fixups),
+        runtime_slice(link->fixups.kind, 1, begin.fixups, end.fixups),
+        runtime_slice(link->fixups.wide_addends, 8, begin.wide_addends, end.wide_addends),
+        runtime_slice(link->priorities.atom, 4, begin.priorities, end.priorities),
+        runtime_slice(link->priorities.priority, 2, begin.priorities, end.priorities),
+        runtime_slice(view.symbol_names, 4, begin.symbols, end.symbols),
+        runtime_slice(view.names, 1, begin.name_bytes, end.name_bytes),
+        runtime_slice(runtime->snapshot_data, 1, runtime->piece_data[piece] + layout.atoms, runtime->piece_data[piece + 1]),
     };
     memcpy(slices, all, sizeof(all));
     return BUSTER_RUNTIME_PIECE_SLICES;
@@ -2726,18 +2910,13 @@ static const uint64_t runtime_piece_constants[24] __attribute__((aligned(64))) =
     0x301611dd774bb168ull, 0x0d11f78933ee35f6ull, 0xf445a4a9f0eeb728ull, 0x0e75a7bade90190cull,
 };
 
-// A loaded runtime's piece hash: 128 bits of its slices (runtime_piece_slices), each slice's 64-byte blocks in turn,
-// the last padded with zeros (masked loads, which read nothing past the slice), as executable.c's chunk hash takes a
-// stream's: each block the round key of one AES round of an accumulator and then one more round with a constant key.
-// The eight accumulators take the piece's blocks in turn, rotating after each, so that a slice of a few bytes takes
-// one block rather than a stride; then they are folded with the length into 128 bits. A piece's slices are many and
-// small (a hello world's link reads 442 of the static runtime's 2,622 pieces), so this takes no stream with a carry, as
-// the chunk hash does, which would copy every slice's tail. The snapshot's writer hashes each piece so over its image,
-// and runtime_piece_current again over the mapping, before binding reads the piece.
+// A packet's 128-bit hash. Whole 512-byte strides update all eight accumulators without rotations or masked loads.
+// A final partial stride uses bounded loads, and the length participates in the final fold. Every input byte, padding
+// included, is covered; the checked directory fixes the range before this reads it.
 static void runtime_piece_hash(const Runtime* runtime, uint32_t piece, uint8_t* hash)
 {
-    RuntimeSlice slices[BUSTER_RUNTIME_PIECE_SLICES];
-    const uint32_t count = runtime_piece_slices(runtime, piece, slices);
+    const uint8_t* bytes = runtime->snapshot_data + runtime->piece_data[piece];
+    const uint64_t length = runtime->piece_data[piece + 1] - runtime->piece_data[piece];
     const __m512i start = _mm512_load_si512(runtime_piece_constants);
     const __m512i key = _mm512_load_si512(runtime_piece_constants + 8);
     __m512i a0 = _mm512_xor_si512(start, _mm512_set1_epi64(1));
@@ -2748,26 +2927,33 @@ static void runtime_piece_hash(const Runtime* runtime, uint32_t piece, uint8_t* 
     __m512i a5 = _mm512_xor_si512(start, _mm512_set1_epi64(6));
     __m512i a6 = _mm512_xor_si512(start, _mm512_set1_epi64(7));
     __m512i a7 = _mm512_xor_si512(start, _mm512_set1_epi64(8));
-    uint64_t length = 0;
-    for (uint32_t s = 0; s < count; s += 1)
+    uint64_t at = 0;
+#pragma clang loop unroll(disable)
+    for (; length - at >= 512; at += 512)
     {
-        const uint8_t* bytes = slices[s].bytes;
-        const uint64_t size = slices[s].size;
-        for (uint64_t at = 0; at < size; at += 64)
-        {
-            const uint64_t taken = size - at < 64 ? size - at : 64;
-            const __m512i block = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)taken), bytes + at);
-            const __m512i next = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a0, block), key);
-            a0 = a1;
-            a1 = a2;
-            a2 = a3;
-            a3 = a4;
-            a4 = a5;
-            a5 = a6;
-            a6 = a7;
-            a7 = next;
-        }
-        length += size;
+        a0 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a0, _mm512_loadu_si512(bytes + at + 0)), key);
+        a1 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a1, _mm512_loadu_si512(bytes + at + 64)), key);
+        a2 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a2, _mm512_loadu_si512(bytes + at + 128)), key);
+        a3 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a3, _mm512_loadu_si512(bytes + at + 192)), key);
+        a4 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a4, _mm512_loadu_si512(bytes + at + 256)), key);
+        a5 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a5, _mm512_loadu_si512(bytes + at + 320)), key);
+        a6 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a6, _mm512_loadu_si512(bytes + at + 384)), key);
+        a7 = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a7, _mm512_loadu_si512(bytes + at + 448)), key);
+    }
+#pragma clang loop unroll(disable)
+    for (; at < length; at += 64)
+    {
+        const uint64_t taken = length - at < 64 ? length - at : 64;
+        const __m512i block = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ull, (uint32_t)taken), bytes + at);
+        const __m512i next = _mm512_aesenc_epi128(_mm512_aesenc_epi128(a0, block), key);
+        a0 = a1;
+        a1 = a2;
+        a2 = a3;
+        a3 = a4;
+        a4 = a5;
+        a5 = a6;
+        a6 = a7;
+        a7 = next;
     }
     __m512i x = a0;
     x = _mm512_aesenc_epi128(x, a1);

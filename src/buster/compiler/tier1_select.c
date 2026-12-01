@@ -2119,7 +2119,10 @@ static void tier1_select_lane(Tier1SelectRecords* result, const Tier1SelectHoles
 }
 
 // A reduction (#1840, BUSTER_TIER1_VECTOR_REDUCE): each halving reads the source, then the destination, whose 16 bytes
-// end with the result in every lane, as ir_simd_typed_reduce decodes them.
+// end with the result in every lane, as ir_simd_typed_reduce decodes them. A 64-byte source's first combination, of
+// 32-byte halves, stays in the scratch register, and the next halving takes its upper half into the destination, which
+// every operation takes in either order: the destination, a 16-byte value, is then written at its own width alone, not
+// as a ymm register, which below ymm16 would leave the upper state dirty (#3826).
 static void tier1_select_reduce(Tier1SelectRecords* result, const Tier1SelectHoles* holes, uint8_t destination)
 {
     const uint32_t flags = (uint32_t)holes->immediate;
@@ -2130,14 +2133,16 @@ static void tier1_select_reduce(Tier1SelectRecords* result, const Tier1SelectHol
     uint8_t from = tier1_select_vector_register(holes->left);
     for (uint32_t span = holes->source_width / 2u; span >= (1u << size); span /= 2)
     {
+        const uint8_t half = from == scratch ? x : scratch;
+        const uint8_t into = span == 32 ? scratch : x;
         const X86Instruction halve = span >= 16 ? (X86Instruction){ .form = span == 32 ? X86_FORM_VEXTRACTI64X4_YM256_Z_IMM8 : X86_FORM_VEXTRACTI32X4_XM128_Y_IMM8,
-                                                                    .reg = from, .rm = scratch, .mode = BUSTER_X86_REGISTER_DIRECT, .immediate = 1 }
-                                                : (X86Instruction){ .form = X86_FORM_VPSHUFD_X_XM128_IMM8_EVEX, .reg = scratch, .rm = from, .mode = BUSTER_X86_REGISTER_DIRECT,
+                                                                    .reg = from, .rm = half, .mode = BUSTER_X86_REGISTER_DIRECT, .immediate = 1 }
+                                                : (X86Instruction){ .form = X86_FORM_VPSHUFD_X_XM128_IMM8_EVEX, .reg = half, .rm = from, .mode = BUSTER_X86_REGISTER_DIRECT,
                                                                     .immediate = span == 8 ? 0x4e : 0xb1 };
-        const X86Instruction combine = { .form = ir_simd_reduce_form(operation, size, span == 32 ? 1 : 0), .reg = x, .vvvv = from, .rm = scratch, .mode = BUSTER_X86_REGISTER_DIRECT };
+        const X86Instruction combine = { .form = ir_simd_reduce_form(operation, size, span == 32 ? 1 : 0), .reg = into, .vvvv = from, .rm = half, .mode = BUSTER_X86_REGISTER_DIRECT };
         tier1_select_append(result, halve);
         tier1_select_append(result, combine);
-        from = x;
+        from = into;
     }
 }
 
@@ -2370,6 +2375,52 @@ static void tier1_select_float_blend(Tier1SelectRecords* result, const Tier1Sele
             tier1_select_append(result, tier1_select_register_record(X86_FORM_PXOR_X_XM128, x, other));
             tier1_select_append(result, tier1_select_register_record(X86_FORM_PAND_X_XM128, x, mask));
             tier1_select_append(result, tier1_select_register_record(X86_FORM_PXOR_X_XM128, x, other));
+        }
+    }
+}
+
+// A kernel's vector scratch, xmm15 (BUSTER_TIER1_SELECT_FLOAT_SCRATCH), renamed to `wide` (#3826, the CFG consumer's
+// Tier1EmitPrepared.wide_scratch) in every vector field that names it, where each record that names it has an EVEX form,
+// which can name any of the 32. The scratch holds no value between nodes, and no allocated value takes xmm15, so a vector
+// field that names 15 is the scratch's; where the function leaves `wide` to no value either, the kernel computes what it
+// did. A legacy or VEX record can't name it: a kernel with one keeps xmm15 throughout. Out of line: only a function with
+// a wide scratch calls it.
+static __attribute__((noinline, cold)) void tier1_select_wide_scratch(Tier1SelectRecords* result, uint8_t wide)
+{
+    // First whether any record's reg, rm, index or vvvv byte (bytes 8, 9, 10 and 14 of its 16) is 15 at all, four records
+    // a load: most kernels name no register 15, of either class, and skip the fields' walk.
+    _Static_assert(sizeof(X86Instruction) == 16 && offsetof(X86Instruction, reg) == 8 && offsetof(X86Instruction, rm) == 9 && offsetof(X86Instruction, index) == 10 &&
+                       offsetof(X86Instruction, vvvv) == 14,
+                   "a record's register bytes");
+    const __mmask64 bytes = 0x4700470047004700ull;
+    __mmask64 hits = 0;
+    for (uint32_t first = 0; first < result->count; first += 4)
+    {
+        const uint32_t left = result->count - first;
+        const __mmask64 live = bytes & (left >= 4 ? ~(__mmask64)0 : _bzhi_u64(~(uint64_t)0, 16 * left));
+        const __m512i registers = _mm512_maskz_loadu_epi8(live, result->records + first);
+        hits |= _mm512_mask_cmpeq_epi8_mask(live, registers, _mm512_set1_epi8(BUSTER_TIER1_SELECT_FLOAT_SCRATCH));
+    }
+    bool named = false;
+    bool evex = true;
+    for (uint32_t r = 0; hits != 0 && r < result->count; r += 1)
+    {
+        const Tier0Fields fields = tier0_operation_fields(&result->records[r]);
+        bool names = false;
+        for (uint32_t field = 0; field < fields.count; field += 1)
+        {
+            names |= tier0_vector_register_class(fields.classes[field]) && *fields.bytes[field] == BUSTER_TIER1_SELECT_FLOAT_SCRATCH;
+        }
+        named |= names;
+        evex &= !names || (x86_form_description(result->records[r].form)->family == BUSTER_X86_FAMILY_EVEX && !fields.is4);
+    }
+    for (uint32_t r = 0; named && evex && r < result->count; r += 1)
+    {
+        const Tier0Fields fields = tier0_operation_fields(&result->records[r]);
+        for (uint32_t field = 0; field < fields.count; field += 1)
+        {
+            const bool scratch = tier0_vector_register_class(fields.classes[field]) && *fields.bytes[field] == BUSTER_TIER1_SELECT_FLOAT_SCRATCH;
+            *fields.bytes[field] = scratch ? wide : *fields.bytes[field];
         }
     }
 }
@@ -4971,6 +5022,24 @@ static bool tier1_select_call_wide(const IrFunction* function, const IrCall* cal
     for (uint32_t argument = 0; call->abi != 0 && argument < call->argument_count; argument += 1)
     {
         const IrPassed* record = tier1_select_argument_record(function, call, argument);
+        Tier1SelectPart parts[2];
+        const uint32_t count = tier1_select_location_whole(record->location) ? 0 : tier1_select_location_parts(record->location, record->size, parts);
+        for (uint32_t k = 0; k < count; k += 1)
+        {
+            wide = wide || tier1_select_part_wide(parts[k]);
+        }
+    }
+    return wide;
+}
+
+// Whether the function takes a parameter part wider than 16 bytes in a vector register (#3826): a vector's or an
+// aggregate's whole ymm or zmm part, which its entry moves or stores from that register, ymm0 to zmm7.
+static bool tier1_select_parameters_wide(const IrFunction* function)
+{
+    bool wide = false;
+    for (uint32_t parameter = 0; function->parameter_passed != 0 && parameter < function->parameter_count; parameter += 1)
+    {
+        const IrPassed* record = tier1_select_parameter_record(function, parameter);
         Tier1SelectPart parts[2];
         const uint32_t count = tier1_select_location_whole(record->location) ? 0 : tier1_select_location_parts(record->location, record->size, parts);
         for (uint32_t k = 0; k < count; k += 1)

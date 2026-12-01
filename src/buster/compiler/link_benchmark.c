@@ -564,7 +564,6 @@ struct LinkBenchmarkBinding
     Bind bind;
     SymbolId* name_symbols;
     uint32_t* named;
-    SymbolId* symbols;
     uint64_t* members;
     // The COMDAT signatures that have joined: a static link's bind_end sets the bit of each group it keeps, and a run
     // that started with them set would discard the first group of each signature too.
@@ -580,16 +579,14 @@ static bool link_benchmark_save(LinkBenchmarkBinding* saved, const Bind* bind, A
         .bind = *bind,
         .name_symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->global_names.count),
         .named = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, runtime->global_names.count),
-        .symbols = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, runtime->link.symbols.count),
         .members = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, 2 * words + 1),
         .signatures = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, signature_words + 1),
     };
-    const bool result = saved->name_symbols != 0 && saved->named != 0 && saved->symbols != 0 && saved->members != 0 && saved->signatures != 0;
+    const bool result = saved->name_symbols != 0 && saved->named != 0 && saved->members != 0 && saved->signatures != 0;
     if (result)
     {
         memcpy(saved->name_symbols, bind->name_symbols, runtime->global_names.count * sizeof(SymbolId));
         memcpy(saved->named, bind->named, runtime->global_names.count * sizeof(uint32_t));
-        memcpy(saved->symbols, bind->symbols, runtime->link.symbols.count * sizeof(SymbolId));
         memcpy(saved->members, bind->members_needed, words * sizeof(uint64_t));
         memcpy(saved->members + words, bind->members_joined, words * sizeof(uint64_t));
         memcpy(saved->signatures, bind->signatures, signature_words * sizeof(uint64_t));
@@ -604,7 +601,6 @@ static void link_benchmark_load(const LinkBenchmarkBinding* saved, Bind* bind)
     *bind = saved->bind;
     memcpy(bind->name_symbols, saved->name_symbols, runtime->global_names.count * sizeof(SymbolId));
     memcpy(bind->named, saved->named, runtime->global_names.count * sizeof(uint32_t));
-    memcpy(bind->symbols, saved->symbols, runtime->link.symbols.count * sizeof(SymbolId));
     memcpy(bind->members_needed, saved->members, words * sizeof(uint64_t));
     memcpy(bind->members_joined, saved->members + words, words * sizeof(uint64_t));
     memcpy(bind->signatures, saved->signatures, (runtime->group_signatures + 63) / 64 * sizeof(uint64_t));
