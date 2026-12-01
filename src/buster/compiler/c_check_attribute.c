@@ -1350,6 +1350,9 @@ static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t t
     return pp == NULL || source >= pp->output.count || pp->output.locations == NULL || pp->output.locations[source] == 0;
 }
 
+static void check_input_type_typo(CheckInputReader* reader, uint32_t token, bool attribute);
+static uint32_t check_input_attribute_qualified_type(CheckInputReader* reader, uint32_t open, uint32_t end, bool standard);
+
 // An abstract declarator can parenthesize a pointer and its qualifiers without introducing parameters.
 static uint32_t check_input_attribute_pointer_group(const Parser* parser, uint32_t open, uint32_t end)
 {
@@ -1542,6 +1545,15 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
     for (; !unsure && !reader->output->resource && token < end; token += 1)
     {
         const uint8_t kind = parser->tokens.kinds[token];
+        const uint32_t unknown_type = kind == PARSE_KIND_L_PAREN ? check_input_attribute_qualified_type(reader, token, end, attribute->standard) : BUSTER_CHECK_NONE;
+        if (unknown_type != BUSTER_CHECK_NONE)
+        {
+            // A correction re-reads the cast or sizeof with its actual type. Without one clang drops this argument.
+            check_input_type_typo(reader, unknown_type, true);
+            check_input_attribute_argument_error(reader, attributes, attribute, unknown_type, CHECK_ARGUMENT_UNKNOWN_TYPE, unknown_type - attribute->first);
+            reported = true;
+            break;
+        }
         const uint8_t previous = token > first ? parser->tokens.kinds[token - 1] : PARSE_KIND_END;
         const uint8_t next = token + 1 < end ? parser->tokens.kinds[token + 1] : PARSE_KIND_END;
         const bool punctuator = kind >= PARSE_KIND_L_SQUARE && kind <= PARSE_KIND_COMMA && kind != PARSE_KIND_L_BRACE && kind != PARSE_KIND_R_BRACE &&
@@ -1720,13 +1732,15 @@ static CheckAttributeTypeName check_input_attribute_type_shape(CheckInputReader*
     const uint32_t close = open < end ? parser->tree.parents[open] : BUSTER_CHECK_NONE;
     CheckAttributeTypeName shape = { .tag = BUSTER_CHECK_NONE, .valid = open < end && close < end && close > open + 1 &&
                                                                         close - open <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS };
+    const uint32_t unknown_type = shape.valid ? check_input_attribute_qualified_type(reader, open, end, true) : BUSTER_CHECK_NONE;
     bool named = false;
     bool grouped = false;
     for (uint32_t type = open < end ? open + 1 : end; shape.valid && type < close; type += 1)
     {
         const uint8_t part = kinds[type];
         const bool tag = part == PARSE_KIND_STRUCT || part == PARSE_KIND_ENUM;
-        const bool name = part == PARSE_KIND_TYPE || (part == PARSE_KIND_IDENTIFIER && check_input_attribute_type_start(reader, type));
+        const bool name = part == PARSE_KIND_TYPE || type == unknown_type ||
+                          (part == PARSE_KIND_IDENTIFIER && check_input_attribute_type_start(reader, type));
         if (tag && !named && type + 1 < close && kinds[type + 1] == PARSE_KIND_IDENTIFIER)
         {
             shape.tag = type;
@@ -4066,6 +4080,25 @@ static bool check_input_attribute_type_start(CheckInputReader* reader, uint32_t 
     const uint32_t handle = kind == PARSE_KIND_IDENTIFIER ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, parser->tokens.names[token]) : 0;
     return check_constant_type_start(parser, token) || kind == PARSE_KIND_TYPE || kind == PARSE_KIND_QUALIFIER ||
            (handle != 0 && reader->bindings.kind[handle - 1] == C_BINDING_TYPEDEF);
+}
+
+// In a balanced argument an explicit qualifier establishes type-name syntax before the base is resolved.
+// A GNU argument already received this classification from the parser, including its original diagnostic.
+static uint32_t check_input_attribute_qualified_type(CheckInputReader* reader, uint32_t open, uint32_t end, bool standard)
+{
+    const Parser* parser = reader->parser;
+    const uint8_t* kinds = parser->tokens.kinds;
+    const uint32_t close = parser->tree.parents[open];
+    uint32_t type = open + 1;
+    const bool qualified = parser->language.standard >= 2023 && !reader->statement_attributes && close > type && close < end &&
+                           close - open <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS && kinds[type] == PARSE_KIND_QUALIFIER;
+    for (; qualified && type < close && kinds[type] == PARSE_KIND_QUALIFIER; type += 1)
+    {
+    }
+    const bool base = qualified && type < close;
+    const bool recovered = base && parser->recovered_types != NULL && parser->recovered_types[type] == PARSE_RECOVERED_TYPE_ATTRIBUTE_OPERAND;
+    const bool unresolved = base && standard && kinds[type] == PARSE_KIND_IDENTIFIER && !check_input_attribute_type_start(reader, type);
+    return recovered || unresolved ? type : BUSTER_CHECK_NONE;
 }
 
 // Whether a generic attribute takes a type whose kind its handler checks (#147, CheckInputAttribute.argument_type):

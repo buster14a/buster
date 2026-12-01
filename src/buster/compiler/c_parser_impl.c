@@ -2559,6 +2559,25 @@ static uint32_t parse_scalar_leading_list(const ParseScalar* parser, uint32_t i)
     return result;
 }
 
+static bool parse_attribute_identifier_slot(const InternTable* table, IdentId name, bool first);
+
+// In a qualifier-led abstract type, find the enclosing GNU declaration attribute's expression grammar.
+// Keep this walk on the unknown-type path and within the depth of the checker operand scan.
+static __attribute__((noinline, cold)) bool parse_scalar_attribute_unknown_type(const ParseScalar* parser, const ParseFrame* frame)
+{
+    const uint32_t depth = 64;
+    const ParseFrame* arguments = frame;
+    const ParseFrame* floor = frame - parser->frames > depth ? frame - depth : parser->frames;
+    for (; arguments > floor && !parse_scalar_gnu_attribute_group(parser, arguments); arguments -= 1)
+    {
+    }
+    const bool gnu = arguments > floor && arguments - parser->frames >= 3 && arguments->role == PARSE_ROLE_OPEN_CALL;
+    const ParseFrame* declaration = gnu ? arguments - 3 : frame;
+    return gnu && (declaration->role == PARSE_ROLE_NONE || declaration->role == PARSE_ROLE_OPEN_STRUCT ||
+                   (declaration->flags & BUSTER_PARSE_FRAME_DECLARATION) != 0) &&
+           parse_attribute_identifier_slot(parser->table, parser->names[arguments->opener - 1], true);
+}
+
 static void parse_scalar_specifiers(ParseScalar* parser, uint32_t i, ParseFrame* frame, ParseStep* step)
 {
     const uint8_t kind = parser->kinds[i];
@@ -2722,6 +2741,19 @@ static void parse_scalar_specifiers(ParseScalar* parser, uint32_t i, ParseFrame*
     }
     else if (kind == PARSE_KIND_IDENTIFIER && parse_scalar_is_typedef_name(parser, i) && (frame->flags & BUSTER_PARSE_FRAME_TYPE_SEEN) == 0)
     {
+        step->role = PARSE_ROLE_SPECIFIER;
+        frame->flags |= BUSTER_PARSE_FRAME_TYPE_SEEN | BUSTER_PARSE_FRAME_SPECIFIED;
+    }
+    else if (kind == PARSE_KIND_IDENTIFIER && (frame->flags & (BUSTER_PARSE_FRAME_TYPE_SEEN | BUSTER_PARSE_FRAME_ABSTRACT)) == BUSTER_PARSE_FRAME_ABSTRACT &&
+             parser->language.standard >= 2023 && (frame->role == PARSE_ROLE_OPEN_CAST || frame->role == PARSE_ROLE_OPEN_SIZEOF) &&
+             i > frame->opener + 1 && parser->kinds[frame->opener + 1] == PARSE_KIND_QUALIFIER && parse_scalar_attribute_unknown_type(parser, frame))
+    {
+        const uint32_t before = parser->diagnostic_count;
+        parse_scalar_note(parser, i, PARSE_MESSAGE_UNKNOWN_TYPE_NAME, i, true);
+        if (parser->diagnostic_count > before)
+        {
+            parser->diagnostics[before].attribute_operand_type = true;
+        }
         step->role = PARSE_ROLE_SPECIFIER;
         frame->flags |= BUSTER_PARSE_FRAME_TYPE_SEEN | BUSTER_PARSE_FRAME_SPECIFIED;
     }

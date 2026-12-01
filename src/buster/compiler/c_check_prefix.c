@@ -321,7 +321,7 @@ static CheckPrefixStatus check_prefix_make(CheckPrefix* prefix, const Parser* pa
                         prefix->status = recovered_types != NULL ? CHECK_PREFIX_READY : CHECK_PREFIX_RESOURCE;
                         if (recovered_types != NULL)
                         {
-                            recovered_types[token] = PARSE_RECOVERED_TYPE_UNKNOWN;
+                            recovered_types[token] = diagnostic->attribute_operand_type ? PARSE_RECOVERED_TYPE_ATTRIBUTE_OPERAND : PARSE_RECOVERED_TYPE_UNKNOWN;
                         }
                     }
                 }

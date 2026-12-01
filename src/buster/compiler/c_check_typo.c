@@ -37,6 +37,7 @@
 // first use token + 1. The driver reads the corrected name again; neither manufactures a binding event.
 #define CHECK_TYPO_PREDEFINED 0x400u
 #define CHECK_TYPO_BUILTIN 0x800u
+#define CHECK_TYPO_ATTRIBUTE_TYPE 0x1000u
 
 typedef enum CheckTypoMode
 {
@@ -1126,7 +1127,7 @@ static bool check_typo_initializer_may_correct(CheckInputReader* reader, uint32_
 // DiagnoseUnknownTypeName) and reads the parameter with it. The walk's scope is the declarations so far, as for a
 // declarator's constant, and the search counts toward the limit with the walk's values. A suggestion is listed in
 // CheckInput.parameter_typo_tokens, in the search's own room.
-static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint32_t name)
+static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint32_t name, bool attribute)
 {
     if (!reader->typo_disabled && check_typo_ready(reader) &&
         reader->typo->walk_searches + check_typo_prior_searches(reader->parser, token) < BUSTER_CHECK_TYPO_LIMIT &&
@@ -1147,6 +1148,7 @@ static void check_typo_parameter(CheckInputReader* reader, uint32_t token, uint3
             typo->parameter_tokens[at] = token;
             check_typo_suggestion(reader, token, &typo->parameter_details[at], &typo->parameter_types[at]);
             typo->parameter_details[at] = (typo->parameter_details[at] & ~CHECK_TYPO_STATEMENT) | CHECK_TYPO_PARAMETER;
+            typo->parameter_details[at] |= attribute ? CHECK_TYPO_ATTRIBUTE_TYPE : 0;
             input->parameter_typo_count = at + 1;
         }
     }

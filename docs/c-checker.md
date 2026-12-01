@@ -12171,7 +12171,11 @@ arguments against the function. The checker now gives these as clang does.
     The attribute reader shares the ordered typo budget. In expression
     operands of identifier arguments, a correction to a visible value
     retains its declaration note and lets the handler run. A keyword or
-    type suggestion diagnoses the name and drops the item. After a cast,
+    type suggestion diagnoses the name and drops the item. In C23, a
+    qualifier before an unknown base in a cast or `sizeof` operand selects
+    the type-name grammar. The reader reparses with a suggested typedef or
+    keyword. An unresolved type drops the attribute item and preserves the
+    rest of the declaration. After a cast,
     ordinary values are outside the search. After 50 searches the reader
     reports plain undeclared names. Deferred bodies with a name to search
     replay in source order.

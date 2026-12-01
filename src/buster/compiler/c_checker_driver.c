@@ -1025,6 +1025,7 @@ struct CheckDriverDiagnostic
     uint32_t note_count;
     // Initializer conversions and excess warnings share the list's completion; source order interleaves them.
     uint64_t suborder;
+    const char* fixit;
 };
 
 // A conversion clang warns of with an error by default and makes (#1969, check_driver_report_default_error), whose source a
@@ -5700,11 +5701,16 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
         }
         for (uint32_t i = 0; i < input->report_count; i += 1)
         {
-            const uint32_t located = input->reports[i].sort != 0 ? input->reports[i].sort : input->reports[i].token;
+            const CheckInputReport* report = input->reports + i;
+            const uint32_t located = report->sort != 0 ? report->sort : report->token;
             const uint32_t token = located < count ? located : count;
+            // The GNU parser already diagnosed this recovered specifier. Its reader report only drops the attribute.
+            const bool parsed = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT && (report->detail & 0xffu) == CHECK_ARGUMENT_UNKNOWN_TYPE &&
+                                parser->recovered_types != NULL && report->token < count &&
+                                parser->recovered_types[report->token] == PARSE_RECOVERED_TYPE_ATTRIBUTE_OPERAND;
             // An invalid declaration's use publishes nothing (#1447, CHECK_INPUT_INVALID_USE).
-            if (input->reports[i].message != CHECK_INPUT_INVALID_USE && check_driver_jump_kept(parser, input, input->reports + i, extra, extra_count) &&
-                (repair == NULL || check_repair_input_report(repair, input->reports + i) || check_repair_loop_report(repair, input, input->reports + i)))
+            if (!parsed && report->message != CHECK_INPUT_INVALID_USE && check_driver_jump_kept(parser, input, report, extra, extra_count) &&
+                (repair == NULL || check_repair_input_report(repair, report) || check_repair_loop_report(repair, input, report)))
             {
                 report_keys[report_total++] = (uint64_t)token << 32 | i;
             }
@@ -6322,6 +6328,10 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                     else if (source != BUSTER_CHECK_NONE)
                     {
                         const PPDiagnosticRecord* previous = pp->diagnostic_last;
+                        if (phase == 2 && extra[index].fixit != NULL)
+                        {
+                            pp_diagnostic_fixit_tokens(pp, source, source, extra[index].fixit);
+                        }
                         uint32_t publication = argument_first < count ? check_driver_publication_position(parser, pp, stream->graph->tokens[node], publication_end) :
                                                completion != 0 ? check_driver_publication_position(parser, pp, completion, publication_end) : source;
                         // An alias or ifunc definition's error is clang's after the multiversioning error at the
@@ -14845,7 +14855,8 @@ static bool check_driver_typo_edits(CheckDriverTypoEdits* edits, const Parser* o
         {
             const CheckPrefixEdit edit = { .token = token, .end = 0, .name = name, .kind = kind };
             const uint32_t special = (predefined ? CHECK_TYPO_PREDEFINED : 0u) | (builtin ? CHECK_TYPO_BUILTIN : 0u);
-            added |= check_driver_typo_add(edits, edit, keyword | special, keyword != 0 ? BUSTER_CHECK_NONE : type, BUSTER_CHECK_NONE, parameter);
+            added |= check_driver_typo_add(edits, edit, keyword | special | (detail & CHECK_TYPO_ATTRIBUTE_TYPE),
+                                          keyword != 0 ? BUSTER_CHECK_NONE : type, BUSTER_CHECK_NONE, parameter);
         }
     }
     edits->source_count = 0;
@@ -14894,6 +14905,7 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
             const char* other = predefined ? parse_predeclared_typedefs[type] :
                                 noted ? (const char*)intern_bytes(pp->table, original->tokens.names[type]) : check_typo_keywords[keyword - 1];
             const int other_length = noted && !predefined ? (int)intern_length(pp->table, original->tokens.names[type]) : (int)strlen(other);
+            const char* fixit = (detail & CHECK_TYPO_ATTRIBUTE_TYPE) != 0 ? check_warning_text(arena, "%.*s", other_length, other) : NULL;
             snprintf(message, 512, "%s '%.*s'; did you mean '%.*s'?", typedef_name || edits->parameters[e] ? "unknown type name" : "use of undeclared identifier",
                      (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
             if (note != NULL)
@@ -14916,6 +14928,7 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
                     // could not be parsed (#3369). A later repair may have removed the replacement.
                     .corrected = builtin || (!edits->parameters[e] && keyword != 0 && checking->tokens.kinds[token] == edit->kind),
                     .parameter_correction = edits->parameters[e],
+                    .fixit = fixit,
                 };
                 result += 1;
                 additional[result] = (CheckDriverDiagnostic){ .token = token, .message = expected, .position = token, .repeated = true };
@@ -14925,6 +14938,10 @@ static uint32_t check_driver_typo_errors(const CheckDriverTypoEdits* edits, cons
             {
                 const uint32_t source = parse_source_index(&original->tokens, edit->token);
                 const uint32_t note_source = noted && !predefined ? parse_source_index(&original->tokens, type) : BUSTER_CHECK_NONE;
+                if (fixit != NULL)
+                {
+                    pp_diagnostic_fixit_tokens(pp, source, source, fixit);
+                }
                 pp_history_ensure(pp);
                 const PPDiagnosticSourceNote printed = {
                     .location = note_source < pp->output.count ? pp->output.locations[note_source] : 0,
@@ -15346,7 +15363,8 @@ static int check_driver_unit(const CheckDriverCommand* command, const PPOptions*
             // check_driver_typo_edits): the original's tokens with the corrections, recovered and read again.
             // (Not for a unit's view, whose token indices aren't its parse's: an error makes it read again whole,
             // check_attested_again, where the corrections are made.)
-            for (uint32_t pass = 1; pass < BUSTER_CHECK_DRIVER_TYPO_PASSES && ready && !input.resource && (input.report_count != 0 || parse_failed) &&
+            for (uint32_t pass = 1; pass < BUSTER_CHECK_DRIVER_TYPO_PASSES && ready && !input.resource &&
+                                    (input.report_count != 0 || input.parameter_typo_count != 0 || parse_failed) &&
                                     check_attested_parse(attested, parser) == parser &&
                                     check_driver_typo_edits(&typo_edits, parser, recovered, checking, &input, recovered != parser ? resumed.diagnostics : parser->diagnostics,
                                                             recovered != parser ? resumed.diagnostic_count : parser->diagnostic_count, pp->table);
