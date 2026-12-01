@@ -1899,6 +1899,7 @@ struct FrontCarry
     uint64_t in_comment;   // all ones: a block comment is open at the block's start
     uint64_t comment_off;  // bits 0 and 1: where a comment whose `*/` reached the last block's end stops
     uint64_t comment_edge; // bit 0: the block's first byte is the `*` of the `/*` that opened the comment
+    uint64_t line_comment; // bit 0: a line comment is open at the block's start (its line's newline ends it)
     uint64_t word;         // bit 0: the last block ended inside a word,
     uint64_t number;       // ...a number,
     uint64_t letter;       // and its last byte was a letter
@@ -1929,7 +1930,16 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
 static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, const uint8_t* p, const uint8_t* end, FrontCarry* carry, uint32_t* name_count, uint32_t* number_count)
 {
     const uint8_t* r = p;
-    if (carry->comment_off != 0)
+    if (carry->line_comment != 0)
+    {
+        // A line comment goes on to its newline (nothing else is carried with it).
+        r = front_line_comment_end(p, end);
+        if (r == NULL)
+        {
+            front_bail(F, "a backslash and its newline apart");
+        }
+    }
+    else if (carry->comment_off != 0)
     {
         r = p + (carry->comment_off >> 1);
     }
@@ -2022,7 +2032,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         {
             BUSTER_FRONT_COUNT(22, 1);
             // The budget: the call ends at a token's edge.
-            if ((carry.in_comment | carry.word | carry.cover) != 0 && !F->bailed)
+            if ((carry.in_comment | carry.line_comment | carry.word | carry.cover) != 0 && !F->bailed)
             {
                 FrontCarry settled = carry;
                 const uint8_t* const at = front_lex_settle(F, p, end, &settled, &name_count, &number_count);
@@ -2069,10 +2079,40 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                     const uint64_t irregular = (opens & before) | (closes & ~before) | (spliced_stars & comment);
                     irregular_at = irregular != 0 ? (uint32_t)_tzcnt_u64(irregular) : 64u;
                 }
-                const uint64_t ident_all = _mm512_test_epi8_mask(code, code_letter) & ~comment;
-                const uint64_t space = _mm512_testn_epi8_mask(code, code) | comment;
+                // Line comments are a mask too: from each line's first `//` outside the block comments to the line's
+                // newline (or the text's end), and from the block's start when the last block ended inside one. A
+                // segment's first event, of the `//`s and the newlines, is found by a subtraction from the segments'
+                // starts, and the comments' bytes by one from the newlines. Where a comment isn't plain (a `/*` in
+                // it, a backslash with only white space between it and its newline: a splice, or one the block's
+                // end may hide) its `//` is an event as before, and an open one from the last block is settled the
+                // scalar way. A Doxygen line was a block and a scan of its own: 97 cycles (#3743).
+                uint64_t line_comment = 0;
+                bool line_settle = false;
+                const uint64_t line_opens = slash & next_slash & ~comment;
+                if (masked && (line_opens | carry.line_comment) != 0)
+                {
+                    const uint64_t newlines = _mm512_cmpeq_epi8_mask(v, byte_newline);
+                    const uint64_t stops = newlines | ((uint64_t)(end - p) < 64u ? UINT64_C(1) << (end - p) : 0u);
+                    const uint64_t line_starts = line_opens | carry.line_comment;
+                    const uint64_t line_events = line_starts | stops;
+                    const uint64_t line_firsts = line_events & ~(line_events - ((stops << 1) | 1u)) & line_starts;
+                    line_comment = (stops - line_firsts) & ~stops;
+                    const uint64_t blanks = _mm512_testn_epi8_mask(code, code) & ~newlines;
+                    const uint64_t backslashes = _mm512_cmpeq_epi8_mask(v, byte_backslash) & line_comment;
+                    unsigned long long landings = 0;
+                    const unsigned char run_out = _addcarry_u64(0, backslashes << 1, blanks, &landings);
+                    const uint64_t splices = (uint64_t)landings & ~blanks & newlines;
+                    if (((opens & line_comment) | splices | (backslashes >> 63) | run_out) != 0)
+                    {
+                        line_settle = carry.line_comment != 0;
+                        line_comment = 0;
+                    }
+                }
+                const uint64_t commented = comment | line_comment;
+                const uint64_t ident_all = _mm512_test_epi8_mask(code, code_letter) & ~commented;
+                const uint64_t space = _mm512_testn_epi8_mask(code, code) | commented;
                 const uint64_t digit = _mm512_cmpeq_epi8_mask(code, code_digit);
-                const uint64_t letter = _mm512_cmpeq_epi8_mask(code, code_letter) & ~comment;
+                const uint64_t letter = _mm512_cmpeq_epi8_mask(code, code_letter) & ~commented;
                 // A line's first token: a carry from each line's start runs through the white space and the comments
                 // after it and stops at the token. A `#` there is a directive's.
                 const uint64_t line_ends = line_mode ? 0 : _mm512_cmpeq_epi8_mask(v, byte_newline) & ~comment;
@@ -2122,13 +2162,13 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                 const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | carry.letter)))) | (dot & next_digit);
                 // Events: the bytes whose codes say so, bytes past ASCII, a line comment; with the comments not a
                 // mask, a block comment too.
-                const uint64_t coded = ((uint64_t)_mm512_movepi8_mask(code) | (uint64_t)_mm512_movepi8_mask(v) | (slash & next_slash)) & ~comment;
+                const uint64_t coded = ((uint64_t)_mm512_movepi8_mask(code) | (uint64_t)_mm512_movepi8_mask(v) | (slash & next_slash)) & ~commented;
                 const uint64_t events = coded | number_more | (masked ? 0 : opens);
                 const uint32_t limit = events != 0 ? (uint32_t)_tzcnt_u64(events) : 64u;
-                if (__builtin_expect(irregular_at < limit, 0))
+                if (__builtin_expect(irregular_at < limit || line_settle, 0))
                 {
-                    // Comments' bits that aren't plain (a `/*` inside a comment, a `*/` outside one): the block again
-                    // from a token's edge, each comment an event.
+                    // Comments' bits that aren't plain (a `/*` inside a comment, a `*/` outside one, a line comment's
+                    // from the last block): the block again from a token's edge, each comment an event.
                     FrontCarry settled = carry;
                     const uint8_t* const at = front_lex_settle(F, p, end, &settled, &name_count, &number_count);
                     BUSTER_FRONT_COUNT(8, 1);
@@ -2172,6 +2212,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
                         carry.in_comment = UINT64_C(0) - (comment >> 63);
                         carry.comment_off = closes >> 62;
                         carry.comment_edge = opens >> 63;
+                        carry.line_comment = line_comment >> 63;
                         carry.word = ident_all >> 63;
                         carry.number = number_out;
                         carry.letter = letter >> 63;
