@@ -13651,8 +13651,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 }
                 valid = false;
             }
-            // A file-scope extern variable's initializer: clang's warning at its name, after its attributes' (AddInitializerToDecl).
-            if (valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized)
+            // AddInitializerToDecl warns at the variable name after the initializer expression has been built.
+            const bool extern_initializer = valid && file && !is_typedef && !function && storage == C_NAME_EXTERN && !private_extern && initialized;
+            const uint32_t extern_warning = reader->warning_events.count;
+            if (extern_initializer)
             {
                 check_input_warning(reader, CHECK_WARNING_ID_EXTERN_INITIALIZER, CHECK_WARNING_EVENT_EXTERN_INITIALIZER, name, CHECK_WARNING_COMPLETE_AT_TOKEN, name + 1);
             }
@@ -14019,6 +14021,14 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     }
                     check_sparse_set(reader->output->sparse_pool, reader->output->initializer_begins, name, i + 1);
                     check_sparse_set(reader->output->sparse_pool, reader->output->initializer_ends, name, end);
+                    if (valid && extern_initializer && extern_warning < reader->warning_events.count)
+                    {
+                        CheckWarningEvent* event = reader->warning_events.events + extern_warning;
+                        if (event->kind == CHECK_WARNING_EVENT_EXTERN_INITIALIZER && event->token == name)
+                        {
+                            event->completion = end;
+                        }
+                    }
                     if (valid && constexpr_decl && file)
                     {
                         // Clang declines runtime diagnostics for a file-scope constexpr initializer, including

@@ -6819,12 +6819,14 @@ The later phases are left:
   keeps its complete operands and takes the replacement value's type from
   the declared pointer. It inspects each rejected initializer once after
   marking the paths from its errors and groups the retained comma operands
-  to bound the replacement expression's depth. A static or thread-local object's initializer's
-  operands and a declaration of a typedef's type among a statement expression's
+  to bound the replacement expression's depth. Static and thread-local scalar
+  expressions use the same operand selection, including in files without a
+  function. The recovery graph checks the replacement and the initializer
+  planner skips it. A declaration of a typedef's type among a statement expression's
   earlier statements, whose sugar the view's reading loses, are still left out;
   and a statement expression under another operator of a condition
   (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
-  A file-scope const object's initializer with an error is left out alone,
+  A file-scope const initializer outside this expression recovery is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
   clang's stays valid, and the bodies that use it keep their warnings
   (#1447). A static initializer whose only error is that it is no constant
@@ -8449,8 +8451,9 @@ declarator, at file scope and for a member), the ungrouped plain `_Complex` assu
 `-Wmany-braces-around-scalar-init` excess brace, `-Winitializer-overrides` with its prior-initialization note,
 `-Wundefined-internal` at the declaration with its use's note at translation-unit end, and `-Wc23-extensions`
 for an unnamed parameter before C23. Since then (#147), `-Wextern-initializer` warns of a file-scope extern
-variable's initializer at its name, after its attributes' warnings, as clang's `AddInitializerToDecl` does (a block
-scope's is an error). If binding replay finds an unresolved name in that initializer, the reader suppresses the
+variable's initializer at its name, after its attributes and initializer expression have been checked.
+Clang gives the warning before constant-initialization and alias-definition validation. A block-scope
+extern initializer is an error. If binding replay finds an unresolved name in that initializer, the reader suppresses the
 staged warning before policy and diagnostic ordering. Independent declarators and a valid expression that fails
 the later constant-initializer check retain the warning. `-Wgnu-empty-struct` (#2409, off by default, `-pedantic`'s and `-Wgnu`'s) warns of a
 struct's or union's definition without named members at its keyword, as clang's `ActOnFields` does when it
