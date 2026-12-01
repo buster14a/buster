@@ -10707,12 +10707,18 @@ static bool check_input_attribute_function_ordered(CheckInputReader* reader, Che
     // The handlers' errors from here on (#1447, check_input_error_waits_before).
     const uint32_t own = reader->output->recovered_count;
     const uint64_t suborder_base = completion != 0 ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
+    // Parameter subjects have already been checked. Ordinary declaration subjects are checked after this pass.
+    const bool checked_subjects = completion != 0 && lists == BUSTER_CHECK_NONE;
     // The condition first takes the last attribute's errors past, where it can (#1447).
     for (uint32_t i = 0; (valid = check_input_attribute_recover(reader, attributes, &recovery, completion, false, valid)) && is_function && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = &attributes->records[i];
         recovery = check_input_attribute_recovery(reader, attributes, attribute);
         recovery.suborder_base = suborder_base;
+        if (checked_subjects && attribute->subject_ignored)
+        {
+            continue;
+        }
         // After an earlier attribute's error of the declarator's own lists that waits (its reading's, one dropped from the
         // list too, or its handler's here), the handler's warnings wait with it (#1447, BUSTER_CHECK_WARNING_HELD): clang
         // gives them in the list's order.

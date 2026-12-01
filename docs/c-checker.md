@@ -5560,7 +5560,7 @@ still comes before its own attribute's error. A warning that no completed error
 comes before keeps its own place, as do the warnings ahead of every waiting
 error.
 
-On a named parameter, an early argument value check for a declaration
+On a parameter, an early argument value check for a declaration
 attribute, the subject checks and the function-type handlers share the
 parameter's completion boundary. They retain each attribute's place in the
 list. Parser diagnostics and type construction errors, such as `regparm(9)`,
@@ -5568,11 +5568,12 @@ complete first. Unknown GNU-scoped standard attributes warn after the type
 is built and before the declaration handlers. When a parameter diagnoses an
 attribute, its enclosing declarator's handlers complete after the parameter
 list, including handlers for attributes written before the declarator. This
-also applies through nested prototypes.
+also applies through nested prototypes. The function handlers use the
+parameter's adjusted type and its declarator location. Name binding is a
+separate step, so abstract declarators and parameters that lost a duplicate
+name receive the same validation. The handlers use the subject check's result.
 
-Unnamed parameters still skip the function handler pass for attributes such as
-`format` and `alloc_size`. On other declarators, the
-subject checks' errors (`format(printf,
+On other declarators, the subject checks' errors (`format(printf,
 1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
 attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
 every waiting error and the warnings held with them, wherever their attributes

@@ -9278,11 +9278,11 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         named = !recovered;
         valid = recovered;
     }
+    const uint32_t token = frame->name;
+    const TypeId adjusted = parameters[index].type;
     if (named)
     {
-        const uint32_t token = frame->name;
         const uint8_t kind = type_kind(reader->types, type);
-        const TypeId adjusted = parameters[index].type;
         if (__builtin_expect(frame->invalid_parameter, 0))
         {
             // Its uses in a definition's body are quiet (#1447).
@@ -9308,15 +9308,31 @@ static bool check_input_publish_parameter(CheckInputReader* reader, CheckDeclara
         reader->output->declarations[token] = token;
         reader->output->explicit_abis[token] = abi_origin;
         check_input_noderef_set(reader->output, token, check_input_noderef_adjust_parameter(reader, type, noderef));
-        check_input_set_attributes_at(reader->output, token, check_input_merge_attributes(reader, frame->common_attributes, frame->attributes));
-        CheckInputAttributes* attributes = check_input_attributes_at(reader->output, token);
-        if (attributes != NULL)
+    }
+    // Attribute handlers apply to the parameter's adjusted type independently of whether it introduces a binding.
+    CheckInputAttributes* attributes = named || valid ? check_input_merge_attributes(reader, frame->common_attributes, frame->attributes) : NULL;
+    if (named)
+    {
+        check_input_set_attributes_at(reader->output, token, attributes);
+        attributes = check_input_attributes_at(reader->output, token);
+    }
+    if (attributes != NULL && (check_input_type_subjects(reader->types, adjusted) & BUSTER_CHECK_SUBJECT_FUNCTION_LIKE) != 0)
+    {
+        const uint32_t recovered = reader->output->recovered_count;
+        const uint32_t warnings = reader->warning_events.count;
+        uint32_t place = named ? token : parameters[index].place;
+        // For an abstract function declarator Clang locates its parameter at the first token inside the prototype.
+        const Parser* parser = reader->parser;
+        if (!named && place < after && type_kind(reader->types, type) == BUSTER_TYPE_KIND_FUNCTION &&
+            (parser->tree.roles[place] == PARSE_ROLE_OPEN_FUNCTION || parser->tree.roles[place] == PARSE_ROLE_OPEN_CALL))
         {
-            const uint32_t recovered = reader->output->recovered_count;
-            const uint32_t warnings = reader->warning_events.count;
-            valid &= check_input_attribute_function_ordered(reader, attributes, adjusted, token, BUSTER_CHECK_NONE, after);
-            attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
+            place += 1;
         }
+        valid &= check_input_attribute_function_ordered(reader, attributes, adjusted, place, BUSTER_CHECK_NONE, after);
+        attribute_diagnostic |= recovered < reader->output->recovered_count || warnings < reader->warning_events.count;
+    }
+    if (named)
+    {
         check_sparse_set(reader->output->sparse_pool, reader->parameters, token, function->parameter_count - 1);
         check_sparse_set(reader->output->sparse_pool, reader->parameter_next, token, BUSTER_CHECK_NONE);
         if (function->last_name != BUSTER_CHECK_NONE)
@@ -10270,7 +10286,7 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                             .completion = i,
                             .parameter_completion = run->parameter_attribute_completion,
                         };
-                        CheckAttributeOrder* ordering = frame->name != BUSTER_CHECK_NONE && (frame->common_attributes != NULL || frame->attributes != NULL) ? &order : NULL;
+                        CheckAttributeOrder* ordering = frame->common_attributes != NULL || frame->attributes != NULL ? &order : NULL;
                         valid = valid && check_input_thread_names(reader, frame->common_attributes, BUSTER_CHECK_NONE, NULL, 0, NULL, 0) &&
                                 check_input_thread_names(reader, frame->attributes, BUSTER_CHECK_NONE, NULL, 0, NULL, 0) &&
                                 check_input_attribute_subjects_ordered(reader, frame->common_attributes, subjects, adjusted, begin, frame->name, ordering) &&
