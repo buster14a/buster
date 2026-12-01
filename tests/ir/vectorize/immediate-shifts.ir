@@ -1,0 +1,33 @@
+function (ptr, ptr, i64) -> void {
+b0:
+  %0 = param.ptr 0
+  %1 = param.ptr 1
+  %2 = param.i64 2
+  %3 = const.i64 0x00000000000000000000000000000000
+  %4 = const.i64 0x00000000000000000000000000000001
+  %5 = const.i32 0x00000000000000000000000000000005
+  %6 = const.i32 0x0000000000000000000000000000001f
+  %7 = zext.i128 %5
+  %8 = trunc.i32 %7
+  %9 = br.void b1
+b1:
+  %10 = phi.i64 [%3, b0], [%24, b2]
+  %11 = icmp.i1 %10, %2 ult
+  %12 = cbr.void %11, b2, b3
+b2:
+  %13 = address.ptr %1 + %10 * 4 offset=0
+  %14 = load.i32 %13 align=1
+  %15 = shl.i32 %14, %5
+  %16 = ashr.i32 %14, %5
+  %17 = lshr.i32 %14, %6
+  %18 = xor.i32 %15, %16
+  %19 = xor.i32 %18, %17
+  %20 = lshr.i32 %14, %8
+  %21 = xor.i32 %19, %20
+  %22 = address.ptr %0 + %10 * 4 offset=0
+  %23 = store.void %22, %21 align=1
+  %24 = add.i64 %10, %4
+  %25 = br.void b1
+b3:
+  %26 = ret.void
+}

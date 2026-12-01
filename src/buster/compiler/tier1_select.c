@@ -1584,6 +1584,21 @@ static uint16_t tier1_select_masked_form(bool lane_op, uint32_t operation, uint3
     return lane_op ? (uint16_t)ir_simd_lane_op_forms[(operation >> 2) & 7][operation & 3][at] : tier1_select_lane_form(operation, lane, width, BUSTER_TIER1_ENCODING_EVEX);
 }
 
+// The scalar-count intrinsic's packed shift by an immediate. SSE2 updates its source in place.
+static uint16_t tier1_select_shift_immediate_form(uint32_t kind, uint32_t size, uint32_t width, uint32_t encoding)
+{
+    uint16_t form = X86_FORM_NONE;
+    if (width == 64 || encoding == BUSTER_TIER1_ENCODING_EVEX)
+    {
+        form = ir_simd_shift_immediate_forms[kind][size - 1][width == 16 ? 0 : width == 32 ? 1 : 2];
+    }
+    else if (width == 16 || encoding == BUSTER_TIER1_ENCODING_VEX)
+    {
+        form = ir_simd_legacy_shift_immediate_forms[kind][size - 1][encoding == BUSTER_TIER1_ENCODING_SSE ? 0 : width == 16 ? 1 : 2];
+    }
+    return form;
+}
+
 // A shift by a scalar count (#1840, BUSTER_TIER1_VECTOR_SHIFT), from the forms the decoder admits
 // (ir_simd_convert_forms.c's ir_simd_shift_forms): a constant count by the immediate form, of the source (rm) into the
 // destination (vvvv), any count of 255 or more 255, past every lane's bits, which gives the same 0 or sign; any other
@@ -1597,10 +1612,16 @@ static void tier1_select_vector_shift(Tier1SelectRecords* result, const Tier1Sel
     const uint8_t left = tier1_select_vector_register(holes->left);
     if (holes->condition != 0)
     {
+        const uint32_t encoding = tier1_select_holes_encoding(holes);
+        const bool inplace = encoding == BUSTER_TIER1_ENCODING_SSE && holes->width == 16;
+        if (inplace && x != left)
+        {
+            tier1_select_append(result, tier1_select_float_move(x, left));
+        }
         const X86Instruction record = {
-            .form = ir_simd_shift_immediate_forms[kind][lanes - 1][width],
-            .vvvv = x,
-            .rm = left,
+            .form = tier1_select_shift_immediate_form(kind, lanes, holes->width, encoding),
+            .vvvv = inplace ? 0 : x,
+            .rm = inplace ? x : left,
             .mode = BUSTER_X86_REGISTER_DIRECT,
             .immediate = (int32_t)(holes->immediate < 255 ? holes->immediate : 255),
         };

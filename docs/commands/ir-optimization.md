@@ -129,7 +129,7 @@ with its unreachable stub, an `int` induction's clamp, byte arithmetic through
 in-place `y[i] += k * x[i]`, an `fma`, an `sitofp` of `i32` to `f32`, an invariant start and index offset, a uniform load,
 a sum of a uniform (no vector load or store), two loops and a nested one; and one fixture per refusal (a prefix sum, a
 histogram, the induction as data, a call, a volatile load, a
-division, FNV-1a's recurrence, a float sum, bytes summed into a 64-bit total (a width no vector holds), more guards
+division by a runtime value, FNV-1a's recurrence, a float sum, bytes summed into a 64-bit total (a width no vector holds), more guards
 than the limit, a reduction's partial value read, an early exit, a step of two). #2808's fixtures, past the frozen
 digest's: counts of comparisons (`count-u8`, `count-i32`), strided loads (`aos-sum`, `rgb-gray` through 32-bit
 indices, `strided-pairs-i16`, `stride8-u8`, and `stride8-i64`, whose last element ends the interpreter's buffer, so a
@@ -146,6 +146,11 @@ members visited out of address order, partial structures, different element
 widths, and reads separated by a store. A signed/unsigned index-extension
 fixture makes the proposed field relation false without an index wrapping,
 so it independently checks the starting-pointer equality guard.
+
+`power-divide-i32` and `power-divide-i64` exercise signed and unsigned
+power-of-two divisors, including the sign bit. `immediate-shifts` checks
+three shifts that share the same source. `refuse-dead-division` keeps a
+potentially faulting division in the scalar loop even when its result is unused.
 Each runs by the parser and the pass at six targets of every operation
 the IR has: at most 64, 32 and 16 bytes wide with masked moves, 64 bytes without
 them or masks from a general register, 64 bytes with them but no select of 32-

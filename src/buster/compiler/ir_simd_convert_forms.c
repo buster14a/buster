@@ -3,7 +3,7 @@
 //
 // The integer lanes' conversions' and scalar shifts' x86 forms (#1840), which the typed lowering's decoder (ir_simd_typed_convert) admits
 // and Tier 1's selection (tier1_select_convert_form) emits: one table for both, so that they agree. Include after
-// x86_64_encoder.c; ir_simd_typed.c and tier1_select.c both include it, the first one alone defining it.
+// x86_64_encoder.c. The front end shares the legacy shift forms with Tier 1.
 #ifndef BUSTER_IR_SIMD_CONVERT_FORMS_INCLUDED
 #define BUSTER_IR_SIMD_CONVERT_FORMS_INCLUDED
 
@@ -137,6 +137,25 @@ static const uint16_t ir_simd_lane_op_forms[8][4][3] = {
         { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE },
     },
 };
+// Packed immediate shifts by direction, element size (word, dword, qword) and encoding (SSE2, VEX.128, VEX.256).
+static const uint16_t ir_simd_legacy_shift_immediate_forms[3][3][3] = {
+    {
+        { X86_FORM_PSLLW_X_IMM8, X86_FORM_VPSLLW_X_X_IMM8, X86_FORM_VPSLLW_Y_Y_IMM8 },
+        { X86_FORM_PSLLD_X_IMM8, X86_FORM_VPSLLD_X_X_IMM8, X86_FORM_VPSLLD_Y_Y_IMM8 },
+        { X86_FORM_PSLLQ_X_IMM8, X86_FORM_VPSLLQ_X_X_IMM8, X86_FORM_VPSLLQ_Y_Y_IMM8 },
+    },
+    {
+        { X86_FORM_PSRLW_X_IMM8, X86_FORM_VPSRLW_X_X_IMM8, X86_FORM_VPSRLW_Y_Y_IMM8 },
+        { X86_FORM_PSRLD_X_IMM8, X86_FORM_VPSRLD_X_X_IMM8, X86_FORM_VPSRLD_Y_Y_IMM8 },
+        { X86_FORM_PSRLQ_X_IMM8, X86_FORM_VPSRLQ_X_X_IMM8, X86_FORM_VPSRLQ_Y_Y_IMM8 },
+    },
+    {
+        { X86_FORM_PSRAW_X_IMM8, X86_FORM_VPSRAW_X_X_IMM8, X86_FORM_VPSRAW_Y_Y_IMM8 },
+        { X86_FORM_PSRAD_X_IMM8, X86_FORM_VPSRAD_X_X_IMM8, X86_FORM_VPSRAD_Y_Y_IMM8 },
+        { X86_FORM_NONE, X86_FORM_NONE, X86_FORM_NONE },
+    },
+};
+// EVEX immediate shifts by direction, element size and vector width.
 static const uint16_t ir_simd_shift_immediate_forms[3][3][3] = {
     {
         { X86_FORM_VPSLLW_X_XM128_IMM8, X86_FORM_VPSLLW_Y_YM256_IMM8, X86_FORM_VPSLLW_Z_ZM512_IMM8 },

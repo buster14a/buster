@@ -41,11 +41,12 @@ struct IrVectorizeTest
     // latter, every other original fixture's transformed IR and counts at all six targets match the base byte for
     // byte. #3479 changes each admitted loop's entry and its masked-tail edges, then its 32-bit signed trip counts'
     // 31-bit masks and its masked tails' bzhi, then the order of G's overlap rows (each pair's starts, distance, lengths
-    // and clearance, the trip count's bound last). The seed picks execution inputs alone.
+    // and clearance, the trip count's bound last). The shifts in scale-u8 and stencil-u8 now take immediate counts.
+    // The seed picks execution inputs alone.
     uint64_t digest;
 };
 
-#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0xa2ef0cf3326f92d7)
+#define BUSTER_IR_VECTORIZE_TEST_DIGEST UINT64_C(0x2ecbacc66aa16079)
 
 typedef struct IrVectorizeTestFixture IrVectorizeTestFixture;
 struct IrVectorizeTestFixture
@@ -618,6 +619,10 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
         // These cases postdate the frozen digest from #2924. Check their admission and execution at each width.
         static const IrVectorizeTestFixture minmax[] = {
             { .name = "equal-exit", .roles = "pkn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS },
+            { .name = "immediate-shifts", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS },
+            { .name = "power-divide-i32", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS },
+            { .name = "power-divide-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .byte_masks = 1 },
+            { .name = "refuse-dead-division", .roles = "pn", .refusal = IR_VECTORIZE_REFUSE_OPERATION },
             { .name = "fma-f64", .roles = "ppkn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
             { .name = "sitofp-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
             { .name = "uitofp-i32", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
