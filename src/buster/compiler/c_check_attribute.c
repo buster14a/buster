@@ -10192,7 +10192,9 @@ static void check_input_attribute_after_handlers(CheckInputReader* reader, const
         else if (completion != 0)
         {
             report->completion = completion;
-            report->suborder = 2 * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
+            // Clang checks weakref during the attribute merge and no_builtin after it.
+            const uint64_t phase = message == CHECK_INPUT_NO_BUILTIN_DEFINITION ? 3 : 2;
+            report->suborder = phase * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
         }
     }
 }
@@ -10215,6 +10217,7 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
     bool defining = subject.function ? subject.function_definition : subject.variable_definition;
     bool weakref = false;
     bool targeted = false;
+    const CheckInputAttribute* declaration_no_builtin = NULL;
     CheckInputAttributeRecovery recovery = { 0 };
     // The condition first takes the last attribute's errors past, where it can (#1447).
     for (uint32_t i = 0; (valid = check_input_attribute_recover(reader, attributes, &recovery, 0, false, valid)) && attributes != 0 && i < attributes->count; i += 1)
@@ -10244,14 +10247,15 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
             reader->output->cpu_dispatch = true;
             check_input_cpu_dispatch_options(reader, attribute);
         }
-        else if (attribute->kind == CHECK_ATTRIBUTE_NO_BUILTIN)
+        else if (kind == CHECK_ATTRIBUTE_NO_BUILTIN)
         {
-            reader->output->no_builtin = true;
+            reader->output->no_builtin |= subject.function_definition;
             attribute->ignored |= !subject.function;
-            valid = !subject.function || subject.function_definition;
-            if (!valid)
+            if (subject.function && !subject.function_definition)
             {
-                check_input_attribute_after_handlers(reader, attributes, attribute, CHECK_INPUT_NO_BUILTIN_DEFINITION, subject.name, completion);
+                declaration_no_builtin = attribute;
+                // Other declaration passes ignore the rejected subject. Multiversioning still sees the spelling.
+                attribute->subject_ignored = true;
             }
         }
         else if (kind == CHECK_ATTRIBUTE_WEAKREF && (subject.is_typedef || !subject.file))
@@ -10282,6 +10286,18 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
     {
         check_input_report_subject(reader, attributes->records[0].name_token, CHECK_INPUT_WEAKREF_ALIAS, subject.name);
         valid = false;
+    }
+    if (declaration_no_builtin != NULL)
+    {
+        // Clang combines the lists on this declaration, keeping the last attribute's location. The error leaves
+        // the function's type and other attributes in place.
+        const uint32_t before = reader->output->report_count;
+        check_input_attribute_after_handlers(reader, attributes, declaration_no_builtin, CHECK_INPUT_NO_BUILTIN_DEFINITION, subject.name, completion);
+        if (reader->output->report_count == before + 1)
+        {
+            reader->output->reports[before].repeated = true;
+        }
+        valid &= check_input_recover_reports(reader, before);
     }
     return valid;
 }
