@@ -362,9 +362,11 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     }
     else if (to == TAPE_CLASS_PTR && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        // An integer made a pointer: only a null pointer constant is one (-Wint-conversion). (An expression that is 0
-        // but no literal is -Wnon-literal-null-conversion's, which the path doesn't tell apart yet.)
-        reason = v->kind == TAPE_VALUE_IMM && v->imm == 0 ? NULL : "an integer made a pointer without a cast (-Wint-conversion)";
+        // An integer made a pointer: only a null pointer constant is one (-Wint-conversion). A 0 an operation made, as an
+        // assignment's, an initializer's or a return's shape says (a cast, `1 - 1`), is clang's
+        // -Wnon-literal-null-conversion (#3820; an argument's isn't looked at, nor an enumerator's).
+        reason = v->kind == TAPE_VALUE_IMM && v->imm == 0 ? (shape == 0u ? NULL : "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)")
+                                                           : "an integer made a pointer without a cast (-Wint-conversion)";
     }
     else if (tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && to != TAPE_CLASS_BOOL && (from == TAPE_CLASS_PTR || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION))
     {
@@ -502,7 +504,7 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
-     (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0))) | \
+     (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0) & ((shape) == 0u))) | \
      ((((BUSTER_TAPE_CLASSES_INTEGER >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
 
 // Whether two pointer types (their own const bits off) point to compatible types, as C has it where the path can tell:

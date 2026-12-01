@@ -564,6 +564,9 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.
+- **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
+  cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
+  suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.
 - **Dangling else** (`-Wdangling-else`): an else taken by an if whose parent control, without braces between them, is an
   if, a while or a for (one test of the parent's kind where an else attaches) marks the if it belongs to
   (`tape_cc_dangling_else`, cold); that if closing without an else of its own leaves the unit. musl's `fork.c` is

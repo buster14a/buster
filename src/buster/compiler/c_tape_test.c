@@ -680,6 +680,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wdangling-else",
     },
     {
+        .name = "a 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+        .source = "long run(long x)\n{\n    long* p = 1 - 1;\n    return x + (p == 0);\n}\n",
+        .reason = "-Wnon-literal-null-conversion",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
