@@ -1,1 +1,1 @@
-+0.17 #3820, step 1's third part: formats, nonnull, late attributes, functions without a prototype, shifts of constants as truths and uninitialized consts, each on a rare path or behind one test; step 1 stated +1.34 and -0.08 before
++0.24 #3820, step 1's fourth part: integers made pointers and back, and pointers to types that aren't compatible, behind the conversion table and one type test; step 1 stated +1.34, -0.08 and +0.17 before
