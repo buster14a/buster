@@ -5612,7 +5612,9 @@ wherever their attributes appear in the list. The multiversioning diagnostics
 keep their established precedence.
 
 An excessive `sentinel` argument count waits for the ordinary declaration
-handlers, including when a shared specifier list supplies it again. The
+handlers, including when a shared specifier list supplies it again. An
+undeclared name in an operand the parser can read drops the attribute before
+the count handler runs. The
 `diagnose_if` severity and warning group are checked after its subject and
 condition. A trailing `diagnose_if` follows the declaration's other handlers.
 An option error in a declaration specifier follows that list's attribute order.
@@ -10154,9 +10156,13 @@ makes the call it returns run in place of the function, so that recursion throug
 
 **The reader.** The parser reads C23 attributes before a statement's keyword as that statement's. The reader records
 each musttail return (`CheckInput.musttails`, `check_input_statement_attributes`) and reports the attribute's own
-errors at clang's places: arguments, which it takes none of, and any place but a return (a declaration's, another
-statement's, a null statement's). `[[gnu::musttail]]`, which clang ignores as an unknown attribute, and another
-attribute on a return are refused as unsupported, as the checker's unknown attributes are.
+errors at clang's places. It checks the subject first: a declaration's error is "cannot be applied to a declaration",
+another statement's (including a null statement's) "only applies to return statements", even with arguments. On a
+surviving return it then checks that there are no arguments. Statement handler errors are recovered, so later
+statements are still checked, and a return that the parser drops has no musttail handler diagnostic (#1844;
+the statement recovery rules below). Only a return with an accepted attribute enters `CheckInput.musttails`.
+`[[gnu::musttail]]` follows the unknown-attribute warning rules. Other attributes
+on the return keep their own handler checks and diagnostic order.
 
 **The rules.** `c_check_musttail.c` checks each recorded return once the expressions have their types, in source
 order, the first rule each breaks in the order of clang 23's `Sema::checkMustTailAttr`:
@@ -10193,7 +10199,9 @@ region reader takes a musttail return for a return, inside a statement expressio
 `musttail-shapes`, 23 shapes of recursion 20,000 calls deep and more, each checking at its deepest call that its
 frame is where its first was; `musttail-external-callees`, tail calls of the harness's clang functions and of the C
 library's `isatty`; and `musttail-vectors`, for x86-64-v4. `test-checker-driver` compares every error's place and
-message and the exit status with clang's on 41 fixtures (`c_check_musttail_driver_test.c`).
+message and the exit status with clang's on 41 fixtures (`c_check_musttail_driver_test.c`). The original runtime
+catalog `tests/checker/musttail-recovery/` additionally covers subject/count precedence, normalized and GNU spellings,
+later declaration and statement recovery, dropped versus surviving statements, and accepted calls, in GNU17/GNU23.
 
 ## Attributes clang doesn't know (#147)
 
@@ -10336,30 +10344,46 @@ change, it refused such a declaration by name.
   analysis, which reports a misplaced `fallthrough`, runs for no function
   that ends after such an error (`check_input_fallthrough_placements`'
   `first_error`). Where clang's parser drops the statement itself, Sema never
-  processes its attributes and gives none of their errors. The checker drops
-  them for one such statement: a return or an expression statement whose
-  whole expression is a name that names nothing, in parentheses or not
-  (`[[clang::nomerge(1)]] return undeclared;`, `(undeclared);`), which clang
-  23's parser drops for the name's `ExprError`. Each Sema error of such a
-  statement's attributes records the name
-  (`CheckInputReport.dropped_name`); once the unit's missing names are known
-  (`check_input_bindings`), `check_input_statement_dropped` removes those
-  whose name has the undeclared error. A corrected typo's name, a builtin's
-  and a library function's keep theirs, as clang keeps their returns (it drops
-  a builtin's bare expression statement for another error, below), and so do
-  a statement whose own C23 lists have an attribute clang knows without a scope
-  with an argument list (`[[fallthrough(1)]]`, `[[deprecated("x")]]`), which
-  clang's parser checks, and an attribute's undeclared argument. The rest of
-  the family still gives the errors clang doesn't: a statement clang drops for
-  a failed name inside its expression (`return -undeclared;`,
-  `undeclared();`, `return __builtin_va_arg(undeclared, int);`), one that
-  holds such a statement (`[[clang::nomerge(1)]] if (x) return undeclared;`),
-  one dropped for another error (`(struct S)x;`, `__builtin_expect;`), and an
-  attribute clang knows without a scope with arguments on a dropped statement
-  (`[[deprecated("x")]] return undeclared;`); the attributes' warnings on a
-  dropped statement (`[[clang::nomerge]] return undeclared;`'s) are given; and
-  musttail's argument count error, which the reader gives itself and stops at,
-  stays (`[[clang::musttail(1)]] return undeclared;`). A statement's attribute
+  processes its attributes and gives none of their errors or warnings. The
+  checker records the subject's parser root plus one independently of the
+  diagnostic location (`CheckInputReport.statement`, and a warning event's
+  `detail` under `BUSTER_CHECK_WARNING_STATEMENT_ATTRIBUTE`). The warning's
+  completion follows the subject too, preserving inner-before-outer and
+  sibling handler order without changing its source location. Parser and
+  attribute-argument diagnostics keep their original publication rules.
+  `check_input_statement_dropped` handles unresolved operands and bare
+  builtin references after binding; `check_driver_statement_attributes`
+  handles nonrecovering cast/subscript errors once typed graph diagnostics
+  are available. Both use `c_check_statement_recovery.c`'s bounded iterative
+  parser-tree reduction, only for rejected units with affected diagnostics.
+  The driver replaces private report/event views; it never mutates already
+  published buffers, and suppressed warnings retain their identities.
+  A failed operand can discard a unary expression, return, call callee or
+  enclosing loop body (`return -undeclared;`, `undeclared();`,
+  `while (x) return undeclared;`). C's failed `for` condition discards its
+  statement, while failed initialization and increment expressions do not.
+  A bare builtin reference is discarded; a return of one survives return
+  conversion recovery. A cast of one to resolved `void` also survives,
+  including typedefs and qualifiers, while integer and pointer casts do not.
+  A rejected-only bitmap retains the reader's resolved void-cast closers for
+  late filtering, since builtin recovery can cut those casts out of the
+  typed graph. Nested casts and subscripts cannot consume a recovered void
+  value as a non-void operand. Invalid casts/subscripts discard their expressions,
+  while ordinary operator and return-conversion type errors retain recovery
+  expressions. A parsed left operand can survive a failed right operand
+  immediately before the statement's semicolon (`x = undeclared;`), and a
+  valid callee can retain failed arguments. Parenthesizing that failed binary
+  expression changes the recovery boundary (`(x = undeclared);`). A compound
+  statement survives invalid children; an `if` survives when either branch
+  survives, including an invalid branch replaced by a null statement, but
+  loses its attributes when its only branch or both branches are invalid.
+  Corrected typos retain their statements and source notes. These rules
+  apply to known unscoped attributes with arguments too, such as
+  `[[deprecated("x")]]`, and to musttail's recovered handler errors.
+  `tests/checker/statement-attribute-recovery/` checks the dropped and
+  surviving forms, builtin and typo distinctions, sibling ordering and
+  clean controls in GNU17/GNU23, through the common complete-diagnostic
+  warning-policy, lane and syntax/object matrix. A statement's attribute
   lists are its children in the parser's tree, before its keyword, each by its
   closer: the walks find an attributed `while`'s, `for`'s and `switch`'s
   keyword past them (`check_input_statement_keyword`), so that its breaks,
@@ -10413,12 +10437,18 @@ change, it refused such a declaration by name.
   `_Generic`'s controlling expression, counts for none of `nomerge`,
   `noinline`, `always_inline` and `assume` (`check_input_unselected`). An
   assumption's argument is evaluated where it is read, and the evaluator
-  records the arm it takes (`CheckInputReader.selection_arms`). A statement
-  with a selection is checked once the reader's selections are read
+  records the arm it takes (`CheckInputReader.selection_arms`). Statement
+  call-finder handlers are checked once binding and selections are read
   (`check_input_statement_defer` and `check_input_statement_deferred`), with
   its callees' declarations as the bindings resolved them: a speculative
   evaluation as the statement is read would append binding events out of
-  their order.
+  their order. A failed call can survive as a recovery expression without
+  counting as a call: its valid argument children still count, while an
+  argument that could not be parsed disappears as a whole (#1844). The
+  shared rejected-unit reduction records these ignored call/argument paths
+  in an optional map; accepted units do not allocate or build it. These
+  rare statement attributes use the source-order fallback when a deferred
+  body lane cannot publish their handler queue.
   MSVC's `forceinline` and `forceinline_calls` are ignored off its ABI with
   "'X' attribute ignored", at the statement or, on a function, at the
   attribute after its subject's check. An asm statement's C23 attributes are
@@ -10431,6 +10461,13 @@ change, it refused such a declaration by name.
   undeclared name (its "did you mean" and then "expected identifier or
   '('"), a builtin's name without a call, and the "call to undeclared
   function" error clang gives before that one in C99 and later.
+  The call-finder recovery map handles discarded statements and call
+  arguments; a failed non-argument operand that discards a call while its
+  enclosing statement survives (`x = (work() + missing)`, or a failed
+  condition) can still count that call. Typed call-conversion failures are
+  also outside that map's name/builtin failure inputs. Musttail's
+  subject/count precedence covers parsed arguments; an undeclared name in
+  its argument (`musttail(missing)`) still needs the parser's name diagnostic.
 - **Tests.** `test-checker`'s attribute fixtures check the vocabulary's
   order and lookups and what each kind of name keeps
   (`c_check_attribute_test.c`). `test-checker-driver` compares the warning
@@ -12038,15 +12075,21 @@ arguments against the function. The checker now gives these as clang does.
     `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
     place of the handler's error (#1447, `check_input_attribute_undeclared`;
     a member's name is none). After mode's, format's, format_matches',
-    cpu_specific's and cpu_dispatch's the attribute is dropped and its list
-    and declaration go on, as clang's parser does; after cleanup's,
+    cpu_specific's, cpu_dispatch's and cleanup's the attribute is dropped
+    and its list and declaration go on, as clang's parser does; after
     enum_extensibility's and malloc's the rest is read as after their
     generic error, which stopped the reader. C23 spellings use the same
     lookup for expressions of proven shape in these identifier slots and in
     cleanup's expression slot, before a placement warning or a handler could
     consume the attribute. A parser error drops that item and continues
     with the rest of the list and declaration. A function chunk's lists
-    are read with the prototype's names still in scope. The reading gives up,
+    are read with the prototype's names still in scope. Evaluated attributes
+    within a record or immediately after its closing brace can see fields
+    the tag walk has already declared, including fields injected from
+    anonymous members. Type-query operands and nested enum
+    bodies hide the containing record's fields. A struct or union tag rejects
+    `mode` before the handler checks whether its argument is an identifier.
+    The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
     - an argument that starts with an identifier: `mode(y + 1)` (clang's
       "expected ')'"); malloc's, which clang reads as an expression all the
@@ -12072,19 +12115,11 @@ arguments against the function. The checker now gives these as clang does.
     - a C23 attribute whose balanced tokens don't prove the operand and
       operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
       an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
-    - a name where clang's lookup may find a record's member, which the
-      bindings don't hold: in a struct's or a union's braces, or in the GNU
-      lists right after its `}`, which clang reads in the record's scope
-      (`struct S { int N; int v __attribute__((mode(-N))); }`,
-      `struct S { int N; } __attribute__((mode(-N))) s`), so an undeclared
-      one there keeps main's error too
-      (`struct T { int a __attribute__((mode(sizeof y))); }`);
     - a C23 attribute's `[[`, whose names aren't uses and whose own errors
       clang may give first, or `__auto_type`, which clang refuses in a type
-      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`;
-    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
-      Clang numbers its scratch space's lines from its earlier spellings.
+      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`.
 
+    Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
     begins the token at the backslash. Whitespace after a splice leaves
     the caret on the identifier's physical line.
@@ -12092,10 +12127,8 @@ arguments against the function. The checker now gives these as clang does.
     Remaining differences where it reports: only the argument's first error
     is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
     main's `-Wunevaluated-expression` warning, which clang drops, and after
-    cleanup's, enum_extensibility's or malloc's error the errors main didn't
-    give after the generic one are still not given
-    (`cleanup((int)y), aligned(3)` lacks aligned's). An attribute in a type
-    name is not read
+    enum_extensibility's or malloc's error the errors after the generic one
+    are still missing. An attribute in a type name is not read
     (`sizeof(int __attribute__((mode(sizeof y))))`).
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function

@@ -1627,6 +1627,7 @@ static void ownership_check_nonstandard(const OwnershipUnits* units, const Owner
         { "src/buster/compiler/c_check_actions.c", checker, false },
         { "src/buster/compiler/c_checker.c", checker, false },
         { "src/buster/compiler/c_check_input.c", source, false },
+        { "src/buster/compiler/c_check_statement_recovery.c", source, false },
         { "src/buster/compiler/c_check_deferred.c", source, false },
         { "src/buster/compiler/c_check_program.c", backend, false },
         { "src/buster/compiler/c_check_program_emit.c", backend, false },

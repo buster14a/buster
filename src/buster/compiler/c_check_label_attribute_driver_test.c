@@ -14,9 +14,11 @@
 // c_check_musttail_driver_test.c, whose reader this takes.
 
 static bool check_test_diagnostic_lines(const char* text, char* lines, size_t capacity);
+static void check_test_driver_warning_suite(CheckTest* test, const char* clang, const char* executable, const char* directory, const char* suite, bool deal);
 
 static void check_test_driver_label_attributes(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
+    check_test_driver_warning_suite(test, clang, executable, directory, "driver/fallthrough-branches", false);
     static const struct
     {
         const char* name;

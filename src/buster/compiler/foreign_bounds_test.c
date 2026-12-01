@@ -21,12 +21,15 @@ static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
                 "extern const struct fb_entry __start_fb_table[], __stop_fb_table[];\n"
                 "extern char __start_fb_bytes[], __stop_fb_bytes[];\n"
                 "extern char __start_fb_missing[] __attribute__((weak));\n"
-                "static const struct fb_entry fb_main_entry __attribute__((used, section(\"fb_table\"), aligned(16))) = { \"main\", 1 };\n"
+                "static const struct fb_entry fb_main_entry __attribute__((used, section(\"fb_table\"), aligned(16))) = { \"1\", 1 };\n"
                 "extern int fb_other(void);\n"
                 "__attribute__((noreturn)) void _start(void) {\n"
                 "    long total = 0;\n"
                 "    long count = 0;\n"
-                "    for (const struct fb_entry* e = __start_fb_table; e < __stop_fb_table; e += 1) { total += e->value; count += 1; }\n"
+                "    for (const struct fb_entry* e = __start_fb_table; e < __stop_fb_table; e += 1) {\n"
+                "        total += e->value;\n"
+                "        if (e->name && e->name[0] == '0' + e->value) count += 1;\n"
+                "    }\n"
                 "    const long bytes = __stop_fb_bytes - __start_fb_bytes;\n"
                 "    const int status = count == 4 && total == 15 && __start_fb_missing == 0 && bytes == 12 && __start_fb_bytes[0] == 'w' && fb_other() == 3 ? 42 : 101;\n"
                 "    __asm__ volatile(\"syscall\" : : \"a\"(60), \"D\"(status));\n"
@@ -34,10 +37,12 @@ static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
                 "}\n",
     },
     {
+        // Two input sections with the same name and distinct RELA tables, as in Clang's per-function registries.
         .file = "fb_other.c",
         .text = "struct fb_entry { const char* name; long value; };\n"
-                "static const struct fb_entry fb_two __attribute__((used, section(\"fb_table\"))) = { \"two\", 2 };\n"
-                "static const struct fb_entry fb_four __attribute__((used, section(\"fb_table\"))) = { \"four\", 4 };\n"
+                "static const struct fb_entry fb_two __attribute__((used, section(\"fb_table\"))) = { \"2\", 2 };\n"
+                "static const char fb_four_name[] __attribute__((used)) = \"4\";\n"
+                "__asm__(\".pushsection fb_table,\\\"aw\\\",@progbits,unique,1\\n.balign 8\\n.quad fb_four_name,4\\n.popsection\");\n"
                 "char fb_written[5] __attribute__((section(\"fb_bytes\"))) = \"wxyz\";\n"
                 "extern int fb_member(void);\n"
                 "int fb_other(void) { return fb_member(); }\n",
@@ -45,7 +50,7 @@ static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
     {
         .file = "fb_member.c",
         .text = "struct fb_entry { const char* name; long value; };\n"
-                "static const struct fb_entry fb_eight __attribute__((used, section(\"fb_table\"), aligned(16))) = { \"eight\", 8 };\n"
+                "static const struct fb_entry fb_eight __attribute__((used, section(\"fb_table\"), aligned(16))) = { \"8\", 8 };\n"
                 "const char fb_constant[7] __attribute__((section(\"fb_bytes\"))) = \"const!\";\n"
                 "int fb_member(void) { return 3; }\n",
     },
