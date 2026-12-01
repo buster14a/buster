@@ -327,7 +327,16 @@ unused-warning fixtures also check exact scope-completion tokens.
   warning policies, error limits and one/three requested deferred lanes, with separate
   syntax and object oracles for emission-only undefined-target errors (#2449).
   They retain macro columns and notes while normalizing scratch-space line numbers,
-  preserve rejected outputs, and require ELF output for accepted controls. The full
+  preserve rejected outputs, and require ELF output for accepted controls. The
+  statement-recovery section also runs the `query-operand-recovery` and
+  `choose-statement-recovery` warning catalogues: complete diagnostics for
+  retained operands and earlier simple statements under `sizeof` and
+  `__builtin_choose_expr`, including lexical bindings, nested operators and
+  macros. GNU17/GNU23, warning suppression/promotion, syntax/object modes,
+  both readers and one/three requested lanes use the shared warning harness.
+  Query cases additionally check pedantic policies and the error limit.
+  Rejected commands preserve an existing output, and accepted controls require
+  identical objects across readers and lane requests. The full
   weak-alias section additionally checks common-target refusal and defined alias
   symbols under `-fcommon`/`-fno-common`, plus linked programs on both readers and
   requested deferred lanes. Its GNU17 initializer catalogue includes the

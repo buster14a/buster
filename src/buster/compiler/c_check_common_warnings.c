@@ -122,6 +122,12 @@ static void check_common_exhausted(Preprocessor* pp)
     pp->fatal = true;
 }
 
+enum
+{
+    CHECK_COMMON_VIEW_INCOMPLETE = 1,
+    CHECK_COMMON_VIEW_SYNTHETIC = 2,
+};
+
 // A rejected unit's repaired view (check_repair_make, #2406, #2431): its original tokens [0, end) and the synthetic closers
 // after them. A warning reports only at a token of a complete original statement (`complete`, CheckRepair.warning_complete,
 // as the view's other warnings: check_repair_warning_token). The view's first closers may be the original's own, its
@@ -142,8 +148,8 @@ struct CheckCommonView
     uint32_t end;
     uint32_t closed;
     // A rejected unit's reading's kept operands whose full expressions never complete (#1447, check_driver_rejected_operands),
-    // nonzero at their tokens, else NULL: no warning clang gives as a full expression completes (check_common_completed_id)
-    // is theirs.
+    // CHECK_COMMON_VIEW_INCOMPLETE at their tokens, else NULL: no warning clang gives as a full expression completes
+    // (check_common_completed_id) is theirs. Synthetic recovery tokens carry CHECK_COMMON_VIEW_SYNTHETIC and give no warning.
     const uint8_t* incomplete;
 };
 static _Thread_local CheckCommonView check_common_view;
@@ -156,12 +162,14 @@ static uint32_t check_common_view_token(const CheckCommonView* view, const Parse
     return result;
 }
 
-// Whether a warning may report at `token` (CheckCommonView): any in a unit that isn't a repaired view.
+// Whether a warning may report at `token` (CheckCommonView): original tokens allowed by the
+// repaired-view mask. Tokens synthesized by a rejected reading have no warning of their own.
 static bool check_common_view_keeps(const Parser* parser, uint32_t token)
 {
     const CheckCommonView* view = &check_common_view;
     const uint32_t at = view->complete != NULL ? check_common_view_token(view, parser, token) : 0;
-    const bool result = view->complete == NULL || (at < view->end && view->complete[at] != 0);
+    const bool synthetic = view->incomplete != NULL && token < parser->tokens.count && (view->incomplete[token] & CHECK_COMMON_VIEW_SYNTHETIC) != 0;
+    const bool result = !synthetic && (view->complete == NULL || (at < view->end && view->complete[at] != 0));
     return result;
 }
 
@@ -234,8 +242,8 @@ static CheckWarningSeverity check_common_severity(Preprocessor* pp, const Parser
     // None in a repaired view's synthetic or incomplete statements (CheckCommonView).
     severity = !check_common_view_keeps(parser, token) ? CHECK_WARNING_IGNORE : severity;
     // Nor, of those a full expression's completion gives, in a kept operand whose full expression never completes.
-    severity = check_common_view.incomplete != NULL && token < parser->tokens.count && check_common_view.incomplete[token] != 0 && check_common_completed_id(id) ?
-               CHECK_WARNING_IGNORE : severity;
+    const uint8_t recovery = check_common_view.incomplete != NULL && token < parser->tokens.count ? check_common_view.incomplete[token] : 0;
+    severity = (recovery & CHECK_COMMON_VIEW_INCOMPLETE) != 0 && check_common_completed_id(id) ? CHECK_WARNING_IGNORE : severity;
     return severity;
 }
 
