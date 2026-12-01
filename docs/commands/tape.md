@@ -541,6 +541,14 @@ is one test where the code is hot, without a branch inside, and a cold function 
   a non-variadic function's parameters.
 - **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
   or a `_Bool`), and a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`).
+- **Redeclarations a block takes part in** (`tape_cc_block_redeclaration`, cold): a function or an extern object
+  declared in a block is listed, and its declarations after that, at file scope too, are compared with the symbol's
+  type (clang's conflicting types; an unprototyped function takes any function of its result). A file-scope
+  redeclaration of a symbol no block declared isn't compared, since that would cost every definition after its
+  prototype. An object declared thread-local by one declaration and not by another is an error.
+- **Builtins and attributes**: va_arg of a pointer that isn't a va_list's, `__builtin_assume` of a value that isn't
+  scalar, `__builtin_prefetch`'s access or locality that isn't a constant in range, and a `warn_unused_result` typedef
+  (the full pipeline makes the calls of its functions must-use ones; the path's call marks don't carry that).
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,

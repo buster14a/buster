@@ -550,6 +550,46 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "incomplete",
     },
     {
+        .name = "a function declared in a block with another type than the file's declaration",
+        .source = "long other(long);\nlong run(long x)\n{\n    long other(double);\n    return x;\n}\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "a function declared in a block, then at file scope with another type",
+        .source = "long run(long x)\n{\n    long other(long);\n    return x;\n}\nlong other(double);\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "an extern object declared in a block with another type",
+        .source = "int shared;\nlong run(long x)\n{\n    extern long shared;\n    return x;\n}\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "an object declared thread-local, then not",
+        .source = "extern _Thread_local long shared;\nlong shared;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "thread-local",
+    },
+    {
+        .name = "va_arg of a pointer that isn't a va_list",
+        .source = "long run(long x)\n{\n    char* p = 0;\n    return x + __builtin_va_arg(p, int);\n}\n",
+        .reason = "va_list",
+    },
+    {
+        .name = "__builtin_prefetch's access that isn't a constant",
+        .source = "long run(long x)\n{\n    __builtin_prefetch(&x, x & 1);\n    return x;\n}\n",
+        .reason = "__builtin_prefetch",
+    },
+    {
+        .name = "__builtin_assume of a record",
+        .source = "struct S\n{\n    long a;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    __builtin_assume(s);\n    return x;\n}\n",
+        .reason = "__builtin_assume",
+    },
+    {
+        .name = "a warn_unused_result typedef",
+        .source = "typedef long Required __attribute__((warn_unused_result));\nRequired work(long);\nlong run(long x)\n{\n    return work(x);\n}\n",
+        .reason = "warn_unused_result",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

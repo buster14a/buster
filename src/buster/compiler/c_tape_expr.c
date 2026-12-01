@@ -1730,7 +1730,9 @@ static void tape_cc_va_arg(TapeCC* cc, TapeValue* ap, uint32_t type)
     const bool in_xmm = cls == TAPE_CLASS_F64 || cls == TAPE_CLASS_F32;
     // What is passed in memory comes from the overflow area alone: a record of memory's class, a long double.
     const bool in_memory = cls == TAPE_CLASS_F80 || (cls == TAPE_CLASS_RECORD && cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].abi == BUSTER_TAPE_ABI_MEMORY);
-    if (ap_class != TAPE_CLASS_PTR)
+    // (A pointer of another type is clang's error, #3820: a va_list, or a parameter of its type, decays to a pointer to
+    // its one record.)
+    if (ap_class != TAPE_CLASS_PTR || (ap->type & ~BUSTER_TAPE_TYPE_CONST) != BUSTER_TAPE_TYPE(TAPE_BASIC_VA_TAG) + 1u)
     {
         tape_cc_bail(cc, "va_arg of something that isn't a va_list");
     }
@@ -1965,7 +1967,15 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_builtin_more(TapeCC* cc
         }
         case TAPE_BUILTIN_ASSUME:
         case TAPE_BUILTIN_PREFETCH:
-            // Hints: their operands' code is made (an assumption's has no side effects), and nothing else.
+            // Hints: their operands' code is made (an assumption's has no side effects), and nothing else. An
+            // assumption of a value that isn't scalar, and a prefetch's access or locality that isn't a constant in
+            // its range, are clang's errors (#3820).
+            if (builtin == TAPE_BUILTIN_ASSUME ? argc != 1u || !tape_class_in(tape_cc_decay(cc, args), BUSTER_TAPE_CLASSES_SCALAR)
+                                               : argc < 1u || argc > 3u || (argc > 1u && (args[1].kind != TAPE_VALUE_IMM || (uint64_t)args[1].imm > 1u)) ||
+                                                     (argc > 2u && (args[2].kind != TAPE_VALUE_IMM || (uint64_t)args[2].imm > 3u)))
+            {
+                tape_cc_bail(cc, "__builtin_assume of a value that isn't scalar, or __builtin_prefetch's arguments that aren't constants in range");
+            }
             break;
         case TAPE_BUILTIN_ATOMIC_ADD_FETCH:
         case TAPE_BUILTIN_ATOMIC_SUB_FETCH:

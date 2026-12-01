@@ -356,6 +356,7 @@ typedef enum TapeOpKind
 } TapeOpKind;
 
 #define BUSTER_TAPE_LOCAL_STATICS 256u
+#define BUSTER_TAPE_BLOCK_SYMBOLS 64u
 #define BUSTER_TAPE_DOTTED_LABELS 8u
 
 typedef struct TapeOp TapeOp;
@@ -624,6 +625,10 @@ struct TapeCC
     uint32_t dotted_label_count;
     uint32_t param_lists;      // the parameter lists the declarators have open: a tag new there is -Wvisibility's (#3820)
     uint32_t detached;         // the unselected _Generic associations being read: run-time diagnostics speak there (#3820)
+    // The symbols a block declared (an extern object, a function): their later declarations, and theirs, are compared
+    // with the symbol's type (#3820). Past the room the unit leaves.
+    uint32_t block_symbols[BUSTER_TAPE_BLOCK_SYMBOLS];
+    uint32_t block_symbol_count;
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)

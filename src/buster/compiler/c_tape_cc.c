@@ -958,6 +958,44 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 }
 
 // The object symbol of a name with linkage, made at its first declaration.
+// A declaration of a symbol a block declares, or one in a block (#3820): its type must be compatible with the symbol's
+// (clang's "conflicting types"; a function declared without a prototype takes any function of its result). A
+// declaration at file scope that isn't one of those isn't compared: that would cost every definition after its
+// prototype. `fresh`: the symbol is new here.
+static __attribute__((noinline, cold)) void tape_cc_block_redeclaration(TapeCC* cc, uint32_t sym, uint32_t type, bool fresh)
+{
+    bool listed = false;
+    for (uint32_t i = 0; i < cc->block_symbol_count; i += 1)
+    {
+        listed |= cc->block_symbols[i] == sym;
+    }
+    if (!listed && cc->scope_depth != 0)
+    {
+        if (cc->block_symbol_count == BUSTER_TAPE_BLOCK_SYMBOLS)
+        {
+            tape_cc_bail(cc, "more symbols declared in blocks than the path compares");
+        }
+        else
+        {
+            cc->block_symbols[cc->block_symbol_count] = sym;
+            cc->block_symbol_count += 1;
+        }
+    }
+    const uint32_t before = cc->compiled->syms[sym].type;
+    bool compatible = fresh || (!listed && cc->scope_depth == 0) || tape_cc_types_compatible(cc, before, type);
+    if (!compatible && ((before | type) & BUSTER_TAPE_TYPE_DEPTH) == 0)
+    {
+        const TapeType* const a = cc->types + (before >> BUSTER_TAPE_TYPE_SHIFT);
+        const TapeType* const b = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+        compatible = a->kind == TAPE_TYPE_FUNCTION && b->kind == TAPE_TYPE_FUNCTION && ((a->flags | b->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 &&
+                     tape_cc_types_compatible(cc, a->inner, b->inner);
+    }
+    if (!compatible)
+    {
+        tape_cc_bail(cc, "a declaration whose type conflicts with an earlier one's, one of them in a block");
+    }
+}
+
 static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -971,12 +1009,25 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         {
             tape_cc_bail(cc, "the symbol table is full");
         }
+        else if (__builtin_expect(cc->scope_depth != 0, 0))
+        {
+            tape_cc_block_redeclaration(cc, sym, type, true);
+        }
         cc->globals[name] = sym;
     }
     else
     {
         // A later declaration: its type where it says more (an array's size, a function's parameters).
         TapeObjSym* const symbol = compiled->syms + sym;
+        if (__builtin_expect((cc->scope_depth | cc->block_symbol_count) != 0, 0))
+        {
+            tape_cc_block_redeclaration(cc, sym, type, false);
+        }
+        // An object's thread-local storage, said by one declaration and not another: clang's error (#3820).
+        if (__builtin_expect(!is_function && (symbol->tls != 0) != ((spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0), 0))
+        {
+            tape_cc_bail(cc, "a thread-local declaration beside one that isn't");
+        }
         const uint32_t cls = tape_cc_class(cc, type);
         const bool less = (cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0) ||
                           (cls == TAPE_CLASS_FUNCTION && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 && tape_cc_class(cc, symbol->type) == TAPE_CLASS_FUNCTION);
@@ -2362,10 +2413,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (spec.storage == TAPE_STORAGE_TYPEDEF)
         {
-            if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_WEAK) != 0, 0))
+            if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & (BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_MUST_USE)) != 0, 0))
             {
-                // weak is a variable's or a function's: on a typedef it is ignored (-Wignored-attributes, #3820).
-                tape_cc_bail(cc, "a weak attribute on a typedef (-Wignored-attributes)");
+                // weak is a variable's or a function's: on a typedef it is ignored (-Wignored-attributes, #3820). A
+                // warn_unused_result typedef makes the calls of the functions that return it must-use ones, which
+                // the path's call marks don't carry.
+                tape_cc_bail(cc, "a weak attribute on a typedef (-Wignored-attributes), or a warn_unused_result one");
             }
             if (wanted_align > tape_cc_align(cc, type) && cls == TAPE_CLASS_RECORD && tape_cc_type_complete(cc, type))
             {

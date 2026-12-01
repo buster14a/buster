@@ -93,6 +93,37 @@
           "}\n",
     },
     {
+        .name = "declarations in a block that agree, va_arg of a va_list, prefetch and assume hints",
+        .argument = 5,
+        .expected = INT64_C(21),
+        .source =
+          "static long helper(long);\n"
+          "static long sum(int count, ...)\n"
+          "{\n"
+          "    __builtin_va_list list;\n"
+          "    __builtin_va_start(list, count);\n"
+          "    long total = 0;\n"
+          "    for (int i = 0; i < count; i++)\n"
+          "    {\n"
+          "        total += __builtin_va_arg(list, long);\n"
+          "    }\n"
+          "    __builtin_va_end(list);\n"
+          "    return total;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long helper(long);\n"
+          "    extern long run(long);\n"
+          "    __builtin_prefetch(&x, 0, 3);\n"
+          "    __builtin_assume(x > 0);\n"
+          "    return helper(x) + sum(3, x, x, 1L);\n"
+          "}\n"
+          "static long helper(long v)\n"
+          "{\n"
+          "    return v * 2;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),
