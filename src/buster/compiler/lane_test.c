@@ -2039,16 +2039,18 @@ static bool lane_test_arenas(void)
     arena_release(&wide);
     arena_pool_release(&pool);
 
-    // A compile's arenas where the host gives every mapping huge pages (arena_pages_unadvised, #1213): no MADV_HUGEPAGE,
-    // and huge pages still where an advised arena has them. An arena with 8 MB of base pages and huge pages past them
-    // isn't mapped MAP_STACK, whose VM_NOHUGEPAGE only that advice lifts: its base pages are advised `nh` by a call of
-    // their own, and its huge pages aren't. An arena of tables advises its base pages around its tables' huge pages,
-    // which no advice covers (the region's lower half, MAP_NORESERVE, has none), whether the region's upper half was
-    // advised (as this test's process, a test's, did as it started) or not (a compile's). No pool: these arenas'
-    // advice isn't an advised process's.
+    // A compile's arenas where the host gives every mapping huge pages (arena_pages_unadvised, #1213): a units lane's
+    // (a thread with a pool, arena_reservation_unadvised) give no MADV_HUGEPAGE, and take huge pages still where an
+    // advised arena has them. An arena with 8 MB of base pages and huge pages past them isn't mapped MAP_STACK, whose
+    // VM_NOHUGEPAGE only that advice lifts: its base pages are advised `nh` by a call of their own, and its huge pages
+    // aren't. An arena of tables advises its base pages around its tables' huge pages, which no advice covers (the
+    // region's lower half, MAP_NORESERVE, has none), whether the region's upper half was advised (as this test's
+    // process, a test's, did as it started) or not (a compile's). A thread without a pool advises as before: its huge
+    // pages at the first commit past its base pages. The lane's pool is this test's own, emptied at its end.
     {
         ArenaPool* const unadvised_pool = arena_pool;
-        arena_pool = 0;
+        ArenaPool lane_pool = { 0 };
+        arena_pool = &lane_pool;
         const bool was_unadvised = arena_pages_unadvised;
         arena_pages_unadvised = true;
         const uint64_t unadvised_small = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
@@ -2087,8 +2089,19 @@ static bool lane_test_arenas(void)
                              "an unadvised arena of tables' pages aren't an advised one's, or are advised huge");
         }
         arena_release(&unadvised_arena);
+        arena_pool = 0;
+        Arena alone = arena_reserve_small(BUSTER_LANE_TEST_LARGE_ARENA, unadvised_small);
+        const bool alone_early = alone.base != 0 && arena_push(&alone, 1, 1) == alone.base && !alone.huge &&
+                                 !(lane_test_vm_flag((uintptr_t)alone.base + unadvised_small, "hg", &found) && found);
+        const bool alone_pushed = alone_early && arena_push(&alone, unadvised_small, 1) != 0;
+        const bool alone_head = alone_pushed && lane_test_vm_flag((uintptr_t)alone.base, "nh", &found) && found;
+        const bool alone_tail = alone_pushed && alone.huge && lane_test_vm_flag((uintptr_t)alone.base + unadvised_small, "hg", &found) && found;
+        lane_test_expect(&tally, alone_early && alone_head && alone_tail,
+                         "an arena of a thread without a pool didn't advise its huge pages at its first commit past its base pages");
+        arena_release(&alone);
         arena_pages_unadvised = was_unadvised;
         arena_pool = unadvised_pool;
+        arena_pool_release(&lane_pool);
     }
 
     // An arena of tables (arena_reserve_tables, #1128): each table zero, writable, on a page and apart from the others, in

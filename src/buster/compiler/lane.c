@@ -374,7 +374,8 @@ static bool arena_stack_base_pages;
 // made VM_NOHUGEPAGE takes huge pages only by that advice. Base pages stay advised (MADV_NOHUGEPAGE) or mapped so as
 // before. Only a command that compiles a source decides so (a test or a benchmark keeps the advice, whose flags it
 // checks); BUSTER_TEST_HUGE_ADVICE ("1" or "0") decides it instead of the host's knob, for tests. arena_page_policy
-// sets it once, before the process starts any thread; main.c's units share it.
+// sets it once, before the process starts any thread; main.c's units share it. Only the units' lanes' reservations go
+// without the advice (arena_reservation_unadvised); the others advise as they did.
 #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
 extern bool arena_pages_unadvised;
 #elif defined(BUSTER_UNIT)
@@ -382,6 +383,18 @@ BUSTER_START_DATA bool arena_pages_unadvised;
 #else
 static bool arena_pages_unadvised;
 #endif
+
+// Whether a reservation takes its huge pages unadvised (arena_pages_unadvised): a units lane's, whose thread has a pool
+// (arena_pool, which only the units' lanes set). A lane's arenas give their huge pages back after each unit and fault
+// them in again for the next, so its faults are many and each may compact; those were the stalls. A thread without a
+// pool, as a compile of one source has, faults each of its huge pages once, and the advice's direct reclaim found
+// sqlite3.c's compile a quarter more of them, 1.7% of its wall time on the 9700X (#1213). Its arenas advise their huge
+// pages as their first commit reaches them (arena_commit), as those of the region's lower half do: the region's upper
+// half isn't advised whole where any reservation may go without.
+static __attribute__((unused)) bool arena_reservation_unadvised(void)
+{
+    return arena_pages_unadvised && arena_pool != 0;
+}
 // An arena that holds no memory, for measuring what pushes take: its pushes take room as from an arena reserved at a
 // page boundary, up to BUSTER_ARENA_MAX_CAPACITY, and its length after them is that room. Its base is past the
 // addresses the kernel maps a process's memory at unasked (BUSTER_ARENA_MAX_CAPACITY), so that reading or writing what a
@@ -1009,8 +1022,8 @@ static int arena_reservation_flags(uint64_t capacity, uint64_t small, uint64_t m
 {
     const uint64_t base_pages = capacity > small ? small : mapping_bytes;
     const bool advised = (arena_pages_busy && mapping_bytes >= BUSTER_ARENA_HUGE_PAGE_BYTES) || base_pages >= BUSTER_ARENA_HUGE_PAGE_BYTES;
-    // Huge pages past base pages taken unadvised (arena_pages_unadvised): the base pages are advised instead.
-    const bool unadvised = arena_pages_unadvised && capacity > small;
+    // Huge pages past base pages taken unadvised (arena_reservation_unadvised): the base pages are advised instead.
+    const bool unadvised = arena_reservation_unadvised() && capacity > small;
     return MAP_PRIVATE | MAP_ANONYMOUS | (advised && arena_stack_base_pages && !unadvised ? MAP_STACK : 0);
 }
 
@@ -1204,7 +1217,7 @@ static bool arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t
         if (!arena_pages_busy && to > small_end)
         {
             const uint64_t begin = from > small_end ? from : small_end;
-            if (!arena_pages_unadvised)
+            if (!arena_reservation_unadvised())
             {
                 madvise(mapping + begin, to - begin, MADV_HUGEPAGE);
             }
@@ -1285,10 +1298,10 @@ static bool arena_grow(Arena* arena, uint64_t end)
 // mapping starts: fewer than 2 MB of them hold no huge page, nor can they join a writable neighbour's mapping. An arena
 // of BUSTER_ARENA_SMALL_BYTES or less, base pages alone, has inaccessible pages on both sides for that. From 2 MB,
 // MADV_NOHUGEPAGE keeps them base pages. Past base + small, the first commit that reaches there advises MADV_HUGEPAGE
-// (arena_commit), which a host whose transparent huge pages are `madvise` needs; a compile's on a host whose are
-// `always` gives none (arena_pages_unadvised), and maps no arena with huge pages MAP_STACK. An arena that stays in its
-// base pages, as most of a small unit's 70 do, takes one mmap and one mprotect, without the two madvise calls, which
-// also split its mapping in three, that each reservation made before.
+// (arena_commit), which a host whose transparent huge pages are `madvise` needs; a units lane's in a compile on a host
+// whose are `always` gives none (arena_reservation_unadvised), and maps no arena with huge pages MAP_STACK. An arena
+// that stays in its base pages, as most of a small unit's 70 do, takes one mmap and one mprotect, without the two
+// madvise calls, which also split its mapping in three, that each reservation made before.
 static Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounded)
 {
     Arena result = { 0 };
@@ -1356,8 +1369,11 @@ static Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounde
             result.capacity = capacity;
             result.mapping_offset = offset;
             result.small = small;
-            // Its region's advice is its own already, but a busy host's arena, advised base pages above.
-            result.huge = advised_huge && !arena_pages_busy;
+            // Its region's advice is its own already, but a busy host's arena, advised base pages above, and one of a
+            // region left unadvised (arena_pages_unadvised): huge pages without advice where the reservation takes them
+            // so (arena_reservation_unadvised), and otherwise advised by its first commit past its base pages.
+            const bool quiet = arena_reservation_unadvised();
+            result.huge = quiet ? capacity > small : advised_huge && !arena_pages_busy && !arena_pages_unadvised;
             result.mapping_bytes = mapping_bytes;
             result.committed = offset & ~(BUSTER_ARENA_PAGE_BYTES - 1);
             result.requested_capacity = requested;
@@ -1475,9 +1491,9 @@ static Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
         errno = ENOMEM;
         // Base pages but where a table's huge pages are advised below: from 2 MB, by the mapping itself
         // (arena_stack_base_pages: MAP_STACK) or else by advice. Where huge pages are taken unadvised
-        // (arena_pages_unadvised), tables with huge pages have their base pages advised around them instead.
+        // (arena_reservation_unadvised), tables with huge pages have their base pages advised around them instead.
         const bool advised = bytes >= BUSTER_ARENA_HUGE_PAGE_BYTES;
-        const bool unadvised = huge && arena_pages_unadvised;
+        const bool unadvised = huge && arena_reservation_unadvised();
         const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (advised && arena_stack_base_pages && !unadvised ? MAP_STACK : 0);
         bool advised_huge = false;
         uint8_t* mapping = allowed ? arena_reservation_map(mapping_bytes, flags, pool, &advised_huge) : MAP_FAILED;
@@ -2054,9 +2070,9 @@ static Arena arena_reserve_warm(uint64_t capacity, uint32_t slot)
         if (mapping != MAP_FAILED)
         {
             // The file's pages are huge where its mount gives them, or gives them to a mapping that asks; the process's
-            // own follow its arenas' (arena_pages_busy, and arena_pages_medium's splits as they are committed). A compile
-            // that takes huge pages unadvised asks for neither: a file is taken only where its mount gives them.
-            if ((!own || !arena_pages_busy) && !arena_pages_unadvised)
+            // own follow its arenas' (arena_pages_busy, and arena_pages_medium's splits as they are committed). A
+            // reservation that takes huge pages unadvised asks for neither: a file is taken only where its mount gives them.
+            if ((!own || !arena_pages_busy) && !arena_reservation_unadvised())
             {
                 madvise(mapping, bytes, MADV_HUGEPAGE);
             }
@@ -2124,7 +2140,7 @@ static bool arena_warm_commit(Arena* arena, uint64_t end)
             const uint64_t own_bytes = slot->bytes - slot->allocated;
             slot->own = true;
             result = mmap(own, own_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == own;
-            if (result && !arena_pages_busy && !arena_pages_unadvised)
+            if (result && !arena_pages_busy && !arena_reservation_unadvised())
             {
                 madvise(own, own_bytes, MADV_HUGEPAGE);
             }
@@ -2234,10 +2250,7 @@ static bool arena_commit(Arena* arena, uint64_t end)
             const uint64_t small_end = offset + arena->small;
             if (!arena->huge && !arena_pages_busy && arena->capacity > arena->small && target > small_end)
             {
-                if (!arena_pages_unadvised)
-                {
-                    madvise(mapping + small_end, arena->mapping_bytes - small_end, MADV_HUGEPAGE);
-                }
+                madvise(mapping + small_end, arena->mapping_bytes - small_end, MADV_HUGEPAGE);
                 arena->huge = true;
             }
             if (arena_pages_medium && arena->capacity > arena->small && target > small_end)
