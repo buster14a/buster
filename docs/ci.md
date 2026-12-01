@@ -195,6 +195,9 @@ on every use, published atomically, and replaced when stale or corrupt:
   protocol, which checks every object's hash.
 - **SQLite's tree (#146):** a bare mirror holding SQLite 3.53.2's commit, in
   the same way (`tools/ci/fetch-sqlite.sh`), for `test-sqlite`'s CLI tests.
+- **The RAD Debugger's tree (#3880):** a bare mirror holding its pinned
+  commit, in the same way (`tools/ci/fetch-raddebugger.sh`), for
+  `test-raddebugger`.
 - **Tier 1's and the helpers' programs:** `speedtest1.c` and Lua 5.4.8's
   release, under their SHA-256 (`cached-download.sh`), for
   `measure-tier1-programs` and `measure-helpers` alike (#2629).

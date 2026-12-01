@@ -73,7 +73,9 @@ direct path writes no debug information).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
 options (with `-g` or without). The design records which Buster revisions compiled them and how the resulting
-programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743)
+programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743) Every correctness row builds
+them with `-g -w` and compares the programs' runs with clang's build's (`test-raddebugger`,
+[its guide](c-testsuite.md#the-rad-debuggers-programs-3880)).
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"

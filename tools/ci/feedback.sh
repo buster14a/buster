@@ -147,6 +147,7 @@ replay()
         clang -dM -E "${flags[@]}" -fwrapv -funsigned-char -x c /dev/null > build/predefines.h
         bash tools/ci/fetch-c-testsuite.sh build/c-testsuite
         bash tools/ci/fetch-sqlite.sh build/sqlite
+        bash tools/ci/fetch-raddebugger.sh build/raddebugger
         consume_environment
         export BUSTER_FEEDBACK_WORK="$RUNNER_TEMP"
         # command.sh resolves the freshly built compiler and its recorded inventory/runner options.
