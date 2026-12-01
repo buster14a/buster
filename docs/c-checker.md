@@ -12075,10 +12075,11 @@ arguments against the function. The checker now gives these as clang does.
     `mode(sizeof(int (*)[y]))`), is "use of undeclared identifier" at it, in
     place of the handler's error (#1447, `check_input_attribute_undeclared`;
     a member's name is none). After mode's, format's, format_matches',
-    cpu_specific's, cpu_dispatch's and cleanup's the attribute is dropped
-    and its list and declaration go on, as clang's parser does; after
-    enum_extensibility's and malloc's the rest is read as after their
-    generic error, which stopped the reader. C23 spellings use the same
+    cpu_specific's, cpu_dispatch's, cleanup's, enum_extensibility's and
+    malloc's the attribute is dropped after a diagnosed operand. Its list
+    and declaration go on. The scan also reports
+    later unresolved operands it can classify in the same expression.
+    C23 spellings use the same
     lookup for expressions of proven shape in these identifier slots and in
     cleanup's expression slot, before a placement warning or a handler could
     consume the attribute. A parser error drops that item and continues
@@ -12116,20 +12117,19 @@ arguments against the function. The checker now gives these as clang does.
       operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
       an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a C23 attribute's `[[`, whose names aren't uses and whose own errors
-      clang may give first, or `__auto_type`, which clang refuses in a type
-      name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`.
+      clang may give first, as in `mode((int [[gnu::aligned(4)]])y)`.
 
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
     begins the token at the backslash. Whitespace after a splice leaves
     the caret on the identifier's physical line.
 
-    Remaining differences where it reports: only the argument's first error
-    is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
-    main's `-Wunevaluated-expression` warning, which clang drops, and after
-    enum_extensibility's or malloc's error the errors after the generic one
-    are still missing. An attribute in a type name is not read
-    (`sizeof(int __attribute__((mode(sizeof y))))`).
+    An unevaluated operand that contains a name diagnosed by this scan
+    has no side-effect warning. Other valid operands retain that warning.
+    The operand parser reports an invalid `__auto_type` type name before
+    the attribute handler.
+    A GNU declaration attribute on a type name reads these operands
+    before it issues the type-placement warning.
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of
