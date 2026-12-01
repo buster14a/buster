@@ -1362,6 +1362,27 @@ static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t t
 }
 
 // An abstract declarator can parenthesize a pointer and its qualifiers without introducing parameters.
+static uint16_t check_constant_builtin_name(CheckInputReader* reader, uint32_t identifier);
+// Recognized compiler builtins need a call when an expression uses them as values. Look through balanced
+// groups so a parenthesized callee retains the normal expression path. Grouping by itself does not use a value.
+static uint32_t check_input_attribute_uncalled_builtin(CheckInputReader* reader, uint32_t first, uint32_t end, uint32_t token)
+{
+    const Parser* parser = reader->parser;
+    const uint16_t builtin = reader->builtin_names != NULL && reader->pp != NULL ?
+                             check_constant_builtin_name(reader, parser->tokens.names[token]) : CBUILTIN_NONE;
+    const bool uncalled = builtin != CBUILTIN_NONE && !cbuiltin_stdc_library(builtin);
+    uint32_t left = token;
+    uint32_t right = token + 1;
+    while (uncalled && left > first && right < end && parser->tokens.kinds[left - 1] == PARSE_KIND_L_PAREN &&
+           parser->tree.parents[left - 1] == right)
+    {
+        left -= 1;
+        right += 1;
+    }
+    const bool value = left > first || right < end;
+    return uncalled && value && (right == end || parser->tokens.kinds[right] != PARSE_KIND_L_PAREN) ? left : BUSTER_CHECK_NONE;
+}
+
 static uint32_t check_input_attribute_pointer_group(const Parser* parser, uint32_t open, uint32_t end)
 {
     const uint8_t* kinds = parser->tokens.kinds;
@@ -1535,6 +1556,31 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
         const bool catalogued = identifier && handle == 0 && spelled.length != 0 &&
                                 builtin_intrinsic_lookup((const char*)spelled.pointer, (uint32_t)spelled.length) != NULL;
         const bool builtin = (spelled.length > 10 && memcmp(spelled.pointer, "__builtin_", 10) == 0) || catalogued;
+        const uint32_t uncalled = builtin && handle == 0 && !predeclared && !member && !declarator && !label && end - first <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS ?
+                                  check_input_attribute_uncalled_builtin(reader, first, end, token) : BUSTER_CHECK_NONE;
+        if (uncalled != BUSTER_CHECK_NONE &&
+            !(reader->member_seen != NULL && reader->member_seen[name] != 0 && check_input_attribute_record_scope(reader, token)))
+        {
+            const uint8_t consumer = uncalled > first ? parser->tokens.kinds[uncalled - 1] : PARSE_KIND_END;
+            // A cast or type query rejects its direct operand. Other operators can construct an expression
+            // with a failed subexpression and leave the attribute's handler available.
+            const bool rejected = consumer == PARSE_KIND_SIZEOF || consumer == PARSE_KIND_TYPEOF || consumer == PARSE_KIND_R_PAREN;
+            if (rejected && attributes->error == CHECK_ATTRIBUTE_ERROR_NONE)
+            {
+                attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
+                attributes->error_first = uncalled;
+                attributes->error_end = uncalled + 1;
+            }
+            const uint32_t before = reader->output->report_count;
+            check_input_report(reader, uncalled, CHECK_INPUT_BUILTIN_NOT_CALLED);
+            if (reader->output->report_count > before)
+            {
+                reader->output->reports[before].attribute = attribute->first;
+                reader->output->reports[before].attribute_name = true;
+                reported |= rejected || !check_input_recover_reports(reader, before);
+            }
+            continue;
+        }
         const bool standard = kind == PARSE_KIND_L_SQUARE && next == PARSE_KIND_L_SQUARE;
         const uint32_t type_open = standard && placed && depth > base ? openings[depth - base - 1] : BUSTER_CHECK_NONE;
         const uint32_t type_end = attribute->standard && type_open < token ? parser->tree.parents[type_open] : BUSTER_CHECK_NONE;
@@ -5085,8 +5131,9 @@ static bool check_input_attribute_recoverable(const CheckInputReport* report)
                         message == CHECK_INPUT_VECTOR_MULTIPLE;
     const bool counted = (message == CHECK_INPUT_COUNTED_REQUIRED || message == CHECK_INPUT_COUNTED_PAREN) &&
                          report->attribute != 0 && report->attribute != BUSTER_CHECK_NONE;
-    const bool undeclared = message == CHECK_INPUT_UNDECLARED && report->attribute_name && report->attribute != 0 && report->attribute != BUSTER_CHECK_NONE;
-    return (attribute || vector || counted || undeclared) && report->pragma == 0;
+    const bool operand_name = (message == CHECK_INPUT_UNDECLARED || message == CHECK_INPUT_BUILTIN_NOT_CALLED) &&
+                              report->attribute_name && report->attribute != 0 && report->attribute != BUSTER_CHECK_NONE;
+    return (attribute || vector || counted || operand_name) && report->pragma == 0;
 }
 
 // Whether the errors an attribute's reading or handler gave since `recovery` moved past (#1447): each is one clang gives and

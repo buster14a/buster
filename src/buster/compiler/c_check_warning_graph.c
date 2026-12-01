@@ -1695,7 +1695,7 @@ static void check_warning_graph_constant_queries(CheckInputReader* reader)
     for (uint32_t i = 0; i < input->report_count && !reader->output->resource; i += 1)
     {
         const CheckInputReport* report = input->reports + i;
-        if (report->message == CHECK_INPUT_UNDECLARED && report->attribute_name &&
+        if ((report->message == CHECK_INPUT_UNDECLARED || report->message == CHECK_INPUT_BUILTIN_NOT_CALLED) && report->attribute_name &&
             report->attribute != 0 && report->attribute != BUSTER_CHECK_NONE && report->token < count)
         {
             if (failed == NULL)
