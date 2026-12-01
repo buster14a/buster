@@ -7400,20 +7400,20 @@ static bool check_lower_calls_twice(const CheckLowerWriter* writer, uint32_t obj
 }
 
 // Whether call row `call` never returns (#3910, Tier0Function.call_noreturn), and if so adds it to the body's
-// (CheckLowerWriter.noreturn_calls): its callee's function type, `function` (or a pointer to one), is noreturn (GNU's
+// (CheckLowerWriter.noreturn_calls): its callee's function type, `function`, whose flags are `flags`, is noreturn (GNU's
 // attribute, or a library function's that clang makes so, check_input_library_noreturn), or `object`, the function it
 // calls directly (0 for none), is declared so (CHECK_INPUT_FUNCTION_NORETURN: C11's _Noreturn and C23's [[noreturn]],
 // which aren't its type's), as clang's code generation marks such a call. analyzer_noreturn, which the analyzer's CFG
 // alone reads, doesn't count: its function may return.
-static void check_lower_call_noreturn(CheckLowerWriter* writer, uint32_t call, TypeId function, uint32_t object)
+static void check_lower_call_noreturn(CheckLowerWriter* writer, uint32_t call, TypeId function, uint8_t flags, uint32_t object)
 {
     const CheckProgram* program = writer->program;
     const CheckInput* input = program->input;
     const uint32_t declaration = object != 0 && object < program->object_count && program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
     const bool declared = declaration < input->token_count && input->function_flags != NULL && (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_NORETURN) != 0;
-    const bool noreturn = declared || (function != 0 && type_callee_noreturn(program->types, function));
+    const bool typed = (flags & BUSTER_TYPE_FLAG_NORETURN) != 0 && type_kind(program->types, function) == BUSTER_TYPE_KIND_FUNCTION;
     writer->noreturn_calls[writer->noreturn_count] = call;
-    writer->noreturn_count += noreturn ? 1 : 0;
+    writer->noreturn_count += declared || typed ? 1 : 0;
 }
 
 // A call's result destination (check_lower_call_body's `destination`) that is where the function's own hidden pointer
@@ -7545,7 +7545,7 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         writer->call_variadic[call] = variadic;
         if (!builtin)
         {
-            check_lower_call_noreturn(writer, call, type, direct ? value.object : 0);
+            check_lower_call_noreturn(writer, call, type, flags, direct ? value.object : 0);
         }
         writer->call_result_objects[call] = !object_result ? 0 : object == BUSTER_CHECK_LOWER_HIDDEN ? BUSTER_TIER0_RESULT_HIDDEN : object + 1;
         // Tier 1 returns a forwarded result into an object of its own and copies it (ir_lower): past the inline copy's
@@ -21680,7 +21680,7 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
         writer->call_counts[call] = count;
         writer->call_variadic[call] = variadic;
         writer->call_result_objects[call] = 0;
-        check_lower_call_noreturn(writer, call, function, object);
+        check_lower_call_noreturn(writer, call, function, flags, object);
         abi->first[abi->count] = abi->argument_count;
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count;

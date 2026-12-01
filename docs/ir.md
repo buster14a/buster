@@ -547,6 +547,13 @@ The typed stream and Tier 0's code don't change: clang -O0 still emits what
 follows the call, and the selection keeps what only that code names (#2987
 leaves out statements after `__builtin_unreachable()`, not after these calls).
 Tier 0's inlining carries the column into a spliced caller's rows.
+`test-ir-lowering` lowers, promotes and interprets such calls (commands guide);
+`test-checker-driver`'s noreturn fixture compiles a unit by `--tier1` whose
+GNU, C11, function-pointer, library and `?:` noreturn calls guard a division,
+which then neither saves a callee-saved register nor addresses its frame (main
+spilled `m` and `n` around each call, or saved one register for the `?:`'s
+pending value), against a control whose callee returns, and runs it against
+clang's build.
 
 ### Slot lifetimes (#177)
 
