@@ -6824,8 +6824,10 @@ The later phases are left:
   function. The recovery graph checks the replacement and the initializer
   planner skips it. A declaration with no retained operands stays uninitialized
   in the view. Earlier declarations in a statement expression retain their
-  typedef specifiers and lexical blocks. Self-assignment diagnostics use the
-  written type, indexed once over the declarator tree when a warning needs it.
+  typedef specifiers and lexical blocks. A nested statement is kept only when
+  its enclosing declarations remain available in the view. Self-assignment
+  diagnostics use the written type, indexed once over the declarator tree when
+  a warning needs it.
   A statement expression under another operator of a condition
   (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
   A file-scope const initializer outside this expression recovery is left out alone,

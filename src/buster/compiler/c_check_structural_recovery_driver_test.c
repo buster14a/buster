@@ -275,6 +275,20 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "{\n"
         "    return ({ T t = printf(\"%d\", x), unused; t = x; s.b; });\n"
         "}\n",
+        // An inner use must keep its actual binding. A retained typedef can contain a complete compound expression.
+        // When a jump prevents keeping a typedef, its volatile object's assignment cannot bind to an older type.
+        "struct S { int a; } s;\n"
+        "typedef long T;\n"
+        "int compound_type(void)\n"
+        "{\n"
+        "    return ({ typedef __typeof__(({ (short)0; })) T; ({ T t = 1; t = t; s.b; }); });\n"
+        "}\n"
+        "int dropped_type(void)\n"
+        "{\n"
+        "    return ({ typedef __typeof__(*({ volatile short *p = 0; goto there; there: p; })) T;\n"
+        "              ({ T t = 1; t = t; s.b; }); });\n"
+        "}\n"
+        "int same_statement(void) { return ({ T a = 1, b = a; b = b; s.b; }); }\n",
         // A target typedef has a checked type at its specifier and no source declaration of its own.
         "struct S { int a; } s;\n"
         "int f(void) { return ({ __int128_t t = 1; t = t; s.b; }); }\n",

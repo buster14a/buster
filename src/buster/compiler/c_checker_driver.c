@@ -9061,20 +9061,22 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                 depth += valid;
             }
         }
-        // A statement expression's earlier statements on the path (`values`), each kept whole where it is an expression
-        // statement or a declaration, of no braces or jump, and every name it uses is declared before the statement
-        // expression or by an earlier statement kept: its tokens are OPERAND alone, which the view keeps as they are.
+        // The outermost statement expression the path leaves: its first token (else the statement's end).
+        const uint32_t outer_group = valid && value_count != 0 ? parser->tree.parents[parser->tree.parents[values[value_count - 1]]] : BUSTER_CHECK_NONE;
+        const uint32_t scoped = outer_group == BUSTER_CHECK_NONE ? terminator :
+                                indexed_initializer ? check_driver_operand_first(&spans, outer_group) : check_driver_subtree_start(parser, low, outer_group);
+        // Read the enclosing compound first so an inner statement can use its actual retained bindings. A complete
+        // statement keeps its tokens in place when it has no jump and each name binds outside the removed region,
+        // in the same statement, or to an earlier declaration selected for the view.
         // Use the reader's binding for a typedef specifier so the view keeps its written type and lexical scope.
         // The left-out error counts in the view's `{` `}` that holds them, so their unused locals stay quiet.
-        for (uint32_t v = 0; valid && v < value_count; v += 1)
+        for (uint32_t v = value_count; valid && v-- > 0;)
         {
             if (indexed_initializer && (marks[values[v]] & CHECK_DRIVER_OPERAND_STATEMENTS) != 0)
             {
                 continue;
             }
             const uint32_t block = parser->tree.parents[values[v]];
-            const uint32_t group = parser->tree.parents[block];
-            const uint32_t open = indexed_initializer ? check_driver_operand_first(&spans, group) : check_driver_subtree_start(parser, low, group);
             const uint32_t brace = indexed_initializer ? spans.children[block] : check_driver_child_before(parser, block, PARSE_ROLE_OPEN_BLOCK, 0, values[v]);
             marks[values[v]] |= indexed_initializer ? CHECK_DRIVER_OPERAND_STATEMENTS : 0;
             bool statements = false;
@@ -9092,11 +9094,12 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                     const uint8_t kind = parser->tokens.kinds[at];
                     const uint8_t role = parser->tree.roles[at];
                     const uint32_t declaration = kind == PARSE_KIND_IDENTIFIER && input->declarations != NULL ? input->declarations[at] : BUSTER_CHECK_NONE;
-                    const bool declared = declaration < open || declaration == at ||
-                                          (declaration < count && declaration > open && (casts[declaration] & CHECK_DRIVER_CAST_OPERAND) != 0);
+                    const bool declared = declaration < scoped || (declaration >= first && declaration <= at) ||
+                                          (declaration < at && (casts[declaration] & CHECK_DRIVER_CAST_OPERAND) != 0);
                     const uint32_t type = kind == PARSE_KIND_IDENTIFIER && role == PARSE_ROLE_SPECIFIER ?
                                           check_input_typedef_origin(input, at, declaration) : BUSTER_CHECK_NONE;
-                    clean = (marks[at] & CHECK_DRIVER_OPERAND_ERROR) == 0 && (casts[at] & CHECK_DRIVER_CAST_OPERAND) == 0 && kind != PARSE_KIND_L_BRACE && kind != PARSE_KIND_GOTO &&
+                    clean = (marks[at] & CHECK_DRIVER_OPERAND_ERROR) == 0 && (casts[at] & CHECK_DRIVER_CAST_OPERAND) == 0 &&
+                            (!initializer || kind != PARSE_KIND_L_BRACE) && kind != PARSE_KIND_GOTO &&
                             kind != PARSE_KIND_RETURN && kind != PARSE_KIND_BREAK && kind != PARSE_KIND_CONTINUE && kind != PARSE_KIND_CASE &&
                             kind != PARSE_KIND_DEFAULT && role != PARSE_ROLE_LABEL &&
                             (kind != PARSE_KIND_IDENTIFIER || role == PARSE_ROLE_MEMBER || type == at ||
@@ -9127,10 +9130,6 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
             }
             kept |= statements;
         }
-        // The outermost statement expression the path leaves: its first token (else the statement's end).
-        const uint32_t outer_group = valid && value_count != 0 ? parser->tree.parents[parser->tree.parents[values[value_count - 1]]] : BUSTER_CHECK_NONE;
-        const uint32_t scoped = outer_group == BUSTER_CHECK_NONE ? terminator :
-                                indexed_initializer ? check_driver_operand_first(&spans, outer_group) : check_driver_subtree_start(parser, low, outer_group);
         if (valid && indexed_initializer)
         {
             for (uint32_t p = 0; p < depth; p += 1)
