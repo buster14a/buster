@@ -910,6 +910,69 @@ static void interpreter_test_lookup(InterpreterTestTally* tally)
     interpreter_memory_remove_owner(&runtime, 1);
 }
 
+// A local's entry's facts are decoded once a run, for every entry (interpreter_typed_decode, #2758), but an entry the
+// step refuses (a local past the function's, or a class neither the local's nor an object's view) is still refused only
+// at its own step: one jumped over refuses nothing, and one run stops the run there, at its entry.
+static void interpreter_test_decoded_locals(InterpreterTestTally* tally, Arena* scratch)
+{
+    const uint8_t local_class = BUSTER_TYPED_CLASS_I32;
+    uint8_t kinds[] = {
+        BUSTER_TYPED_JUMP,
+        BUSTER_TYPED_LOCAL,
+        BUSTER_TYPED_CONST,
+        BUSTER_TYPED_SET_LOCAL,
+        BUSTER_TYPED_LOCAL,
+        BUSTER_TYPED_RETURN,
+    };
+    uint8_t classes[] = {
+        BUSTER_TYPED_CLASS_VOID,
+        BUSTER_TYPED_CLASS_I32,
+        BUSTER_TYPED_CLASS_I32,
+        BUSTER_TYPED_CLASS_I32,
+        BUSTER_TYPED_CLASS_I32,
+        BUSTER_TYPED_CLASS_I32,
+    };
+    uint64_t values[] = {
+        2,
+        99,
+        7,
+        0,
+        0,
+        0,
+    };
+    const Tier0Function function = {
+        .kinds = kinds,
+        .classes = classes,
+        .values = values,
+        .count = BUSTER_ARRAY_LENGTH(kinds),
+        .local_classes = &local_class,
+        .local_count = 1,
+    };
+    InterpreterResult result = interpreter_test_run(&function, scratch, 0);
+    interpreter_test_expect(tally, result.status == INTERPRETER_OK && result.value.low == 7 && result.steps == 5, "decoded locals: a refused entry jumped over refuses nothing");
+    kinds[0] = BUSTER_TYPED_CONST;
+    classes[0] = BUSTER_TYPED_CLASS_I32;
+    kinds[2] = BUSTER_TYPED_ADD;
+    result = interpreter_test_run(&function, scratch, 0);
+    interpreter_test_expect(tally, result.status == INTERPRETER_INVALID && result.entry == 1 && result.steps == 2, "decoded locals: a local past the function's refused at its step");
+    kinds[0] = BUSTER_TYPED_JUMP;
+    classes[0] = BUSTER_TYPED_CLASS_VOID;
+    kinds[2] = BUSTER_TYPED_CONST;
+    classes[3] = BUSTER_TYPED_CLASS_I64;
+    classes[2] = BUSTER_TYPED_CLASS_I64;
+    result = interpreter_test_run(&function, scratch, 0);
+    interpreter_test_expect(tally, result.status == INTERPRETER_INVALID && result.entry == 3 && result.steps == 3, "decoded locals: a store of another class refused at its step");
+    classes[2] = BUSTER_TYPED_CLASS_I32;
+    classes[3] = BUSTER_TYPED_CLASS_I32;
+    for (uint32_t checked = 0; checked < 2; checked += 1)
+    {
+        InterpreterOptions options = interpreter_default_options();
+        options.check_undefined = checked != 0;
+        result = interpreter_test_run(&function, scratch, &options);
+        interpreter_test_expect(tally, result.status == INTERPRETER_OK && result.value.low == 7, "decoded locals: a local's cell stores and loads, checked or not");
+    }
+}
+
 static void interpreter_test_limits(InterpreterTestTally* tally, Arena* scratch)
 {
     uint8_t kind = BUSTER_TYPED_JUMP;
@@ -2106,6 +2169,7 @@ static int run_interpreter_tests(int argc, char** argv)
         interpreter_test_objects(&tally, &scratch);
         interpreter_test_wide(&tally, &scratch);
         interpreter_test_limits(&tally, &scratch);
+        interpreter_test_decoded_locals(&tally, &scratch);
         interpreter_test_native(&tally, &scratch);
         interpreter_test_native_callbacks(&tally, &scratch);
         interpreter_test_chain(&tally, &scratch);

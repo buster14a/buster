@@ -334,6 +334,36 @@ Tier 1's tables, built in each compile's process (`tier1_select_initialize`'s
 `bcmp` calls, each of which MSan's interceptor checks by scanning both ranges'
 shadow), not the interpreters.
 
+The steps read less again (#2758, fourth part). An IR step's decoded head also
+carries its value's width (its type's bits, or a void store's stored value's),
+which an operation computes with rather than loading `ir_type_bits`, and which
+sizes a slot's load or store: the decoder marks a slot's access only where the
+slot is aligned as the access promises, so the step makes it without reading the
+instruction's flags, alignment or type columns. An operation returns its integer
+result unmasked, and the step masks every value it stores by its type's row of
+`interpreter_value_masks`, loaded at the step's top, where MemorySanitizer
+checks the type's shadow before the step's compares of the type, and applied
+inline rather than through `interpreter_value_from_integer`, a call at every
+step in an AddressSanitizer build. A run without `check_undefined` writes no
+instruction's defined byte: only a checked run reads them. The typed front
+decodes each local entry's checks with the entry (that the function has the
+local, that the class is the local's or an object's view of it, and whether its
+bytes are storage of their own), still refusing a bad entry at its own step, and
+keeps the frame's local base with its other columns. Two variants measured worse
+and were left out: the stored value's mask computed from the width made the IR
+forms 14% slower under MemorySanitizer (its shift and select shadow arithmetic
+at every step), and `interpreter_load_value` always inlined made the typed form
+slower under AddressSanitizer. With the vector builds on `main` at 6b4138cd in a
+4-CPU container (medians of three runs, two under TSan), `00040.c` alone went
+from 29.5 s to 24.6 s under ASan, from 51.5 s to 44.2 s under TSan and from 38.1
+s to 37.7 s under MSan, and CI's command on the subset's 220 programs from 35.2
+s to 32.5 s, 65.1 s to 58.7 s and 55.0 s to 54.7 s; the build without a
+sanitizer, whose wall time the typed form sets, kept it. In every sanitizer row
+`00040.c` now ends well before the command does: under ASan at 27.8 s of 32.5 s,
+under MSan at 43.8 s of 54.7 s and under TSan at about 48 s of 59 s, the command
+bound by its CPU over its 4 CPUs. Starting `00040.c` before the other programs
+(it is their 40th) was measured too and changed no row's wall time.
+
 Static locals, copied aggregate parameters and variadic anchor areas allocate
 byte-definedness maps only when the run enables `check_undefined`, as dynamic
 stack and native heap allocations already do. Without that check, their memory
