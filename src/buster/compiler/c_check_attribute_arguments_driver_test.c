@@ -1743,13 +1743,29 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int x; extern int v __attribute__((alias(\"x\"), alias(\"x\")));\n",
         "int x; int v __attribute__((unknown_attr, alias(\"x\"))), w;\n",
         "int x; int v __attribute__((weak_import, alias(\"x\"))), w;\n",
-        // A record's member, which clang's lookup finds in the record's scope and the bindings don't hold: the handler's
-        // error, or cpu_specific's warning, as clang gives them (check_input_attribute_record_scope).
+        // A record's evaluated attribute operand sees fields already declared in open records. A type query
+        // or nested enum hides them, and a field currently being declared is not yet visible.
+        "struct T { int a __attribute__((mode(sizeof y))); };\n",
+        "struct S { int N; } __attribute__((packed)) __attribute__((mode(-N))) s;\n",
+        "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n",
+        "struct S { int n; int a __attribute__((mode(sizeof n + n))); };\n",
+        "struct S { int n; int a __attribute__((mode(__alignof__(n)))); };\n",
+        "struct S { int a __attribute__((mode(sizeof a))); int y; };\n",
+        "struct S { int a __attribute__((mode(sizeof y))); int y; };\n",
+        "struct S { int n; enum E { A __attribute__((mode(-n))) } e; };\n",
+        "struct S { int n; struct Inner { int a __attribute__((mode(-n))); } i; };\n",
+        "int n; struct S { int n; int a __attribute__((mode(sizeof(n)))); };\n",
+        "enum __attribute__((mode(-1))) E { A };\n",
+        "struct S { int a __attribute__((mode(QI))); int n; };\n",
         "struct S { int N; int v __attribute__((mode(-N))); };\n",
         "struct S { int N; int (*f)(const char *, ...) __attribute__((format((int)N, 1, 2))); };\n",
         "struct S { int N; void (*f)(void) __attribute__((cpu_specific(-N))); };\n",
         "union U { int N; int v : 3 __attribute__((mode(~N))); };\n",
         "struct S { struct { int N; }; int v __attribute__((mode((N)))); };\n",
+        "struct S { union { struct { int n; }; }; int a __attribute__((mode(-n))); int b __attribute__((mode(sizeof n))); };\n",
+        "struct S { struct { int n; } const; int a __attribute__((mode(-n))); };\n",
+        "struct S { struct { union { int n; }; } field; int a __attribute__((mode(-n))); };\n",
+        "struct S { union { int n; }; }; struct T { int a __attribute__((mode(-n))); };\n",
         "void f(void) { struct S { int N; struct { int v __attribute__((mode(1 ? N : 2))); } i; }; }\n",
         // Every name declared, a member's, a parameter's in a function type, a label's, a predeclared type's and a
         // builtin's argument: the handler's error.
@@ -1826,10 +1842,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
           "1:22: error: 'mode' attribute requires an identifier\n1:35: error: 'mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v __attribute__((mode(a.b), cleanup((int)y))); }\n",
           "1:52: error: 'mode' attribute requires an identifier\n1:63: error: invalid or unsupported declaration\n" },
-        { "struct T { int a __attribute__((mode(sizeof y))); };\n", "1:33: error: 'mode' attribute requires an identifier\n" },
         { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
-        { "struct S { int N; } __attribute__((packed)) __attribute__((mode(-N))) s;\n", "1:60: error: 'mode' attribute requires an identifier\n" },
-        { "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n", "1:50: error: 'mode' attribute requires an identifier\n" },
         { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
         { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
         { "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n", "2:22: error: 'mode' attribute requires an identifier\n" },
