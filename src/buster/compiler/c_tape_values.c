@@ -134,6 +134,9 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 #define BUSTER_TAPE_REACH_ENTRY 1u
 #define BUSTER_TAPE_REACH_CONDITION_SHIFT 1u
 #define BUSTER_TAPE_REACH_THEN 8u
+// An if without braces around its body whose body (through loops without braces) ends in an if with an else: if it
+// has no else itself, clang asks whether that else was its (-Wdangling-else, #3820).
+#define BUSTER_TAPE_CONTROL_DANGLING 0x10u
 
 // The constant a condition's value is, as tape_cc_to_flags left it (BUSTER_TAPE_CONDITION_*).
 #define BUSTER_TAPE_CONDITION_CONSTANT(v) ((uint32_t)((v)->reg == BUSTER_TAPE_CC_TRUE) | ((uint32_t)((v)->reg == BUSTER_TAPE_CC_FALSE) << 1))

@@ -564,6 +564,10 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.
+- **Dangling else** (`-Wdangling-else`): an else taken by an if whose parent control, without braces between them, is an
+  if, a while or a for (one test of the parent's kind where an else attaches) marks the if it belongs to
+  (`tape_cc_dangling_else`, cold); that if closing without an else of its own leaves the unit. musl's `fork.c` is
+  one; musl's units now read no difference.
 - **Floating comparisons**: a float compared for equality with a double constant a float can't hold exactly
   (`-Wliteral-range`, in the floating operators' own path; a float made a double by a cast isn't seen).
 - **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the

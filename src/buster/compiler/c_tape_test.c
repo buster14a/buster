@@ -670,6 +670,16 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wliteral-range",
     },
     {
+        .name = "an if whose unbraced body's if has an else (-Wdangling-else)",
+        .source = "long run(long x)\n{\n    if (x > 1)\n        if (x > 2)\n            x += 1;\n        else\n            x -= 1;\n    return x;\n}\n",
+        .reason = "-Wdangling-else",
+    },
+    {
+        .name = "an if whose unbraced loop's if has an else (-Wdangling-else)",
+        .source = "long run(long x)\n{\n    if (x > 1)\n        while (x > 10)\n            if (x > 20)\n                x -= 2;\n            else\n                x -= 1;\n    return x;\n}\n",
+        .reason = "-Wdangling-else",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

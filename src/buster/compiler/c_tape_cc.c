@@ -2766,6 +2766,21 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     return control;
 }
 
+// An else taken by an if (`control`) that is, without braces, the body of an if, or of loops without braces in one
+// (#3820): that if, still waiting for its own else, is marked; if it ends without one, the unit leaves.
+static __attribute__((noinline, cold)) void tape_cc_dangling_else(TapeCC* cc, TapeControl* control)
+{
+    TapeControl* outer = control - 1;
+    while (outer > cc->controls && (outer->kind == TAPE_CONTROL_WHILE || outer->kind == TAPE_CONTROL_FOR))
+    {
+        outer -= 1;
+    }
+    if (outer->kind == TAPE_CONTROL_IF)
+    {
+        outer->flags = (uint8_t)(outer->flags | BUSTER_TAPE_CONTROL_DANGLING);
+    }
+}
+
 // A fallthrough statement attribute, its semicolon taken (#3820): clang refuses one outside a switch, and one whose next
 // statement isn't a case's label. A block's end may come between them (wider than clang where an else or a loop's end
 // would lead to the label).
@@ -3008,6 +3023,12 @@ static void tape_cc_statement_end(TapeCC* cc)
                 if (tape_cc_peek(cc, 0) == TAPE_KW_ELSE)
                 {
                     cc->pos += 1;
+                    // (An if, a while or a for without braces around this if: tape_cc_dangling_else, #3820.)
+                    const uint32_t parent = control[-1].kind;
+                    if (__builtin_expect(((UINT32_C(1) << parent) & ((UINT32_C(1) << TAPE_CONTROL_IF) | (UINT32_C(1) << TAPE_CONTROL_WHILE) | (UINT32_C(1) << TAPE_CONTROL_FOR))) != 0, 0))
+                    {
+                        tape_cc_dangling_else(cc, control);
+                    }
                     const uint32_t over = tape_cc_jump(cc, 0);
                     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
                     control->kind = TAPE_CONTROL_ELSE;
@@ -3018,6 +3039,10 @@ static void tape_cc_statement_end(TapeCC* cc)
                 }
                 else
                 {
+                    if (__builtin_expect((control->flags & BUSTER_TAPE_CONTROL_DANGLING) != 0, 0))
+                    {
+                        tape_cc_bail(cc, "an if whose body's if has the else it could mean (-Wdangling-else)");
+                    }
                     tape_cc_patch_chain(cc, control->a, tape_cc_here(cc));
                     cc->unreachable = (uint32_t)(cc->unreachable != 0) & (entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE));
                     cc->control_count -= 1;

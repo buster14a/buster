@@ -224,6 +224,30 @@
           "}\n",
     },
     {
+        .name = "nested ifs whose elses are their own",
+        .argument = 5,
+        .expected = INT64_C(4),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    if (x > 1)\n"
+          "        if (x > 9)\n"
+          "            x += 1;\n"
+          "        else\n"
+          "            x -= 1;\n"
+          "    else\n"
+          "        x = 0;\n"
+          "    if (x > 1)\n"
+          "    {\n"
+          "        if (x > 9)\n"
+          "            x += 1;\n"
+          "        else\n"
+          "            x += 0;\n"
+          "    }\n"
+          "    return x;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),
