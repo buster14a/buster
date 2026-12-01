@@ -225,8 +225,10 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   fallback compile): it must fail at the tape path's build, on that unit's own
   line, with clang's build built and no run started. Then the real tree: five
   units the path's, eight runs clang's. In a 4-CPU cloud container (Xeon with
-  AVX-512) both take 11.5 s: clang's compiles 7 s of it, `raddbg_main.c` alone
+  AVX-512) both take 12.3 s: clang's compiles 7 s of it, `raddbg_main.c` alone
   at `-O0 -g`; the tape path's 0.25 s; the runs 2 s a build.
+  [The record](https://github.com/buster14a/buster-performance/tree/7bcba3bd73abdca5fb158a1fff178ff94734b256/docs/measurements/raddebugger-ci-3880-2026-12-01)
+  has the runs, the stand-in's and the planted faults' logs.
 
 ```sh
 bash tools/ci/fetch-raddebugger.sh build/raddebugger
