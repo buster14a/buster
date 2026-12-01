@@ -368,6 +368,13 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "case 5: y++; switch (c) { case 1: default: l: return 0; } __attribute__((fallthrough)); x++;\n"
           "case 6: y++; switch (c) default: return 0; __attribute__((fallthrough)); x++;\n"
           "case 7: y++; { y++; case 8: return 0; } __attribute__((fallthrough)); x++;\ncase 9: return 1;\n}\nreturn 0;\n}\n" },
+        // `__extension__`'s operand is no null pointer constant of a cast to `void *` (clang's isNullPointerConstant doesn't
+        // look through it), and an integer zero under it is a null pointer constant but no literal one, which clang's
+        // -Wnon-literal-null-conversion warns of; a generic selection passes either (#1844).
+        { "__extension__ casts are no null pointer constants",
+          "void go(void);\nint *ip;\nstatic int *sp = __extension__ 0;\n"
+          "int f(int c) {\nint *k = c ? ip : __extension__ (void *)0;\nint *m = (__extension__ 0);\nint *r = _Generic(0, int: (void *)0);\n"
+          "(c ? go : __extension__ (void *)0)();\nreturn k == m && r == sp;\n}\n" },
         // A pointer to a function that returns converts to one to a noreturn function in no assignment, initialization or
         // call, as clang's IsFunctionConversion refuses it in C; types print their noreturn as clang's TypePrinter does (#1844).
         { "incompatible noreturn function pointer conversions",

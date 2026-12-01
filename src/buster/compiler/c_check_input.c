@@ -17806,6 +17806,10 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
                     reader->output->resource = true;
                 }
             }
+            if (op == CHECK_OP_SELECT && parser->tokens.kinds[token] == PARSE_KIND_EXTENSION)
+            {
+                graph->members[node] = BUSTER_CHECK_SELECT_EXTENSION;
+            }
             if (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW)
             {
                 graph->members[node] = parser->tokens.names[token + 1];

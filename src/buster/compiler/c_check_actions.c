@@ -82,6 +82,8 @@ typedef enum CheckFault
 // Source provenance, not constant-expression eligibility: numeric zero literals survive only transparent
 // parentheses/selections. A character, enum, object read, cast or computed zero does not acquire this proof.
 #define BUSTER_CHECK_LITERAL_ZERO 0x20000u
+// A SELECT node's member where `__extension__` made it (CHECK_OP_SELECT, #1844).
+#define BUSTER_CHECK_SELECT_EXTENSION 1u
 // A value an assignment, a compound assignment or an increment gives, or one computed from such a value: clang's evaluator
 // fails on it, as it may modify no object whose lifetime began before the evaluation, even past side effects (an
 // alignment builtin's `(s = 3)` is no constant to it). In a constant evaluation, a comma's left operand, whose value is
@@ -252,7 +254,8 @@ typedef enum CheckOp
     CHECK_OP_BIT_AND_ASSIGN,
     CHECK_OP_BIT_OR_ASSIGN,
     CHECK_OP_BIT_XOR_ASSIGN,
-    // Static selection (_Generic and __builtin_choose_expr) preserves the chosen expression without conversion.
+    // Static selection (_Generic and __builtin_choose_expr) preserves the chosen expression without conversion; so does
+    // `__extension__`, whose node's member is BUSTER_CHECK_SELECT_EXTENSION.
     CHECK_OP_SELECT,
     // Builtin graph actions use member as CBuiltinId and are dispatched after the shared builtin module is included.
     CHECK_OP_BUILTIN_UNARY,
@@ -3512,7 +3515,12 @@ static inline __attribute__((always_inline)) void check_action_compute(TypeTable
         switch (action->op)
         {
             case CHECK_OP_VALUE:
-            case CHECK_OP_SELECT: result->value = action->operands[0]; break;
+            case CHECK_OP_SELECT:
+                result->value = action->operands[0];
+                // `__extension__`'s value is no null pointer constant of a cast to `void *` (clang's isNullPointerConstant
+                // doesn't look through it), nor a literal zero (#1844).
+                result->value.flags &= action->member == BUSTER_CHECK_SELECT_EXTENSION ? ~(uint32_t)(BUSTER_CHECK_NULL_POINTER | BUSTER_CHECK_LITERAL_ZERO) : UINT32_MAX;
+                break;
             case CHECK_OP_VLA_BOUND:
             case CHECK_OP_VLA_EXTENT:
             case CHECK_OP_SIZEOF_VLA: check_action_vla(table, action, result); break;

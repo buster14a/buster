@@ -1779,7 +1779,10 @@ static inline __attribute__((always_inline)) void node_front_chunk_by(NodeFront*
                             switch (kind)
                             {
                                 case PARSE_KIND_PLUS: op = CHECK_OP_POSITIVE; break;
-                                case PARSE_KIND_EXTENSION: op = CHECK_OP_SELECT; break;
+                                case PARSE_KIND_EXTENSION:
+                                    op = CHECK_OP_SELECT;
+                                    member = BUSTER_CHECK_SELECT_EXTENSION;
+                                    break;
                                 case PARSE_KIND_MINUS: op = CHECK_OP_NEGATIVE; break;
                                 case PARSE_KIND_EXCLAIM: op = CHECK_OP_NOT; break;
                                 case PARSE_KIND_TILDE: op = CHECK_OP_BIT_NOT; break;
@@ -1832,8 +1835,10 @@ static inline __attribute__((always_inline)) void node_front_chunk_by(NodeFront*
 #if BUSTER_IN_UNIT(BUSTER_UNIT_CHECKER)
                         if (record != BUSTER_NODE_FRONT_UNKNOWN && window)
                         {
-                            // A member's name, and a cast's type, its token's query's.
-                            node_facts_window_operator(front, reader, record, op, token, values[0], b, c, code == CHECK_INPUT_CODE_CAST ? reader->query_types[token] : member);
+                            // A member's name, and a cast's type, its token's query's (`__extension__`'s mark is the
+                            // action's alone, as node_facts_append's entry has it).
+                            node_facts_window_operator(front, reader, record, op, token, values[0], b, c,
+                                                       code == CHECK_INPUT_CODE_CAST ? reader->query_types[token] : op == CHECK_OP_SELECT ? 0 : member);
                         }
 #endif
                     }
