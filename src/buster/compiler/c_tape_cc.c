@@ -740,6 +740,129 @@ static __attribute__((noinline)) uint32_t tape_cc_init_bytes(TapeCC* cc, TapeIni
     return count;
 }
 
+// A static struct's entries from its frame's cursor on, while each is one token before a `,` or the `}`, a number or
+// an enumerator's name, that its member takes as it is: an integer member whose range holds the value, or a bit-field
+// that holds it without its sign bit (tape_cc_bitfield_plain). tape_cc_init_store makes no check of such an entry
+// (BUSTER_TAPE_CONVERSION_SUSPECT is false for it, or the bit-field is plain), and each is written here as the store
+// writes it, without the walk's dispatch, the cursor's lookups or the store's. Zydis, which the RAD Debugger includes,
+// has 249,340 such entries for bit-fields and 117,808 for integers (#3743). The run stops, with nothing of the entry
+// taken, at any other: the walk goes on there. Whether it took any.
+static bool tape_cc_init_run(TapeCC* cc, TapeInitTarget* target, TapeInitFrame* f)
+{
+    const TapeType* const record = cc->types + (f->type >> BUSTER_TAPE_TYPE_SHIFT);
+    bool running = true;
+    bool taken = false;
+    while (running && f->index < f->count && cc->bail == NULL)
+    {
+        const uint32_t kind = tape_cc_peek(cc, 0);
+        const uint32_t after = tape_cc_peek(cc, 1);
+        const uint32_t word = cc->data[cc->pos];
+        // The entry's value, its type and its class: a number's, an int, or an enumerator's.
+        int64_t value = 0;
+        uint32_t value_type = BUSTER_TAPE_T_INT;
+        uint32_t from = TAPE_CLASS_COUNT;
+        if (after == TAPE_COMMA || after == TAPE_RBRACE)
+        {
+            if (kind == TAPE_INT)
+            {
+                value = (int64_t)word;
+                from = tape_cc_class(cc, BUSTER_TAPE_T_INT);
+            }
+            else if (kind == TAPE_IDENT && cc->bindings[word].kind == TAPE_VALUE_IMM)
+            {
+                value = cc->bindings[word].imm;
+                value_type = cc->bindings[word].type;
+                from = tape_cc_class(cc, value_type);
+            }
+        }
+        // (An integer's class whose value the store reads as it is, as BUSTER_TAPE_CONVERSION_SUSPECT has it.)
+        const bool readable = from < TAPE_CLASS_COUNT && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER) && !tape_class_in(from, BUSTER_TAPE_CLASSES_UNREAD);
+        const TapeMember* const member = cc->members + record->first + f->index;
+        const uint32_t to = tape_cc_class(cc, member->type);
+        const uint64_t offset = f->offset + member->offset;
+        bool stored = false;
+        if (readable && to == TAPE_CLASS_BITFIELD)
+        {
+            const TapeType* const field = cc->types + (member->type >> BUSTER_TAPE_TYPE_SHIFT);
+            const uint32_t sign = (field->flags & BUSTER_TAPE_TYPE_SIGNED) != 0 ? 1u : 0u;
+            if (field->bit_width > sign && field->bit_width - sign < 64u && ((uint64_t)value >> (field->bit_width - sign)) == 0 && field->count == 0 && field->size <= 8u)
+            {
+                // As tape_cc_init_store's: an enum's field is asked of another enum's value (-Wimplicit-enum-enum-cast),
+                // and the unit is read and written by its size's own load and store.
+                if (__builtin_expect(field->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+                {
+                    tape_cc_enum_conversion(cc, value_type, field->inner);
+                }
+                uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + field->size) + offset;
+                const uint64_t mask = field->bit_width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << field->bit_width) - 1u;
+                const uint64_t truth = tape_cc_class(cc, field->inner) == TAPE_CLASS_BOOL ? (uint64_t)(value != 0) : (uint64_t)value;
+                const uint64_t keep = ~(mask << field->bit_offset);
+                const uint64_t put = (truth & mask) << field->bit_offset;
+                if (field->size == 4u)
+                {
+                    uint32_t unit;
+                    memcpy(&unit, unit_bytes, 4);
+                    unit = (uint32_t)((unit & keep) | put);
+                    memcpy(unit_bytes, &unit, 4);
+                }
+                else if (field->size == 8u)
+                {
+                    uint64_t unit;
+                    memcpy(&unit, unit_bytes, 8);
+                    unit = (unit & keep) | put;
+                    memcpy(unit_bytes, &unit, 8);
+                }
+                else if (field->size == 2u)
+                {
+                    uint16_t unit;
+                    memcpy(&unit, unit_bytes, 2);
+                    unit = (uint16_t)((unit & keep) | put);
+                    memcpy(unit_bytes, &unit, 2);
+                }
+                else
+                {
+                    unit_bytes[0] = (uint8_t)((unit_bytes[0] & keep) | put);
+                }
+                stored = true;
+            }
+        }
+        else if (readable && to != TAPE_CLASS_BITFIELD && tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && value >= tape_conversion_low[to] && value <= tape_conversion_high[to])
+        {
+            // As tape_cc_init_store's: an enum's member is asked of another enum's value (-Wimplicit-enum-enum-cast),
+            // and the value's bytes are written, a _Bool's its truth.
+            if (BUSTER_TAPE_ENUMS_DIFFER(value_type, member->type))
+            {
+                tape_cc_enum_conversion(cc, value_type, member->type);
+            }
+            const uint32_t size = tape_class_sizes[to];
+            const int64_t written = to == TAPE_CLASS_BOOL ? value != 0 : value;
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + size);
+            memcpy(bytes + offset, &written, size);
+            stored = true;
+        }
+        if (stored && cc->bail == NULL)
+        {
+#if BUSTER_TAPE_DWARF
+            if (kind == TAPE_IDENT)
+            {
+                tape_dwarf_enumerator_used(cc, word);
+            }
+#endif
+            cc->pos += after == TAPE_COMMA ? 2u : 1u;
+            f->index += 1;
+            f->high = f->index > f->high ? f->index : f->high;
+            taken = true;
+        }
+        running = stored && after == TAPE_COMMA;
+    }
+    if (taken)
+    {
+        // (As tape_cc_constant_token leaves it: an entry starts with no operation of its own.)
+        cc->last = 0;
+    }
+    return taken;
+}
+
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
 {
     const uint32_t cls = tape_cc_class(cc, type);
@@ -920,7 +1043,13 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
                 }
                 TapeInitFrame* f = frames + depth - 1u;
                 (void)designated;
-                if (f->index >= f->count)
+                const bool ran = target->is_static && !f->is_array && f->index < f->count && cc->types[f->type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_STRUCT &&
+                                 tape_cc_init_run(cc, target, f);
+                if (ran)
+                {
+                    // The run took its entries; the walk goes on at the token it stopped at.
+                }
+                else if (f->index >= f->count)
                 {
                     tape_cc_bail(cc, "more initializers than the object has places");
                 }

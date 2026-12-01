@@ -3530,3 +3530,62 @@
           "        SHARED_FIRST_16_BYTES_6723 * 60;\n"
           "}\n",
     },
+    {
+        // Static rows whose entries a member takes as they are, written in runs past the walk (#3743): bit-fields of
+        // every unit size, signed, unsigned, a _Bool's and an enum's, with numbers and enumerators at their ranges'
+        // ends; integer members; and in the rows what stops a run and lets it go on: an operation, a designator, a
+        // negative number, an array and a record member in braces and without, a row cut short, a trailing comma, and
+        // rows without braces; a _Bool member given 2 and an enumerator of 2, which it holds as 1.
+        .name = "static rows whose entries are written in runs",
+        .argument = 3,
+        .expected = INT64_C(-3758284331580458538),
+        .source =
+          "enum Kind { KIND_NONE, KIND_ONE, KIND_TWO, KIND_SEVEN = 7, KIND_BIG = 200 };\n"
+          "enum Mode { MODE_A = 1, MODE_B = 2, MODE_C = 3 };\n"
+          "struct Inner { unsigned char lo : 4; unsigned char hi : 4; short tail; };\n"
+          "struct Row\n"
+          "{\n"
+          "    unsigned short op : 10;\n"
+          "    unsigned char size : 3;\n"
+          "    signed char delta : 5;\n"
+          "    _Bool flag : 1;\n"
+          "    enum Mode mode : 2;\n"
+          "    unsigned int wide : 20;\n"
+          "    unsigned long long big : 40;\n"
+          "    long long small : 7;\n"
+          "    unsigned char plain;\n"
+          "    short half;\n"
+          "    enum Kind kind;\n"
+          "    _Bool truth;\n"
+          "    unsigned char bytes[2];\n"
+          "    struct Inner inner;\n"
+          "    int last;\n"
+          "};\n"
+          "static const struct Row rows[] = {\n"
+          "    { 1023, 7, 15, 1, MODE_C, 1048575, 1099511627775ull, 63, KIND_BIG, KIND_TWO, KIND_SEVEN, 1, { 1, 2 }, { 15, 1, 300 }, KIND_ONE },\n"
+          "    { KIND_SEVEN, KIND_TWO, KIND_ONE, KIND_NONE, MODE_A, KIND_BIG, 12345, -64, 255, -32768, KIND_NONE, 0, { 3, 4 }, { 1, 2, 3 }, -1 },\n"
+          "    { 5, 6, MODE_A | MODE_B, 1, MODE_B, 7, 8, 9, 10, 11, KIND_ONE, KIND_TWO, 5, 6, 7, 8, 9, 10 },\n"
+          "    { .size = 2, 3, 1, MODE_C, 4, 5, 6, 7, 8, KIND_TWO, },\n"
+          "    { 100, 1, -16, 0 },\n"
+          "    { 2 + 3, 4, 5, 1, MODE_A, 6, 7, 8, 9, 10, KIND_BIG, 2, { 11 }, { .hi = 12 }, 13 },\n"
+          "};\n"
+          "struct Flat { unsigned a : 3; unsigned b : 5; enum Kind c; };\n"
+          "static struct Flat flats[3] = { 1, 2, KIND_ONE, 3, 4, KIND_TWO, 5, 6, KIND_SEVEN };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    static const struct Row local = { 9, 1, 2, 1, MODE_B, 3, 4, 5, 6, 7, KIND_TWO, 1, { 8, 9 }, { 10, 11, 12 }, 13 };\n"
+          "    unsigned long sum = (unsigned long)x;\n"
+          "    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i += 1)\n"
+          "    {\n"
+          "        const struct Row* r = &rows[i];\n"
+          "        sum = sum * 31 + r->op + r->size + (unsigned long)(long)r->delta + r->flag + r->mode + r->wide + r->big + (unsigned long)r->small;\n"
+          "        sum = sum * 31 + r->plain + (unsigned long)(long)r->half + r->kind + r->truth + r->bytes[0] + r->bytes[1] + r->inner.lo + r->inner.hi + (unsigned long)(long)r->inner.tail + (unsigned long)(long)r->last;\n"
+          "    }\n"
+          "    for (unsigned i = 0; i < 3; i += 1)\n"
+          "    {\n"
+          "        sum = sum * 31 + flats[i].a + flats[i].b + flats[i].c;\n"
+          "    }\n"
+          "    sum = sum * 31 + local.op + local.wide + local.big + local.kind + local.inner.tail + (unsigned long)(long)local.last;\n"
+          "    return (long)sum;\n"
+          "}\n",
+    },

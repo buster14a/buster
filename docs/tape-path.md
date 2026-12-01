@@ -627,6 +627,46 @@ for 19.1 M. `sqlite3.c` runs 0.2 M fewer instructions (-0.12%: its long names' l
 lexer's loop where it lies within them; a form whose fold took two 16-byte loads in place of the extract ran the same
 cycles and 1 M more instructions.
 
+### Static rows' entries written in runs (#3743)
+
+Zydis, a quarter of `raddbg_main.c`, is mostly tables: rows of a struct of bit-fields, `{ ZYDIS_MNEMONIC_V4FMADDPS
+ZYDIS_NOTMIN(4) ..., ZYAN_FALSE, ... }`, 3,645 of 33 members in one table and 586,794 entries in all. Each entry went
+through the initializer's walk (the next token's dispatch, the frame's cursor, the member's class) and then
+`tape_cc_init_store` (the value's class and the member's again, the conversion's gates, the bit-field's record), some
+40 cycles an entry: `tape_cc_init_store` and `tape_cc_initializer` were 22% of the cycles of a unit of Zydis alone.
+
+Most of the entries are one token, a number or an enumerator's name, that the member takes as it is: 249,340 for
+bit-fields and 117,808 for integers. For those the store makes no check: the conversion's gate
+(`BUSTER_TAPE_CONVERSION_SUSPECT`) is false for an integer member whose range holds the value, and a bit-field that holds
+it without its sign bit is plain (`tape_cc_bitfield_plain`). So where the walk is in a static struct, it hands the
+struct's frame to `tape_cc_init_run`, which goes down the members from the cursor while each entry is such a token
+before a `,` or the `}`, and writes each as the store writes it: an integer's bytes (a `_Bool`'s truth), a bit-field's
+unit by its own load and store. What the store does ask of such an entry the run asks too: an enum's member or
+bit-field given another enum's value (`-Wimplicit-enum-enum-cast`, which `test-tape`'s refusals caught the first form
+missing), and an enumerator is marked used for the debug information. Anything else stops the run with nothing of
+its entry taken: an operation (`A | B`), a negative number, a designator, a member that is an array or a record, an
+`unsigned long`'s enumerator (a class whose value the store doesn't read as it is), a value the member doesn't hold.
+The walk goes on there, and hands the frame back at its next entry.
+
+On the 9700X, against `main` before it, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-rows-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 10.93 ms | 11.00 ms | +0.7% | 10.98 ms | 10.96 ms | -0.2% |
+| `raddbg_server_main.c` | 12.41 ms | 12.43 ms | +0.2% | 12.49 ms | 12.47 ms | -0.2% |
+| `radbin_main.c` | 19.53 ms | 19.62 ms | +0.5% | 19.63 ms | 19.60 ms | -0.1% |
+| `lnk.c` | 22.77 ms | 22.92 ms | +0.7% | 22.93 ms | 22.94 ms | +0.0% |
+| `raddbg_main.c` | 68.23 ms | 67.00 ms | -1.8% | 68.38 ms | 67.04 ms | -2.0% |
+| the five | 133.85 ms | 132.96 ms | -0.7% | 134.41 ms | 133.01 ms | -1.0% |
+| `sqlite3.c` | 13.43 ms | 13.50 ms | +0.5% | 13.51 ms | 13.53 ms | +0.1% |
+
+`raddbg_main.c` runs 44 M fewer instructions (1,269 M to 1,225 M) and 2.2% fewer user cycles over the eight placements.
+A unit of Zydis alone takes 85.5 M user cycles for 92.4 M and 401 M instructions for 446 M. The other units have few
+such rows, and their instructions are the same within 0.05%; `sqlite3.c` runs 0.19 M more (+0.11%): the run is asked
+first of its 2,910 entries in structs, most of them pointers and strings that it leaves. An entry the run writes
+costs some 120 instructions and 20 cycles less than the walk's: the walk's many instructions ran at a high rate.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
