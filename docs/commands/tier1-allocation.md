@@ -46,7 +46,11 @@ requirements. [Command index](README.md).
   register and it is free), which the random inputs and their reference model
   too; avoided registers (#2767: `avoided_registers`, a range live across a fixed
   register's sequence) have their traces on the scan and the common path and their
-  random properties in `tier1_allocate_avoided_test.c`, a call's argument that
+  random properties in `tier1_allocate_avoided_test.c`; a range that rests in its
+  slot at its start unless a use there needs a register (#3824: `resting`, a crowded
+  dispatch loop's rarely used values at its handlers' entries, each problem's own,
+  the verdict's too) puts its class on the scan and has `test-tier1-cfg`'s
+  dispatch-rests fixture and its control; a call's argument that
   nothing else hints avoids the registers its call reads the other arguments in,
   as does its tie's operand (#2823: `tier1_cfg_argument_avoidance`), with
   `test-tier1-cfg`'s call-arguments and argument-exclusions fixtures and reference, and a leaf's callee-saved

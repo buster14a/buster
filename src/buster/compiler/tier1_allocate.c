@@ -112,6 +112,12 @@ struct Tier1AllocationInput
     // never evicts another value for: a range live across a fixed register's sequence, which writes them, so that its
     // consumer would save the range's value around it. A class with any is the scan's.
     const uint32_t* avoided_registers;
+    // Optional (#3824): per interval, nonzero where it rests in its value's slot at its start unless a use there requires
+    // a register: it takes one at its next required use, as a range that waits does. A crowded dispatch loop's rarely used
+    // values at its handlers' entries (tier1_cfg_dispatches), where loading each one on every dispatch edge for the few
+    // handlers that read it cost more than those reads' own loads. The coloring has no such state: a class with a resting
+    // interval takes the scan.
+    const uint8_t* resting;
     const uint8_t* rematerializable;
     // Both use columns may be absent (next use then conservatively means interval end). Otherwise each slice is
     // sorted, contains positions inside its interval, and may be empty. Duplicate positions are legal.
@@ -185,6 +191,8 @@ typedef struct Tier1AllocationVerdict Tier1AllocationVerdict;
 struct Tier1AllocationVerdict
 {
     const uint32_t* allowed_registers;
+    // The other problem's Tier1AllocationInput.resting (#3824), null for none.
+    const uint8_t* resting;
     uint32_t registers[BUSTER_TIER1_ALLOCATE_CLASSES];
     bool taken;
     bool constraint;
@@ -772,7 +780,9 @@ static inline __attribute__((always_inline)) bool tier1_allocate_scan_uses(const
             const bool memory = follow == BUSTER_TIER1_ALLOCATE_MEMORY_HINT && !use_event && !required;
             // Without hints (`last` null) there are no hint values to read, and no memory hint.
             const bool own = memory && columns.hint_values[interval] == columns.values[interval] && (named == UINT32_MAX || columns.values[named & ~BUSTER_TIER1_ALLOCATE_HINT_EXIT] == columns.values[interval]);
-            const bool waits = memory && (recomputed || (!settled && own));
+            // And a range the producer rests in its slot (`resting`, #3824) waits, whatever its hint.
+            const bool resting = columns.resting != 0 && columns.resting[interval] != 0 && !use_event && !required;
+            const bool waits = (memory && (recomputed || (!settled && own))) || resting;
             if ((idle && (!recomputed || open == 0 || rests)) || waits)
             {
             }
@@ -1265,6 +1275,19 @@ static inline __attribute__((always_inline)) Tier1AllocationError tier1_allocate
         {
             present |= 1u << columns.classes[i];
         }
+        // And the classes with a resting interval (#3824), which take the scan: this problem's, and the verdict's. Only a
+        // crowded dispatch loop's problem has any.
+        uint32_t resting = 0;
+        uint32_t verdict_resting = 0;
+        const uint8_t* verdict_rests = verdict != 0 ? verdict->resting : 0;
+        for (uint32_t i = 0; columns.resting != 0 && i < columns.count; i += 1)
+        {
+            resting |= columns.resting[i] != 0 ? 1u << columns.classes[i] : 0;
+        }
+        for (uint32_t i = 0; verdict_rests != 0 && i < columns.count; i += 1)
+        {
+            verdict_resting |= verdict_rests[i] != 0 ? 1u << columns.classes[i] : 0;
+        }
         // #2538: the other problem's verdict, over this assignment's events, before its own scans. A class the common path
         // would color under that problem (every interval free, its pressure within the registers) meets no constraint.
         // Otherwise the scan fails only where a required start or use finds every register its interval may take held by
@@ -1279,6 +1302,7 @@ static inline __attribute__((always_inline)) Tier1AllocationError tier1_allocate
             const bool whole = columns.use_required == 0 || columns.flags != 0;
             Tier1AllocationInput other = columns;
             other.allowed_registers = verdict->allowed_registers;
+            other.resting = verdict->resting;
             for (uint32_t c = 0; c < BUSTER_TIER1_ALLOCATE_CLASSES; c += 1)
             {
                 other.registers[c] = verdict->registers[c];
@@ -1288,7 +1312,7 @@ static inline __attribute__((always_inline)) Tier1AllocationError tier1_allocate
             for (uint32_t class = 0; class < BUSTER_TIER1_ALLOCATE_CLASSES; class += 1)
             {
                 const uint32_t registers = verdict->registers[class];
-                bool regular = color && ((columns.scan_classes >> class) & 1) == 0;
+                bool regular = color && (((columns.scan_classes | verdict_resting) >> class) & 1) == 0;
                 bool members = false;
                 uint32_t bound_end = 0;
                 for (uint32_t i = 0; ((present >> class) & 1) != 0 && i < columns.count; i += 1)
@@ -1361,7 +1385,7 @@ static inline __attribute__((always_inline)) Tier1AllocationError tier1_allocate
         }
         for (uint32_t class = 0; error == TIER1_ALLOCATION_OK && class < BUSTER_TIER1_ALLOCATE_CLASSES; class += 1)
         {
-            bool regular = color && ((columns.scan_classes >> class) & 1) == 0;
+            bool regular = color && (((columns.scan_classes | resting) >> class) & 1) == 0;
             uint32_t class_count = 0;
             uint32_t class_event_count = 0;
             int32_t live = 0;
