@@ -285,6 +285,30 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    x = (x < u, s.b);\n"
         "    return c + n + o + (x << 40);\n"
         "}\n",
+        // A rejected automatic pointer initializer keeps each complete operand. The replacement accepts
+        // the declared function, qualified, atomic, address-space and variably modified pointer types.
+        // A correct format and an incomplete comparison leave no additional warnings.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; };\n"
+        "typedef int (*Callback)(int);\n"
+        "int *call(int, int, int, int);\n"
+        "int f(struct S s, int x, unsigned u, int n)\n"
+        "{\n"
+        "    Callback p = printf(\"%d\", 1.5) + s.b;\n"
+        "    int *const q = (s.b, printf(\"%s\", 1));\n"
+        "    _Atomic(int *) a = (printf(\"%d\", 2.5), s.b);\n"
+        "    int (*v)[n] = ((x = x), s.b);\n"
+        "    int __attribute__((address_space(1))) *space = (s.b, printf(\"%d\", 3.5));\n"
+        "    int *multi = ((printf(\"%d\", 4.5), s.b), (printf(\"%s\", 2), s.c), (int *)0);\n"
+        "    int *arguments = call(printf(\"%d\", 6.5), s.b, printf(\"%s\", 3), s.c);\n"
+        "    int *statement = ({ x = x; s.b; });\n"
+        "    int *comparison = (x < u, s.b);\n"
+        "    int *correct_format = (printf(\"%d\", x), s.b);\n"
+        "    for (int *first = (printf(\"%d\", 5.5), s.b), *second = &x; first != second; ++first) {}\n"
+        "    (void)a; (void)v; (void)space; (void)arguments; (void)statement;\n"
+        "    return p != 0 || q != multi || comparison != correct_format;\n"
+        "}\n"
+        "int valid(int *p) { int *const q = p; return q != 0; }\n",
         // An array of unknown size whose initializer has an error (#1447) stays declared, of its incomplete type, as clang's
         // does: the view keeps it `extern` without its initializer (a static one's storage replaced), so the bodies that use
         // it keep their warnings, and a list's, whose size the first reading took from it, is no tentative definition.
