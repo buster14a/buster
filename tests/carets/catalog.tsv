@@ -64,6 +64,9 @@ fixits-columns-no-numbers	fixits-columns.c	-	-fsyntax-only -fno-diagnostics-show
 fixits-macros	fixits-macros.c	-	-fsyntax-only	caller spellings and complete macro boundaries are editable
 fixits-gnu-attribute-list	fixits-gnu-attribute-list.c	-	-std=gnu23 -fsyntax-only	GNU attribute list closers preserve insertions and macro notes
 fixits-gnu-attribute-list-object	fixits-gnu-attribute-list.c	-	-std=gnu17 -c -o /dev/null	GNU attribute list recovery also diagnoses later declarations in object mode
+fixits-clang-attribute-macro	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only	editable direct C23 declaration scopes, grouped names, and macro notes
+fixits-clang-attribute-macro-object	fixits-clang-attribute-macro.c	-	-std=gnu23 -c -o /dev/null	C23 declaration scope fix-its and later errors in object mode
+fixits-clang-attribute-macro-no-carets	fixits-clang-attribute-macro.c	-	-std=gnu23 -fsyntax-only -fno-caret-diagnostics	C23 declaration scope diagnostics without caret rendering
 fixits-initializers	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	initializer suggestions follow type and declaration-visible macros
 fixits-initializers-eager	fixits-initializers.c	-	-std=gnu17 -fsyntax-only -Wuninitialized -H	eager history preserves the same initializer macro visibility
 fixits-initializers-header	fixits-initializers-header.c	-	-std=gnu17 -fsyntax-only -Wuninitialized	included macro definitions choose pointer and Boolean initializers
