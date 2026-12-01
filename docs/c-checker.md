@@ -12113,8 +12113,8 @@ arguments against the function. The checker now gives these as clang does.
       same, keeps the generic error (`malloc(y + 1)`) or none (`malloc(y)`);
     - a tag, a brace, `_Generic` or `_Atomic`:
       `mode(sizeof(struct S *) + y)`;
-    - a call's or a function declarator's parentheses, or other grouping
-      parentheses of an abstract declarator: `mode(sizeof(int (*const)[y]))`;
+    - a call's or a function declarator's parentheses, or nested
+      grouping in an abstract declarator;
     - a declarator's name or a label's address: `mode(&&lab + y)`;
     - a builtin's or a library function's name that no declaration hides,
       which clang refuses uncalled or declares with its own diagnostic:

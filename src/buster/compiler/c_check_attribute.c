@@ -1322,6 +1322,19 @@ static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t t
     return pp == NULL || source >= pp->output.count || pp->output.locations == NULL || pp->output.locations[source] == 0;
 }
 
+// An abstract declarator can parenthesize a pointer and its qualifiers without introducing parameters.
+static uint32_t check_input_attribute_pointer_group(const Parser* parser, uint32_t open, uint32_t end)
+{
+    const uint8_t* kinds = parser->tokens.kinds;
+    const uint32_t close = parser->tree.parents[open];
+    bool valid = close > open + 1 && close < end && kinds[open + 1] == PARSE_KIND_STAR;
+    for (uint32_t token = open + 2; valid && token < close; token += 1)
+    {
+        valid = kinds[token] == PARSE_KIND_STAR || kinds[token] == PARSE_KIND_QUALIFIER;
+    }
+    return valid ? close : BUSTER_CHECK_NONE;
+}
+
 // Report the names that name nothing in an attribute's argument from `first` to `end` that clang's parser reads as an
 // expression and the checker no other way (#1447): an identifier argument that starts with no identifier (mode's, format's
 // kind, cpu_specific's) and cleanup's function. clang's parser's "use of undeclared identifier" at it drops the attribute.
@@ -1336,7 +1349,7 @@ static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t t
 // name clang's typo correction may correct (check_input_attribute_correctable); a C23 attribute's `[[` (whose names aren't
 // uses) and `__auto_type` (clang's "expected expression" in a type name); and a name whose place may not be clang's
 // (check_input_attribute_misplaced). A name after a sizeof or a cast's type is its operand's, and an abstract
-// declarator's grouping parentheses that hold `*`s alone (`int (*)[y]`) hold no parameters. A later argument is
+// declarator's grouping parentheses around a pointer (`int (*const)[y]`) hold no parameters. A later argument is
 // not read when this scan cannot establish the earlier argument's result.
 static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute,
                                              uint32_t first, uint32_t end)
@@ -1376,15 +1389,9 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
         }
         const bool cast = opener != BUSTER_CHECK_NONE && check_input_attribute_type_start(reader, opener + 1) &&
                           (opener == first || (parser->tokens.kinds[opener - 1] != PARSE_KIND_SIZEOF && parser->tokens.kinds[opener - 1] != PARSE_KIND_TYPEOF));
-        // A `(` after a type's keyword or a qualifier that holds `*`s alone groups an abstract declarator's pointer
-        // (`int (*)[y]`), no function declarator's parameters.
-        uint32_t past = token + 1;
-        while (kind == PARSE_KIND_L_PAREN && past < end && parser->tokens.kinds[past] == PARSE_KIND_STAR)
-        {
-            past += 1;
-        }
-        const bool grouping = (previous == PARSE_KIND_TYPE || previous == PARSE_KIND_QUALIFIER) && past > token + 1 && past < end &&
-                              parser->tokens.kinds[past] == PARSE_KIND_R_PAREN;
+        const bool grouping = kind == PARSE_KIND_L_PAREN && token > first && check_input_attribute_pointer_group(parser, token, end) != BUSTER_CHECK_NONE &&
+                              (previous == PARSE_KIND_TYPE || previous == PARSE_KIND_QUALIFIER ||
+                               (previous == PARSE_KIND_IDENTIFIER && check_input_attribute_type_start(reader, token - 1)));
         const bool called = kind == PARSE_KIND_L_PAREN && !grouping &&
                             (previous == PARSE_KIND_IDENTIFIER || previous == PARSE_KIND_TYPE || previous == PARSE_KIND_QUALIFIER || previous == PARSE_KIND_NUMBER ||
                              previous == PARSE_KIND_CHARACTER || previous == PARSE_KIND_STRING || previous == PARSE_KIND_R_SQUARE ||
@@ -1437,7 +1444,7 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
             check_input_attribute_argument_error(reader, attributes, attribute, token, CHECK_ARGUMENT_EXPECTED_EXPRESSION, 0);
             reported |= reader->output->report_count > before;
         }
-        unsure = !followed || called || standard || auto_type || (identifier && !member && (declarator || label || builtin || next == PARSE_KIND_L_PAREN));
+        unsure = !followed || called || standard || auto_type || (identifier && !member && (declarator || label || builtin || (!typedef_name && next == PARSE_KIND_L_PAREN)));
         const bool use = identifier && !member && !predeclared && !unsure;
         const bool field = use && handle == 0 && reader->member_seen != NULL && reader->member_seen[name] != 0 &&
                            check_input_attribute_record_scope(reader, token);
@@ -1469,6 +1476,22 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
     return reported;
 }
 
+// Check a flat abstract array bound before interpreting its names. The C23 attribute's token limit bounds the walk.
+static bool check_input_attribute_array_bound_shape(const uint8_t* kinds, uint32_t first, uint32_t end)
+{
+    bool valid = true;
+    bool operand = true;
+    for (uint32_t token = first; valid && token < end; token += 1)
+    {
+        const uint8_t kind = kinds[token];
+        const bool value = kind == PARSE_KIND_IDENTIFIER || kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_CHARACTER;
+        const bool unary = kind == PARSE_KIND_PLUS || kind == PARSE_KIND_MINUS || kind == PARSE_KIND_EXCLAIM || kind == PARSE_KIND_TILDE;
+        valid = operand ? value || unary : check_input_binary(kind) != CHECK_OP_COUNT;
+        operand = !operand || !value;
+    }
+    return first == end || (valid && !operand);
+}
+
 // Standard attribute arguments arrive as balanced tokens. Only use the name lookup's result where the tokens also
 // establish an expression. Groups already have matched delimiters; spot simple casts and type queries by their type's
 // start and specifiers. Leave richer type names and expression syntax to the existing attribute reader.
@@ -1487,13 +1510,32 @@ static bool check_input_attribute_expression_shape(CheckInputReader* reader, uin
             const uint32_t close = parser->tree.parents[token];
             valid = close > token + 1 && close < end;
             bool named = false;
+            bool grouped = false;
+            bool array = false;
             for (uint32_t type = token + 1; valid && type < close; type += 1)
             {
                 const uint8_t part = kinds[type];
                 const bool name = part == PARSE_KIND_TYPE ||
                                   (part == PARSE_KIND_IDENTIFIER && check_input_attribute_type_start(reader, type));
-                valid = part == PARSE_KIND_QUALIFIER || (part == PARSE_KIND_STAR && named) || (name && !named);
-                named |= name;
+                if (part == PARSE_KIND_L_PAREN && named && !grouped && !array)
+                {
+                    const uint32_t past = check_input_attribute_pointer_group(parser, type, close);
+                    valid = past != BUSTER_CHECK_NONE;
+                    grouped = valid;
+                    type = valid ? past : type;
+                }
+                else if (part == PARSE_KIND_L_SQUARE && named)
+                {
+                    const uint32_t past = parser->tree.parents[type];
+                    valid = past > type && past < close && check_input_attribute_array_bound_shape(kinds, type + 1, past);
+                    array = valid;
+                    type = valid ? past : type;
+                }
+                else
+                {
+                    valid = !grouped && !array && (part == PARSE_KIND_QUALIFIER || (part == PARSE_KIND_STAR && named) || (name && !named));
+                    named |= name;
+                }
             }
             valid &= named;
             operand = token == first || kinds[token - 1] != PARSE_KIND_SIZEOF;
