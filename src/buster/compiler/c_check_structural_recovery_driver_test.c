@@ -309,6 +309,40 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    return p != 0 || q != multi || comparison != correct_format;\n"
         "}\n"
         "int valid(int *p) { int *const q = p; return q != 0; }\n",
+        // A bodyless unit retains recovery diagnostics for file-scope scalar initializers. An extern warning
+        // follows expression construction. An unresolved name suppresses it.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "static int scalar = (printf(\"%d\", 1.5), s.b);\n"
+        "extern int *external = (printf(\"%s\", 1), s.b);\n"
+        "static _Thread_local int *const local = (s.b, printf(\"%d\", 2.5));\n"
+        "extern int alias_error __attribute__((alias(\"s\"))) = (printf(\"%d\", 4.5), s.b);\n"
+        "extern int unresolved[] = { missing };\n"
+        "extern int valid = (1, 2);\n",
+        // The extra operand reading coexists with the original reading's recovery of later string literals.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "static int scalar = (printf(\"%d\", 1.5), s.b);\n"
+        "const char *str = \"\\x123\";\n"
+        "__attribute__((deprecated(\"\\e\"))) int y;\n"
+        "_Static_assert(1, \"\\q\");\n",
+        // At block scope the independent construction warnings survive. The incomplete comparison and the
+        // valid formats stay quiet, and the replacement is never planned as a static initializer.
+        // The file-scope control warns before its constant-initialization error.
+        "int printf(const char *, ...);\n"
+        "extern int nonconstant = (printf(\"%d\", 3.5), 1);\n"
+        "struct S { int a; };\n"
+        "int f(struct S s, int x, unsigned u)\n"
+        "{\n"
+        "    static int p = (printf(\"%d\", 1.5), s.b);\n"
+        "    static const int q = (s.b, printf(\"%s\", 1));\n"
+        "    static int *r = ((x = x), s.b);\n"
+        "    static _Thread_local int *const t = (printf(\"%d\", 2.5), s.b);\n"
+        "    static int comparison = (x < u, s.b);\n"
+        "    static _Thread_local int good_format = (printf(\"%d\", x), s.b);\n"
+        "    static int valid = 3;\n"
+        "    return p + q + comparison + good_format + valid + (r == t);\n"
+        "}\n",
         // An array of unknown size whose initializer has an error (#1447) stays declared, of its incomplete type, as clang's
         // does: the view keeps it `extern` without its initializer (a static one's storage replaced), so the bodies that use
         // it keep their warnings, and a list's, whose size the first reading took from it, is no tentative definition.
