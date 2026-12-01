@@ -2197,7 +2197,7 @@ struct CheckInputReader
     // The attributes being read are a tag declaration's (#147): the type attributes clang silently ignores on one (regparm,
     // ext_vector_type: ProcessDeclAttribute leaves GNU type attributes to a declarator's type) are read without their
     // arguments' values.
-    bool tag_attributes;
+    uint8_t tag_attribute_kind;
     // The attributes being read are a C23 list after a bare tag declaration's name (#1447, check_input_tag_attributes), which
     // clang's parser refuses and its Sema still applies to the tag, as the tag's own list.
     bool tag_name_list;
@@ -6104,7 +6104,7 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
         // The attributes before the name are the tag's; those after it aren't (check_input_tag_identity, #147).
         uint32_t cursor = token + 1;
         CheckInputAttributes* attributes = 0;
-        reader->tag_attributes = true;
+        reader->tag_attribute_kind = reader->parser->tokens.kinds[token] == PARSE_KIND_ENUM ? BUSTER_TYPE_KIND_ENUM : BUSTER_TYPE_KIND_STRUCT;
         bool valid = check_input_read_attributes(reader, &cursor, end, &attributes);
         // C23 lists between a struct's or a union's name and its body (#2268): clang's parser's "an attribute list cannot
         // appear here" at the first, after which it reads them on as the tag's own (CheckMisplacedCXX11Attribute), with the
@@ -6128,7 +6128,7 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
             reader->tag_name_list = false;
             memset(reader->ignored + list, 1, list_end - list);
         }
-        reader->tag_attributes = false;
+        reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
         // Before the identity, which completes an enum with a fixed underlying type and its alignment attribute.
         check_input_set_attributes_at(reader->output, token, valid ? attributes : 0);
         reader->tag_name_list_end = 0;
@@ -6139,10 +6139,10 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
             const uint32_t before = reader->output->report_count;
             uint32_t list = reader->tag_name_list_first;
             CheckInputAttributes* listed = 0;
-            reader->tag_attributes = true;
+            reader->tag_attribute_kind = type_kind(reader->types, type);
             reader->tag_name_list = true;
             const bool read = check_input_read_attributes(reader, &list, reader->tag_name_list_end, &listed);
-            reader->tag_attributes = false;
+            reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
             reader->tag_name_list = false;
             reader->tag_name_list_end = 0;
             if (read && listed != 0)
@@ -8082,7 +8082,8 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
                                attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES ||
                                attribute->kind == CHECK_ATTRIBUTE_ALIGNAS ||
                                ((reader->statement_attributes || rejected_declaration) && attribute->kind == CHECK_ATTRIBUTE_ALIGNED);
-        const bool tag_type = reader->tag_attributes && (attribute->kind == CHECK_ATTRIBUTE_REGPARM || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE);
+        const bool tag_type = reader->tag_attribute_kind != BUSTER_TYPE_KIND_NONE &&
+                              (attribute->kind == CHECK_ATTRIBUTE_REGPARM || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE);
         attribute->ignored |= tag_type;
         if (attribute->deferred != NULL)
         {
@@ -11260,9 +11261,9 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
         if (i == frame->close)
         {
             uint32_t after = i + 1;
-            reader->tag_attributes = true;
+            reader->tag_attribute_kind = kind;
             valid = check_input_read_attributes(reader, &after, end, &frame->attributes);
-            reader->tag_attributes = false;
+            reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
             // The tag's subjects as clang's attributes name them (#147).
             const uint32_t subjects = kind == BUSTER_TYPE_KIND_ENUM ? BUSTER_CHECK_SUBJECT_ENUM : kind == BUSTER_TYPE_KIND_UNION ? BUSTER_CHECK_SUBJECT_UNION : BUSTER_CHECK_SUBJECT_STRUCT;
             valid = valid && check_input_tag_names(reader, frame->attributes) &&

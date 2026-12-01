@@ -1039,7 +1039,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "specifier_pending", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_placeholder", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "specifier_free_standing", CHECK_ATTESTED_FIELD_TRANSIENT },
-    { "tag_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "tag_attribute_kind", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_name_list", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_name_list_first", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "tag_name_list_end", CHECK_ATTESTED_FIELD_TRANSIENT },
