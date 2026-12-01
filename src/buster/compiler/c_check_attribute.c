@@ -10175,9 +10175,9 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
     return check_input_attribute_subjects_ordered(reader, attributes, declaration, type, begin, name, NULL);
 }
 
-// These checks run after Clang processes the declaration's attribute lists. Locate them at the attribute and publish
-// them after the ordinary handlers at the same declarator boundary. The multiversioning checks keep their own order.
-static void check_input_attribute_after_handlers(CheckInputReader* reader, const CheckInputAttributes* attributes,
+// These checks run after Clang processes the declaration's attribute lists. Recover their errors at the attribute and
+// publish them after the ordinary handlers at the same declarator boundary. The multiversioning checks keep their order.
+static bool check_input_attribute_after_handlers(CheckInputReader* reader, const CheckInputAttributes* attributes,
                                                 const CheckInputAttribute* attribute, CheckInputMessage message, uint32_t name, uint32_t completion)
 {
     const uint32_t reports = reader->output->report_count;
@@ -10185,11 +10185,12 @@ static void check_input_attribute_after_handlers(CheckInputReader* reader, const
     if (reader->output->report_count != reports)
     {
         CheckInputReport* report = reader->output->reports + reports;
+        report->repeated = true;
         if (check_input_attribute_multiversion_present(attributes))
         {
             report->sort = name + 1;
         }
-        else if (completion != 0)
+        if (completion != 0)
         {
             report->completion = completion;
             // Clang checks weakref during the attribute merge and no_builtin after it.
@@ -10197,6 +10198,7 @@ static void check_input_attribute_after_handlers(CheckInputReader* reader, const
             report->suborder = phase * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
         }
     }
+    return check_input_recover_reports(reader, reports);
 }
 
 // One pass over a declaration's attributes, for those whose place on a definition matters. clang's no_builtin is
@@ -10291,15 +10293,27 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
     {
         // Clang combines the lists on this declaration, keeping the last attribute's location. The error leaves
         // the function's type and other attributes in place.
-        const uint32_t before = reader->output->report_count;
-        check_input_attribute_after_handlers(reader, attributes, declaration_no_builtin, CHECK_INPUT_NO_BUILTIN_DEFINITION, subject.name, completion);
-        if (reader->output->report_count == before + 1)
-        {
-            reader->output->reports[before].repeated = true;
-        }
-        valid &= check_input_recover_reports(reader, before);
+        valid &= check_input_attribute_after_handlers(reader, attributes, declaration_no_builtin, CHECK_INPUT_NO_BUILTIN_DEFINITION, subject.name, completion);
     }
     return valid;
+}
+
+// Clang drops both attributes from an external weakref. Keep the shared list available to other declarators.
+static CheckInputAttributes* check_input_attribute_drop_weakref(CheckInputReader* reader, CheckInputAttributes* attributes, bool shared)
+{
+    if (shared)
+    {
+        CheckInputAttributes* copy = BUSTER_ARENA_PUSH_ARRAY(reader->arena, CheckInputAttributes, 1);
+        const bool copied = copy != NULL && check_input_attribute_copy(reader, attributes, copy);
+        reader->output->resource |= !copied;
+        attributes = copied ? copy : NULL;
+    }
+    for (uint32_t i = 0; attributes != NULL && i < attributes->count; i += 1)
+    {
+        CheckInputAttribute* attribute = attributes->records + i;
+        attribute->ignored |= attribute->kind == CHECK_ATTRIBUTE_WEAKREF || attribute->kind == CHECK_ATTRIBUTE_ALIAS;
+    }
+    return attributes;
 }
 
 // An alias, ifunc or weakref declaration defines its entity even though it has no body or initializer (clang's
