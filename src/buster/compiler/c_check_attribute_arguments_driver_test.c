@@ -1681,6 +1681,13 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int x; int v __attribute__((mode(sizeof x++))); int q = missing;\n",
         "int v [[gnu::mode(sizeof y + z)]]; int q = missing;\n",
         "int v __attribute__((mode((__auto_type)y))); int q = missing;\n",
+        "int v __attribute__((mode((int [[gnu::aligned(4)]])y))); int q = missing;\n",
+        "int v __attribute__((mode((int [[gnu::aligned(4)]] [[deprecated]])y)));\n",
+        "int y; int v __attribute__((mode((int [[gnu::aligned(4), deprecated]])y)));\n",
+        "typedef int T; int v __attribute__((mode((T [[gnu::mode(QI)]])y)));\n",
+        "int v __attribute__((mode((int [[]])y)));\n",
+        "[[gnu::mode((int [[gnu::aligned(4)]])y)]] int v;\n",
+        "int v __attribute__((mode(sizeof(int [[gnu::aligned(4)]]))));\n",
         "int v [[gnu::mode((__auto_type)y)]]; int q = missing;\n",
         "int v = sizeof(int __attribute__((mode(sizeof y)))); int q = missing;\n",
         "int y; int v = sizeof(int __attribute__((mode(sizeof y))));\n",
@@ -1902,7 +1909,6 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         { "void c(int *); void g(void) { int v __attribute__((mode(a.b), cleanup((int)y))); }\n",
           "1:52: error: 'mode' attribute requires an identifier\n1:63: error: invalid or unsupported declaration\n" },
         { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
-        { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
     };
     for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
     {

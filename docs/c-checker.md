@@ -12129,10 +12129,17 @@ arguments against the function. The checker now gives these as clang does.
       identifier but is more, whose "expected ')'" skips clang's list:
       `mode(a + 1), mode((int)y)`;
     - a C23 attribute whose balanced tokens don't prove the operand and
-      operator shape checked here, for example `[[gnu::mode(-1 y)]]` or
-      an array type with a grouped pointer `[[gnu::mode(sizeof(int (*)[y]))]]`;
-    - a C23 attribute's `[[`, whose names aren't uses and whose own errors
-      clang may give first, as in `mode((int [[gnu::aligned(4)]])y)`.
+      operator shape checked here, for example `[[gnu::mode(-1 y)]]`.
+      A grouped pointer followed by flat array bounds can prove a type
+      name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
+    - a nested C23 list that needs its own full type-attribute or argument
+      evaluation, such as `mode((int [[gnu::address_space(1)]])y)`;
+    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
+      Clang numbers its scratch space's lines from its earlier spellings.
+
+    Supported declaration-attribute lists within an operand's type specifiers
+    use the usual type-placement diagnostic before parsing the outer operand.
+    A C23 list's extension warning precedes those type-placement diagnostics.
 
     Pasted operands retain the expansion notes and virtual scratch line.
     The name's diagnostic uses its lexed start. An adjacent line splice
