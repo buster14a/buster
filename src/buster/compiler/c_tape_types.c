@@ -255,45 +255,60 @@ static inline uint32_t tape_cc_pointee(const TapeCC* cc, uint32_t type)
 }
 
 // Whether two types are compatible, as far as the path tells types apart: the same handle, or arrays and functions
-// (whose records aren't shared) of the same shape. A qualifier on the base type counts.
+// (whose records aren't shared) of the same shape, a function's parameters and result compared the same way (a
+// parameter's own qualifier doesn't count, #3820). A qualifier on the base type counts. The pairs still to compare wait
+// on a stack of their own; a type deeper than it holds is called incompatible.
+#define BUSTER_TAPE_COMPATIBLE_PAIRS 32u
+
 static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
 {
-    bool same = a == b;
-    bool comparing = !same;
-    uint32_t x = a;
-    uint32_t y = b;
-    uint32_t steps = 0;
-    while (comparing && steps < 8u)
+    uint32_t xs[BUSTER_TAPE_COMPATIBLE_PAIRS];
+    uint32_t ys[BUSTER_TAPE_COMPATIBLE_PAIRS];
+    xs[0] = a;
+    ys[0] = b;
+    uint32_t pending = 1;
+    bool same = true;
+    while (same && pending != 0)
     {
-        steps += 1;
-        comparing = false;
-        if (x == y)
+        pending -= 1;
+        const uint32_t x = xs[pending];
+        const uint32_t y = ys[pending];
+        if (x != y)
         {
-            same = true;
-        }
-        else if ((x & 15u) == (y & 15u))
-        {
-            const TapeType* const tx = cc->types + (x >> BUSTER_TAPE_TYPE_SHIFT);
-            const TapeType* const ty = cc->types + (y >> BUSTER_TAPE_TYPE_SHIFT);
-            if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY && (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
+            same = false;
+            if ((x & 15u) == (y & 15u))
             {
-                x = tx->inner;
-                y = ty->inner;
-                comparing = true;
-            }
-            else if (tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION && tx->count == ty->count &&
-                     ((tx->flags ^ ty->flags) & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0)
-            {
-                bool params = true;
-                for (uint32_t i = 0; i < tx->count && params; i += 1)
+                const TapeType* const tx = cc->types + (x >> BUSTER_TAPE_TYPE_SHIFT);
+                const TapeType* const ty = cc->types + (y >> BUSTER_TAPE_TYPE_SHIFT);
+                if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY && (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
                 {
-                    params = cc->params[tx->first + i] == cc->params[ty->first + i];
+                    xs[pending] = tx->inner;
+                    ys[pending] = ty->inner;
+                    pending += 1;
+                    same = true;
                 }
-                if (params)
+                else if (tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION && tx->count == ty->count &&
+                         ((tx->flags ^ ty->flags) & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0 &&
+                         pending + 1u + tx->count <= BUSTER_TAPE_COMPATIBLE_PAIRS)
                 {
-                    x = tx->inner;
-                    y = ty->inner;
-                    comparing = true;
+                    // (Most parameters are the same handle: only the others wait on the stack.)
+                    xs[pending] = tx->inner;
+                    ys[pending] = ty->inner;
+                    pending += tx->inner != ty->inner;
+                    for (uint32_t i = 0; i < tx->count; i += 1)
+                    {
+                        const uint32_t px = cc->params[tx->first + i];
+                        const uint32_t py = cc->params[ty->first + i];
+                        if (px != py)
+                        {
+                            // (A parameter's own const, a value's at depth 0, isn't its type's for the function's.)
+                            const uint32_t own = (px & BUSTER_TAPE_TYPE_DEPTH) == 0 && (py & BUSTER_TAPE_TYPE_DEPTH) == 0 ? BUSTER_TAPE_TYPE_CONST : 0u;
+                            xs[pending] = px & ~own;
+                            ys[pending] = py & ~own;
+                            pending += 1;
+                        }
+                    }
+                    same = true;
                 }
             }
         }
