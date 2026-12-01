@@ -8036,13 +8036,19 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
         const bool expressions = attribute->parse_arguments || attribute->schema == CHECK_ATTRIBUTE_INTEGER ||
                                  attribute->schema == CHECK_ATTRIBUTE_INTEGER_LIST || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS ||
                                  attribute->schema == CHECK_ATTRIBUTE_EXPRESSION_LIST;
+        const bool scalar_argument = attribute->standard && attribute->schema == CHECK_ATTRIBUTE_INTEGER && !attribute->parse_arguments;
+        CheckValue scalar;
+        if (scalar_argument)
+        {
+            scalar = (CheckValue){ 0 };
+        }
         if (expressions && attribute->kind != CHECK_ATTRIBUTE_ALIGNAS)
         {
             const uint32_t reported = reader->output->report_count;
             const CheckInputAttributeError error_before = parsed.error;
             const uint32_t error_first_before = parsed.error_first;
             const uint32_t error_end_before = parsed.error_end;
-            valid = check_input_attribute_expressions(reader, &parsed, attribute);
+            valid = check_input_attribute_expressions(reader, &parsed, attribute, scalar_argument ? &scalar : NULL);
             // An argument's name that names nothing (#2251): clang's parser drops the attribute after its "use of undeclared
             // identifier" and the declaration goes on, with the list's other attributes.
             bool undeclared = !valid && !reader->output->resource && reader->output->report_count > reported;
@@ -8128,7 +8134,13 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             int64_t value = 0;
             const bool type_argument = attribute->kind == CHECK_ATTRIBUTE_ALIGNAS &&
                                        check_constant_type_start(reader->parser, attribute->argument_first);
-            bool evaluated = !type_argument && check_input_constant_ice(reader, attribute->argument_first, attribute->argument_end, &value);
+            // The raw C23 reader already formed nested types on the expression's first pass. Consume that value so
+            // a second reading cannot repeat their diagnostics and binding events.
+            const bool retained = scalar_argument && scalar.type != 0;
+            CheckValue folded = retained ? scalar : (CheckValue){ 0 };
+            bool evaluated = !type_argument && (retained ?
+                             check_input_constant_ice_value(reader, attribute->argument_first, attribute->argument_end, &folded, &value) :
+                             check_input_constant_ice(reader, attribute->argument_first, attribute->argument_end, &value));
             if (type_argument)
             {
                 const TypeId type = check_input_constant_type(reader, attribute->argument_first, attribute->argument_end);
@@ -8137,9 +8149,9 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             }
             // vector_size's size of a value but no integer constant stays unresolved: its element type is checked first,
             // then its size, with clang's error (check_input_vector_size, #147).
-            CheckValue probe = { 0 };
+            CheckValue probe = retained ? scalar : (CheckValue){ 0 };
             const bool unresolved = !evaluated && !type_argument && (attribute->kind == CHECK_ATTRIBUTE_VECTOR_SIZE || attribute->kind == CHECK_ATTRIBUTE_ADDRESS_SPACE) &&
-                                    check_input_evaluate(reader, attribute->argument_first, attribute->argument_end, &probe) &&
+                                    (retained || check_input_evaluate(reader, attribute->argument_first, attribute->argument_end, &probe)) &&
                                     check_input_const_rvalue(reader, attribute->argument_end, &probe);
             valid = unresolved || (evaluated && check_input_attribute_value(reader, &parsed, i, value));
             if (!evaluated && !unresolved && !type_argument)

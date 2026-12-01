@@ -9666,6 +9666,10 @@ expression length, locates the root in constant work. The root's size and last
 token validate the requested slice. Both source selections and declaration-time
 constant evaluation use this lookup, with no additional syntax-tree column.
 Raw attribute expressions retain their separate explicit-stack representation.
+Within their marked type ranges, C23 lists after builtin or typedef specifiers
+use type placement in the common attribute reader. A standard single-integer
+attribute reuses its checked expression value for constant validation, so nested
+type diagnostics and binding events occur once.
 
 `c_check_warning_input.c` applies clearing and suppression immediately in their
 original order. Its interval index has a two-byte summary per node and one leaf

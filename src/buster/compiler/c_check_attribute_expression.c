@@ -501,7 +501,7 @@ static bool check_input_attribute_expression(CheckInputReader* reader, CheckInpu
     return valid;
 }
 
-static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute)
+static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute, CheckValue* scalar)
 {
     const Parser* parser = reader->parser;
     const uint8_t schema = attribute->parse_arguments ? attribute->parsed_schema : (uint8_t)attribute->schema;
@@ -525,6 +525,10 @@ static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInp
         {
             CheckValue value = { 0 };
             valid = check_input_attribute_expression(reader, attributes, attribute, first, end, false, &value, &call_failure);
+            if (valid && scalar != NULL && index == 0 && end == attribute->argument_end)
+            {
+                *scalar = value;
+            }
             if (valid && attribute->kind == CHECK_ATTRIBUTE_MALLOC)
             {
                 if (index == 0 && first + 1 == end && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER)

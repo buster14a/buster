@@ -5890,7 +5890,8 @@ static uint32_t check_input_skip_attributes(const Parser* parser, uint32_t token
 
 // A successful no-op leaves cursor unchanged. Failure retains the first exact diagnostic range and never consumes
 // a non-attribute token. The caller can report the specific message alongside its ordinary declaration failure.
-static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes)
+static bool check_input_attributes_in_place(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes,
+                                             bool type_specifiers)
 {
     const Parser* parser = reader->parser;
     const uint32_t warning_begin = reader->warning_events.count;
@@ -5909,7 +5910,8 @@ static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, u
         const uint32_t name = parser->tokens.names[i];
         const bool standard = kind == PARSE_KIND_L_SQUARE;
         // (A list after a bare tag declaration's name is the tag's, its declaration's: CheckInputReader.tag_name_list.)
-        uint32_t place = standard && !reader->tag_name_list ? check_input_standard_place(parser, i) : BUSTER_CHECK_PLACE_DECLARATION;
+        uint32_t place = standard && type_specifiers ? BUSTER_CHECK_PLACE_SPECIFIERS :
+                         standard && !reader->tag_name_list ? check_input_standard_place(parser, i) : BUSTER_CHECK_PLACE_DECLARATION;
         uint32_t type_completion = 0;
         // In a block declaration, a C23 list after GNU's belongs to the type. An explicit type after it instead makes
         // the list prohibited: the parser retained that diagnostic, but its arguments are still read before it.
@@ -6083,6 +6085,11 @@ static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, u
     }
     *cursor = i;
     return valid;
+}
+
+static bool check_input_attributes(CheckInputReader* reader, uint32_t* cursor, uint32_t end, CheckInputAttributes* attributes)
+{
+    return check_input_attributes_in_place(reader, cursor, end, attributes, false);
 }
 
 // A mode's name without a keyword's underscores, and the count of its vector prefix (V, a power of two that fits in 64 bits,
