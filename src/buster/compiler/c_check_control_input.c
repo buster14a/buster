@@ -3957,6 +3957,7 @@ static bool check_input_fallthrough_stops(CheckInputReader* reader, uint32_t fir
 #define BUSTER_CHECK_FALLTHROUGH_ENTERED 1u
 #define BUSTER_CHECK_FALLTHROUGH_INDIRECT 2u
 #define BUSTER_CHECK_FALLTHROUGH_DEFAULTED 4u
+#define BUSTER_CHECK_FALLTHROUGH_HOLDS_CASE 8u
 
 // The switch a case or default label (`label`, its colon) belongs to: the nearest around it, by its condition's `)`, or
 // BUSTER_CHECK_NONE. A walk up the label's ancestors.
@@ -4303,6 +4304,89 @@ static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t it
 // case label, or one that starts an if's or a loop's body, a targeted label's statement or the function's, may run.
 static bool check_input_fallthrough_targeted(const CheckInputReader* reader, uint32_t label);
 
+// The switch or loop a break statement (`statement`, its `;`) leaves, by its node (a switch's, a while's or a for's head,
+// or a do's statement), or BUSTER_CHECK_NONE.
+static uint32_t check_input_fallthrough_broken(const CheckInputReader* reader, uint32_t statement)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    uint32_t broken = BUSTER_CHECK_NONE;
+    for (uint32_t at = statement < count ? parser->tree.parents[statement] : count; broken == BUSTER_CHECK_NONE && at < count; at = parser->tree.parents[at])
+    {
+        const uint8_t role = parser->tree.roles[at];
+        const uint32_t keyword = role == PARSE_ROLE_CLOSE_CONDITION || role == PARSE_ROLE_CLOSE_FOR ? check_input_statement_keyword(reader, at) : count;
+        const uint8_t kind = keyword < count ? parser->tokens.kinds[keyword] : 0;
+        const bool loop_or_switch = kind == PARSE_KIND_SWITCH || kind == PARSE_KIND_WHILE || kind == PARSE_KIND_FOR;
+        const bool doing = parser->tokens.kinds[at] == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, at)] == PARSE_KIND_DO;
+        broken = loop_or_switch || doing ? at : BUSTER_CHECK_NONE;
+    }
+    return broken;
+}
+
+// Whether control that enters case or default label `label` reaches the end of statement `item`, which holds it, as
+// clang's CFG takes every case label for a root (FallthroughMapper::fillReachableBlocks, #1844): its statement through
+// its labels, then the statements after it in each block around it, out of an if's branches and a switch's body, out of
+// a loop that can end (check_input_fallthrough_leaves), and past the switch or loop a break statement leaves; where any
+// of those statements never completes otherwise, it doesn't.
+static bool check_input_fallthrough_reaches(CheckInputReader* reader, uint32_t label, uint32_t item)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    uint32_t inner = label;
+    while (inner < count && (parser->tree.roles[inner] == PARSE_ROLE_LABEL || parser->tree.roles[inner] == PARSE_ROLE_CLOSE_CASE))
+    {
+        inner = check_input_fallthrough_labeled(reader, inner);
+    }
+    const bool breaking = inner < count && parser->tokens.kinds[inner] == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, inner)] == PARSE_KIND_BREAK;
+    uint32_t at = breaking ? check_input_fallthrough_broken(reader, inner) : label;
+    bool open = breaking ? at < count : inner < count && !check_input_fallthrough_leaves(reader, label);
+    for (uint32_t steps = 0; open && at != item && at < count && steps < count; steps += 1)
+    {
+        const uint32_t parent = parser->tree.parents[at];
+        const uint8_t role = parent < count ? parser->tree.roles[parent] : PARSE_ROLE_NONE;
+        const uint32_t keyword = role == PARSE_ROLE_CLOSE_CONDITION || role == PARSE_ROLE_CLOSE_FOR ? check_input_statement_keyword(reader, parent) : count;
+        const uint8_t kind = keyword < count ? parser->tokens.kinds[keyword] : 0;
+        uint32_t next = parent;
+        if (role == PARSE_ROLE_CLOSE_BLOCK)
+        {
+            // The block's statements after this one: a break statement leaves its switch or loop, another that never
+            // completes stops the walk.
+            for (uint32_t child = reader->next_child[at]; open && next == parent && child != BUSTER_CHECK_NONE; child = reader->next_child[child])
+            {
+                const bool brake = parser->tokens.kinds[child] == PARSE_KIND_SEMI && parser->tokens.kinds[check_input_fallthrough_first(reader, child)] == PARSE_KIND_BREAK;
+                next = brake ? check_input_fallthrough_broken(reader, child) : next;
+                open = brake ? next < count : !(parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && check_input_fallthrough_leaves(reader, child));
+            }
+        }
+        else if (kind == PARSE_KIND_WHILE || kind == PARSE_KIND_FOR)
+        {
+            open = !check_input_fallthrough_leaves(reader, parent);
+        }
+        // The item itself is the walk's end, however it ends: its own end, which an inner break or the label reached.
+        open = open && parent < count;
+        at = next;
+    }
+    return open && at == item;
+}
+
+// Whether statement `item`, which comes after one that never completes, lets control in again past its end, by a case
+// or default label it holds (CheckInputReader.fallthrough_targets' HOLDS_CASE, check_input_fallthrough_reaches, #1844):
+// `die(); { case 5: x++; }`, `die(); switch (c) { default: break; }`. Its labels are read only where it holds one.
+static bool check_input_fallthrough_reentered(CheckInputReader* reader, uint32_t item)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    const bool holds = reader->fallthrough_targets != NULL && item < count && (reader->fallthrough_targets[item] & BUSTER_CHECK_FALLTHROUGH_HOLDS_CASE) != 0;
+    bool reentered = false;
+    // Its subtree's tokens, from its first to its last (a control statement's body comes after its head's token).
+    const uint32_t end = holds ? reader->ends[item] : 0;
+    for (uint32_t token = holds ? check_input_fallthrough_first(reader, item) : count; !reentered && token <= end && token < count; token += 1)
+    {
+        reentered = parser->tree.roles[token] == PARSE_ROLE_CLOSE_CASE && check_input_fallthrough_reaches(reader, token, item);
+    }
+    return reentered;
+}
+
 static bool check_input_fallthrough_dead(CheckInputReader* reader, uint32_t token)
 {
     const Parser* parser = reader->parser;
@@ -4339,6 +4423,8 @@ static bool check_input_fallthrough_dead(CheckInputReader* reader, uint32_t toke
                 }
                 const bool leaves = parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && check_input_fallthrough_leaves(reader, child);
                 block_state = leaves ? 0 : labeled ? 1 : block_state;
+                // A case label it holds may let control in again past it (#1844).
+                block_state = block_state == 0 && parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && check_input_fallthrough_reentered(reader, child) ? 1 : block_state;
                 last = child;
             }
             if (reader->fallthrough_block_next != NULL && (!cached || resumable))
@@ -4495,6 +4581,12 @@ static void check_input_fallthrough_targets(const CheckInputReader* reader, uint
             if (owner < count)
             {
                 targets[owner] |= BUSTER_CHECK_FALLTHROUGH_DEFAULTED;
+            }
+            // The statements around the label hold a case label (check_input_fallthrough_reentered): up to the first one
+            // already marked, so that every node is marked once.
+            for (uint32_t at = parser->tree.parents[label]; at < count && (targets[at] & BUSTER_CHECK_FALLTHROUGH_HOLDS_CASE) == 0; at = parser->tree.parents[at])
+            {
+                targets[at] |= BUSTER_CHECK_FALLTHROUGH_HOLDS_CASE;
             }
         }
     }
