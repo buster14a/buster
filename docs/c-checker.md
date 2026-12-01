@@ -5570,12 +5570,14 @@ still comes before its own attribute's error. A warning that no completed error
 comes before keeps its own place, as do the warnings ahead of every waiting
 error.
 
-On a parameter, an early argument value check for a declaration
-attribute, the subject checks and the function-type handlers share the
-parameter's completion boundary. They retain each attribute's place in the
+An early argument value check for a declaration attribute, the subject checks,
+unknown attribute warnings and the function-type handlers share their
+declarator's completion boundary. They retain each attribute's place in the
 list. Parser diagnostics and type construction errors, such as `regparm(9)`,
-complete first. Unknown GNU-scoped standard attributes warn after the type
-is built and before the declaration handlers. When a parameter diagnoses an
+complete first. A shared specifier's alignment error is replayed before the
+later declarator's handlers. A parameter's unknown GNU-scoped standard
+attributes warn after its type is built and before the declaration handlers.
+When a parameter diagnoses an
 attribute, its enclosing declarator's handlers complete after the parameter
 list, including handlers for attributes written before the declarator. This
 also applies through nested prototypes. The function handlers use the
@@ -5599,17 +5601,6 @@ handlers, including when a shared specifier list supplies it again. The
 `diagnose_if` severity and warning group are checked after its subject and
 condition. A trailing `diagnose_if` follows the declaration's other handlers.
 An option error in a declaration specifier follows that list's attribute order.
-
-On other declarators, the subject checks' errors (`format(printf,
-1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
-attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
-every waiting error and the warnings held with them, wherever their attributes
-are. A shared specifier list's aligned error, given again for a later
-declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
-that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
-g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that
-clang gives with the declarator's type (`format(printf, 1, 2), regparm(9)`)
-waits after the earlier attributes' errors, where clang's comes first.
 
 Once the reader has run, `check_input_recovered_publish` appends the recovered
 reports to `reports`, each marked `recovered`. The unit is rejected. If they are

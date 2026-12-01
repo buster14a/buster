@@ -876,7 +876,7 @@ static uint32_t check_condition_overload_prior(CheckInputReader* reader, uint32_
 // its previous declaration `previous` has, the list kept where any holds. The function's type is `type`, its parameters'
 // names `parameters` and its parameter list's `(` `list`. False after an error.
 static bool check_input_conditions(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t name, TypeId type, uint32_t parameters, uint32_t list,
-                                   uint32_t previous, uint32_t first, uint32_t declaration_reports, uint32_t ordered_completion)
+                                   uint32_t previous, uint32_t completion)
 {
     CheckInput* input = reader->output;
     const Parser* parser = reader->parser;
@@ -899,11 +899,6 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
     input->resource |= own != 0 && !sized && own_indices == NULL;
     bool valid = !input->resource;
     uint32_t own_count = 0;
-    const uint32_t handler_end = ordered_completion != 0 ? ordered_completion : reader->attribute_completion;
-    const uint32_t ordinary_end = ordered_completion != 0 || handler_end == 0 ? handler_end : handler_end - 1;
-    const uint32_t earlier_reports = input->recovered_count;
-    uint32_t first_handler = BUSTER_CHECK_NONE;
-    bool indexed_handlers = false;
     for (uint32_t i = 0; valid && own_indices != NULL && attributes != NULL && i < attributes->count; i += 1)
     {
         CheckInputAttribute* attribute = attributes->records + i;
@@ -920,7 +915,6 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
             {
                 check_input_attribute_error(reader, attributes, attribute->first, attribute->end, CHECK_ATTRIBUTE_ERROR_UNKNOWN);
             }
-            uint32_t completion = handler_end;
             if (built == CHECK_CONDITION_FAILED && attribute->kind == CHECK_ATTRIBUTE_DIAGNOSE_IF && input->report_count == recovery.reports + 1)
             {
                 CheckInputReport* report = input->reports + recovery.reports;
@@ -934,21 +928,8 @@ static bool check_input_conditions(CheckInputReader* reader, CheckInputAttribute
                                         (detail == CHECK_ARGUMENT_DIAGNOSTIC_TYPE || detail == CHECK_ARGUMENT_WARNING_GROUP);
                 if (attribute->declaration_prefix && diagnostic)
                 {
-                    // Specifier attributes run in list order. Index this declarator's earlier reports on its first
-                    // rejected prefix option. A shared prefix on a later declarator completes within the current one.
-                    if (!indexed_handlers && ordered_completion == 0)
-                    {
-                        for (uint32_t r = declaration_reports; r < earlier_reports; r += 1)
-                        {
-                            const CheckInputReport* earlier = input->recovered_reports + r;
-                            const uint32_t token = earlier->attribute != 0 ? earlier->attribute : earlier->token;
-                            first_handler = earlier->completion == ordinary_end && earlier->suborder != 0 && token < first_handler ? token : first_handler;
-                        }
-                        indexed_handlers = true;
-                    }
-                    const bool after_handler = ordered_completion != 0 || first_handler < attribute->first;
-                    completion = after_handler ? ordinary_end : attribute->first < first ? first : attribute->first;
-                    recovery.suborder_base = ordered_completion != 0 ? BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER : 0;
+                    // Specifier conditions share the ordinary handlers' order.
+                    recovery.suborder_base = BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER;
                 }
                 else if (!attribute->declaration_prefix && (diagnostic || report->attribute_name))
                 {
