@@ -3229,41 +3229,6 @@ static __attribute__((cold, noinline)) bool tape_cc_literal_zero_at(const TapeCC
            (end == TAPE_RPAREN || end == TAPE_SEMI || end == TAPE_COMMA || end == TAPE_COLON || end == TAPE_RBRACKET || end == TAPE_RBRACE);
 }
 
-// A parenthesis's first comma operator, the window's token at `comma` (#3820). The parenthesis's value is the comma's
-// right operand, which is no object: clang's "cannot take the address of an rvalue" and "expression is not assignable",
-// of `&(f(), x)`, `++(f(), x)`, `(f(), x) = 1` and `((void)0, s).field = 1`. The operator below the parenthesis's frame
-// (a prefix &, ++ or --) is looked at, and the token after its `)`, found in the window (an assignment, a postfix ++ or
-// --, or a `.`: a record's member, which a read of leaves too, wider than clang). Where the window ends first, the
-// unit isn't looked at, narrower. (A look here, where the comma is rare, and not where every parenthesis closes: there
-// the expression engine's registers cost sqlite3.c's compile 131 K instructions.)
-static __attribute__((noinline, cold)) void tape_cc_comma_paren(TapeCC* cc, uint32_t comma)
-{
-    const TapeOp* const frame = cc->otop;
-    if ((frame->flags & BUSTER_TAPE_OP_COMMA) == 0)
-    {
-        const TapeOp* const below = frame - 1;
-        bool object = below->kind == TAPE_OP_UNARY && (below->token == TAPE_AMP || below->token == TAPE_INC || below->token == TAPE_DEC);
-        const uint8_t* const kinds = cc->kinds;
-        uint32_t depth = 0;
-        uint32_t at = comma + 1u;
-        while (kinds[at] != TAPE_END && (kinds[at] != TAPE_RPAREN || depth != 0))
-        {
-            depth += (uint32_t)(kinds[at] == TAPE_LPAREN);
-            depth -= (uint32_t)(kinds[at] == TAPE_RPAREN);
-            at += 1u;
-        }
-        if (kinds[at] == TAPE_RPAREN)
-        {
-            const uint32_t after = kinds[at + 1u];
-            object = object || (after >= TAPE_ASSIGN && after <= TAPE_PIPE_ASSIGN) || after == TAPE_INC || after == TAPE_DEC || after == TAPE_DOT;
-        }
-        if (object)
-        {
-            tape_cc_bail(cc, "the address, an assignment, ++ or -- of a comma's value, which is no object, or its record's member");
-        }
-    }
-}
-
 // `,`: an argument ends, or the comma operator drops its left value, or the expression ends before it. The comma is
 // the window's token at `comma`.
 static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeCC* cc, uint32_t mode, uint32_t comma)
@@ -3306,11 +3271,6 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         }
         if (kind == TAPE_OP_PAREN || kind == TAPE_OP_BASE)
         {
-            // (A parenthesis's value is the comma's then: tape_cc_comma_paren.)
-            if (kind == TAPE_OP_PAREN)
-            {
-                tape_cc_comma_paren(cc, comma);
-            }
             cc->otop->flags |= BUSTER_TAPE_OP_COMMA;
         }
         // The right operand's operations are the value's; a literal 0 has none, and hides the left one's.

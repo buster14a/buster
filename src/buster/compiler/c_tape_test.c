@@ -962,21 +962,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "the address of a parenthesized comma's value (clang's error)",
-        .source = "long g;\nlong run(long x)\n{\n    long* q = &((void)0, g);\n    return x + *q;\n}\n",
-        .reason = "a comma's value, which is no object",
-    },
-    {
-        .name = "a parenthesized comma's value assigned (clang's error)",
-        .source = "long g;\nlong run(long x)\n{\n    ((void)0, g) = x;\n    return g;\n}\n",
-        .reason = "a comma's value, which is no object",
-    },
-    {
-        .name = "a member of a parenthesized comma's record (an rvalue to clang)",
-        .source = "struct S { unsigned v : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    ((void)0, s).v = 2;\n    return x + s.v;\n}\n",
-        .reason = "a comma's value, which is no object, or its record's member",
-    },
-    {
         .name = "a statement expression's 0 made a pointer (clang's -Wint-conversion error)",
         .source = "long run(long x)\n{\n    long* p = ({ 0; });\n    return x + (p == 0);\n}\n",
         .reason = "made a pointer",
