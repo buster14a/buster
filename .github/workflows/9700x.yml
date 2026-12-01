@@ -292,6 +292,7 @@ jobs:
     name: CI glue fixtures
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-26.04
+    # The full offline inventory can exceed ten minutes, including its deliberate timeout and cleanup cases.
     timeout-minutes: 20
     permissions:
       contents: read
