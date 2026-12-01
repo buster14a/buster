@@ -3144,6 +3144,25 @@ static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uin
     return cls == TAPE_CLASS_RECORD && ((record->flags & BUSTER_TAPE_TYPE_X87_OTHER) != 0 || (record->align > 16u && record->kind != TAPE_TYPE_VECTOR));
 }
 
+// A packed record shorter than the unit of a bit-field near its start (#3820): each such field keeps the bytes of its
+// unit that are in the record (TapeType.count, 3 or 5 to 7), read and written in two overlapping halves
+// (tape_cc_bitfield_span_load), in an 8-byte unit's code.
+static __attribute__((noinline, cold)) void tape_cc_bitfield_spans(TapeCC* cc, const TapeMember* members, uint32_t count, uint32_t size)
+{
+    for (uint32_t m = 0; m < count; m += 1)
+    {
+        if (tape_cc_class(cc, members[m].type) == TAPE_CLASS_BITFIELD)
+        {
+            TapeType* const field = cc->types + (members[m].type >> BUSTER_TAPE_TYPE_SHIFT);
+            if (members[m].offset + field->size > size)
+            {
+                field->count = size - members[m].offset;
+                field->size = 8;
+            }
+        }
+    }
+}
+
 // A bit-field of a packed record (#pragma pack(1), the packed attribute): at the record's next bit, whatever its type's
 // units, and read and written through the smallest unit of 1, 2, 4 or 8 bytes that ends at its last byte (or starts at
 // the record's start, where it is shorter: the record must then be that long). Its unit's offset; `type` becomes the
@@ -3334,8 +3353,56 @@ static __attribute__((noinline)) uint8_t tape_cc_record_x87(const TapeCC* cc, co
     return abi;
 }
 
-// An anonymous record member's members become the outer record's by name, at their offsets from its start.
-static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonymous_type, uint32_t offset)
+// What a member access of a packed record's member, or of a packed member, is (#3820): a scalar whose type wants more
+// alignment than packing gives is a copy of its type, the same class, size and alignment under a handle of its own.
+// Every operation on the value goes by its class, as on the type's; `&` of it is a pointer to the copy, which no
+// pointer of the type is compatible with, so storing it in an `int*`, passing it or returning it leaves as clang's
+// -Waddress-of-packed-member does, and a cast to a pointer to bytes or void, which clang takes as said on purpose,
+// doesn't. The record's own members (its layout, initializers, -g's entries) keep the type: only the lookup's slot has
+// the copy, so a member access costs what it did. (Narrower than clang: a record, an array or a pointer member, the
+// address compared, in sizeof's operand or cast to another aligned pointer.) Under -w there is no warning to leave for,
+// and an incompatible pointer is an error -w keeps: the member keeps its type (the RAD Debugger's PE headers).
+static __attribute__((noinline, cold)) uint32_t tape_cc_packed_view(TapeCC* cc, uint32_t type)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    uint32_t view = type;
+    if (!cc->request->quiet && (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_align(cc, type) > 1u && cls != TAPE_CLASS_RECORD && cls != TAPE_CLASS_ARRAY && cls != TAPE_CLASS_BITFIELD &&
+        cls != TAPE_CLASS_FUNCTION)
+    {
+        const uint32_t copy = tape_cc_type_new(cc, cc->types[type >> BUSTER_TAPE_TYPE_SHIFT], cls);
+        view = copy == BUSTER_TAPE_T_UNSUPPORTED ? type : copy | (type & BUSTER_TAPE_TYPE_CONST);
+    }
+    return view;
+}
+
+// A packed attribute after a record's body (#3820): its members' slots take their packed views (tape_cc_packed_view).
+// An anonymous record's members leave.
+static __attribute__((noinline, cold)) void tape_cc_members_packed_after(TapeCC* cc, uint32_t record, const TapeMember* members, uint32_t count)
+{
+    for (uint32_t m = 0; m < count && cc->bail == NULL; m += 1)
+    {
+        if (members[m].name != 0)
+        {
+            TapeMemberSlot* const slot = (TapeMemberSlot*)tape_cc_member_find(cc, record, members[m].name);
+            if (slot == NULL)
+            {
+                tape_cc_bail(cc, "a packed record's member the path didn't key");
+            }
+            else
+            {
+                slot->type = tape_cc_packed_view(cc, slot->type);
+            }
+        }
+        else if (tape_cc_class(cc, members[m].type) == TAPE_CLASS_RECORD)
+        {
+            tape_cc_bail(cc, "a packed attribute after a record's body with an anonymous member");
+        }
+    }
+}
+
+// An anonymous record member's members become the outer record's by name, at their offsets from its start (a packed
+// record's as their packed views, tape_cc_packed_view).
+static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonymous_type, uint32_t offset, bool packed)
 {
     uint32_t stack_types[8];
     uint32_t stack_offsets[8];
@@ -3359,7 +3426,7 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
             stack_next[depth] += 1;
             if (member->name != 0)
             {
-                tape_cc_member_insert(cc, record, member->name, member->type, stack_offsets[depth] + member->offset);
+                tape_cc_member_insert(cc, record, member->name, packed ? tape_cc_packed_view(cc, member->type) : member->type, stack_offsets[depth] + member->offset);
             }
             else if (tape_cc_class(cc, member->type) == TAPE_CLASS_RECORD)
             {
@@ -3378,6 +3445,109 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
             }
         }
     }
+}
+
+// An enum's tag that isn't one defined enum's (#3820). At file scope, a tag no type has yet, without a body, declares
+// the enum before its definition (clang takes it without -Wpedantic): the tag names a placeholder of a class the path
+// refuses wherever a type's class matters, so an object, a member or sizeof of it leaves, as an incomplete type does
+// for clang, and a pointer to it stays a pointer to the placeholder. The placeholder's definition, a body at file scope
+// for that tag, returns the placeholder for tape_cc_enum_complete. Anything else leaves (a record's tag, an enum defined
+// again, an inner scope's). The placeholder, or 0.
+static __attribute__((noinline, cold)) uint32_t tape_cc_enum_forward(TapeCC* cc, uint32_t tag, bool body)
+{
+    uint32_t forward = 0;
+    const uint32_t now = cc->tags[tag];
+    bool known = false;
+    for (uint32_t i = 0; i < cc->forward_enum_count && now != 0; i += 1)
+    {
+        known = known || cc->forward_enums[i] == now;
+    }
+    if (cc->scope_depth != 0)
+    {
+        tape_cc_bail(cc, "an enum tag that isn't one defined enum's");
+    }
+    else if (body && known)
+    {
+        forward = now;
+    }
+    else if (!body && now == 0 && cc->forward_enum_count < BUSTER_TAPE_FORWARD_ENUMS)
+    {
+        forward = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BASIC, .abi = BUSTER_TAPE_ABI_MEMORY, .size = 0, .align = 1 }, TAPE_CLASS_UNSUPPORTED);
+        if (forward == BUSTER_TAPE_T_UNSUPPORTED)
+        {
+            tape_cc_bail(cc, "the types' table is full");
+            forward = 0;
+        }
+        else
+        {
+            cc->forward_enums[cc->forward_enum_count] = forward;
+            cc->forward_enum_count += 1;
+            tape_cc_bind_tag(cc, tag, forward);
+        }
+    }
+    else
+    {
+        tape_cc_bail(cc, "an enum tag that isn't one defined enum's");
+    }
+    return forward;
+}
+
+// A file-scope typedef of a type the unit has enums declared before their definitions beside: one of such an enum
+// (with its qualifiers) is kept, to be given the enum's type at its definition (tape_cc_enum_complete). A block's
+// keeps the placeholder.
+static __attribute__((noinline, cold)) void tape_cc_enum_forward_typedef(TapeCC* cc, uint32_t name, uint32_t type)
+{
+    bool forward = false;
+    for (uint32_t i = 0; i < cc->forward_enum_count; i += 1)
+    {
+        forward = forward || cc->forward_enums[i] == (type & ~BUSTER_TAPE_TYPE_CONST);
+    }
+    if (forward && cc->scope_depth == 0)
+    {
+        if (cc->forward_typedef_count < BUSTER_TAPE_FORWARD_TYPEDEFS)
+        {
+            cc->forward_typedefs[cc->forward_typedef_count] = name;
+            cc->forward_typedef_count += 1;
+        }
+        else
+        {
+            tape_cc_bail(cc, "more typedefs of enums declared before their definitions than the path keeps");
+        }
+    }
+}
+
+// An enum declared before its definition, defined (tape_cc_enum_forward): the typedefs of its placeholder name its type
+// now, and with -g their entries name the enum's (`sugar`, its dtype). Types made of the placeholder (a pointer to it, a
+// function of it) keep it.
+static __attribute__((noinline, cold)) void tape_cc_enum_complete(TapeCC* cc, uint32_t forward, uint32_t type, uint32_t sugar)
+{
+    (void)sugar;
+    for (uint32_t i = 0; i < cc->forward_typedef_count; i += 1)
+    {
+        TapeValue* const binding = cc->bindings + cc->forward_typedefs[i];
+        if (binding->kind == TAPE_VALUE_TYPEDEF && (binding->type & ~BUSTER_TAPE_TYPE_CONST) == forward)
+        {
+            const uint32_t qualified = binding->type & BUSTER_TAPE_TYPE_CONST;
+            binding->type = type | qualified;
+#if BUSTER_TAPE_DWARF
+            TapeDwarf* const dw = cc->dwarf;
+            const uint32_t target = sugar == 0 ? type | qualified : qualified != 0 ? tape_dwarf_qualified(cc, sugar, BUSTER_TAPE_QUALIFIER_CONST) : sugar;
+            if ((binding->sym & BUSTER_TAPE_DTYPE_SUGAR) != 0 && dw->sugars[binding->sym & ~BUSTER_TAPE_DTYPE_SUGAR].kind == TAPE_SUGAR_TYPEDEF)
+            {
+                dw->sugars[binding->sym & ~BUSTER_TAPE_DTYPE_SUGAR].target = target;
+            }
+            else
+            {
+                dw->full = true;
+            }
+#endif
+        }
+    }
+    for (uint32_t i = 0; i < cc->forward_enum_count; i += 1)
+    {
+        cc->forward_enums[i] = cc->forward_enums[i] == forward ? cc->forward_enums[cc->forward_enum_count - 1u] : cc->forward_enums[i];
+    }
+    cc->forward_enum_count -= 1;
 }
 
 // An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type.
@@ -3488,11 +3658,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             spec.sugar = tag != 0 && cc->tags[tag] != 0 ? tape_dwarf_tag_enum(cc->dwarf, tag) : 0u;
 #endif
             // A tag of a record, an enum defined again (even in an inner scope, which could shadow it), and one not
-            // yet defined (an incomplete type) leave the path (#3820).
+            // yet defined (an incomplete type) leave the path (#3820), but for an enum declared at file scope before
+            // its definition (tape_cc_enum_forward).
             const bool body = tape_cc_peek(cc, 0) == TAPE_LBRACE;
+            uint32_t forward = 0;
             if (tag != 0 && (body ? cc->tags[tag] != 0 : (cc->tags[tag] == 0 || tape_cc_class(cc, cc->tags[tag]) == TAPE_CLASS_RECORD)))
             {
-                tape_cc_bail(cc, "an enum tag that isn't one defined enum's");
+                forward = tape_cc_enum_forward(cc, tag, body);
+                type = body ? type : forward;
             }
             if (tape_cc_accept(cc, TAPE_LBRACE))
             {
@@ -3518,7 +3691,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     // Without a tag, in a member's declaration: its entry is that record's child.
                     tape_dwarf_owned(cc->dwarf, frames[depth - 1u].type >> BUSTER_TAPE_TYPE_SHIFT, &cc->dwarf->enums[defined].owner);
                 }
+                const uint32_t forward_sugar = spec.sugar;
+#else
+                const uint32_t forward_sugar = 0;
 #endif
+                if (__builtin_expect(forward != 0, 0))
+                {
+                    tape_cc_enum_complete(cc, forward, type, forward_sugar);
+                }
             }
             else if (tag == 0)
             {
@@ -3660,6 +3840,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     }
                     f->align = 1;
                     f->packed = 1;
+                    tape_cc_members_packed_after(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, stage + f->stage_base, staged - f->stage_base);
                 }
                 if (attributes.aligned > f->align)
                 {
@@ -3690,7 +3871,7 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 }
                 else if (f->unit_need > size)
                 {
-                    tape_cc_bail(cc, "a packed bit-field whose unit would pass its record's end");
+                    tape_cc_bitfield_spans(cc, stage + f->stage_base, count, (uint32_t)size);
                 }
                 record->size = (uint32_t)size;
                 record->align = f->align;
@@ -3781,9 +3962,17 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     {
                         align = wanted;
                     }
+                    // A packed member's alignment is 1, or its aligned attribute's (#3820); its slot, as a packed record's
+                    // members' are, is its packed view (tape_cc_packed_view). A packed bit-field or anonymous record leaves.
+                    bool packed_member = f->packed != 0;
                     if (((declarator.attributes.flags | spec.attributes.flags) & BUSTER_TAPE_ATTR_PACKED) != 0)
                     {
-                        tape_cc_bail(cc, "a packed member");
+                        align = wanted > 1u ? wanted : 1u;
+                        packed_member = true;
+                        if (tape_cc_peek(cc, 0) == TAPE_COLON || declarator.name == 0)
+                        {
+                            tape_cc_bail(cc, "a packed bit-field or anonymous member");
+                        }
                     }
                     uint32_t offset = 0;
                     if (tape_cc_accept(cc, TAPE_COLON))
@@ -3870,18 +4059,18 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                         // (A packed record is memory's where a member isn't at a multiple of its type's alignment,
                         // as clang classes it; one whose members all are keeps their classes. A long double makes
                         // its record memory's here: tape_cc_record_x87 looks again at the record's end.)
-                        if (cls == TAPE_CLASS_UNSUPPORTED || (f->packed && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
+                        if (cls == TAPE_CLASS_UNSUPPORTED || (packed_member && (offset & (tape_cc_align(cc, type) - 1u)) != 0) || !tape_cc_abi_merge(cc, &f->abi, type, offset))
                         {
                             f->memory = 1;
                         }
                     }
                     if (declarator.name == 0 && tape_cc_class(cc, type) == TAPE_CLASS_RECORD)
                     {
-                        tape_cc_members_flatten(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, type, offset);
+                        tape_cc_members_flatten(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, type, offset, packed_member);
                     }
                     else if (declarator.name != 0)
                     {
-                        tape_cc_member_insert(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, declarator.name, type, offset);
+                        tape_cc_member_insert(cc, f->type >> BUSTER_TAPE_TYPE_SHIFT, declarator.name, __builtin_expect(packed_member, 0) ? tape_cc_packed_view(cc, type) : type, offset);
                     }
                     if (staged >= BUSTER_TAPE_RECORD_STAGE)
                     {

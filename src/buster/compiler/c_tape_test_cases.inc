@@ -2925,6 +2925,96 @@
           "}\n",
     },
     {
+        .name = "enums declared before their definitions, through typedefs",
+        .argument = 5,
+        .expected = INT64_C(1412),
+        .source =
+          "typedef enum Kind Kind;\n"
+          "typedef const enum Sign Sign;\n"
+          "enum Kind { KIND_A, KIND_B, KIND_C };\n"
+          "enum Sign { SIGN_NEGATIVE = -2, SIGN_ZERO, SIGN_POSITIVE };\n"
+          "static Kind table[3] = { KIND_C, KIND_A, KIND_B };\n"
+          "static long classify(Kind kind, Sign sign)\n"
+          "{\n"
+          "    return (long)kind * 10 + (sign < SIGN_ZERO ? 1 : 2) + (long)sizeof(Kind) * 100;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Sign sign = x < 0 ? SIGN_NEGATIVE : SIGN_POSITIVE;\n"
+          "    enum Kind k = table[x % 3];\n"
+          "    return classify(k, sign) + (long)(Kind)(x % 2) * 1000;\n"
+          "}\n",
+    },
+    {
+        .name = "packed members, a packed record's anonymous member and a record packed after its body",
+        .argument = 5,
+        .expected = INT64_C(121208290),
+        .source =
+          "struct Member { char c; int i __attribute__((packed)); char d; short h __attribute__((packed, aligned(2))); };\n"
+          "struct __attribute__((packed)) Whole { char c; int i; struct { short s; }; };\n"
+          "struct Late { int a; long long b; } __attribute__((packed));\n"
+          "static struct Whole whole = { .i = 40, .s = 2 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Member m = { 1, (int)x * 3, 5, (short)(x - 7) };\n"
+          "    struct Late late = { .b = x };\n"
+          "    m.i += (int)x;\n"
+          "    whole.c = (char)x;\n"
+          "    long r = (long)sizeof(struct Member) * 1000 + (long)_Alignof(struct Member) * 100000 + m.i * 10 + m.c + m.d + m.h;\n"
+          "    r += whole.i + whole.s * 3 + whole.c + (long)((char*)&whole.i - (char*)&whole) * 1000000 + late.b * 7 + (long)sizeof late * 10000000;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "packed bit-fields whose units would pass their records' ends, read and written in the records' bytes",
+        .argument = 6,
+        .expected = INT64_C(125764439),
+        .source =
+          "#pragma pack(push, 1)\n"
+          "struct S { unsigned char c : 7; unsigned v : 32; };\n"
+          "struct T { unsigned char k : 4; int w : 19; };\n"
+          "#pragma pack(pop)\n"
+          "struct __attribute__((packed)) U { unsigned char k : 4; unsigned long long x : 44; };\n"
+          "static struct U table[2] = { { 3, 0x123456789abULL }, { 9, 5 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 0 };\n"
+          "    struct T t[2] = { { 1, -5 }, { 2, 70000 } };\n"
+          "    s.v = (unsigned)x * 0x10001u;\n"
+          "    s.c = 100;\n"
+          "    t[1].w -= (int)x;\n"
+          "    table[1].x += (unsigned long long)x * 0x100000001ULL;\n"
+          "    return (long)s.v + s.c + t[0].w * 3 + t[1].w + t[1].k + (long)(table[0].x % 1009) + (long)(table[1].x % 1013) + table[1].k + (long)sizeof(struct S) * 1000000 + (long)sizeof(struct T) * 100000 + (long)sizeof table * 10000000;\n"
+          "}\n",
+    },
+    {
+        .name = "packed members' addresses as plain pointers, under -w (no packed views: tape_cc_packed_view)",
+        .argument = 3,
+        .expected = INT64_C(5572),
+        .source =
+          "struct __attribute__((packed)) Header { char tag; unsigned check_sum; long base; };\n"
+          "struct Late { int a; int b; } __attribute__((packed));\n"
+          "struct Member { char c; long v __attribute__((packed)); };\n"
+          "static struct Header header = { 1, 2, 3 };\n"
+          "static long sum(const unsigned* check, const long* base)\n"
+          "{\n"
+          "    return (long)*check * 10 + *base;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Late late = { 4, 5 };\n"
+          "    struct Member member = { 6, 7 };\n"
+          "    unsigned* check_sum = &header.check_sum;\n"
+          "    long* base = &header.base;\n"
+          "    int* b = &late.b;\n"
+          "    long* v = &member.v;\n"
+          "    *check_sum += (unsigned)x;\n"
+          "    *b *= (int)x;\n"
+          "    *v -= x;\n"
+          "    return sum(check_sum, base) + *b * 100 + *v * 1000 + late.b + member.v;\n"
+          "}\n",
+    },
+    {
         // The compiles are -w's (tape_test_compile): the three warnings below are off, and the unit stays. And a
         // vector's typedefs are one type: __m128i and __m128i_u, by other names.
         .name = "what -w turns off, and one vector type under two typedefs",

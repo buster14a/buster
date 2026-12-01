@@ -362,18 +362,18 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
   `vector_size` on a member, an asm statement it doesn't recognize, a packed
-  bit-field across more than eight bytes (or whose unit would pass its record's
-  end), a compound literal in a static
-  object's initializer, and a `for` inside a statement expression. Three
+  bit-field across more than eight bytes, a compound literal in a static
+  object's initializer, and a `for` inside a statement expression. Seven
   are warnings that `-w` turns off, compiled without it, as no other
   refusal is: a statement's value without an effect, a comma's left operand
-  without one and an object compared with itself. Each must leave, and the
-  same unit must compile when `-w` is given. Two are pointers to vectors of
-  other elements and of another size, which is clang's error and stays one
-  under `-w`. Five are a table's entries of one token that a bit-field
-  doesn't hold: an `int` constant, a suffixed one and an enumerator past an
-  unsigned field's width, a constant that takes a signed field's sign bit,
-  and a one in a signed field of one bit. Each unit also has the largest
+  without one, an object compared with itself, a modifiable static object
+  in a C99 inline definition and three packed members' addresses. Each must
+  leave, and the same unit must compile when `-w` is given. Two are pointers
+  to vectors of other elements and of another size, which is clang's error
+  and stays one under `-w`. Five are a table's entries of one token that a
+  bit-field doesn't hold: an `int` constant, a suffixed one and an enumerator
+  past an unsigned field's width, a constant that takes a signed field's sign
+  bit, and a one in a signed field of one bit. Each unit also has the largest
   value its field does hold, which must not be what leaves it. Two are what
   the entry's shortcuts must not hide: an unsigned constant past a field's
   width after a negated entry (the shape of the entry before would pass it
@@ -665,6 +665,33 @@ is one test where the code is hot, without a branch inside, and a cold function 
   file-scope declaration that makes the definition external, a modifiable static object in the body
   (`-Wstatic-local-in-inline`; a pointer's own const isn't told from its target's), a weak one (clang emits it) and a
   unit with an alias. GNU's rules (`-fgnu89-inline`, gnu89) keep a unit off the path before it starts.
+- **Enums declared before their definitions** (`typedef enum E E;` and then `enum E { ... }`, at file scope): the tag
+  names a placeholder of a class the path refuses wherever a type's class matters, so an object, a member or sizeof of
+  it before the definition leaves, as clang's incomplete type is an error there, and a pointer to it stays a pointer to
+  the placeholder (`tape_cc_enum_forward`, cold). The definition gives the file-scope typedefs of the placeholder the
+  enum's type, and with `-g` their entries the enum's (`tape_cc_enum_complete`). A block's definition of such a tag
+  leaves.
+- **Packed members' addresses** (`-Waddress-of-packed-member`): a member with its own packed attribute is laid out at
+  alignment 1, or its aligned attribute's. A packed record's members, and such a member, have in the lookup's slot a
+  packed view of their type where it is a scalar that wants more alignment: a copy of the type, of the same class, size
+  and alignment, under a handle of its own (`tape_cc_packed_view`, cold); the record's own members keep the type. A
+  member access finds them as any other, at no cost, and `&` of one is a pointer to the copy, which no pointer of the
+  type is compatible with: stored as an `int*`, passed or returned, it leaves as clang's warning does, while a cast to
+  an integer or to a pointer to bytes or void, or a conversion to `void*`, which clang takes as said on purpose,
+  doesn't. A record packed after its body gives its members' slots their views; one with an anonymous member leaves, as
+  does a packed bit-field member. Narrower than clang: a record, an array or a pointer member, and the address
+  compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
+  and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
+  addresses).
+- **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
+  start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
+  is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
+  (`tape_cc_bitfield_spans`, `tape_cc_bitfield_span_load`); a static initializer writes those bytes alone.
+- **Names declared twice in one scope** (clang's redefinition): an automatic object declared where its name is a local
+  already (one test of the binding's kind, which is rarely a local's) is one of the same scope where its slot came after
+  the innermost control's start, or where that control is the function's, whose body's outermost block holds the
+  parameters too (`tape_cc_local_again`, cold). A parameter whose name a parameter before it took leaves the same way.
+  Narrower: a prototype's parameters named twice, and a static's, an extern's or an overaligned local's name again.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

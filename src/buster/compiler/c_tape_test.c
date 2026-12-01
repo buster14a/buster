@@ -376,11 +376,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
     },
     {
-        .name = "a packed bit-field whose 8-byte unit would pass its record's end",
-        .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned v : 32; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned)x;\n    return s.v;\n}\n",
-        .reason = "record's end",
-    },
-    {
         .name = "a packed bit-field across more than eight bytes",
         .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned long long v : 64; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned long long)x;\n    return (long)s.v;\n}\n",
         .reason = "more than eight bytes",
@@ -812,6 +807,60 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .name = "a modifiable static object in a C99 inline definition (-Wstatic-local-in-inline)",
         .source = "inline long f(long x)\n{\n    static long calls;\n    calls += 1;\n    return x + calls;\n}\nlong run(long x)\n{\n    return x;\n}\n",
         .reason = "-Wstatic-local-in-inline",
+        .loud = true,
+    },
+    {
+        .name = "sizeof of an enum declared before its definition, before it",
+        .source = "typedef enum E E;\nlong n = sizeof(E);\nenum E { A };\nlong run(long x)\n{\n    return x + n;\n}\n",
+        .reason = "sizeof of a type that has no size",
+    },
+    {
+        .name = "a member of an enum declared before its definition, before it",
+        .source = "typedef enum E E;\nstruct S { E e; };\nenum E { A };\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a block's enum of a tag declared at file scope before its definition",
+        .source = "enum E;\nlong run(long x)\n{\n    enum E { A };\n    return x + A;\n}\n",
+        .reason = "an enum tag that isn't one defined enum's",
+    },
+    {
+        .name = "a local declared twice in one block (clang's redefinition)",
+        .source = "long run(long x)\n{\n    long y = x;\n    long y = 2;\n    return y;\n}\n",
+        .reason = "declared twice in one scope",
+    },
+    {
+        .name = "a parameter's name declared again in the body's outermost block (clang's redefinition)",
+        .source = "long run(long x)\n{\n    long x = 2;\n    return x;\n}\n",
+        .reason = "declared twice in one scope",
+    },
+    {
+        .name = "a for's declaration naming one object twice (clang's redefinition)",
+        .source = "long run(long x)\n{\n    long s = 0;\n    for (long i = 0, i = 1; i < x; i++)\n        s += i;\n    return s;\n}\n",
+        .reason = "declared twice in one scope",
+    },
+    {
+        .name = "a parameter named twice in a definition (clang's redefinition)",
+        .source = "static long twice(long a, long a)\n{\n    return a;\n}\nlong run(long x)\n{\n    return twice(x, x);\n}\n",
+        .reason = "a parameter named twice",
+    },
+    {
+        .name = "the address of a packed record's member as a long*, without -w (-Waddress-of-packed-member)",
+        .source = "struct __attribute__((packed)) P { char c; long v; };\nstruct P p;\nlong run(long x)\n{\n    long* q = &(p.v);\n    return x + *q;\n}\n",
+        .reason = "aren't compatible",
+        .loud = true,
+    },
+    {
+        .name = "the address of a packed member, through a pointer, as a long*, without -w (-Waddress-of-packed-member)",
+        .source = "struct S { char c; long v __attribute__((packed)); };\nlong run(long x)\n{\n    struct S s = { 1, 2 };\n    struct S* p = &s;\n    long* q = &p->v;\n    return x + *q;\n}\n",
+        .reason = "aren't compatible",
+        .loud = true,
+    },
+    {
+        .name = "the address of a member of a record packed after its body, passed as an int*, without -w (-Waddress-of-packed-member)",
+        .source = "struct P { int a; int b; } __attribute__((packed));\nstruct P p;\nstatic long get(int* q)\n{\n    return *q;\n}\nlong run(long x)\n{\n    return x + get(&p.b);\n}\n",
+        .reason = "aren't compatible",
+        .loud = true,
     },
     {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
