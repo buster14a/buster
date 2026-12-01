@@ -3037,3 +3037,29 @@
           "    return (long)((r + one.kind * 100 + one.small) % 2147483629ul);\n"
           "}\n",
     },
+    {
+        // Packed rows of nine bytes, eight of them: a bit-field's unit of 2 or 4 bytes lies at every byte of an 8-byte
+        // word in turn, and some cross into the next word (#3743): every field's value must be what it was given.
+        .name = "packed static rows whose bit-fields' units cross 8-byte words",
+        .argument = 3,
+        .expected = INT64_C(-5418556402711502845),
+        .source =
+          "struct __attribute__((packed)) Two { unsigned char pad[7]; unsigned short f : 16; };\n"
+          "struct __attribute__((packed)) Four { unsigned char pad[5]; unsigned int g : 32; };\n"
+          "struct __attribute__((packed)) Mixed { unsigned char a; unsigned short b : 12; unsigned short c : 4; unsigned int d : 20; unsigned int e : 12; unsigned char z; };\n"
+          "static const struct Two twos[8] = { { { 1 }, 0x1234 }, { { 2 }, 0x2345 }, { { 3 }, 0x3456 }, { { 4 }, 0x4567 }, { { 5 }, 0x5678 }, { { 6 }, 0x6789 }, { { 7 }, 0x789a }, { { 8 }, 0xfedc } };\n"
+          "static const struct Four fours[8] = { { { 1 }, 0x12345678u }, { { 2 }, 0x23456789u }, { { 3 }, 0x3456789au }, { { 4 }, 0x456789abu }, { { 5 }, 0x56789abcu }, { { 6 }, 0x6789abcdu }, { { 7 }, 0x789abcdeu }, { { 8 }, 0xfedcba98u } };\n"
+          "static const struct Mixed mixed[8] = { { 1, 0xabc, 0xd, 0xfedcb, 0xa98, 2 }, { 3, 0x123, 0x4, 0x56789, 0xabc, 4 }, { 5, 0xfff, 0xf, 0xfffff, 0xfff, 6 }, { 7, 0x001, 0x1, 0x00001, 0x001, 8 },\n"
+          "                                     { 9, 0x800, 0x8, 0x80000, 0x800, 10 }, { 11, 0x7ff, 0x7, 0x7ffff, 0x7ff, 12 }, { 13, 0x555, 0xa, 0xaaaaa, 0x555, 14 }, { 15, 0x0f0, 0x3, 0x0f0f0, 0xf0f, 16 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long sum = x;\n"
+          "    for (int i = 0; i < 8; i += 1)\n"
+          "    {\n"
+          "        sum = sum * 31 + twos[i].f + twos[i].pad[0];\n"
+          "        sum = sum * 31 + (long)fours[i].g + fours[i].pad[0];\n"
+          "        sum = sum * 31 + mixed[i].a + mixed[i].b + mixed[i].c + mixed[i].d + mixed[i].e + mixed[i].z;\n"
+          "    }\n"
+          "    return sum;\n"
+          "}\n",
+    },

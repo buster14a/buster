@@ -118,7 +118,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 97 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 98 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -256,7 +256,25 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   One row is of entries that are not one token (an operator after the
   first, parentheses, an array's name), which the engine still reads; its
   `0` for a pointer comes after a negated entry, whose shape it must not
-  take.
+  take. One is packed static rows of nine bytes whose bit-fields' units of
+  2 and 4 bytes lie at every byte of an 8-byte word in turn, some crossing
+  into the next word.
+- **Search directories.** Five directories of real files, searched in
+  turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
+  Two names that are nowhere have every directory listed or given up on,
+  and then come the names whose answers a list must leave as the kernel's:
+  a file only the last directory has; one under a subdirectory that an
+  earlier directory has too, empty; one that two directories have; one
+  reached through `..`; one in a directory whose two names differ in case
+  only, and one in a directory of 4,100 names, neither of which is
+  trusted; a name asked of `__has_include` and then included; a name in
+  another case; a name with a byte past ASCII, which no list answers for;
+  and two headers large enough to be mapped, one of exactly 64 KiB and
+  one that includes it in its middle, stringifies a parameter after it and
+  ends without a newline. The program must run with its frozen result,
+  and the lists must have answered exactly nineteen questions: a directory
+  wrongly trusted or never listed changes the count. A directory asked of
+  `__has_include` must leave the path.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is

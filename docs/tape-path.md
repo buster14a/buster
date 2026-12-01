@@ -466,6 +466,69 @@ Left to the engine: 31 thousand entries that are an `|` of enumerators (Zydis's 
 strings and `sizeof`s of RAD's own generated tables. An `|` folded outside the engine would have to repeat its
 precedence and shape rules, which the strictness checks read.
 
+### The units' files (#3743)
+
+A tenth to a fifth of each of the RAD Debugger's units is the kernel's time, and `strace -c` says what it is asked:
+of `metagen_main.c`'s 2,363 opens, 1,942 fail. An `#include`'s search asks each directory before the one that has
+the file, the unit has seven of them (`-I` four times, `-isystem` three), and almost every system header is in the
+last. One `__has_include`, xxhash.h's of `<arm_neon.h>`, read the 3.2 MB of that header into every unit: the
+question's answer came with the file's bytes, for the include that usually follows and here doesn't. And every
+header was read into the heap, a copy of each byte onto pages the kernel zeroed first: 35.5 MB of them for
+`raddbg_main.c`.
+
+- **A search directory is listed once.** At a directory's second miss its names are read (`getdents64`) into a set
+  of hashes, and from then on a name whose first component it doesn't list is not asked for there: no path is made,
+  no known file is looked for and no open is made (`front_directory_list`, `front_directory_lacks`). The component
+  is hashed once a search. A component the list has is asked for as before, so a hash that two names share costs one
+  open and nothing else.
+- **A list stands for the lookups only where they are the same thing.** It is used on ext2/3/4, btrfs, XFS, tmpfs
+  and overlayfs (not on a network's file system, FUSE's or an automounter's, whose lookups make their own answers);
+  in a directory whose lookups don't fold case, which one probe says (a listed name with a letter's case turned
+  must not be found); for a component of plain ASCII that isn't `.` or `..`; and for a directory of at most 4,096
+  names whose size (`st_size`) is at most 64 KiB, so that a large one is never read. Everywhere else each question
+  goes to the kernel, as it did. A file that appears in a listed directory while the unit compiles is not found
+  there.
+- **`__has_include` reads nothing.** It answers from the open descriptor (a regular file, or the unit leaves as it
+  did when a directory's read failed), and an include that follows opens the file again by its path.
+- **A large header is mapped.** A file of 64 KiB or more is mapped (`MAP_PRIVATE | MAP_POPULATE`) at the top of the
+  front's span, below the files mapped before it, instead of read into the heap (`front_file_map`). The page before
+  it and the bytes after it, to the next page past its padding, are the span's and never written, so they read as
+  zero as a read file's padding does. A file truncated while the unit compiles ends the process with `SIGBUS`, as
+  clang's mapped files do.
+
+What each unit asks of the kernel, by `strace -c`:
+
+| unit | system calls | | opens that fail | | bytes read | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 3,278 | 1,461 | 1,942 | 54 | 8.36 MB | 5.15 MB |
+| `raddbg_server_main.c` | 3,584 | 1,671 | 2,068 | 84 | 8.89 MB | 5.69 MB |
+| `radbin_main.c` | 3,802 | 1,979 | 2,047 | 153 | 10.27 MB | 7.07 MB |
+| `lnk.c` | 3,945 | 2,122 | 2,020 | 126 | 10.84 MB | 7.64 MB |
+| `raddbg_main.c` | 5,171 | 3,110 | 2,411 | 279 | 35.48 MB | 32.28 MB |
+
+(The bytes read are before the mapping, which then reads the large ones' bytes not at all.) The opens that still
+fail are a quoted name's first question, of the including file's own directory, which is no search directory and
+has no list: RAD's files name each other from `src`, not from where they are.
+
+On the 9700X, against the tree before (#3900's), on CPU 2 under the lock, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-files-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 13.41 ms | 12.68 ms | -5.5% | 14.82 ms | 13.39 ms | -9.7% |
+| `raddbg_server_main.c` | 14.92 ms | 14.10 ms | -5.5% | 16.45 ms | 14.94 ms | -9.2% |
+| `radbin_main.c` | 22.45 ms | 21.58 ms | -3.9% | 24.27 ms | 22.81 ms | -6.0% |
+| `lnk.c` | 25.54 ms | 24.61 ms | -3.7% | 27.78 ms | 26.28 ms | -5.4% |
+| `raddbg_main.c` | 74.81 ms | 72.68 ms | -2.8% | 80.21 ms | 74.53 ms | -7.1% |
+| the five | 151.12 ms | 145.63 ms | -3.6% | 163.53 ms | 151.94 ms | -7.1% |
+| `sqlite3.c` | 13.35 ms | 13.30 ms | -0.4% | 13.74 ms | 13.73 ms | 0.0% |
+
+The default placement is twelve rounds of whole processes, the eight placements five rounds each. The two runs had
+the machine in two states: in the second the kernel had 79 M cycles of `raddbg_main.c`'s compile before and 48 M
+after, in the first 54 M and 40 M, and a header read into fresh heap pages costs more where huge pages are scarce.
+User cycles are within 0.4% either way: the listing's lookups take fewer instructions than the opens did (3.6 M
+fewer in `metagen_main.c`), and reading a mapped file's pages costs the lexer about what the copy saved it.
+
 ## Debug information (#3743)
 
 The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`

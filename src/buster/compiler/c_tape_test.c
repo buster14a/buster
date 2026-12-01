@@ -1121,12 +1121,18 @@ static bool tape_test_trigraphs;
 // Whether the compiles are -w's, as they are but for a refusal that says otherwise (TapeTestRefusal.loud).
 static bool tape_test_quiet = true;
 
-// One compile of the source file by the path: no predefined macros, no search directories, no PIC.
+// The directories the compiles search, each for quoted and angled names alike: none, but for the search's own tests.
+static const char* const* tape_test_directories;
+static uint32_t tape_test_directory_count;
+
+// One compile of the source file by the path: no predefined macros, no search directories but a test's, no PIC.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
     const CDirectRequest request = {
         .input_path = paths->source,
         .output_path = paths->object,
+        .directories = tape_test_directories,
+        .directory_count = tape_test_directory_count,
         .predefines_text = "",
         .predefines_length = 0,
         .pic = false,
@@ -1219,6 +1225,176 @@ static __attribute__((no_sanitize("function"))) bool tape_test_call(const uint8_
 }
 
 #define BUSTER_TAPE_TEST_FUNCTIONS 1500u
+
+// The search directories' lists (#3743, front_directory_list): five directories searched in turn, every one of them
+// listed or given up on by two names that are nowhere, then names whose answers the lists must leave as the kernel's:
+// a file only the last directory has; one under a subdirectory that an earlier directory has too, empty; one that two
+// directories have, which the first gives; one reached through `..`; one in a directory whose two names differ in
+// case only (the probe's turned name is the other one, as every turned name is found where lookups fold case), and
+// one in a directory of more names than a list takes (by its size or by its count, as its file system has it),
+// neither of which is trusted; a name asked of
+// __has_include and then included (it is opened again: the question reads nothing); a name in another case, which
+// is nowhere; a name with a byte past ASCII, which no list answers for; and two files the front maps. The lists must have answered exactly the questions counted here, so that a directory wrongly trusted or
+// one never listed shows. Then a directory answered to __has_include, which leaves the path.
+#define BUSTER_TAPE_TEST_LISTED 4100u
+#define BUSTER_TAPE_TEST_MORE 40u
+
+// A block comment of exactly `length` bytes (at least 6), lines of 63 letters and a newline, at `out`. Its length.
+static uint64_t tape_test_filler(char* out, uint64_t length)
+{
+    out[0] = '/';
+    out[1] = '*';
+    for (uint64_t i = 2; i + 3u < length; i += 1)
+    {
+        out[i] = (char)(i % 64u == 63u ? '\n' : 'a' + (char)(i % 26u));
+    }
+    out[length - 3u] = '*';
+    out[length - 2u] = '/';
+    out[length - 1u] = '\n';
+    return length;
+}
+
+static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
+{
+    static const char* const names[] = { "a", "m", "big", "b", "b/sub", "c", "c/sub" };
+    static const struct
+    {
+        const char* path;
+        const char* text;
+    } files[] = {
+        { "a/early.h", "#define EARLY 1\n" },
+        { "a/both.h", "#define BOTH 10\n" },
+        { "b/both.h", "#define BOTH 20\n" },
+        { "c/last.h", "#define LAST 100\n" },
+        { "c/sub/x.h", "#define SUB_X 1000\n" },
+        { "m/x.h", "#define ONLY_M 10000\n" },
+        { "m/X.h", "#define UPPER 1\n" },
+        { "big/in_big.h", "#define IN_BIG 100000\n" },
+        { "c/c_only.h", "#define C_ONLY 1000000\n" },
+        { "c/dotdot.h", "#define DOTDOT 10000000\n" },
+        { "c/late.h", "#define LATE 100000000\n" },
+        { "c/caf\xc3\xa9.h", "#define ACCENT 1000000000\n" },
+    };
+    static const char source[] =
+        "#if __has_include(<nowhere_one.h>) || __has_include(<nowhere_two.h>)\n#error\n#endif\n"
+        "#include <last.h>\n#include <sub/x.h>\n#include <early.h>\n#include <both.h>\n#include <x.h>\n#include <in_big.h>\n#include <c_only.h>\n#include <../c/dotdot.h>\n"
+        "#if __has_include(<nowhere_three.h>) || __has_include(<Early.h>)\n#error\n#endif\n"
+        "#if __has_include(<late.h>)\n#include <late.h>\n#endif\n"
+        "#include <caf\xc3\xa9.h>\n#include <big1.h>\n"
+        "long run(long v)\n{\n    return v + EARLY + BOTH + LAST + SUB_X + ONLY_M + IN_BIG + C_ONLY + DOTDOT + LATE + ACCENT + BIG1_A + BIG1_LEN(abc) + BIG1_B + BIG2;\n}\n";
+    // The lists' answers: `a` and `b` for last.h; `a` for sub/x.h (`b` has a `sub`); `a` for x.h and for in_big.h;
+    // `a` and `b` for c_only.h; `a`, `b` and `c` for nowhere_three.h and for Early.h; `a` and `b` for late.h, for big1.h
+    // and for big2.h. `m` and `big` answer nothing, and no list answers for a name that starts with `..` or has a byte
+    // past ASCII.
+    const uint32_t answered = 2u + 1u + 1u + 1u + 2u + 3u + 3u + 2u + 2u + 2u;
+    char root[512];
+    char path[640];
+    char searched[5][640];
+    const char* search[5] = { searched[0], searched[1], searched[2], searched[3], searched[4] };
+    static const char* const order[5] = { "a", "m", "big", "b", "c" };
+    const int root_length = snprintf(root, sizeof(root), "%s/buster_tape_test_%ld_search", directory, (long)getpid());
+    bool made = root_length > 0 && (size_t)root_length < sizeof(root) - 64u && mkdir(root, 0700) == 0;
+    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]) && made; i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/%s", root, names[i]);
+        made = mkdir(path, 0700) == 0;
+    }
+    for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]) && made; i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/%s", root, files[i].path);
+        made = tape_test_write(path, files[i].text, strlen(files[i].text));
+    }
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_LISTED && made; i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/big/n%04u.h", root, i);
+        made = tape_test_write(path, "", 0);
+    }
+    // (And `c` lists more names than a list's first table holds.)
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_MORE && made; i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/c/more%02u.h", root, i);
+        made = tape_test_write(path, "", 0);
+    }
+    // Two files large enough to be mapped, not read (front_file_map): big2.h of exactly 64 KiB, a page's multiple, whose
+    // padding is all in the page after it; and big1.h, which includes big2.h in its middle, reads on after it, has a #
+    // that reads a parameter's spelling back from the text, and ends without a newline.
+    static char big[80000];
+    uint64_t big_length = 0;
+    big_length += tape_test_filler(big + big_length, 40000);
+    big_length += (uint64_t)snprintf(big + big_length, sizeof(big) - big_length, "#define BIG1_A 3\n#include <big2.h>\n");
+    big_length += tape_test_filler(big + big_length, 30000);
+    big_length += (uint64_t)snprintf(big + big_length, sizeof(big) - big_length, "#define BIG1_LEN(x) sizeof(#x)\n#define BIG1_B 5");
+    (void)snprintf(path, sizeof(path), "%s/c/big1.h", root);
+    made = made && tape_test_write(path, big, big_length);
+    static const char big2_end[] = "#define BIG2 11\n";
+    big_length = tape_test_filler(big, 65536u - (sizeof(big2_end) - 1u));
+    memcpy(big + big_length, big2_end, sizeof(big2_end) - 1u);
+    big_length += sizeof(big2_end) - 1u;
+    (void)snprintf(path, sizeof(path), "%s/c/big2.h", root);
+    made = made && big_length == 65536u && tape_test_write(path, big, big_length);
+    for (uint32_t i = 0; i < 5; i += 1)
+    {
+        (void)snprintf(searched[i], sizeof(searched[i]), "%s/%s", root, order[i]);
+    }
+    bool ok = made;
+    if (!made)
+    {
+        fprintf(stderr, "test-tape: the search directories: their files can't be made under %s\n", directory);
+    }
+    else
+    {
+        tape_test_directories = search;
+        tape_test_directory_count = 5;
+        uint64_t size = 0;
+        uint8_t* const object = tape_test_write(paths->source, source, sizeof(source) - 1u) ? tape_test_objects(paths, "the search directories", &size) : NULL;
+        const uint32_t skips = tape_front_listing_skips;
+        ok = object != NULL && tape_test_call(object, size, "the search directories", 5, 1111111139);
+        if (ok && skips != answered)
+        {
+            fprintf(stderr, "test-tape: the search directories: their lists answered %u questions, not %u\n", skips, answered);
+            ok = false;
+        }
+        free(object);
+        // `b/sub` is a directory, and it opens: no file for __has_include, and the unit is left.
+        static const char asked[] = "#if __has_include(<sub>)\n#endif\nlong run(long v)\n{\n    return v;\n}\n";
+        const char* bail = NULL;
+        const int status = tape_test_write(paths->source, asked, sizeof(asked) - 1u) ? tape_test_compile(paths, 0, 0, &bail) : -1;
+        if (status != 1 || bail == NULL || strcmp(bail, "a file __has_include found can't be read") != 0)
+        {
+            fprintf(stderr, "test-tape: the search directories: a directory asked of __has_include: the path answered %d (%s)\n", status, bail != NULL ? bail : "no reason");
+            ok = false;
+        }
+        tape_test_directories = NULL;
+        tape_test_directory_count = 0;
+    }
+    // What was made is taken away, whether all of it was or not.
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_LISTED; i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/big/n%04u.h", root, i);
+        (void)unlink(path);
+    }
+    for (uint32_t i = 0; i < BUSTER_TAPE_TEST_MORE; i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/c/more%02u.h", root, i);
+        (void)unlink(path);
+    }
+    (void)snprintf(path, sizeof(path), "%s/c/big1.h", root);
+    (void)unlink(path);
+    (void)snprintf(path, sizeof(path), "%s/c/big2.h", root);
+    (void)unlink(path);
+    for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/%s", root, files[i].path);
+        (void)unlink(path);
+    }
+    for (uint32_t i = sizeof(names) / sizeof(names[0]); i != 0; i -= 1)
+    {
+        (void)snprintf(path, sizeof(path), "%s/%s", root, names[i - 1u]);
+        (void)rmdir(path);
+    }
+    (void)rmdir(root);
+    return ok;
+}
 
 // A unit of BUSTER_TAPE_TEST_FUNCTIONS functions, each of one of four shapes, and a `run` that folds their results:
 // some sixty thousand tokens, so that the windows of the path's own size are crossed many times. Returns the text's
@@ -1455,6 +1631,10 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         }
         free(object);
         ok = ok && passed;
+    }
+    if (started)
+    {
+        ok = tape_test_search(&paths, directory) && ok;
     }
     // Trigraphs: where they are replaced a unit with one is left, wherever it lies in a block of 64 bytes and at the
     // text's last bytes; a `??` that starts none, and any unit where they aren't replaced, is compiled.
