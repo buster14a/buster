@@ -204,14 +204,70 @@ static const IrInterpreterSymbol* ir_interpreter_symbol(const IrInterpreterProgr
     return entry;
 }
 
-// A function's immutable frame requirements, found at its first verification in a run and reused on recursive calls.
+// An instruction as ir_interpret's step reads it (#2758): its operation, type and operands, and what the step would
+// otherwise work out from them again at every step. `operands` is ir_value_mask's bits, from the operand tables and
+// which optional operands are present; `flags` says whether its type is a vector's and whether it is a scalar load or
+// store of one of its frame's slots, which no other registered memory overlaps (BUSTER_IR_INTERPRETER_STEP_SLOT).
+// Two words read at once, rather than five columns, three compares and two tables, each of whose loads and compares
+// a sanitizer's build checks by itself (they were the step's costliest lines under MemorySanitizer), and rather than
+// a field at a time, each load of which ThreadSanitizer's build makes a call into its runtime.
+typedef struct IrInterpreterStep IrInterpreterStep;
+struct IrInterpreterStep
+{
+    // The operation (bits 0 to 7), its type (8 to 15), `operands` (16 to 23), `flags` (24 to 31) and its operand a (32
+    // to 63).
+    uint64_t head;
+    // Its operands b (bits 0 to 31) and c (32 to 63).
+    uint64_t tail;
+};
+
+#define BUSTER_IR_INTERPRETER_STEP_VECTOR 1u
+#define BUSTER_IR_INTERPRETER_STEP_SLOT 2u
+
+// A function's immutable frame requirements, found at its first verification in a run and reused on recursive calls,
+// and its instructions' steps, decoded then into `steps` where the run gave the layout an array of its function's
+// instruction count (ir_interpret's, which outlives every frame), or none.
 typedef struct IrInterpreterLayout IrInterpreterLayout;
 struct IrInterpreterLayout
 {
+    IrInterpreterStep* steps;
     uint32_t max_phis;
     bool verified;
     bool simd;
 };
+
+// A verified function's steps (IrInterpreterStep). A load or store is a slot's where its address is a stack_addr of a
+// slot of the frame's own (no register save or overflow area, which an anchor offsets or a call sizes), and its bytes,
+// an ordinary scalar's (neither observable nor in a segment, nor a vector's), fit in the slot: the address is then the
+// slot's first byte (the stack_addr's value, which dominates the access) and the access lies in the slot's registered
+// memory, writable, that ir_interpreter_frame registered for the frame's whole life and that overlaps no other.
+static void ir_interpreter_decode(const IrFunction* function, IrInterpreterStep* steps)
+{
+    const uint32_t count = function->instruction_count;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const uint8_t op = function->op[i];
+        const uint8_t type = function->type[i];
+        const uint32_t a = function->a[i];
+        const uint32_t b = function->b[i];
+        const uint32_t c = function->c[i];
+        const uint32_t present = (uint32_t)(a != BUSTER_IR_NONE) | (uint32_t)(b != BUSTER_IR_NONE) << 1 | (uint32_t)(c != BUSTER_IR_NONE) << 2;
+        uint32_t flags = ir_vector_type(type) ? BUSTER_IR_INTERPRETER_STEP_VECTOR : 0;
+        const bool access = (op == IR_LOAD || (op == IR_STORE && b < count)) && a < count && function->op[a] == IR_STACK_ADDR && function->a[a] < function->slot_count;
+        if (access)
+        {
+            const IrSlot slot = function->slots[function->a[a]];
+            const uint8_t memory_type = op == IR_LOAD ? type : function->type[b];
+            const uint64_t bytes = (ir_type_bits[memory_type] + 7) / 8;
+            const bool plain = (slot.flags & (BUSTER_IR_SLOT_REGISTER_SAVE_AREA | BUSTER_IR_SLOT_OVERFLOW_AREA)) == 0;
+            const bool ordinary = (function->flags[i] & (BUSTER_IR_OBSERVABLE | BUSTER_IR_SEGMENT)) == 0 && !ir_vector_type(memory_type);
+            flags |= plain && ordinary && bytes <= slot.size ? BUSTER_IR_INTERPRETER_STEP_SLOT : 0;
+        }
+        const uint64_t operands = ir_operand_table[op] | (ir_optional_table[op] & present);
+        steps[i].head = (uint64_t)op | (uint64_t)type << 8 | operands << 16 | (uint64_t)flags << 24 | (uint64_t)a << 32;
+        steps[i].tail = (uint64_t)b | (uint64_t)c << 32;
+    }
+}
 
 // In verified IR every phi belongs to a non-entry block's prefix, and every block ends in a terminator. Only a
 // block with a phi at the current maximum can raise it. Find its first non-phi in the remaining sorted range.
@@ -251,6 +307,10 @@ static IrCheck ir_interpreter_verified(const IrFunction* function, IrInterpreter
         layout->max_phis = ir_interpreter_max_phis(function);
         layout->simd = ir_function_has_simd(function);
         layout->verified = true;
+        if (layout->steps != 0)
+        {
+            ir_interpreter_decode(function, layout->steps);
+        }
     }
     return verified;
 }
@@ -1121,9 +1181,26 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
         result.status = options->max_frames == 0 || options->max_frames == UINT32_MAX ? INTERPRETER_FRAME_LIMIT
                         : frames == 0 || runtime.memories == 0 || layouts == 0 || symbols == 0 ? INTERPRETER_RESOURCE
                                                                                                 : INTERPRETER_OK;
+        // Every function's steps, decoded at its first verification (ir_interpreter_decode), in one array the frames'
+        // storage comes after, so that a return, which pops a frame's, keeps them for the run.
+        uint64_t step_count = 0;
+        for (uint32_t f = 0; f < program->function_count; f += 1)
+        {
+            const IrFunction* function = program->functions[f].function;
+            step_count += function != 0 ? function->instruction_count : 0;
+        }
+        IrInterpreterStep* steps = BUSTER_ARENA_PUSH_ARRAY(arena, IrInterpreterStep, step_count + 1);
+        result.status = result.status == INTERPRETER_OK && steps == 0 ? INTERPRETER_RESOURCE : result.status;
         if (layouts != 0)
         {
             memset(layouts, 0, (uint64_t)program->function_count * sizeof(*layouts));
+            uint64_t first_step = 0;
+            for (uint32_t f = 0; steps != 0 && f < program->function_count; f += 1)
+            {
+                const IrFunction* function = program->functions[f].function;
+                layouts[f].steps = steps + first_step;
+                first_step += function != 0 ? function->instruction_count : 0;
+            }
         }
         if (symbols != 0)
         {
@@ -1187,14 +1264,15 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
     const IrFunction* function = 0;
     uint32_t next = 0;
     uint32_t function_index = 0;
-    const uint8_t* ops = 0;
-    const uint8_t* types = 0;
-    const uint32_t* as = 0;
-    const uint32_t* bs = 0;
-    const uint32_t* cs = 0;
+    uint32_t instruction_count = 0;
+    const IrInterpreterStep* decoded = 0;
     InterpreterValue* values = 0;
     uint8_t* defined_values = 0;
     bool vectors = false;
+    // The step's function and instruction, the result's where the run stops: in locals rather than in the result, which
+    // the caller's memory holds, so that a step stores neither (#2758).
+    uint32_t result_function = result.function;
+    uint32_t result_entry = result.entry;
     while (status == INTERPRETER_OK && depth != 0)
     {
         if (frame_depth != depth)
@@ -1204,19 +1282,16 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
             function = frame->function;
             next = frame->instruction;
             function_index = frame->function_index;
-            ops = function->op;
-            types = function->type;
-            as = function->a;
-            bs = function->b;
-            cs = function->c;
+            instruction_count = function->instruction_count;
+            decoded = layouts[function_index].steps;
             values = frame->values;
             defined_values = frame->defined;
             vectors = frame->vector_values != 0;
         }
         const uint32_t i = next;
-        result.function = function_index;
-        result.entry = i;
-        if (function->instruction_count == 0)
+        result_function = function_index;
+        result_entry = i;
+        if (instruction_count == 0)
         {
             result.value = (InterpreterValue){ 0 };
             const uint32_t destination = frame->destination;
@@ -1236,7 +1311,7 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
         {
             status = INTERPRETER_STEP_LIMIT;
         }
-        else if (i >= function->instruction_count)
+        else if (i >= instruction_count)
         {
             status = INTERPRETER_INVALID;
         }
@@ -1244,17 +1319,21 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
         {
             steps += 1;
             next = i + 1;
-            const uint8_t op = ops[i];
-            const uint8_t type = types[i];
-            const uint32_t a = as[i];
-            const uint32_t b = bs[i];
-            const uint32_t c = cs[i];
+            const uint64_t head = decoded[i].head;
+            const uint64_t tail = decoded[i].tail;
+            const uint8_t op = (uint8_t)head;
+            const uint8_t type = (uint8_t)(head >> 8);
+            const uint32_t a = (uint32_t)(head >> 32);
+            const uint32_t b = (uint32_t)tail;
+            const uint32_t c = (uint32_t)(tail >> 32);
+            const uint32_t step_flags = (uint32_t)(head >> 24) & 0xff;
             // Its a and b where the operand table has them as values, 0 where they are metadata (a constant's index, a
             // call's symbol): a frame's values the frame hasn't written are the arena's leftovers (ir_interpreter_frame).
-            // The mask is ir_value_mask's, from the operands just loaded and without its branch (an operation without
-            // optional operands has 0 for them).
-            const uint32_t present = (uint32_t)(a != BUSTER_IR_NONE) | (uint32_t)(b != BUSTER_IR_NONE) << 1 | (uint32_t)(c != BUSTER_IR_NONE) << 2;
-            const uint32_t value_operands = (uint32_t)ir_operand_table[op] | ((uint32_t)ir_optional_table[op] & present);
+            // The mask is ir_value_mask's, decoded with the step (ir_interpreter_decode), which has the operand table's
+            // bits already. The table's row read again by `op` is what makes MemorySanitizer check op's shadow here, at
+            // an address, before any of the switches' compares of op: past that check its optimizations know the
+            // shadow clean, and drop the shadow arithmetic of each compare that it otherwise computes (#2758).
+            const uint32_t value_operands = ((uint32_t)(head >> 16) & 0xff) | (uint32_t)ir_operand_table[op];
             const InterpreterValue av = (value_operands & 1) != 0 ? values[a] : (InterpreterValue){ 0 };
             const InterpreterValue bv = (value_operands & 2) != 0 ? values[b] : (InterpreterValue){ 0 };
             InterpreterValue value = { 0 };
@@ -1409,9 +1488,13 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
                     const uint8_t memory_type = op == IR_LOAD ? type : function->type[b];
                     const uint32_t bytes = (ir_type_bits[memory_type] + 7) / 8;
                     const bool observable = (function->flags[i] & BUSTER_IR_OBSERVABLE) != 0;
+                    // An access of one of the frame's slots (BUSTER_IR_INTERPRETER_STEP_SLOT) lies in that slot's
+                    // registered memory, writable, which interpreter_memory_access would find: without byte maps to read
+                    // or mark, it would find the access allowed, so the unchecked step doesn't search for it (#2758).
+                    const bool slot = (step_flags & BUSTER_IR_INTERPRETER_STEP_SLOT) != 0 && !check_undefined;
                     // An access in a segment (#1447, BUSTER_IR_SEGMENT) is an offset from its base, which the interpreter
                     // doesn't model.
-                    status = (function->flags[i] & BUSTER_IR_SEGMENT) != 0 ? INTERPRETER_UNSUPPORTED : interpreter_memory_access(&runtime, av.low, bytes, op == IR_STORE);
+                    status = (function->flags[i] & BUSTER_IR_SEGMENT) != 0 ? INTERPRETER_UNSUPPORTED : slot ? INTERPRETER_OK : interpreter_memory_access(&runtime, av.low, bytes, op == IR_STORE);
                     const uint64_t alignment_mask = (1ull << function->alignment_log2[i]) - 1;
                     if (status == INTERPRETER_OK && check_memory && (av.low & alignment_mask) != 0)
                     {
@@ -1805,7 +1888,7 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
                 default:
                     // A vector's lane, its lanes' sign bits, its lane 0's truncating conversion or its bytes' bit shuffle into
                     // a mask (#1840): a scalar the model computes from a vector.
-                    if (ir_vector_type(type) || op == IR_VCMP ||
+                    if ((step_flags & BUSTER_IR_INTERPRETER_STEP_VECTOR) != 0 || op == IR_VCMP ||
                         (op == IR_INTRINSIC && (c == BUSTER_IR_INTRINSIC_LANE_EXTRACT || c == BUSTER_IR_INTRINSIC_MOVEMASK || c == BUSTER_IR_INTRINSIC_CVTT ||
                                                 c == BUSTER_IR_INTRINSIC_BITSHUFFLE)))
                     {
@@ -1824,7 +1907,7 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
             }
             if (status == INTERPRETER_OK && store_value)
             {
-                if (ir_vector_type(type))
+                if ((step_flags & BUSTER_IR_INTERPRETER_STEP_VECTOR) != 0)
                 {
                     frame->vector_values[frame->vector_indices[i]] = wide_value;
                 }
@@ -1838,6 +1921,8 @@ static __attribute__((unused)) InterpreterResult ir_interpret(const IrInterprete
     }
     result.status = status;
     result.steps = steps;
+    result.function = result_function;
+    result.entry = result_entry;
     interpreter_native_release(&runtime);
     arena_pop_to(arena, mark);
     return result;
