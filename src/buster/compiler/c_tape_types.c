@@ -1272,7 +1272,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_VOLATILE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_VOLATILE) != 0); spec->flags |= BUSTER_TAPE_SPEC_VOLATILE; cc->pos += 1; break;
         case TAPE_KW_RESTRICT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0); spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
         case TAPE_KW_EXTENSION: cc->pos += 1; break;
-        case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->pos += 1; break;
+        case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->inline_mark = cc->compiled->sym_count; cc->pos += 1; break;
         case TAPE_KW_NORETURN: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN) != 0); spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN; cc->pos += 1; break;
         case TAPE_KW_THREAD_LOCAL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0); spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
         case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;

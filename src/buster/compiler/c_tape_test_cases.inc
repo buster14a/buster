@@ -2885,3 +2885,24 @@
           "    return x + A * 10 + B * 100 + C * 1 + D * 100 + E + F * 2 + (long)sizeof sized + marked[6] + (long)sizeof marked * 0;\n"
           "}\n",
     },
+    {
+        .name = "a C99 inline definition, compiled under a symbol of its own that nothing calls",
+        .argument = 6,
+        .expected = INT64_C(42),
+        .source =
+          "inline long scaled(long x)\n"
+          "{\n"
+          "    static const long factor = 3;\n"
+          "    return x * factor;\n"
+          "}\n"
+          "inline long scaled(long x);\n"
+          "static inline long twice(long x)\n"
+          "{\n"
+          "    return x * 2;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long scaled(long);\n"
+          "    return twice(x) * 3 + x;\n"
+          "}\n",
+    },

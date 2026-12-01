@@ -618,6 +618,8 @@ struct TapeCC
     uint32_t pending_type;
     uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
+    uint32_t inline_mark;      // the symbols' count where a declaration's `inline` was read (tape_cc_inline_definition)
+    uint32_t inline_definitions; // C99 inline definitions read: their names' symbols are marked until the unit's end
     // Functions' static objects (each its function's name and its own, the first BUSTER_TAPE_LOCAL_STATICS of
     // local_static_count) and the asm labels with a '.' (TapeCompiled.names), which clang's name for such an object
     // could be: the full pipeline refuses a label that is (#3820).

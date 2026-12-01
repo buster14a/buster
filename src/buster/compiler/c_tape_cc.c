@@ -1026,6 +1026,80 @@ static __attribute__((noinline, cold)) void tape_cc_block_redeclaration(TapeCC* 
     }
 }
 
+// A file-scope name declared again as another kind (a function's and an object's), or a C99 inline definition's
+// (tape_cc_inline_definition) declared again. A declaration that would make that definition external (one without
+// `inline`, or with a storage class) leaves the path: the definition would be emitted after all. A plain inline one, or a
+// block's, doesn't change it (C99 6.7.4p7 counts the file scope's).
+static __attribute__((noinline, cold)) void tape_cc_symbol_again(TapeCC* cc, uint32_t sym, const TapeSpec* spec, bool is_function)
+{
+    if (is_function != ((cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_FUNCTION) != 0))
+    {
+        tape_cc_bail(cc, "a name declared as a function and as an object");
+    }
+    else if (cc->scope_depth == 0 && ((spec->flags & BUSTER_TAPE_SPEC_INLINE) == 0 || spec->storage != TAPE_STORAGE_NONE))
+    {
+        tape_cc_bail(cc, "a declaration that makes an earlier inline definition external");
+    }
+}
+
+// C99's inline definition (#3820): a definition with `inline` and neither static nor extern, of a name with external
+// linkage. Where no file-scope declaration of the name lacks `inline` or has extern, the definition isn't the external one:
+// clang emits nothing for it, and the name's references are to another unit's definition. Its body is compiled all the
+// same, as the full pipeline checks it, under a local symbol of its own that nothing refers to, and the name's symbol
+// stays undefined. Both are marked (BUSTER_TAPE_SYM_TENTATIVE) until the unit's end, so that a later declaration that
+// makes the definition external leaves (tape_cc_symbol_again), as does a modifiable static object in the body
+// (tape_cc_local_static_symbol). A name declared before (its symbol older than the declaration's `inline`) leaves: whether
+// that declaration made the definition external isn't kept. The body's symbol, or 0 with the path left.
+static __attribute__((noinline, cold)) uint32_t tape_cc_inline_definition(TapeCC* cc, uint32_t sym, uint32_t name)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    uint32_t body = 0;
+    if (sym < cc->inline_mark || (compiled->syms[sym].flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_TENTATIVE)) != 0)
+    {
+        tape_cc_bail(cc, "an inline definition of a name declared before it");
+    }
+    else
+    {
+        // A local symbol of the function's name, beside the undefined global one: a debugger's reading of the body
+        // names the function.
+        body = tape_object_symbol(compiled, name, compiled->syms[sym].type, BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_TENTATIVE);
+        if (body == 0)
+        {
+            tape_cc_bail(cc, "the symbol table is full");
+        }
+        else
+        {
+            compiled->sym_calls[body] = compiled->sym_calls[sym];
+            compiled->syms[sym].flags |= BUSTER_TAPE_SYM_TENTATIVE;
+            cc->inline_definitions += 1;
+        }
+    }
+    return body;
+}
+
+// The unit's end: the inline definitions' marks taken away (an object's tentative mark is what makes it .bss). A weak
+// one is emitted (clang gives it weak linkage), and an alias may name one, which clang refuses as undefined: both leave.
+static __attribute__((noinline, cold)) void tape_cc_inline_definitions_end(TapeCC* cc)
+{
+    TapeCompiled* const compiled = cc->compiled;
+    if (compiled->alias_count != 0)
+    {
+        tape_cc_bail(cc, "an alias in a unit with an inline definition");
+    }
+    for (uint32_t i = 1; i < compiled->sym_count; i += 1)
+    {
+        const uint8_t flags = compiled->syms[i].flags;
+        if ((flags & (BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_TENTATIVE)) == (BUSTER_TAPE_SYM_FUNCTION | BUSTER_TAPE_SYM_TENTATIVE))
+        {
+            if ((flags & BUSTER_TAPE_SYM_WEAK) != 0)
+            {
+                tape_cc_bail(cc, "a weak inline definition, which is emitted");
+            }
+            compiled->syms[i].flags = (uint8_t)(flags & ~BUSTER_TAPE_SYM_TENTATIVE);
+        }
+    }
+}
+
 static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, const TapeSpec* spec, const TapeAttributes* attributes, bool is_function)
 {
     TapeCompiled* const compiled = cc->compiled;
@@ -1077,9 +1151,10 @@ static uint32_t tape_cc_global_symbol(TapeCC* cc, uint32_t name, uint32_t type, 
         {
             symbol->type = type;
         }
-        if (is_function != ((symbol->flags & BUSTER_TAPE_SYM_FUNCTION) != 0))
+        // (A function's symbol marked tentative is a C99 inline definition's name: tape_cc_symbol_again.)
+        if (__builtin_expect((symbol->flags & (BUSTER_TAPE_SYM_FUNCTION | (is_function ? BUSTER_TAPE_SYM_TENTATIVE : 0u))) != (is_function ? BUSTER_TAPE_SYM_FUNCTION : 0u), 0))
         {
-            tape_cc_bail(cc, "a name declared as a function and as an object");
+            tape_cc_symbol_again(cc, sym, spec, is_function);
         }
         // An attribute on a declaration after the symbol's definition is ignored: clang's -Wignored-attributes (#3820).
         // (Wider than clang where the definition had the same attribute.)
@@ -2078,6 +2153,13 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
 // 0, with the path left, when the table is full.
 static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
 {
+    // A modifiable one in a C99 inline definition (its body's symbol marked, tape_cc_inline_definition):
+    // -Wstatic-local-in-inline (#3820). A pointer's own const isn't told from its target's: such a one leaves too.
+    if (__builtin_expect((cc->compiled->syms[cc->pending_sym].flags & BUSTER_TAPE_SYM_TENTATIVE) != 0, 0) &&
+        !((type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_const_base(cc, type)))
+    {
+        tape_cc_bail(cc, "a modifiable static object in an inline definition (-Wstatic-local-in-inline)");
+    }
     if (cc->local_static_count < BUSTER_TAPE_LOCAL_STATICS)
     {
         cc->local_statics[2u * cc->local_static_count] = cc->pending_name;
@@ -2510,20 +2592,19 @@ static bool tape_cc_declaration(TapeCC* cc)
                     {
                         tape_cc_bail(cc, "a function definition with a [*] parameter");
                     }
-                    else if ((spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 && spec.storage == TAPE_STORAGE_NONE && (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) == 0)
-                    {
-                        // (One that an earlier declaration made static is static: its name has internal linkage.)
-                        tape_cc_bail(cc, "an inline definition without static or extern");
-                    }
                     else if (__builtin_expect(((spec.attributes.flags | declarator.attributes.flags) & BUSTER_TAPE_ATTR_NODEBUG) != 0, 0) && spec.storage == TAPE_STORAGE_STATIC)
                     {
                         tape_cc_defer(cc, sym, type, name);
                     }
                     else
                     {
-                        // The body is the caller's to compile (tape_cc_compile): a block's declarations come here.
+                        // The body is the caller's to compile (tape_cc_compile): a block's declarations come here. A C99
+                        // inline definition's is compiled under a symbol of its own (one that an earlier declaration
+                        // made static is static: its name has internal linkage).
+                        const bool inline_definition = (spec.flags & BUSTER_TAPE_SPEC_INLINE) != 0 && spec.storage == TAPE_STORAGE_NONE &&
+                                                       (cc->compiled->syms[sym].flags & BUSTER_TAPE_SYM_STATIC) == 0;
                         cc->pending_function = true;
-                        cc->pending_sym = sym;
+                        cc->pending_sym = __builtin_expect(inline_definition, 0) ? tape_cc_inline_definition(cc, sym, name) : sym;
                         cc->pending_type = type;
                         cc->pending_name = name;
 #if BUSTER_TAPE_DWARF
@@ -4205,6 +4286,7 @@ static void tape_cc_deferred_compile(TapeCC* cc, const TapeDeferred* deferred)
     memcpy(cc->param_names, cc->deferred_names + deferred->names_first, (size_t)deferred->name_count * 4u);
     cc->param_name_count = deferred->name_count;
     cc->pending_name = deferred->name;
+    cc->pending_sym = deferred->sym;
     tape_cc_function(cc, deferred->sym, deferred->type, deferred->name);
     if (cc->bail == NULL && cc->kinds[cc->pos] != TAPE_EOF)
     {
@@ -4269,6 +4351,10 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CDirectRequest* 
                 if (cc->deferred_count != 0)
                 {
                     tape_cc_deferred_run(cc);
+                }
+                if (cc->inline_definitions != 0)
+                {
+                    tape_cc_inline_definitions_end(cc);
                 }
                 if (cc->vector_pending != 0)
                 {

@@ -570,6 +570,13 @@ is one test where the code is hot, without a branch inside, and a cold function 
   of plain specifiers with stars and qualifiers, `...`, `()` and `(void)`; `void` beside other parameters leaves, as the
   full pipeline refuses it) and arrays of literal bounds, or a pointer to them (`tape_cc_simple_function_pointer`,
   `tape_cc_simple_arrays`, both cold). A zero bound, more than eight bounds or sixteen parameters leave.
+- **C99 inline definitions** (`inline` without static or extern, its name declared nowhere else at file scope without
+  `inline`): the body is compiled and checked under a local symbol of the function's name that nothing calls, and the
+  name stays undefined, its references another unit's definition, as clang's are (`tape_cc_inline_definition`, cold).
+  The name's symbol is marked until the unit's end. Leaving: a name declared before its inline definition, a later
+  file-scope declaration that makes the definition external, a modifiable static object in the body
+  (`-Wstatic-local-in-inline`; a pointer's own const isn't told from its target's), a weak one (clang emits it) and a
+  unit with an alias. GNU's rules (`-fgnu89-inline`, gnu89) keep a unit off the path before it starts.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

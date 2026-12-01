@@ -710,6 +710,36 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
     },
     {
+        .name = "a C99 inline definition, then a declaration without inline that makes it external",
+        .source = "inline long f(long x)\n{\n    return x + 1;\n}\nlong f(long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "makes an earlier inline definition external",
+    },
+    {
+        .name = "a C99 inline definition, then an extern inline one's declaration",
+        .source = "inline long f(long x)\n{\n    return x + 1;\n}\nextern inline long f(long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "makes an earlier inline definition external",
+    },
+    {
+        .name = "an inline definition after a declaration of its name",
+        .source = "inline long f(long x);\ninline long f(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declared before it",
+    },
+    {
+        .name = "a weak C99 inline definition, which clang emits",
+        .source = "__attribute__((weak)) inline long f(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "weak inline definition",
+    },
+    {
+        .name = "an alias of a C99 inline definition, which clang refuses",
+        .source = "inline long f(long x)\n{\n    return x + 1;\n}\nlong g(long x) __attribute__((alias(\"f\")));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an alias in a unit with an inline definition",
+    },
+    {
+        .name = "a modifiable static object in a C99 inline definition (-Wstatic-local-in-inline)",
+        .source = "inline long f(long x)\n{\n    static long calls;\n    calls += 1;\n    return x + calls;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "-Wstatic-local-in-inline",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

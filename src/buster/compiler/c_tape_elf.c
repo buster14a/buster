@@ -54,7 +54,9 @@ struct TapeSectionBytes
 #define BUSTER_TAPE_SYM_FUNCTION   0x08u
 #define BUSTER_TAPE_SYM_WEAK       0x10u
 #define BUSTER_TAPE_SYM_HIDDEN     0x20u
-#define BUSTER_TAPE_SYM_TENTATIVE  0x40u // a file-scope object without an initializer yet: .bss at the unit's end
+#define BUSTER_TAPE_SYM_TENTATIVE  0x40u // a file-scope object without an initializer yet: .bss at the unit's end;
+                                         // on a function's, a C99 inline definition's name or body until the unit's end
+                                         // (tape_cc_inline_definition)
 #define BUSTER_TAPE_SYM_SECTION    0x80u // a section's own symbol
 
 // What a function's calls are to the full pipeline's checks (TapeCompiled.sym_calls, #3820): one of a noreturn function
