@@ -6951,12 +6951,18 @@ The later phases are left:
   uncompleted type of an array whose braced initializer is rejected. Before
   the graph reads its expressions, each use bound to that declaration gets
   the restored type, so a later `sizeof(a)` diagnoses the incomplete array.
-  An earlier complete bound or a successfully corrected name keeps the
-  completed type. An initializer that is no list, which the reader
+  The ordered walk also withholds the bound when it can prove that an
+  initializer operand has no binding or possible typo correction. A
+  subsequent redeclaration can supply its bound, and an enumerator's
+  `sizeof` sees the incomplete type, diagnoses its operand and continues.
+  An earlier complete bound, a successfully corrected name or the valid
+  final value of a statement expression keeps the completed type. An
+  initializer that is no list, which the reader
   drops, is found from its tokens (the `=` after the name's `[` `]`), and its
   recovered error is one the readings read past. Differences left: a
-  redeclaration or constant query checked before late name recovery can
-  still see the list's provisional bound. A declaration with another
+  query can still see a provisional bound where the early lookup cannot
+  rule out a correction or the initializer is rejected later for a type
+  error. A declaration with another
   declarator or storage class can still be left out of the recovery view.
   A file-scope use of a left-out declaration's name
   elsewhere, or an error outside every body other than an initializer's, a

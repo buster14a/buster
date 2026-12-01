@@ -15,10 +15,12 @@ static void check_input_region_prepare(CheckInputReader* reader, uint32_t openin
     uint32_t final = BUSTER_CHECK_NONE;
     if (valid)
     {
+        uint32_t value_first = opening + 2;
         for (uint32_t child = reader->first_child[block]; child != BUSTER_CHECK_NONE; child = reader->next_child[child])
         {
             if (parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK)
             {
+                value_first = final != BUSTER_CHECK_NONE ? reader->ends[final] + 1 : value_first;
                 final = child;
             }
         }
@@ -41,6 +43,11 @@ static void check_input_region_prepare(CheckInputReader* reader, uint32_t openin
             expression &= role != PARSE_ROLE_SPECIFIER && role != PARSE_ROLE_RETURN && kind != PARSE_KIND_GOTO &&
                           kind != PARSE_KIND_STRUCT && kind != PARSE_KIND_ENUM && kind != PARSE_KIND_STATIC_ASSERT &&
                           !check_input_attribute_starts(parser, child, final);
+        }
+        if (opening < reader->array_inference_end)
+        {
+            const uint32_t quiet_end = expression ? value_first : block;
+            reader->array_inference_quiet_end = quiet_end > reader->array_inference_quiet_end ? quiet_end : reader->array_inference_quiet_end;
         }
         final = expression ? final : BUSTER_CHECK_NONE;
         const uint32_t index = reader->output->region_count++;
