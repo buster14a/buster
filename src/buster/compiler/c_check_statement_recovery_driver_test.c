@@ -413,6 +413,18 @@ static void check_test_driver_statement_recovery(CheckTest* test, const char* cl
         "    h(1, 2);\n"
         "    (void)(x + y);\n"
         "}\n",
+        // An array-bound call error has already been recovered when the statement-expression declaration stops reading.
+        // Keep the tag and recover later statements, without converting the uncompleted first initializer.
+        "int k(int b, ...);\n"
+        "int h(int a);\n"
+        "struct S { int m; } a[sizeof(k())], sibling = { 1 };\n"
+        "void f(void)\n"
+        "{\n"
+        "    int x = ({ typeof(k()) v; sibling.m; });\n"
+        "    int y = ({ int z = k(); });\n"
+        "    h(1, 2);\n"
+        "    (void)(a[0].m + x + y);\n"
+        "}\n",
         // A file-scope array initialized by a compound literal whose body holds a value that is no constant (#1812): the
         // literal's error once at its place, and no mismatch of the array's type with the literal's, which clang's invalid
         // literal leaves out; a valid body's mismatch is still given.

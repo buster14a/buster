@@ -3289,8 +3289,8 @@ static bool check_driver_parameter_declarator_error(const CheckInputReport* repo
 // constant may read. A rejected unit's rounds read past it (check_driver_rejected_common). So they do a recovered
 // parameter's (#1447): a `void` one's, an `int` in its place, an incomplete one's in a definition, and its own declarator's
 // error or its name's redefinition, which leave the function bound and invalid, its body read as clang reads it
-// (check_driver_error_scoped's `declarator`); an array's initializer that is no list; and a rejected definition whose
-// body is checked with its own signature and existing lookup rules.
+// (check_driver_error_scoped's `declarator`); an array's initializer that is no list or a bound with a recovered call
+// error; and a rejected definition whose body is checked with its own signature and existing lookup rules.
 static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInputReport* report)
 {
     const CheckInputMessage message = report->message;
@@ -3306,7 +3306,7 @@ static bool check_driver_report_keeps_valid(const Parser* parser, const CheckInp
     // An array of unknown size whose initializer is no list (#1447, CHECK_INPUT_DIRECT_INITIALIZER_ARRAY): it keeps its
     // incomplete type and no initializer, as clang's does, its uses read.
     const bool listless = message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
-    return report->recovered && (specifier || list || name || literal || parameter || listless || report->keeps_body ||
+    return report->recovered && (specifier || list || name || literal || parameter || listless || report->keeps_body || report->kept_declaration != 0 ||
                                  check_input_attribute_recoverable(report));
 }
 
@@ -10083,9 +10083,10 @@ static bool check_driver_rejected_recovered(const Parser* parser, const CheckInp
         const bool restricted = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_RESTRICT_NOT_POINTER;
         const bool variable_bound = input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_VLA_STATIC;
         const bool listless = input->reports[i].message == CHECK_INPUT_DIRECT_INITIALIZER_ARRAY;
-        // Retain rejected initializers and static VLA bounds for their expression warnings. A listless array also
-        // needs its incomplete type during recovery, including inside a body.
-        const bool keeps = at && (corrected || initializer || variable_bound || ((!bodied || listless) && check_driver_report_keeps_valid(parser, input->reports + i)) ||
+        // Retain rejected initializers and static VLA bounds for their expression warnings. A listless array or
+        // an array whose bound already recovered its call error stays declared during recovery, including inside a body.
+        const bool retain_declaration = !bodied || listless || input->reports[i].kept_declaration != 0;
+        const bool keeps = at && (corrected || initializer || variable_bound || (retain_declaration && check_driver_report_keeps_valid(parser, input->reports + i)) ||
                                  (implicit && input->reports[i].recovered && input->reports[i].message == CHECK_INPUT_REDECLARATION));
         recovered |= keeps;
         atomic_initializer |= at && initializer;
@@ -11180,9 +11181,23 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
     if (known != NULL)
     {
         memcpy(known, errors, (uint64_t)error_count * sizeof(uint32_t));
+        if (invalid_count != 0)
+        {
+            // The report itself counts as an error. Do not mask an invalid binding the view can read again.
+            memset(error_marks, 0, (uint64_t)count + 1);
+            for (uint32_t i = 0; i < first_input->report_count; i += 1)
+            {
+                const CheckInputReport* report = first_input->reports + i;
+                const uint32_t retained = report->kept_declaration;
+                if (report->recovered && retained != 0 && retained <= count)
+                {
+                    error_marks[retained - 1] = 1;
+                }
+            }
+        }
         for (uint32_t token = 0; invalid_count != 0 && token < count; token += 1)
         {
-            if (first_input->invalid_declarations[token] != 0 && known_count < error_count + invalid_count &&
+            if (first_input->invalid_declarations[token] != 0 && error_marks[token] == 0 && known_count < error_count + invalid_count &&
                 !check_driver_rejected_definition_kept(parser, first_input, token))
             {
                 known[known_count++] = token;

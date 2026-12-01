@@ -821,6 +821,8 @@ struct CheckInputReport
     // CHECK_INPUT_TAG_INCOMPATIBLE's bit-fields' widths, each plus one (0 for no bit-field), the second definition's in
     // the high half; else 0.
     uint32_t bit_widths;
+    // A recovered declarator that a diagnostic view can read again, its name token plus one, or 0.
+    uint32_t kept_declaration;
 };
 
 static __attribute__((unused)) uint32_t check_input_report_source(const Parser* parser, const CheckInputReport* report)
@@ -8539,6 +8541,8 @@ struct CheckDeclaratorPart
     uint32_t fold_warning;
     // Flags of a tentative GNU fold, or zero. Static storage may require folding the whole declarator.
     uint32_t static_fold;
+    // This bound's call error was diagnosed while reading the expression, before array type construction.
+    bool call_bound_error;
     bool misplaced_bound;
     bool object_size;
     // A parameter of its list has noescape (#1844), its function type's (BUSTER_TYPE_PARAMETER_NOESCAPE).
@@ -8547,8 +8551,7 @@ struct CheckDeclaratorPart
     const CheckInputAttribute* nonnull_type;
     // A function's: whether a parameter has a Swift ABI (#1447, CheckDeclaratorParameter.abi).
     bool parameter_abis;
-    // An array's bound whose negative constant a recovering run reported (#1447, CheckDeclaratorRun.recover): the part
-    // makes the declaration invalid.
+    // An array whose bound a recovering run rejected (#1447, CheckDeclaratorRun.recover).
     bool invalid;
     // A function's: a parameter's declarator error recovered (#1447, CheckDeclaratorFrame.invalid_parameter), which makes
     // the declaration whose own list this is invalid.
@@ -8753,7 +8756,7 @@ struct CheckDeclaratorRun
     bool recover;
     bool invalid;
     // A parameter of the declared function's own list was in error (CheckDeclaratorPart.invalid_parameter), or its own bound
-    // was misplaced (a file-scope VLA's): the declaration is invalid, but its group goes on.
+    // was misplaced or had an invalid call: the declaration is invalid, but its group goes on.
     bool parameter_invalid;
     bool defer_member_bound;
     bool retained_scratch;
@@ -9866,27 +9869,34 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                     memset(reader->ignored + i, 1, close - i + 1);
                 }
                 run->definition_end = run->definition != BUSTER_CHECK_NONE ? close : run->definition_end;
-                // A negative constant bound (#1447), or one of another type than an integer's (#2170): an invalid
-                // declaration, its array a stand-in of no element. So is a variable bound where none can be, a file-scope
-                // declarator's (#1447: clang marks it invalid and goes on).
+                // A negative constant bound (#1447), a noninteger bound (#2170), or a bound with an invalid call's
+                // argument count (#1447): an invalid declaration, its array a stand-in of no element. So is a variable
+                // bound where none can be, a file-scope declarator's (#1447: clang marks it invalid and goes on).
                 const CheckInputMessage bound_error = __builtin_expect(!valid, 0) && reader->output->report_count == before + 1 ? reader->output->reports[before].message :
                                                       CHECK_INPUT_UNSUPPORTED;
                 const bool was_invalid = run->invalid;
-                const bool bound_invalid = bound_error == CHECK_INPUT_ARRAY_NEGATIVE || bound_error == CHECK_INPUT_ARRAY_NON_INTEGER;
-                if (__builtin_expect(!valid, 0) && (bound_invalid || bound_error == CHECK_INPUT_VLA_FILE_SCOPE || bound_error == CHECK_INPUT_VM_FILE_SCOPE) &&
+                const bool bound_type_error = bound_error == CHECK_INPUT_ARRAY_NEGATIVE || bound_error == CHECK_INPUT_ARRAY_NON_INTEGER;
+                const bool bound_call_error = bound_error == CHECK_INPUT_CONSTANT_EXPRESSION &&
+                                              (reader->output->reports[before].detail & 0xffu) == CHECK_ARGUMENT_EXPRESSION_CALL_COUNT;
+                const bool misplaced_bound = bound_error == CHECK_INPUT_VLA_FILE_SCOPE || bound_error == CHECK_INPUT_VM_FILE_SCOPE;
+                if (__builtin_expect(!valid, 0) && (bound_type_error || bound_call_error || misplaced_bound) &&
                     check_input_declarator_recover(reader, run, frame, before))
                 {
-                    // (A misplaced one's error is Sema's CheckVariableDeclarationType's, not the declarator's: the group goes on,
-                    // CheckDeclaratorRun.parameter_invalid.)
-                    const bool placement = !bound_invalid && !frame->parameter_context;
-                    run->parameter_invalid |= placement;
-                    run->invalid = placement ? was_invalid : run->invalid;
+                    // Clang still reads the group's other declarators after a misplaced bound or an invalid call.
+                    const bool continue_group = !bound_type_error && !frame->parameter_context;
+                    run->parameter_invalid |= continue_group;
+                    run->invalid = continue_group ? was_invalid : run->invalid;
                     valid = true;
                     part.kind = BUSTER_TYPE_KIND_ARRAY;
                     part.extent = 0;
                     part.invalid = true;
-                    part.misplaced_bound = placement;
-                    part.bound_report = bound_invalid ? reader->output->recovered_count - 1 : BUSTER_CHECK_NONE;
+                    part.call_bound_error = bound_call_error;
+                    part.misplaced_bound = misplaced_bound && !frame->parameter_context;
+                    part.bound_report = bound_type_error ? reader->output->recovered_count - 1 : BUSTER_CHECK_NONE;
+                    if (bound_call_error && frame->name < parser->tokens.count)
+                    {
+                        reader->output->recovered_reports[reader->output->recovered_count - 1].kept_declaration = frame->name + 1;
+                    }
                     memset(reader->ignored + i, 1, close - i + 1);
                 }
                 // Undeclared names that no correction took (#1447): an invalid declaration too, as clang's.
@@ -10248,6 +10258,11 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                             const uint32_t before = reader->output->report_count;
                             check_input_report_typed(reader, part->token, functions ? CHECK_INPUT_ARRAY_FUNCTIONS : CHECK_INPUT_ARRAY_INCOMPLETE, type,
                                                      type == frame->base ? frame->name : BUSTER_CHECK_NONE, frame->name);
+                            if (part->call_bound_error && reader->output->report_count > before)
+                            {
+                                // The element type is checked after the call, although its error points at '['.
+                                reader->output->reports[before].completion = i;
+                            }
                             stand_in = check_input_declarator_recover(reader, run, frame, before);
                             type = stand_in ? BUSTER_TYPE_INT : 0;
                         }

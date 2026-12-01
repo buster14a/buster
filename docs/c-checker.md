@@ -6990,10 +6990,12 @@ The later phases are left:
   no error of the view's. Another error of such a reading isn't taken (its
   body is left out whole instead), so a body with two walk-ending errors
   (`struct T1 t; struct U1 v;`) loses the second, and its warnings with it.
-  Differences left: a later error in a statement the view edits (one that
-  uses the left-out declaration, `int v = u + h(1, 2);`), or anywhere after
-  a left-out tag's definition or label (`struct S { int m; } s[sizeof(k())];`),
-  is still lost.
+  An array bound with a diagnosed argument-count error recovers during its
+  declaration's original read. In `struct S { int m; } s[sizeof(k())];`,
+  the reader keeps `struct S` complete and `s` bound but invalid, then reads
+  the rest of the declaration group and the translation unit. A later error
+  in a statement the view edits (`int v = u + h(1, 2);`), or after a tag
+  definition or label that the view still leaves out, is lost.
 
 #### A designator that names no member (#1842)
 
