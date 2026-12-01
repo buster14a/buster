@@ -242,6 +242,10 @@ static bool check_input_initializer_prepare_slow(CheckInputReader* reader, uint3
         reader->initializer_finish_heads[end] = declaration;
         check_input_visit(reader, end, BUSTER_CHECK_RESOLVE_FINISH);
         reader->inference_end = end > reader->inference_end ? end : reader->inference_end;
+        if (incomplete && parser->tree.roles[begin] == PARSE_ROLE_OPEN_INITIALIZER && end > reader->array_inference_end)
+        {
+            reader->array_inference_end = end;
+        }
     }
     if (!valid && !string_refused)
     {
@@ -1183,7 +1187,13 @@ static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t de
     {
         valid = check_input_constexpr_finish(reader, declaration, begin, end, &type);
     }
-    if (valid && type_kind(reader->types, type) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
+    // A braced list with an operand that cannot bind leaves the array incomplete at this point in source order.
+    // Keep the initializer and its normal binding reports. Later queries and merges can now observe the same type
+    // as the post-binding graph.
+    const bool unbound = valid && type_kind(reader->types, type) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY &&
+                         parser->tree.roles[begin] == PARSE_ROLE_OPEN_INITIALIZER &&
+                         reader->array_inference_missing > begin && reader->array_inference_missing <= end;
+    if (valid && !unbound && type_kind(reader->types, type) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY)
     {
         // A compound literal's array of its own size gives it (GNU's, above): `((int[3]){1})` makes int[3].
         const bool sized = matched && type_kind(reader->types, literal) == BUSTER_TYPE_KIND_ARRAY;
@@ -1319,11 +1329,11 @@ static bool check_input_initializer_finish(CheckInputReader* reader, uint32_t de
             }
         }
     }
-    if (valid && !listless && check_const_eligible(reader->types, type))
+    if (valid && !listless && !unbound && check_const_eligible(reader->types, type))
     {
         check_input_initializer_const(reader, declaration, begin, end, type);
     }
-    if (valid && !listless && reader->type_tag_attributes)
+    if (valid && !listless && !unbound && reader->type_tag_attributes)
     {
         valid = check_input_type_tag_finish(reader, declaration, begin, end);
     }

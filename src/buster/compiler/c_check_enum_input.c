@@ -492,6 +492,20 @@ static bool check_input_enum_read(CheckInputReader* reader, CheckTagFrame* frame
             if (*nested_tag == BUSTER_CHECK_NONE)
             {
                 valid = !missing && valid && check_input_const_rvalue(reader, i, &value);
+                const bool array_query = failure.diagnostic == CHECK_DIAG_INCOMPLETE &&
+                                         (failure.op == CHECK_OP_SIZEOF || failure.op == CHECK_OP_ALIGNOF) &&
+                                         type_kind(reader->types, type_strip_aligned(reader->types, failure.type)) == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY;
+                if (!valid && !missing && array_query && reader->output->report_count == report_count && !reader->output->resource)
+                {
+                    check_input_constant_failure_report(reader, &failure, value_first, failed_token);
+                    if (reader->output->report_count == report_count + 1)
+                    {
+                        reader->output->reports[report_count].completion = i;
+                        type_report = reader->output->recovered_count;
+                        missing = check_input_recover_reports(reader, report_count);
+                        type_report = missing ? type_report : BUSTER_CHECK_NONE;
+                    }
+                }
                 if (valid)
                 {
                     // An unused comma operand is still diagnosed when the final value has a rejected type.

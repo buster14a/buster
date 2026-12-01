@@ -9,6 +9,374 @@
           "}\n",
     },
     {
+        .name = "logical operators' constants macros wrote, fallthroughs before labels, _Generic's types",
+        .argument = 5,
+        .expected = INT64_C(10),
+        .source =
+          "#define BOTH(a) ((a) && 4)\n"
+          "#define AND &&\n"
+          "#if -1 < 0 && 2u > 1u\n"
+          "struct S\n"
+          "{\n"
+          "    int a : 3;\n"
+          "    int : 0;\n"
+          "};\n"
+          "#endif\n"
+          "static long size(struct S* p)\n"
+          "{\n"
+          "    return p != 0;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long t = 0;\n"
+          "    long s = BOTH(x) + (x AND 2) + (x && 1) + (x || 0) + (x && (t = 3)) - size(0);\n"
+          "    static long n;\n"
+          "    switch (x & 3)\n"
+          "    {\n"
+          "        case 0:\n"
+          "            s += 1;\n"
+          "            __attribute__((fallthrough));\n"
+          "        case 1:\n"
+          "        {\n"
+          "            s += 2;\n"
+          "            __attribute__((fallthrough));\n"
+          "        }\n"
+          "        case 2:\n"
+          "            s += _Generic(x, long: 4, int: 8, const char*: 16, long*: 32);\n"
+          "            break;\n"
+          "        default:\n"
+          "            break;\n"
+          "    }\n"
+          "    n = s;\n"
+          "    return n + t - 4;\n"
+          "}\n",
+    },
+    {
+        .name = "unselected _Generic arms in constants and sizeof, packs that close, variadic pointers, a switch on an integer",
+        .argument = 5,
+        .expected = INT64_C(42),
+        .source =
+          "_Static_assert(_Generic(1, int: 1, default: 1 / 0), \"chosen\");\n"
+          "#pragma pack(push, 1)\n"
+          "struct Packed\n"
+          "{\n"
+          "    char c;\n"
+          "    int i;\n"
+          "};\n"
+          "#pragma pack(pop)\n"
+          "static long count(const char* format, ...)\n"
+          "{\n"
+          "    return format[0] != 0;\n"
+          "}\n"
+          "static long pick(long (*f)(const char*, ...), long (*g)(void))\n"
+          "{\n"
+          "    return f(\"x\") + (g == 0);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long a[3] = { x, x + 1, x + 2 };\n"
+          "    long* p = a + 2;\n"
+          "    p -= 1;\n"
+          "    signed char s = (signed char)x;\n"
+          "    long double l = (long double)x;\n"
+          "    long r = _Generic(x, long: 1, default: (long)sizeof(x << 70)) + (long)sizeof(_Generic(x, long: x, default: x >> 70));\n"
+          "    switch (x & 3)\n"
+          "    {\n"
+          "        case 1:\n"
+          "            r += 10;\n"
+          "            break;\n"
+          "        default:\n"
+          "            r += 20;\n"
+          "            break;\n"
+          "    }\n"
+          "    return r + *p + s + (long)l + pick(count, 0) + (long)sizeof(struct Packed);\n"
+          "}\n",
+    },
+    {
+        .name = "declarations in a block that agree, va_arg of a va_list, prefetch and assume hints",
+        .argument = 5,
+        .expected = INT64_C(21),
+        .source =
+          "static long helper(long);\n"
+          "static long sum(int count, ...)\n"
+          "{\n"
+          "    __builtin_va_list list;\n"
+          "    __builtin_va_start(list, count);\n"
+          "    long total = 0;\n"
+          "    for (int i = 0; i < count; i++)\n"
+          "    {\n"
+          "        total += __builtin_va_arg(list, long);\n"
+          "    }\n"
+          "    __builtin_va_end(list);\n"
+          "    return total;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long helper(long);\n"
+          "    extern long run(long);\n"
+          "    __builtin_prefetch(&x, 0, 3);\n"
+          "    __builtin_assume(x > 0);\n"
+          "    return helper(x) + sum(3, x, x, 1L);\n"
+          "}\n"
+          "static long helper(long v)\n"
+          "{\n"
+          "    return v * 2;\n"
+          "}\n",
+    },
+    {
+        .name = "an array parameter's element size, a pointer's size apart from memory functions",
+        .argument = 5,
+        .expected = INT64_C(21),
+        .source =
+          "static long first(long values[4], long* p)\n"
+          "{\n"
+          "    long copy[2] = { values[0], *p };\n"
+          "    *p = 0;\n"
+          "    return copy[1] + (long)sizeof(values[0]) + (long)sizeof(p);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long values[4] = { x, x, x, x };\n"
+          "    long y = x;\n"
+          "    return first(values, &y) + y;\n"
+          "}\n",
+    },
+    {
+        .name = "typedefs named again with the same type, enumerators in a block, a flexible struct as the last member",
+        .argument = 5,
+        .expected = INT64_C(25),
+        .source =
+          "typedef long Row[3];\n"
+          "typedef long Row[3];\n"
+          "typedef long (*Getter)(long);\n"
+          "typedef long (*Getter)(long);\n"
+          "enum Small\n"
+          "{\n"
+          "    ONE = 1,\n"
+          "    TWO\n"
+          "};\n"
+          "struct S\n"
+          "{\n"
+          "    long n;\n"
+          "    long a[];\n"
+          "};\n"
+          "struct P\n"
+          "{\n"
+          "    long before;\n"
+          "    struct S s;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    enum Inner\n"
+          "    {\n"
+          "        TWO_INNER = TWO + 1\n"
+          "    };\n"
+          "    Row row = { x, ONE, TWO_INNER };\n"
+          "    return row[0] + row[1] + row[2] + (long)sizeof(struct P);\n"
+          "}\n",
+    },
+    {
+        .name = "constants' parentheses, a null object in dead code, an atomic exchange, a member's offset from null",
+        .argument = 5,
+        .expected = INT64_C(25),
+        .source =
+          "struct S\n"
+          "{\n"
+          "    long a;\n"
+          "    long b;\n"
+          "};\n"
+          "enum E\n"
+          "{\n"
+          "    PARENTHESIZED = (1 < 2) & 3,\n"
+          "    BOTH = 1 < 2 & 3 < 4,\n"
+          "    SHIFTED = (1 + 1) << 2\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long y = x;\n"
+          "    if (0)\n"
+          "    {\n"
+          "        *(long*)0 = 1;\n"
+          "    }\n"
+          "    long old = __atomic_exchange_n(&y, 2, 5);\n"
+          "    (void)old;\n"
+          "    return x + PARENTHESIZED + BOTH + SHIFTED + y + (long)&((struct S*)0)->b;\n"
+          "}\n",
+    },
+    {
+        .name = "empty member declarations",
+        .argument = 5,
+        .expected = INT64_C(77),
+        .source =
+          "struct S\n"
+          "{\n"
+          "    ;\n"
+          "    char a[63];\n"
+          "    ;\n"
+          "    unsigned long n;\n"
+          "    ;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s;\n"
+          "    s.n = (unsigned long)x;\n"
+          "    return (long)sizeof(struct S) + (long)s.n;\n"
+          "}\n",
+    },
+    {
+        .name = "nested ifs whose elses are their own",
+        .argument = 5,
+        .expected = INT64_C(4),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    if (x > 1)\n"
+          "        if (x > 9)\n"
+          "            x += 1;\n"
+          "        else\n"
+          "            x -= 1;\n"
+          "    else\n"
+          "        x = 0;\n"
+          "    if (x > 1)\n"
+          "    {\n"
+          "        if (x > 9)\n"
+          "            x += 1;\n"
+          "        else\n"
+          "            x += 0;\n"
+          "    }\n"
+          "    return x;\n"
+          "}\n",
+    },
+    {
+        .name = "an object compared with a cast of itself",
+        .argument = 5,
+        .expected = INT64_C(6),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long long t = x;\n"
+          "    return x + ((long long)(long)t != t) + ((long)t == x);\n"
+          "}\n",
+    },
+    {
+        .name = "an object's address as a _Bool in a static initializer",
+        .argument = 5,
+        .expected = INT64_C(6),
+        .source =
+          "static long s;\n"
+          "static const _Bool b = (_Bool)&s;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + b + s;\n"
+          "}\n",
+    },
+    {
+        .name = "bit-fields in 8-byte units",
+        .argument = 5,
+        .expected = INT64_C(-9894703904865),
+        .source =
+          "struct S\n"
+          "{\n"
+          "    unsigned long a : 40;\n"
+          "    long b : 23;\n"
+          "    unsigned long c : 1;\n"
+          "    long d : 40;\n"
+          "    unsigned long e : 32;\n"
+          "    long f : 32;\n"
+          "    char g;\n"
+          "    unsigned long long h : 63;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 0 };\n"
+          "    s.a = (unsigned long)x * 0x1234567u;\n"
+          "    s.b = -x * 1000;\n"
+          "    s.c = (unsigned long)x;\n"
+          "    s.d = -x * 0x10000000L;\n"
+          "    s.e = 0xfffffff0u + (unsigned)x;\n"
+          "    s.f = -2147483647 - 1 + (int)x;\n"
+          "    s.g = (char)x;\n"
+          "    s.h = 0x7fffffffffffffffULL - (unsigned long long)x;\n"
+          "    s.a += 3;\n"
+          "    s.b -= 7;\n"
+          "    s.d++;\n"
+          "    long r = (long)s.a + s.b + (long)s.c + s.d + (long)s.e + s.f + s.g + (long)(s.h >> 20);\n"
+          "    s.a = ~(unsigned long)x;\n"
+          "    s.d = 0x7fffffffffffffffL - x;\n"
+          "    r ^= (long)s.a;\n"
+          "    r ^= s.d;\n"
+          "    r += sizeof(struct S);\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "a static initializer of bit-fields in 8-byte units",
+        .argument = 5,
+        .expected = INT64_C(9475356826),
+        .source =
+          "struct T\n"
+          "{\n"
+          "    unsigned long a : 40;\n"
+          "    long b : 23;\n"
+          "    long d : 40;\n"
+          "    unsigned long long e : 63;\n"
+          "};\n"
+          "static struct T t = { 0x123456789aUL, -5, -0x1000000000L, 0x7000000000000001ULL };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return (long)t.a + t.b + t.d + (long)(t.e >> 40) + x;\n"
+          "}\n",
+    },
+    {
+        .name = "_Bool bit-fields given values other than 0 and 1",
+        .argument = 5,
+        .expected = INT64_C(5111517),
+        .source =
+          "struct Q\n"
+          "{\n"
+          "    _Bool g : 1;\n"
+          "    unsigned a : 3;\n"
+          "    _Bool h : 1;\n"
+          "};\n"
+          "static struct Q q = { 2, 5, 4 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Q s = { 0 };\n"
+          "    s.g = x & 6;\n"
+          "    s.a = 7;\n"
+          "    s.h = (int)x * 2;\n"
+          "    s.g += 2;\n"
+          "    return x * 100 + s.g * 10 + s.a + s.h * 1000 + q.g * 10000 + q.h * 100000 + q.a * 1000000;\n"
+          "}\n",
+    },
+    {
+        .name = "packed bit-fields across up to eight bytes",
+        .argument = 5,
+        .expected = INT64_C(-366),
+        .source =
+          "struct __attribute__((packed)) Big{char head;unsigned long long a:51,b:40;signed long long c:60;unsigned d:25;char tail;};int tested(int n){struct Big v[2]={{1,2,3,-4,5,6},{7,0x123456789abcdULL,0x89abcdef01ULL,-1,0x1234567,8}};struct Big*p=&v[1];p->c=-0x123456789abcdLL*n;p->b+=p->d;p->d^=n;p->c++;return v[0].c+p->head+p->tail+(int)(p->a%997)+(int)(p->b%1009)+(int)(p->c%1013)+(int)(p->d%1021);}long run(long x)\n"
+          "{\n"
+          "    return tested((int)x);\n"
+          "}\n",
+    },
+    {
+        .name = "loop hints before loops",
+        .argument = 10,
+        .expected = INT64_C(60),
+        .source =
+          "long run(long x)\n"
+          "{\n"
+          "    long s = 0;\n"
+          "#pragma clang loop unroll(disable)\n"
+          "#pragma clang loop vectorize(enable) vectorize_width(4)\n"
+          "    for (long i = 0; i < x; i++) s += i;\n"
+          "    long n = x;\n"
+          "#pragma clang loop interleave_count(2)\n"
+          "    while (n-- > 0) s += 1;\n"
+          "    return s + x / 2;\n"
+          "}\n",
+    },
+    {
         .name = "precedence",
         .argument = 17,
         .expected = INT64_C(195),
@@ -2519,6 +2887,41 @@
           "{\n"
           "    long (*bind)(long, void (*)(void*), int) = bind_one;\n"
           "    return api.bind(x, drop, 3) + bind(0, 0, 3) - 3;\n"
+          "}\n",
+    },
+    {
+        .name = "type names of function pointers and arrays in enumerators and bounds",
+        .argument = 5,
+        .expected = INT64_C(5756),
+        .source =
+          "enum { A = sizeof(int (*)(int, long, const char*, ...)), B = _Alignof(int (*)(void)), C = sizeof(int (*)()) };\n"
+          "enum { D = sizeof(unsigned long long[2][3]), E = sizeof(int (*)[4]), F = sizeof(char (*)) };\n"
+          "int sized[sizeof(int (*)(int, ...))];\n"
+          "int marked[] = { [sizeof(short[3])] = 7 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x + A * 10 + B * 100 + C * 1 + D * 100 + E + F * 2 + (long)sizeof sized + marked[6] + (long)sizeof marked * 0;\n"
+          "}\n",
+    },
+    {
+        .name = "a C99 inline definition, compiled under a symbol of its own that nothing calls",
+        .argument = 6,
+        .expected = INT64_C(42),
+        .source =
+          "inline long scaled(long x)\n"
+          "{\n"
+          "    static const long factor = 3;\n"
+          "    return x * factor;\n"
+          "}\n"
+          "inline long scaled(long x);\n"
+          "static inline long twice(long x)\n"
+          "{\n"
+          "    return x * 2;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long scaled(long);\n"
+          "    return twice(x) * 3 + x;\n"
           "}\n",
     },
     {

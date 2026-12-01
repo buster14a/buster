@@ -12,6 +12,7 @@ static void pp_collect_diagnostic(Preprocessor* pp, PPSeverity severity, uint64_
 static void* pp_array_small(Preprocessor* pp, bool* reserved, uint64_t count, uint64_t size, uint64_t small);
 static PPMacroId pp_new_macro(Preprocessor* pp, IdentId name);
 static uint32_t pp_start_with_splices(const uint8_t* bytes, uint32_t start, bool trigraphs);
+static uint32_t pp_lexed_start(const Preprocessor* pp, uint32_t location);
 static void pp_continue_relex(Preprocessor* pp, uint32_t file_context, uint32_t begin, uint32_t expansion_end);
 static void pp_directive(Preprocessor* pp, PPContext* context, bool file_run);
 static void pp_finish_invocation(Preprocessor* pp);

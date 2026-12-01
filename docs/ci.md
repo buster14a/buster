@@ -961,6 +961,14 @@ All jobs usage ([GitHub's guide](https://docs.github.com/en/actions/how-tos/mana
 Class-specific limits and other repositories' demand also matter
 ([Actions limits](https://docs.github.com/en/actions/reference/limits)).
 
+The [30 November 2026 capacity record](https://github.com/buster14a/buster-performance/blob/e31d9385af33229e3825948e61dd20654717896c/docs/measurements/2026-11-17-ci-accounting-2034/hosted-capacity-2026-11-30.md)
+supplies the maintainer's dated usage reading: **16 active jobs / 360 shared
+hosted slots**. Its busiest sampled hour created 24 queue candidates, whose
+complete lifetimes reached 330 simultaneous hosted jobs. The observed
+candidate completion proxy was 25m18s at p50 and 30m31s at p95. This establishes
+the observed limit and demand for that cohort; it does not reserve the other
+30 slots or establish class-specific limits or sustained account headroom.
+
 For available eligible slots `C`, mean hosted runner-minutes per candidate
 `W`, mean candidate completion minutes `T`, and at most `K` candidates in
 flight, a necessary throughput ceiling is
@@ -996,8 +1004,10 @@ bash tests/ci/timings.sh
 The dispatch form accepts `split_at`, `run_limit`, `hosted_capacity`
 and `capacity_source`. Scheduled reports can take the last two from
 repository variables `CI_TIMINGS_HOSTED_CAPACITY` and
-`CI_TIMINGS_CAPACITY_SOURCE`; both remain unset until an administrator
-supplies the evidence. These are reporting inputs, not scheduling controls.
+`CI_TIMINGS_CAPACITY_SOURCE`. Supply both together, with the source's
+observation date; omitted inputs still report capacity as unknown. The dated
+record above supplies an administrative source for 360 slots. These are
+reporting inputs, not scheduling controls.
 
 ```sh
 GITHUB_REPOSITORY=buster14a/buster \
@@ -1040,19 +1050,23 @@ requires them and the queue, with no bypass actors:
 
 - merge commits, the method main keeps;
 - only candidates that pass merge (`ALLGREEN`), one at a time;
-- at most 4 candidates build at once;
+- at most 8 candidates build at once (ruleset observed on 30 November 2026);
 - a 180-minute limit for the required checks to report.
 
 The initial four-candidate limit used the drill's measured demand: 100 jobs
 and 912 runner-minutes over 37 minutes, with a peak of 72 concurrent jobs and
 about 45 held until minute 21. Four candidates at that duration imply a
 latency-only ceiling of about 6.5 candidates/hour, before shared-capacity
-pressure, failures and rebuilds. The accompanying roughly 360-slot account
-estimate was not an administrator-confirmed limit; it does not establish
-spare capacity or a guaranteed merge rate. The [capacity report](#ci-latency-baseline)
-records that distinction and measures current cohorts before recommending
-changes. The existing four-candidate setting remains unchanged. Merge limits
-do not combine builds, so raising the batch size alone saves no validation work.
+pressure, failures and rebuilds. Those are the initial drill's figures, not
+the current setting. The [30 November capacity record](https://github.com/buster14a/buster-performance/blob/e31d9385af33229e3825948e61dd20654717896c/docs/measurements/2026-11-17-ci-accounting-2034/hosted-capacity-2026-11-30.md)
+confirms the 360-slot shared limit and recommends retaining the current eight
+builds. In its busiest sampled hour, successful candidates averaged 392.5
+runner-minutes and 27.3 minutes to the last allocated job endpoint; eight
+builds imply a planning ceiling of about 17.6 full candidates/hour before
+shared-capacity pressure, failures and rebuilds. The cohort reached 330
+simultaneous hosted jobs, so the limit does not promise spare capacity or
+unbounded arrivals. Merge limits do not combine builds, so raising the batch
+size alone saves no validation work.
 
 A candidate's run is the only per-merge correctness run (the owner's decision
 on 2026-11-10). It works like this:
@@ -1065,6 +1079,11 @@ on 2026-11-10). It works like this:
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   stays on the nightly and dispatched runs, as for pushes (#2334).
+  Checker changes and changes to the SQLite comparison's own inputs also run
+  the [frozen SQLite object guard](commands/ci.md#sharing-the-9700x) once, on
+  the vector plain row's item 2. It compares the candidate with its tested
+  first parent, including hotfix entries; a PR's earlier result does not
+  replace this integrated-revision check.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
   The 9700X job's other gates stay off. The `changes` job runs its self-tests
@@ -1124,7 +1143,9 @@ on 2026-11-10). It works like this:
   documentation exemption.
   - The coverage step (`nightly.sh coverage`, `nightly coverage`) reads the
     run's own jobs, because a test job's result alone stays green when a shard
-    or a row is skipped.
+    or a row is skipped. It validates every API page and reconciles the
+    complete declared job count before emitting facts. An omitted failed
+    auxiliary job cannot turn a truncated listing into successful coverage.
   - It requires the native plain row's verdict, exactly one, successful. A
     sharded row (a `native` sanitizer row, an `x86-64` row, a native row's
     shard) counts for nothing either way (#2032, #2924). It also requires the

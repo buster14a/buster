@@ -23,6 +23,11 @@ on:
         description: 'Optional for full dispatch on a trusted PR branch. Compare this revision with the supplied full base SHA.'
         type: string
         default: ''
+      measurement_bundle:
+        description: 'host: existing preparation. qualify: prepare an immutable hosted Zen 5 bundle and compare behavior; production measurements still use host-built binaries.'
+        type: choice
+        options: [host, qualify]
+        default: host
       hardware:
         description: 'backlog/snapshot: admit (measure in the window) or defer (hosted qualification alone)'
         type: choice
@@ -126,6 +131,7 @@ jobs:
       checker_bindings: ${{ steps.files.outputs.checker_bindings }}
       checker_binding_modes: ${{ steps.files.outputs.checker_binding_modes }}
       check_debug: ${{ steps.files.outputs.check_debug }}
+      sqlite_compare: ${{ steps.files.outputs.sqlite_compare }}
       sqlite_stable: ${{ steps.files.outputs.sqlite_stable }}
       check_debug_rows: ${{ steps.files.outputs.check_debug_rows }}
       files: ${{ steps.files.outputs.files }}
@@ -269,6 +275,15 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ ]]
           printf 'sha=%s\n' "$base" >> "$GITHUB_OUTPUT"
 
+      - name: Validate the measurement preparation mode before admission
+        env:
+          MEASUREMENT_BUNDLE: ${{ inputs.measurement_bundle }}
+        run: |
+          case "$MEASUREMENT_BUNDLE" in
+            ''|host|qualify) ;;
+            *) echo '::error::measurement_bundle must be host or qualify'; exit 1 ;;
+          esac
+
       - name: Decide reuse and hardware admission
         id: decide
         shell: bash
@@ -310,6 +325,9 @@ jobs:
           bash tests/ci/nightly.sh
           bash tests/ci/caches.sh
           bash tests/ci/build-benchmarks.sh
+          bash tests/ci/measurement-bundle.sh
+          bash tests/ci/zen5-capabilities.sh
+          bash tests/ci/zen5-qualify.sh
           # Requested measurements are optional; these fixtures never touch the native runner.
           bash tests/ci/bench-request.sh
           bash tests/ci/bench-run.sh
@@ -469,7 +487,7 @@ jobs:
       optimization: ${{ matrix.optimization }}
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
       performance: ${{ needs.changes.outputs.performance }}
-      compare-sqlite: ${{ github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false' }}
+      compare-sqlite: ${{ matrix.host_arch == 'vector' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare != 'false' }}
       sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the frontend, the ELF import's override and the
@@ -489,9 +507,21 @@ jobs:
       row: fuzz
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
 
+  # Opt-in qualification only. Preparation finishes on hosted resources before this run can request the host.
+  # Ordinary PRs, merge candidates and nightly states retain their existing contract and never take this path.
+  prepare-zen5:
+    needs: [changes, evidence, prepare-hosted-tools]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.measurement_bundle == 'qualify' && needs.evidence.result == 'success' && (needs.prepare-hosted-tools.result == 'success' || needs.prepare-hosted-tools.result == 'skipped') && needs.evidence.outputs.hardware == 'admit' }}
+    uses: ./.github/workflows/prepare-zen5-bundle.yml
+    with:
+      base: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base || 'none' }}
+      checker: ${{ (inputs.purpose != 'backlog' || needs.changes.outputs.checker != 'false') && needs.evidence.outputs.paired_base != '' }}
+      tier1: false
+      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name || '' }}
+
   benchmarks:
     name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)
-    needs: [changes, evidence, test, fuzz]
+    needs: [changes, evidence, test, fuzz, prepare-zen5]
     # Both hosted variants must pass before any hardware work. This also covers
     # scheduled/manual runs, whose selector is skipped. The `evidence` job must
     # admit it: a nightly run outside the window or deferred is not admitted,
@@ -501,7 +531,7 @@ jobs:
     # requests are inert until requested measurements (#1432) decide how they
     # run. A nightly run's plain rows (the `plain` scope, without fuzzing) gate
     # it, either run here or, by evidence, by its commit's earlier run.
-    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}
+    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (inputs.measurement_bundle != 'qualify' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}
     runs-on:
       group: buster-9700x-service-dispatch
       labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
@@ -513,6 +543,7 @@ jobs:
       native: ${{ steps.native.outputs.native }}
       host: ${{ steps.host.outputs.host }}
       paired_artifact: ${{ steps.paired_upload.outputs.artifact-id }}
+      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}
     defaults:
       run:
         shell: bash
@@ -697,6 +728,23 @@ jobs:
       - name: Stage official Clang 23.1.4 in the private runner cache
         run: bash tools/ci/setup-benchpress.sh
 
+      - name: Download the successfully prepared qualification bundle
+        if: inputs.measurement_bundle == 'qualify'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.prepare-zen5.outputs.artifact }}
+          path: ${{ runner.temp }}/zen5-download
+
+      - name: Verify the bundle before executing any of its programs
+        if: inputs.measurement_bundle == 'qualify'
+        id: zen5_install
+        env:
+          DIGEST: ${{ needs.prepare-zen5.outputs.digest }}
+          IDENTITY_DIGEST: ${{ needs.prepare-zen5.outputs.identity_digest }}
+          BUSTER_BUNDLE_ATTEMPT: ${{ needs.prepare-zen5.outputs.producer_attempt }}
+          BUSTER_BUNDLE_BASE: ${{ env.PAIRED_BASE || 'none' }}
+        run: bash tools/ci/zen5-bundle.sh install "$RUNNER_TEMP/zen5-download" "$DIGEST" "$IDENTITY_DIGEST" "$RUNNER_TEMP/zen5-installed"
+
       - name: Require the complete native vector feature set
         run: |
           # host_isa.h refuses a target without every feature its predicate names (#2924).
@@ -736,6 +784,23 @@ jobs:
 
       - name: Parse the compiler source on the native vector build
         run: '"$BUSTER_COMPILER" parse -fsyntax-only -march="$BUSTER_HOST_ARCH" -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c'
+
+      - name: Capture hosted and host-built compiler behavior under the existing lock
+        if: inputs.measurement_bundle == 'qualify'
+        id: zen5_capture
+        env:
+          BUNDLE: ${{ steps.zen5_install.outputs.installed }}
+          BUSTER_REFERENCE_PREPARATION_SECONDS: ${{ steps.compiler_builds.outputs.preparation_seconds }}
+        run: bash tools/ci/zen5-qualify.sh capture "$BUNDLE" "$RUNNER_TEMP/zen5-qualification-record"
+
+      - name: Preserve complete or interrupted bundle qualification evidence
+        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zen5-qualification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/zen5-qualification-record/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Run native vector correctness before benchmarks
         env:
@@ -1912,6 +1977,44 @@ jobs:
         env:
           BUILD_DIRECTORY: ${{ steps.compiler_builds.outputs.directory }}
         run: bash tools/ci/build-benchmarks.sh cleanup "$BUILD_DIRECTORY"
+
+      - name: Remove this job's installed measurement bundle
+        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}
+        run: rm -rf -- "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-download"
+
+  zen5-bundle-report:
+    needs: [benchmarks, prepare-zen5]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.measurement_bundle == 'qualify' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the trusted report reader
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download this attempt's qualification capture
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: zen5-qualification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/zen5-qualification
+      - name: Compare behavior and report preparation costs off the measurement host
+        env:
+          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}
+        run: |
+          set -o pipefail
+          bash tools/ci/zen5-qualify.sh report "$RUNNER_TEMP/zen5-qualification" | tee "$RUNNER_TEMP/zen5-qualification-report.tsv" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the report and differences for the rollout review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: zen5-qualification-report-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/zen5-qualification/
+            ${{ runner.temp }}/zen5-qualification.report/
+            ${{ runner.temp }}/zen5-qualification-report.tsv
+          if-no-files-found: warn
+          retention-days: 14
 
   policy:
     # The repository's policy checks, one job (#2334): every run of this workflow and every push used to start five small

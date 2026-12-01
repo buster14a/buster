@@ -117,6 +117,7 @@ struct CheckTypo
     uint32_t function_cursor;
     uint32_t function_searches;
     uint32_t walk_searches;
+    uint32_t initializer_probes;
     // The latest search's suggestion that takes no binding: a keyword's index + 1 or 0, and a type declaration token,
     // predefined index or builtin first use, according to suggested_flags; BUSTER_CHECK_NONE for none.
     uint32_t suggested_token;
@@ -1069,6 +1070,27 @@ static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token)
         result = check_typo_search(reader, &typo->walk, token, reader->parser->tokens.names[token], reader->bindings.count, CHECK_TYPO_VALUE);
     }
     return result;
+}
+
+// Array completion needs a negative lookup before the binding answers publish the diagnostic. A possible correction
+// leaves completion to the existing path. Share the ordered scope and cap this error-path probe independently of the
+// diagnostic budget, which the binding answers still consume in source order.
+static bool check_typo_initializer_may_correct(CheckInputReader* reader, uint32_t token)
+{
+    const uint32_t name = reader->parser->tokens.names[token];
+    const uint32_t length = intern_length(reader->pp->table, name);
+    bool possible = length >= 3;
+    if (possible && length <= 64 && !reader->typo_disabled && check_typo_ready(reader))
+    {
+        CheckTypo* typo = reader->typo;
+        if (typo->initializer_probes < BUSTER_CHECK_TYPO_LIMIT)
+        {
+            typo->initializer_probes += 1;
+            const uint32_t found = check_typo_search(reader, &typo->walk, token, name, reader->bindings.count, CHECK_TYPO_VALUE);
+            possible = found != BUSTER_CHECK_NONE || typo->suggested_keyword != 0 || typo->suggested_type != BUSTER_CHECK_NONE;
+        }
+    }
+    return possible;
 }
 
 // A parameter's type at `token` that a recovery view reads as `int` (check_prefix_make), whose spelling `name` named no

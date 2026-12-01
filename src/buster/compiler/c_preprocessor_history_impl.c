@@ -2359,6 +2359,24 @@ BUSTER_PREPROCESSOR_ENTRY __attribute__((unused, format(printf, 5, 6))) void pp_
     va_end(arguments);
 }
 
+// A diagnostic of a token as the lexer read it includes any leading contiguous line splices.
+BUSTER_PREPROCESSOR_ENTRY __attribute__((unused, format(printf, 5, 6))) void pp_diagnose_lexed_output_at(Preprocessor* pp, PPSeverity severity, uint32_t token, uint32_t position, const char* format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    pp_history_ensure(pp);
+    pp_output_ensure(pp);
+    const uint32_t written = token < pp->output.count ? pp->output.locations[token] : 0;
+    const uint32_t location = written != 0 ? pp_lexed_start(pp, written) : written;
+    if (location != written)
+    {
+        // The caret at a leading splice has no spelling range on the following physical line.
+        pp_diagnostic_ranges_clear(pp);
+    }
+    pp_diagnose_output_location(pp, severity, token, location, position, PP_DIAGNOSTIC_SEMANTIC, NULL, 0, format, arguments);
+    va_end(arguments);
+}
+
 // The `offset`th character of a spelling after translation phases 1 and 2 (pp_spelling), in its source range.
 // Both #if's temporary tokens and the checker's output tokens use this mapping; neither counts a splice as a byte.
 static uint32_t pp_spelling_offset_location(Preprocessor* pp, uint32_t location, uint32_t offset)

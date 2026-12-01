@@ -1236,14 +1236,14 @@ static uint32_t check_typo_distance_bits(const uint8_t* pattern, uint32_t patter
 static CheckOp check_input_binary(uint8_t kind);
 
 // Whether clang's typo correction may correct the undeclared `name` (#1447, check_input_attribute_undeclared), whose error
-// then names the correction and may keep the attribute: a spelling of 3 bytes or more that another of the unit's names
-// (visible or not, a keyword's too) is near, an edit distance of at most a third of its length, as clang's search takes
-// one (check_typo_search). A spelling past 64 bytes, a reader of no names, and every search past clang's limit on them
-// (BUSTER_CHECK_TYPO_LIMIT, counted in CheckInputReader.attribute_typo_searches), count as one, so that the reader makes
-// at most that many searches a unit. The count is source order's: a deferred reader's lane, which reads a body out of
-// that order, refuses a search, and the unit is read in source order (check_input_lane_refuse).
-static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t name)
+// then names the correction and may keep the attribute. Only visible names of the accepted kind and keywords
+// can be candidates. A cast's operand uses clang's type and keyword search (check_typo_place), so a nearby value is no candidate
+// there. Past BUSTER_CHECK_TYPO_LIMIT there are no suggestions. A deferred lane refuses the search so the
+// source-ordered run counts the names and applies the limit.
+static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t token)
 {
+    const Parser* parser = reader->parser;
+    const uint32_t name = parser->tokens.names[token];
     const InternTable* table = reader->pp != NULL ? reader->pp->table : NULL;
     const uint32_t length = table != NULL ? intern_length(table, name) : 0;
     const uint8_t* spelling = table != NULL ? intern_bytes(table, name) : NULL;
@@ -1251,12 +1251,16 @@ static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t
     check_input_lane_refuse(reader, reader->lane && searched, "an undeclared name in an attribute's argument that typo correction may correct");
     const bool spent = searched && (reader->lane || reader->attribute_typo_searches >= BUSTER_CHECK_TYPO_LIMIT);
     reader->attribute_typo_searches += searched && !spent;
-    bool near = table == NULL || length > 64 || spent;
-    for (uint32_t other = 1; !near && searched && other < table->count; other += 1)
+    bool near = table == NULL || length > 64 || (reader->lane && searched);
+    const bool values = token == 0 || parser->tree.roles[token - 1] != PARSE_ROLE_CLOSE_CAST;
+    for (uint32_t other = 1; !near && searched && !spent && other < table->count; other += 1)
     {
         const uint32_t other_length = intern_length(table, other);
         const uint32_t difference = other_length > length ? other_length - length : length - other_length;
-        const bool close = other != name && 3 * difference <= length;
+        const bool comparable = other != name && difference <= length / 3;
+        const uint32_t handle = comparable ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, other) : 0;
+        const bool candidate = handle != 0 && (reader->bindings.kind[handle - 1] != C_BINDING_TYPEDEF) == values;
+        const bool close = comparable && (candidate || c_name_is_keyword(other, parser->language));
         near = close && 3 * check_typo_distance_bits(spelling, length, intern_bytes(table, other), other_length) <= length;
     }
     return near;
@@ -1306,45 +1310,14 @@ static bool check_input_attribute_record_scope(CheckInputReader* reader, uint32_
     return reader->attribute_scopes == NULL || token >= count || (reader->attribute_scopes[token] & 1) != 0;
 }
 
-// Whether `location`'s bytes follow a line splice, past white space: a backslash, or the `??/` trigraph, before them. More
-// than BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE bytes of white space count as one, so that the names a macro's one spelling
-// gives cost no more than that each.
-#define BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE 256u
-static bool check_input_attribute_spliced(const Preprocessor* pp, uint32_t location)
-{
-    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
-    const uint8_t* bytes = range != BUSTER_PP_NONE ? pp->ranges[range].bytes : NULL;
-    const uint32_t start = bytes != NULL ? location - pp->ranges[range].base : 0;
-    uint32_t at = start;
-    while (at > 0 && start - at <= BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE &&
-           (bytes[at - 1] == ' ' || bytes[at - 1] == '\t' || bytes[at - 1] == '\n' || bytes[at - 1] == '\r' || bytes[at - 1] == '\v' || bytes[at - 1] == '\f'))
-    {
-        at -= 1;
-    }
-    const bool trigraph = at >= 3 && bytes[at - 1] == '/' && bytes[at - 2] == '?' && bytes[at - 3] == '?';
-    return bytes == NULL || start - at > BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE || (at > 0 && bytes[at - 1] == '\\') || trigraph;
-}
-
-// Whether the checker may place `token`'s "use of undeclared identifier" where clang doesn't (#1447,
-// check_input_attribute_undeclared): a name spelled in the scratch space (a paste's), whose line there clang counts from
-// its own earlier spellings, or one a line splice precedes, written there or where a macro's expansion puts it, which
-// clang places at the backslash; or one of no place.
+// Pasted names still lack Clang's scratch space line in the macro note.
 static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t token)
 {
-    Preprocessor* pp = reader->pp;
-    bool misplaced = true;
-    if (pp != NULL && token < reader->parser->tokens.count)
-    {
-        const uint32_t source = parse_source_index(&reader->parser->tokens, token);
-        const bool placed = source < pp->output.count && pp->output.locations != NULL;
-        const uint32_t location = placed ? pp->output.locations[source] : 0;
-        const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
-        const bool scratch = range == BUSTER_PP_NONE || pp->ranges[range].file == BUSTER_PP_NONE;
-        const uint32_t origin = !scratch && pp_history_ensure(pp) ? pp_history_at(pp, source) : 0;
-        const uint32_t expansion = origin != 0 ? pp_expansion_location(pp, source, origin) : location;
-        misplaced = scratch || check_input_attribute_spliced(pp, location) || (expansion != location && check_input_attribute_spliced(pp, expansion));
-    }
-    return misplaced;
+    const Preprocessor* pp = reader->pp;
+    const uint32_t source = token < reader->parser->tokens.count ? parse_source_index(&reader->parser->tokens, token) : BUSTER_PP_NONE;
+    const uint32_t location = pp != NULL && source < pp->output.count && pp->output.locations != NULL ? pp->output.locations[source] : 0;
+    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
+    return range == BUSTER_PP_NONE || pp->ranges[range].file == BUSTER_PP_NONE;
 }
 
 // The first name that names nothing in an attribute's argument from `first` to `end` that clang's parser reads as an
@@ -1463,7 +1436,7 @@ static uint32_t check_input_attribute_undeclared(CheckInputReader* reader, uint3
     }
     arena_pop_to(reader->scratch, mark);
     const bool elsewhere = result != BUSTER_CHECK_NONE && (check_input_attribute_record_scope(reader, result) || check_input_attribute_misplaced(reader, result) ||
-                                                           check_input_attribute_correctable(reader, parser->tokens.names[result]));
+                                                           check_input_attribute_correctable(reader, result));
     *gave_up = unsure || elsewhere;
     return elsewhere ? BUSTER_CHECK_NONE : result;
 }
@@ -2747,7 +2720,7 @@ static bool check_input_attribute_validate(CheckInputReader* reader, CheckInputA
         attributes->arguments_abandoned |= gave_up;
         if (unnamed != BUSTER_CHECK_NONE)
         {
-            check_input_attribute_undeclared_error(reader, attributes, attribute, unnamed, false);
+            check_input_attribute_undeclared_error(reader, attributes, attribute, unnamed, true);
         }
         attribute->ignored |= valid && undeclared;
         reader->output->resource |= named && !valid && !shadowed;
@@ -4899,6 +4872,32 @@ static uint32_t check_input_attribute_item_end(const Parser* parser, uint32_t it
     return t;
 }
 
+// A count check belongs to a handler. Expressions with a name the parser cannot resolve never reach that handler.
+// The ordinary expression reader checks these operands where the count is accepted.
+static bool check_input_attribute_count_names(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
+{
+    const Parser* parser = reader->parser;
+    uint32_t undeclared = BUSTER_CHECK_NONE;
+    for (uint32_t first = attribute->argument_first; first < attribute->argument_end && undeclared == BUSTER_CHECK_NONE && !attributes->arguments_abandoned;)
+    {
+        uint32_t end = first;
+        while (end < attribute->argument_end && parser->tokens.kinds[end] != PARSE_KIND_COMMA)
+        {
+            end = check_input_attribute_after_group(parser, end, attribute->argument_end);
+        }
+        if (!attribute->standard || check_input_attribute_expression_shape(reader, first, end))
+        {
+            undeclared = check_input_attribute_undeclared(reader, first, end, &attributes->arguments_abandoned);
+        }
+        first = end + 1;
+    }
+    if (undeclared != BUSTER_CHECK_NONE)
+    {
+        check_input_attribute_undeclared_error(reader, attributes, attribute, undeclared, true);
+    }
+    return undeclared != BUSTER_CHECK_NONE;
+}
+
 static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInputAttributes* attributes, uint32_t* cursor, uint32_t end, bool standard,
                                             uint32_t place, bool definition)
 {
@@ -5424,16 +5423,20 @@ static bool check_input_attribute_read_item(CheckInputReader* reader, CheckInput
             }
             else if (count_check != BUSTER_CHECK_COUNT_NONE)
             {
-                const uint32_t before = reader->output->report_count;
-                check_input_report_argument(reader, attribute.first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, count_check | bound << 8);
-                if (rule->kind == CHECK_ATTRIBUTE_SENTINEL && reader->output->report_count != before)
+                const bool sentinel = rule->kind == CHECK_ATTRIBUTE_SENTINEL;
+                if (!sentinel || !check_input_attribute_count_names(reader, attributes, &attribute))
                 {
-                    reader->output->reports[before].declaration_attribute_argument = true;
+                    const uint32_t before = reader->output->report_count;
+                    check_input_report_argument(reader, attribute.first, CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT, count_check | bound << 8);
+                    if (sentinel && reader->output->report_count != before)
+                    {
+                        reader->output->reports[before].declaration_attribute_argument = true;
+                    }
+                    attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
+                    attributes->error_first = attribute.first;
+                    attributes->error_end = attribute.end;
                 }
                 valid = false;
-                attributes->error = CHECK_ATTRIBUTE_ERROR_ARGUMENTS;
-                attributes->error_first = attribute.first;
-                attributes->error_end = attribute.end;
             }
             else if (rule->kind == CHECK_ATTRIBUTE_LIFETIMEBOUND && standard && place == BUSTER_CHECK_PLACE_FUNCTION)
             {
