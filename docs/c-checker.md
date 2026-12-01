@@ -12219,7 +12219,12 @@ arguments against the function. The checker now gives these as clang does.
     - a later argument of the declaration's attributes after one it gave up
       on, whose error clang gives first;
     - a C23 attribute whose balanced tokens don't prove the operand and
-      operator shape checked here, for example `[[gnu::mode(-1 y)]]`.
+      operator shape checked here. A GNU-scoped file-scope identifier slot
+      diagnoses a stray token after its initial identifier or an integer
+      arithmetic expression, as in `[[gnu::mode(-1 y)]]`. Recovery retains
+      earlier items and skips the rest of that list. A dangling arithmetic
+      operand gives "expected expression" and drops only its own item.
+      Prefixes that need type or value lookup still require full evaluation.
       A grouped pointer followed by flat array bounds can prove a type
       name, as in `[[gnu::mode(sizeof(int (*)[y]))]]`;
     - a nested C23 list that needs its own full type-attribute or argument

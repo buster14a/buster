@@ -1806,6 +1806,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void c(int *); void g(void) { int v [[__gnu__::__cleanup__(c + y)]]; }\n",
         "void c(int *); void g(void) { int v [[gnu::cleanup((int)y), gnu::aligned(3)]]; int w = missing; }\n",
         "int v [[gnu::mode(QI)]];\n",
+        "int v [[gnu::mode(-1 y)]];\n",
         "int y; int v [[gnu::mode(sizeof y)]];\n",
         "int f(const char *, ...) [[gnu::format(printf, 1, 2)]];\n",
         "int f(int x, ...) [[gnu::format((int)x, 1, 2)]];\n",
@@ -1959,11 +1960,11 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
     // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
     // clang, or none), a C23 attribute's `[[` in a type name, and a paste's name;
-    // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
+    // an invalid C23-spelled expression argument inside nested parentheses; and the declaration's later arguments
+    // after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
     // clang gives first.
     static const char* const frozen[][2] = {
-        { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
         { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_unknown_attribute_operand, (int)y)));\n",
