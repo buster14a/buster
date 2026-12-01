@@ -3229,6 +3229,16 @@ static uint32_t check_input_typedef_spelling(const CheckInput* input, const Pars
     return check_input_typedef_use(input, parser, declaration, &use);
 }
 
+// The written name of a checked identifier specifier. A target typedef has no source declaration,
+// so its use token carries the name and the type directly.
+static uint32_t check_input_typedef_origin(const CheckInput* input, uint32_t token, uint32_t declaration)
+{
+    const bool source = declaration < token && declaration < input->token_count && input->declaration_kinds != NULL &&
+                        input->declaration_kinds[declaration] == C_BINDING_TYPEDEF;
+    const bool predefined = declaration == BUSTER_CHECK_NONE && token < input->token_count && input->declared_types != NULL && input->declared_types[token] != 0;
+    return source ? declaration : predefined ? token : BUSTER_CHECK_NONE;
+}
+
 // The qualifiers a declaration's specifiers write beside its typedef name `use` (#1447): `const CI`'s const, which clang
 // keeps as a qualifier over the typedef's sugar (`'const CI[1]' (aka 'const int[1]')`) though the typedef already
 // has it. Its specifier list's neighbours both ways, through qualifiers and other specifiers.

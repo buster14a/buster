@@ -252,6 +252,32 @@ static void check_test_driver_structural_recovery(CheckTest* test, const char* c
         "    y = ({ static int k; int unused2; k = k; s.b; });\n"
         "    return x << 40;\n"
         "}\n",
+        // Keep an earlier statement expression declaration's typedef and any narrower scope that shadows it.
+        // Preserve the diagnostic type and the redundant qualifier written on a typedef that already has it.
+        "int printf(const char *, ...);\n"
+        "struct S { int a; } s;\n"
+        "typedef int T;\n"
+        "typedef const int CT;\n"
+        "T cell;\n"
+        "int aliases(T x, unsigned u)\n"
+        "{\n"
+        "    return ({ typedef T A; A t = printf(\"%d\", 1.5), v = x < u; t = t; v = v; s.b; });\n"
+        "}\n"
+        "int shadow(int x)\n"
+        "{\n"
+        "    return ({ typedef long T; T t = x; t = t; ({ typedef short T; T u = t; u = u; s.b; }); });\n"
+        "}\n"
+        "int qualifiers(void)\n"
+        "{\n"
+        "    return ({ const CT *p = &cell; p = p; s.b; });\n"
+        "}\n"
+        "int quiet(T x)\n"
+        "{\n"
+        "    return ({ T t = printf(\"%d\", x), unused; t = x; s.b; });\n"
+        "}\n",
+        // A target typedef has a checked type at its specifier and no source declaration of its own.
+        "struct S { int a; } s;\n"
+        "int f(void) { return ({ __int128_t t = 1; t = t; s.b; }); }\n",
         // A statement expression that is a condition (#1447): its last statement's expression is replaced as a condition is,
         // so its earlier statements, a declaration and a complete comparison's -Wsign-compare among them, keep their warnings.
         "int printf(const char *, ...);\n"

@@ -6823,9 +6823,10 @@ The later phases are left:
   expressions use the same operand selection, including in files without a
   function. The recovery graph checks the replacement and the initializer
   planner skips it. A declaration with no retained operands stays uninitialized
-  in the view. A declaration of a typedef's type among a statement expression's
-  earlier statements, whose sugar the view's reading loses, are still left out;
-  and a statement expression under another operator of a condition
+  in the view. Earlier declarations in a statement expression retain their
+  typedef specifiers and lexical blocks. Self-assignment diagnostics use the
+  written type, indexed once over the declarator tree when a warning needs it.
+  A statement expression under another operator of a condition
   (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
   A file-scope const initializer outside this expression recovery is left out alone,
   so the declaration stays bound with an unknown value (`const int c;`), as
