@@ -12133,14 +12133,14 @@ arguments against the function. The checker now gives these as clang does.
   (`(1+)`, `((int))`, `(1,)`), is the parser's "expected expression" at its
   end, a failed parse too, as it is before a scoped attribute's count
   (`[[clang::nomerge(1+)]]`: `check_input_attribute_dangling`); casts and type
-  queries parse (`(sizeof(int))`, `((int)1)`), their names looked up as the
-  parser does, an undeclared one's error a failed parse
+  queries parse (`(sizeof(int))`, `((int)1)`), and so do conditionals
+  (`(1 ? 2 : 3)`), their names looked up as the parser does, an undeclared one's error a failed parse
   (`check_input_attribute_expression_form`,
   `check_input_attribute_unbound_name`). An undeclared name in a list's
   arguments, `annotate`'s later ones too, drops its attribute alone, the
   declaration read on (`CheckInputReport.attribute_name`). A list of a shape
-  the reader can't tell (a call, a conditional, `(1 ? 2 : 3)`) keeps the
-  count's error or the later parse's, and the GNU spelling's syntax errors
+  the reader can't tell (a call, `(f(1))`, or a conditional without its `:`)
+  keeps the count's error or the later parse's, and the GNU spelling's syntax errors
   stay its parser's, which stop the unit where clang's parser skips to the
   list's `)` and reads on.
   A scoped one's count is Sema's, after its subject: `fallthrough` off a

@@ -1837,6 +1837,8 @@ static uint8_t check_input_attribute_expression_form(CheckInputReader* reader, u
     const uint8_t* kinds = parser->tokens.kinds;
     bool valid = first < end && end - first <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS;
     bool operand = true;
+    // (A conditional's `?`s waiting for their `:`s, which then take an operand as a binary operator's do.)
+    uint32_t questions = 0;
     for (uint32_t token = first; valid && token < end; token += 1)
     {
         const uint8_t kind = kinds[token];
@@ -1861,7 +1863,9 @@ static uint8_t check_input_attribute_expression_form(CheckInputReader* reader, u
         else
         {
             const bool closed = kind == PARSE_KIND_R_PAREN || kind == PARSE_KIND_R_SQUARE;
-            operand = kind == PARSE_KIND_L_SQUARE || check_input_binary(kind) != CHECK_OP_COUNT;
+            const bool conditional = kind == PARSE_KIND_QUESTION || (kind == PARSE_KIND_COLON && questions != 0);
+            questions = kind == PARSE_KIND_QUESTION ? questions + 1 : conditional ? questions - 1 : questions;
+            operand = kind == PARSE_KIND_L_SQUARE || conditional || check_input_binary(kind) != CHECK_OP_COUNT;
             valid = closed || operand;
             if (adjacent != NULL && !valid && parser->tree.depths[token] == parser->tree.depths[first] &&
                 (kind == PARSE_KIND_IDENTIFIER || kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_CHARACTER || kind == PARSE_KIND_STRING ||
@@ -1872,6 +1876,7 @@ static uint8_t check_input_attribute_expression_form(CheckInputReader* reader, u
             }
         }
     }
+    valid &= questions == 0;
     return first == end ? BUSTER_CHECK_SHAPE_EMPTY : !valid ? BUSTER_CHECK_SHAPE_UNKNOWN : operand ? BUSTER_CHECK_SHAPE_DANGLING : BUSTER_CHECK_SHAPE_COMPLETE;
 }
 
