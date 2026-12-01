@@ -154,7 +154,7 @@ set -euo pipefail
 printf -- '-march=x86-64\0'
 BUILD
 chmod +x "$checkout/build.sh"
-for script in hosted-release hosted-offline setup-hosted fetch-corpus fetch-c-testsuite fetch-sqlite; do
+for script in hosted-release hosted-offline setup-hosted fetch-corpus fetch-c-testsuite fetch-sqlite fetch-raddebugger; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nprintf "%%s\\n" "%s $*" >> "$FEEDBACK_REPLAY_TRACE"\n' "$script" > "$checkout/tools/ci/$script.sh"
 done
 cat > "$checkout/tools/ci/hosted-product.sh" <<'BUILD'

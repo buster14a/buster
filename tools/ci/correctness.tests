@@ -170,6 +170,41 @@ if grep -q "run: ended" "$directory/left.txt"; then exit 1; fi
 tcl=$(bash tools/ci/tcl-config.sh) || exit $?
 "$BUSTER_COMPILER" test-sqlite-testfixture --clang clang --tree build/sqlite --tcl "$tcl" --amalgamation "$BUSTER_CORPUS/sqlite/sqlite3.c" \
     --subset tests/sqlite/testfixture-subset.txt --jobs "${CORES:-4}" --directory build
+== Test the RAD Debugger's programs by the tape path against clang's [4 CPUs]
+# #3880: the RAD Debugger's five Linux unity units (the tree fetch-raddebugger.sh fetches) built by clang -O0 and by the
+# tape path (each by -c --tape with build.sh's options, -g among them, and -w; each object checked to be that path's,
+# #3743), linked by clang as build.sh links them, and eight runs of the programs compared with clang's build's, byte for
+# byte: metagen's generated files, radbin's and raddbg --bin's conversions of clang's programs' DWARF, radlink's link
+# of a Windows program the harness writes and radbin's conversion of its PDB (docs/commands/raddebugger.md). Tier 0 and
+# --tier1 compile none of the units yet (test-raddebugger's --builds takes them). raddbg needs X11's, GL's, EGL's and
+# FreeType's development packages: hosted, the pinned Ubuntu ones (tools/ci/raddebugger-packages.sh); a host without
+# them skips the heading, but a hosted runner. The harness's own case runs first: a stand-in tree whose lnk.c the tape
+# path leaves (a case range, which clang compiles, and the path's fallback too) must fail the command at the tape
+# path's build, on that unit's own line, before any run: a build that fell to another path isn't the tape path's.
+unset CPATH C_INCLUDE_PATH
+bash tools/ci/raddebugger-packages.sh || exit $?
+test -f build/raddebugger/src/raddbg/raddbg_main.c
+directory=$(mktemp -d build/test-raddebugger.XXXXXX)
+trap 'rm -rf "$directory"' EXIT
+for unit in metagen/metagen_main raddbg_server/raddbg_server_main radbin/radbin_main raddbg/raddbg_main; do
+    mkdir -p "$directory/left/src/$(dirname "$unit")"
+    printf 'int main(void) { return 0; }\n' > "$directory/left/src/$unit.c"
+done
+mkdir -p "$directory/left/src/linker" "$directory/left/src/third_party/blake3"
+printf 'static int left(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }\nint main(int c, char** v) { (void)v; return left(c); }\n' \
+    > "$directory/left/src/linker/lnk.c"
+for assembly in sse2 sse41 avx2 avx512; do : > "$directory/left/src/third_party/blake3/blake3_${assembly}_x86-64_unix.S"; done
+if timeout 120 "$BUSTER_COMPILER" test-raddebugger --clang clang --tree "$directory/left" --directory "$directory" > "$directory/left.txt" 2>&1; then exit 1; fi
+grep -q "^test-raddebugger: clang -O0's programs: built$" "$directory/left.txt"
+test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/left.txt")" -eq 4
+grep -q "^test-raddebugger: --tape's lnk\.c: the tape path left it (FAILED: a case range; the compile exited 0)$" "$directory/left.txt"
+grep -q "^test-raddebugger: --tape's programs: FAILED$" "$directory/left.txt"
+if grep -q "^test-raddebugger: run \|Windows program" "$directory/left.txt"; then exit 1; fi
+"$BUSTER_COMPILER" test-raddebugger --clang clang --tree build/raddebugger --directory "$directory" > "$directory/good.txt" 2>&1 || { cat "$directory/good.txt"; exit 1; }
+cat "$directory/good.txt"
+test "$(grep -c "^test-raddebugger: --tape's [a-z_]*\.c: the tape path's object$" "$directory/good.txt")" -eq 5
+test "$(grep -c "^test-raddebugger: run .*: every build's outputs are clang -O0's$" "$directory/good.txt")" -eq 8
+grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build agrees with clang -O0's$" "$directory/good.txt"
 == Test the direct path's executables [8 CPUs]
 "$BUSTER_COMPILER" test-executable
 == Test the fused direct-to-object compiler [1 CPU]

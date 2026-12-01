@@ -185,7 +185,7 @@ static InterpreterLinkResult interpreter_link_validate(const Link* link, uint32_
         const uint8_t class = link->atoms.class[atom];
         const bool bytes_valid = link_class_is_zero_fill(class) ? link->atoms.bytes[atom] == 0 : link->atoms.size[atom] == 0 || link->atoms.bytes[atom] != 0;
         if (class == BUSTER_LINK_CLASS_NONE || class >= BUSTER_LINK_CLASS_COUNT || link->atoms.alignment_log2[atom] > BUSTER_LINK_MAX_ALIGNMENT_LOG2 || !bytes_valid ||
-            !link_check_fixups(link, atom, owned))
+            !link_check_fixups(link, atom, owned, false))
         {
             result = interpreter_link_problem(INTERPRETER_LINK_INVALID, input, 0, atom, 0);
         }

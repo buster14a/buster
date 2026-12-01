@@ -19,6 +19,8 @@ on:
       - tools/ci/fetch-corpus.sh
       - tools/ci/fetch-c-testsuite.sh
       - tools/ci/fetch-sqlite.sh
+      - tools/ci/fetch-raddebugger.sh
+      - tools/ci/raddebugger-packages.sh
       - tools/ci/cached-download.sh
       - .github/actions/hosted-tools/action.yml
       - .github/workflows/prepare-hosted-tools.yml
@@ -207,12 +209,13 @@ jobs:
       - name: Install official Clang 23.1.4 and test tools
         run: bash tools/ci/setup-hosted.sh
 
-      - name: Fetch the frozen corpus, c-testsuite, SQLite and Lua
+      - name: Fetch the frozen corpus, c-testsuite, SQLite, the RAD Debugger and Lua
         run: |
           set -euo pipefail
           bash tools/ci/fetch-corpus.sh "$RUNNER_TEMP/preprocessor-391e729af658"
           bash tools/ci/fetch-c-testsuite.sh build/c-testsuite
           bash tools/ci/fetch-sqlite.sh build/sqlite
+          bash tools/ci/fetch-raddebugger.sh build/raddebugger
           bash tools/ci/hosted-offline.sh lua build/lua
 
       - name: Run the installed tools
@@ -223,7 +226,9 @@ jobs:
           qemu-x86_64 --version | head -n 1
           # tcl8.6-dev pins the image's libtcl8.6 exactly, which the bundle carries (#2974): the pinned version is in.
           bash tools/ci/tcl-config.sh
-          printf 'Setup reached no external host: the apt closure, the corpus, both mirrors and Lua came from the handoff.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          # The RAD Debugger's build packages (#3880), at their pinned versions.
+          bash tools/ci/raddebugger-packages.sh
+          printf 'Setup reached no external host: the apt closure, the corpus, the three mirrors and Lua came from the handoff.\n' | tee -a "$GITHUB_STEP_SUMMARY"
 
   # A preparation whose caches hold every input contacts no external host: a cold preparation (a cache miss) fetches
   # each input once and saves them in a cache of this run's own, then, with every source down, a fresh restore of that

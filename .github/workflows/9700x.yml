@@ -782,6 +782,11 @@ jobs:
         # fetches it from a mirror in its private cache (fetch-sqlite.sh).
         run: bash tools/ci/fetch-sqlite.sh build/sqlite
 
+      - name: Fetch the RAD Debugger's sources at their pinned commit
+        # #3880: the tree whose five Linux units test-raddebugger builds by clang and the tape path (the test list), as
+        # SQLite's above, from the mirror in the 9700X's private cache (fetch-raddebugger.sh).
+        run: bash tools/ci/fetch-raddebugger.sh build/raddebugger
+
       - name: Parse the compiler source on the native vector build
         run: '"$BUSTER_COMPILER" parse -fsyntax-only -march="$BUSTER_HOST_ARCH" -Isrc -fwrapv -funsigned-char --predefines build/predefines.h -DBUSTER_COMPLETE_DRIVER=1 src/buster/compiler/main.c'
 

@@ -3682,6 +3682,30 @@ static __attribute__((noinline)) void tape_cc_operand_ident_slow(TapeCC* cc, Tap
 
 static TapeLabel* tape_cc_label(TapeCC* cc, uint32_t ident);
 
+// A number's value as an operand: a constant of the number's type.
+static inline TapeValue tape_cc_number_operand(TapeCC* cc, const TapeNumber* number)
+{
+    static const uint32_t types[9] = { BUSTER_TAPE_T_INT, BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_LONG, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_LLONG, BUSTER_TAPE_T_ULLONG,
+                                       BUSTER_TAPE_T_FLOAT, BUSTER_TAPE_T_DOUBLE, BUSTER_TAPE_T_LDOUBLE };
+    int64_t imm = (int64_t)number->bits;
+    if (number->type == TAPE_NUMBER_FLOAT)
+    {
+        float narrow;
+        const uint32_t bits = (uint32_t)number->bits;
+        memcpy(&narrow, &bits, 4);
+        imm = tape_double_imm((double)narrow);
+    }
+    else if (number->type == TAPE_NUMBER_LDOUBLE)
+    {
+        imm = tape_cc_f80_literal(cc, number);
+    }
+    else if (number->type == TAPE_NUMBER_INT)
+    {
+        imm = (int32_t)imm;
+    }
+    return (TapeValue){ .type = types[number->type], .kind = TAPE_VALUE_IMM, .imm = imm };
+}
+
 // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
 static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
 {
@@ -3695,31 +3719,10 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, 
     switch (kind)
     {
         case TAPE_NUMBER:
-        {
-            const TapeNumber* const number = cc->tape->numbers + cc->data[cc->pos];
-            static const uint32_t types[9] = { BUSTER_TAPE_T_INT, BUSTER_TAPE_T_UINT, BUSTER_TAPE_T_LONG, BUSTER_TAPE_T_ULONG, BUSTER_TAPE_T_LLONG, BUSTER_TAPE_T_ULLONG,
-                                               BUSTER_TAPE_T_FLOAT, BUSTER_TAPE_T_DOUBLE, BUSTER_TAPE_T_LDOUBLE };
-            int64_t imm = (int64_t)number->bits;
-            if (number->type == TAPE_NUMBER_FLOAT)
-            {
-                float narrow;
-                const uint32_t bits = (uint32_t)number->bits;
-                memcpy(&narrow, &bits, 4);
-                imm = tape_double_imm((double)narrow);
-            }
-            else if (number->type == TAPE_NUMBER_LDOUBLE)
-            {
-                imm = tape_cc_f80_literal(cc, number);
-            }
-            else if (number->type == TAPE_NUMBER_INT)
-            {
-                imm = (int32_t)imm;
-            }
-            *v = (TapeValue){ .type = types[number->type], .kind = TAPE_VALUE_IMM, .imm = imm };
+            *v = tape_cc_number_operand(cc, cc->tape->numbers + cc->data[cc->pos]);
             cc->vtop = v;
             cc->pos += 1;
             break;
-        }
         case TAPE_STRING:
             tape_cc_string_operand(cc, v);
             cc->vtop = v;
