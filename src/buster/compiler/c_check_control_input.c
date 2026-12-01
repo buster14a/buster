@@ -3643,27 +3643,88 @@ static void check_input_fallthrough_nodes_ready(CheckInputReader* reader, CheckC
 // after a dead fallthrough (check_input_fallthrough_straight). One whose type isn't known returns. A reader without a
 // preprocessor (a synthetic control walk's) has no evaluator. The leaves it types are the statement's `nodes`
 // (check_input_fallthrough_leaf), whose room it makes first, below its own entries.
+// The keyword of the selection (a _Generic or a __builtin_choose_expr) whose `)` is `close`, or BUSTER_CHECK_NONE.
+static uint32_t check_input_fallthrough_selection(const CheckInputReader* reader, uint32_t close)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    uint32_t open = BUSTER_CHECK_NONE;
+    for (uint32_t child = close < count && parser->tree.roles[close] == PARSE_ROLE_CLOSE_KEYWORD ? reader->first_child[close] : BUSTER_CHECK_NONE;
+         child != BUSTER_CHECK_NONE; child = reader->next_child[child])
+    {
+        open = parser->tree.roles[child] == PARSE_ROLE_OPEN_KEYWORD ? child : open;
+    }
+    const uint32_t keyword = open < count && open != 0 ? open - 1 : BUSTER_CHECK_NONE;
+    const uint32_t name = keyword < count ? parser->tokens.names[keyword] : 0;
+    return name == C_NAME_GENERIC || name == C_NAME_BUILTIN_CHOOSE_EXPR ? keyword : BUSTER_CHECK_NONE;
+}
+
+// The longest selection check_input_fallthrough_selected reads, in tokens: a call reads at most this many, so that a
+// statement's calls through nested selections stay linear (#1844).
+#define BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS 1024u
+
+// Whether an arm of selection `close` (its `)`), through the selections its arms are, past what
+// check_input_fallthrough_strip strips, names a noreturn function, member or cast (check_input_fallthrough_noreturn_name,
+// check_input_fallthrough_noreturn_member): only then can the arm it takes make its call never return. Its arms are
+// found by their top-level separators and their roots by the reader's postorder, so the walk passes each arm's
+// top-level tokens alone (`_Generic(0, int: (V)E())`), at most 16 selections deep.
+static bool check_input_fallthrough_selection_names(CheckInputReader* reader, uint32_t close)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    uint32_t pending[16];
+    uint32_t depth = 0;
+    bool names = false;
+    pending[depth++] = close;
+    while (!names && depth != 0)
+    {
+        const uint32_t at = pending[--depth];
+        const uint32_t keyword = check_input_fallthrough_selection(reader, at);
+        const bool generic = keyword < count && parser->tokens.names[keyword] == C_NAME_GENERIC;
+        const uint32_t separator = keyword < count ? check_constant_punctuation(parser, keyword + 2, at, PARSE_KIND_COMMA) : at;
+        uint32_t item = separator + 1;
+        while (!names && item < at)
+        {
+            const uint32_t colon = generic ? check_constant_punctuation(parser, item, at, PARSE_KIND_COLON) : item - 1;
+            const uint32_t after = colon < at ? check_constant_punctuation(parser, colon + 1, at, PARSE_KIND_COMMA) : at;
+            const uint32_t root = colon + 1 < after ? check_input_range_root(reader, colon + 1, after) : BUSTER_CHECK_NONE;
+            const uint32_t arm = root < count ? check_input_fallthrough_strip(reader, root, false) : BUSTER_CHECK_NONE;
+            const uint8_t role = arm < count ? parser->tree.roles[arm] : PARSE_ROLE_NONE;
+            if (arm < count && (parser->tokens.kinds[arm] == PARSE_KIND_IDENTIFIER || role == PARSE_ROLE_CLOSE_CAST))
+            {
+                names = reader->output->declarations[arm] != arm && check_input_fallthrough_noreturn_name(reader, arm);
+            }
+            else if (role == PARSE_ROLE_MEMBER_OPERATOR)
+            {
+                names = check_input_fallthrough_noreturn_member(reader, arm);
+            }
+            else if (arm < count && depth < BUSTER_ARRAY_LENGTH(pending) && check_input_fallthrough_selection(reader, arm) != BUSTER_CHECK_NONE)
+            {
+                pending[depth++] = arm;
+            }
+            item = after + 1;
+        }
+    }
+    return names;
+}
+
 // The callee expression a selection (a _Generic or a __builtin_choose_expr) at its `)`, `callee`, takes, which clang's
 // IgnoreParens sees through to name a direct callee (`_Generic(0, int: quit)()`, `__builtin_choose_expr(1, quit, f)()`):
 // its arm's root, as a reading of the selection by the cached evaluator records it (check_input_fallthrough_read,
 // CheckInputReader.selection_arms), past what check_input_fallthrough_strip strips; `callee` itself where it is no
-// selection or its arm isn't known. A bounded walk through nested selections (#1844).
+// selection, its arm isn't known, no arm names a noreturn callee (check_input_fallthrough_selection_names) or it is
+// longer than BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS. A bounded walk through nested selections (#1844).
 static uint32_t check_input_fallthrough_selected(CheckInputReader* reader, uint32_t callee)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
-    bool selecting = true;
+    // Only a selection whose arms name a noreturn callee, of a bounded length, is read.
+    const uint32_t outer = check_input_fallthrough_selection(reader, callee);
+    bool selecting = outer < count && callee + 1 - outer <= BUSTER_CHECK_FALLTHROUGH_SELECTION_TOKENS && check_input_fallthrough_selection_names(reader, callee);
     for (uint32_t steps = 0; selecting && steps < 16; steps += 1)
     {
-        uint32_t open = BUSTER_CHECK_NONE;
-        for (uint32_t child = callee < count && parser->tree.roles[callee] == PARSE_ROLE_CLOSE_KEYWORD ? reader->first_child[callee] : BUSTER_CHECK_NONE;
-             child != BUSTER_CHECK_NONE; child = reader->next_child[child])
-        {
-            open = parser->tree.roles[child] == PARSE_ROLE_OPEN_KEYWORD ? child : open;
-        }
-        const uint32_t keyword = open < count && open != 0 ? open - 1 : BUSTER_CHECK_NONE;
-        const uint32_t name = keyword < count ? parser->tokens.names[keyword] : 0;
-        selecting = name == C_NAME_GENERIC || name == C_NAME_BUILTIN_CHOOSE_EXPR;
+        const uint32_t keyword = check_input_fallthrough_selection(reader, callee);
+        selecting = keyword < count;
         const uint32_t span = selecting ? callee + 1 - keyword : 0;
         uint32_t* const saved = reader->selection_arms;
         const uint32_t saved_base = reader->selection_arm_base;
@@ -3891,12 +3952,36 @@ static bool check_input_fallthrough_stops(CheckInputReader* reader, uint32_t fir
     return stops;
 }
 
+// Whether switch body `body` (its top token) has a default label of its own among its statements and their labels, as
+// clang's CFG then adds no edge past the switch for an unmatched value (#1844): `switch (c) { case 1: default: ...; }`.
+// A default nested deeper in the body (`switch (c) { { default: ; } }`) isn't looked for, so that each switch's check
+// stays linear in its statements: its switch is taken to complete, as before.
+static bool check_input_fallthrough_defaulted(const CheckInputReader* reader, uint32_t body)
+{
+    const Parser* parser = reader->parser;
+    const uint32_t count = parser->tokens.count;
+    const bool block = parser->tree.roles[body] == PARSE_ROLE_CLOSE_BLOCK;
+    bool defaulted = false;
+    // A block's statements, or a body of one statement (`switch (c) default: return 0;`).
+    for (uint32_t child = block ? reader->first_child[body] : body; !defaulted && child != BUSTER_CHECK_NONE; child = block ? reader->next_child[child] : BUSTER_CHECK_NONE)
+    {
+        for (uint32_t label = child; !defaulted && label < count && parser->tree.roles[label] == PARSE_ROLE_CLOSE_CASE;
+             label = check_input_fallthrough_labeled(reader, label))
+        {
+            defaulted = parser->tokens.kinds[check_input_fallthrough_first(reader, label)] == PARSE_KIND_DEFAULT;
+        }
+    }
+    return defaulted;
+}
+
 // Whether statement `item` never completes, as clang's CFG has no edge out of it (#1126's review): a return, break,
 // continue or goto; a statement that calls a function that never returns wherever it runs (check_input_fallthrough_stops);
 // a while, do or for loop whose condition is true (check_input_fallthrough_condition, or a for's absent one) without a
 // break of its own; an if, a switch, a while or a for whose condition (or a for's first clause) calls one that never
-// returns, and a do whose condition does, without a break of its own; an if whose known condition's branch never completes, or one whose two branches don't; a block whose
-// last statement doesn't (but a label's, which another jump may reach); and a labeled statement whose statement doesn't.
+// returns, and a do whose condition does, without a break of its own; a switch with a default label of its own whose
+// body never completes, without a break of its own (check_input_fallthrough_defaulted); an if whose known condition's
+// branch never completes, or one whose two branches don't; a block whose last statement doesn't, through its labels; and
+// a labeled statement whose statement doesn't.
 // A stack of pending statements takes the branches: no recursion (the call graph's rule).
 static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t item)
 {
@@ -3958,8 +4043,9 @@ static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t it
                 const bool empty = parser->tokens.kinds[child] == PARSE_KIND_SEMI && (child == 0 || !check_input_fallthrough_within(parser, child - 1, child));
                 last = parser->tree.roles[child] != PARSE_ROLE_OPEN_BLOCK && !empty ? child : last;
             }
-            // A label at the end lets a jump reach the block's end.
-            leaves = last != BUSTER_CHECK_NONE && parser->tree.roles[last] != PARSE_ROLE_LABEL && parser->tree.roles[last] != PARSE_ROLE_CLOSE_CASE;
+            // A labeled last statement is taken through its labels: a jump to them reaches the statement, not the block's
+            // end (`{ case 1: return 1; default: return 0; }`, #1844).
+            leaves = last != BUSTER_CHECK_NONE;
             pending[pending_count] = last;
             pending_count += leaves ? 1 : 0;
         }
@@ -4028,13 +4114,23 @@ static bool check_input_fallthrough_leaves(CheckInputReader* reader, uint32_t it
         }
         else if (keyword_kind == PARSE_KIND_SWITCH)
         {
-            // A switch whose condition calls a function that never returns.
+            // A switch whose condition calls a function that never returns, or one with a default label of its own, whose
+            // body never completes, without a break of its own: clang's CFG has no edge past it (#1844).
             uint32_t open = BUSTER_CHECK_NONE;
+            uint32_t body = BUSTER_CHECK_NONE;
             for (uint32_t child = reader->first_child[node]; child != BUSTER_CHECK_NONE; child = reader->next_child[child])
             {
                 open = parser->tree.roles[child] == PARSE_ROLE_OPEN_CONDITION ? child : open;
+                body = child > node ? child : body;
             }
-            leaves = open != BUSTER_CHECK_NONE && check_input_fallthrough_stops(reader, open + 1, node);
+            const bool stops = open != BUSTER_CHECK_NONE && check_input_fallthrough_stops(reader, open + 1, node);
+            const bool closed = !stops && body != BUSTER_CHECK_NONE && pending_count + 1 <= 16 && check_input_fallthrough_defaulted(reader, body) &&
+                                !check_input_fallthrough_breaks(reader, body);
+            leaves = stops || closed;
+            if (closed)
+            {
+                pending[pending_count++] = body;
+            }
         }
         else
         {
