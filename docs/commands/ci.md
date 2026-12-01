@@ -316,6 +316,17 @@ reports request ledgers and shared-quota headers; see [Vector REST
 budget](../ci.md#vector-rest-budget-2309). After changes, run the shell
 fixture above and `node tests/ci/vector-runtime.cjs`; both run in the PR's
 `CI glue fixtures` job.
+The draw also times three fixed amounts of work on each qualified CPU
+(`vector-probe --speed`, #2658). It puts candidates with a median greater than
+twice this draw's fastest median after normal candidates, and unavailable
+measurements last; each group keeps the established CPU-model and candidate
+order. Timing is bounded and advisory: it changes neither ISA qualification
+nor the number of items or draws. The probe record retains the samples and
+checksum, and the assignment records its baseline and classifications. The
+no-argument probe used by product installation remains feature-only. The
+same shell fixture runs the deterministic C probe tests and covers malformed
+measurements, the exact threshold, timeouts, old artifacts and duplicate
+records. See [The vector row](../ci.md#the-vector-row) for the format and limits.
 Each row (`.github/workflows/hosted-correctness.yml`, which the test job calls
 per row) runs its inventory as its own number of shards, a runner each:
 `parallel --shard K/N --costs tools/ci/costs/ROW.costs` deals the commands by
