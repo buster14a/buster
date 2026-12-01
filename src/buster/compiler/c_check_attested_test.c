@@ -1263,6 +1263,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "section_record_from", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "cleanup_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "statement_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
+    { "control_attributes", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "weak_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "late_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
     { "deprecated_attributes", CHECK_ATTESTED_FIELD_CONSEQUENCE },
