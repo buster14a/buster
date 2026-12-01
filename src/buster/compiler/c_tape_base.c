@@ -656,21 +656,39 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
         // The rest of the new table's pages in one call, as the first table's (tape_idents_init): the loop below reads
         // a slot before it writes one, so each fresh page would cost two faults.
         (void)madvise(slots + idents->other_used, (uint64_t)(capacity - idents->other_used) * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
-        for (uint32_t i = 0; i < old_capacity; i += 1)
+        // The old table 16 slots at a time (a capacity is a power of two of at least 1024): which of them hold a name,
+        // from their ids in one gather; each name's hash, whose loads of name bytes wait on nothing before them; then
+        // the names into the new table in the old order, so it is the table one insertion at a time would make. A
+        // branch on each slot's id mispredicted on a third of the slots, and each insertion waited on its name's hash:
+        // about 45 cycles a name, 1.5 M cycles of a RAD Debugger unit's three growths (#3743).
+        const __m512i id_words = _mm512_setr_epi32(4, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 124);
+        for (uint32_t base = 0; base < old_capacity; base += 16u)
         {
-            if (old_slots[i].id != 0)
+            const TapeSlot* const block = old_slots + base;
+            const __m512i ids = _mm512_i32gather_epi32(id_words, (const void*)block, 4);
+            const uint32_t occupied = (uint32_t)_mm512_test_epi32_mask(ids, ids);
+            uint32_t hashes[16];
+            for (uint32_t names = occupied; names != 0; names &= names - 1u)
             {
                 // The slot keeps the name's first 16 bytes; the next 16 are in its whole text.
-                const uint32_t length = old_slots[i].length;
+                const uint32_t k = _tzcnt_u32(names);
+                const uint32_t length = block[k].length;
                 const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 16u ? length - 16u : 0u);
-                const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)old_slots[i].name), _mm_maskz_loadu_epi8(rest, idents->bytes + old_slots[i].text + 16u));
-                uint32_t at = tape_ident_hash(folded, length) & mask & ~1u;
+                const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)block[k].name), _mm_maskz_loadu_epi8(rest, idents->bytes + block[k].text + 16u));
+                hashes[k] = tape_ident_hash(folded, length);
+            }
+            for (uint32_t names = occupied; names != 0; names &= names - 1u)
+            {
+                // The pair's first slot or its second without a branch; past them, the probe (both taken is rare).
+                const uint32_t k = _tzcnt_u32(names);
+                uint32_t at = hashes[k] & mask & ~1u;
+                at += slots[at].id != 0;
                 while (slots[at].id != 0)
                 {
                     at = (at + 1u) & mask;
                 }
-                slots[at] = old_slots[i];
-                idents->slot_of[old_slots[i].id] = at;
+                slots[at] = block[k];
+                idents->slot_of[block[k].id] = at;
             }
         }
         idents->other = idents->slots;

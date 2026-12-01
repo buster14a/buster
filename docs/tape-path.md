@@ -628,6 +628,16 @@ for 19.1 M. `sqlite3.c` runs 0.2 M fewer instructions (-0.12%: its long names' l
 lexer's loop where it lies within them; a form whose fold took two 16-byte loads in place of the extract ran the same
 cycles and 1 M more instructions.
 
+**The growth by blocks.** Each of RAD's small units grows the table three times, moving 34,401 names, and
+`raddbg_main.c` four times, 73,722. A growth took some 45 cycles a moved name (by `rdtsc` around its loop: 1.1 M ticks
+of the three in a small unit, and as much again populating and clearing its pages): a branch on each old slot's id
+mispredicted on a third of the slots, and each insertion waited on its name's hash, whose bytes 16 to 31 are a load
+at the name's text. Now the old table goes 16 slots at a time: their ids by one gather, the hashes of the names among
+them, whose loads wait on nothing before them, then their insertions in the old order, so that the table is the one
+insertions one at a time would make, with the pair's first slot or its second taken without a branch. The units'
+mispredictions fall by 21 K to 42 K and their user cycles by 0.2% to 0.7% over eight placements, the five by 0.3%
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lines-3743-2026-12-01)).
+
 ### Static rows' entries written in runs (#3743)
 
 Zydis, a quarter of `raddbg_main.c`, is mostly tables: rows of a struct of bit-fields, `{ ZYDIS_MNEMONIC_V4FMADDPS
