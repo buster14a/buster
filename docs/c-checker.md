@@ -12384,8 +12384,11 @@ arguments against the function. The checker now gives these as clang does.
   the macro 1), clang's ParseGNUAttributes skips to the list's `)` and goes
   on with the declaration: the view drops the tokens from the error to that
   `)` (`ParseDiagnostic.resume_delete`), so the list's earlier attributes and
-  the unit's later declarations are checked, by both paths. Differences left:
-  the warnings a rejected unit drops still drop, and the caret display's "expanded from macro '__clang__'" note.
+  the unit's later declarations are checked. The caret suggests inserting
+  `)` after the preceding token or macro invocation. Within one expansion the
+  diagnostic points to the rejected token and includes its macro expansion
+  notes. Warnings depending on other rejected-unit recovery still follow
+  that recovery's limits.
 
   Malformed K&R parameter declaration tails also have bounded repairs. The
   repaired view discards the recorded tail while preserving the original

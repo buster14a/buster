@@ -5764,6 +5764,8 @@ static uint32_t parse_scalar_recover(ParseScalar* parser, uint32_t stopped)
             .place = parser->error_place,
             .error = true,
             .note = parser->error_note,
+            .fixit_gnu_attribute_closer = call != NULL && call->role == PARSE_ROLE_OPEN_ATTRIBUTE_LIST &&
+                                          parser->error_message == PARSE_MESSAGE_EXPECTED_R_PAREN && parser->error_place == BUSTER_PARSE_AFTER_PREVIOUS,
             .resumed = parser->error_resumed,
             .resume_delete = parser->error_resume_delete,
             .resume_end = parser->error_resume_end,
@@ -12924,11 +12926,17 @@ BUSTER_PARSER_ENTRY void parse_print_diagnostics(const Parser* parser, Preproces
                 .location = opener < parser->tokens.count ? parse_primary_location(pp, parse_source_index(&parser->tokens, opener)) : 0,
                 .message = opener_kind == PARSE_KIND_L_SQUARE ? "to match this '['" : opener_kind == PARSE_KIND_L_BRACE ? "to match this '{'" : "to match this '('",
             };
+            const uint32_t location = parse_diagnostic_location(parser, pp, diagnostic);
+            if (diagnostic->fixit_gnu_attribute_closer)
+            {
+                // Between expansions, the insertion is after the preceding token or invocation. Inside one expansion
+                // the token-based diagnostic above carries the macro notes.
+                pp_diagnostic_fixit_characters(pp, location, 0, ")");
+            }
             // This path publishes a byte location through the lexical entry point. Its token edits still belong to
             // the parser's output, whose history was ensured above; resolve them before that entry keeps only places.
             pp_diagnostic_resolve_ranges(pp, true);
-            pp_diagnose_note(pp, diagnostic->error ? PP_SEVERITY_ERROR : PP_SEVERITY_WARNING, parse_diagnostic_location(parser, pp, diagnostic),
-                             opener_kind != PARSE_KIND_END ? &note : NULL, "%s", text);
+            pp_diagnose_note(pp, diagnostic->error ? PP_SEVERITY_ERROR : PP_SEVERITY_WARNING, location, opener_kind != PARSE_KIND_END ? &note : NULL, "%s", text);
             pp->diagnostic_position = saved;
         }
         if (diagnostic->message == PARSE_MESSAGE_EXPECTED_MEMBER_NAME && diagnostic->publication != 0)
