@@ -9,6 +9,49 @@
           "}\n",
     },
     {
+        .name = "logical operators' constants macros wrote, fallthroughs before labels, _Generic's types",
+        .argument = 5,
+        .expected = INT64_C(10),
+        .source =
+          "#define BOTH(a) ((a) && 4)\n"
+          "#define AND &&\n"
+          "#if -1 < 0 && 2u > 1u\n"
+          "struct S\n"
+          "{\n"
+          "    int a : 3;\n"
+          "    int : 0;\n"
+          "};\n"
+          "#endif\n"
+          "static long size(struct S* p)\n"
+          "{\n"
+          "    return p != 0;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long t = 0;\n"
+          "    long s = BOTH(x) + (x AND 2) + (x && 1) + (x || 0) + (x && (t = 3)) - size(0);\n"
+          "    static long n;\n"
+          "    switch (x & 3)\n"
+          "    {\n"
+          "        case 0:\n"
+          "            s += 1;\n"
+          "            __attribute__((fallthrough));\n"
+          "        case 1:\n"
+          "        {\n"
+          "            s += 2;\n"
+          "            __attribute__((fallthrough));\n"
+          "        }\n"
+          "        case 2:\n"
+          "            s += _Generic(x, long: 4, int: 8, const char*: 16, long*: 32);\n"
+          "            break;\n"
+          "        default:\n"
+          "            break;\n"
+          "    }\n"
+          "    n = s;\n"
+          "    return n + t - 4;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

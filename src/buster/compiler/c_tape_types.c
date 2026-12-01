@@ -790,6 +790,50 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_format(TapeCC* cc,
     }
 }
 
+// Whether clang's name for a function's static object, the function's name, a '.' and the object's (`function` and
+// `name`), is an asm label's `label` (TapeCompiled.names) (#3820).
+static bool tape_cc_static_label_is(const TapeCC* cc, uint32_t function, uint32_t name, uint32_t label)
+{
+    const TapeIdents* const idents = &cc->tape->idents;
+    const char* const text = (const char*)cc->compiled->names + label;
+    const uint32_t function_length = tape_ident_length(idents, function);
+    const uint32_t name_length = tape_ident_length(idents, name);
+    return strlen(text) == (uint64_t)function_length + 1u + name_length && memcmp(text, tape_ident_text(idents, function), function_length) == 0 &&
+           text[function_length] == '.' && memcmp(text + function_length + 1u, tape_ident_text(idents, name), name_length) == 0;
+}
+
+// An asm label with a '.' (`label`, TapeCompiled.names), or a function's static object (`function`, `name`) once one is
+// seen: the full pipeline refuses a label that names such an object as clang does, which joins the two (#3820).
+static __attribute__((noinline, cold)) void tape_cc_static_label_check(TapeCC* cc, uint32_t label, uint32_t function, uint32_t name)
+{
+    bool named = false;
+    if (label != 0)
+    {
+        const uint32_t count = cc->local_static_count < BUSTER_TAPE_LOCAL_STATICS ? cc->local_static_count : BUSTER_TAPE_LOCAL_STATICS;
+        for (uint32_t i = 0; i < count; i += 1)
+        {
+            named |= tape_cc_static_label_is(cc, cc->local_statics[2u * i], cc->local_statics[2u * i + 1u], label);
+        }
+        named |= cc->local_static_count > BUSTER_TAPE_LOCAL_STATICS || cc->dotted_label_count == BUSTER_TAPE_DOTTED_LABELS;
+        if (cc->dotted_label_count < BUSTER_TAPE_DOTTED_LABELS)
+        {
+            cc->dotted_labels[cc->dotted_label_count] = label;
+            cc->dotted_label_count += 1;
+        }
+    }
+    else
+    {
+        for (uint32_t i = 0; i < cc->dotted_label_count; i += 1)
+        {
+            named |= tape_cc_static_label_is(cc, function, name, cc->dotted_labels[i]);
+        }
+    }
+    if (named)
+    {
+        tape_cc_bail(cc, "an asm label naming a block-scope static's symbol, which clang joins to the static");
+    }
+}
+
 // Zero or more `__attribute__((...))` lists and asm labels at the current token.
 static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttributes* attributes)
 {
@@ -1018,6 +1062,10 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
             else
             {
                 attributes->asm_name = tape_object_name(cc->compiled, name, length);
+                if (memchr(name, '.', length) != NULL && attributes->asm_name != 0)
+                {
+                    tape_cc_static_label_check(cc, attributes->asm_name, 0, 0);
+                }
             }
         }
         else
@@ -1308,6 +1356,11 @@ static uint32_t tape_cc_record_tag(TapeCC* cc, uint32_t tag, bool is_union, bool
     }
     if (fresh)
     {
+        // A tag new in a parameter list is that list's alone: clang says so (-Wvisibility, #3820).
+        if (cc->param_lists != 0)
+        {
+            tape_cc_bail(cc, "a tag declared in a parameter list (-Wvisibility)");
+        }
         type = tape_cc_type_new(cc, (TapeType){ .kind = (uint8_t)(is_union ? TAPE_TYPE_UNION : TAPE_TYPE_STRUCT), .abi = BUSTER_TAPE_ABI_MEMORY, .align = 1, .tag = tag }, TAPE_CLASS_RECORD);
         tape_cc_bind_tag(cc, tag, type);
     }
@@ -1531,7 +1584,7 @@ struct TapeConstOp
     uint8_t token;             // the operator; TAPE_LPAREN for a parenthesis, TAPE_QUESTION and TAPE_COLON for ?:
     uint8_t prec;
     uint8_t unary;
-    uint8_t cast_unsigned;
+    uint8_t cast_unsigned;     // (for && and ||: a macro's body wrote the operator, #3820)
     uint8_t cast_size;         // a cast's target size, 0 for no cast
 };
 
@@ -2202,6 +2255,12 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
                         {
                             tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
                         }
+                        // A logical operator's right operand other than 0 or 1, the operator not a macro's (#3820): as
+                        // tape_cc_logical_constant_check, -Wconstant-logical-operand's.
+                        if (__builtin_expect((top.token == TAPE_AMPAMP || top.token == TAPE_PIPEPIPE) && top.cast_unsigned == 0 && (uint64_t)values[vcount - 1u].value > 1u, 0))
+                        {
+                            tape_cc_bail(cc, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
+                        }
                         values[vcount - 2u] = tape_const_binary(top.token, values[vcount - 2u], values[vcount - 1u]);
                         values[vcount - 2u].questioned |= (uint8_t)(questioned != BUSTER_TAPE_QUESTION_NONE);
                         vcount -= 1;
@@ -2227,7 +2286,8 @@ static bool tape_cc_const_int(TapeCC* cc, TapeConst* result)
             }
             else if (prec >= 4u)
             {
-                ops[ocount++] = (TapeConstOp){ .token = (uint8_t)kind, .prec = (uint8_t)prec };
+                // (A logical operator a macro's body wrote says so in its data: c_tape_front.c's body reader.)
+                ops[ocount++] = (TapeConstOp){ .token = (uint8_t)kind, .prec = (uint8_t)prec, .cast_unsigned = (uint8_t)(cc->data[cc->pos] != 0) };
                 cc->pos += 1;
                 operand = true;
             }
@@ -2493,6 +2553,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                 staged = f->param_base;
                 f->in_params = 0;
                 f->variadic = 0;
+                cc->param_lists -= 1;
             }
             else if (kind == TAPE_COMMA)
             {
@@ -2730,6 +2791,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             else
             {
                 f->in_params = 1;
+                cc->param_lists += 1;
                 f->names_wanted = (uint8_t)own;
                 f->param_base = staged;
                 f->variadic = 0;
@@ -3528,9 +3590,10 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     {
                         const int64_t width = tape_cc_const_int_value(cc);
                         const uint32_t unit = tape_cc_size(cc, type);
-                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > (int64_t)unit * 8)
+                        // (A named bit-field of no width is clang's error, #3820.)
+                        if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER) || width < 0 || width > (int64_t)unit * 8 || (width == 0 && declarator.name != 0))
                         {
-                            tape_cc_bail(cc, "a bit-field the path doesn't lay out");
+                            tape_cc_bail(cc, "a bit-field the path doesn't lay out, or a named one of no width");
                         }
                         else if (f->packed)
                         {

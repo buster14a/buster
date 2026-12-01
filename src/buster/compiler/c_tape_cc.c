@@ -1976,6 +1976,16 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
 // 0, with the path left, when the table is full.
 static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
 {
+    if (cc->local_static_count < BUSTER_TAPE_LOCAL_STATICS)
+    {
+        cc->local_statics[2u * cc->local_static_count] = cc->pending_name;
+        cc->local_statics[2u * cc->local_static_count + 1u] = name;
+    }
+    cc->local_static_count += 1;
+    if (__builtin_expect(cc->dotted_label_count != 0, 0))
+    {
+        tape_cc_static_label_check(cc, 0, cc->pending_name, name);
+    }
     char unique[96];
     const char* const text = tape_ident_text(&cc->tape->idents, name);
     uint32_t length = tape_ident_length(&cc->tape->idents, name);
@@ -2513,6 +2523,12 @@ static bool tape_cc_declaration(TapeCC* cc)
 #endif
                     if (declarator.attributes.asm_name != 0)
                     {
+                        // Only a register variable's label names its register: clang ignores an automatic one's, with
+                        // a warning (#3820).
+                        if (spec.storage != TAPE_STORAGE_REGISTER)
+                        {
+                            tape_cc_bail(cc, "an asm label on an automatic variable, which clang ignores");
+                        }
                         tape_cc_asm_local(cc, name, at, declarator.attributes.asm_name);
                     }
                     if (initialized)
@@ -2647,6 +2663,28 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
     control->undo_mark = cc->undo_count;
     control->locals_mark = (uint32_t)cc->locals;
     return control;
+}
+
+// A fallthrough statement attribute, its semicolon taken (#3820): clang refuses one outside a switch, and one whose next
+// statement isn't a case's label. A block's end may come between them (wider than clang where an else or a loop's end
+// would lead to the label).
+static __attribute__((noinline, cold)) void tape_cc_fallthrough_check(TapeCC* cc)
+{
+    bool inside = false;
+    for (uint32_t i = cc->control_count; i != 0 && cc->controls[i - 1u].kind != TAPE_CONTROL_FUNCTION; i -= 1)
+    {
+        inside |= cc->controls[i - 1u].kind == TAPE_CONTROL_SWITCH;
+    }
+    uint32_t next = 0;
+    while (tape_cc_peek(cc, next) == TAPE_RBRACE)
+    {
+        next += 1;
+    }
+    const uint32_t label = tape_cc_peek(cc, next);
+    if (!inside || (label != TAPE_KW_CASE && label != TAPE_KW_DEFAULT))
+    {
+        tape_cc_bail(cc, "a fallthrough attribute outside a switch, or not before a case's label");
+    }
 }
 
 // #pragma clang loop's tokens before a statement (#3820): their hints joined (tape_loop_hints_combine), and the statement
@@ -3861,6 +3899,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 {
                     cc->pos += 6;
                     tape_cc_expect(cc, TAPE_SEMI, "expected ; after a statement attribute");
+                    tape_cc_fallthrough_check(cc);
                 }
                 else
                 {

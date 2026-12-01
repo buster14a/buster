@@ -2963,8 +2963,9 @@ static void front_define(TapeFront* F)
         F->body_kinds[body + count] = tok.kind;
         F->body_flags[body + count] = tok.flags & BUSTER_FRONT_TOK_SPACE;
         // A parenthesis a macro's body writes says so in its data, which a parenthesis in the text has as 0: clang
-        // keeps quiet of an == such a parenthesis encloses as a condition (-Wparentheses-equality, #3820).
-        F->body_data[body + count] = tok.kind == TAPE_LPAREN ? 1u : tok.data;
+        // keeps quiet of an == such a parenthesis encloses as a condition (-Wparentheses-equality, #3820). So do && and
+        // ||, for -Wconstant-logical-operand.
+        F->body_data[body + count] = ((tok.kind == TAPE_LPAREN) | (tok.kind == TAPE_AMPAMP) | (tok.kind == TAPE_PIPEPIPE)) != 0 ? 1u : tok.data;
         F->body_spell[body + count] = tok.spell;
         count += 1;
     }
@@ -4478,6 +4479,10 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
                 case TAPE_PIPEPIPE: r.bits = a.bits != 0 || b.bits != 0; r.is_unsigned = false; break;
                 default: ok = false; break;
             }
+            // A negative signed operand that the usual conversions make unsigned where it is evaluated: clang warns
+            // (#3820). A shift's operands and the logical operators' aren't converted.
+            const bool converted = op != TAPE_SHL && op != TAPE_SHR && op != TAPE_AMPAMP && op != TAPE_PIPEPIPE;
+            ok = ok && !(converted && u && !dead && ((!a.is_unsigned && sa < 0) || (!b.is_unsigned && sb < 0)));
             values[n - 2u] = r;
             n -= 1;
         }

@@ -355,6 +355,9 @@ typedef enum TapeOpKind
     TAPE_OP_DEAD               // code made above it is not kept: a: what ends it (TapeDeadEnd)
 } TapeOpKind;
 
+#define BUSTER_TAPE_LOCAL_STATICS 256u
+#define BUSTER_TAPE_DOTTED_LABELS 8u
+
 typedef struct TapeOp TapeOp;
 struct TapeOp
 {
@@ -612,6 +615,14 @@ struct TapeCC
     uint32_t pending_type;
     uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
+    // Functions' static objects (each its function's name and its own, the first BUSTER_TAPE_LOCAL_STATICS of
+    // local_static_count) and the asm labels with a '.' (TapeCompiled.names), which clang's name for such an object
+    // could be: the full pipeline refuses a label that is (#3820).
+    uint32_t local_statics[2u * BUSTER_TAPE_LOCAL_STATICS];
+    uint32_t local_static_count;
+    uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
+    uint32_t dotted_label_count;
+    uint32_t param_lists;      // the parameter lists the declarators have open: a tag new there is -Wvisibility's (#3820)
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)

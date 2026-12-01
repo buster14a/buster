@@ -53,6 +53,7 @@ struct TapeTestRefusal
 {
     const char* name;
     const char* source;
+    const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -423,6 +424,70 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "#pragma clang loop hints that don't combine (unroll(enable) and unroll_count(4))",
         .source = "long run(long x)\n{\n    long s = 0;\n#pragma clang loop unroll(enable) unroll_count(4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+    },
+    {
+        .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
+        .source = "long run(long x)\n{\n    return x && 4;\n}\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a constant logical operator's operand other than 0 or 1, in an enumerator's value",
+        .source = "enum { BOTH = 1 && 4 };\nlong run(long x)\n{\n    return x + BOTH;\n}\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a _Generic association of a qualified type (-Wunreachable-code-generic-assoc)",
+        .source = "long run(long x)\n{\n    return _Generic(x, const long: 1, long: 2);\n}\n",
+        .reason = "_Generic association",
+    },
+    {
+        .name = "a _Generic association of a pointer's own qualifier",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return _Generic(p, long* const: 1, long*: 2);\n}\n",
+        .reason = "_Generic association",
+    },
+    {
+        .name = "two _Generic associations of compatible types",
+        .source = "typedef long L;\nlong run(long x)\n{\n    return _Generic(x, long: 1, L: 2);\n}\n",
+        .reason = "_Generic association",
+    },
+    {
+        .name = "a fallthrough attribute outside a switch",
+        .source = "long run(long x)\n{\n    __attribute__((fallthrough));\n    return x;\n}\n",
+        .reason = "fallthrough",
+    },
+    {
+        .name = "a fallthrough attribute not before a case's label",
+        .source = "long run(long x)\n{\n    switch (x)\n    {\n        case 0:\n            __attribute__((fallthrough));\n            x += 1;\n        case 1:\n            break;\n    }\n    return x;\n}\n",
+        .reason = "fallthrough",
+    },
+    {
+        .name = "an asm label naming a function's static object as clang names it",
+        .source = "extern long seen __asm__(\"run.n\");\nlong run(long x)\n{\n    static long n;\n    n += x;\n    return n;\n}\n",
+        .reason = "block-scope static",
+    },
+    {
+        .name = "a function's static object that an earlier asm label names as clang does",
+        .source = "long run(long x)\n{\n    static long n;\n    n += x;\n    return n;\n}\nextern long seen __asm__(\"run.n\");\n",
+        .reason = "block-scope static",
+    },
+    {
+        .name = "an asm label on an automatic variable, which clang ignores",
+        .source = "long run(long x)\n{\n    long y __asm__(\"y1\") = x;\n    return y;\n}\n",
+        .reason = "automatic variable",
+    },
+    {
+        .name = "a negative value that #if's conversions make unsigned",
+        .source = "#if -1 > 0u\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a named bit-field of no width",
+        .source = "struct S\n{\n    int a : 0;\n};\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "no width",
+    },
+    {
+        .name = "a tag declared in a parameter list (-Wvisibility)",
+        .source = "long run(struct T* p)\n{\n    return p != 0;\n}\n",
+        .reason = "-Wvisibility",
     },
     {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
@@ -980,7 +1045,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
         const TapeTestRefusal* const test = &tape_test_refusals[i];
         const char* bail = NULL;
         const int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
-        const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0;
+        const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0 && (test->reason == NULL || strstr(bail, test->reason) != NULL);
         if (!passed)
         {
             fprintf(stderr, "test-tape: %s: the path answered %d (%s)%s\n", test->name, status, bail != NULL ? bail : "no reason", access(paths.object, F_OK) == 0 ? " and wrote an object" : "");

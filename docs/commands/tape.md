@@ -513,6 +513,23 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
+- **Logical operators' constants** (`-Wconstant-logical-operand`): a right operand of `&&` or `||` that is a constant
+  other than 0 or 1, its left one an integer that isn't `_Bool`, checked where the right operand already is a
+  constant (`tape_cc_logical_constant_check`, cold) and in types' constants. An operator a macro's body wrote is
+  clang's quiet one: the front gives such an `&&` or `||` the data 1, as it does a parenthesis. An operand with an
+  effect (an assignment's value) isn't folded. Wider: an operator in a macro's argument, an enumerator beside it.
+- **`_Generic`'s associations**, read once ahead of the controlling expression's choice
+  (`tape_cc_generic_association`): a qualified type or an array's, which no value has after its lvalue conversion
+  (`-Wunreachable-code-generic-assoc`); a function's, an incomplete one, one compatible with an earlier association's
+  and a second `default` (errors). A qualifier is the type's own where the type name or a parenthesis ends after it,
+  or where the name has no `*`.
+- **Statements and declarations clang refuses or ignores**: a fallthrough attribute outside a switch or whose next
+  statement (past a block's end) isn't a case's label; a named bit-field of no width; an asm label on an automatic
+  variable (ignored, with a warning); an asm label that spells clang's name of a function's static object
+  (`f.n`, in either order: the asm labels with a '.' and the statics are kept, and the full pipeline refuses the
+  pair); a tag new in a parameter list (`-Wvisibility`: the declarators count the lists they have open).
+- **`#if`'s conversions**: a negative signed operand the usual conversions make unsigned where it is evaluated
+  (the front's `front_reduce`; a shift's operands and the logical operators' aren't converted).
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,

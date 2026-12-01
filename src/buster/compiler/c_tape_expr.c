@@ -39,6 +39,8 @@
 #define BUSTER_TAPE_OP_MACRO 0x02u     // a parenthesis's frame: a macro's body wrote it (#3820)
 #define BUSTER_TAPE_OP_DECLARATION 0x01u // an assignment's frame: a statement expression's declaration initializes its
                                          // object, which isn't an effect where nothing is evaluated (#3820)
+#define BUSTER_TAPE_GENERIC_TYPES 64u   // a _Generic's associations' types the path compares with each other (#3820)
+#define BUSTER_TAPE_LOGICAL_MACRO 0x100u // a logical operator's c, beside its left operand's class: a macro's body wrote it
 
 typedef enum TapeBuiltin
 {
@@ -2594,6 +2596,21 @@ static inline uint32_t tape_cc_eq_object(const TapeCC* cc, uint32_t left)
     return object * BUSTER_TAPE_LAST_EQ_OBJECT;
 }
 
+// A logical operator's constant right operand `b` (class `cls`, shape `shape`) other than 0 or 1, with an integer left
+// operand that isn't _Bool (`left`: its class, and whether a macro's body wrote the operator): clang asks whether a
+// bitwise operator was meant (-Wconstant-logical-operand), unless the operator came from a macro, or the operand has an
+// effect (an assignment's value), which clang doesn't fold (#3820). (Wider than the full pipeline for an operator in a
+// macro's argument, an enumerator beside it and a conditional's constant.)
+static __attribute__((noinline, cold)) void tape_cc_logical_constant_check(TapeCC* cc, uint32_t left, const TapeValue* b, uint32_t cls, uint32_t shape)
+{
+    const uint32_t left_class = left & 0xffu;
+    const uint32_t integers = BUSTER_TAPE_CLASSES_INTEGER & ~BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL);
+    if ((left & BUSTER_TAPE_LOGICAL_MACRO) == 0 && (shape & BUSTER_TAPE_LAST_EFFECT) == 0 && (uint64_t)b->imm > 1u && tape_class_in(left_class, integers) && tape_class_in(cls, integers))
+    {
+        tape_cc_bail(cc, "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)");
+    }
+}
+
 // A comparison's or a shift's operands, the top two values, not yet decayed (#3820): an object compared with itself, and a
 // shift of the constant 0. Only those operators come here, by one bit of a table (tape_cc_reduce); a comparison with a
 // constant is looked at in tape_cc_binary's path for it. What this returns is the result's shape beside its
@@ -2722,6 +2739,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
             TapeValue* const b = cc->vtop;
             const uint32_t cls = tape_cc_decay_truth(cc, b);
             const bool is_and = op.kind == TAPE_OP_ANDAND;
+            if (__builtin_expect(b->kind == TAPE_VALUE_IMM, 0))
+            {
+                tape_cc_logical_constant_check(cc, op.c, b, cls, before);
+            }
             // (`&x` as the right operand is a truth: its mark stays for tape_cc_to_flags.)
             cc->last = ((before | op.b) & BUSTER_TAPE_LAST_EFFECT) | BUSTER_TAPE_LAST_TRUTH | (before & BUSTER_TAPE_LAST_ADDRESS);
             if ((op.flags & BUSTER_TAPE_OP_CONSTANT) != 0 && ((op.flags & BUSTER_TAPE_OP_TRUE) != 0) != is_and)
@@ -3103,7 +3124,8 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
 }
 
 // A binary operator arrives: what binds at least as tightly is applied, then it waits for its right operand.
-static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, uint32_t token)
+// `operator_data`: the operator's data (1 for && and || a macro's body wrote, #3820).
+static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, uint32_t token, const uint32_t* operator_data)
 {
     const uint32_t prec = tape_binary_precs[token];
     while (cc->otop->prec >= prec)
@@ -3118,7 +3140,8 @@ static inline __attribute__((always_inline)) void tape_expr_binary(TapeCC* cc, u
         const uint32_t cls = tape_cc_decay_truth(cc, a);
         const bool is_and = token == TAPE_AMPAMP;
         // The left operand's effect, for the value's (#3820); the right one's are its own.
-        TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT };
+        // The left operand's class and where the operator came from wait for a constant right operand (#3820).
+        TapeOp op = { .kind = (uint8_t)(is_and ? TAPE_OP_ANDAND : TAPE_OP_OROR), .prec = (uint8_t)prec, .token = (uint8_t)token, .b = cc->last & BUSTER_TAPE_LAST_EFFECT, .c = cls | (*operator_data != 0) * BUSTER_TAPE_LOGICAL_MACRO };
         const uint32_t left = cc->last;
         cc->last = 0;
         if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_TRUTH))
@@ -3748,6 +3771,45 @@ static __attribute__((noinline)) void tape_cc_open_paren(TapeCC* cc, bool macro)
 
 // _Generic's associations from the current token: the index of the one the controlling type picks (the default's
 // where no type matches), UINT32_MAX for none. The tokens are only looked at.
+// A _Generic association's type `type`, its tokens read from `from` (counted from the hold) to here (#3820): one the
+// controlling expression, a value after its lvalue conversion, can never have (a qualified type, an array's:
+// -Wunreachable-code-generic-assoc), one clang refuses (a function's, an incomplete one), or one compatible with an
+// earlier association's `earlier` (an error). A qualifier is the type's own where the type name, or a parenthesis in
+// it, ends after it (wider than clang for a function's parameter that ends so), or where the type name has no `*`
+// (wider for a member of a record the type name defines).
+static __attribute__((noinline)) void tape_cc_generic_association(TapeCC* cc, uint32_t type, uint32_t from, const uint32_t* earlier, uint32_t count)
+{
+    const uint32_t cls = tape_cc_class(cc, type);
+    bool qualified = (type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST;
+    bool star = false;
+    bool any = false;
+    for (uint32_t i = cc->hold + from; i < cc->pos; i += 1)
+    {
+        const uint32_t kind = cc->kinds[i];
+        const bool qualifier = kind - TAPE_KW_CONST <= TAPE_KW_RESTRICT - TAPE_KW_CONST;
+        const bool ends = i + 1u == cc->pos || cc->kinds[i + 1u] == TAPE_RPAREN;
+        qualified |= qualifier & ends;
+        any |= qualifier;
+        star |= kind == TAPE_STAR;
+    }
+    qualified |= any & !star;
+    // (A record's type an attribute made anew, an aligned typedef's, is its tag's to clang: wider for two records of one
+    // tag in different scopes.)
+    const TapeType* const entry = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    bool compatible = false;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        const TapeType* const other = cc->types + (earlier[i] >> BUSTER_TAPE_TYPE_SHIFT);
+        const bool records = cls == TAPE_CLASS_RECORD && tape_cc_class(cc, earlier[i]) == TAPE_CLASS_RECORD && entry->tag != 0 && entry->tag == other->tag && entry->kind == other->kind;
+        compatible |= records || tape_cc_types_compatible(cc, earlier[i], type);
+    }
+    const bool incomplete = cls == TAPE_CLASS_RECORD && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) == 0;
+    if (qualified | (cls == TAPE_CLASS_ARRAY) | (cls == TAPE_CLASS_FUNCTION) | incomplete | compatible)
+    {
+        tape_cc_bail(cc, "a _Generic association's type no value has, or one clang refuses (-Wunreachable-code-generic-assoc)");
+    }
+}
+
 static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
 {
     uint32_t outer;
@@ -3755,17 +3817,31 @@ static uint32_t tape_cc_generic_select(TapeCC* cc, uint32_t control_type)
     uint32_t chosen = UINT32_MAX;
     uint32_t fallback = UINT32_MAX;
     uint32_t index = 0;
+    uint32_t types[BUSTER_TAPE_GENERIC_TYPES];
+    uint32_t type_count = 0;
     bool more = true;
     while (more && cc->bail == NULL)
     {
         if (tape_cc_peek(cc, 0) == TAPE_KW_DEFAULT)
         {
+            if (fallback != UINT32_MAX)
+            {
+                tape_cc_bail(cc, "a _Generic with two defaults");
+            }
             fallback = index;
             cc->pos += 1;
         }
+        else if (type_count == BUSTER_TAPE_GENERIC_TYPES)
+        {
+            tape_cc_bail(cc, "a _Generic of more associations than the path compares");
+        }
         else
         {
+            const uint32_t from = cc->pos - cc->hold;
             const uint32_t type = tape_cc_type_name(cc);
+            tape_cc_generic_association(cc, type, from, types, type_count);
+            types[type_count] = type;
+            type_count += 1;
             if (chosen == UINT32_MAX && tape_cc_types_compatible(cc, type, control_type))
             {
                 chosen = index;
@@ -4400,7 +4476,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_ident(cc, data[pos]);
-                    tape_expr_binary(cc, kinds[pos + 1u]);
+                    tape_expr_binary(cc, kinds[pos + 1u], data + pos + 1u);
                     pos += 2;
                     goto *next;
                 }
@@ -4473,7 +4549,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 2u]]];
                     tape_expr_push_int(cc, data[pos]);
-                    tape_expr_binary(cc, kinds[pos + 1u]);
+                    tape_expr_binary(cc, kinds[pos + 1u], data + pos + 1u);
                     pos += 2;
                     goto *next;
                 }
@@ -4686,7 +4762,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
                 operator_binary:
                 {
                     const void* const next = operand_labels[operand_nexts[pairs[pos + 1u]]];
-                    tape_expr_binary(cc, kinds[pos]);
+                    tape_expr_binary(cc, kinds[pos], data + pos);
                     pos += 1;
                     state = TAPE_EXPR_OPERAND;
                     goto *next;
