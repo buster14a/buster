@@ -53,6 +53,7 @@ struct TapeTestRefusal
 {
     const char* name;
     const char* source;
+    bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -86,6 +87,31 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a syntax error",
         .source = "long run(long x)\n{\n    return x +;\n}\n",
+    },
+    {
+        .name = "a statement's value without an effect, without -w (-Wunused-value)",
+        .source = "long run(long x)\n{\n    x;\n    return x;\n}\n",
+        .loud = true,
+    },
+    {
+        .name = "a comma's left operand without an effect, without -w (-Wunused-value)",
+        .source = "long run(long x)\n{\n    return (x, x + 1);\n}\n",
+        .loud = true,
+    },
+    {
+        .name = "a comparison of an object with itself, without -w (-Wtautological-compare)",
+        .source = "long run(long x)\n{\n    return x == x;\n}\n",
+        .loud = true,
+    },
+    {
+        .name = "a pointer to a vector of other elements (-Wincompatible-pointer-types, an error -w keeps)",
+        .source = "typedef long long v2 __attribute__((vector_size(16)));\ntypedef int v4 __attribute__((vector_size(16)));\nstatic long first(const v2* p)\n{\n    return (*p)[0];\n}\n"
+                  "long run(long x)\n{\n    v4 a = { (int)x, 1, 2, 3 };\n    return first(&a);\n}\n",
+    },
+    {
+        .name = "a pointer to a vector of another size (-Wincompatible-pointer-types, an error -w keeps)",
+        .source = "typedef long long v2 __attribute__((vector_size(16)));\ntypedef long long v4 __attribute__((vector_size(32)));\nstatic long first(const v2* p)\n{\n    return (*p)[0];\n}\n"
+                  "long run(long x)\n{\n    v4 a = { x, 1, 2, 3 };\n    return first(&a);\n}\n",
     },
     {
         .name = "a nonhex digit in a short hexadecimal integer",
@@ -737,6 +763,9 @@ struct TapeTestPaths
 // Whether the compiles replace trigraphs (-std=c99's way): a unit that has one is left then.
 static bool tape_test_trigraphs;
 
+// Whether the compiles are -w's, as they are but for a refusal that says otherwise (TapeTestRefusal.loud).
+static bool tape_test_quiet = true;
+
 // One compile of the source file by the path: no predefined macros, no search directories, no PIC.
 static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens, uint32_t segment_tokens, const char** bail)
 {
@@ -747,7 +776,7 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
         .predefines_length = 0,
         .pic = false,
         .unwind_tables = true,
-        .quiet = true,
+        .quiet = tape_test_quiet,
         .release = true,
         .raw_strings = 1,
         .trigraphs = tape_test_trigraphs,
@@ -987,7 +1016,21 @@ static int run_c_tape_unit_tests(int argc, char** argv)
     {
         const TapeTestRefusal* const test = &tape_test_refusals[i];
         const char* bail = NULL;
-        const int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+        tape_test_quiet = !test->loud;
+        int status = tape_test_write(paths.source, test->source, strlen(test->source)) ? tape_test_compile(&paths, 0, 0, &bail) : -1;
+        tape_test_quiet = true;
+        if (test->loud && status == 1 && bail != NULL)
+        {
+            // What a loud refusal leaves for is a warning: under -w the same unit is the path's.
+            const char* quiet_bail = NULL;
+            const int quiet_status = tape_test_compile(&paths, 0, 0, &quiet_bail);
+            if (quiet_status != 0)
+            {
+                fprintf(stderr, "test-tape: %s: with -w the path answered %d (%s)\n", test->name, quiet_status, quiet_bail != NULL ? quiet_bail : "no reason");
+                status = -1;
+            }
+            (void)unlink(paths.object);
+        }
         const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0;
         if (!passed)
         {

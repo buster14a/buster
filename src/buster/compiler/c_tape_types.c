@@ -310,6 +310,12 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
                     }
                     same = true;
                 }
+                else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
+                {
+                    // Vectors of the same elements and size are one type, whatever typedef made the handle and
+                    // whatever alignment it gave it: __m128i and __m128i_u, which _mm_loadu_si128's parameter is.
+                    same = tx->size == ty->size && ((tx->inner ^ ty->inner) & ~BUSTER_TAPE_TYPE_CONST) == 0;
+                }
             }
         }
     }
