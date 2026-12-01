@@ -271,6 +271,85 @@
           "}\n",
     },
     {
+        .name = "bit-fields in 8-byte units",
+        .argument = 5,
+        .expected = INT64_C(-9894703904865),
+        .source =
+          "struct S\n"
+          "{\n"
+          "    unsigned long a : 40;\n"
+          "    long b : 23;\n"
+          "    unsigned long c : 1;\n"
+          "    long d : 40;\n"
+          "    unsigned long e : 32;\n"
+          "    long f : 32;\n"
+          "    char g;\n"
+          "    unsigned long long h : 63;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 0 };\n"
+          "    s.a = (unsigned long)x * 0x1234567u;\n"
+          "    s.b = -x * 1000;\n"
+          "    s.c = (unsigned long)x;\n"
+          "    s.d = -x * 0x10000000L;\n"
+          "    s.e = 0xfffffff0u + (unsigned)x;\n"
+          "    s.f = -2147483647 - 1 + (int)x;\n"
+          "    s.g = (char)x;\n"
+          "    s.h = 0x7fffffffffffffffULL - (unsigned long long)x;\n"
+          "    s.a += 3;\n"
+          "    s.b -= 7;\n"
+          "    s.d++;\n"
+          "    long r = (long)s.a + s.b + (long)s.c + s.d + (long)s.e + s.f + s.g + (long)(s.h >> 20);\n"
+          "    s.a = ~(unsigned long)x;\n"
+          "    s.d = 0x7fffffffffffffffL - x;\n"
+          "    r ^= (long)s.a;\n"
+          "    r ^= s.d;\n"
+          "    r += sizeof(struct S);\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "a static initializer of bit-fields in 8-byte units",
+        .argument = 5,
+        .expected = INT64_C(9475356826),
+        .source =
+          "struct T\n"
+          "{\n"
+          "    unsigned long a : 40;\n"
+          "    long b : 23;\n"
+          "    long d : 40;\n"
+          "    unsigned long long e : 63;\n"
+          "};\n"
+          "static struct T t = { 0x123456789aUL, -5, -0x1000000000L, 0x7000000000000001ULL };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return (long)t.a + t.b + t.d + (long)(t.e >> 40) + x;\n"
+          "}\n",
+    },
+    {
+        .name = "_Bool bit-fields given values other than 0 and 1",
+        .argument = 5,
+        .expected = INT64_C(5111517),
+        .source =
+          "struct Q\n"
+          "{\n"
+          "    _Bool g : 1;\n"
+          "    unsigned a : 3;\n"
+          "    _Bool h : 1;\n"
+          "};\n"
+          "static struct Q q = { 2, 5, 4 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Q s = { 0 };\n"
+          "    s.g = x & 6;\n"
+          "    s.a = 7;\n"
+          "    s.h = (int)x * 2;\n"
+          "    s.g += 2;\n"
+          "    return x * 100 + s.g * 10 + s.a + s.h * 1000 + q.g * 10000 + q.h * 100000 + q.a * 1000000;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

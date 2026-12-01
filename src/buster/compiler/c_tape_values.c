@@ -1264,6 +1264,38 @@ static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 // ---------------------------------------------------------------------------------------------------------------------
 // Bit-fields.
 
+static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type);
+
+// A bit-field in an 8-byte unit (a long's or a long long's, #3820): the unit's 64 bits loaded, the field shifted to the
+// top and back down (arithmetically for a signed one), so that no mask needs a 64-bit constant. Its value is an int
+// below 32 bits, as clang promotes it, an unsigned int at 32 for an unsigned field, and of the declared type above.
+static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeValue* v)
+{
+    const TapeType* const type = cc->types + (v->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t offset = type->bit_offset;
+    const uint32_t width = type->bit_width;
+    const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
+    tape_cc_ready(cc, v);
+    const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
+    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+    tape_cc_free_index(cc, v, reg);
+    if (64u - offset - width != 0)
+    {
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, reg);
+        tape_x_imm8(cc, (int32_t)(64u - offset - width));
+    }
+    if (64u - width != 0)
+    {
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, is_signed ? 7u : 5u, reg);
+        tape_x_imm8(cc, (int32_t)(64u - width));
+    }
+    v->kind = TAPE_VALUE_REG;
+    v->reg = (uint8_t)reg;
+    v->index = 0;
+    v->flags = 0;
+    v->type = width < 32u || (width == 32u && is_signed) ? BUSTER_TAPE_T_INT : (width == 32u ? BUSTER_TAPE_T_UINT : type->inner);
+}
+
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
 {
     const TapeType* const type = cc->types + (v->type >> BUSTER_TAPE_TYPE_SHIFT);
@@ -1273,7 +1305,7 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
     const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
     if (unit == 8u)
     {
-        tape_cc_bail(cc, "a bit-field in a 64-bit unit");
+        tape_cc_bitfield_load64(cc, v);
     }
     else
     {
@@ -1318,6 +1350,59 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
     }
 }
 
+// The bit-field in an 8-byte unit at `target` takes `value` (#3820): the unit's other bits kept by a mask in a register
+// of its own (the field's can need 64 bits), the value's shifted to the top and down to the field's place, which masks
+// it too, and their or stored.
+static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t value_class)
+{
+    const TapeType* const type = cc->types + (target->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t offset = type->bit_offset;
+    const uint32_t width = type->bit_width;
+    const uint64_t mask = width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << width) - 1u;
+    tape_cc_ready(cc, target);
+    uint32_t reg = 0;
+    if (value->kind != TAPE_VALUE_IMM)
+    {
+        if (!tape_class_in(value_class, BUSTER_TAPE_CLASSES_WIDE))
+        {
+            tape_cc_convert(cc, value, value_class, tape_class_in(value_class, BUSTER_TAPE_CLASSES_SIGNED) ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
+            value_class = TAPE_CLASS_I64;
+        }
+        tape_cc_to_reg(cc, value, value_class);
+        reg = value->reg;
+        if (64u - width != 0)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, reg);
+            tape_x_imm8(cc, (int32_t)(64u - width));
+        }
+        if (64u - width - offset != 0)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, reg);
+            tape_x_imm8(cc, (int32_t)(64u - width - offset));
+        }
+    }
+    const uint32_t keep = tape_cc_gp_alloc(cc);
+    tape_x_mov_ri(cc, keep, (int64_t)~(mask << offset), true);
+    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, keep, TAPE_R11);
+    if (value->kind == TAPE_VALUE_IMM)
+    {
+        const uint64_t bits = ((uint64_t)value->imm & mask) << offset;
+        if (bits != 0)
+        {
+            tape_x_mov_ri(cc, keep, (int64_t)bits, true);
+            tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, keep, TAPE_R11);
+        }
+    }
+    else
+    {
+        tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, reg, TAPE_R11);
+        cc->gp_free |= 1u << reg;
+    }
+    tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    cc->gp_free |= 1u << keep;
+}
+
 // The bit-field at `target` takes `value` (a general value, decayed). The value's registers are released.
 static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t value_class)
 {
@@ -1328,7 +1413,7 @@ static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* val
     const uint32_t mask = width >= 32u ? 0xffffffffu : (1u << width) - 1u;
     if (unit == 8u)
     {
-        tape_cc_bail(cc, "a bit-field in a 64-bit unit");
+        tape_cc_bitfield_store64(cc, target, value, value_class);
     }
     else
     {
@@ -1846,10 +1931,17 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         }
         else if (to == TAPE_CLASS_BITFIELD)
         {
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
+            // (A _Bool bit-field takes its value as a _Bool, 0 or 1, not the value's low bit, #3820.)
+            const uint32_t declared = cc->types[to_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || (tape_cc_class(cc, declared) == TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL))
             {
-                tape_cc_convert(cc, value, from, BUSTER_TAPE_T_INT);
-                from = TAPE_CLASS_I32;
+                const bool boolean = tape_cc_class(cc, declared) == TAPE_CLASS_BOOL;
+                tape_cc_convert(cc, value, from, boolean ? BUSTER_TAPE_T_BOOL : BUSTER_TAPE_T_INT);
+                from = boolean ? TAPE_CLASS_BOOL : TAPE_CLASS_I32;
+                if (value->kind == TAPE_VALUE_FLAGS)
+                {
+                    tape_cc_flags_to_reg(cc, value);
+                }
             }
             tape_cc_bitfield_store(cc, target, value, from);
         }

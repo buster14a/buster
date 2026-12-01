@@ -362,17 +362,20 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
         else if (to == TAPE_CLASS_BITFIELD)
         {
             const TapeType* const field = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || field->size > 4u)
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || field->size > 8u)
             {
                 tape_cc_bail(cc, "a bit-field initializer the path doesn't write");
             }
             else
             {
+                // (A unit of up to 8 bytes, a long's too, #3820.)
                 uint8_t* const bytes = tape_cc_static_bytes(cc, target, offset + field->size);
-                uint32_t unit = 0;
+                uint64_t unit = 0;
                 memcpy(&unit, bytes + offset, field->size);
-                const uint32_t mask = field->bit_width >= 32u ? 0xffffffffu : (1u << field->bit_width) - 1u;
-                unit = (unit & ~(mask << field->bit_offset)) | (((uint32_t)v.imm & mask) << field->bit_offset);
+                const uint64_t mask = field->bit_width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << field->bit_width) - 1u;
+                // (A _Bool bit-field's value is its truth.)
+                const uint64_t value = tape_cc_class(cc, field->inner) == TAPE_CLASS_BOOL ? (uint64_t)(v.imm != 0) : (uint64_t)v.imm;
+                unit = (unit & ~(mask << field->bit_offset)) | ((value & mask) << field->bit_offset);
                 memcpy(bytes + offset, &unit, field->size);
             }
         }
