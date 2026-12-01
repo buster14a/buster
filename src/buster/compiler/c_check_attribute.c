@@ -692,6 +692,7 @@ static uint32_t check_input_address_space_rule(void)
 }
 
 static bool check_input_spelling(CheckInputReader* reader, uint32_t token, const uint8_t** bytes, uint32_t* length);
+static void check_input_implicit_function_known(CheckInputReader* reader, uint32_t token, const BuiltinIntrinsicInfo* known);
 
 static String8 check_input_attribute_spelling(const InternTable* table, uint32_t name)
 {
@@ -1470,8 +1471,9 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                            before_previous != PARSE_KIND_R_SQUARE && before_previous != PARSE_KIND_PLUSPLUS && before_previous != PARSE_KIND_MINUSMINUS;
         // A builtin's or a library function's name: `__builtin_`'s, or one the catalogue knows that no declaration hides.
         const String8 spelled = identifier ? check_input_attribute_name(reader, name) : (String8){ 0 };
-        const bool catalogued = identifier && handle == 0 && spelled.length != 0 &&
-                                builtin_intrinsic_lookup((const char*)spelled.pointer, (uint32_t)spelled.length) != NULL;
+        const BuiltinIntrinsicInfo* row = identifier && handle == 0 && spelled.length != 0 ?
+                                         builtin_intrinsic_lookup((const char*)spelled.pointer, (uint32_t)spelled.length) : NULL;
+        const bool catalogued = row != NULL;
         const bool builtin = (spelled.length > 10 && memcmp(spelled.pointer, "__builtin_", 10) == 0) || catalogued;
         const bool standard = kind == PARSE_KIND_L_SQUARE && next == PARSE_KIND_L_SQUARE;
         const uint32_t type_open = standard && attribute->standard && placed && depth > base ? openings[depth - base - 1] : BUSTER_CHECK_NONE;
@@ -1491,11 +1493,18 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
             check_input_attribute_argument_error(reader, attributes, attribute, token, CHECK_ARGUMENT_EXPECTED_EXPRESSION, 0);
             reported |= reader->output->report_count > before;
         }
-        unsure = !followed || called || standard || auto_type || (identifier && !member && (declarator || label || builtin || (!typedef_name && next == PARSE_KIND_L_PAREN)));
+        const bool library = catalogued && !reader->lane && reader->function_body == BUSTER_CHECK_NONE && next != PARSE_KIND_L_PAREN &&
+                             end - first <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS && memchr(row->attributes, 'f', row->attributes_length) != NULL;
+        unsure = !followed || called || standard || auto_type ||
+                 (identifier && !member && (declarator || label || (builtin && !library) || (!typedef_name && next == PARSE_KIND_L_PAREN)));
         const bool use = identifier && !member && !predeclared && !unsure;
         const bool field = use && handle == 0 && reader->member_seen != NULL && reader->member_seen[name] != 0 &&
                            check_input_attribute_record_scope(reader, token);
-        if (use && handle == 0 && !field)
+        if (use && library && !field)
+        {
+            check_input_implicit_function_known(reader, token, row);
+        }
+        if (use && handle == 0 && !field && (!library || c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name) == 0))
         {
             uint32_t detail = 0;
             uint32_t subject = 0;
