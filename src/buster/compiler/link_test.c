@@ -681,6 +681,62 @@ static LinkError link_test_check(Link* link, uint64_t* mismatches)
     return result;
 }
 
+// Two atoms own adjacent ranges in reverse atom order. The longer range spans a whole ownership word;
+// the shorter ends with one wide addend in a partial vector batch.
+static bool link_test_fixup_ranges(void)
+{
+    LinkTestTally tally = { .check = "fixup ranges" };
+    LinkTestArenas arenas = link_test_reserve();
+    enum { FIRST_COUNT = 128, TOTAL = FIRST_COUNT + 9 };
+    uint8_t bytes[2][8 * TOTAL];
+    Link link;
+    const LinkCapacity capacity = {
+        .atoms = 2,
+        .symbols = 1,
+        .fixups = TOTAL,
+        .wide_addends = 1,
+    };
+    const bool ready = link_initialize(&link, &arenas.tables, &arenas.names, capacity);
+    const AtomId tail = ready ? link_add_atom(&link, BUSTER_LINK_CLASS_DATA, 3, sizeof(bytes[0]), bytes[0], 0) : 0;
+    const AtomId head = ready ? link_add_atom(&link, BUSTER_LINK_CLASS_DATA, 3, sizeof(bytes[1]), bytes[1], 0) : 0;
+    const SymbolId target = ready ? link_add_symbol(&link, 0, head, 0, 0, BUSTER_LINK_SYMBOL_LOCAL, BUSTER_LINK_SOURCE_PROGRAM) : 0;
+    bool built = tail != 0 && head != 0 && target != 0;
+    for (uint32_t i = 0; built && i < TOTAL; i += 1)
+    {
+        built = link_add_fixup(&link, i < FIRST_COUNT ? head : tail, 8 * i, BUSTER_LINK_FIXUP_ABS64, target, i + 1 == TOTAL ? INT64_MAX : 0) == i + 1;
+    }
+    link_test_expect(&tally, built, "construct adjacent ranges", 0);
+    if (built)
+    {
+        uint64_t mismatches = 0;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_NONE, "disjoint ranges sharing a word", 0);
+        link.atoms.fixup_begin[tail] -= 1;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "one shared bit and one unowned fixup", 0);
+        link.atoms.fixup_begin[tail] += 1;
+        link.fixups.offset[9] -= 1;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "overlapping fields across batches", 0);
+        link.fixups.offset[9] += 1;
+        link.fixups.addend[TOTAL] = (int32_t)link.fixups.wide_count;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "wide index past the side table in the tail", 0);
+        link.fixups.addend[TOTAL] = 1;
+        link.fixups.target[TOTAL] = link.symbols.count;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "target past the symbol table", 0);
+        link.fixups.target[TOTAL] = target;
+        link.fixups.kind[TOTAL] = 32 + BUSTER_LINK_FIXUP_ABS64;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "unknown kind with a valid width-table index", 0);
+        link.fixups.kind[TOTAL] = BUSTER_LINK_FIXUP_ABS64 | BUSTER_LINK_FIXUP_WIDE;
+        link.fixups.offset[TOTAL] = UINT32_MAX - 3;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_RECORD && link_test_failed(&link, LINK_ERROR_RECORD), "field end past 32 bits", 0);
+        link.atoms.size[tail] = (uint64_t)UINT32_MAX + 5;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_NONE, "field ending at a 64-bit atom boundary", 0);
+        link.symbols.atom[target] = UINT32_MAX;
+        link_test_expect(&tally, link_test_check(&link, &mismatches) == LINK_ERROR_ID && link_test_failed(&link, LINK_ERROR_ID), "invalid atom of a local target", 0);
+        link_test_expect(&tally, mismatches == 0, "same error on every lane count", mismatches);
+    }
+    link_test_release(&arenas);
+    return link_test_report(&tally);
+}
+
 static bool link_test_rules(void)
 {
     LinkTestTally tally = {
@@ -2989,6 +3045,7 @@ static int run_link_tests(int argc, char** argv)
         passed = link_test_hashes(seed) && passed;
         passed = link_test_capacity() && passed;
         passed = link_test_rules() && passed;
+        passed = link_test_fixup_ranges() && passed;
         passed = link_test_kinds(seed) && passed;
         passed = link_test_wide() && passed;
         passed = link_test_programs(seed, (uint32_t)functions) && passed;

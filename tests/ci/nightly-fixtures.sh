@@ -628,6 +628,54 @@ touch "$fixtures/jobs-9102.json.1.fail"
 coverage_case 9102 0
 test "$(grep -c 'actions/runs/9102/jobs' "$fixtures/calls.log")" -eq 2 || fail 'a failed read is asked for again'
 
+# The paginated response's total and identities must agree before it emits any facts. Every page repeats the total;
+# jobs are split across pages, not separate lists that can each qualify on their own.
+full_jobs | jobs_response 9104 > "$work/coverage-valid.json"
+jq -c 'range(0; .total_count; 8) as $first | .jobs = .jobs[$first:$first + 8]' "$work/coverage-valid.json" > "$fixtures/jobs-9104.json"
+coverage_case 9104 0
+expect_line "$work/coverage.log" $'coverage\tcomplete' 'a complete two-page response qualifies'
+test "$(wc -l < "$work/coverage-9104/coverage-facts.tsv")" -eq "$(jq -r .total_count "$work/coverage-valid.json")" || fail 'every page reaches the predicate'
+for mutation in \
+    'del(.total_count)' \
+    '.total_count |= tostring' \
+    '.total_count = -1' \
+    '.total_count += 0.5' \
+    '.total_count = 65537' \
+    'del(.jobs)' \
+    '.jobs = {}' \
+    '.jobs[0].run_id = 42' \
+    '.jobs[0].id = .jobs[1].id' \
+    '.jobs[0].id |= tostring' \
+    '.jobs[0].name = 1' \
+    '.jobs[0].status = null' \
+    'del(.jobs[0].conclusion)' \
+    '.jobs[0].conclusion = false' \
+    '., {total_count: .total_count}' \
+    '(.jobs = .jobs[:8]), (.jobs = .jobs[8:] | .total_count += 1)'; do
+    jq -c "$mutation" "$work/coverage-valid.json" > "$fixtures/jobs-9104.json"
+    coverage_case 9104 1
+    test ! -s "$work/coverage-9104/coverage-facts.tsv" || fail "malformed pages emitted facts: $mutation"
+    expect_match "$work/coverage.log" '(malformed|incomplete or inconsistent) nightly job pages' "malformed pages rejected: $mutation"
+done
+: > "$fixtures/jobs-9104.json"
+coverage_case 9104 1
+test ! -s "$work/coverage-9104/coverage-facts.tsv" || fail 'an empty page stream emitted facts'
+
+# Removing the failed independent build.sh locale job used to pass: the drawn regressions verdict and every other
+# required verdict survive. Its declared count now exposes the missing job, and no partial facts can qualify.
+full_jobs | jq '.jobs += [
+    {name: "Auxiliary (build.yml) / Fresh, incremental, failed and switched builds (Clang 23, native) / Vector row verdict (regressions)", status: "completed", conclusion: "success"},
+    {name: "Auxiliary (build.yml) / build.sh\u0027s now() under decimal points other than a period", status: "completed", conclusion: "failure"}]' |
+    jobs_response 9105 > "$work/coverage-failed.json"
+cp "$work/coverage-failed.json" "$fixtures/jobs-9105.json"
+coverage_case 9105 1 ,build,selfhost,
+expect_line "$work/coverage.log" $'auxiliary\tbuild\tcalled\ta job did not succeed\t2' 'the complete listing exposes the failed auxiliary job'
+jq '.jobs |= .[:-1]' "$work/coverage-failed.json" > "$fixtures/jobs-9105.json"
+coverage_case 9105 1 ,build,selfhost,
+expect_match "$work/coverage.log" 'incomplete or inconsistent nightly job pages' 'the omitted failed job cannot pass as a complete candidate'
+test ! -s "$work/coverage-9105/coverage-facts.tsv" || fail 'a truncated listing emitted qualifying facts'
+test "$(grep -c 'actions/runs/9105/jobs' "$fixtures/calls.log")" -eq 2 || fail 'an inconsistent listing is asked for again'
+
 # --- The stale job: invalidated merge-queue candidates' runs (#1430) ---
 
 # Unfinished candidates' runs, each listed for every status the job asks about (the fake answers each alike): this run;

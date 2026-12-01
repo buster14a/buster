@@ -39,6 +39,14 @@
 // as before), and an incomplete type's alignment named by its keyword as clang spells it (#1447); the shapes that reading
 // gives up on where clang's error isn't the handler's either are frozen as main gives them.
 
+#define BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n) "int p" #n " __attribute__((mode(sizeof fzqxxxxxxxxxxxxxxxx" #n ")));\n"
+#define BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(n) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##0) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##1) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##2) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##3) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##4) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##5) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##6) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##7) \
+    BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##8) BUSTER_CHECK_ATTRIBUTE_TYPO_PROBE(n##9)
+
 static void check_test_driver_attribute_arguments(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char* const units[] = {
@@ -1380,6 +1388,32 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int counter; int f(int x) { [[clang::nomerge(1)]] return countr; [[clang::nomerge(2)]] return (countr); [[clang::nomerge(3)]] x = missing;"
         " [[clang::nomerge(4)]] return __builtin_expect; [[clang::nomerge(5)]] { return missing; } [[clang::nomerge(6)]] return x; }\n",
         "typedef void VT; void f(int x) { [[clang::nomerge(1)]] return (VT)__builtin_expect; } int g(int x) { [[deprecated(1)]] [[maybe_unused(missing)]] return x; }\n",
+        // An operator whose right operand failed is clang's RecoveryExpr of its left operand, which fails as a left operand
+        // and under a unary operator or parentheses; a right operand whose first leaf failed with operators after it fails
+        // its operator (c_check_statement_recovery.c). Such a RecoveryExpr leaves its right operand's calls out of the
+        // statement for nomerge's and clang's noinline's warning, and an implicitly declared function's call is a call.
+        "int g(int); int f(int x) { [[clang::nomerge(1)]] return -undeclared; [[clang::nomerge(2)]] x = undeclared + 1; [[clang::nomerge(3)]] x = undeclared;"
+        " [[clang::nomerge(4)]] x = 1 + undeclared + 2; [[clang::nomerge(5)]] return 1 + undeclared + 2; [[clang::nomerge(6)]] x = 1 << undeclared + 2;"
+        " [[clang::nomerge(7)]] x + undeclared * 2; return 0; }\n",
+        "int g(int); int f(int x) { [[clang::nomerge]] return undeclared; [[clang::nomerge]] x = undeclared; [[clang::nomerge]] return g(undeclared);"
+        " [[clang::nomerge]] return g(1) + undeclared; [[clang::nomerge]] x, undeclared; [[clang::nomerge]] undeclared, x; }\n",
+        "int f(int x) { [[clang::nomerge(1)]] if (x) return undeclared; [[clang::nomerge(2)]] if (x) return undeclared; else return 1;"
+        " [[clang::nomerge(3)]] for (;;) return undeclared; [[clang::nomerge(4)]] for (; undeclared;) x++; [[clang::nomerge(5)]] while (undeclared) x++; return 0; }\n",
+        "int f(int x) { [[deprecated(\"x\")]] return undeclared; [[clang::musttail(1)]] return -undeclared; [[clang::musttail(1)]] return x;"
+        " [[foo]] x = undeclared; __attribute__((foo)) return undeclared; return 0; }\n",
+        "int f(int x) { [[clang::nomerge]] __builtin_expect; [[clang::nomerge]] x = __builtin_expect; [[clang::nomerge(1)]] return (long)__builtin_expect; }\n",
+        "int g(void); int (*h(int))(int); int f(int x) { [[clang::noinline]] x = g() + undeclared; [[clang::noinline]] x = -(g() + undeclared);"
+        " [[clang::always_inline]] return h(1)(undeclared); }\n",
+        "void *p; int f(int x) { [[clang::nomerge(1)]] goto *(p + undeclared); [[clang::nomerge(2)]] goto *p + (long)undeclared; l: return &&l != 0; }\n",
+        "int g(int); int f(int x) { [[clang::nomerge(1)]] undeclared(1); [[clang::nomerge]] return x + undeclared(1); [[clang::nomerge]] return g(undeclared(1));"
+        " [[clang::nomerge]] { return undeclared; } }\n",
+        "int g(int); int f(int x) { [[clang::nomerge]] x = 1 + g(1) * undeclared; [[clang::nomerge]] x = g(1) + undeclared; [[clang::nomerge]] { g(1) + undeclared + 2; }"
+        " [[clang::nomerge]] x = x ? undeclared : 1; return 0; }\n",
+        "struct S { int a; }; int f(int x) { [[clang::nomerge(1)]] return (struct S)x; [[clang::nomerge(2)]] x = (struct S)x; [[clang::nomerge]] (struct S)x;"
+        " [[clang::nomerge]] x += (struct S)x; return 0; }\n",
+        // sizeof of an incomplete type and an unmatched generic selection are Sema's ExprErrors too.
+        "struct I; int f(int x, struct I *p) { [[clang::nomerge(1)]] return x[1]; [[clang::nomerge(2)]] return sizeof(struct I);"
+        " [[clang::nomerge]] _Generic(x, float: 1); [[clang::nomerge]] x = 1 + _Generic(x, float: 1); return 0; }\n",
         "void h(void); void g(void) { [[clang::nomerge(1)]] h(); } void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",
         "void h(void); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: [[clang::nomerge(1)]] h(); } }\n",
         "int x __attribute__((aligned(3))); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",
@@ -1638,12 +1672,41 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         // operator, is its error before any handler's; mode's, format's and the cpu attributes' are dropped while their
         // lists and declarations go on.
         "int v __attribute__((mode(sizeof y)));\n",
+        "int v __attribute__((mode(sizeof \\\ny))); int w = missing;\n",
+        "int v __attribute__((mode(sizeof \\\n  y))); int w = missing;\n",
+        "int v = \\\ny; int w = \\\n  z;\n",
+        "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n",
+        "int v __attribute__((mode(sizeof y + z), aligned(3))); int q = missing;\n",
+        "int v __attribute__((mode(sizeof y++))); int q = missing;\n",
+        "int x; int v __attribute__((mode(sizeof x++))); int q = missing;\n",
+        "int v [[gnu::mode(sizeof y + z)]]; int q = missing;\n",
+        "int v __attribute__((mode((__auto_type)y))); int q = missing;\n",
+        "int v __attribute__((mode((int [[gnu::aligned(4)]])y))); int q = missing;\n",
+        "int v __attribute__((mode((int [[gnu::aligned(4)]] [[deprecated]])y)));\n",
+        "int y; int v __attribute__((mode((int [[gnu::aligned(4), deprecated]])y)));\n",
+        "typedef int T; int v __attribute__((mode((T [[gnu::mode(QI)]])y)));\n",
+        "int v __attribute__((mode((int [[]])y)));\n",
+        "[[gnu::mode((int [[gnu::aligned(4)]])y)]] int v;\n",
+        "int v __attribute__((mode(sizeof(int [[gnu::aligned(4)]]))));\n",
+        "int v [[gnu::mode((__auto_type)y)]]; int q = missing;\n",
+        "int v = sizeof(int __attribute__((mode(sizeof y)))); int q = missing;\n",
+        "int y; int v = sizeof(int __attribute__((mode(sizeof y))));\n",
+        "int v = sizeof(int __attribute__((mode(QI))));\n",
+        "void g(void) { int v __attribute__((cleanup((int)y + z))); int q = missing; }\n",
         "int v __attribute__((__mode__((int)y)));\n",
         "int v __attribute__((mode(sizeof y), aligned(3)));\n",
         "int v __attribute__((mode(sizeof y))); int w = \"s\";\n",
         "int v __attribute__((aligned(3), mode((int)y), aligned(5)));\n",
         "typedef int T; int v __attribute__((mode((T)y)));\n",
         "int v __attribute__((mode(sizeof(int[y]))));\n",
+        "int v __attribute__((mode(sizeof(int (*const)[y]))));\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, sizeof(int (*const)[x]), (int)y)));\n",
+        "[[gnu::mode(sizeof(int[y]))]] int v;\n",
+        "[[gnu::mode(sizeof(int (*)[y]))]] int v;\n",
+        "[[gnu::mode(sizeof(int (*volatile *const)[y][z]))]] int v;\n",
+        "typedef int T; [[gnu::mode(sizeof(T (*const)[y + z]))]] int v;\n",
+        "typedef int T; int y; [[gnu::mode(sizeof(T (*const)[y]))]] int v;\n",
+        "[[gnu::mode(sizeof(int (*const)[2 + 2]))]] int v;\n",
         "int v __attribute__((mode(1 ? 2 : y)));\n",
         "int v __attribute__((mode((y)->a)));\n",
         "int v __attribute__((mode(**y)));\n",
@@ -1664,12 +1727,44 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); }\n",
         "void c(int *); void g(void) { int v __attribute__((__cleanup__(sizeof y))); }\n",
         "void c(int *); void g(void) { int v __attribute__((cleanup((c + y)), unused)); int w = \"s\"; }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y), aligned(3))); int w = missing; }\n",
+        "void c(int *); void g(void) { int v __attribute__((cleanup((int)y), unused)); int w = missing; }\n",
         "void c(int *); int v __attribute__((cleanup(sizeof y)));\n",
+        "int f(const char *, ...) __attribute__((sentinel((int)y, 0, 1))); int w = missing;\n",
+        "int f(const char *, ...) __attribute__((sentinel(0, sizeof y, 1))); int w = missing;\n",
+        "[[gnu::sentinel((int)y, 0, 1)]] int f(const char *, ...); int w = missing;\n",
+        "int f(const char *, ...) __attribute__((sentinel(0, 0, 1))); int w = missing;\n",
+        "int f(const char *, ...) __attribute__((sentinel(0, 0)));\n",
         "void f(void) __attribute__((cpu_specific(sizeof y)));\n",
         "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)y)));\n",
+        // The malloc handler checks its subject, then the deallocator and its selected pointer parameter.
+        "static void c(void *p) { (void)p; } void *a(void) __attribute__((malloc, __malloc__(c)));\n",
+        "void c(int, void *); enum { P = 2 }; [[gnu::malloc(c, P)]] void *a(void);\n",
+        "void c(void *); int a __attribute__((malloc(c))); int b(void) __attribute__((malloc(0)));\n",
+        "void c(void *); int n; void *a(void) __attribute__((malloc(n))); void *b(void) __attribute__((malloc(&c)));\n",
+        "void c(void *); void *a(void) __attribute__((malloc((c)))); void *b(void) __attribute__((malloc(0)));\n",
+        "void c(void *); int n; [[gnu::__malloc__(c, n)]] void *a(void); void *b(void) __attribute__((malloc(c, 0)));\n",
+        "typedef int T; void c(T); void *a(void) __attribute__((malloc(c))); void *b(void) __attribute__((malloc(c, 1)));\n",
+        "void c(void *); void *a(void) __attribute__((malloc(c, 4294967296ULL))); void *b(void) __attribute__((malloc(c, 1, 2)));\n",
+        "void c(void *); void *a(void) __attribute__((malloc(c, 2), unrelated)); int b = missing;\n",
+        "int counter; void f(void) __attribute__((cpu_dispatch(ivybridge, (int)countr, (int)y)));\n",
+        "int counter; void f(void) __attribute__((cpu_dispatch((int)countr), cpu_specific((int)y)));\n",
+        "int counter; int v __attribute__((mode(sizeof counter)));\n",
+        "void g(void) { int counter = 0; (void)counter; } int v __attribute__((mode(sizeof countr)));\n",
+        "/* attribute typo limit */\n"
+        "int counter;\n"
+        BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(0) BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(1) BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(2)
+        BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(3) BUSTER_CHECK_ATTRIBUTE_TYPO_TEN(4)
+        "int after __attribute__((mode(sizeof countr)));\n",
         "void f(void) __attribute__((cpu_dispatch(ivybridge, 5, (int)y)));\n",
         "void f(void) __attribute__((cpu_specific(1, sizeof y)));\n",
         "void *f(int) __attribute__((malloc(sizeof y)));\n",
+        "void *a(void) __attribute__((malloc(y))); int q = missing;\n",
+        "void *a(void) __attribute__((malloc(y + 1))); void *b(void) __attribute__((malloc(y->p)));\n",
+        "void c(void *); void *a(void) __attribute__((malloc(c, y))); void *b(void) __attribute__((malloc));\n",
+        "[[gnu::malloc(y + z)]] void *a(void); int q = missing;\n",
+        "#pragma clang diagnostic ignored \"-Wignored-attributes\"\n"
+        "void c(void *); void *a(void) __attribute__((malloc(c))); [[gnu::malloc(c)]] void *b(void);\n",
         "enum __attribute__((enum_extensibility((int)y))) E { A };\n",
         // Standard spellings read expression operands before placement and handler checks, even on a function chunk.
         "int v [[gnu::mode(sizeof(y))]];\n",
@@ -1716,13 +1811,29 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int x; extern int v __attribute__((alias(\"x\"), alias(\"x\")));\n",
         "int x; int v __attribute__((unknown_attr, alias(\"x\"))), w;\n",
         "int x; int v __attribute__((weak_import, alias(\"x\"))), w;\n",
-        // A record's member, which clang's lookup finds in the record's scope and the bindings don't hold: the handler's
-        // error, or cpu_specific's warning, as clang gives them (check_input_attribute_record_scope).
+        // A record's evaluated attribute operand sees fields already declared in open records. A type query
+        // or nested enum hides them, and a field currently being declared is not yet visible.
+        "struct T { int a __attribute__((mode(sizeof y))); };\n",
+        "struct S { int N; } __attribute__((packed)) __attribute__((mode(-N))) s;\n",
+        "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n",
+        "struct S { int n; int a __attribute__((mode(sizeof n + n))); };\n",
+        "struct S { int n; int a __attribute__((mode(__alignof__(n)))); };\n",
+        "struct S { int a __attribute__((mode(sizeof a))); int y; };\n",
+        "struct S { int a __attribute__((mode(sizeof y))); int y; };\n",
+        "struct S { int n; enum E { A __attribute__((mode(-n))) } e; };\n",
+        "struct S { int n; struct Inner { int a __attribute__((mode(-n))); } i; };\n",
+        "int n; struct S { int n; int a __attribute__((mode(sizeof(n)))); };\n",
+        "enum __attribute__((mode(-1))) E { A };\n",
+        "struct S { int a __attribute__((mode(QI))); int n; };\n",
         "struct S { int N; int v __attribute__((mode(-N))); };\n",
         "struct S { int N; int (*f)(const char *, ...) __attribute__((format((int)N, 1, 2))); };\n",
         "struct S { int N; void (*f)(void) __attribute__((cpu_specific(-N))); };\n",
         "union U { int N; int v : 3 __attribute__((mode(~N))); };\n",
         "struct S { struct { int N; }; int v __attribute__((mode((N)))); };\n",
+        "struct S { union { struct { int n; }; }; int a __attribute__((mode(-n))); int b __attribute__((mode(sizeof n))); };\n",
+        "struct S { struct { int n; } const; int a __attribute__((mode(-n))); };\n",
+        "struct S { struct { union { int n; }; } field; int a __attribute__((mode(-n))); };\n",
+        "struct S { union { int n; }; }; struct T { int a __attribute__((mode(-n))); };\n",
         "void f(void) { struct S { int N; struct { int v __attribute__((mode(1 ? N : 2))); } i; }; }\n",
         // Every name declared, a member's, a parameter's in a function type, a label's, a predeclared type's and a
         // builtin's argument: the handler's error.
@@ -1757,7 +1868,9 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
             continue;
         }
         const bool made = parse_test_write(source, units[unit], strlen(units[unit]));
-        char* arguments[] = { (char*)clang, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL, NULL };
+        const bool bounded = strncmp(units[unit], "/* attribute typo limit */", sizeof("/* attribute typo limit */") - 1) == 0;
+        char* arguments[] = { (char*)clang, "-std=gnu23", "-fsyntax-only", "-fno-caret-diagnostics", source, NULL, NULL, NULL };
+        arguments[5] = bounded ? "-ferror-limit=0" : NULL;
         char* expected = NULL;
         const int oracle = made ? check_test_driver_spawn(arguments, &expected) : -1;
         const bool lines = expected != NULL && check_test_diagnostic_lines(expected, expected_lines, LINES);
@@ -1767,7 +1880,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         for (uint32_t scalar = 0; lines && scalar < 2; scalar += 1)
         {
             arguments[0] = (char*)executable;
-            arguments[5] = scalar != 0 ? "--scalar" : NULL;
+            arguments[bounded ? 6 : 5] = scalar != 0 ? "--scalar" : NULL;
             char* actual = NULL;
             const int status = check_test_driver_spawn(arguments, &actual);
             const bool same = actual != NULL && check_test_diagnostic_lines(actual, actual_lines, LINES) && strcmp(expected_lines, actual_lines) == 0;
@@ -1780,7 +1893,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     }
     // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
     // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
-    // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, a paste's name and a name after a line splice;
+    // clang, or none), a C23 attribute's `[[` in a type name, and a paste's name;
     // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
     // clang gives first, or after one that starts with an identifier but is more (clang's "expected ')'").
@@ -1788,27 +1901,14 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
-        { "int counter; void f(void) __attribute__((cpu_dispatch(ivybridge, (int)countr, (int)y)));\n",
-          "1:42: error: 'cpu_dispatch' attribute requires an identifier\n" },
         { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_expect, (int)y)));\n",
           "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
-        { "void f(void) __attribute__((cpu_dispatch(ivybridge, sizeof(int (*const)[x]), (int)y)));\n",
-          "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
-        { "int counter; void f(void) __attribute__((cpu_dispatch((int)countr), cpu_specific((int)y)));\n",
-          "1:42: error: 'cpu_dispatch' attribute requires an identifier\n1:69: error: 'cpu_specific' attribute requires an identifier\n" },
         { "void f(void) __attribute__((cpu_dispatch(a.b, (int)y)));\n", "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
         { "int v __attribute__((mode(a + 1), mode((int)y)));\n",
           "1:22: error: 'mode' attribute requires an identifier\n1:35: error: 'mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v __attribute__((mode(a.b), cleanup((int)y))); }\n",
           "1:52: error: 'mode' attribute requires an identifier\n1:63: error: invalid or unsupported declaration\n" },
-        { "struct T { int a __attribute__((mode(sizeof y))); };\n", "1:33: error: 'mode' attribute requires an identifier\n" },
         { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
-        { "struct S { int N; } __attribute__((packed)) __attribute__((mode(-N))) s;\n", "1:60: error: 'mode' attribute requires an identifier\n" },
-        { "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n", "1:50: error: 'mode' attribute requires an identifier\n" },
-        { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
-        { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
-        { "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n", "2:22: error: 'mode' attribute requires an identifier\n" },
-        { "int v __attribute__((mode(sizeof \\\ny)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
     };
     for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
     {

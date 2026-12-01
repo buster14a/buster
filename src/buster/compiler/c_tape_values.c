@@ -34,6 +34,15 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
     return BUSTER_TAPE_EVALUATED(cc);
 }
 
+// Where the full pipeline's run-time diagnostics speak (#3820): where the operation is evaluated, and anywhere in an
+// unselected _Generic association, which clang's CFG doesn't hold, so that what it queued there is said even under a
+// constant condition that skips it (cc->detached: the associations being read). Not inside an operand that isn't
+// evaluated (sizeof's) or a constant expression, where nothing is queued.
+static inline bool tape_cc_diagnosed(const TapeCC* cc)
+{
+    return tape_cc_evaluated(cc) || ((cc->detached != 0) & (cc->unevaluated == 0) & (cc->constant == 0));
+}
+
 // What the last operation that made a value was (TapeCC.last, #3820): an assignment, ++ or --, a call of a function
 // that is neither const nor pure, or a cast to void has an effect; a call of a warn_unused_result function makes a
 // value that must be used, and one of a noreturn function ends what follows it. An operator that makes a value has
@@ -125,6 +134,9 @@ static inline bool tape_cc_record_holds_vector(const TapeCC* cc, uint32_t type)
 #define BUSTER_TAPE_REACH_ENTRY 1u
 #define BUSTER_TAPE_REACH_CONDITION_SHIFT 1u
 #define BUSTER_TAPE_REACH_THEN 8u
+// An if without braces around its body whose body (through loops without braces) ends in an if with an else: if it
+// has no else itself, clang asks whether that else was its (-Wdangling-else, #3820).
+#define BUSTER_TAPE_CONTROL_DANGLING 0x10u
 
 // The constant a condition's value is, as tape_cc_to_flags left it (BUSTER_TAPE_CONDITION_*).
 #define BUSTER_TAPE_CONDITION_CONSTANT(v) ((uint32_t)((v)->reg == BUSTER_TAPE_CC_TRUE) | ((uint32_t)((v)->reg == BUSTER_TAPE_CC_FALSE) << 1))
@@ -350,9 +362,11 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     }
     else if (to == TAPE_CLASS_PTR && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
     {
-        // An integer made a pointer: only a null pointer constant is one (-Wint-conversion). (An expression that is 0
-        // but no literal is -Wnon-literal-null-conversion's, which the path doesn't tell apart yet.)
-        reason = v->kind == TAPE_VALUE_IMM && v->imm == 0 ? NULL : "an integer made a pointer without a cast (-Wint-conversion)";
+        // An integer made a pointer: only a null pointer constant is one (-Wint-conversion). A 0 an operation made, as an
+        // assignment's, an initializer's or a return's shape says (a cast, `1 - 1`), is clang's
+        // -Wnon-literal-null-conversion (#3820; an argument's isn't looked at, nor an enumerator's).
+        reason = v->kind == TAPE_VALUE_IMM && v->imm == 0 ? (shape == 0u ? NULL : "an integer 0 an operation made, made a pointer (-Wnon-literal-null-conversion)")
+                                                           : "an integer made a pointer without a cast (-Wint-conversion)";
     }
     else if (tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && to != TAPE_CLASS_BOOL && (from == TAPE_CLASS_PTR || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION))
     {
@@ -490,7 +504,7 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
-     (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0))) | \
+     (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0) & ((shape) == 0u))) | \
      ((((BUSTER_TAPE_CLASSES_INTEGER >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
 
 // Whether two pointer types (their own const bits off) point to compatible types, as C has it where the path can tell:
@@ -526,6 +540,11 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
             else if (tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION)
             {
                 compatible = tape_cc_types_compatible(cc, x, y) || cc->transparent_count != 0;
+            }
+            else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
+            {
+                // (One type under two typedefs' handles: tape_cc_types_compatible says which vectors are.)
+                compatible = tape_cc_types_compatible(cc, x, y);
             }
         }
     }
@@ -1250,6 +1269,38 @@ static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 // ---------------------------------------------------------------------------------------------------------------------
 // Bit-fields.
 
+static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type);
+
+// A bit-field in an 8-byte unit (a long's or a long long's, #3820): the unit's 64 bits loaded, the field shifted to the
+// top and back down (arithmetically for a signed one), so that no mask needs a 64-bit constant. Its value is an int
+// below 32 bits, as clang promotes it, an unsigned int at 32 for an unsigned field, and of the declared type above.
+static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeValue* v)
+{
+    const TapeType* const type = cc->types + (v->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t offset = type->bit_offset;
+    const uint32_t width = type->bit_width;
+    const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
+    tape_cc_ready(cc, v);
+    const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
+    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+    tape_cc_free_index(cc, v, reg);
+    if (64u - offset - width != 0)
+    {
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, reg);
+        tape_x_imm8(cc, (int32_t)(64u - offset - width));
+    }
+    if (64u - width != 0)
+    {
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, is_signed ? 7u : 5u, reg);
+        tape_x_imm8(cc, (int32_t)(64u - width));
+    }
+    v->kind = TAPE_VALUE_REG;
+    v->reg = (uint8_t)reg;
+    v->index = 0;
+    v->flags = 0;
+    v->type = width < 32u || (width == 32u && is_signed) ? BUSTER_TAPE_T_INT : (width == 32u ? BUSTER_TAPE_T_UINT : type->inner);
+}
+
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
 {
     const TapeType* const type = cc->types + (v->type >> BUSTER_TAPE_TYPE_SHIFT);
@@ -1259,7 +1310,7 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
     const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
     if (unit == 8u)
     {
-        tape_cc_bail(cc, "a bit-field in a 64-bit unit");
+        tape_cc_bitfield_load64(cc, v);
     }
     else
     {
@@ -1304,6 +1355,59 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
     }
 }
 
+// The bit-field in an 8-byte unit at `target` takes `value` (#3820): the unit's other bits kept by a mask in a register
+// of its own (the field's can need 64 bits), the value's shifted to the top and down to the field's place, which masks
+// it too, and their or stored.
+static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t value_class)
+{
+    const TapeType* const type = cc->types + (target->type >> BUSTER_TAPE_TYPE_SHIFT);
+    const uint32_t offset = type->bit_offset;
+    const uint32_t width = type->bit_width;
+    const uint64_t mask = width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << width) - 1u;
+    tape_cc_ready(cc, target);
+    uint32_t reg = 0;
+    if (value->kind != TAPE_VALUE_IMM)
+    {
+        if (!tape_class_in(value_class, BUSTER_TAPE_CLASSES_WIDE))
+        {
+            tape_cc_convert(cc, value, value_class, tape_class_in(value_class, BUSTER_TAPE_CLASSES_SIGNED) ? BUSTER_TAPE_T_LONG : BUSTER_TAPE_T_ULONG);
+            value_class = TAPE_CLASS_I64;
+        }
+        tape_cc_to_reg(cc, value, value_class);
+        reg = value->reg;
+        if (64u - width != 0)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, reg);
+            tape_x_imm8(cc, (int32_t)(64u - width));
+        }
+        if (64u - width - offset != 0)
+        {
+            tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, reg);
+            tape_x_imm8(cc, (int32_t)(64u - width - offset));
+        }
+    }
+    const uint32_t keep = tape_cc_gp_alloc(cc);
+    tape_x_mov_ri(cc, keep, (int64_t)~(mask << offset), true);
+    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, keep, TAPE_R11);
+    if (value->kind == TAPE_VALUE_IMM)
+    {
+        const uint64_t bits = ((uint64_t)value->imm & mask) << offset;
+        if (bits != 0)
+        {
+            tape_x_mov_ri(cc, keep, (int64_t)bits, true);
+            tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, keep, TAPE_R11);
+        }
+    }
+    else
+    {
+        tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, reg, TAPE_R11);
+        cc->gp_free |= 1u << reg;
+    }
+    tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    cc->gp_free |= 1u << keep;
+}
+
 // The bit-field at `target` takes `value` (a general value, decayed). The value's registers are released.
 static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* value, uint32_t value_class)
 {
@@ -1314,7 +1418,7 @@ static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* val
     const uint32_t mask = width >= 32u ? 0xffffffffu : (1u << width) - 1u;
     if (unit == 8u)
     {
-        tape_cc_bail(cc, "a bit-field in a 64-bit unit");
+        tape_cc_bitfield_store64(cc, target, value, value_class);
     }
     else
     {
@@ -1520,6 +1624,13 @@ static bool tape_cc_convert_narrow(TapeCC* cc, TapeValue* v, uint32_t from, uint
             if (kind == TAPE_VALUE_IMM)
             {
                 v->imm = v->imm != 0;
+            }
+            else if (__builtin_expect(cc->constant != 0, 0) && kind == TAPE_VALUE_ADDR_GLOBAL && (cc->compiled->syms[v->sym].flags & BUSTER_TAPE_SYM_WEAK) == 0)
+            {
+                // A constant expression's address of a symbol that isn't weak, as a _Bool: 1, an arithmetic constant a
+                // static initializer takes (#3820).
+                v->kind = TAPE_VALUE_IMM;
+                v->imm = 1;
             }
             else
             {
@@ -1825,10 +1936,17 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
         }
         else if (to == TAPE_CLASS_BITFIELD)
         {
-            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
+            // (A _Bool bit-field takes its value as a _Bool, 0 or 1, not the value's low bit, #3820.)
+            const uint32_t declared = cc->types[to_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+            if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || (tape_cc_class(cc, declared) == TAPE_CLASS_BOOL && from != TAPE_CLASS_BOOL))
             {
-                tape_cc_convert(cc, value, from, BUSTER_TAPE_T_INT);
-                from = TAPE_CLASS_I32;
+                const bool boolean = tape_cc_class(cc, declared) == TAPE_CLASS_BOOL;
+                tape_cc_convert(cc, value, from, boolean ? BUSTER_TAPE_T_BOOL : BUSTER_TAPE_T_INT);
+                from = boolean ? TAPE_CLASS_BOOL : TAPE_CLASS_I32;
+                if (value->kind == TAPE_VALUE_FLAGS)
+                {
+                    tape_cc_flags_to_reg(cc, value);
+                }
             }
             tape_cc_bitfield_store(cc, target, value, from);
         }
@@ -1931,6 +2049,17 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     const uint32_t cls = ca == TAPE_CLASS_F64 || cb == TAPE_CLASS_F64 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
     const uint32_t type = tape_class_types[cls];
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
+    // A float compared for equality with a double constant a float can't hold exactly: always false (always true for
+    // !=), clang's -Wliteral-range (#3820). (A float written as a double with a cast isn't seen: narrower.)
+    if ((token == TAPE_EQ || token == TAPE_NE) && ((ca == TAPE_CLASS_F32 && cb == TAPE_CLASS_F64 && b->kind == TAPE_VALUE_IMM) ||
+                                                   (cb == TAPE_CLASS_F32 && ca == TAPE_CLASS_F64 && a->kind == TAPE_VALUE_IMM)))
+    {
+        const double constant = tape_imm_double(ca == TAPE_CLASS_F32 ? b->imm : a->imm);
+        if ((double)(float)constant != constant)
+        {
+            tape_cc_bail(cc, "a float compared with a double constant it can't hold (-Wliteral-range)");
+        }
+    }
     if (ca != cls)
     {
         tape_cc_convert(cc, a, ca, type);
@@ -2065,7 +2194,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
         if (b->kind == TAPE_VALUE_IMM)
         {
             // A count the full pipeline questions: negative, or the left operand's width or more (#3820).
-            if (__builtin_expect((tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED) && b->imm < 0) || (uint64_t)b->imm >= (wide ? 64u : 32u), 0) && tape_cc_evaluated(cc))
+            if (__builtin_expect((tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED) && b->imm < 0) || (uint64_t)b->imm >= (wide ? 64u : 32u), 0) && tape_cc_diagnosed(cc))
             {
                 tape_cc_bail(cc, "a shift by a constant count the full pipeline questions");
             }
@@ -2141,7 +2270,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
     {
         // Division and remainder: the dividend in rax (and rdx), the result in rax or rdx.
         const bool remainder = token == TAPE_PERCENT;
-        if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_evaluated(cc))
+        if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_diagnosed(cc))
         {
             // -Wdivision-by-zero's (#3820).
             tape_cc_bail(cc, "a division or a remainder by a constant zero");
@@ -2863,7 +2992,7 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             const TapeConst y = { .value = b->imm, .is_unsigned = (uint8_t)!tape_class_in(pb, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pb, BUSTER_TAPE_CLASSES_WIDE) };
             const uint32_t questioned = BUSTER_TAPE_QUESTIONABLE(token) ? tape_const_questioned(token, x, y) : BUSTER_TAPE_QUESTION_NONE;
             if (__builtin_expect(questioned != BUSTER_TAPE_QUESTION_NONE, 0) &&
-                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_evaluated(cc))))
+                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_diagnosed(cc))))
             {
                 tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
             }
@@ -3086,8 +3215,10 @@ static void tape_cc_unary(TapeCC* cc, uint32_t token, TapeValue* v)
 // ---------------------------------------------------------------------------------------------------------------------
 // Places.
 
-// *p: the object a pointer value points to.
-static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
+// *p: the object a pointer value points to. `unary`: the operator `*` itself (not ->, an index or a builtin's), where
+// a null pointer constant's object is clang's -Wnull-dereference, a run-time diagnostic (#3820; wider for a volatile
+// one, and for &*).
+static inline void tape_cc_deref_at(TapeCC* cc, TapeValue* v, bool unary)
 {
     const uint32_t cls = tape_cc_decay(cc, v);
     if (__builtin_expect(cls != TAPE_CLASS_PTR, 0))
@@ -3124,6 +3255,12 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
                 v->kind = TAPE_VALUE_IND;
                 v->index = 0;
                 break;
+            case TAPE_VALUE_IMM:
+                if (unary && v->imm == 0 && tape_cc_diagnosed(cc))
+                {
+                    tape_cc_bail(cc, "* of a null pointer constant (-Wnull-dereference)");
+                }
+                __attribute__((fallthrough));
             default:
                 tape_cc_to_reg(cc, v, TAPE_CLASS_PTR);
                 v->kind = TAPE_VALUE_IND;
@@ -3137,10 +3274,15 @@ static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
     }
 }
 
+static inline void tape_cc_deref(TapeCC* cc, TapeValue* v)
+{
+    tape_cc_deref_at(cc, v, false);
+}
+
 // &x: an object's address.
 static void tape_cc_address(TapeCC* cc, TapeValue* v)
 {
-    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && v->sym == BUSTER_TAPE_LOCAL_REGISTER, 0))
+    if (__builtin_expect(v->kind == TAPE_VALUE_LOCAL && (v->sym & BUSTER_TAPE_LOCAL_REGISTER) != 0, 0))
     {
         // A register object's address: clang's error (#3820).
         tape_cc_bail(cc, "the address of a register object");

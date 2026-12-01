@@ -14,6 +14,7 @@ struct CheckConstantError
 {
     CheckAttributeArgumentError error;
     uint32_t token;
+    uint32_t operand_end;
     uint32_t number;
     TypeId type;
     uint64_t value;
@@ -60,6 +61,9 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
     const uint8_t kind = type != 0 ? type_kind(types, type_strip_aligned(types, type)) : 0;
     const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
     const bool size = failure->diagnostic == CHECK_DIAG_INCOMPLETE && (failure->op == CHECK_OP_SIZEOF || failure->op == CHECK_OP_ALIGNOF);
+    const bool grouped = size && token + 2 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN;
+    const bool type_operand = grouped && check_input_attribute_type_start(reader, token + 2);
+    const bool array_operand = size && kind == BUSTER_TYPE_KIND_INCOMPLETE_ARRAY && !type_operand && token + 1 < count;
     const bool call = failure->diagnostic == CHECK_DIAG_ARGUMENT_COUNT && failure->op == CHECK_OP_CALL;
     const bool binary = failure->second_type != 0 && (failure->diagnostic == CHECK_DIAG_ARITHMETIC_REQUIRED ||
                         failure->diagnostic == CHECK_DIAG_INTEGER_REQUIRED || failure->diagnostic == CHECK_DIAG_SCALAR_REQUIRED ||
@@ -83,14 +87,18 @@ static CheckConstantError check_constant_failure_error(CheckInputReader* reader,
         // (sizeof's and alignof's keyword as written, whose spelling clang's message takes, where it reports at the keyword:
         // a type's operand, in parentheses; check_driver_attribute_argument.)
         .value = call ? failure->actual | ((uint64_t)failure->variadic << 32) : member ? failure->name : binary ? failure->second_type :
-                 size && token + 2 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN && check_input_attribute_type_start(reader, token + 2) ?
-                 parser->tokens.names[token] : 0,
+                 size && (type_operand || array_operand) ? parser->tokens.names[token] : 0,
         .note_token = BUSTER_CHECK_NONE,
     };
     // A member's name follows its operator, where clang reports a missing member and `->` of no pointer.
     const bool named = result.error == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME || result.error == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER;
     result.token = named && token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_IDENTIFIER ? token + 1 : token;
-    const uint32_t operand = size && token + 1 < count && parser->tokens.kinds[token + 1] == PARSE_KIND_L_PAREN ? parser->tree.parents[token + 1] : 0;
+    const uint32_t operand = grouped ? parser->tree.parents[token + 1] : 0;
+    if (array_operand)
+    {
+        result.token = token + 1;
+        result.operand_end = operand > token && operand < count ? operand + 1 : token + 2;
+    }
     result.spelling = operand > token && operand < count ? operand : 0;
     if ((size && (record || kind == BUSTER_TYPE_KIND_ENUM)) || arithmetic)
     {
@@ -164,7 +172,19 @@ static void check_input_constant_failure_report(CheckInputReader* reader, const 
         report->attribute = mapped.token;
         report->type = mapped.type;
         report->value = mapped.value;
+        report->subject = mapped.operand_end;
         report->type_spelling = check_input_typedef_spelling(reader->output, parser, mapped.spelling != 0 ? mapped.spelling : first);
+        if (mapped.operand_end != 0)
+        {
+            uint32_t operand = mapped.token;
+            uint32_t end = mapped.operand_end;
+            while (operand + 1 < end && parser->tokens.kinds[operand] == PARSE_KIND_L_PAREN && parser->tree.parents[operand] == end - 1)
+            {
+                operand += 1;
+                end -= 1;
+            }
+            report->type_spelling = check_input_token_type_spelling(reader->output, parser, operand, false);
+        }
         report->note_token = mapped.note_token;
         report->note_kind = mapped.note_kind;
     }
@@ -481,7 +501,7 @@ static bool check_input_attribute_expression(CheckInputReader* reader, CheckInpu
     return valid;
 }
 
-static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInputAttributes* attributes, const CheckInputAttribute* attribute)
+static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttribute* attribute)
 {
     const Parser* parser = reader->parser;
     const uint8_t schema = attribute->parse_arguments ? attribute->parsed_schema : (uint8_t)attribute->schema;
@@ -505,6 +525,24 @@ static bool check_input_attribute_expressions(CheckInputReader* reader, CheckInp
         {
             CheckValue value = { 0 };
             valid = check_input_attribute_expression(reader, attributes, attribute, first, end, false, &value, &call_failure);
+            if (valid && attribute->kind == CHECK_ATTRIBUTE_MALLOC)
+            {
+                if (index == 0 && first + 1 == end && parser->tokens.kinds[first] == PARSE_KIND_IDENTIFIER)
+                {
+                    const uint32_t declaration = reader->output->declarations[first];
+                    if (declaration < parser->tokens.count && reader->declaration_kinds[declaration] == C_BINDING_FUNCTION)
+                    {
+                        attribute->argument_type = type_strip_aligned(reader->types, reader->declared_types[declaration]);
+                    }
+                }
+                else if (index == 1)
+                {
+                    attribute->constant_argument = check_input_const_rvalue(reader, end, &value) && check_input_integer_attribute(reader, &value);
+                    // An integer beyond the represented index range is out of bounds.
+                    int64_t number = 0;
+                    attribute->value = attribute->constant_argument && check_action_i64(reader->types, &value, &number) ? number : 0;
+                }
+            }
         }
         first = end + 1;
         index += 1;

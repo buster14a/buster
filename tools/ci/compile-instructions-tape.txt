@@ -3,5 +3,6 @@
 # median of three compiles is more than half a percent from this count, above or below (docs/commands/ci.md). A change
 # that means to move the count, a feature's cost or a cut's gain, writes the count that step prints here.
 # After #3820's fourth part (163,834,655), the short-hex lexer and batched byte initializers from #3866 measured
-# 162,920,467 on CPU 2 in the Release build. #3817 holds step 1's moves to zero or less.
-162920467
+# 162,920,467 on CPU 2 in the Release build; #3820's fifth part, merged with them, read 162,960,162 (main 51254575b
+# read 162,915,547). #3817 holds step 1's moves to zero or less.
+162960162

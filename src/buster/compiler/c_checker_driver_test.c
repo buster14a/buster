@@ -10647,6 +10647,8 @@ static int run_checker_driver_tests(int argc, char** argv)
     }
     if (temporary && label_attributes_only)
     {
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/musttail-recovery");
+        check_test_driver_warning_catalog(&test, clang, executable != NULL ? executable : "./build/compiler", directory, "checker/statement-attribute-recovery");
         check_test_driver_label_attributes(&test, clang, executable, directory);
         check_test_driver_unknown_attributes(&test, clang, executable, directory);
         check_test_driver_label_order(&test, clang, executable != NULL ? executable : "./build/compiler", directory);
@@ -10872,9 +10874,11 @@ static int run_checker_driver_tests(int argc, char** argv)
         if (!lazy && check_test_driver_takes())
         {
             check_test_driver_musttail_errors(&test, clang, executable, directory);
+            check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/musttail-recovery");
         }
         if (!lazy && check_test_driver_takes_weighing(1200))
         {
+            check_test_driver_warning_catalog(&test, clang, executable, directory, "checker/statement-attribute-recovery");
             check_test_driver_label_attributes(&test, clang, executable, directory);
             check_test_driver_unknown_attributes(&test, clang, executable, directory);
         }

@@ -34,6 +34,7 @@
 #: unmeasured Test the early driver feedback corpus
 #: unmeasured Test deterministic work and growth contracts [1 CPU]
 #: unmeasured Test runtime fixture roots and catalog contracts [1 CPU]
+#: unmeasured Test the RAD Debugger's programs by the tape path against clang's [4 CPUs]
 #: unmeasured Test the fused direct-to-object compiler [1 CPU]
 #: unmeasured Test the tape path [1 CPU]
 #: unmeasured Compare the direct path with the full pipeline on tests/'s C files [4 CPUs]
@@ -239,6 +240,7 @@
 94.4 Test the per-file jobs on the frozen sqlite3.c [8 CPUs]
 158.8 Test SQLite's shell by both tiers against clang's [4 CPUs]
 509.8 Test SQLite's Tcl suite's pinned subset through testfixture by both tiers against clang's [4 CPUs]
+142.4 Test the RAD Debugger's programs by the tape path against clang's [4 CPUs]
 56.0 Test the direct path's executables [8 CPUs]
 35.6 Test the fused direct-to-object compiler [1 CPU]
 35.6 Test the tape path [1 CPU]

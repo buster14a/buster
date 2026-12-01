@@ -1,9 +1,145 @@
 # Benchmark compiler preparation
 
-The 9700X job prepares its current compiler, pragma oracle and any required
-pull-request base in one step, before its native correctness or measurements. This is
-build scheduling follows the [CI admission policy](commands/ci.md) and the
+The production 9700X job prepares its current compiler, pragma oracle and any
+required comparison base in one step, before its native correctness or measurements.
+Build scheduling follows the [CI admission policy](commands/ci.md) and the
 shared host lock.
+
+## Immutable hosted Zen 5 bundles (#2035)
+
+`tools/ci/zen5-bundle.sh` prepares a separate measurement product on a hosted
+runner. It retains the existing build barrier below: one current/base/oracle
+batch, one base shared by every requested comparison, and the same ordinary
+and checker placement executables. It does not extend the portable vector
+correctness product's contract (`hosted-product.sh`, #2032).
+
+The rollout is **qualification only**. Production consumers still use the
+host-built path. The issue's final acceptance requires a reviewed representative
+cross-host capture and before/after lock-occupation evidence; neither a hosted
+build nor the offline fixtures establish that result. No production switch or
+new measurement scheduler is enabled by these changes.
+
+### Producer and identity
+
+`.github/workflows/prepare-zen5-bundle.yml` runs entirely on Ubuntu hosted
+resources. It installs the exact releases in `hosted-tools.lock` from verified
+archives, freezes a private C sysroot before building, and uses explicit
+`BUSTER_HOST_ARCH=znver5`, `Release`, `BUSTER_DEBUG_INFO=0`, `BUSTER_LINKER=lld`
+and the sysroot's GCC prefix. The sysroot consists of the resolved hosted
+`libc6-dev` and `linux-libc-dev` files, GCC's startup objects, static support
+libraries and headers. Its package versions, contents and retained notices
+travel with the product. A content digest pins this resolution for both
+revisions, and preparation verifies the same digest after building.
+
+The normal build executes the linked compiler to bake tables. A generic hosted
+CPU cannot safely execute `-march=znver5`, even if it passes the vector row's
+weaker probe. Preparation therefore sets `BUSTER_BAKE=0` and refuses the PGO
+and self-built routes. LLVM splitters remain host tools. No target compiler
+executes during preparation, packing, transfer or installation. An older base
+that lacks the explicit sysroot interface is rejected; it is never silently
+built against the preparation machine's default headers or libraries.
+
+The closed, versioned identity records repository, workflow run and producer
+attempt; current/base commits and trees; placement scheme; target,
+configuration and deferred baking; toolchain and sysroot content digests;
+recipe digest; exact harness pin; and frozen corpus digest. The bundle contains:
+
+| Path | Contents |
+| --- | --- |
+| `head/`, optional `base/` | Each revision's complete tracked source/resources, compiler in `build/compiler`, predefines and requested placements inside `build/placements/` |
+| `toolchain/`, `sysroot/` | Pinned compiler/resource headers/linkers/build tools and the explicit C build root |
+| `oracle/` | Pragma oracle, ELF loader, resolved shared-library closure and notices |
+| `corpus/`, `inputs/` | Verified frozen sources, headers and predefines; pinned c-testsuite and SQLite trees and revision records |
+| `harness/` | The existing exact branch-sizing and Tier 1 harness pins, plus revision records |
+| `records/` | Effective configuration, compile/link commands, target probes, source identities, generated input digests, package provenance and preparation costs |
+| `identity.tsv`, `files.tsv` | Canonical identity and exact file inventory with mode, size and SHA-256 |
+
+Source paths matter: the compiler resolves its own headers from its real
+executable's path and the last `/build/` component. Both revisions and every
+placement keep that layout after relocation. The oracle carries its loader
+and libraries so that Ubuntu library names do not resolve to unrelated Arch
+libraries when it runs.
+
+Publication is a same-filesystem rename after successful head/base/oracle
+completion, resource verification and packing. The upload step runs only on
+success. Failure or cancellation reaps the build groups, removes the recorded
+base worktree, and publishes no success digest or partial handoff. The final
+artifact contains `bundle.tar.zst` and `identity.tsv`; its name includes run
+and producer attempt. The producer's outputs supply independent SHA-256
+values for both files.
+
+### Offline verification and qualification
+
+The consumer receives the successful producer's artifact name and both
+digests through job dependencies. `zen5-bundle.sh install` also checks the
+admitted repository/run/producer-attempt/head/base identity. It verifies the
+archive digest, rejects unsafe ustar entries before extraction, and checks
+every file and required resource before an atomic installation. Symlinks,
+special files, duplicate archive names, path traversal, missing or unexpected
+files, changed executable modes, inconsistent closure digests and stale
+identities fail explicitly. Installation executes no incoming program and
+never fetches or rebuilds a replacement for a bad bundle.
+
+The hosted-only `zen5-bundle.yml` workflow exercises real preparation and
+relocation for changes to this contract. Its PR fixture builds the requested
+revision in both worktrees, including every checker placement; this checks
+paired transport before an older `main` supports sysroots, without asserting
+behavioral equivalence. Its manual dispatch optionally accepts a full base SHA.
+It never requests Benchpress. The existing
+`9700x.yml` dispatch has an explicit `measurement_bundle=qualify` option:
+
+1. Hosted preparation finishes before `benchmark-prepare` can request the runner.
+2. The existing runner hooks acquire the shared lock. Host identity, admission
+   window and correctness obligations stay in force.
+3. The trusted generic `zen5-capabilities.c` probe checks the complete pinned
+   Clang target's CPUID features and OS vector state before any prepared
+   executable runs. It has no production bypass.
+4. `zen5-qualify.sh capture` derives baked copies under the lock, recording
+   pre/post-bake identities. It captures the current and base binaries' behavior
+   against their host-built counterparts for every requested placement: own
+   headers, preprocessing, parsing, checking, object generation, program
+   execution, diagnostics, baked-table sanity and the frozen SQLite checker
+   workload. It runs from the campaign's saved source tree and uses its verified
+   host-built binaries, including when native preparation is resumed. Each
+   qualification attempt gets a fresh capture in that job's artifact directory.
+   The received bundle remains unchanged.
+5. A hosted job checks the exact capture inventory and independent capture
+   digest from `benchmark-prepare`, compares outputs and reports
+   header/flag/probe differences. It reports incomplete evidence as failure
+   and never promotes the product.
+
+The report separates hosted preparation/build time, consumer verification,
+residual baking, qualification capture and original host preparation time.
+On a resumed native preparation, the last duration is unknown because that
+attempt performs no reference build; the current bundle capture still runs.
+The existing #2034 timing collector reads the runner-hook acquisition/release
+records for actual lock occupation. Missing lock evidence remains unknown;
+adding phase durations is not a measurement of lock savings. After a reviewed
+qualification, retain raw captures, receipts and the before/after accounting
+in `buster-performance/docs/measurements` before switching any production
+consumer. Host/sysroot/header/linker changes may change the compiler even when
+its source commit is identical, and require explicit review.
+
+### Commands and tests
+
+The reusable producer supplies the run identity and pinned hosted inputs.
+The installation supplies the admitted identity through `GITHUB_REPOSITORY_ID`,
+`GITHUB_RUN_ID`, `GITHUB_SHA`, `BUSTER_BUNDLE_ATTEMPT` and `BUSTER_BUNDLE_BASE`.
+
+```sh
+bash tools/ci/zen5-bundle.sh prepare OUTPUT BASE_SHA_OR_none true false
+bash tools/ci/zen5-bundle.sh install DOWNLOAD ARCHIVE_SHA256 IDENTITY_SHA256 OUTPUT
+bash tests/ci/measurement-bundle.sh
+bash tests/ci/zen5-capabilities.sh
+bash tests/ci/zen5-sysroot.sh
+bash tests/ci/zen5-qualify.sh
+```
+
+The manifest/transport, capability and report fixtures need no target CPU.
+The sysroot fixture uses Clang/CMake/Ninja to compile and link a tiny real ELF
+and inspect the actual build graph, without running a target executable.
+The existing build-barrier fixtures below retain current/base/oracle failure,
+cancellation, descendant cleanup and base-reuse coverage.
 
 ## Selection and reuse
 

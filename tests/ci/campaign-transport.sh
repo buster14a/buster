@@ -63,26 +63,28 @@ hash() { sha256sum | cut -d' ' -f1; }
 # without invoking save's native corpus/build prerequisites. Its explicit
 # source inventory is fixture data, independently specifying every entry.
 tree="$directory/tree"
-for checkout in c-testsuite sqlite; do
+for checkout in c-testsuite sqlite raddebugger; do
     mkdir -p "$tree/build/$checkout"
     git -C "$tree/build/$checkout" -c init.templateDir= init -q
 done
 printf 'int main(void) { return 0; }\n' > "$tree/build/c-testsuite/case.c"
 printf 'int sqlite_fixture;\n' > "$tree/build/sqlite/sqlite3.c"
-for checkout in c-testsuite sqlite; do
+printf 'int raddebugger_fixture;\n' > "$tree/build/raddebugger/raddebugger.c"
+for checkout in c-testsuite sqlite raddebugger; do
     git -C "$tree/build/$checkout" add .
     git -C "$tree/build/$checkout" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
 done
 (
     cd "$tree"
     sha256sum fixture.c src/fixture.c tools/ci/campaign.sh tools/ci/build-benchmarks.sh \
-        build/c-testsuite/case.c build/sqlite/sqlite3.c
+        build/c-testsuite/case.c build/sqlite/sqlite3.c build/raddebugger/raddebugger.c
 ) > "$directory/source.sha256"
 printf '%s\t%s\t\0' \
     d src f src/fixture.c \
     d tools d tools/ci f tools/ci/campaign.sh f tools/ci/build-benchmarks.sh \
     d build/c-testsuite f build/c-testsuite/case.c \
-    d build/sqlite f build/sqlite/sqlite3.c | LC_ALL=C sort -z > "$directory/source.entries"
+    d build/sqlite f build/sqlite/sqlite3.c \
+    d build/raddebugger f build/raddebugger/raddebugger.c | LC_ALL=C sort -z > "$directory/source.entries"
 cp "$tool" "$directory/campaign"
 jq -S -n '{host:"fixture",native:"passed",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:"full"}}' > "$directory/environment.json"
 : > "$directory/fixture-inputs.jsonl"
@@ -136,6 +138,18 @@ ln -s "$temporary/original-case.c" "$tree/build/c-testsuite/case.c"
 reject_prepared 'a c-testsuite file replaced with a symlink'
 rm "$tree/build/c-testsuite/case.c"
 cp "$temporary/original-case.c" "$tree/build/c-testsuite/case.c"
+cp "$tree/build/raddebugger/raddebugger.c" "$temporary/original-raddebugger.c"
+printf 'int changed_raddebugger;\n' >> "$tree/build/raddebugger/raddebugger.c"
+reject_prepared 'modified RAD Debugger source'
+cp "$temporary/original-raddebugger.c" "$tree/build/raddebugger/raddebugger.c"
+printf 'int added_raddebugger;\n' > "$tree/build/raddebugger/added.c"
+reject_prepared 'an extra RAD Debugger input'
+rm "$tree/build/raddebugger/added.c"
+rm "$tree/build/raddebugger/raddebugger.c"
+ln -s "$temporary/original-raddebugger.c" "$tree/build/raddebugger/raddebugger.c"
+reject_prepared 'RAD Debugger source replaced with a symlink'
+rm "$tree/build/raddebugger/raddebugger.c"
+cp "$temporary/original-raddebugger.c" "$tree/build/raddebugger/raddebugger.c"
 : > "$GITHUB_OUTPUT"
 bash "$repo/tools/ci/campaign.sh" prepare-tree
 grep -qx 'prepare=false' "$GITHUB_OUTPUT"

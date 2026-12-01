@@ -53,7 +53,7 @@ source_entries()
         for entry in src tests examples tools cmake .github .githooks; do
             if [ -e "$entry" ]; then find "$entry" -printf '%y\t%p\t%l\0'; fi
         done
-        for entry in build/c-testsuite build/sqlite; do
+        for entry in build/c-testsuite build/sqlite build/raddebugger; do
             if [ -d "$entry" ]; then
                 find "$entry" -name .git -prune -o -printf '%y\t%p\t%l\0'
             fi
@@ -234,7 +234,7 @@ save)
         git diff --exit-code HEAD --
         {
             git ls-files -z
-            for checkout in build/c-testsuite build/sqlite; do
+            for checkout in build/c-testsuite build/sqlite build/raddebugger; do
                 test -d "$checkout"
                 while IFS= read -r -d '' file; do printf '%s/%s\0' "$checkout" "$file"; done \
                     < <(git -C "$checkout" ls-files -z)

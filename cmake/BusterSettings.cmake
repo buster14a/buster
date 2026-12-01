@@ -32,6 +32,48 @@ function(buster_settings_plain text output)
     set(${output} ${plain} PARENT_SCOPE)
 endfunction()
 
+# An opt-in Linux/x86-64 build root (#2035), separate from the machine that runs the build tools. Both headers and
+# startfiles/libraries must come from it: --sysroot alone still lets Clang discover the preparation host's GCC.
+# The root is a content-verified bundle input; callers keep it immutable for the build's lifetime. Host-side LLVM
+# splitters deliberately do not take these flags. Runs no compiler, so this also applies before project()'s probes.
+function(buster_settings_sysroot)
+    set(sysroot "${BUSTER_SYSROOT}")
+    set(gcc_toolchain "${BUSTER_GCC_TOOLCHAIN}")
+    set(target "")
+    set(flags "")
+    if(NOT sysroot STREQUAL "")
+        buster_settings_plain("${sysroot}" plain)
+        if(NOT IS_ABSOLUTE "${sysroot}" OR NOT plain OR NOT IS_DIRECTORY "${sysroot}/usr/include")
+            buster_settings_fail("BUSTER_SYSROOT must be an absolute directory with usr/include and no quotes, backslashes, newlines or semicolons")
+        endif()
+        file(REAL_PATH "${sysroot}" sysroot)
+        if(sysroot STREQUAL "/")
+            buster_settings_fail("BUSTER_SYSROOT must name a private build root, not /")
+        endif()
+        if(gcc_toolchain STREQUAL "")
+            set(gcc_toolchain "${sysroot}/usr")
+        endif()
+        buster_settings_plain("${gcc_toolchain}" plain)
+        if(NOT IS_ABSOLUTE "${gcc_toolchain}" OR NOT plain OR NOT IS_DIRECTORY "${gcc_toolchain}/lib/gcc")
+            buster_settings_fail("BUSTER_GCC_TOOLCHAIN must be an absolute directory with lib/gcc inside BUSTER_SYSROOT")
+        endif()
+        file(REAL_PATH "${gcc_toolchain}" gcc_toolchain)
+        string(FIND "${gcc_toolchain}/" "${sysroot}/" inside)
+        if(NOT inside EQUAL 0)
+            buster_settings_fail("BUSTER_GCC_TOOLCHAIN must stay inside BUSTER_SYSROOT")
+        endif()
+        # A supplied root is a Linux/x86-64 product even when the preparation Clang was built with another default.
+        set(target x86_64-unknown-linux-gnu)
+        set(flags "--target=${target}" "--sysroot=${sysroot}" "--gcc-toolchain=${gcc_toolchain}")
+    elseif(NOT gcc_toolchain STREQUAL "")
+        buster_settings_fail("BUSTER_GCC_TOOLCHAIN requires BUSTER_SYSROOT")
+    endif()
+    set(buster_sysroot "${sysroot}" PARENT_SCOPE)
+    set(buster_gcc_toolchain "${gcc_toolchain}" PARENT_SCOPE)
+    set(buster_sysroot_target "${target}" PARENT_SCOPE)
+    set(buster_sysroot_flags ${flags} PARENT_SCOPE)
+endfunction()
+
 # The translation units, in the order the executable links their objects: main.c's units (each main.c again with
 # another BUSTER_UNIT) and the benchmarks and measurements that are units of their own.
 set(BUSTER_SOURCES
@@ -135,6 +177,7 @@ endfunction()
 # the main.c units'. Runs nothing. Fails for a value no build takes, with the message the settings' checks have always
 # given.
 function(buster_settings_normalize)
+    buster_settings_sysroot()
     set(fuzz "${BUSTER_FUZZ_AVAILABLE}")
     if(fuzz STREQUAL "")
         set(fuzz 0)
@@ -339,6 +382,10 @@ function(buster_settings_normalize)
         endif()
     endif()
 
+    if(NOT buster_sysroot STREQUAL "" AND (pgo OR self_built))
+        buster_settings_fail("BUSTER_SYSROOT does not support BUSTER_PGO or BUSTER_SELF_BUILT: these run target compilers during preparation")
+    endif()
+
     set(bake 1)
     if("${BUSTER_BAKE}" STREQUAL "0")
         set(bake 0)
@@ -361,6 +408,11 @@ function(buster_settings_normalize)
     if(release_parts)
         string(APPEND variant "-parts")
     endif()
+    if(NOT buster_sysroot STREQUAL "")
+        string(SHA256 root_id "${buster_sysroot}\n${buster_gcc_toolchain}")
+        string(SUBSTRING "${root_id}" 0 12 root_id)
+        string(APPEND variant "-sysroot-${root_id}")
+    endif()
 
     set(buster_fuzz ${fuzz} PARENT_SCOPE)
     set(buster_fuzz_entry "${entry}" PARENT_SCOPE)
@@ -368,6 +420,10 @@ function(buster_settings_normalize)
     set(buster_sanitizer_optimization "${optimization}" PARENT_SCOPE)
     set(buster_arch "${arch}" PARENT_SCOPE)
     set(buster_host_flags ${host_flags} PARENT_SCOPE)
+    set(buster_sysroot "${buster_sysroot}" PARENT_SCOPE)
+    set(buster_gcc_toolchain "${buster_gcc_toolchain}" PARENT_SCOPE)
+    set(buster_sysroot_target "${buster_sysroot_target}" PARENT_SCOPE)
+    set(buster_sysroot_flags ${buster_sysroot_flags} PARENT_SCOPE)
     set(buster_debug_info ${debug_info} PARENT_SCOPE)
     set(buster_defines ${defines} PARENT_SCOPE)
     set(buster_bake ${bake} PARENT_SCOPE)
@@ -398,7 +454,7 @@ function(buster_settings_tools clang)
     # release's default and keeps host and CI builds identical. The post-link step fails a build whose link still
     # references the canary. The compiler's predefined macros still follow the host driver's configured default
     # (c_predefines.c), which -fno-stack-protector would hide, so record that default before adding the flag.
-    execute_process(COMMAND "${clang}" -dM -E -x c /dev/null
+    execute_process(COMMAND "${clang}" ${buster_sysroot_flags} -dM -E -x c /dev/null
         OUTPUT_VARIABLE defaults RESULT_VARIABLE status)
     if(NOT status EQUAL 0)
         buster_settings_fail("${clang} -dM -E failed")
@@ -412,17 +468,33 @@ function(buster_settings_tools clang)
     else()
         set(ssp BUSTER_PREDEFINES_SSP_OFF)
     endif()
-    set(flags ${buster_host_flags} -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror -fno-stack-protector
+    set(flags ${buster_sysroot_flags} ${buster_host_flags} -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror -fno-stack-protector
         -DBUSTER_HOST_SSP_DEFAULT=${ssp})
 
     # The target-query defaults follow the Clang driver used to build this compiler. Keep the triple as a single
     # argument and reject text that cannot be a triple.
-    execute_process(COMMAND "${clang}" -dumpmachine
+    execute_process(COMMAND "${clang}" ${buster_sysroot_flags} -dumpmachine
         OUTPUT_VARIABLE triple OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
     if(NOT status EQUAL 0 OR NOT triple MATCHES "^[A-Za-z0-9_.-]+$")
         buster_settings_fail("invalid clang default target")
     endif()
     list(APPEND flags "-DBUSTER_CLANG_DEFAULT_TARGET=\"${triple}\"")
+
+    # Refuse a missing or incomplete GCC/runtime closure instead of accepting Clang's fallback to host files.
+    if(NOT buster_sysroot STREQUAL "")
+        foreach(input crt1.o crti.o crtn.o crtbegin.o crtbeginT.o crtend.o libgcc.a libgcc_eh.a libc.a libm.a libdl.a)
+            execute_process(COMMAND "${clang}" ${buster_sysroot_flags} "-print-file-name=${input}"
+                OUTPUT_VARIABLE path OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE status)
+            if(NOT status EQUAL 0 OR NOT IS_ABSOLUTE "${path}" OR NOT EXISTS "${path}")
+                buster_settings_fail("BUSTER_SYSROOT has no ${input} in Clang's selected runtime closure")
+            endif()
+            file(REAL_PATH "${path}" resolved)
+            string(FIND "${resolved}" "${buster_sysroot}/" inside)
+            if(NOT inside EQUAL 0)
+                buster_settings_fail("BUSTER_SYSROOT resolves ${input} outside its tree: ${resolved}")
+            endif()
+        endforeach()
+    endif()
 
     # Every unit is linked into the executable, with main.c's units, whose homes define what a unit of its own then
     # calls rather than compiles a copy of: the lexer's Unicode names, about 300 KB (c_unicode_names.c). The same unit

@@ -794,11 +794,10 @@ struct CheckInputReport
     // A token to order this report by instead of `token`, or 0: an alias definition's error is clang's after the
     // multiversioning error at the function's name, though its attribute is earlier.
     uint32_t sort;
-    // A statement attribute's Sema error on a return or an expression statement whose whole expression is one name, in
-    // parentheses or not (check_input_statement_attributes): that name's token plus one, else 0. clang's parser drops the
-    // statement where the name names nothing, and Sema never gives its attributes' errors (#1844,
-    // check_input_statement_dropped).
-    uint32_t dropped_name;
+    // A statement attribute's Sema report: its subject's syntax-tree root plus one, else 0. Parser/argument reports
+    // have no subject. A rejected statement loses its Sema diagnostics, while surviving statements complete before
+    // theirs are published (#1844, check_input_statement_dropped and check_driver_statement_attributes).
+    uint32_t statement;
     // Keep this report even when another at its token comes first: clang's multiversioning check repeats the earlier
     // declaration's error when a later declaration makes it a version.
     bool repeated;
@@ -1061,6 +1060,9 @@ struct CheckInput
     uint64_t* discard_roots;
     // The first executable root of each statement plus one, published by the expression reader.
     uint32_t* statement_heads;
+    // Resolved void cast closers, one bit per parser token. Retained only for rejected units with bare builtins and
+    // statement attributes: binding recovery may remove those casts before their types reach the graph (#1844).
+    const uint64_t* statement_void_casts;
     CheckEnvironment environment;
     CheckInputDiagnosticPragmas* diagnostic_pragmas;
     CheckInputNonnullPragmas* nonnull_pragmas;
@@ -2197,7 +2199,7 @@ struct CheckInputReader
     // The attributes being read are a tag declaration's (#147): the type attributes clang silently ignores on one (regparm,
     // ext_vector_type: ProcessDeclAttribute leaves GNU type attributes to a declarator's type) are read without their
     // arguments' values.
-    bool tag_attributes;
+    uint8_t tag_attribute_kind;
     // The attributes being read are a C23 list after a bare tag declaration's name (#1447, check_input_tag_attributes), which
     // clang's parser refuses and its Sema still applies to the tag, as the tag's own list.
     bool tag_name_list;
@@ -2237,13 +2239,14 @@ struct CheckInputReader
     CheckInputEnumDefinition* fallthrough_enums;
     uint32_t fallthrough_enum_count;
     uint32_t fallthrough_capacity;
-    // The statement attributes' checks of a statement with a _Generic or __builtin_choose_expr in it (#147: nomerge's, and
-    // clang's statement noinline's and always_inline's), whose calls are its selections' selected arms' alone: recorded
-    // as the statement is read (check_input_statement_defer), and made once the selections are read
-    // (check_input_statement_deferred).
+    // The statement attributes' call checks (#147, #1844): recorded as the statement is read, and made once binding
+    // and selections distinguish actual calls from recovery expressions (check_input_statement_deferred).
     struct CheckInputDeferredStatement* deferred_statements;
     uint32_t deferred_statement_count;
     uint32_t deferred_statement_capacity;
+    // Rejected units alone: recovery calls and discarded argument/statement subtrees, by token. The reader's arena
+    // owns this map through the deferred call checks; accepted units leave it null.
+    uint8_t* statement_ignored_calls;
     // While an assumption's argument is evaluated (#147, check_input_assume_effects): the arm each selection's evaluation
     // takes, two words (its first token, and the one past its last) per token from selection_arm_base to selection_arm_end
     // (past the last), by the selection's `)`; 0, 0 for none.
@@ -2271,6 +2274,12 @@ struct CheckInputReader
     uint32_t* initializer_finish_next;
     TypeId* incomplete_array_types;
     uint32_t inference_end;
+    // The latest queued finish of a braced initializer that can complete an array, and the last definitely
+    // unbound name visited before such a finish, plus one. Source order lets each finish test its own slice.
+    uint32_t array_inference_end;
+    uint32_t array_inference_missing;
+    // Before the value of an initializer's statement expression, a rejected statement does not cut the array.
+    uint32_t array_inference_quiet_end;
     CheckSparseColumn string_ids;
     uint64_t* designator_indices;
     uint8_t* designator_valid;
@@ -3479,6 +3488,7 @@ static uint32_t check_input_operand_spelling(CheckInputReader* reader, uint32_t 
 
 // c_checker_driver.c's, which a call argument's parameter spelling shares (#1100).
 static uint32_t check_driver_parameter_source(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index);
+static uint32_t check_driver_parameter_source_until(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index, uint32_t limit);
 static uint32_t check_driver_parameter_place(const Parser* parser, const CheckInput* input, uint32_t declaration, uint32_t index);
 static uint32_t check_driver_parameter_spelling(const Parser* parser, const CheckInput* input, uint32_t token);
 
@@ -6098,7 +6108,7 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
         // The attributes before the name are the tag's; those after it aren't (check_input_tag_identity, #147).
         uint32_t cursor = token + 1;
         CheckInputAttributes* attributes = 0;
-        reader->tag_attributes = true;
+        reader->tag_attribute_kind = reader->parser->tokens.kinds[token] == PARSE_KIND_ENUM ? BUSTER_TYPE_KIND_ENUM : BUSTER_TYPE_KIND_STRUCT;
         bool valid = check_input_read_attributes(reader, &cursor, end, &attributes);
         // C23 lists between a struct's or a union's name and its body (#2268): clang's parser's "an attribute list cannot
         // appear here" at the first, after which it reads them on as the tag's own (CheckMisplacedCXX11Attribute), with the
@@ -6122,7 +6132,7 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
             reader->tag_name_list = false;
             memset(reader->ignored + list, 1, list_end - list);
         }
-        reader->tag_attributes = false;
+        reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
         // Before the identity, which completes an enum with a fixed underlying type and its alignment attribute.
         check_input_set_attributes_at(reader->output, token, valid ? attributes : 0);
         reader->tag_name_list_end = 0;
@@ -6133,10 +6143,10 @@ static TypeId check_input_tag(CheckInputReader* reader, uint32_t token, uint32_t
             const uint32_t before = reader->output->report_count;
             uint32_t list = reader->tag_name_list_first;
             CheckInputAttributes* listed = 0;
-            reader->tag_attributes = true;
+            reader->tag_attribute_kind = type_kind(reader->types, type);
             reader->tag_name_list = true;
             const bool read = check_input_read_attributes(reader, &list, reader->tag_name_list_end, &listed);
-            reader->tag_attributes = false;
+            reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
             reader->tag_name_list = false;
             reader->tag_name_list_end = 0;
             if (read && listed != 0)
@@ -8027,7 +8037,8 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             check_input_type_tag_type(reader, &parsed, attribute);
         }
         const bool expressions = attribute->parse_arguments || attribute->schema == CHECK_ATTRIBUTE_INTEGER ||
-                                 attribute->schema == CHECK_ATTRIBUTE_INTEGER_LIST || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS;
+                                 attribute->schema == CHECK_ATTRIBUTE_INTEGER_LIST || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS ||
+                                 attribute->schema == CHECK_ATTRIBUTE_EXPRESSION_LIST;
         if (expressions && attribute->kind != CHECK_ATTRIBUTE_ALIGNAS)
         {
             const uint32_t reported = reader->output->report_count;
@@ -8076,7 +8087,8 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
                                attribute->kind == CHECK_ATTRIBUTE_FORMAT_MATCHES ||
                                attribute->kind == CHECK_ATTRIBUTE_ALIGNAS ||
                                ((reader->statement_attributes || rejected_declaration) && attribute->kind == CHECK_ATTRIBUTE_ALIGNED);
-        const bool tag_type = reader->tag_attributes && (attribute->kind == CHECK_ATTRIBUTE_REGPARM || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE);
+        const bool tag_type = reader->tag_attribute_kind != BUSTER_TYPE_KIND_NONE &&
+                              (attribute->kind == CHECK_ATTRIBUTE_REGPARM || attribute->kind == CHECK_ATTRIBUTE_EXT_VECTOR_TYPE);
         attribute->ignored |= tag_type;
         if (attribute->deferred != NULL)
         {
@@ -10809,6 +10821,11 @@ static bool check_input_invalid_record_type(const TypeTable* types, TypeId type)
            (types->types.flags[type_index(element)] & BUSTER_TYPE_RECORD_INVALID) != 0;
 }
 
+// The high bit of member_seen denotes a field injected by an anonymous member. The low bits remain
+// the original direct-field stamp used for duplicate checks.
+#define BUSTER_CHECK_PROMOTED_MEMBER (UINT32_C(1) << 31)
+_Static_assert(BUSTER_PARSE_MAX_TOKENS < BUSTER_CHECK_PROMOTED_MEMBER, "record field stamp fits its column");
+
 typedef struct CheckTagFrame CheckTagFrame;
 struct CheckTagFrame
 {
@@ -10819,6 +10836,7 @@ struct CheckTagFrame
     uint32_t first;
     uint32_t last;
     uint32_t count;
+    uint32_t anonymous_before;
     unsigned __int128 enumerator;
     TypeId enumerator_type;
     // An enumerator of its list dropped as a redefinition (#1447, phase 2), and whether the next one's implicit value
@@ -10868,6 +10886,7 @@ struct CheckTagMember
     // GNU's noreturn among its declaration's attributes, which makes its function pointer type noreturn (#1844,
     // check_input_noreturn_member_add).
     bool noreturn;
+    uint32_t anonymous_previous;
 };
 
 // A marked member's record (#147): CheckInput.marked_members grows by doubling, in the output arena, and stays ascending,
@@ -11142,7 +11161,7 @@ static uint32_t check_input_noreturn_keyword(const CheckInputAttributes* attribu
 
 // Pushes the frame that reads the definition at `token`, its struct, union or enum keyword, which ends before `end`: the
 // tag's identity, unless a job of the constant evaluator made it already (check_constant_tag_finish), and then its body.
-static bool check_input_tag_frame(CheckInputReader* reader, CheckTagFrame* frames, uint32_t* depth, uint32_t capacity, uint32_t token, uint32_t end)
+static bool check_input_tag_frame(CheckInputReader* reader, CheckTagFrame* frames, uint32_t* depth, uint32_t capacity, uint32_t token, uint32_t end, uint32_t anonymous_before)
 {
     const Parser* parser = reader->parser;
     const uint32_t body = check_input_tag_body(parser, token, end);
@@ -11161,6 +11180,7 @@ static bool check_input_tag_frame(CheckInputReader* reader, CheckTagFrame* frame
             .close = close,
             .first = BUSTER_CHECK_NONE,
             .last = BUSTER_CHECK_NONE,
+            .anonymous_before = anonymous_before,
             .pack_log2 = reader->output->pack_log2 != 0 ? reader->output->pack_log2[body] : 0,
             .ms_struct = reader->output->ms_struct != NULL && reader->output->ms_struct[token] != 0,
             .attributes = check_input_attributes_at(reader->output, token),
@@ -11189,7 +11209,34 @@ struct CheckTagRun
     uint32_t depth;
     uint32_t member_count;
     uint32_t prototype_depth;
+    uint32_t anonymous_top;
 };
+
+// Each promoted field is added once, even when it is injected through several containing anonymous records.
+static uint32_t check_input_record_promote_names(CheckInputReader* reader, const CheckTagFrame* frame, CheckTagMember* members, uint32_t top)
+{
+    for (uint32_t member = frame->first; member != BUSTER_CHECK_NONE; member = members[member].next)
+    {
+        const uint32_t name = members[member].member.name;
+        if (name != 0 && (reader->member_seen[name] & BUSTER_CHECK_PROMOTED_MEMBER) == 0)
+        {
+            reader->member_seen[name] |= BUSTER_CHECK_PROMOTED_MEMBER;
+            members[member].anonymous_previous = top;
+            top = member;
+        }
+    }
+    return top;
+}
+
+static uint32_t check_input_record_restore_names(CheckInputReader* reader, const CheckTagMember* members, uint32_t top, uint32_t before)
+{
+    while (top != before)
+    {
+        reader->member_seen[members[top].member.name] &= ~BUSTER_CHECK_PROMOTED_MEMBER;
+        top = members[top].anonymous_previous;
+    }
+    return top;
+}
 
 static void check_input_invalid_initializer(CheckInputReader* reader, uint32_t token, uint32_t point);
 
@@ -11210,6 +11257,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
     valid &= frames != 0 && members != 0;
     uint32_t depth = 0;
     uint32_t member_count = 0;
+    uint32_t anonymous_top = BUSTER_CHECK_NONE;
     uint32_t failed_token = token;
     // A mismatched enum's declaration drops its body (#1447, check_input_tag_identity), whose tag ends past it: no frame
     // reads it, and its enumerators aren't declared.
@@ -11231,6 +11279,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             .close = close,
             .first = BUSTER_CHECK_NONE,
             .last = BUSTER_CHECK_NONE,
+            .anonymous_before = BUSTER_CHECK_NONE,
             .pack_log2 = reader->output->pack_log2 != 0 ? reader->output->pack_log2[open] : 0,
             .ms_struct = reader->output->ms_struct != NULL && reader->output->ms_struct[token] != 0,
             .attributes = check_input_attributes_at(reader->output, token),
@@ -11242,6 +11291,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
         reader->tag_run = suspended->previous;
         depth = suspended->depth;
         member_count = suspended->member_count;
+        anonymous_top = suspended->anonymous_top;
         valid = true;
     }
     bool yielded = false;
@@ -11254,9 +11304,9 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
         if (i == frame->close)
         {
             uint32_t after = i + 1;
-            reader->tag_attributes = true;
+            reader->tag_attribute_kind = kind;
             valid = check_input_read_attributes(reader, &after, end, &frame->attributes);
-            reader->tag_attributes = false;
+            reader->tag_attribute_kind = BUSTER_TYPE_KIND_NONE;
             // The tag's subjects as clang's attributes name them (#147).
             const uint32_t subjects = kind == BUSTER_TYPE_KIND_ENUM ? BUSTER_CHECK_SUBJECT_ENUM : kind == BUSTER_TYPE_KIND_UNION ? BUSTER_CHECK_SUBJECT_UNION : BUSTER_CHECK_SUBJECT_STRUCT;
             valid = valid && check_input_tag_names(reader, frame->attributes) &&
@@ -11442,6 +11492,19 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         (kind == BUSTER_TYPE_KIND_ENUM ? check_tag_enum_compatible(reader, frame, members) :
                                                          check_input_tag_compatible(reader, frame->token, frame->type, frame->attributes));
             }
+            const CheckTagFrame* parent = depth > 1 ? frame - 1 : NULL;
+            const uint8_t parent_kind = parent != NULL ? type_kind(reader->types, parent->type) : BUSTER_TYPE_KIND_NONE;
+            const uint32_t tag = reader->types->types.index[type_index(frame->type)];
+            const bool record = kind == BUSTER_TYPE_KIND_STRUCT || kind == BUSTER_TYPE_KIND_UNION;
+            const bool parent_record = parent_kind == BUSTER_TYPE_KIND_STRUCT || parent_kind == BUSTER_TYPE_KIND_UNION;
+            const bool injected = valid && record && parent_record && reader->types->tags.name[tag] == 0 &&
+                                  (reader->types->types.flags[type_index(frame->type)] & BUSTER_TYPE_RECORD_INVALID) == 0 &&
+                                  parent->member_base == 0 && after <= parent->close &&
+                                  check_input_specifiers_skip(parser, parent->cursor, frame->token + 1) == frame->token;
+            const uint32_t terminator = injected ? check_input_specifiers_skip(parser, after, parent->close) : after;
+            const bool anonymous = injected && (terminator == parent->close || parser->tokens.kinds[terminator] == PARSE_KIND_SEMI);
+            anonymous_top = anonymous ? check_input_record_promote_names(reader, frame, members, anonymous_top) :
+                            check_input_record_restore_names(reader, members, anonymous_top, frame->anonymous_before);
             reader->ignored[i] = true;
             check_input_memo_set(reader, reader->tag_ends, frame->token, after);
             depth -= 1;
@@ -11473,7 +11536,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             valid = check_input_enum_read(reader, frame, members, &member_count, &nested);
             if (valid && nested != BUSTER_CHECK_NONE)
             {
-                valid = check_input_tag_frame(reader, frames, &depth, capacity, nested, frame->close);
+                valid = check_input_tag_frame(reader, frames, &depth, capacity, nested, frame->close, anonymous_top);
             }
         }
         else
@@ -11484,7 +11547,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             const uint32_t nested = frame->member_base == 0 ? check_input_specifier_definition(reader, i, frame->close) : BUSTER_CHECK_NONE;
             if (nested != BUSTER_CHECK_NONE)
             {
-                valid = check_input_tag_frame(reader, frames, &depth, capacity, nested, frame->close);
+                valid = check_input_tag_frame(reader, frames, &depth, capacity, nested, frame->close, anonymous_top);
             }
             else
             {
@@ -11556,7 +11619,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         *job = (CheckTagRun){
                             .previous = reader->tag_run, .frames = frames, .members = members, .owner = owner,
                             .token = token, .opening = bound, .completion = completion, .capacity = capacity, .depth = depth,
-                            .member_count = member_count, .prototype_depth = prototype_depth,
+                            .member_count = member_count, .prototype_depth = prototype_depth, .anonymous_top = anonymous_top,
                         };
                         reader->tag_run = job;
                         run->retained_scratch = true;
@@ -11566,7 +11629,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                 }
                 else if (run != 0 && run->valid && run->definition != BUSTER_CHECK_NONE)
                 {
-                    valid = check_input_tag_frame(reader, frames, &depth, capacity, run->definition, run->definition_end);
+                    valid = check_input_tag_frame(reader, frames, &depth, capacity, run->definition, run->definition_end, anonymous_top);
                 }
                 else if (run != 0)
                 {
@@ -11839,7 +11902,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                         {
                             valid = valid && member_error == TYPE_ERROR_NONE;
                         }
-                        if (valid && identifier != 0 && reader->member_seen[identifier] == frame->token + 1)
+                        if (valid && identifier != 0 && (reader->member_seen[identifier] & ~BUSTER_CHECK_PROMOTED_MEMBER) == frame->token + 1)
                         {
                             check_input_report(reader, name, CHECK_INPUT_REDECLARATION);
                             valid = false;
@@ -11866,7 +11929,7 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
                             };
                             if (identifier != 0)
                             {
-                                reader->member_seen[identifier] = frame->token + 1;
+                                reader->member_seen[identifier] = (reader->member_seen[identifier] & BUSTER_CHECK_PROMOTED_MEMBER) | (frame->token + 1);
                                 reader->declared_types[name] = type;
                                 reader->output->declarations[name] = name;
                             }
@@ -11906,6 +11969,10 @@ static bool check_input_tag_definition(CheckInputReader* reader, uint32_t token,
             frames[level].member_run->valid = false;
             check_input_declarator_end(reader, frames[level].member_run, &cursor, &name, &parameters);
         }
+    }
+    if (!valid)
+    {
+        check_input_record_restore_names(reader, members, anonymous_top, BUSTER_CHECK_NONE);
     }
     reader->prototype_depth = valid ? reader->prototype_depth : prototype_depth;
     if (!valid && reader->output->report_count == 0)
@@ -15899,6 +15966,12 @@ static inline __attribute__((always_inline)) void check_input_resolve_name(Check
             else if (reader->specifier_query_depth != 0)
             {
                 check_input_report(reader, i, CHECK_INPUT_UNDECLARED);
+            }
+            else if (role == PARSE_ROLE_OPERAND && i < reader->array_inference_end && i >= reader->array_inference_quiet_end &&
+                     !reader->lane && reader->deferred == NULL &&
+                     !check_typo_initializer_may_correct(reader, i))
+            {
+                reader->array_inference_missing = i + 1;
             }
         }
     }
@@ -19975,7 +20048,7 @@ static bool check_input_run(CheckInput* input, const Parser* parser, Preprocesso
                 check_input_invalid_calls(&reader);
             }
             // With the missing names known, the attributes' errors of the statements clang's parser drops for them (#1844).
-            if (input->recovered_count != 0 && !input->resource)
+            if ((input->recovered_count != 0 || reader.warning_events.count != 0 || reader.deferred_statement_count != 0) && !input->resource)
             {
                 check_input_statement_dropped(&reader);
             }

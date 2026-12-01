@@ -78,7 +78,9 @@ fixits-unicode-names	fixits-unicode-names.c	-	-std=gnu23 -E -o /dev/null	named e
 fixits-unicode-offsets	fixits-unicode-offsets.c	-	-std=gnu23 -fsyntax-only	unevaluated strings retain named escape note ranges and repairs
 ranges-extra-warnings	ranges-extra-warnings.c	-	-fsyntax-only	unused operands, array bounds and returned local ranges
 # Generated spellings and macro expansion notes.
-scratch-pastes	scratch-pastes.c	-	-fsyntax-only	pasted tokens and their operand ranges through nested and forwarded expansions
+scratch-pastes	scratch-pastes.c	scratch-lines	-fsyntax-only	pasted tokens and their operand ranges through nested and forwarded expansions
+attribute-paste-notes	attribute-paste-notes.c	scratch-lines	-std=gnu23 -fsyntax-only	attribute recovery and scratch-space order after synthesized macro spellings
+attribute-paste-notes-plain	attribute-paste-notes.c	scratch-lines	-std=gnu17 -fsyntax-only -fno-caret-diagnostics	attribute recovery and exact scratch notes without carets
 scratch-pragma	scratch-pragma.c	-	-fsyntax-only	_Pragma spellings include their leading space and caret
 scratch-pragma-preprocessed	scratch-pragma.c	-	-E -o /dev/null	_Pragma excerpts under preprocessing alone
 scratch-pragma-no-numbers	scratch-pragma.c	-	-fsyntax-only -fno-diagnostics-show-line-numbers	_Pragma excerpts without gutters

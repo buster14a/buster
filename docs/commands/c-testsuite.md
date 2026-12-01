@@ -149,3 +149,101 @@ through `testfixture` (below).
     1,031,345 tests, passed by all three builds, every script with clang's
     state, errors and count; the per-PR subset took 47 s. SQLite's own `SQLITE_DEBUG` isn't
     in testfixture's flags, so #1360's slow `-c` doesn't apply.
+
+## The RAD Debugger's programs (#3880)
+
+`src/buster/compiler/raddebugger_test.c` builds the RAD Debugger's Linux
+programs by clang and by this compiler and compares what they do, as
+`test-sqlite` does SQLite's shell. `tools/ci/fetch-raddebugger.sh DIR` fetches
+[EpicGamesExt/raddebugger `5b0d5f6`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103),
+the commit [the tape path's RAD work](../tape-path.md#the-rad-debugger-3743)
+was checked against (its generated sources are checked in), as
+`fetch-sqlite.sh` fetches SQLite's: the 9700X's mirror cache and the hosted
+offline bundle alike. CI puts it in `build/raddebugger`.
+
+- `test-raddebugger --clang PATH --tree DIR [--builds tier0,tier1,tape]
+  [--directory DIR] [--keep]` compiles the five unity units, `metagen_main.c`,
+  `raddbg_server_main.c`, `radbin_main.c`, `lnk.c` and `raddbg_main.c`, each
+  to an object with `build.sh`'s debug options (`-O0 -g`, its definitions and
+  search directories, and for `raddbg` its icon and `pkg-config --cflags
+  freetype2`) but its `-W` options, which `-w` replaces in every build: the
+  tape path takes no other `-W` option, and no output depends on a warning.
+  Each build compiles its five units at once. clang links each program as
+  `build.sh` does: with BLAKE3's assembly, which clang assembles once for
+  every build, `-latomic`, `-lpthread -lm -lrt -ldl`, and for `raddbg`
+  `pkg-config --libs x11 xext xfixes xrandr gl egl freetype2`.
+- clang `-O0` builds the reference. `--builds` names the others: `tier0`
+  (`-c --no-direct`), `tier1` (`-c --no-direct --tier1`) and `tape` (`-c
+  --tape`), `tape` by default. The full pipeline compiles none of the units on
+  2026-12-01 (AVX-512 intrinsics: "vector machine operation unavailable"; 16-byte
+  atomics in `lnk.c`; a declaration in a statement expression in
+  `linux_demon.c`), which only the tape path does, so CI runs `tape` alone (the
+  owner's choice). Tier 0 and `--tier1` join once they compile the units.
+- The tape path's build must be that path's: each unit's object's `.comment`
+  must say "buster tape". A unit the path leaves is another path's, and its
+  line says why: `--tape's lnk.c: the tape path left it (FAILED: REASON; the
+  compile exited N)`, the reason `BUSTER_TEST_TAPE_BAILS` gives.
+- Each build then runs eight commands, every one in the same directory
+  (`DIR/run`, with `HOME` there too: `metagen` and `radlink` print the
+  directory they work in), on a copy of its inputs:
+  - `metagen` over a copy of the tree's sources without their generated files,
+    from its `build` directory, where `build.sh` runs it (it finds the sources
+    from its own path, so each build's `metagen` is copied there, and removed
+    after the run): its 50 generated files;
+  - `radbin --rdi` of clang's `radbin`, `raddbg_server` and `raddbg` (DWARF
+    to RAD's debug information), and `radbin --breakpad` of `raddbg_server`;
+  - `raddbg --bin --rdi` of `raddbg_server`, the debugger's own copy of the
+    converters (no window, no display);
+  - `radlink /BREPRO` of a Windows program of seven objects, and `radbin
+    --rdi` of clang's run's PDB.
+- Each build's run must exit as clang's build's run did and leave the same
+  output and files, byte for byte (`diff -r`). clang's run must have exited 0
+  and written the run's own outputs, so that two failures can't agree. A
+  compile and a link have 600 s, a run 120 s. `DIR` is a new directory under
+  `--directory` (`$TMPDIR`, or `/tmp`), kept on a failure or with `--keep`.
+- **`radlink` is not reproducible run to run** under load, whoever built it:
+  its threads print their "File ... written" lines in the order they finish,
+  and its PDB numbers two modules' streams in that order too. The merge queue's
+  ASan row found the PDB's (#3885's first candidate); a 4-CPU container with
+  four busy loops changed the lines' order in about half of 20 links, with
+  `/RAD_WORKERS:1` too. So its lines are compared sorted, and its PDB as
+  clang's build's `radbin --rdi` of it, made in the run's directory after each
+  build's link (`diff -r` skips the PDB itself). Its PE and RDI are still
+  compared byte for byte. Planted faults: a changed line, a changed PE, a
+  truncated PDB and PDB bytes that the conversion reads all fail the run; PDB
+  bytes it doesn't read (the free-page map, some pages past its streams'
+  records) don't.
+- **The Windows program** is original to the harness (`rad_test_windows`):
+  five files of a record type, a table of strings and 48 functions each, an
+  entry that calls them, and `memset` and `_fltused` for what clang's code asks
+  of a C runtime the link doesn't have. clang compiles them for
+  `x86_64-pc-windows-msvc`, `-O0` with CodeView, at test time; nothing of it
+  runs. The [manual check's](../tape-path.md#the-rad-debugger-3743) program
+  was a Python script's of the same shape.
+- **System packages:** `raddbg` needs X11's, Xext's, Xfixes', Xrandr's, GL's,
+  EGL's and FreeType's development packages and `pkg-config`, the list
+  `build.sh` names. Hosted, they are in `hosted-offline.sh`'s list, and
+  `tools/ci/raddebugger-packages.sh` requires each at its pinned Ubuntu 26.04
+  version (`pkg-config` 2.5.1-4, `libfreetype-dev`
+  2.14.2+dfsg-1ubuntu0.2, `libx11-dev` 2:1.8.13-1ubuntu0.1, `libxext-dev`
+  2:1.3.4-1build3, `libxfixes-dev` 1:6.0.0-2build2, `libxrandr-dev`
+  2:1.5.4-1build1, `libgl-dev` and `libegl-dev` 1.7.0-3): another version
+  fails the row, to be pinned again. Elsewhere it prints what it found, and a
+  host without them skips the heading. The 9700X: Arch's `libx11 libxext
+  libxfixes libxrandr libglvnd freetype2`, which the owner installs.
+- **Every row:** `correctness.tests`' "Test the RAD Debugger's programs by the
+  tape path against clang's". It first runs the command on a stand-in tree
+  whose `lnk.c` the tape path leaves (a case range, which clang and the path's
+  fallback compile): it must fail at the tape path's build, on that unit's own
+  line, with clang's build built and no run started. Then the real tree: five
+  units the path's, eight runs clang's. In a 4-CPU cloud container (Xeon with
+  AVX-512) both take 12.3 s: clang's compiles 7 s of it, `raddbg_main.c` alone
+  at `-O0 -g`; the tape path's 0.25 s; the runs 2 s a build.
+  [The record](https://github.com/buster14a/buster-performance/tree/853e1edf849e72bf8b8d1dd241aaeccfff500259/docs/measurements/raddebugger-ci-3880-2026-12-01)
+  has the runs, the stand-in's and the planted faults' logs, and `radlink`'s race.
+
+```sh
+bash tools/ci/fetch-raddebugger.sh build/raddebugger
+bash tools/ci/raddebugger-packages.sh
+./build/compiler test-raddebugger --clang clang --tree build/raddebugger --directory build
+```

@@ -73,7 +73,9 @@ direct path writes no debug information).
 
 The RAD Debugger's Linux build compiles each unity unit from its `build/` directory with `build.sh`'s
 options (with `-g` or without). The design records which Buster revisions compiled them and how the resulting
-programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743)
+programs were checked. [RAD Debugger results](../tape-path.md#the-rad-debugger-3743) Every correctness row builds
+them with `-g -w` and compares the programs' runs with clang's build's (`test-raddebugger`,
+[its guide](c-testsuite.md#the-rad-debuggers-programs-3880)).
 
 ```sh
 F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf"
@@ -118,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 77 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 97 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -236,6 +238,27 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   build calls: of a `float`, a `double` and a `long double`, of a NaN made
   at run time, an infinity and plain values, as a condition, as a value,
   negated, in `&&`, `||` and `?:`, and under a value waiting in a register.
+  One is what `-w` turns off, with one vector type under two typedefs. The
+  programs are compiled with `-w`, as the RAD Debugger's units are, and
+  this one has the three warnings [the checks let pass there](#strictness-3820):
+  a statement's value without an effect, a comma's left operand without one
+  and an object compared with itself, each in a function, in a `for` and in
+  a statement expression. Beside them a `const v2*` is passed where the
+  parameter is a `const v2u*`, the same vector aligned otherwise (`__m128i`
+  and `__m128i_u`, which `_mm_loadu_si128` takes), directly and through
+  pointers to functions. Each check's gate taken out in turn, the path
+  refuses the program.
+  One is static tables whose entries are one token each, which the
+  generator reads without its expression engine
+  ([what that is for](../tape-path.md#static-tables-entries-3743)): integer
+  constants, numbers with a suffix or past an `int`, and enumerators, into
+  bit-fields of units of 1, 2 and 4 bytes at their widths' edges (a packed
+  record's too), into integers, a `double`, a `float` and a pointer; rows in
+  braces, a row written flat, designators, and a last entry without a comma.
+  One row is of entries that are not one token (an operator after the
+  first, parentheses, an array's name), which the engine still reads; its
+  `0` for a pointer comes after a negated entry, whose shape it must not
+  take.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -272,7 +295,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 87 units the path must leave (a syntax error, an
+- **Refusals.** 168 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -321,8 +344,23 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
   `vector_size` on a member, an asm statement it doesn't recognize, a packed
-  bit-field across more than four bytes, a compound literal in a static
-  object's initializer, and a `for` inside a statement expression.
+  bit-field across more than eight bytes (or whose unit would pass its record's
+  end), a compound literal in a static
+  object's initializer, and a `for` inside a statement expression. Three
+  are warnings that `-w` turns off, compiled without it, as no other
+  refusal is: a statement's value without an effect, a comma's left operand
+  without one and an object compared with itself. Each must leave, and the
+  same unit must compile when `-w` is given. Two are pointers to vectors of
+  other elements and of another size, which is clang's error and stays one
+  under `-w`. Five are a table's entries of one token that a bit-field
+  doesn't hold: an `int` constant, a suffixed one and an enumerator past an
+  unsigned field's width, a constant that takes a signed field's sign bit,
+  and a one in a signed field of one bit. Each unit also has the largest
+  value its field does hold, which must not be what leaves it. Two are what
+  the entry's shortcuts must not hide: an unsigned constant past a field's
+  width after a negated entry (the shape of the entry before would pass it
+  as one unary `-` made), and `0 && &x` in a `_Bool`'s field, a constant
+  the field's width holds that an address's truth made.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
@@ -361,7 +399,9 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   no member has; a type only a cast names, and not one a cast in `sizeof`'s
   operand names; `__uint128_t`; a declaration's later declarators after an
   initializer's or a bit-field's width's type name; a `typeof` of an
-  expression). That last program's text has the unit's typedefs, records and
+  expression; an enum that only a static table's entries name, which is
+  written as an enumerator named in code makes its enum written). That last
+  program's text has the unit's typedefs, records and
   enums too, a line each and a child under its parent. Each text was checked
   against gdb's reading of the same object linked into a program (break in
   the probe, `up`, `info args`, `info locals`, `bt`, `ptype`). To freeze one
@@ -460,7 +500,7 @@ step 0 holds the path where it stands while it gets there:
 C=build/corpus    # tools/ci/fetch-corpus.sh's
 H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
    -isystem $C/headers/usr/lib/clang/23/include -isystem $C/headers/usr/local/include -isystem $C/headers/usr/include)
-./build/compiler test-tape --differential --tape-ceiling 183 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
+./build/compiler test-tape --differential --tape-ceiling 159 --tape-floor 485 --list verdicts.txt tests -- "${H[@]}"
 ```
 
 - **The differential** (`c_paths_differential.c`, which `test-direct --differential` runs too) compiles every C file
@@ -471,7 +511,7 @@ H=(--predefines $C/provenance/gnu17-pinned-predefines.txt --target=x86_64-linux-
   `--tape-floor` the fewest it must write with the full pipeline's silent output; `--list` writes each file's verdict
   (`differs`, `writes` or `leaves`), so that two runs' lists say which units a change took or lost.
   The correctness inventory's row ("Compare the tape path with the full pipeline on tests/'s and c-testsuite's C
-  files") holds `tests/` at 183 and 485 (163 differ after step 1's checks so far, the strictness below: the ceiling
+  files") holds `tests/` at 159 and 485 (139 differ after step 1's checks so far, the strictness below: the ceiling
   has 20 of room for fixtures other changes add) and c-testsuite's programs at 3 and 198. A change of the path may lower
   the ceiling and raise the floor (the run prints the values it could take), never the reverse: a unit the path writes must print what the
   full pipeline prints, and one it can't tell yet leaves to the paths behind it. A change that makes the path leave
@@ -536,9 +576,105 @@ is one test where the code is hot, without a branch inside, and a cold function 
   `-Wformat-security`'s without data arguments. Positional arguments and scanf's sets leave the unit: wider.
   The same call bit carries a `nonnull` attribute's parameters (every declaration's, merged; without indices, the
   pointers): a null pointer constant passed there is `-Wnonnull`'s. The functions are kept open-addressed by symbol.
+- **Loop hints** (`#pragma clang loop`): the front reads each hint's argument (a state word its category takes, or a
+  positive integer literal for a count: a name there is a constant the full pipeline doesn't read) and gives the
+  hints to the generator as a `TAPE_PRAGMA_LOOP` token, which joins one pragma's with the next's
+  (`tape_loop_hints_combine`: a category's state or count twice, or a count with unroll's state or with disable, is
+  clang's error) and wants a for, a while or a do after them.
 - **Operands that aren't evaluated**: an assignment, `++` or `--` in sizeof's, `__alignof__`'s or a `_Generic`'s
   controlling operand, a statement expression's included (`-Wunevaluated-expression`; a declaration's initializer
   isn't one), and `_Alignof` of an expression (`-Wgnu-alignof-expression`; `__alignof__`'s is quiet).
+- **Logical operators' constants** (`-Wconstant-logical-operand`): a right operand of `&&` or `||` that is a constant
+  other than 0 or 1, its left one an integer that isn't `_Bool`, checked where the right operand already is a
+  constant (`tape_cc_logical_constant_check`, cold) and in types' constants. An operator a macro's body wrote is
+  clang's quiet one: the front gives such an `&&` or `||` the data 1, as it does a parenthesis. An operand with an
+  effect (an assignment's value) isn't folded. Wider: an operator in a macro's argument, an enumerator beside it.
+- **`_Generic`'s associations**, read once ahead of the controlling expression's choice
+  (`tape_cc_generic_association`): a qualified type or an array's, which no value has after its lvalue conversion
+  (`-Wunreachable-code-generic-assoc`); a function's, an incomplete one, one compatible with an earlier association's
+  and a second `default` (errors). A qualifier is the type's own where the type name or a parenthesis ends after it,
+  or where the name has no `*`.
+- **Statements and declarations clang refuses or ignores**: a fallthrough attribute outside a switch or whose next
+  statement (past a block's end) isn't a case's label; a named bit-field of no width; an asm label on an automatic
+  variable (ignored, with a warning); an asm label that spells clang's name of a function's static object
+  (`f.n`, in either order: the asm labels with a '.' and the statics are kept, and the full pipeline refuses the
+  pair); a tag new in a parameter list (`-Wvisibility`: the declarators count the lists they have open).
+- **`#if`'s conversions**: a negative signed operand the usual conversions make unsigned where it is evaluated
+  (the front's `front_reduce`, behind the rare unsigned operand; a shift's operands and the logical operators'
+  aren't converted).
+- **Unselected `_Generic` associations** (`cc->detached`): the run-time diagnostics (a shift's count, a division by
+  zero) speak there even under a constant condition that skips them, as clang's queue does for code its CFG doesn't
+  hold (`tape_cc_diagnosed`), but not in sizeof's operand or a constant expression.
+- **Specifiers and declarators**: `_Noreturn`, `__int128` or `_Thread_local` twice, a signedness on `void`, `_Bool`
+  or a floating type; an object-like macro's body right after its name (`-Wc99-extensions`, the front's #define);
+  a `#pragma pack(push)` open at the unit's end (`-Wpragma-pack`); a `void` parameter beside others; `...` without a
+  comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
+  a non-variadic function's parameters.
+- **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
+  or a `_Bool`), and a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`).
+- **Redeclarations a block takes part in** (`tape_cc_block_redeclaration`, cold): a function or an extern object
+  declared in a block is listed, and its declarations after that, at file scope too, are compared with the symbol's
+  type (clang's conflicting types; an unprototyped function takes any function of its result). A file-scope
+  redeclaration of a symbol no block declared isn't compared, since that would cost every definition after its
+  prototype. An object declared thread-local by one declaration and not by another is an error.
+- **Builtins and attributes**: va_arg of a pointer that isn't a va_list's, `__builtin_assume` of a value that isn't
+  scalar, `__builtin_prefetch`'s access or locality that isn't a constant in range, and a `warn_unused_result` typedef
+  (the full pipeline makes the calls of its functions must-use ones; the path's call marks don't carry that).
+- **Names and records declared again**: an enumerator whose name a file-scope declaration already has, or with a
+  mode; a file-scope typedef named again with another handle that isn't the same type (`tape_cc_typedef_again`:
+  arrays' sizes and functions' prototypes count, a builtin typedef's type too); a struct that ends with a flexible
+  array member (its record is marked FLEXIBLE) before another member (`-Wgnu-variable-sized-type-not-at-end`).
+- **Diagnostics and declarations' attributes**: a `#pragma clang diagnostic` that turns a warning on (or makes one an
+  error): the front takes `ignored`, `push` and `pop` alone, since clang has many warnings off that the path doesn't
+  look for. A deprecated or unavailable function's call (`BUSTER_TAPE_CALL_DEPRECATED`, beside the format mark's
+  test), a deprecated enumerator where it is declared (wider: clang speaks where it is used), and `_Alignas` on a
+  typedef or a function (the declarations' existing attribute tests), and `_Alignas` asking less than a file-scope
+  object's type's alignment (beside the weak attribute's test).
+- **Objects and builtins**: `*` of a null pointer constant where clang's run-time diagnostics speak
+  (`-Wnull-dereference`: the dereference's own case for a constant, from the unary operator alone, not `->`), an
+  atomic builtin that changes a const object, and a builtin function's name cast to void instead of called.
+- **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
+  made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
+  `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.
+- **Type names in types' constants**: `sizeof` and `_Alignof` there read a function pointer's type name (parameters
+  of plain specifiers with stars and qualifiers, `...`, `()` and `(void)`; `void` beside other parameters leaves, as the
+  full pipeline refuses it) and arrays of literal bounds, or a pointer to them (`tape_cc_simple_function_pointer`,
+  `tape_cc_simple_arrays`, both cold). A zero bound, more than eight bounds or sixteen parameters leave.
+- **C99 inline definitions** (`inline` without static or extern, its name declared nowhere else at file scope without
+  `inline`): the body is compiled and checked under a local symbol of the function's name that nothing calls, and the
+  name stays undefined, its references another unit's definition, as clang's are (`tape_cc_inline_definition`, cold).
+  The name's symbol is marked until the unit's end. Leaving: a name declared before its inline definition, a later
+  file-scope declaration that makes the definition external, a modifiable static object in the body
+  (`-Wstatic-local-in-inline`; a pointer's own const isn't told from its target's), a weak one (clang emits it) and a
+  unit with an alias. GNU's rules (`-fgnu89-inline`, gnu89) keep a unit off the path before it starts.
+- **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
+  cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
+  suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.
+- **Dangling else** (`-Wdangling-else`): an else taken by an if whose parent control, without braces between them, is an
+  if, a while or a for (one test of the parent's kind where an else attaches) marks the if it belongs to
+  (`tape_cc_dangling_else`, cold); that if closing without an else of its own leaves the unit. musl's `fork.c` is
+  one; musl's units now read no difference.
+- **Floating comparisons**: a float compared for equality with a double constant a float can't hold exactly
+  (`-Wliteral-range`, in the floating operators' own path; a float made a double by a cast isn't seen).
+- **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the
+  declarator marks such a definition's parameters, and their bindings get `BUSTER_TAPE_LOCAL_ARRAY_PARAM` only where
+  one has it), and of a pointer object as a memory function's length beside the same object as its pointer
+  (`-Wsizeof-pointer-memaccess`: `tape_cc_sizeof_pointer`, cold, finds the call's frame and its arguments, which
+  wait unevaluated on the value stack; wider where the sizeof is only part of the length).
+
+**Under `-w`** the full pipeline prints no warning, so a check of a warning alone must not leave the unit there. Three
+checks ask (`tape_cc_bail_warning`, which reads `CDirectRequest.quiet`): a statement's value without an effect, a
+comma's left operand without one, and an object compared with itself. The RAD Debugger's units have hundreds of each,
+and the paths behind this one can't compile those units. Every other check leaves the unit with `-w` as without it.
+That is right for an error and wider for a warning. A check moves to the same gate once its reason holds no error: a
+pointer's conversion holds `-Wpointer-sign` beside `-Wincompatible-pointer-types`, which is an error by default and
+which `-w` keeps. The differential above compiles without `-w` and says nothing of this; `test-tape`'s program and
+its three refusals without `-w` do.
+
+**Vectors**: a `vector_size` type is a handle of its typedef's, so two typedefs of one vector are two handles. The
+checks that compare types take vectors of the same elements and size for one type, as clang does: `__m128i` and
+`__m128i_u` differ in alignment alone, and every `_mm_loadu_si128((const __m128i*)p)` converts between pointers to
+them.
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,

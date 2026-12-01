@@ -104,7 +104,8 @@ Its exact byte digest is the campaign ID. The saved environment binds the
 host fingerprint, native qualification mode, corpus and executable paths.
 Every executed case verifies the pinned input bytes before and after the
 command. Every block also verifies source contents and the directory/file/
-symlink inventory of the source directories and external test checkouts.
+symlink inventory of the source directories and external c-testsuite, SQLite
+and RAD Debugger checkouts.
 An extra file that a wildcard benchmark could read therefore invalidates
 reuse even if all previously listed files remain unchanged.
 
@@ -122,10 +123,16 @@ allows a clean preparation attempt. A missing marker after any accepted
 block is treated as damage and cannot discard that evidence to start over.
 
 Preparation currently uses the existing native build barrier once. The
-prepared bundle work in #2035 can replace that producer while retaining this
-consumer contract: exact source/configuration identities, verified executable
-bytes, qualified native mode and the complete case inventory. This change
-does not claim to move preparation off the hardware runner.
+optional `measurement_bundle=qualify` path from #2035 prepares a hosted bundle
+before requesting the hardware runner, then compares it against the campaign's
+saved source and native binaries inside `benchmark-prepare`. A resumed
+preparation still captures the current bundle attempt; its reference build
+duration is unknown because that attempt performs no build. The capture stays
+in the job's artifact directory, and the hosted `zen5-bundle-report` consumes
+the preparation job's independent digest. Production measurements continue
+to use the sealed native binaries. A future qualified producer can retain
+this consumer contract: exact source/configuration identities, verified
+executable bytes, qualified native mode and the complete case inventory.
 
 ## Paired units and cancellation
 

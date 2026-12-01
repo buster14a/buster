@@ -156,6 +156,10 @@ nothing, since the queue tested it before it landed.
 
   all completed and successful. `qualification.c` reads the step's outcome
   (`COVERAGE_RESULT`); no other event runs the step.
+  The collector checks the complete declared job count across every API page
+  before emitting facts. Truncated or malformed pages and inconsistent totals
+  are incomplete evidence, retried within the existing bound before failing;
+  successful row verdicts cannot compensate for an omitted auxiliary job.
 - **Record and credit.** The coverage record has purpose `queue`, and its
   `pr_head` is the merge's second parent. The nightly's evidence glue, run
   listing and harvest accept the candidate's runs of the same commit. Once
@@ -468,17 +472,23 @@ there at a time, so everything takes one lock:
     passed, each built as the job builds it.
   - The file's count is this job's build's (`BUSTER_HOST_ARCH=znver5`) on this
     host. A toolchain's upgrade moves it, and states it the same way.
-- On a checker pull request, plain hosted vector shard 2 builds the first
-  parent of the tested merge while shard 1 builds the merge revision. Shard 2
-  compiles the same frozen `sqlite3.c` with both compilers and compares the
-  objects (#1572).
+- On checker pull requests and applicable merge-queue candidates, plain hosted
+  vector shard 2 builds the first parent of the tested merge while shard 1
+  builds the merge revision. Shard 2 compiles the same frozen `sqlite3.c` with
+  both compilers and compares the objects (#1572, #2029). The dedicated
+  `sqlite_compare` output selects checker changes and the comparison's own
+  workflow, selector, tool and fixture inputs. The native row does not repeat
+  it. A hotfix's queue candidate runs the same comparison even when its PR
+  qualification was bypassed.
   A change classified as diagnostic-only by `sqlite_stable` requires
   byte-identical objects. For other checker changes, a byte difference
   produces a GitHub warning with both file sizes. Growth or shrinkage
   greater than 10% of the base object's bytes fails the shard. This allows
   localized lowering changes such as #1376 while flagging large changes
   across the amalgamation. Run `bash tests/ci/compare-sqlite-objects.sh`
-  to check the size boundaries and the diagnostic-only rule.
+  to check the size boundaries and the diagnostic-only rule. The selector's
+  `--self-test` also verifies PR/candidate routing and rejects mutations that
+  disconnect the caller, comparison or tested-parent selection.
 - The 9700X placement benchmark ("Compare check-expressions with the pull
   request's base over placements", #1050) uses the same object check.
   Each compiler is linked at four within-page placements of
@@ -535,11 +545,11 @@ there at a time, so everything takes one lock:
   locally with `cc -std=c17 -O2 -Wall -Wextra -Werror -o /tmp/changes
   tools/ci/changes.c && /tmp/changes --self-test` after changing a gate, a
   benchmark's step, the tables, the rows or the shards. Its oracle policy pins the 9700X
-  job's `needs` (`[changes, evidence, test, fuzz]`), its `if:` (the `evidence`
-  job's success and admission, hosted rows skipped only by evidenced reuse on a
+  preparation job's `needs` (`[changes, evidence, test, fuzz, prepare-zen5]`),
+  its `if:` (the `evidence` job's success and admission, hosted rows skipped only by evidenced reuse on a
   dispatch, fuzzing only in the plain scope), the native correctness step's
-  skip on pull requests alone and the oracle cache's modes, with
-  counterexamples for each.
+  skip on pull requests and verified resumed preparations, and the oracle
+  cache's modes, with counterexamples for each.
 - `~/buster-fast-bench/README-9700x.md` on the host describes the setup and how
   to undo it.
 
@@ -1077,3 +1087,26 @@ The [disabled integration-canary study](../performance/integration-canary.md)
 calibration trials. Its result is informational only; it requests no hardware
 and changes no required check or nightly obligation. Native detection and
 capacity evidence remain outstanding.
+
+## Hosted measurement bundle qualification
+
+`zen5-bundle.yml` prepares explicit Zen 5 products and verifies their relocation
+on hosted runners without executing target code. `9700x.yml`'s optional
+`measurement_bundle=qualify` dispatch waits for that preparation before
+requesting the measurement runner, then captures compatibility under the
+existing lock and compares it in a hosted job. Ordinary requests, merge
+qualification, nightly inventories and production measurements retain their
+current path. Missing/corrupt/mismatched bundles and incomplete captures fail;
+there is no fallback build that silently passes qualification.
+
+The capture runs inside `benchmark-prepare`, against the campaign's saved
+source and host-built binaries. Resuming that preparation still captures the
+current bundle attempt; its original preparation duration is reported as
+unknown when no build runs. The capture artifact stays in the preparation
+job's temporary directory, and `zen5-bundle-report` consumes that job's digest.
+
+The product keeps both source revisions, placements, runtime resources and
+their content identities. Target baking is deferred to a qualified CPU and
+reported separately. Cross-host equivalence and actual lock savings remain a
+reviewed rollout gate. See [the complete bundle contract](../ci-builds.md#immutable-hosted-zen-5-bundles-2035)
+for the artifact layout, verification, capabilities and qualification fixtures.

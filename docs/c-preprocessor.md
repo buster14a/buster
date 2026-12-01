@@ -2133,8 +2133,10 @@ guide](commands/preprocessor.md#caret-display-2376)), with the highlighted
 ranges a diagnostic's producer gives it, mapped through the expansion history
 as clang maps them. Primary and attached-note fix-its own their replacement
 text through collection and publication, and contribute removal ranges and
-insertion lines. Generated spellings have scratch-space excerpts; a paste
-retains its replacement-list endpoints for the macro note's range. A computed
+insertion lines. Generated spellings have scratch-space excerpts. Pasted and
+destringized tokens carry virtual line numbers in the order of generated
+spellings, with the oracle's buffer boundaries. A paste retains its
+replacement-list endpoints for the macro note's range. A computed
 angled header records its generated spelling only on a diagnostic path.
 Named Unicode escape corrections keep their suggestion text through the same
 ownership path, including character-offset notes in unevaluated strings.

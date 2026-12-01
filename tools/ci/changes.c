@@ -20,6 +20,7 @@
 //   whether the steps gated on it (`needs.changes.outputs.NAME != 'false'`) run, from the sources they measure or a
 //   change to such a step;
 // - measure: the plain benchmarks to run, `,NAME,NAME,` by `changes_benchmarks`' names, or `all`;
+// - sqlite_compare, sqlite_stable: the hosted SQLite object signal and its diagnostic-only byte-identity rule;
 // - auxiliary: a merge-queue candidate's auxiliary workflows, `,NAME,NAME,` by `changes_auxiliary`' names, or `,`.
 //
 // A push sets code alone and measure to all. A push given its first-parent change (the nightly mode's, docs/ci.md) is
@@ -27,8 +28,9 @@
 // own hosted rows, including documentation-only changes (#1271; plain alone in the nightly mode, #2057), and
 // a push of several commits can bring code that its head's own change doesn't show. A merge-queue candidate
 // (`merge_group`, #1430) runs the full integration contract whatever it changes, documentation alone included: code,
-// measure all and the performance readers' qualification, which its hosted rows' shard 1 runs; the other outputs gate
-// the 9700X job's steps, which a candidate never runs. Its auxiliary output names the workflows whose own pull request
+// measure all and the performance readers' qualification, which its hosted rows' shard 1 runs. It also selects the
+// hosted SQLite comparison from its own change; the hardware-only outputs stay false, since a candidate never runs
+// the 9700X job. Its auxiliary output names the workflows whose own pull request
 // paths its change touches (build.yml's, selfhost.yml's...), which it calls (changes_auxiliary_decide); every other
 // event's is `,`, since those workflows run on their own triggers. `changes_decide` is the
 // decision; `changes_self_test` checks it on fixtures and checks the tables against the workflow and the sources at
@@ -294,6 +296,7 @@ typedef enum ChangesFixed
     CHANGES_BRANCH_SIZING,
     CHANGES_PERFORMANCE,
     CHANGES_PREPROCESSOR_CLANG,
+    CHANGES_SQLITE_COMPARE,
     CHANGES_SQLITE_STABLE,
     CHANGES_FIXED_COUNT,
 } ChangesFixed;
@@ -304,6 +307,7 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
     [CHANGES_BRANCH_SIZING] = "branch_sizing",
     [CHANGES_PERFORMANCE] = "performance",
     [CHANGES_PREPROCESSOR_CLANG] = "preprocessor_clang",
+    [CHANGES_SQLITE_COMPARE] = "sqlite_compare",
     [CHANGES_SQLITE_STABLE] = "sqlite_stable",
 };
 
@@ -324,6 +328,8 @@ struct ChangesModule
 // measure under src/buster/compiler/, as ERE alternatives of the file's name without `.c`. Tests (*_test.c) don't
 // change what the samples measure, and don't count: c_check[a-z0-9_]* matches every checker test, so that a pull
 // request that only added fixtures paid the checker's 3 minutes of samples.
+// The hosted SQLite signal uses this same source set, without opening the checker benchmark gate in the queue.
+static const char changes_checker_sources[] = "c_check[a-z0-9_]*";
 static const ChangesModule changes_modules[] = {
     {
         .name = "zen5",
@@ -355,7 +361,7 @@ static const ChangesModule changes_modules[] = {
     },
     {
         .name = "checker",
-        .sources = "c_check[a-z0-9_]*",
+        .sources = changes_checker_sources,
     },
     // #336's binding handoff, the default's samples (direct, alone and after scalar work, by itself and through the
     // pipeline): the reader's retained answers (c_check_binding.c), the events' producers in the reader
@@ -1283,14 +1289,69 @@ static void changes_set_gate(ChangesResult* result, Text gate)
     }
 }
 
+static TextList changes_measured_files(const TextList* files)
+{
+    TextList measured = { 0 };
+    for (uint32_t i = 0; i < files->count; i += 1)
+    {
+        Text file = files->items[i];
+        bool test = file.length >= strlen("_test.c") && memcmp(file.data + file.length - strlen("_test.c"), "_test.c", strlen("_test.c")) == 0;
+        if (!test)
+        {
+            list_append(&measured, file);
+        }
+    }
+    return measured;
+}
+
+// The hosted comparison survives the merge-group profile's hardware-gate suppression. Its own selector, workflows
+// and object-check fixtures select it too, so a change to this routing must exercise the actual comparison in CI.
+static void changes_sqlite_select(const TextList* files, const TextList* measured, ChangesResult* result)
+{
+    result->fixed[CHANGES_SQLITE_COMPARE] = changes_files_match("src/buster/compiler/", changes_checker_sources, "\\.c", measured);
+    static const char* const signal_files[] = {
+        BUSTER_CHANGES_WORKFLOW,
+        BUSTER_CHANGES_ROW_WORKFLOW,
+        "tools/ci/changes.c",
+        "tools/ci/compare-sqlite-objects.sh",
+        "tests/ci/compare-sqlite-objects.sh",
+    };
+    for (uint32_t i = 0; i < sizeof(signal_files) / sizeof(signal_files[0]); i += 1)
+    {
+        result->fixed[CHANGES_SQLITE_COMPARE] |= list_contains(files, text_c(signal_files[i]));
+    }
+    regex_t documentation = changes_regex("", "docs/.*|.*\\.md", "");
+    bool warning_only = true;
+    bool warning_source = false;
+    for (uint32_t i = 0; i < files->count; i += 1)
+    {
+        Text file = files->items[i];
+        bool document = regexec(&documentation, file.data, 0, NULL, 0) == 0 && !text_starts_with(file, "docs/performance/");
+        bool test = text_starts_with(file, "src/buster/compiler/") && file.length >= strlen("_test.c") && memcmp(file.data + file.length - strlen("_test.c"), "_test.c", strlen("_test.c")) == 0;
+        bool warning = text_equal_c(file, "src/buster/compiler/c_check_common_warnings.c") ||
+                       text_equal_c(file, "src/buster/compiler/c_check_literal_warning.c");
+        warning_source = warning_source || warning;
+        warning_only = warning_only && (warning || document || test);
+    }
+    // Other checker sources may legitimately change output, including lowering outside the benchmark selectors.
+    result->fixed[CHANGES_SQLITE_STABLE] = warning_source && warning_only;
+    regfree(&documentation);
+}
+
 static ChangesResult changes_decide(const ChangesInput* input)
 {
     ChangesResult result = { 0 };
+    TextList measured = { 0 };
+    if (!input->push || input->targeted)
+    {
+        measured = changes_measured_files(&input->files);
+        changes_sqlite_select(&input->files, &measured, &result);
+    }
     if (input->merge_group)
     {
         // The queue's candidate is the only per-merge correctness run (#1430): every hosted row whatever it changes,
-        // and the performance readers' qualification, which the rows' shard 1 runs. The other gates select the 9700X
-        // job's steps, which a candidate never runs (its evidence skips the hardware).
+        // and the performance readers' qualification, which the rows' shard 1 runs. The hosted SQLite outputs above
+        // retain the candidate's own comparison; all hardware gates stay false (its evidence skips the 9700X).
         result.code = true;
         result.all = true;
         result.fixed[CHANGES_PERFORMANCE] = true;
@@ -1307,21 +1368,6 @@ static ChangesResult changes_decide(const ChangesInput* input)
         // docs/performance is an input of the performance readers' qualification (its manifest schema), which runs
         // in `test`: it counts as code.
         regex_t documentation = changes_regex("", "docs/.*|.*\\.md", "");
-        bool warning_only = true;
-        bool warning_source = false;
-        for (uint32_t i = 0; i < files->count; i += 1)
-        {
-            Text file = files->items[i];
-            bool document = regexec(&documentation, file.data, 0, NULL, 0) == 0 && !text_starts_with(file, "docs/performance/");
-            bool test = text_starts_with(file, "src/buster/compiler/") && file.length >= strlen("_test.c") && memcmp(file.data + file.length - strlen("_test.c"), "_test.c", strlen("_test.c")) == 0;
-            bool warning = text_equal_c(file, "src/buster/compiler/c_check_common_warnings.c") ||
-                           text_equal_c(file, "src/buster/compiler/c_check_literal_warning.c");
-            warning_source = warning_source || warning;
-            warning_only = warning_only && (warning || document || test);
-        }
-        // These diagnostic-only sources are expected to leave successful object output unchanged. Other checker
-        // sources may legitimately change it, including lowering paths outside the benchmark selectors' tables.
-        result.fixed[CHANGES_SQLITE_STABLE] = warning_source && warning_only;
         for (uint32_t i = 0; i < files->count && !result.code; i += 1)
         {
             bool document = regexec(&documentation, files->items[i].data, 0, NULL, 0) == 0;
@@ -1338,16 +1384,6 @@ static ChangesResult changes_decide(const ChangesInput* input)
                                             list_contains(files, text_c(BUSTER_CHANGES_ROW_WORKFLOW));
         // benchmark-preprocessor's `clang -E` (--clang): clang's times, which only its harness changes.
         result.fixed[CHANGES_PREPROCESSOR_CLANG] = changes_files_match("src/buster/compiler/", "c_preprocessor_benchmark", "\\.c", files);
-        TextList measured = { 0 };
-        for (uint32_t i = 0; i < files->count; i += 1)
-        {
-            Text file = files->items[i];
-            bool test = file.length >= strlen("_test.c") && memcmp(file.data + file.length - strlen("_test.c"), "_test.c", strlen("_test.c")) == 0;
-            if (!test)
-            {
-                list_append(&measured, file);
-            }
-        }
         for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
         {
             result.modules[i] = changes_files_match("src/buster/compiler/", changes_modules[i].sources, "\\.c", &measured);
@@ -1418,6 +1454,11 @@ static ChangesResult changes_decide(const ChangesInput* input)
         }
         // A targeted push tests regardless: its tree, not its head's change alone, is what main has now.
         result.code = result.code || input->push;
+        for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
+        {
+            // Preserve PR selection from changed checker-gated workflow steps as well as the shared source set.
+            result.fixed[CHANGES_SQLITE_COMPARE] |= strcmp(changes_modules[i].name, "checker") == 0 && result.modules[i];
+        }
     }
     return result;
 }
@@ -1506,6 +1547,7 @@ static void changes_print(FILE* output, const ChangesResult* result)
     fprintf(output, "Changes the foreign inputs' benchmark: %s\n", changes_bool(result->fixed[CHANGES_FOREIGN]));
     fprintf(output, "Changes the branch-sizing implementation or its qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_BRANCH_SIZING]));
     fprintf(output, "Changes the performance readers, their harnesses' pin or their qualification's steps: %s\n", changes_bool(result->fixed[CHANGES_PERFORMANCE]));
+    fprintf(output, "Runs the hosted SQLite object comparison: %s (byte-identical: %s)\n", changes_bool(result->fixed[CHANGES_SQLITE_COMPARE]), changes_bool(result->fixed[CHANGES_SQLITE_STABLE]));
     fprintf(output, "Changes the preprocessor benchmark's clang -E or its step: %s\n", changes_bool(result->fixed[CHANGES_PREPROCESSOR_CLANG]));
     for (uint32_t i = 0; i < BUSTER_CHANGES_MODULE_COUNT; i += 1)
     {
@@ -1933,24 +1975,24 @@ static const ChangesFixture changes_fixtures[] = {
     {
         .name = "diagnostic-only checker changes expect identical sqlite objects",
         .files = "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_warning_driver_test.c docs/c-checker.md",
-        .outputs_true = "checker sqlite_stable",
+        .outputs_true = "checker sqlite_compare sqlite_stable",
     },
     {
         .name = "mixed warning and atomic lowering changes don't require identical objects",
         .files = "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_program_atomic.c",
-        .outputs_true = "checker",
+        .outputs_true = "checker sqlite_compare",
         .outputs_false = "sqlite_stable",
     },
     {
         .name = "a checker semantic change does not require identical objects",
         .files = "src/buster/compiler/c_check_constant.c",
-        .outputs_true = "checker",
+        .outputs_true = "checker sqlite_compare",
         .outputs_false = "sqlite_stable",
     },
     {
         .name = "warning tests alone don't assert object identity",
         .files = "src/buster/compiler/c_check_warning_driver_test.c",
-        .outputs_false = "sqlite_stable",
+        .outputs_false = "sqlite_compare sqlite_stable",
     },
     {
         .name = "the reader produces the binding events: the default handoff's samples, not the modes' comparison",
@@ -2388,6 +2430,8 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
         changes_expect(test, full.code && full.all && changes_output(&full, "performance"), "a merge-queue candidate runs the full contract", text_c(candidate_files[i]));
         changes_expect(test, strcmp(changes_measure(&full), "all") == 0, "a merge-queue candidate's measure is all", text_c(candidate_files[i]));
         full.fixed[CHANGES_PERFORMANCE] = false;
+        full.fixed[CHANGES_SQLITE_COMPARE] = false;
+        full.fixed[CHANGES_SQLITE_STABLE] = false;
         changes_expect(test, !changes_any_gate(&full), "a merge-queue candidate opens no 9700X gate", text_c(candidate_files[i]));
     }
 
@@ -2448,6 +2492,59 @@ static void changes_test_events(ChangesTest* test, Text workflow, const char* ro
     ChangesSteps steps = changes_split_steps(workflow);
     changes_expect(test, result.changed_steps.count == steps.count, "a new workflow changes every step", (Text){ 0 });
     changes_expect(test, result.code && changes_output(&result, "checker_bindings") && changes_output(&result, "performance"), "a new workflow runs its gated steps", (Text){ 0 });
+}
+
+static void changes_test_sqlite_selection(ChangesTest* test, Text workflow, const char* root)
+{
+    static const struct
+    {
+        const char* files;
+        bool compare;
+        bool stable;
+    } cases[] = {
+        { "", false, false },
+        { "README.md docs/ci.md", false, false },
+        { "src/buster/compiler/c_types.c", false, false },
+        { "src/buster/compiler/c_checker_driver_test.c", false, false },
+        { "src/buster/compiler/c_check_constant.c", true, false },
+        { "src/buster/compiler/c_checker.c", true, false },
+        { "src/buster/compiler/c_check_common_warnings.c", true, true },
+        { "src/buster/compiler/c_check_literal_warning.c", true, true },
+        { "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_warning_driver_test.c docs/c-checker.md", true, true },
+        { "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_check_program_atomic.c", true, false },
+        { "src/buster/compiler/c_check_common_warnings.c src/buster/compiler/c_types.c", true, false },
+        { "src/buster/compiler/c_check_common_warnings.c docs/performance/readers.md", true, false },
+        { BUSTER_CHANGES_WORKFLOW, true, false },
+        { BUSTER_CHANGES_ROW_WORKFLOW, true, false },
+        { "tools/ci/changes.c", true, false },
+        { "tools/ci/compare-sqlite-objects.sh", true, false },
+        { "tests/ci/compare-sqlite-objects.sh", true, false },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        for (uint32_t candidate = 0; candidate < 2; candidate += 1)
+        {
+            ChangesInput input = {
+                .merge_group = candidate != 0,
+                .files = changes_words(cases[i].files),
+                // The queue's actual profile has no base-workflow input; it must still classify its own sources.
+                .base_workflow = candidate ? (Text){ 0 } : workflow,
+                .head_workflow = workflow,
+                .root = root,
+            };
+            ChangesResult result = changes_decide(&input);
+            changes_expect(test, result.fixed[CHANGES_SQLITE_COMPARE] == cases[i].compare, "PR and queue select the hosted SQLite signal", text_c(cases[i].files));
+            changes_expect(test, result.fixed[CHANGES_SQLITE_STABLE] == cases[i].stable, "PR and queue preserve the diagnostic-only SQLite rule", text_c(cases[i].files));
+            if (candidate)
+            {
+                changes_expect(test, result.code && result.all && result.fixed[CHANGES_PERFORMANCE], "SQLite selection keeps the full candidate contract", text_c(cases[i].files));
+                result.fixed[CHANGES_PERFORMANCE] = false;
+                result.fixed[CHANGES_SQLITE_COMPARE] = false;
+                result.fixed[CHANGES_SQLITE_STABLE] = false;
+                changes_expect(test, !changes_any_gate(&result), "SQLite selection opens no candidate hardware gate", text_c(cases[i].files));
+            }
+        }
+    }
 }
 
 // The workflow and the tables must agree, and each step gated on an output must run on the pull request that changes it
@@ -3062,8 +3159,8 @@ static bool changes_oracle_policy(Text workflow, Text row)
         hosted_variants |= job == 1 && text_equal_c(line, BUSTER_CHANGES_HOST_ARCHES);
         hosted_vector |= job == 1 && text_equal_c(line, BUSTER_CHANGES_VECTOR_ROWS);
         hosted_calls |= job == 1 && text_equal_c(line, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES);
-        native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz]");
-        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
+        native_needs |= job == 2 && text_equal_c(line, "    needs: [changes, evidence, test, fuzz, prepare-zen5]");
+        native_success |= job == 2 && text_equal_c(line, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (inputs.measurement_bundle != 'qualify' || needs.prepare-zen5.result == 'success') && ((needs.test.result == 'success' && (needs.fuzz.result == 'success' || ((github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.scope == 'plain')) && needs.fuzz.result == 'skipped'))) || (github.event_name == 'workflow_dispatch' && needs.evidence.outputs.hosted == 'reused' && needs.test.result == 'skipped' && needs.fuzz.result == 'skipped')) }}");
         native_modes |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}");
         native_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         const bool comment = line.length > 8 && memcmp(line.data, "        #", 9) == 0;
@@ -3141,9 +3238,9 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
         { "(github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[]'", "true && '[]'" },
         { "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none\"" },
         { "\"sanitizer\":\"none address thread memory\"", "\"sanitizer\":\"none address memory\"" },
-        { "    needs: [changes, evidence, test, fuzz]", "    needs: changes" },
-        { "    needs: [changes, evidence, test, fuzz]", "    needs: [changes, evidence, test]" },
-        { "    needs: [changes, evidence, test, fuzz]", "    needs: [changes, test, fuzz]" },
+        { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: changes" },
+        { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: [changes, evidence, test]" },
+        { "    needs: [changes, evidence, test, fuzz, prepare-zen5]", "    needs: [changes, test, fuzz]" },
         // The evidence job must succeed and admit; hosted rows are skipped only by its evidenced reuse, on a dispatch.
         { " && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit'", " && needs.evidence.outputs.hardware == 'admit'" },
         { "needs.evidence.outputs.hardware == 'admit' &&", "needs.evidence.outputs.hardware != 'skip' &&" },
@@ -3263,6 +3360,35 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(coverage, "          pattern: campaign-*\n") != NULL;
     valid = valid && strstr(coverage, "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
     valid = valid && strstr(text_terminated(workflow), "          RECORD_HARDWARE_PROTOCOL: campaign\n") != NULL;
+    // Qualification compares the persisted campaign's binaries even when preparation is reused. Its artifacts
+    // stay in this job's temporary directory, outside the scratch directory campaign-step gives the command.
+    const ChangesSteps preparation_steps = changes_split_steps(prepare);
+    const ChangesStep* install = changes_find_step(&preparation_steps, text_c("Verify-the-bundle-before-executing-any-of-its-programs"));
+    const ChangesStep* capture = changes_find_step(&preparation_steps, text_c("Capture-hosted-and-host-built-compiler-behavior-under-the-existing-lock"));
+    const ChangesStep* upload = changes_find_step(&preparation_steps, text_c("Preserve-complete-or-interrupted-bundle-qualification-evidence"));
+    const ChangesStep* cleanup = changes_find_step(&preparation_steps, text_c("Remove-this-job-s-installed-measurement-bundle"));
+    const ChangesStep* raddebugger = changes_find_step(&preparation_steps, text_c("Fetch-the-RAD-Debugger-s-sources-at-their-pinned-commit"));
+    const char* install_body = install != NULL ? text_terminated(install->body) : "";
+    const char* capture_body = capture != NULL ? text_terminated(capture->body) : "";
+    const char* upload_body = upload != NULL ? text_terminated(upload->body) : "";
+    const char* cleanup_body = cleanup != NULL ? text_terminated(cleanup->body) : "";
+    const char* raddebugger_body = raddebugger != NULL ? text_terminated(raddebugger->body) : "";
+    const char* bundle_report = text_terminated(changes_campaign_job(workflow, "zen5-bundle-report"));
+    valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
+    valid = valid && strstr(install_body, "        run: bash tools/ci/zen5-bundle.sh install \"$RUNNER_TEMP/zen5-download\" \"$DIGEST\" \"$IDENTITY_DIGEST\" \"$RUNNER_TEMP/zen5-installed\"\n") != NULL;
+    valid = valid && strstr(install_body, "tools/ci/campaign-step.sh") == NULL;
+    valid = valid && strstr(capture_body, "        if: inputs.measurement_bundle == 'qualify'\n") != NULL;
+    valid = valid && strstr(capture_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+    valid = valid && strstr(capture_body, "          BUNDLE: ${{ steps.zen5_install.outputs.installed }}\n") != NULL;
+    valid = valid && strstr(capture_body, "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n") != NULL;
+    valid = valid && strstr(capture_body, "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n") != NULL;
+    valid = valid && strstr(upload_body, "          path: ${{ runner.temp }}/zen5-qualification-record/\n") != NULL;
+    valid = valid && strstr(cleanup_body, "        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}\n") != NULL;
+    valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
+    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false'\n") != NULL;
+    valid = valid && strstr(raddebugger_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+    valid = valid && strstr(bundle_report, "    needs: [benchmark-prepare, prepare-zen5]\n") != NULL;
+    valid = valid && strstr(bundle_report, "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n") != NULL;
     TextList early = { 0 };
     changes_step_commands(prepare, &early);
     valid = valid && early.count == 0;
@@ -3345,6 +3471,18 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "          pattern: campaign-*\n", "          pattern: campaign-*-${{ github.run_attempt }}\n" },
         { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
+        { "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n", "" },
+        { "        run: bash tools/ci/zen5-bundle.sh install", "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-bundle.sh install" },
+        { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-qualify.sh capture", "        shell: bash\n        run: bash tools/ci/zen5-qualify.sh capture" },
+        { "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n", "          CAPTURE: ${{ runner.temp }}/campaign-capture\n" },
+        { "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n", "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
+        { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
+        { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
+        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/fetch-raddebugger.sh", "        shell: bash\n        run: bash tools/ci/fetch-raddebugger.sh" },
+        { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
+        { "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n", "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}\n" },
     };
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
     {
@@ -3962,6 +4100,115 @@ static uint32_t changes_count(const char* text, const char* needle)
     return count;
 }
 
+// The SQLite signal is correctness evidence for the tested merge, including hotfix queue entries without PR
+// qualification. Pin its complete route: the hosted outputs, the vector caller, both parents, and both object
+// compiles on plain item n2. Neither a missing comparison nor a comparison of the base with itself may qualify it.
+static bool changes_sqlite_policy(Text workflow, Text row)
+{
+    static const struct
+    {
+        uint32_t job;
+        const char* line;
+    } caller[] = {
+        { 1, "      sqlite_compare: ${{ steps.files.outputs.sqlite_compare }}" },
+        { 1, "      sqlite_stable: ${{ steps.files.outputs.sqlite_stable }}" },
+        { 2, "      compare-sqlite: ${{ matrix.host_arch == 'vector' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare != 'false' }}" },
+        { 2, "      sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}" },
+    };
+    bool seen[sizeof(caller) / sizeof(caller[0])] = { false };
+    uint32_t job = 0;
+    size_t offset = 0;
+    Text line;
+    while (text_next_line(workflow, &offset, &line))
+    {
+        if (line.length > 2 && line.data[0] == ' ' && line.data[1] == ' ' && line.data[2] != ' ' && line.data[2] != '#')
+        {
+            job = text_equal_c(line, "  changes:") ? 1 : text_equal_c(line, "  test:") ? 2 : 0;
+        }
+        for (uint32_t i = 0; i < sizeof(caller) / sizeof(caller[0]); i += 1)
+        {
+            seen[i] |= job == caller[i].job && text_equal_c(line, caller[i].line);
+        }
+    }
+    bool valid = true;
+    for (uint32_t i = 0; i < sizeof(caller) / sizeof(caller[0]); i += 1)
+    {
+        valid = valid && seen[i];
+    }
+    static const char* const names[] = {
+        "      - name: Check out triggering commit",
+        "      - name: Build the tested merge's base for the SQLite object comparison",
+        "      - name: Compare the tested merge's frozen sqlite3.c object against its base",
+    };
+    const ChangesSteps steps = changes_split_steps(row);
+    const char* bodies[sizeof(names) / sizeof(names[0])];
+    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        const ChangesStep* step = changes_find_step(&steps, changes_step_name(text_c(names[i])));
+        bodies[i] = step != NULL ? text_terminated(step->body) : "";
+        valid = valid && changes_count(bodies[i], names[i]) == 1 && strstr(bodies[i], "\n        continue-on-error:") == NULL;
+    }
+    static const struct
+    {
+        uint32_t step;
+        const char* text;
+    } required[] = {
+        { 0, "\n        if: env.BUSTER_SHARD != ''\n" },
+        { 0, "\n          ref: ${{ github.sha }}\n" },
+        { 0, "\n          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}\n" },
+        { 1, "\n        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'\n        run: |\n" },
+        { 1, "\n          if ! base=\"$(git rev-parse --verify 'HEAD^1^{commit}')\" ||\n             ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then\n" },
+        { 1, "\n            printf '%s\\n' '::error::The SQLite comparison needs both parents of the checked-out merge.'\n            exit 1\n          fi\n" },
+        { 1, "\n          git worktree add --detach \"$RUNNER_TEMP/sqlite-base\" \"$base\"\n          cd \"$RUNNER_TEMP/sqlite-base\"\n          ./build.sh --config Release --jobs \"$(nproc)\"\n" },
+        { 2, "\n        if: inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'\n        env:\n          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}\n        run: |\n" },
+        { 2, "\n          sqlite=\"$BUSTER_CORPUS/sqlite\"\n          options=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE \"-I$sqlite\" \"$sqlite/sqlite3.c\")\n" },
+        { 2, "\n          \"$RUNNER_TEMP/sqlite-base/build/compiler\" \"${options[@]}\" -o \"$RUNNER_TEMP/base-sqlite.o\"\n          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"\n          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n" },
+    };
+    for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
+    {
+        valid = valid && strstr(bodies[required[i].step], required[i].text) != NULL;
+    }
+    return valid;
+}
+
+static void changes_test_sqlite_policy(ChangesTest* test, Text workflow, Text row)
+{
+    changes_expect(test, changes_sqlite_policy(workflow, row), "SQLite policy: each selected PR and queue merge compares its own objects once", (Text){ 0 });
+    static const struct
+    {
+        bool row;
+        const char* section;
+        const char* before;
+        const char* after;
+        const char* name;
+    } mutants[] = {
+        { false, "\n  changes:\n", "      sqlite_compare: ${{ steps.files.outputs.sqlite_compare }}\n", "", "missing comparison output" },
+        { false, "\n  test:\n", "matrix.host_arch == 'vector' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare != 'false'", "false", "no hosted comparison" },
+        { false, "\n  test:\n", "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare", "github.event_name == 'pull_request' && needs.changes.outputs.sqlite_compare", "queue candidates omitted" },
+        { false, "\n  test:\n", "matrix.host_arch == 'vector' && (github.event_name", "(github.event_name", "comparison duplicated on the native row" },
+        { false, "\n  test:\n", "needs.changes.outputs.sqlite_compare != 'false'", "needs.changes.outputs.checker != 'false'", "queue's suppressed hardware gate reused" },
+        { false, "\n  test:\n", "      sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}", "      sqlite-stable: false", "diagnostic-only identity rule discarded" },
+        { true, "      - name: Check out triggering commit\n", "          fetch-depth: ${{ ((inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2') || (inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n4' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))) && 2 || 1 }}", "          fetch-depth: 1", "merge parents unavailable" },
+        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'", "false", "base build skipped" },
+        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "'HEAD^1^{commit}'", "'origin/main^{commit}'", "moving base used" },
+        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "             ! git rev-parse --verify 'HEAD^2^{commit}' >/dev/null; then", "             false; then", "non-merge accepted" },
+        { true, "      - name: Build the tested merge's base for the SQLite object comparison\n", "          ./build.sh --config Release --jobs \"$(nproc)\"\n", "", "base compiler never built" },
+        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "inputs.compare-sqlite && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_ITEM == 'n2'", "inputs.compare-sqlite && env.BUSTER_VECTOR_ITEM == 'n2'", "non-vector consumer admitted" },
+        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "env.BUSTER_VECTOR_ITEM == 'n2'", "env.BUSTER_VECTOR_ITEM == 'n1'", "comparison moved away from its base build" },
+        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "        env:\n", "        continue-on-error: true\n        env:\n", "failed comparison ignored" },
+        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "          SQLITE_EXPECT_STABLE: ${{ inputs.sqlite-stable }}", "          SQLITE_EXPECT_STABLE: false", "consumer discards identity policy" },
+        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "          \"$BUSTER_COMPILER\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"", "          \"$RUNNER_TEMP/sqlite-base/build/compiler\" \"${options[@]}\" -o \"$RUNNER_TEMP/pr-sqlite.o\"", "base compared with itself" },
+        { true, "      - name: Compare the tested merge's frozen sqlite3.c object against its base\n", "          bash tools/ci/compare-sqlite-objects.sh \"$RUNNER_TEMP/base-sqlite.o\" \"$RUNNER_TEMP/pr-sqlite.o\" \"$SQLITE_EXPECT_STABLE\"\n", "          true\n", "objects never compared" },
+    };
+    for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
+    {
+        bool found = false;
+        const Text changed = changes_mutant(mutants[i].row ? row : workflow, mutants[i].section, mutants[i].before, mutants[i].after, &found);
+        const bool valid = changes_sqlite_policy(mutants[i].row ? workflow : changed, mutants[i].row ? changed : row);
+        changes_expect(test, found && !valid, "SQLite policy rejects lost or mismatched integration evidence", text_c(mutants[i].name));
+    }
+}
+
 // A drawn workflow's draws (tools/ci/vector-draw.sh; docs/ci.md, "The vector row"): the hosted correctness rows'
 // (hosted-correctness.yml) and the AVX-512 jobs' (drawn.yml, #2924) alike. Its candidates fetch the draw's script and
 // probe from this commit first, then probe (`vector-draw.sh probe`), publish the verdict, take only what their draw's
@@ -4309,6 +4556,7 @@ static int changes_self_test(const char* root)
     {
         changes_test_fixtures(&test, workflow, root);
         changes_test_events(&test, workflow, root);
+        changes_test_sqlite_selection(&test, workflow, root);
         changes_test_auxiliary(&test, workflow, root);
         changes_test_workflow(&test, workflow, root);
         changes_test_mutation(&test, workflow, root);
@@ -4318,6 +4566,7 @@ static int changes_self_test(const char* root)
         changes_test_main_policy(&test, workflow);
         changes_test_row_policy(&test, row);
         changes_test_shard_policy(&test, workflow, row);
+        changes_test_sqlite_policy(&test, workflow, row);
     }
     Text probe;
     Text script;
