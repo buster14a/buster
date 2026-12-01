@@ -1657,6 +1657,16 @@ static inline bool front_ident_rest_same(const uint8_t* q, uint32_t length, cons
     return length <= BUSTER_FRONT_IDENT_INLINE && _mm512_mask_cmpneq_epi8_mask(rest, _mm512_maskz_loadu_epi8(rest, q + 16), _mm512_maskz_loadu_epi8(rest, slot_text + 16)) == 0;
 }
 
+// How many names before its lookup a name's hash is made and its pair of slots fetched (front_lex_core).
+#define BUSTER_FRONT_NAMES_AHEAD 8u
+
+// The hash of the lexer's `k`th name, as tape_intern_slot makes it.
+static inline uint32_t front_name_hash(const uint8_t* text, const uint32_t* names, uint32_t k)
+{
+    const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
+    return tape_ident_hash(tape_ident_fold(tape_ident_first32(text + names[k * 2u], length)), length);
+}
+
 // The slot of the name at `q`, by the whole table's rules (a new name, one of more than BUSTER_FRONT_IDENT_INLINE
 // bytes, one in the second slot of its pair behind a name of the same first 16 bytes and length, which the lexer's
 // probe passes): NULL when the tables are full or the name is too long.
@@ -2389,14 +2399,30 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         const TapeSlot* slots = idents->slots;
         const uint8_t* const name_bytes = idents->bytes;
         uint32_t slot_mask = idents->mask;
+        // Each name's hash is made BUSTER_FRONT_NAMES_AHEAD names before its lookup, and its pair of slots fetched
+        // then: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's), and a
+        // lookup's line, at a hashed place, waited on the third-level cache (#3743). A hash is kept whole: the table may
+        // grow in the loop, and the lookup masks it with the mask it has then.
+        uint32_t ahead[BUSTER_FRONT_NAMES_AHEAD];
+        const uint32_t primed = name_tokens < BUSTER_FRONT_NAMES_AHEAD ? name_tokens : BUSTER_FRONT_NAMES_AHEAD;
+        for (uint32_t k = 0; k < primed; k += 1)
+        {
+            ahead[k] = front_name_hash(text, names, k);
+            _mm_prefetch((const char*)(slots + (ahead[k] & slot_mask & ~1u)), _MM_HINT_T0);
+        }
         for (uint32_t k = 0; k < name_tokens; k += 1)
         {
             const uint8_t* const q = text + names[k * 2u];
             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
             const uint32_t index = word_tokens[k];
-            const __m256i first32 = tape_ident_first32(q, length);
-            const __m128i key = _mm256_castsi256_si128(first32);
-            const uint32_t hash = tape_ident_hash(tape_ident_fold(first32), length);
+            const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
+            const uint32_t hash = ahead[k % BUSTER_FRONT_NAMES_AHEAD];
+            if (k + BUSTER_FRONT_NAMES_AHEAD < name_tokens)
+            {
+                const uint32_t later = front_name_hash(text, names, k + BUSTER_FRONT_NAMES_AHEAD);
+                ahead[k % BUSTER_FRONT_NAMES_AHEAD] = later;
+                _mm_prefetch((const char*)(slots + (later & slot_mask & ~1u)), _MM_HINT_T0);
+            }
             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);

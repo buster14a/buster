@@ -638,6 +638,16 @@ insertions one at a time would make, with the pair's first slot or its second ta
 mispredictions fall by 21 K to 42 K and their user cycles by 0.2% to 0.7% over eight placements, the five by 0.3%
 ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lines-3743-2026-12-01)).
 
+**Names' slots fetched ahead.** In a unit of headers the table is 2 to 4 MB, past the second-level cache, and a
+lookup's pair of slots is at a hashed place: the load of its first slot's length was 7% of the lexer's samples in
+`metagen_main.c`. The lexer's loop over a call's names now makes each name's hash eight names before its lookup and
+fetches its pair then (`_mm_prefetch`); the hash is kept whole and masked at the lookup, since the table may grow in
+the loop. Over eight placements the five units take 1.0% fewer user cycles (each of them 0.8% to 1.3%) and
+`sqlite3.c` 0.9% fewer, for 4.8 M to 33 M more instructions: 7.0 M more of `sqlite3.c`'s 163.4 M (+4.3%), each name's
+hash made apart from its lookup with the prefetch's address. A block of sixteen hashes, then sixteen lookups, took
+nothing off: the two loops' ends mispredicted, 20 K to 100 K a unit. With the growth by blocks the five take 1.3%
+fewer user cycles.
+
 ### Static rows' entries written in runs (#3743)
 
 Zydis, a quarter of `raddbg_main.c`, is mostly tables: rows of a struct of bit-fields, `{ ZYDIS_MNEMONIC_V4FMADDPS
