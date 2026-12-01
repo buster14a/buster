@@ -1464,9 +1464,13 @@ to a branch that doesn't exist yet, never forced over one that does.
 
 **The report** gives each status's count; this cycle's selected, completed,
 failed and deferred runs and hosted preparations; reuse; the oldest carried-over
-state; the remaining states; and evidence links. It warns when the week's
-arrivals exceed the completions observed per cycle, or when the oldest pending
-state is over three days old.
+state; the remaining states; and evidence links. `Carried over` names the
+retryable work. `Outstanding code coverage` also counts blocked and failed
+states and names the oldest code state still lacking a completed targeted or
+full measurement. An exhausted measurement links its latest admitted run and
+the failed/interrupted attempt count. Stopping retries does not satisfy its
+coverage obligation. The capacity alert includes these terminal gaps, even
+when no work remains retryable.
 
 **Full snapshot measurement** separately reports the latest admitted `snapshot`
 attempt for the report's cycle: its exact target SHA, whether it is the pin or
@@ -1484,11 +1488,44 @@ deferred full hosted/sanitizer/fuzz run. It uses the existing ledger and does
 not detect missing past cycles or change admission, retry or recovery policy.
 The independent calendar observer below supplies that historical observation.
 
-**Capacity.** In late October main gained 31 to 82 first-parent commits a day.
-Nightly runs are bounded at 25 minutes, but PR jobs took 4 to 5 minutes. A
-three-hour window holds about 25 to 30 such runs, so the backlog drains only
-where pushes measure most states during the day. The report's alert
-shows when they don't.
+**Capacity.** The report compares incoming code states with distinct states
+first covered by nightly measurements over the latest seven **closed Madrid
+calendar cycles**, or the shorter history since the worker's epoch. A cycle
+closes at 08:00; neither a currently open cycle nor tomorrow's pin enters the
+rate. Dates with no admissions or no surviving pin remain in the denominator
+with zero observed completions. A missing record is not a successful run.
+The report names both inclusive dates, the arrival and completion numerators,
+and the calendar denominator. Before the first eligible cycle closes, the rate
+is unavailable.
+
+Arrival demand uses each enumerated first-parent code state's commit timestamp
+in the half-open interval from 08:00 before the first cycle to 08:00 of the last.
+It includes enumerated states after the current pin: they still add future
+work. The report names the captured main head; it cannot infer arrivals beyond
+that state list. The duration follows Madrid's civil clock through DST, while
+the divisor remains the number of calendar cycles. Documentation-only states
+add no demand.
+
+The completion numerator concerns the pinned obligations. For each code SHA,
+its earliest completed targeted/full ledger row decides when coverage was
+first gained, ordered by completion timestamp rather than run creation, run ID
+or ledger order. It contributes once only if that first row is an admitted
+nightly backlog/snapshot request for a date in the closed interval. Repeated
+snapshots, repeated successful measurements and previously covered states add no throughput;
+earlier manual or other qualifying coverage also prevents counting a later
+nightly repeat. PR evidence, plain-only coverage, documentation and states
+outside the pin add no nightly completion. The request names the cycle; the
+ledger completion timestamp may be later than hardware execution because
+report publication follows it. A future timestamp is not observed yet, and an
+unknown first-completion timestamp is reported separately without adding
+capacity. This accounting changes no admission, retry or coverage policy.
+
+The report warns when arrivals exceed observed capacity or when the oldest
+unmeasured code state, including blocked/failed states, is over three days old.
+These are observed rates and gaps, not a forecast that old failing source can
+complete unchanged. Production verification and historical replay decisions
+remain tracked in [#1439](https://github.com/buster14a/buster/issues/1439) and
+[#2029](https://github.com/buster14a/buster/issues/2029).
 
 **Rollout.** The switch is `vars.BUSTER_NIGHTLY`. Until it is `on`, scheduled
 coordinator runs are dry runs: they harvest, plan and report, and pushes measure

@@ -128,7 +128,15 @@ case "$endpoint" in
         fi ;;
     repos/buster14a/buster/actions/runs/700)
         if [[ "$CASE" == rerun || "$CASE" == inherited ]]; then cat "$FIXTURES/run-2.json"; else cat "$FIXTURES/run-1.json"; fi ;;
-    repos/buster14a/buster/actions/runs/700/attempts/1) cat "$FIXTURES/run-1.json" ;;
+    repos/buster14a/buster/actions/runs/700/attempts/1)
+        case "$CASE" in
+            created-skew) jq '.created_at="2026-11-26T01:15:01Z"' "$FIXTURES/run-1.json" ;;
+            wrong-run) jq '.id=701' "$FIXTURES/run-1.json" ;;
+            wrong-attempt-metadata) jq '.run_attempt=2' "$FIXTURES/run-1.json" ;;
+            wrong-target) jq '.head_sha="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" | .head_branch=("nightly/"+.head_sha) | .display_title |= sub("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")' "$FIXTURES/run-1.json" ;;
+            invalid-created) jq '.created_at="not-a-date"' "$FIXTURES/run-1.json" ;;
+            *) cat "$FIXTURES/run-1.json" ;;
+        esac ;;
     repos/buster14a/buster/actions/runs/700/attempts/2) cat "$FIXTURES/run-2.json" ;;
     repos/buster14a/buster/actions/runs/700/attempts/1/jobs*)
         if [[ "$CASE" == wrong-attempt ]]; then jq '.jobs[0].run_attempt=2' "$FIXTURES/jobs-1.json"; else cat "$FIXTURES/jobs-1.json"; fi ;;
@@ -171,6 +179,17 @@ expect "$work/complete/observations.tsv" $'^attempt\t700\t1\t[0-9]+\t1001\t[0-9]
 expect "$fixtures/calls.log" '/attempts/1/jobs' 'collection asks for the exact attempt jobs'
 [[ -s "$work/complete/records/700-1.tsv" ]] || fail 'raw coverage record not retained'
 expect "$work/complete/raw/ledger-coordinators.json" 'failure' 'fixture used a failed coordinator'
+run_case created-skew 0
+expect "$work/created-skew/report.md" 'complete-at-pin' 'attempt creation skew does not erase full native evidence'
+expect "$work/created-skew/raw/run-700-1.json" '2026-11-26T01:15:01Z' 'original attempt creation retained unchanged'
+cmp "$work/complete/attempts/700-1.tsv" "$work/created-skew/attempts/700-1.tsv" || fail 'normalized facts lost the canonical run creation'
+run_case wrong-run 2
+run_case wrong-attempt-metadata 2
+run_case wrong-target 2
+run_case invalid-created 2
+for name in wrong-run wrong-attempt-metadata wrong-target invalid-created; do
+    expect "$work/$name/notes.tsv" 'Attempt metadata disagrees with its run' 'true attempt metadata mismatch must remain unavailable'
+done
 run_case no-attempt 1
 expect "$work/no-attempt/report.md" 'not-attempted' 'whole missing date is not success'
 expect "$work/no-attempt/report.md" 'no pin and no snapshot admission' 'missing dates are not inferred from retained pins'
