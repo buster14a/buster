@@ -757,6 +757,32 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_TYPE        // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
 } TapeAttributeAction;
 
+// Each action's mark of a declaration's attribute (BUSTER_TAPE_ATTR_DECLARATION): all but a type's, by one load.
+static const uint16_t tape_attribute_declarations[] = {
+    [TAPE_ATTRIBUTE_IGNORE] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_PACKED] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_ALIGNED] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_NORETURN] = 0,
+    [TAPE_ATTRIBUTE_WEAK] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_VISIBILITY] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_USED] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_MODE] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_FALLTHROUGH] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_NODEBUG] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_VECTOR_SIZE] = 0,
+    [TAPE_ATTRIBUTE_SECTION] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_TRANSPARENT_UNION] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_ALIAS] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_PURE] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_MUST_USE] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_DEPRECATED] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_FORMAT] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_NONNULL] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_TARGET] = BUSTER_TAPE_ATTR_DECLARATION,
+    [TAPE_ATTRIBUTE_TYPE] = 0,
+};
+_Static_assert(sizeof(tape_attribute_declarations) / sizeof(tape_attribute_declarations[0]) == TAPE_ATTRIBUTE_TYPE + 1u, "a mark for every attribute action");
+
 typedef struct TapeAttributeName TapeAttributeName;
 struct TapeAttributeName
 {
@@ -1089,7 +1115,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                     else
                     {
                         const bool arguments = tape_cc_peek(cc, 0) == TAPE_LPAREN;
-                        attributes->flags |= action == TAPE_ATTRIBUTE_NORETURN || action == TAPE_ATTRIBUTE_VECTOR_SIZE || action == TAPE_ATTRIBUTE_TYPE ? 0u : BUSTER_TAPE_ATTR_DECLARATION;
+                        attributes->flags |= tape_attribute_declarations[action];
                         switch (action)
                         {
                             case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; break;

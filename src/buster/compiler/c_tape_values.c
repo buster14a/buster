@@ -2618,22 +2618,30 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             cb = c;
             token = tape_token_swapped[token];
         }
-        // Operands of two types but for a null pointer constant on the right (an integer 0, or void*'s): a pointer and
-        // another integer, or pointers of distinct types, are looked at further (#3820).
-        if (__builtin_expect(a->type != b->type, 0) &&
-            !(b->kind == TAPE_VALUE_IMM && b->imm == 0 && (cb != TAPE_CLASS_PTR || (b->type & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER)))
-        {
-            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
-        }
+        // A pointer and an integer other than a null pointer constant (an integer 0, on the right), and pointers of
+        // distinct types but for a null pointer constant of void*'s, are looked at further (#3820).
         if (ca != TAPE_CLASS_PTR)
         {
+            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
             tape_cc_convert(cc, a, ca, BUSTER_TAPE_T_ULONG);
             ca = TAPE_CLASS_U64;
         }
-        if (cb != TAPE_CLASS_PTR && cb != TAPE_CLASS_U64 && cb != TAPE_CLASS_I64)
+        if (cb != TAPE_CLASS_PTR)
         {
-            tape_cc_convert(cc, b, cb, BUSTER_TAPE_T_ULONG);
-            cb = TAPE_CLASS_U64;
+            if (b->kind != TAPE_VALUE_IMM || b->imm != 0)
+            {
+                tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+            }
+            if (cb != TAPE_CLASS_U64 && cb != TAPE_CLASS_I64)
+            {
+                tape_cc_convert(cc, b, cb, BUSTER_TAPE_T_ULONG);
+                cb = TAPE_CLASS_U64;
+            }
+        }
+        else if (__builtin_expect(a->type != b->type, 0) && ca == TAPE_CLASS_PTR &&
+                 !(b->kind == TAPE_VALUE_IMM && b->imm == 0 && (b->type & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER))
+        {
+            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
         }
         tape_cc_ready(cc, a);
         if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
