@@ -541,9 +541,10 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
             {
                 compatible = tape_cc_types_compatible(cc, x, y) || cc->transparent_count != 0;
             }
-            else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
+            else if ((tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR) || (tx->kind == TAPE_TYPE_BASIC && ty->kind == TAPE_TYPE_BASIC))
             {
-                // (One type under two typedefs' handles: tape_cc_types_compatible says which vectors are.)
+                // (One type under two typedefs' handles, and an enum and its integer type: tape_cc_types_compatible
+                // says which vectors and which integers are.)
                 compatible = tape_cc_types_compatible(cc, x, y);
             }
         }
@@ -578,6 +579,11 @@ static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
 // that keeps its pointee's const. A pointer to the same type, an integer made a pointer (the conversion table's) and a
 // `void *` either way are common and fine: those tests, cheapest first, keep them from the call (#3820).
 #define BUSTER_TAPE_VOID_POINTER (BUSTER_TAPE_T_VOID + 1u)
+// Whether a value of type `from` made an object of an enum's type `to` may be another enum's (#3820): only types that
+// differ, a test POINTERS_DIFFER already makes; then the enum's handle (an `else` of POINTERS_DIFFER's, whose `to` is a
+// pointer's). The value's enum is looked at in tape_cc_enum_conversion, a bit-field's too.
+#define BUSTER_TAPE_ENUMS_DIFFER(from, to) (__builtin_expect((from) != (to), 0) && __builtin_expect((to) >= BUSTER_TAPE_ENUM_HANDLE, 0))
+
 #define BUSTER_TAPE_POINTERS_DIFFER(from, to, cls) \
     (__builtin_expect((from) != (to), 0) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
      !(((from) | BUSTER_TAPE_TYPE_CONST) == (to) && ((to) & BUSTER_TAPE_TYPE_DEPTH) == 1u) && \
@@ -1271,6 +1277,22 @@ static void tape_cc_discard(TapeCC* cc, const TapeValue* v)
 
 static inline void tape_cc_convert(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to_type);
 
+// A packed bit-field's unit that would pass its record's end (TapeType.count, its bytes in the record: 3, or 5 to 7,
+// #3820) is read as two loads that overlap, of 2 bytes or of 4, the second shifted over the first: the bytes they share
+// are the same. `high` takes the second (it is read first: `reg` may be the address's own register).
+static void tape_cc_bitfield_span_load(TapeCC* cc, const TapeValue* m, uint32_t span, uint32_t reg, uint32_t high)
+{
+    const uint32_t step = span > 4u ? span - 4u : 1u;
+    const uint32_t load = span > 4u ? 0x8bu : (0xb7u | BUSTER_TAPE_X_0F);
+    TapeValue upper = *m;
+    upper.disp += (int32_t)step;
+    tape_x_rm(cc, load, high, &upper, 0);
+    tape_x_rm(cc, load, reg, m, 0);
+    tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 4, high);
+    tape_x_imm8(cc, (int32_t)(8u * step));
+    tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, high, reg);
+}
+
 // A bit-field in an 8-byte unit (a long's or a long long's, #3820): the unit's 64 bits loaded, the field shifted to the
 // top and back down (arithmetically for a signed one), so that no mask needs a 64-bit constant. Its value is an int
 // below 32 bits, as clang promotes it, an unsigned int at 32 for an unsigned field, and of the declared type above.
@@ -1282,7 +1304,14 @@ static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeVa
     const bool is_signed = (type->flags & BUSTER_TAPE_TYPE_SIGNED) != 0;
     tape_cc_ready(cc, v);
     const uint32_t reg = tape_cc_reuse_or_alloc(cc, v);
-    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+    if (__builtin_expect(type->count != 0, 0))
+    {
+        tape_cc_bitfield_span_load(cc, v, type->count, reg, TAPE_R11);
+    }
+    else
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, reg, v, 0);
+    }
     tape_cc_free_index(cc, v, reg);
     if (64u - offset - width != 0)
     {
@@ -1299,6 +1328,11 @@ static __attribute__((noinline)) void tape_cc_bitfield_load64(TapeCC* cc, TapeVa
     v->index = 0;
     v->flags = 0;
     v->type = width < 32u || (width == 32u && is_signed) ? BUSTER_TAPE_T_INT : (width == 32u ? BUSTER_TAPE_T_UINT : type->inner);
+    // (An enum's field: its value is the enum's to clang's warnings, #3820.)
+    if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    {
+        v->type = tape_cc_enum_view(cc, (uint32_t)(type - cc->types), v->type);
+    }
 }
 
 static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
@@ -1352,6 +1386,11 @@ static void tape_cc_bitfield_load(TapeCC* cc, TapeValue* v)
         v->index = 0;
         v->flags = 0;
         v->type = width < 32u || is_signed ? BUSTER_TAPE_T_INT : BUSTER_TAPE_T_UINT;
+        // (An enum's field: its value is the enum's to clang's warnings, #3820.)
+        if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+        {
+            v->type = tape_cc_enum_view(cc, (uint32_t)(type - cc->types), v->type);
+        }
     }
 }
 
@@ -1387,8 +1426,17 @@ static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeV
         }
     }
     const uint32_t keep = tape_cc_gp_alloc(cc);
+    const uint32_t span = type->count;
+    if (__builtin_expect(span != 0, 0))
+    {
+        // (The unit's bytes in the record: tape_cc_bitfield_span_load, `keep` its scratch before its mask.)
+        tape_cc_bitfield_span_load(cc, target, span, TAPE_R11, keep);
+    }
+    else
+    {
+        tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    }
     tape_x_mov_ri(cc, keep, (int64_t)~(mask << offset), true);
-    tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
     tape_x_rr(cc, 0x21 | BUSTER_TAPE_X_W, keep, TAPE_R11);
     if (value->kind == TAPE_VALUE_IMM)
     {
@@ -1404,7 +1452,22 @@ static __attribute__((noinline)) void tape_cc_bitfield_store64(TapeCC* cc, TapeV
         tape_x_rr(cc, 0x09 | BUSTER_TAPE_X_W, reg, TAPE_R11);
         cc->gp_free |= 1u << reg;
     }
-    tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    if (__builtin_expect(span != 0, 0))
+    {
+        // Two stores that overlap, as the loads did: the low bytes, then the high ones shifted down.
+        const uint32_t step = span > 4u ? span - 4u : 1u;
+        const uint32_t store = span > 4u ? 0x89u : (0x89u | BUSTER_TAPE_X_66);
+        TapeValue upper = *target;
+        upper.disp += (int32_t)step;
+        tape_x_rm(cc, store, TAPE_R11, target, 0);
+        tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 5, TAPE_R11);
+        tape_x_imm8(cc, (int32_t)(8u * step));
+        tape_x_rm(cc, store, TAPE_R11, &upper, 0);
+    }
+    else
+    {
+        tape_x_rm(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_R11, target, 0);
+    }
     cc->gp_free |= 1u << keep;
 }
 
@@ -1416,6 +1479,11 @@ static void tape_cc_bitfield_store(TapeCC* cc, TapeValue* target, TapeValue* val
     const uint32_t offset = type->bit_offset;
     const uint32_t width = type->bit_width;
     const uint32_t mask = width >= 32u ? 0xffffffffu : (1u << width) - 1u;
+    // A store to an enum's field is a conversion to the enum (#3820).
+    if (__builtin_expect(type->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    {
+        tape_cc_enum_conversion(cc, value->type, type->inner);
+    }
     if (unit == 8u)
     {
         tape_cc_bitfield_store64(cc, target, value, value_class);
@@ -2996,12 +3064,21 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             {
                 tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
             }
+            if (__builtin_expect(compare && ((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0))
+            {
+                tape_cc_enum_compare(cc, a->type, b->type);
+            }
             const TapeConst r = tape_const_binary(token, x, y);
             a->imm = r.value;
             a->type = compare ? BUSTER_TAPE_T_INT : tape_class_types[cls];
         }
         else if (compare)
         {
+            // Two enums' values compared: one test of both handles' top bits (#3820).
+            if (__builtin_expect(((a->type & b->type) & BUSTER_TAPE_ENUM_BITS) == BUSTER_TAPE_ENUM_BITS, 0))
+            {
+                tape_cc_enum_compare(cc, a->type, b->type);
+            }
             // The constant, if there is one, on the right.
             if (a->kind == TAPE_VALUE_IMM)
             {

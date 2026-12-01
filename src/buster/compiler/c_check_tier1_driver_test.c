@@ -331,6 +331,113 @@ static const char check_test_tier1_leaf_source[] =
     "    }\n"
     "}\n";
 
+// #3910's noreturn fixture: each function divides m by n after a path that calls a function that never returns when n
+// is 0, so that m and n are read past the call only on the other path: by GNU's attribute (the function's type), C11's
+// _Noreturn (its declaration), a pointer of a noreturn function type, a library function clang makes noreturn (abort,
+// declared here without an attribute), and a noreturn function of a result, in an arm of `?:` under a pending value.
+// tier1_noreturn_control's callee returns, so that m and n are live across its call. Its main is check_test_tier1_noreturn_main.
+static const char check_test_tier1_noreturn_source[] =
+    "__attribute__((noreturn)) void tier1_noreturn_fail(int code);\n"
+    "_Noreturn void tier1_noreturn_exit(int code);\n"
+    "__attribute__((noreturn)) long tier1_noreturn_value(long code);\n"
+    "void tier1_noreturn_returns(int code);\n"
+    "typedef void (*tier1_noreturn_handler)(int) __attribute__((noreturn));\n"
+    "void abort(void);\n"
+    "long tier1_noreturn_gnu(long m, long n)\n"
+    "{\n"
+    "    if (n == 0)\n"
+    "    {\n"
+    "        tier1_noreturn_fail(1);\n"
+    "    }\n"
+    "    return m / n;\n"
+    "}\n"
+    "long tier1_noreturn_c11(long m, long n)\n"
+    "{\n"
+    "    if (n == 0)\n"
+    "    {\n"
+    "        tier1_noreturn_exit(2);\n"
+    "    }\n"
+    "    return m / n;\n"
+    "}\n"
+    "long tier1_noreturn_pointer(long m, long n, tier1_noreturn_handler handler)\n"
+    "{\n"
+    "    if (n == 0)\n"
+    "    {\n"
+    "        handler(3);\n"
+    "    }\n"
+    "    return m / n;\n"
+    "}\n"
+    "long tier1_noreturn_library(long m, long n)\n"
+    "{\n"
+    "    if (n == 0)\n"
+    "    {\n"
+    "        abort();\n"
+    "    }\n"
+    "    return m / n;\n"
+    "}\n"
+    "long tier1_noreturn_arm(long m, long n)\n"
+    "{\n"
+    "    return m * 7 + (n == 0 ? tier1_noreturn_value(m) : m / n);\n"
+    "}\n"
+    "long tier1_noreturn_control(long m, long n)\n"
+    "{\n"
+    "    if (n == 0)\n"
+    "    {\n"
+    "        tier1_noreturn_returns(5);\n"
+    "    }\n"
+    "    return m / n;\n"
+    "}\n";
+
+// The noreturn fixture's main: the functions' quotients over a grid of nonzero divisors, then a call that takes the
+// failing path, whose callee prints and exits.
+static const char check_test_tier1_noreturn_main[] =
+    "#include <stdio.h>\n"
+    "#include <stdlib.h>\n"
+    "typedef void (*tier1_noreturn_handler)(int) __attribute__((noreturn));\n"
+    "long tier1_noreturn_gnu(long m, long n);\n"
+    "long tier1_noreturn_c11(long m, long n);\n"
+    "long tier1_noreturn_pointer(long m, long n, tier1_noreturn_handler handler);\n"
+    "long tier1_noreturn_library(long m, long n);\n"
+    "long tier1_noreturn_arm(long m, long n);\n"
+    "long tier1_noreturn_control(long m, long n);\n"
+    "__attribute__((noreturn)) void tier1_noreturn_fail(int code)\n"
+    "{\n"
+    "    printf(\"fail %d\\n\", code);\n"
+    "    exit(0);\n"
+    "}\n"
+    "_Noreturn void tier1_noreturn_exit(int code)\n"
+    "{\n"
+    "    printf(\"exit %d\\n\", code);\n"
+    "    exit(0);\n"
+    "}\n"
+    "__attribute__((noreturn)) long tier1_noreturn_value(long code)\n"
+    "{\n"
+    "    printf(\"value %ld\\n\", code);\n"
+    "    exit(0);\n"
+    "}\n"
+    "void tier1_noreturn_returns(int code)\n"
+    "{\n"
+    "    printf(\"returns %d\\n\", code);\n"
+    "}\n"
+    "int main(void)\n"
+    "{\n"
+    "    long sum = 0;\n"
+    "    for (long m = -40; m <= 40; m += 7)\n"
+    "    {\n"
+    "        for (long n = -5; n <= 5; n += 1)\n"
+    "        {\n"
+    "            if (n != 0)\n"
+    "            {\n"
+    "                sum = sum * 31 + tier1_noreturn_gnu(m, n) + 3 * tier1_noreturn_c11(m, n) + 5 * tier1_noreturn_pointer(m, n, tier1_noreturn_fail) +\n"
+    "                      7 * tier1_noreturn_library(m, n) + 11 * tier1_noreturn_arm(m, n) + 13 * tier1_noreturn_control(m, n);\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    printf(\"%ld\\n\", sum);\n"
+    "    fflush(stdout);\n"
+    "    return (int)tier1_noreturn_arm(9, 0);\n"
+    "}\n";
+
 // The leaf fixture's main, which prints each leaf's sums over a table of 256 values and over prefixes that end inside a
 // group of eight, and tier1_leaf_matmul's products of small integers, exact in float however they are summed, at
 // dimensions from 0 to 15, past its vector loop's four lanes and short of them.
@@ -2928,6 +3035,103 @@ static void check_test_driver_tier1_leaf(CheckTest* test, const char* clang, con
         check_test_expect(test, compiled && saved[6] <= 4 && stacked[6] == 0, "tier1_leaf_matmul's vector guard and loop fit its scalar loop's registers, and nothing spills");
         printf("  Tier 1's leaves (#2819), rematerialization %s: tier1_leaf_sum8 saves %u callee-saved registers, tier1_leaf_sum5 %u, tier1_leaf_branch %u (its rsp operands %u), tier1_leaf_triggers %u (%u), tier1_leaf_guarded %u (%u), tier1_leaf_matmul %u (%u); the unit spills %" PRIu64 " values\n",
                rematerialize != 0 ? "on" : "off", saved[0], saved[3], saved[2], stacked[2], saved[4], stacked[4], saved[5], stacked[5], saved[6], stacked[6], build.slots);
+        unlink(object);
+        unlink(main_object);
+        unlink(program);
+    }
+    free(records);
+    free(offsets);
+    free(types);
+    unlink(source);
+    unlink(main_source);
+    unlink(reference);
+}
+
+// The noreturn fixture's (#3910), by --tier1, with and without rematerialization: its program prints what clang -O0's
+// build prints; each function whose failing path calls a function that never returns neither saves a callee-saved
+// register nor addresses anything from rsp, since nothing is live across that call, where the control, whose callee
+// returns, does one or the other for m and n.
+static void check_test_driver_tier1_noreturn(CheckTest* test, const char* clang, const char* executable, const char* directory)
+{
+    enum
+    {
+        CHECK_TEST_TIER1_NORETURN_RECORDS = 256,
+        CHECK_TEST_TIER1_NORETURN_FUNCTIONS = 6,
+    };
+    char source[512];
+    char main_source[512];
+    char reference[512];
+    snprintf(source, sizeof(source), "%s/tier1-noreturn.c", directory);
+    snprintf(main_source, sizeof(main_source), "%s/tier1-noreturn-main.c", directory);
+    snprintf(reference, sizeof(reference), "%s/tier1-noreturn-clang", directory);
+    const bool written = parse_test_write(source, check_test_tier1_noreturn_source, sizeof(check_test_tier1_noreturn_source) - 1) &&
+                         parse_test_write(main_source, check_test_tier1_noreturn_main, sizeof(check_test_tier1_noreturn_main) - 1);
+    char* clang_arguments[] = { (char*)clang, "-O0", "-o", reference, source, main_source, NULL };
+    char* clang_text = NULL;
+    const bool referenced = written && check_test_driver_spawn(clang_arguments, &clang_text) == 0;
+    free(clang_text);
+    char expected[512] = { 0 };
+    const bool ran = referenced && check_test_driver_capture(reference, expected, sizeof(expected)) && expected[0] != 0;
+    check_test_expect(test, ran, "clang's build of the noreturn fixture runs");
+    X86Decoded* records = calloc(CHECK_TEST_TIER1_NORETURN_RECORDS, sizeof(X86Decoded));
+    uint32_t* offsets = calloc(CHECK_TEST_TIER1_NORETURN_RECORDS, sizeof(uint32_t));
+    uint32_t* types = calloc(CHECK_TEST_TIER1_NORETURN_RECORDS, sizeof(uint32_t));
+    const bool ready = ran && records != NULL && offsets != NULL && types != NULL && x86_disassembler_initialize();
+    static const char* const names[CHECK_TEST_TIER1_NORETURN_FUNCTIONS] = {
+        "tier1_noreturn_gnu", "tier1_noreturn_c11", "tier1_noreturn_pointer", "tier1_noreturn_library", "tier1_noreturn_arm", "tier1_noreturn_control",
+    };
+    for (uint32_t rematerialize = 0; ready && rematerialize < 2; rematerialize += 1)
+    {
+        char object[512];
+        char main_object[512];
+        char program[512];
+        snprintf(object, sizeof(object), "%s/tier1-noreturn-%u.o", directory, rematerialize);
+        snprintf(main_object, sizeof(main_object), "%s/tier1-noreturn-main-%u.o", directory, rematerialize);
+        snprintf(program, sizeof(program), "%s/tier1-noreturn-%u", directory, rematerialize);
+        CheckTestTier1Build build;
+        CheckTestTier1Build main_build;
+        const bool compiled = check_test_tier1_build_names(executable, source, names, CHECK_TEST_TIER1_NORETURN_FUNCTIONS, object, rematerialize != 0, false, true, false, NULL, &build);
+        const bool main_compiled = check_test_tier1_build(executable, main_source, "main", main_object, rematerialize != 0, false, true, false, NULL, &main_build);
+        check_test_expect(test, compiled && main_compiled, "the noreturn fixture compiles by --tier1, its functions Tier 1's");
+        char* link_arguments[] = { (char*)clang, "-o", program, object, main_object, NULL };
+        char* link_text = NULL;
+        const bool linked = compiled && main_compiled && check_test_driver_spawn(link_arguments, &link_text) == 0;
+        free(link_text);
+        char actual[512] = { 0 };
+        check_test_expect(test, linked && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0, "the noreturn fixture prints clang's build's output");
+        uint32_t saved[CHECK_TEST_TIER1_NORETURN_FUNCTIONS] = { 0 };
+        uint32_t stacked[CHECK_TEST_TIER1_NORETURN_FUNCTIONS] = { 0 };
+        for (uint32_t f = 0; compiled && f < CHECK_TEST_TIER1_NORETURN_FUNCTIONS; f += 1)
+        {
+            uint32_t relocations = 0;
+            const uint32_t count = check_test_tier1_function(object, names[f], records, CHECK_TEST_TIER1_NORETURN_RECORDS, offsets, types, &relocations);
+            uint32_t pushed = 0;
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                const X86Instruction* instruction = &records[i].instruction;
+                const uint32_t form = instruction->form & BUSTER_X86_FORM_NUMBER;
+                // A push's register is its +r form's, in rm; so is a memory operand's base. rbp is left out: it may be the
+                // frame pointer, which a frame that calls keeps.
+                const uint32_t reg = instruction->rm;
+                const bool callee = reg == X86_REGISTER_RBX || (reg >= X86_REGISTER_R12 && reg <= X86_REGISTER_R15);
+                pushed |= form == X86_FORM_PUSH_R64 && callee ? 1u << reg : 0;
+                stacked[f] += instruction->mode != BUSTER_X86_REGISTER_DIRECT && reg == X86_REGISTER_RSP && form != X86_FORM_PUSH_R64 && form != X86_FORM_POP_R64;
+            }
+            saved[f] = (uint32_t)__builtin_popcount(pushed);
+            check_test_expect(test, count != 0, "the noreturn fixture's functions are in its object");
+        }
+        bool clear = true;
+        for (uint32_t f = 0; compiled && f + 1 < CHECK_TEST_TIER1_NORETURN_FUNCTIONS; f += 1)
+        {
+            clear &= saved[f] == 0 && stacked[f] == 0;
+        }
+        const uint32_t control = CHECK_TEST_TIER1_NORETURN_FUNCTIONS - 1;
+        check_test_expect(test, compiled && clear, "a call that never returns keeps its function's values out of callee-saved registers and its frame");
+        check_test_expect(test, compiled && saved[control] + stacked[control] != 0, "the control's call returns: m and n cross it, in callee-saved registers or the frame");
+        printf("  Tier 1's noreturn calls (#3910), rematerialization %s: gnu %u/%u, c11 %u/%u, pointer %u/%u, library %u/%u, arm %u/%u, control %u/%u "
+               "(callee-saved registers saved/rsp operands)\n",
+               rematerialize != 0 ? "on" : "off", saved[0], stacked[0], saved[1], stacked[1], saved[2], stacked[2], saved[3], stacked[3], saved[4], stacked[4],
+               saved[control], stacked[control]);
         unlink(object);
         unlink(main_object);
         unlink(program);
@@ -7239,6 +7443,7 @@ static const char check_test_tier1_vectorize_source[] =
     "#include <stddef.h>\n"
     "__attribute__((noinline)) void add_i32(int32_t* d, const int32_t* a, const int32_t* b, size_t n) { for (size_t i = 0; i < n; i += 1) d[i] = (int32_t)((uint32_t)a[i] + (uint32_t)b[i]); }\n"
     "__attribute__((noinline)) void copy_u8(uint8_t* d, const uint8_t* s, size_t n) { for (size_t i = 0; i < n; i += 1) d[i] = s[i]; }\n"
+    "__attribute__((noinline)) void copy_range(uint8_t* d, const uint8_t* s, uint32_t first, uint32_t end) { for (uint32_t i = first; end != i; i += 1) d[i - first] = s[i - first]; }\n"
     "__attribute__((noinline)) void divide_shift(uint32_t* d, const int32_t* a, size_t n) { int divisor = -16; for (size_t i = 0; i < n; i += 1) { uint32_t x = (uint32_t)a[i]; d[i] = (uint32_t)(a[i] / divisor) ^ (x >> 9) ^ (x << 7); } }\n"
     "__attribute__((noinline)) void fill_u32(uint32_t* d, uint32_t v, size_t n) { for (size_t i = 0; i < n; i += 1) d[i] = v; }\n"
     "__attribute__((noinline)) int64_t sum_i32(const int32_t* a, size_t n) { int64_t s = 0; for (size_t i = 0; i < n; i += 1) s += a[i]; return s; }\n"
@@ -7294,6 +7499,9 @@ static const char check_test_tier1_vectorize_source[] =
     "        copy_u8(c8, b8, n);\n"
     "        copy_u8(b8 + 1, b8, n);\n"
     "        copy_u8(b8, b8 + 17, n);\n"
+    "        copy_range(c8 + 3, b8, 11, 11 + (uint32_t)n);\n"
+    "        copy_range(c8 + 7, b8, 0xfffffff8u, 0xfffffff8u + (uint32_t)n);\n"
+    "        copy_range(b8 + 1, b8, 0xfffffff8u, 0xfffffff8u + (uint32_t)n);\n"
     "        fill_u32((uint32_t*)z + 1, (uint32_t)n * 2654435761u, n);\n"
     "        mix64((uint64_t)sum_i32(x, n));\n"
     "        mix64(sum_u8(b8, n));\n"
@@ -7334,12 +7542,12 @@ static bool check_test_tier1_vectorize_field(const char* text, const char* name,
 static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang, const char* executable, const char* directory)
 {
     static const char* const targets[5] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "znver5" };
-    // The loops each target vectorizes: add_i32, copy_u8, divide_shift, fill_u32, scale_f32 and add_f64 at 16 or 32 bytes; at
+    // The loops each target vectorizes: add_i32, copy_u8, copy_range, divide_shift, fill_u32, scale_f32 and add_f64 at 16 or 32 bytes; at
     // x86-64-v4 also the sums, the dot product, the conditional sum, the clamp, the bytes' scaling, the stencil, the xor
     // reduction, the counts and the array of structs' sum (its population count is VPOPCNTDQ's and RGB to gray's byte
     // permute VBMI's, which x86-64-v4 hasn't); at znver5 those two too. main's loops call next(), and the prefix sum
     // carries a dependence: none of theirs.
-    static const uint64_t vectorized[5] = { 6, 6, 6, 17, 19 };
+    static const uint64_t vectorized[5] = { 7, 7, 7, 18, 20 };
     char unit[512];
     snprintf(unit, sizeof(unit), "%s/tier1-vectorize.c", directory);
     const bool written = parse_test_write(unit, check_test_tier1_vectorize_source, strlen(check_test_tier1_vectorize_source));

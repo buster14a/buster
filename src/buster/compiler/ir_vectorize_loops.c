@@ -1060,9 +1060,9 @@ static uint32_t ir_vectorize_tested(const IrFunction* f, const IrVectorizeLoop* 
     return result;
 }
 
-// The exit test and the induction: the header's branch on `iv < n` or `iv + k < n` (unsigned or signed, either operand
-// order and either branch sense) into the chain, the induction a phi of the header that starts at an invariant and
-// steps by one.
+// The header branches into the chain for `iv != n`, `iv < n` or `iv + k < n` (signed or unsigned ordering).
+// Either operand order and either branch sense qualify. The induction is a header phi that starts at an
+// invariant and steps by one.
 static bool ir_vectorize_induction(IrVectorizeWork* work, uint32_t loop, IrVectorizeLoop* plan)
 {
     const IrFunction* f = work->function;
@@ -1088,6 +1088,12 @@ static bool ir_vectorize_induction(IrVectorizeWork* work, uint32_t loop, IrVecto
     const uint32_t tested = valid ? ir_vectorize_tested(f, plan, left, &offset) : BUSTER_IR_NONE;
     plan->offset_row = tested != left ? left : BUSTER_IR_NONE;
     plan->offset = offset;
+    // For a unit step, iv != bound agrees with iv <u bound on the nonwrapping range.
+    // The existing unsigned entry guard sends a wrapped trip to the original != loop.
+    if (predicate == IR_NE && tested == left)
+    {
+        predicate = IR_ULT;
+    }
     left = tested;
     valid = valid && (predicate == IR_ULT || predicate == IR_LT) && left != BUSTER_IR_NONE && (f->type[left] == IR_I32 || f->type[left] == IR_I64) && f->b[left] == 2 &&
             f->type[right] == f->type[left] && (plan->offset_row == BUSTER_IR_NONE || f->type[plan->offset_row] == f->type[left]);

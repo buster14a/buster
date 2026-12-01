@@ -411,6 +411,10 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         {
             tape_cc_qualifier_check(cc, value, place->type);
         }
+        else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, place->type))
+        {
+            tape_cc_enum_conversion(cc, value->type, place->type);
+        }
         tape_cc_store_classes(cc, place, value, to, from);
         if (constant)
         {
@@ -573,8 +577,8 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 // The basic type a value's type is, past its const: TAPE_BASIC_COUNT where it isn't one (a pointer, a record, an enum).
 static uint32_t tape_cc_format_basic(const TapeCC* cc, uint32_t type)
 {
-    (void)cc;
-    const uint32_t bare = type & ~BUSTER_TAPE_TYPE_CONST;
+    // (An enum is its integer type here.)
+    const uint32_t bare = tape_cc_unenum(cc, type) & ~BUSTER_TAPE_TYPE_CONST;
     return (bare & BUSTER_TAPE_TYPE_DEPTH) == 0 && (bare >> BUSTER_TAPE_TYPE_SHIFT) < TAPE_BASIC_COUNT ? bare >> BUSTER_TAPE_TYPE_SHIFT : TAPE_BASIC_COUNT;
 }
 
@@ -1005,6 +1009,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             {
                 tape_cc_qualifier_check(cc, v, params[i]);
             }
+            else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, params[i]) && i < param_count)
+            {
+                tape_cc_enum_conversion(cc, v->type, params[i]);
+            }
             simple = tape_class_in(from, BUSTER_TAPE_CLASSES_GP) && tape_class_in(to, BUSTER_TAPE_CLASSES_GP) && (to != TAPE_CLASS_BOOL || from == TAPE_CLASS_BOOL) && v->kind != TAPE_VALUE_FLAGS;
             from_classes[i] = (uint8_t)from;
             to_classes[i] = (uint8_t)tape_class_promote(to);
@@ -1124,6 +1132,10 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
         if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
         {
             tape_cc_qualifier_check(cc, v, params[i]);
+        }
+        else if (i < param_count && BUSTER_TAPE_ENUMS_DIFFER(v->type, params[i]))
+        {
+            tape_cc_enum_conversion(cc, v->type, params[i]);
         }
         if (v->kind == TAPE_VALUE_FLAGS)
         {
@@ -2474,6 +2486,11 @@ static __attribute__((noinline)) void tape_cc_conditional_constant(TapeCC* cc, T
             }
             tape_cc_convert(cc, v, cls, tape_class_types[result]);
         }
+        // (An enum's arm, kept or not, as where the condition isn't constant.)
+        if (__builtin_expect((v->type | other_type) >= BUSTER_TAPE_ENUM_HANDLE, 0) && tape_class_in(result, BUSTER_TAPE_CLASSES_INTEGER))
+        {
+            v->type = tape_cc_enum_arms(cc, v->type, other_type, v->type);
+        }
     }
     else if (cls == TAPE_CLASS_PTR && other_class == TAPE_CLASS_PTR)
     {
@@ -2964,6 +2981,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
                     const uint32_t py = tape_class_promote(cy);
                     const uint32_t cls = cx == TAPE_CLASS_PTR || py == TAPE_CLASS_PTR ? (uint32_t)TAPE_CLASS_PTR : (cx > py ? cx : py);
                     uint32_t type = cx == TAPE_CLASS_PTR ? x_type : (py == TAPE_CLASS_PTR ? y->type : tape_class_types[cls]);
+                    if (__builtin_expect((x_type | y->type) >= BUSTER_TAPE_ENUM_HANDLE, 0) && cls != TAPE_CLASS_PTR)
+                    {
+                        type = tape_cc_enum_arms(cc, x_type, y->type, type);
+                    }
                     if (cx == TAPE_CLASS_PTR && py == TAPE_CLASS_PTR)
                     {
                         // A null pointer constant takes the other arm's type; a pointer to void makes the result one,

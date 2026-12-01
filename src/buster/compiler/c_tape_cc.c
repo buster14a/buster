@@ -28,7 +28,6 @@
 #include "buster/compiler/c_tape_vector.c"
 #include "buster/compiler/c_tape_asm.c"
 
-#define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_PARAMS_MAX (UINT32_C(1) << 22)
 #define BUSTER_TAPE_UNDO_MAX (UINT32_C(1) << 18)
@@ -372,6 +371,10 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     {
         tape_cc_qualifier_check(cc, value, type);
     }
+    else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, type))
+    {
+        tape_cc_enum_conversion(cc, value->type, type);
+    }
     if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, to), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(value, from, to, cc->last) && !tape_cc_bitfield_plain(cc, value, from, to, type, cc->last))
     {
         // A static object's initializer is checked wherever it is; a local one's where its statement is reached, as
@@ -421,6 +424,10 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
         else if (to == TAPE_CLASS_BITFIELD)
         {
             const TapeType* const field = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+            if (__builtin_expect(field->inner >= BUSTER_TAPE_ENUM_HANDLE, 0))
+            {
+                tape_cc_enum_conversion(cc, value->type, field->inner);
+            }
             if (!tape_class_in(from, BUSTER_TAPE_CLASSES_GP) || field->size > 8u)
             {
                 tape_cc_bail(cc, "a bit-field initializer the path doesn't write");
@@ -431,38 +438,50 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
                 // and store. A copy of `size` bytes through a word of the stack is written in pieces that the word's
                 // load then waits for; and a table's row fills one unit field after field, so the next read of it
                 // must be able to take this write from the store buffer: Zydis's rows in the RAD Debugger spent 5% of
-                // that unit's compile waiting there (#3743).
-                uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + field->size) + offset;
+                // that unit's compile waiting there (#3743). (A packed one's unit that would pass its record's end has
+                // only its bytes in the record, TapeType.count, copied through a word: those are rare.)
                 const uint64_t mask = field->bit_width >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << field->bit_width) - 1u;
                 // (A _Bool bit-field's value is its truth.)
                 const uint64_t value = tape_cc_class(cc, field->inner) == TAPE_CLASS_BOOL ? (uint64_t)(v.imm != 0) : (uint64_t)v.imm;
                 const uint64_t keep = ~(mask << field->bit_offset);
                 const uint64_t put = (value & mask) << field->bit_offset;
-                if (field->size == 4u)
+                if (__builtin_expect(field->count != 0, 0))
                 {
-                    uint32_t unit;
-                    memcpy(&unit, unit_bytes, 4);
-                    unit = (uint32_t)((unit & keep) | put);
-                    memcpy(unit_bytes, &unit, 4);
-                }
-                else if (field->size == 8u)
-                {
-                    uint64_t unit;
-                    memcpy(&unit, unit_bytes, 8);
+                    uint8_t* const span_bytes = tape_cc_static_bytes(cc, target, offset + field->count) + offset;
+                    uint64_t unit = 0;
+                    memcpy(&unit, span_bytes, field->count);
                     unit = (unit & keep) | put;
-                    memcpy(unit_bytes, &unit, 8);
-                }
-                else if (field->size == 2u)
-                {
-                    uint16_t unit;
-                    memcpy(&unit, unit_bytes, 2);
-                    unit = (uint16_t)((unit & keep) | put);
-                    memcpy(unit_bytes, &unit, 2);
+                    memcpy(span_bytes, &unit, field->count);
                 }
                 else
                 {
-                    // (One byte.)
-                    unit_bytes[0] = (uint8_t)((unit_bytes[0] & keep) | put);
+                    uint8_t* const unit_bytes = tape_cc_static_bytes(cc, target, offset + field->size) + offset;
+                    if (field->size == 4u)
+                    {
+                        uint32_t unit;
+                        memcpy(&unit, unit_bytes, 4);
+                        unit = (uint32_t)((unit & keep) | put);
+                        memcpy(unit_bytes, &unit, 4);
+                    }
+                    else if (field->size == 8u)
+                    {
+                        uint64_t unit;
+                        memcpy(&unit, unit_bytes, 8);
+                        unit = (unit & keep) | put;
+                        memcpy(unit_bytes, &unit, 8);
+                    }
+                    else if (field->size == 2u)
+                    {
+                        uint16_t unit;
+                        memcpy(&unit, unit_bytes, 2);
+                        unit = (uint16_t)((unit & keep) | put);
+                        memcpy(unit_bytes, &unit, 2);
+                    }
+                    else
+                    {
+                        // (One byte.)
+                        unit_bytes[0] = (uint8_t)((unit_bytes[0] & keep) | put);
+                    }
                 }
             }
         }
@@ -1111,7 +1130,8 @@ static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint
 // count, where compatibility would let them differ. clang's "typedef redefinition with different types".
 static __attribute__((noinline, cold)) void tape_cc_typedef_again(TapeCC* cc, uint32_t before, uint32_t type)
 {
-    bool same = tape_cc_types_compatible(cc, before, type);
+    // (An enum and its integer type are compatible, but a typedef named again must be the same type: one enum's.)
+    bool same = tape_cc_types_compatible(cc, before, type) && ((before & ~15u) >= BUSTER_TAPE_ENUM_HANDLE) == ((type & ~15u) >= BUSTER_TAPE_ENUM_HANDLE);
     for (uint32_t steps = 0; same && steps < 8u && ((before | type) & BUSTER_TAPE_TYPE_DEPTH) == 0; steps += 1)
     {
         const TapeType* const a = cc->types + (before >> BUSTER_TAPE_TYPE_SHIFT);
@@ -1928,6 +1948,10 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
             }
             else if (s->typedef_names != 0)
             {
+                if (__builtin_expect(type >= BUSTER_TAPE_ENUM_HANDLE, 0))
+                {
+                    tape_cc_enum_name(cc, type, d.name);
+                }
 #if BUSTER_TAPE_DWARF
                 tape_cc_bind(cc, d.name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .sym = tape_dwarf_typedef(cc, d.name, d.dtype, d.place) });
 #else
@@ -2287,13 +2311,27 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
     return state;
 }
 
+// An automatic object declared where its name is a local already (#3820): one of the same scope is clang's
+// redefinition. The innermost control is the scope's (a block's, a for's, the function's, whose body's outermost
+// block holds its parameters too): a local of it was given its slot after the scope began. (An overaligned local's
+// binding isn't a local's: a name declared twice there stays unseen, as a static's or an extern's does.)
+static __attribute__((noinline, cold)) void tape_cc_local_again(TapeCC* cc, uint32_t name)
+{
+    const bool function_scope = cc->control_count == 0 || cc->controls[cc->control_count - 1u].kind == TAPE_CONTROL_FUNCTION;
+    if (function_scope || cc->bindings[name].disp < -(int32_t)cc->controls[cc->control_count - 1u].locals_mark)
+    {
+        tape_cc_bail(cc, "a name declared twice in one scope (clang's redefinition)");
+    }
+}
+
 // A function's static object's symbol: local, named after the object and a number the unit's others don't have.
 // 0, with the path left, when the table is full.
 static uint32_t tape_cc_local_static_symbol(TapeCC* cc, uint32_t name, uint32_t type)
 {
     // A modifiable one in a C99 inline definition (its body's symbol marked, tape_cc_inline_definition):
-    // -Wstatic-local-in-inline (#3820). A pointer's own const isn't told from its target's: such a one leaves too.
-    if (__builtin_expect((cc->compiled->syms[cc->pending_sym].flags & BUSTER_TAPE_SYM_TENTATIVE) != 0, 0) &&
+    // -Wstatic-local-in-inline (#3820), a warning -w turns off. A pointer's own const isn't told from its target's: such
+    // a one leaves too.
+    if (__builtin_expect((cc->compiled->syms[cc->pending_sym].flags & BUSTER_TAPE_SYM_TENTATIVE) != 0, 0) && !cc->request->quiet &&
         !((type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_const_base(cc, type)))
     {
         tape_cc_bail(cc, "a modifiable static object in an inline definition (-Wstatic-local-in-inline)");
@@ -2691,7 +2729,7 @@ static bool tape_cc_declaration(TapeCC* cc)
                 copy.size = (copy.size + wanted_align - 1u) & ~(wanted_align - 1u);
                 copy.abi = copy.size > 16u ? BUSTER_TAPE_ABI_MEMORY : copy.abi;
                 const uint32_t aligned = tape_cc_type_new(cc, copy, TAPE_CLASS_RECORD);
-                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0);
+                tape_cc_members_flatten(cc, aligned >> BUSTER_TAPE_TYPE_SHIFT, type, 0, (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_PACKED) != 0);
                 type = aligned | (type & BUSTER_TAPE_TYPE_CONST);
             }
             else if (wanted_align > tape_cc_align(cc, type) && cls != TAPE_CLASS_UNSUPPORTED)
@@ -2702,6 +2740,15 @@ static bool tape_cc_declaration(TapeCC* cc)
             if (__builtin_expect(cc->scope_depth == 0 && cc->bindings[name].kind == TAPE_VALUE_TYPEDEF && cc->bindings[name].type != type, 0))
             {
                 tape_cc_typedef_again(cc, cc->bindings[name].type, type);
+            }
+            if (__builtin_expect(cc->forward_enum_count != 0, 0))
+            {
+                tape_cc_enum_forward_typedef(cc, name, type);
+            }
+            // A typedef of an enum without a tag names it (#3820).
+            if (__builtin_expect(type >= BUSTER_TAPE_ENUM_HANDLE, 0))
+            {
+                tape_cc_enum_name(cc, type, name);
             }
 #if BUSTER_TAPE_DWARF
             // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle.)
@@ -2756,7 +2803,12 @@ static bool tape_cc_declaration(TapeCC* cc)
         }
         else if (local && spec.storage != TAPE_STORAGE_STATIC && spec.storage != TAPE_STORAGE_EXTERN)
         {
-            // An automatic object: a slot of the frame.
+            // An automatic object: a slot of the frame. A name that is a local already may be one of this scope's
+            // (tape_cc_local_again).
+            if (__builtin_expect(cc->bindings[name].kind == TAPE_VALUE_LOCAL, 0))
+            {
+                tape_cc_local_again(cc, name);
+            }
             const bool flexible = cls == TAPE_CLASS_ARRAY && (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_FLEXIBLE) != 0;
             const bool initialized = tape_cc_accept(cc, TAPE_ASSIGN);
             if (__builtin_expect(!initialized, 0) && ((type & (BUSTER_TAPE_TYPE_DEPTH | BUSTER_TAPE_TYPE_CONST)) == BUSTER_TAPE_TYPE_CONST || (cls == TAPE_CLASS_ARRAY && tape_cc_const_base(cc, type))))
@@ -3362,6 +3414,10 @@ static void tape_cc_statement_end(TapeCC* cc)
                 // Past a switch: reached where it was, unless it has a default, its body's end isn't reached and no
                 // break leaves it (#3820).
                 const uint32_t closed = (uint32_t)(control->top != 0 && cc->unreachable != 0 && control->break_list == 0);
+                if (__builtin_expect(control->enumerated != 0, 0) && !cc->request->quiet)
+                {
+                    tape_cc_switch_enum_check(cc, control);
+                }
                 tape_cc_switch_end(cc, control);
                 cc->locals = (int32_t)control->locals_mark;
                 cc->unreachable = (control->flags & BUSTER_TAPE_REACH_ENTRY) | closed;
@@ -3460,6 +3516,10 @@ static void tape_cc_return(TapeCC* cc)
         if (BUSTER_TAPE_POINTERS_DIFFER(v->type, result_type, from))
         {
             tape_cc_qualifier_check(cc, v, result_type);
+        }
+        else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, result_type))
+        {
+            tape_cc_enum_conversion(cc, v->type, result_type);
         }
         if (__builtin_expect(BUSTER_TAPE_CONVERSION_TARGET(from, result_class), 0) && BUSTER_TAPE_CONVERSION_SUSPECT(v, from, result_class, cc->last))
         {
@@ -3715,6 +3775,11 @@ static void tape_cc_parameters(TapeCC* cc, const TapeType* function)
         if (__builtin_expect(name == 0, 0) && !cc->request->c23)
         {
             tape_cc_bail(cc, "a definition's unnamed parameter (-Wc23-extensions)");
+        }
+        // (A name a parameter before it took is a local already: clang's redefinition of a parameter.)
+        if (__builtin_expect(name != 0 && cc->bindings[name].kind == TAPE_VALUE_LOCAL, 0))
+        {
+            tape_cc_bail(cc, "a parameter named twice (clang's redefinition)");
         }
         TapeValue binding = { .type = type, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .sym = i < 32u ? ((cc->register_params >> i) & 1u) * BUSTER_TAPE_LOCAL_REGISTER : 0u };
         if (cls == TAPE_CLASS_RECORD)
@@ -4060,6 +4125,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
 #if BUSTER_TAPE_DWARF
                 control->place = place;
 #endif
+                // A value of an enum's type: its cases are checked against its enumerators at the end (#3820).
+                if (__builtin_expect(v->type >= BUSTER_TAPE_ENUM_HANDLE, 0))
+                {
+                    control->enumerated = tape_cc_enum_object(cc, v->type) ? v->type & ~BUSTER_TAPE_TYPE_CONST : 0u;
+                }
                 if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
                 {
                     tape_cc_bail(cc, "a switch on a value that isn't an integer");

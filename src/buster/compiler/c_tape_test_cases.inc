@@ -2925,6 +2925,96 @@
           "}\n",
     },
     {
+        .name = "enums declared before their definitions, through typedefs",
+        .argument = 5,
+        .expected = INT64_C(1412),
+        .source =
+          "typedef enum Kind Kind;\n"
+          "typedef const enum Sign Sign;\n"
+          "enum Kind { KIND_A, KIND_B, KIND_C };\n"
+          "enum Sign { SIGN_NEGATIVE = -2, SIGN_ZERO, SIGN_POSITIVE };\n"
+          "static Kind table[3] = { KIND_C, KIND_A, KIND_B };\n"
+          "static long classify(Kind kind, Sign sign)\n"
+          "{\n"
+          "    return (long)kind * 10 + (sign < SIGN_ZERO ? 1 : 2) + (long)sizeof(Kind) * 100;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Sign sign = x < 0 ? SIGN_NEGATIVE : SIGN_POSITIVE;\n"
+          "    enum Kind k = table[x % 3];\n"
+          "    return classify(k, sign) + (long)(Kind)(x % 2) * 1000;\n"
+          "}\n",
+    },
+    {
+        .name = "packed members, a packed record's anonymous member and a record packed after its body",
+        .argument = 5,
+        .expected = INT64_C(121208290),
+        .source =
+          "struct Member { char c; int i __attribute__((packed)); char d; short h __attribute__((packed, aligned(2))); };\n"
+          "struct __attribute__((packed)) Whole { char c; int i; struct { short s; }; };\n"
+          "struct Late { int a; long long b; } __attribute__((packed));\n"
+          "static struct Whole whole = { .i = 40, .s = 2 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Member m = { 1, (int)x * 3, 5, (short)(x - 7) };\n"
+          "    struct Late late = { .b = x };\n"
+          "    m.i += (int)x;\n"
+          "    whole.c = (char)x;\n"
+          "    long r = (long)sizeof(struct Member) * 1000 + (long)_Alignof(struct Member) * 100000 + m.i * 10 + m.c + m.d + m.h;\n"
+          "    r += whole.i + whole.s * 3 + whole.c + (long)((char*)&whole.i - (char*)&whole) * 1000000 + late.b * 7 + (long)sizeof late * 10000000;\n"
+          "    return r;\n"
+          "}\n",
+    },
+    {
+        .name = "packed bit-fields whose units would pass their records' ends, read and written in the records' bytes",
+        .argument = 6,
+        .expected = INT64_C(125764439),
+        .source =
+          "#pragma pack(push, 1)\n"
+          "struct S { unsigned char c : 7; unsigned v : 32; };\n"
+          "struct T { unsigned char k : 4; int w : 19; };\n"
+          "#pragma pack(pop)\n"
+          "struct __attribute__((packed)) U { unsigned char k : 4; unsigned long long x : 44; };\n"
+          "static struct U table[2] = { { 3, 0x123456789abULL }, { 9, 5 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s = { 0 };\n"
+          "    struct T t[2] = { { 1, -5 }, { 2, 70000 } };\n"
+          "    s.v = (unsigned)x * 0x10001u;\n"
+          "    s.c = 100;\n"
+          "    t[1].w -= (int)x;\n"
+          "    table[1].x += (unsigned long long)x * 0x100000001ULL;\n"
+          "    return (long)s.v + s.c + t[0].w * 3 + t[1].w + t[1].k + (long)(table[0].x % 1009) + (long)(table[1].x % 1013) + table[1].k + (long)sizeof(struct S) * 1000000 + (long)sizeof(struct T) * 100000 + (long)sizeof table * 10000000;\n"
+          "}\n",
+    },
+    {
+        .name = "packed members' addresses as plain pointers, under -w (no packed views: tape_cc_packed_view)",
+        .argument = 3,
+        .expected = INT64_C(5572),
+        .source =
+          "struct __attribute__((packed)) Header { char tag; unsigned check_sum; long base; };\n"
+          "struct Late { int a; int b; } __attribute__((packed));\n"
+          "struct Member { char c; long v __attribute__((packed)); };\n"
+          "static struct Header header = { 1, 2, 3 };\n"
+          "static long sum(const unsigned* check, const long* base)\n"
+          "{\n"
+          "    return (long)*check * 10 + *base;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Late late = { 4, 5 };\n"
+          "    struct Member member = { 6, 7 };\n"
+          "    unsigned* check_sum = &header.check_sum;\n"
+          "    long* base = &header.base;\n"
+          "    int* b = &late.b;\n"
+          "    long* v = &member.v;\n"
+          "    *check_sum += (unsigned)x;\n"
+          "    *b *= (int)x;\n"
+          "    *v -= x;\n"
+          "    return sum(check_sum, base) + *b * 100 + *v * 1000 + late.b + member.v;\n"
+          "}\n",
+    },
+    {
         // The compiles are -w's (tape_test_compile): the three warnings below are off, and the unit stays. And a
         // vector's typedefs are one type: __m128i and __m128i_u, by other names.
         .name = "what -w turns off, and one vector type under two typedefs",
@@ -3035,5 +3125,373 @@
           "    }\n"
           "    one.kind += 1;\n"
           "    return (long)((r + one.kind * 100 + one.small) % 2147483629ul);\n"
+          "}\n",
+    },
+    {
+        // Function-like macros used in an #if's line, in another's body and as another's argument; a body that names a
+        // macro defined after it; one defined twice the same, one undefined and defined again, one put away and given
+        // back (push_macro, pop_macro); one asked of #ifdef; one of no parameters; a line spliced three times; and two
+        // never used, one with a number the front doesn't take. Defined here, they are read at once; tape_test_lazy
+        // defines them in system headers, where they are read where first used (#3743), and must give the same 176.
+        .name = "function-like macros read where they are first used",
+        .argument = 5,
+        .expected = INT64_C(176),
+        .source =
+          "#define ADD(a, b) ((a) + (b))\n"
+          "#define TWICE(x) ADD(x, x)\n"
+          "#define UNUSED_ONE(x) ((x) * 1.2.3e)\n"
+          "#define UNUSED_TWO(p, q) (p ## q)\n"
+          "#define SPLICED(a, \\\n"
+          "                b) \\\n"
+          "    ((a) * \\\n"
+          "     (b))\n"
+          "#define LATER(x) (x + LATE_CONSTANT)\n"
+          "#define LATE_CONSTANT 100\n"
+          "#define SAME(x) (x - 1)\n"
+          "#define SAME(x) (x - 1)\n"
+          "#define GONE(x) (x)\n"
+          "#undef GONE\n"
+          "#define GONE(x) (x * 7)\n"
+          "#define NONE() 9\n"
+          "#pragma push_macro(\"ADD\")\n"
+          "#undef ADD\n"
+          "#define ADD(a, b) ((a) - (b))\n"
+          "static long sub_result(long v)\n"
+          "{\n"
+          "    return ADD(v, 3);\n"
+          "}\n"
+          "#pragma pop_macro(\"ADD\")\n"
+          "#if TWICE(2) == 4\n"
+          "#define CHECK 1\n"
+          "#else\n"
+          "#define CHECK 0\n"
+          "#endif\n"
+          "#ifdef UNUSED_ONE\n"
+          "#define DEFINED 10\n"
+          "#endif\n"
+          "#define APPLY(f, x) f(x)\n"
+          "long run(long v)\n"
+          "{\n"
+          "    return TWICE(v) + SPLICED(v, 3) + LATER(1) + SAME(5) + GONE(2) + sub_result(v) + CHECK + DEFINED + ADD(1, 2) + NONE() + APPLY(GONE, 1);\n"
+          "}\n",
+    },
+    {
+        // Packed rows of nine bytes, eight of them: a bit-field's unit of 2 or 4 bytes lies at every byte of an 8-byte
+        // word in turn, and some cross into the next word (#3743): every field's value must be what it was given.
+        .name = "packed static rows whose bit-fields' units cross 8-byte words",
+        .argument = 3,
+        .expected = INT64_C(-5418556402711502845),
+        .source =
+          "struct __attribute__((packed)) Two { unsigned char pad[7]; unsigned short f : 16; };\n"
+          "struct __attribute__((packed)) Four { unsigned char pad[5]; unsigned int g : 32; };\n"
+          "struct __attribute__((packed)) Mixed { unsigned char a; unsigned short b : 12; unsigned short c : 4; unsigned int d : 20; unsigned int e : 12; unsigned char z; };\n"
+          "static const struct Two twos[8] = { { { 1 }, 0x1234 }, { { 2 }, 0x2345 }, { { 3 }, 0x3456 }, { { 4 }, 0x4567 }, { { 5 }, 0x5678 }, { { 6 }, 0x6789 }, { { 7 }, 0x789a }, { { 8 }, 0xfedc } };\n"
+          "static const struct Four fours[8] = { { { 1 }, 0x12345678u }, { { 2 }, 0x23456789u }, { { 3 }, 0x3456789au }, { { 4 }, 0x456789abu }, { { 5 }, 0x56789abcu }, { { 6 }, 0x6789abcdu }, { { 7 }, 0x789abcdeu }, { { 8 }, 0xfedcba98u } };\n"
+          "static const struct Mixed mixed[8] = { { 1, 0xabc, 0xd, 0xfedcb, 0xa98, 2 }, { 3, 0x123, 0x4, 0x56789, 0xabc, 4 }, { 5, 0xfff, 0xf, 0xfffff, 0xfff, 6 }, { 7, 0x001, 0x1, 0x00001, 0x001, 8 },\n"
+          "                                     { 9, 0x800, 0x8, 0x80000, 0x800, 10 }, { 11, 0x7ff, 0x7, 0x7ffff, 0x7ff, 12 }, { 13, 0x555, 0xa, 0xaaaaa, 0x555, 14 }, { 15, 0x0f0, 0x3, 0x0f0f0, 0xf0f, 16 } };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long sum = x;\n"
+          "    for (int i = 0; i < 8; i += 1)\n"
+          "    {\n"
+          "        sum = sum * 31 + twos[i].f + twos[i].pad[0];\n"
+          "        sum = sum * 31 + (long)fours[i].g + fours[i].pad[0];\n"
+          "        sum = sum * 31 + mixed[i].a + mixed[i].b + mixed[i].c + mixed[i].d + mixed[i].e + mixed[i].z;\n"
+          "    }\n"
+          "    return sum;\n"
+          "}\n",
+    },
+    {
+        .name = "enums' own types, compatible with their integer types (pointers, _Generic) and named again by typedefs",
+        .argument = 5,
+        .expected = INT64_C(411114),
+        .source =
+          "enum Mode { MODE_A, MODE_B = 4 };\n"
+          "typedef enum Mode Mode;\n"
+          "typedef enum Mode Mode;\n"
+          "enum Sign { SIGN_LOW = -1, SIGN_HIGH = 1 };\n"
+          "static unsigned take(unsigned* p)\n"
+          "{\n"
+          "    return *p;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Mode m = (x & 1) ? MODE_B : MODE_A;\n"
+          "    enum Mode* pm = &m;\n"
+          "    unsigned* pu = pm;\n"
+          "    enum Sign s = x > 3 ? SIGN_HIGH : SIGN_LOW;\n"
+          "    int* ps = &s;\n"
+          "    long g = _Generic(m, unsigned: 10, default: 20) + _Generic(MODE_B, int: 100, default: 200) + _Generic(s, int: 1000, default: 2000);\n"
+          "    return take(pu) + g + *ps * 10000 + (long)sizeof(Mode) * 100000;\n"
+          "}\n",
+    },
+    {
+        .name = "enums the full pipeline is silent on: one enum's comparisons, whole switches, enums' bit-fields read, stored and switched on, an int cast's switch",
+        .argument = 5,
+        .expected = INT64_C(1214704391),
+        .source =
+          "enum Kind { KIND_A, KIND_B, KIND_C = 7 };\n"
+          "enum Sign { SIGN_NEG = -1, SIGN_POS = 1 };\n"
+          "typedef enum { SHAPE_ROUND, SHAPE_SQUARE } Shape;\n"
+          "enum { LOOSE_ONE = 1, LOOSE_TWO };\n"
+          "struct Item { enum Kind kind : 4; enum Sign sign : 2; Shape shape : 1; unsigned rest : 25; };\n"
+          "static long weigh(enum Kind k)\n"
+          "{\n"
+          "    switch (k)\n"
+          "    {\n"
+          "        case KIND_A: return 1;\n"
+          "        case KIND_B: return 20;\n"
+          "        case KIND_C: return 300;\n"
+          "    }\n"
+          "    return 0;\n"
+          "}\n"
+          "static Shape flip(Shape s)\n"
+          "{\n"
+          "    return s == SHAPE_ROUND ? SHAPE_SQUARE : SHAPE_ROUND;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct Item items[3] = { { KIND_A, SIGN_NEG, SHAPE_ROUND, 5 }, { KIND_B, SIGN_POS, SHAPE_SQUARE, 6 }, { KIND_C, SIGN_NEG, SHAPE_SQUARE, 7 } };\n"
+          "    long r = 0;\n"
+          "    for (int i = 0; i < 3; i += 1)\n"
+          "    {\n"
+          "        struct Item* it = &items[(i + x) % 3];\n"
+          "        r += weigh(it->kind) * (i + 1);\n"
+          "        if (it->kind == KIND_C && it->sign == SIGN_NEG)\n"
+          "        {\n"
+          "            r += 4000;\n"
+          "        }\n"
+          "        switch (it->sign)\n"
+          "        {\n"
+          "            case SIGN_NEG: r += 50000; break;\n"
+          "            case SIGN_POS: r += 600000; break;\n"
+          "        }\n"
+          "        it->shape = flip(it->shape);\n"
+          "        r += it->shape == SHAPE_ROUND ? 7000000 : 0;\n"
+          "        it->kind = x > 3 ? KIND_B : KIND_A;\n"
+          "        r += (long)it->kind * 3 + it->rest;\n"
+          "    }\n"
+          "    int loose = (int)x == LOOSE_TWO ? LOOSE_ONE : LOOSE_TWO;\n"
+          "    enum Kind k = (enum Kind)loose;\n"
+          "    switch ((int)k)\n"
+          "    {\n"
+          "        case 5: r += 100000000; break;\n"
+          "        default: r += 200000000; break;\n"
+          "    }\n"
+          "    Shape s = x & 1 ? SHAPE_SQUARE : SHAPE_ROUND;\n"
+          "    switch (s)\n"
+          "    {\n"
+          "        case SHAPE_ROUND: r += 1; break;\n"
+          "        default: r += 2; break;\n"
+          "    }\n"
+          "    return r + (k == KIND_B) * 10 + (s != SHAPE_ROUND) * 1000000000L;\n"
+          "}\n",
+    },
+    {
+        // Names the identifier table must tell apart where its hash once didn't: forty enumerators of 19 bytes with the
+        // same first 16 bytes (one home slot before the hash took bytes 16 to 31 too, #3743), and pairs of 32 to 100
+        // bytes, each the same but for its last two bytes: within the 32 the hash takes and past them, within the 80
+        // the lexer compares itself and past them. Each name is looked up again after its first sight.
+        .name = "names that share their first 16, 32 or 64 bytes",
+        .argument = 6,
+        .expected = INT64_C(-526347358970164328),
+        .source =
+          "enum Shared\n"
+          "{\n"
+          "    SHARED_PREFIX_16_00 = 11,\n"
+          "    SHARED_PREFIX_16_01 = 48,\n"
+          "    SHARED_PREFIX_16_02 = 85,\n"
+          "    SHARED_PREFIX_16_03 = 25,\n"
+          "    SHARED_PREFIX_16_04 = 62,\n"
+          "    SHARED_PREFIX_16_05 = 2,\n"
+          "    SHARED_PREFIX_16_06 = 39,\n"
+          "    SHARED_PREFIX_16_07 = 76,\n"
+          "    SHARED_PREFIX_16_08 = 16,\n"
+          "    SHARED_PREFIX_16_09 = 53,\n"
+          "    SHARED_PREFIX_16_10 = 90,\n"
+          "    SHARED_PREFIX_16_11 = 30,\n"
+          "    SHARED_PREFIX_16_12 = 67,\n"
+          "    SHARED_PREFIX_16_13 = 7,\n"
+          "    SHARED_PREFIX_16_14 = 44,\n"
+          "    SHARED_PREFIX_16_15 = 81,\n"
+          "    SHARED_PREFIX_16_16 = 21,\n"
+          "    SHARED_PREFIX_16_17 = 58,\n"
+          "    SHARED_PREFIX_16_18 = 95,\n"
+          "    SHARED_PREFIX_16_19 = 35,\n"
+          "    SHARED_PREFIX_16_20 = 72,\n"
+          "    SHARED_PREFIX_16_21 = 12,\n"
+          "    SHARED_PREFIX_16_22 = 49,\n"
+          "    SHARED_PREFIX_16_23 = 86,\n"
+          "    SHARED_PREFIX_16_24 = 26,\n"
+          "    SHARED_PREFIX_16_25 = 63,\n"
+          "    SHARED_PREFIX_16_26 = 3,\n"
+          "    SHARED_PREFIX_16_27 = 40,\n"
+          "    SHARED_PREFIX_16_28 = 77,\n"
+          "    SHARED_PREFIX_16_29 = 17,\n"
+          "    SHARED_PREFIX_16_30 = 54,\n"
+          "    SHARED_PREFIX_16_31 = 91,\n"
+          "    SHARED_PREFIX_16_32 = 31,\n"
+          "    SHARED_PREFIX_16_33 = 68,\n"
+          "    SHARED_PREFIX_16_34 = 8,\n"
+          "    SHARED_PREFIX_16_35 = 45,\n"
+          "    SHARED_PREFIX_16_36 = 82,\n"
+          "    SHARED_PREFIX_16_37 = 22,\n"
+          "    SHARED_PREFIX_16_38 = 59,\n"
+          "    SHARED_PREFIX_16_39 = 96,\n"
+          "};\n"
+          "static long a_long_identifier_shared_prefiaa = 7;\n"
+          "static long a_long_identifier_shared_prefiab = 20;\n"
+          "static long a_long_identifier_shared_prefixaa = 33;\n"
+          "static long a_long_identifier_shared_prefixba = 46;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifix1 = 59;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifix2 = 72;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefiq1 = 85;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefiq2 = 98;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifz1 = 111;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifz2 = 124;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifim1 = 137;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifim2 = 150;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_k1 = 163;\n"
+          "static long a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_k2 = 176;\n"
+          "long run(long x)\n"
+          "{\n"
+          "    unsigned long sum = (unsigned long)x;\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_00 + (x & SHARED_PREFIX_16_00);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_01 + (x & SHARED_PREFIX_16_07);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_02 + (x & SHARED_PREFIX_16_14);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_03 + (x & SHARED_PREFIX_16_21);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_04 + (x & SHARED_PREFIX_16_28);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_05 + (x & SHARED_PREFIX_16_35);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_06 + (x & SHARED_PREFIX_16_02);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_07 + (x & SHARED_PREFIX_16_09);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_08 + (x & SHARED_PREFIX_16_16);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_09 + (x & SHARED_PREFIX_16_23);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_10 + (x & SHARED_PREFIX_16_30);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_11 + (x & SHARED_PREFIX_16_37);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_12 + (x & SHARED_PREFIX_16_04);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_13 + (x & SHARED_PREFIX_16_11);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_14 + (x & SHARED_PREFIX_16_18);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_15 + (x & SHARED_PREFIX_16_25);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_16 + (x & SHARED_PREFIX_16_32);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_17 + (x & SHARED_PREFIX_16_39);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_18 + (x & SHARED_PREFIX_16_06);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_19 + (x & SHARED_PREFIX_16_13);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_20 + (x & SHARED_PREFIX_16_20);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_21 + (x & SHARED_PREFIX_16_27);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_22 + (x & SHARED_PREFIX_16_34);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_23 + (x & SHARED_PREFIX_16_01);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_24 + (x & SHARED_PREFIX_16_08);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_25 + (x & SHARED_PREFIX_16_15);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_26 + (x & SHARED_PREFIX_16_22);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_27 + (x & SHARED_PREFIX_16_29);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_28 + (x & SHARED_PREFIX_16_36);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_29 + (x & SHARED_PREFIX_16_03);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_30 + (x & SHARED_PREFIX_16_10);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_31 + (x & SHARED_PREFIX_16_17);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_32 + (x & SHARED_PREFIX_16_24);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_33 + (x & SHARED_PREFIX_16_31);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_34 + (x & SHARED_PREFIX_16_38);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_35 + (x & SHARED_PREFIX_16_05);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_36 + (x & SHARED_PREFIX_16_12);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_37 + (x & SHARED_PREFIX_16_19);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_38 + (x & SHARED_PREFIX_16_26);\n"
+          "    sum = sum * 3 + SHARED_PREFIX_16_39 + (x & SHARED_PREFIX_16_33);\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefiaa - a_long_identifier_shared_prefiab / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefiab - a_long_identifier_shared_prefiaa / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefixaa - a_long_identifier_shared_prefixba / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefixba - a_long_identifier_shared_prefixaa / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifix1 - a_long_identifier_shared_prefix_a_long_identifix2 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifix2 - a_long_identifier_shared_prefix_a_long_identifix1 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefiq1 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefiq2 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefiq2 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefiq1 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifz1 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifz2 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifz2 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifz1 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifim1 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifim2 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifim2 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifim1 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_k1 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_k2 / 2;\n"
+          "    sum = sum * 5 + a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_k2 - a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_long_identifier_shared_prefix_a_k1 / 2;\n"
+          "    return (long)sum;\n"
+          "}\n",
+    },
+    {
+        // Six thousand enumerators of 26 bytes with the same first 16, pasted by macros: the identifier table grows
+        // while they are made (#3743), and sixty of them, made before it grew and after, must be found where the grown
+        // table put them, some by the lexer's probe past their pair of slots.
+        .name = "a table of names that share their first 16 bytes, grown while they are made",
+        .argument = 4,
+        .expected = INT64_C(7006060),
+        .source =
+          "#define E(n) SHARED_FIRST_16_BYTES_##n,\n"
+          "#define E10(n) E(n##0) E(n##1) E(n##2) E(n##3) E(n##4) E(n##5) E(n##6) E(n##7) E(n##8) E(n##9)\n"
+          "#define E100(n) E10(n##0) E10(n##1) E10(n##2) E10(n##3) E10(n##4) E10(n##5) E10(n##6) E10(n##7) E10(n##8) E10(n##9)\n"
+          "#define E1000(n) E100(n##0) E100(n##1) E100(n##2) E100(n##3) E100(n##4) E100(n##5) E100(n##6) E100(n##7) E100(n##8) E100(n##9)\n"
+          "enum Many\n"
+          "{\n"
+          "    E1000(1) E1000(2) E1000(3) E1000(4) E1000(5) E1000(6)\n"
+          "    MANY_END\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    return x * MANY_END +\n"
+          "        SHARED_FIRST_16_BYTES_1000 * 1 +\n"
+          "        SHARED_FIRST_16_BYTES_1097 * 2 +\n"
+          "        SHARED_FIRST_16_BYTES_1194 * 3 +\n"
+          "        SHARED_FIRST_16_BYTES_1291 * 4 +\n"
+          "        SHARED_FIRST_16_BYTES_1388 * 5 +\n"
+          "        SHARED_FIRST_16_BYTES_1485 * 6 +\n"
+          "        SHARED_FIRST_16_BYTES_1582 * 7 +\n"
+          "        SHARED_FIRST_16_BYTES_1679 * 8 +\n"
+          "        SHARED_FIRST_16_BYTES_1776 * 9 +\n"
+          "        SHARED_FIRST_16_BYTES_1873 * 10 +\n"
+          "        SHARED_FIRST_16_BYTES_1970 * 11 +\n"
+          "        SHARED_FIRST_16_BYTES_2067 * 12 +\n"
+          "        SHARED_FIRST_16_BYTES_2164 * 13 +\n"
+          "        SHARED_FIRST_16_BYTES_2261 * 14 +\n"
+          "        SHARED_FIRST_16_BYTES_2358 * 15 +\n"
+          "        SHARED_FIRST_16_BYTES_2455 * 16 +\n"
+          "        SHARED_FIRST_16_BYTES_2552 * 17 +\n"
+          "        SHARED_FIRST_16_BYTES_2649 * 18 +\n"
+          "        SHARED_FIRST_16_BYTES_2746 * 19 +\n"
+          "        SHARED_FIRST_16_BYTES_2843 * 20 +\n"
+          "        SHARED_FIRST_16_BYTES_2940 * 21 +\n"
+          "        SHARED_FIRST_16_BYTES_3037 * 22 +\n"
+          "        SHARED_FIRST_16_BYTES_3134 * 23 +\n"
+          "        SHARED_FIRST_16_BYTES_3231 * 24 +\n"
+          "        SHARED_FIRST_16_BYTES_3328 * 25 +\n"
+          "        SHARED_FIRST_16_BYTES_3425 * 26 +\n"
+          "        SHARED_FIRST_16_BYTES_3522 * 27 +\n"
+          "        SHARED_FIRST_16_BYTES_3619 * 28 +\n"
+          "        SHARED_FIRST_16_BYTES_3716 * 29 +\n"
+          "        SHARED_FIRST_16_BYTES_3813 * 30 +\n"
+          "        SHARED_FIRST_16_BYTES_3910 * 31 +\n"
+          "        SHARED_FIRST_16_BYTES_4007 * 32 +\n"
+          "        SHARED_FIRST_16_BYTES_4104 * 33 +\n"
+          "        SHARED_FIRST_16_BYTES_4201 * 34 +\n"
+          "        SHARED_FIRST_16_BYTES_4298 * 35 +\n"
+          "        SHARED_FIRST_16_BYTES_4395 * 36 +\n"
+          "        SHARED_FIRST_16_BYTES_4492 * 37 +\n"
+          "        SHARED_FIRST_16_BYTES_4589 * 38 +\n"
+          "        SHARED_FIRST_16_BYTES_4686 * 39 +\n"
+          "        SHARED_FIRST_16_BYTES_4783 * 40 +\n"
+          "        SHARED_FIRST_16_BYTES_4880 * 41 +\n"
+          "        SHARED_FIRST_16_BYTES_4977 * 42 +\n"
+          "        SHARED_FIRST_16_BYTES_5074 * 43 +\n"
+          "        SHARED_FIRST_16_BYTES_5171 * 44 +\n"
+          "        SHARED_FIRST_16_BYTES_5268 * 45 +\n"
+          "        SHARED_FIRST_16_BYTES_5365 * 46 +\n"
+          "        SHARED_FIRST_16_BYTES_5462 * 47 +\n"
+          "        SHARED_FIRST_16_BYTES_5559 * 48 +\n"
+          "        SHARED_FIRST_16_BYTES_5656 * 49 +\n"
+          "        SHARED_FIRST_16_BYTES_5753 * 50 +\n"
+          "        SHARED_FIRST_16_BYTES_5850 * 51 +\n"
+          "        SHARED_FIRST_16_BYTES_5947 * 52 +\n"
+          "        SHARED_FIRST_16_BYTES_6044 * 53 +\n"
+          "        SHARED_FIRST_16_BYTES_6141 * 54 +\n"
+          "        SHARED_FIRST_16_BYTES_6238 * 55 +\n"
+          "        SHARED_FIRST_16_BYTES_6335 * 56 +\n"
+          "        SHARED_FIRST_16_BYTES_6432 * 57 +\n"
+          "        SHARED_FIRST_16_BYTES_6529 * 58 +\n"
+          "        SHARED_FIRST_16_BYTES_6626 * 59 +\n"
+          "        SHARED_FIRST_16_BYTES_6723 * 60;\n"
           "}\n",
     },

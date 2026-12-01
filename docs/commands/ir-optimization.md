@@ -102,7 +102,10 @@ one emission lane so the candidate's own finishing step runs before the caller.
 one value (returned, or one phi's) into a load of the jump table's values,
 which the emission writes in place of the labels' offsets; Tier 1's `tables`
 pass item, on by default (`--tier1-passes=-tables` turns it off), and
-`--tier1-report`'s `value_tables` counts them. `test-ir-optimize` runs
+`--tier1-report`'s `value_tables` counts them. For a join, the pass indexes each
+phi's incoming values by predecessor block. Matching the switch arms takes
+linear time per phi even when its incoming pairs are in a different order.
+`test-ir-optimize` runs
 `ir_switch_table_test.c`: generated text fixtures of the C lowering's dispatch
 (returns and phis of i8 to i64, i32 and i64 selectors, negative lowest cases,
 holes, the join among the arms) converted, verified, and run on the

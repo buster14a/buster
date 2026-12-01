@@ -767,9 +767,15 @@ static __attribute__((noinline)) TypeId check_input_auto_type_finish(CheckInputR
                     report->value = (uint64_t)type_unqualified(deduced_base) | (uint64_t)check_input_auto_initializer_spelling(reader, begin, end) << 32;
                     report->subject = first + 1;
                     report->detail = declaration;
-                    // After the initializer's diagnostics, as clang's FinalizeDeclaratorGroup gives it, and after a
-                    // declarator's restrict error at the same keyword (CheckInputReport.repeated), as clang gives both.
-                    report->completion = end;
+                    // After the declaration's initializers' diagnostics, at its `;`, as clang's FinalizeDeclaratorGroup
+                    // gives it once the group is parsed (a later declarator's too, #1844), and after a declarator's
+                    // restrict error at the same keyword (CheckInputReport.repeated), as clang gives both.
+                    uint32_t terminator = declaration;
+                    while (terminator < parser->tokens.count && parser->tree.roles[terminator] != PARSE_ROLE_TERMINATOR)
+                    {
+                        terminator = parser->tree.parents[terminator];
+                    }
+                    report->completion = terminator < parser->tokens.count && terminator >= end ? terminator : end;
                     for (uint32_t r = 0; r < reader->output->recovered_count; r += 1)
                     {
                         report->repeated |= reader->output->recovered_reports[r].token == keyword &&

@@ -112,7 +112,8 @@ and `TapeIdents` (the identifier table), `TapeNumber` and `TapeString` (side tab
 `TapeArena`. The identifier table's slot is 32 bytes: the name's first 16 bytes, its id, its length, and **the kind
 and word the lexer gives a token of that name**. One cache line read answers "which name", "is it a keyword" and
 "is it a macro" together; a name of 16 bytes or fewer, 93% of sqlite3.c's, is one CRC32 hash, one line and one
-16-byte compare.
+16-byte compare, and one of up to 80 bytes one masked compare more. The hash takes a name's next 16 bytes too, folded
+into its first 16 ([why](#the-identifier-tables-hash-and-growth-3743)).
 
 ### The front (`c_tape_front.c`)
 
@@ -133,6 +134,9 @@ and word the lexer gives a token of that name**. One cache line read answers "wh
 - **Directives and macros.** The preprocessor is an engine with explicit frames, not recursive calls. An object-like
   macro whose body is one token is answered by its name's slot (the lexer writes the body's token and never sees a
   macro); an object-like macro's expansion is kept while no name it read is defined again (an *epoch*).
+- **Lazy macros.** A system header's function-like `#define` whose line can't make the front or clang say anything is
+  recorded without being read: its name, `(`, its file and where its line starts (`front_define_lazy`). The line is read
+  where the macro is first used, from the same text and so into the same tokens (`front_macro_use`). [Below](#function-like-macros-read-where-they-are-used-3743).
 - **Plans.** A function-like macro's uses run from a plan, made once an epoch by the engine itself: it expands an
   invocation whose arguments are *markers*, one token each that no rule of the expansion looks into, and what comes
   out is the plan, the expansion's tokens with the markers among them. A `##` that meets a marker leaves a marker of
@@ -141,8 +145,8 @@ and word the lexer gives a token of that name**. One cache line read answers "wh
   use checks that its arguments are what one token would have been (final tokens and object-like macros' names whose
   kept expansions have their parentheses in pairs and their commas inside them; a `##` operand of one token or none)
   and is the engine's when they are not, so the plan never has to be right about what it cannot see.
-- **Files.** The main file is mapped; headers are read (below); a header's guard is remembered so that a second
-  `#include` of it opens nothing.
+- **Files.** The main file is mapped; headers are read, and those of 64 KiB or more mapped (below); a header's guard
+  is remembered so that a second `#include` of it opens nothing.
 
 ### The generator (`c_tape_cc.c` and its parts)
 
@@ -467,6 +471,161 @@ together 156.4 and 150.5.)
 Left to the engine: 31 thousand entries that are an `|` of enumerators (Zydis's attribute masks), and the
 strings and `sizeof`s of RAD's own generated tables. An `|` folded outside the engine would have to repeat its
 precedence and shape rules, which the strictness checks read.
+
+### The units' files (#3743)
+
+A tenth to a fifth of each of the RAD Debugger's units is the kernel's time, and `strace -c` says what it is asked:
+of `metagen_main.c`'s 2,363 opens, 1,942 fail. An `#include`'s search asks each directory before the one that has
+the file, the unit has seven of them (`-I` four times, `-isystem` three), and almost every system header is in the
+last. One `__has_include`, xxhash.h's of `<arm_neon.h>`, read the 3.2 MB of that header into every unit: the
+question's answer came with the file's bytes, for the include that usually follows and here doesn't. And every
+header was read into the heap, a copy of each byte onto pages the kernel zeroed first: 35.5 MB of them for
+`raddbg_main.c`.
+
+- **A search directory is listed once.** At a directory's second miss its names are read (`getdents64`) into a set
+  of hashes, and from then on a name whose first component it doesn't list is not asked for there: no path is made,
+  no known file is looked for and no open is made (`front_directory_list`, `front_directory_lacks`). The component
+  is hashed once a search. A component the list has is asked for as before, so a hash that two names share costs one
+  open and nothing else.
+- **A list stands for the lookups only where they are the same thing.** It is used on ext2/3/4, btrfs, XFS, tmpfs
+  and overlayfs (not on a network's file system, FUSE's or an automounter's, whose lookups make their own answers);
+  in a directory whose lookups don't fold case, which one probe says (a listed name with a letter's case turned
+  must not be found); for a component of plain ASCII that isn't `.` or `..`; and for a directory of at most 4,096
+  names whose size (`st_size`) is at most 64 KiB, so that a large one is never read. Everywhere else each question
+  goes to the kernel, as it did. A file that appears in a listed directory while the unit compiles is not found
+  there.
+- **`__has_include` reads nothing.** It answers from the open descriptor (a regular file, or the unit leaves as it
+  did when a directory's read failed), and an include that follows opens the file again by its path.
+- **A large header is mapped.** A file of 64 KiB or more is mapped (`MAP_PRIVATE | MAP_POPULATE`) at the top of the
+  front's span, below the files mapped before it, instead of read into the heap (`front_file_map`). The page before
+  it and the bytes after it, to the next page past its padding, are the span's and never written, so they read as
+  zero as a read file's padding does. A file truncated while the unit compiles ends the process with `SIGBUS`, as
+  clang's mapped files do.
+
+What each unit asks of the kernel, by `strace -c`:
+
+| unit | system calls | | opens that fail | | bytes read | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 3,278 | 1,461 | 1,942 | 54 | 8.36 MB | 5.15 MB |
+| `raddbg_server_main.c` | 3,584 | 1,671 | 2,068 | 84 | 8.89 MB | 5.69 MB |
+| `radbin_main.c` | 3,802 | 1,979 | 2,047 | 153 | 10.27 MB | 7.07 MB |
+| `lnk.c` | 3,945 | 2,122 | 2,020 | 126 | 10.84 MB | 7.64 MB |
+| `raddbg_main.c` | 5,171 | 3,110 | 2,411 | 279 | 35.48 MB | 32.28 MB |
+
+(The bytes read are before the mapping, which then reads the large ones' bytes not at all.) The opens that still
+fail are a quoted name's first question, of the including file's own directory, which is no search directory and
+has no list: RAD's files name each other from `src`, not from where they are.
+
+On the 9700X, against the tree before (#3900's), on CPU 2 under the lock, every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-files-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 13.41 ms | 12.68 ms | -5.5% | 14.82 ms | 13.39 ms | -9.7% |
+| `raddbg_server_main.c` | 14.92 ms | 14.10 ms | -5.5% | 16.45 ms | 14.94 ms | -9.2% |
+| `radbin_main.c` | 22.45 ms | 21.58 ms | -3.9% | 24.27 ms | 22.81 ms | -6.0% |
+| `lnk.c` | 25.54 ms | 24.61 ms | -3.7% | 27.78 ms | 26.28 ms | -5.4% |
+| `raddbg_main.c` | 74.81 ms | 72.68 ms | -2.8% | 80.21 ms | 74.53 ms | -7.1% |
+| the five | 151.12 ms | 145.63 ms | -3.6% | 163.53 ms | 151.94 ms | -7.1% |
+| `sqlite3.c` | 13.35 ms | 13.30 ms | -0.4% | 13.74 ms | 13.73 ms | 0.0% |
+
+The default placement is twelve rounds of whole processes, the eight placements five rounds each. The two runs had
+the machine in two states: in the second the kernel had 79 M cycles of `raddbg_main.c`'s compile before and 48 M
+after, in the first 54 M and 40 M, and a header read into fresh heap pages costs more where huge pages are scarce.
+User cycles are within 0.4% either way: the listing's lookups take fewer instructions than the opens did (3.6 M
+fewer in `metagen_main.c`), and reading a mapped file's pages costs the lexer about what the copy saved it.
+
+### Function-like macros read where they are used (#3743)
+
+Every one of the RAD Debugger's units includes `<immintrin.h>`, and a unit of that line alone costs 23 M user cycles
+on the 9700X: 166 files, 3.25 MB, 5,189 inline functions and 3,567 `#define`s, of which 2,460 are function-like
+(`_mm512_mask_shuffle_epi32` and their kind, most of them spliced over several lines). A unit uses a few. Each
+definition was lexed, its names looked up and its body copied, a quarter of that header's cost.
+
+A function-like `#define` in a system header is now recorded without its line being read, where the line is one that
+nothing can be said of (`front_define_lazy`): a name of ASCII letters, digits and underscores and `(` right after it,
+which an object-like macro's line hasn't (its bytes aren't looked at then); its bytes, 64 a step, by a class table and
+masks (`front_lazy_line_end`): such names, numbers, white space, spliced lines' ends and the punctuators
+`()[]{},;+-*<>=!&|^~.:?`, so no `#` or `%` (a `#`, `##` or `%:` to check), no `/` (a comment, which may go on past a
+newline), no quote, no other backslash (a space before a newline is a splice the front doesn't take), no byte past
+ASCII, no `$`, no `__VA_`, and a newline at its end; then distinct parameters' names (no `...`); and a name that is no
+macro yet (a redefinition is compared at once) and not `defined`. The record is the macro's name, its file and where
+its line starts after `define`; until it is read it looks like a macro of no parameters and an empty body. A user's
+file's `#define`s are read at once: such a file uses most of its macros, and each would be read twice.
+
+The line is read where the macro's body is first wanted: by the engine, the fast expansion and the planner, which
+look a macro up through `front_macro_use`. Where only whether a name is a macro matters (`#ifdef`, `defined`, a
+guard, `#undef`, `push_macro`) the plain lookup doesn't read it. The read lexes the line from the same text, so it
+makes the same tokens (a directive's line gives a name its own kind whatever macro it is now), into a line sink and a
+token table of its own, since it may happen while a directive's own line is being expanded (`#if F(1)`); and it fills
+the record in place (`front_define_from`), with the same bails as a `#define` read at once. A body the front doesn't
+take leaves the unit at the use; where the macro is never used it doesn't, and clang says nothing of an unused body's
+numbers either. Identifiers are numbered in another order (a body's names are interned when it is read), and no
+object depends on it: the RAD Debugger's five units, plain and `-g`, and `sqlite3.c` are the same bytes.
+
+On the 9700X, against the tree before (#3904's), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-lazy-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 12.43 ms | 11.75 ms | -5.4% | 13.58 ms | 12.51 ms | -7.9% |
+| `raddbg_server_main.c` | 13.80 ms | 13.13 ms | -4.9% | 15.15 ms | 13.87 ms | -8.4% |
+| `radbin_main.c` | 21.35 ms | 20.49 ms | -4.0% | 23.05 ms | 21.48 ms | -6.8% |
+| `lnk.c` | 24.35 ms | 23.55 ms | -3.3% | 26.91 ms | 25.26 ms | -6.1% |
+| `raddbg_main.c` | 72.59 ms | 71.55 ms | -1.4% | 74.59 ms | 72.93 ms | -2.2% |
+| the five | 144.51 ms | 140.46 ms | -2.8% | 153.27 ms | 146.05 ms | -4.7% |
+| `sqlite3.c` | 13.26 ms | 13.36 ms | +0.8% | 13.97 ms | 13.83 ms | -1.0% |
+
+A unit of `#include <immintrin.h>` alone takes 19.18 M user cycles for 23.60 M, and 59.8 M instructions for 76.5 M.
+`sqlite3.c` runs 0.32 M more instructions (+0.2%, the macro lookups' check), its user cycles within 0.5%.
+
+The first form deferred every qualifying `#define`, in a user's file too, and checked a line with a byte loop that
+called `memchr` for each byte: the five units 1.4% faster in time but `sqlite3.c` 2.4% slower in user cycles (4 M more
+instructions), since a user's file uses most of its macros and each was then scanned and read. Only a system header's
+are deferred now, and the line is scanned as the lexer scans, 64 bytes a step (`front_lazy_line_end`).
+
+### The identifier table's hash and growth (#3743)
+
+**Names that share their first 16 bytes.** The hash was of a name's first 16 bytes and its length. Zydis, which
+`raddbg_main.c` includes (11.9 MB, a quarter of that unit's compile on the 9700X), has 16,475 names, and those that
+share their first 16 bytes and length make groups of up to 159 (`ZYDIS_MNEMONIC_VMOVNRAPD` and the other mnemonics of
+24 bytes after `ZYDIS_MNEMONIC_V`): each group hashed to one place, and a lookup of one of them walked its group's
+slots in `tape_intern_slot`, a `memcmp` a step. Of Zydis's 602,384 lookups by the lexer, 98,611 left it, only 6,276
+for new names; of `raddbg_main.c`'s 1,185,741, 198,479 did, 48,661 for new names. Now a name's bytes 16 to 31 are
+folded into its first 16 by xor before the two CRC32C steps (`tape_ident_fold`: a 32-byte masked load where there was
+a 16-byte one, an extract and an xor), and the largest group that shares what is hashed is four names. A name of 16
+bytes or fewer hashes as before. The lexer's own lookup compared a name of 17 to 32 bytes in its pair of slots only,
+and gave one past its pair or longer than 32 bytes to `tape_intern_slot`; it compares up to 80 bytes now, in its pair
+and in the slots after it, by one masked compare of 64 bytes (`front_ident_rest_same`). The lookups that leave the
+lexer are then the new names: 6,371 of Zydis's (6,276 new) and 48,744 of `raddbg_main.c`'s (48,661).
+
+**The grown table's pages.** The table starts at 8,192 slots for a small main file and doubles at 60% load: each of
+the RAD Debugger's units grows it three times, to 65,536 slots (`raddbg_main.c` four times, to 131,072). The first
+table's pages are populated by one `MADV_POPULATE_WRITE`, since a lookup reads a slot before a name is written there
+and each page would fault twice ([Lua and musl](#small-units-lua-and-musl-3743)); a grown table's weren't, and its
+rehash reads each slot before it writes one. They are populated in one call now: `metagen_main.c`'s page faults went
+from 2,532 to 1,124, `raddbg_main.c`'s from 7,556 to 4,612 (`lnk.c`'s main file is large enough for the table's
+spans to be of huge pages, and its faults didn't change).
+
+On the 9700X, against the tree before (#3911's), every object the same bytes
+([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-idents-3743-2026-12-01)):
+
+| unit | default placement, before | after | | eight placements, before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 11.60 ms | 11.06 ms | -4.7% | 11.62 ms | 10.96 ms | -5.7% |
+| `raddbg_server_main.c` | 13.04 ms | 12.45 ms | -4.6% | 13.10 ms | 12.45 ms | -4.9% |
+| `radbin_main.c` | 20.29 ms | 19.62 ms | -3.3% | 20.33 ms | 19.54 ms | -3.9% |
+| `lnk.c` | 23.45 ms | 22.86 ms | -2.5% | 23.51 ms | 22.85 ms | -2.8% |
+| `raddbg_main.c` | 71.25 ms | 68.17 ms | -4.3% | 71.13 ms | 67.77 ms | -4.7% |
+| the five | 139.62 ms | 134.14 ms | -3.9% | 139.68 ms | 133.57 ms | -4.4% |
+| `sqlite3.c` | 13.34 ms | 13.51 ms | +1.3% | 13.48 ms | 13.53 ms | +0.4% |
+
+The pages alone were 1.2% of the five units at the default placement and 1.5% over eight. Zydis alone, a unit of its
+two files with the RAD Debugger's flags, takes 94.0 M user cycles for 103.3 M, and a unit of `<immintrin.h>` 17.5 M
+for 19.1 M. `sqlite3.c` runs 0.2 M fewer instructions (-0.12%: its long names' lookups no longer leave the lexer) and
+0.5% more user cycles over the eight placements, which move the unit's code in steps of 16 bytes and so leave the
+lexer's loop where it lies within them; a form whose fold took two 16-byte loads in place of the extract ran the same
+cycles and 1 M more instructions.
 
 ## Debug information (#3743)
 

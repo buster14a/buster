@@ -80,6 +80,42 @@ fetch_jobs()
     ' "$pages" > /dev/null || return 1
     jobs_facts "$run" < "$pages"
 }
+# Campaign reruns keep completed jobs from earlier attempts of this immutable run. Normalize the complete API
+# history by latest numeric attempt per stable name; never choose an older pass over a later failure. Ties remain
+# duplicated so C refuses them. Legacy records retain fetch_jobs' original single-attempt semantics.
+fetch_campaign_jobs()
+{
+    local run=$1 attempt=$2 page total count received=0
+    [[ "$attempt" =~ ^[1-9][0-9]*$ ]] && (( attempt <= 100 )) || return 1
+    : > "$work/campaign-jobs.json"
+    for (( page=1; page<=10; page+=1 )); do
+        "$gh" api "repos/$repository/actions/runs/$run/jobs?per_page=100&filter=all&page=$page" > "$work/campaign-jobs-page.json" || return 1
+        jq -e '(.jobs | type == "array" and length <= 100) and (.total_count | type == "number" and . >= 0 and . <= 1000 and floor == .)' \
+            "$work/campaign-jobs-page.json" > /dev/null || return 1
+        total=$(jq -r .total_count "$work/campaign-jobs-page.json")
+        count=$(jq '.jobs | length' "$work/campaign-jobs-page.json")
+        received=$((received + count))
+        cat "$work/campaign-jobs-page.json" >> "$work/campaign-jobs.json"
+        printf '\n' >> "$work/campaign-jobs.json"
+        if (( received >= total || count < 100 )); then break; fi
+    done
+    # Keep the shared job reader's schema and exact numeric identities before grouping historical attempts.
+    # Otherwise a malformed extra job could disappear from the facts while its siblings prove coverage.
+    jq -e -s --argjson run "$run" --argjson attempt "$attempt" '
+        def whole($limit): type == "number" and . >= 0 and . <= $limit and . == floor;
+        def id: whole(9007199254740991) and . > 0;
+        length > 0 and length <= 10 and
+        all(.[]; type == "object" and (.jobs | type == "array" and length <= 100) and (.total_count | whole(1000))) and
+        ([.[].total_count] | unique | length) == 1 and
+        ([.[].jobs[]] | length) == .[0].total_count and
+        all(.[].jobs[]; type == "object" and .run_id == $run and (.run_attempt | whole($attempt) and . >= 1) and
+            (.id | id) and (.name | type == "string") and (.status | type == "string") and
+            has("conclusion") and (.conclusion == null or (.conclusion | type == "string"))) and
+        ([.[].jobs[].id] | length == (unique | length))' "$work/campaign-jobs.json" > /dev/null || return 1
+    jq -s '{jobs: ([.[].jobs[]] | group_by(.name) | [.[] | (map(.run_attempt) | max) as $latest | .[] | select(.run_attempt == $latest)])} |
+        if (.jobs | length) == (.jobs | map(.name) | unique | length) then . else error("duplicate latest campaign job") end' \
+        "$work/campaign-jobs.json" | jobs_facts "$run"
+}
 # The run's coverage record for the attempt, at most 64 KiB of its one file, or nothing when it has none: an archive is
 # data, never extracted to paths it names. A failed API call fails, so that a harvest retries it rather than record
 # the run without its record.
@@ -526,13 +562,22 @@ load_runs()
 # is left for the next step: its row, once written, is never revised.
 harvest()
 {
-    local ledger=$1 states=$2 facts=$3 records="$work/records" run attempt
+    local ledger=$1 states=$2 facts=$3 records="$work/records" run attempt fetched
     mkdir -p "$records"
     "$tool" harvest --ledger "$ledger" --facts "$facts" --states "$states" --list > "$work/fetch.tsv"
     : > "$work/jobs.tsv"
     : > "$work/unfetched"
     while IFS=$'\t' read -r _ run attempt; do
-        if fetch_jobs "$run" > "$work/run-jobs.tsv" && fetch_record "$run" "$attempt" "$records/$run.tsv"; then
+        fetched=false
+        if fetch_record "$run" "$attempt" "$records/$run.tsv"; then
+            if [[ -f "$records/$run.tsv" ]] && grep -Fx $'format\tbuster-coverage-record-2' "$records/$run.tsv" > /dev/null &&
+               grep -Fx $'hardware_protocol\tcampaign' "$records/$run.tsv" > /dev/null; then
+                if fetch_campaign_jobs "$run" "$attempt" > "$work/run-jobs.tsv"; then fetched=true; fi
+            elif fetch_jobs "$run" > "$work/run-jobs.tsv"; then
+                fetched=true
+            fi
+        fi
+        if [[ "$fetched" == true ]]; then
             cat "$work/run-jobs.tsv" >> "$work/jobs.tsv"
         else
             printf '%s\n' "$run" >> "$work/unfetched"

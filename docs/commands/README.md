@@ -33,6 +33,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | agent memory in cloud sessions | `.claude/hooks/llm-memory.sh` | [llm-memory](llm-memory.md) |
 | hooks of sessions started beside the checkout | `.claude/hooks/parent-folder.sh` | [llm-memory](llm-memory.md#sessions-that-start-beside-the-checkout) |
 | `correctness.tests, costs / CI selection` | `tools/ci/correctness.tests`, `tools/ci/costs.c` | [ci](ci.md) |
+| `campaign / bounded native measurements` | `tools/ci/campaign.c`, `tools/ci/campaign.sh` | [ci](ci.md#requested-and-nightly-paired-checker-reports), [campaigns](../ci-campaigns.md) |
 | `feedback / early hosted feedback and reproductions` | `tools/ci/feedback.c`, `tools/ci/feedback.sh` | [ci](ci.md#early-hosted-feedback-and-reproductions-1427) |
 | `rerun / setup failures re-run once` | `tools/ci/rerun.c`, `tools/ci/rerun.sh` | [ci](ci.md#setup-failures-re-run-once) |
 | `measure-compile, --time-stages` | `c_check_clock.c` | [compile-time](compile-time.md) |

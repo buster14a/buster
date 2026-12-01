@@ -529,6 +529,32 @@ inline so count mode can erase column writes and fill mode can erase null checks
 before general inlining decisions. The lowering uses the same two
 instantiations, and all existing allocation, validation and rollback gates remain.
 
+### Calls that never return (#3910)
+
+A call whose row `Tier0Function.call_noreturn` marks ends its path: the C
+producer marks a call whose callee's function type is noreturn (GNU's
+`noreturn`, which clang makes the type's, or a library function clang makes
+so, such as `exit` and `abort`) or whose direct callee is declared noreturn
+(C11's `_Noreturn`, C23's `[[noreturn]]`), as clang's code generation marks
+the call; `analyzer_noreturn`, which only the analyzer reads, doesn't count.
+The call's block ends with it, in an `unreachable` (Tier 1's `ud2`), and the
+entries after it start a block of their own, which keeps the stack the call
+leaves (a call in an expression's middle leaves its pending values) but which
+no edge from the call reaches. So no value is live across the call: a value read
+only after it no longer takes a callee-saved register or a slot for it (Lua's
+`luaV_idiv`, inlined into `OP_IDIVK`, held its dividend across `luaG_runerror`).
+The typed stream and Tier 0's code don't change: clang -O0 still emits what
+follows the call, and the selection keeps what only that code names (#2987
+leaves out statements after `__builtin_unreachable()`, not after these calls).
+Tier 0's inlining carries the column into a spliced caller's rows.
+`test-ir-lowering` lowers, promotes and interprets such calls (commands guide);
+`test-checker-driver`'s noreturn fixture compiles a unit by `--tier1` whose
+GNU, C11, function-pointer, library and `?:` noreturn calls guard a division,
+which then neither saves a callee-saved register nor addresses its frame (main
+spilled `m` and `n` around each call, or saved one register for the `?:`'s
+pending value), against a control whose callee returns, and runs it against
+clang's build.
+
 ### Slot lifetimes (#177)
 
 `lifetime` (void, `a` a slot, `b` 0 for `start` and 1 for `end`; printed

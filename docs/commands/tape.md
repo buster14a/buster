@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 97 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 107 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -258,7 +258,51 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   One row is of entries that are not one token (an operator after the
   first, parentheses, an array's name), which the engine still reads; its
   `0` for a pointer comes after a negated entry, whose shape it must not
-  take.
+  take. One is packed static rows of nine bytes whose bit-fields' units of
+  2 and 4 bytes lie at every byte of an 8-byte word in turn, some crossing
+  into the next word. One is function-like macros whose `#define` lines
+  are read where they are first used
+  ([why](../tape-path.md#function-like-macros-read-where-they-are-used-3743)):
+  in an `#if`'s line, in another's body and as another's argument; a body
+  naming a macro defined after it; one defined twice the same, one
+  undefined and defined again, one put away and given back (`push_macro`,
+  `pop_macro`); one asked of `#ifdef` and never read; one of no
+  parameters; a line spliced three times; and two never used, one with a
+  number the front doesn't take. Defined in the program's own file they are
+  read at once; the lazy macros' test below has them in system headers.
+  Two are names the identifier table must tell apart
+  ([why](../tape-path.md#the-identifier-tables-hash-and-growth-3743)):
+  forty enumerators of 19 bytes with the same first 16, and pairs of 32 to
+  100 bytes the same but for their last two bytes, within and past the 32
+  bytes the hash takes and the 80 the lexer compares itself; and six
+  thousand enumerators of 26 bytes with the same first 16, pasted by
+  macros, so that the table grows while they are made, sixty of them
+  looked up by the lexer after.
+- **Search directories.** Five directories of real files, searched in
+  turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
+  Two names that are nowhere have every directory listed or given up on,
+  and then come the names whose answers a list must leave as the kernel's:
+  a file only the last directory has; one under a subdirectory that an
+  earlier directory has too, empty; one that two directories have; one
+  reached through `..`; one in a directory whose two names differ in case
+  only, and one in a directory of 4,100 names, neither of which is
+  trusted; a name asked of `__has_include` and then included; a name in
+  another case; a name with a byte past ASCII, which no list answers for;
+  and two headers large enough to be mapped, one of exactly 64 KiB and
+  one that includes it in its middle, stringifies a parameter after it and
+  ends without a newline. Two of the headers, one of them mapped, define
+  function-like macros that are read where `run` uses them. The program must run with its frozen result,
+  and the lists must have answered exactly nineteen questions: a directory
+  wrongly trusted or never listed changes the count. A directory asked of
+  `__has_include` must leave the path.
+- **Lazy macros** (#3743). A system directory with a small header and one
+  the front maps. The program of function-like macros above, its
+  definitions split between them, must give the same result where they are
+  read at first use; one has a line its 64-byte scan must cross on a
+  splice. A comment over two lines in a macro's line must be read at once.
+  Four units must leave: a spaced splice, a header's macro defined again
+  with another body in the unit's file, one used with an argument too few,
+  and an unused one whose `#` stringifies no parameter.
 - **Symbols.** A unit whose functions' symbols must be what their
   attributes say: `internal` and `hidden` are `STV_HIDDEN`, `protected` is
   `STV_PROTECTED`, the plain one the default, all global; a weak alias is
@@ -295,7 +339,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 168 units the path must leave (a syntax error, an
+- **Refusals.** 180 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
@@ -344,23 +388,26 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
   `vector_size` on a member, an asm statement it doesn't recognize, a packed
-  bit-field across more than eight bytes (or whose unit would pass its record's
-  end), a compound literal in a static
-  object's initializer, and a `for` inside a statement expression. Three
+  bit-field across more than eight bytes, a compound literal in a static
+  object's initializer, and a `for` inside a statement expression. Seven
   are warnings that `-w` turns off, compiled without it, as no other
   refusal is: a statement's value without an effect, a comma's left operand
-  without one and an object compared with itself. Each must leave, and the
-  same unit must compile when `-w` is given. Two are pointers to vectors of
-  other elements and of another size, which is clang's error and stays one
-  under `-w`. Five are a table's entries of one token that a bit-field
-  doesn't hold: an `int` constant, a suffixed one and an enumerator past an
-  unsigned field's width, a constant that takes a signed field's sign bit,
-  and a one in a signed field of one bit. Each unit also has the largest
+  without one, an object compared with itself, a modifiable static object
+  in a C99 inline definition and three packed members' addresses. Each must
+  leave, and the same unit must compile when `-w` is given. Two are pointers
+  to vectors of other elements and of another size, which is clang's error
+  and stays one under `-w`. Five are a table's entries of one token that a
+  bit-field doesn't hold: an `int` constant, a suffixed one and an enumerator
+  past an unsigned field's width, a constant that takes a signed field's sign
+  bit, and a one in a signed field of one bit. Each unit also has the largest
   value its field does hold, which must not be what leaves it. Two are what
   the entry's shortcuts must not hide: an unsigned constant past a field's
   width after a negated entry (the shape of the entry before would pass it
   as one unary `-` made), and `0 && &x` in a `_Bool`'s field, a constant
-  the field's width holds that an address's truth made.
+  the field's width holds that an address's truth made. Three are a
+  function-like macro defined again with another body, one used with an
+  argument too few, and an unused one whose `#` stringifies no parameter,
+  which is clang's error where it is defined.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
   `-g` too (the path's second unit, `c_tape_compile_g`): its object must be
@@ -647,6 +694,55 @@ is one test where the code is hot, without a branch inside, and a cold function 
   file-scope declaration that makes the definition external, a modifiable static object in the body
   (`-Wstatic-local-in-inline`; a pointer's own const isn't told from its target's), a weak one (clang emits it) and a
   unit with an alias. GNU's rules (`-fgnu89-inline`, gnu89) keep a unit off the path before it starts.
+- **Enums declared before their definitions** (`typedef enum E E;` and then `enum E { ... }`, at file scope): the tag
+  names a placeholder of a class the path refuses wherever a type's class matters, so an object, a member or sizeof of
+  it before the definition leaves, as clang's incomplete type is an error there, and a pointer to it stays a pointer to
+  the placeholder (`tape_cc_enum_forward`, cold). The definition gives the file-scope typedefs of the placeholder the
+  enum's type, and with `-g` their entries the enum's (`tape_cc_enum_complete`). A block's definition of such a tag
+  leaves.
+- **Packed members' addresses** (`-Waddress-of-packed-member`): a member with its own packed attribute is laid out at
+  alignment 1, or its aligned attribute's. A packed record's members, and such a member, have in the lookup's slot a
+  packed view of their type where it is a scalar that wants more alignment: a copy of the type, of the same class, size
+  and alignment, under a handle of its own (`tape_cc_packed_view`, cold); the record's own members keep the type. A
+  member access finds them as any other, at no cost, and `&` of one is a pointer to the copy, which no pointer of the
+  type is compatible with: stored as an `int*`, passed or returned, it leaves as clang's warning does, while a cast to
+  an integer or to a pointer to bytes or void, or a conversion to `void*`, which clang takes as said on purpose,
+  doesn't. A record packed after its body gives its members' slots their views; one with an anonymous member leaves, as
+  does a packed bit-field member. Narrower than clang: a record, an array or a pointer member, and the address
+  compared, in sizeof's operand or cast to another aligned pointer. Under `-w` there are no views: the warning is off,
+  and the incompatible pointer they make would be an error `-w` keeps (the RAD Debugger's PE headers take such
+  addresses).
+- **Packed bit-fields at a record's end**: a packed bit-field whose unit (4 or 8 bytes, placed from the record's
+  start) would pass its record's end keeps the unit's bytes that are in the record (TapeType.count: 3, or 5 to 7) and
+  is read and written in an 8-byte unit's code as two overlapping loads and stores of 2 or 4 bytes
+  (`tape_cc_bitfield_spans`, `tape_cc_bitfield_span_load`); a static initializer writes those bytes alone.
+- **Names declared twice in one scope** (clang's redefinition): an automatic object declared where its name is a local
+  already (one test of the binding's kind, which is rarely a local's) is one of the same scope where its slot came after
+  the innermost control's start, or where that control is the function's, whose body's outermost block holds the
+  parameters too (`tape_cc_local_again`, cold). A parameter whose name a parameter before it took leaves the same way.
+  Narrower: a prototype's parameters named twice, and a static's, an extern's or an overaligned local's name again.
+- **Enums' own types**: each enum's type is a copy of its integer type, and its enumerators' type a copy of int's, in
+  the types' table's top `BUSTER_TAPE_ENUM_TYPES` entries (`tape_cc_enum_type_new`, cold; `tape_cc_enum_definition`
+  out of `tape_cc_specifiers`), so that a handle from `BUSTER_TAPE_ENUM_HANDLE` up is an enum's with one compare. The
+  other types stop below `BUSTER_TAPE_ENUM_FIRST`, a constant: against the table's size less the enums' it cost 107 K
+  instructions on `sqlite3.c`. Every operation goes by the class, as on the integer
+  type, and the objects are the same. An enum is compatible with its integer type (pointers, `_Generic`'s
+  associations, redeclarations), no two enums are, and a typedef named again must name the same enum.
+- **Enums' warnings** (`-Wenum-compare`, `-Wimplicit-enum-enum-cast`, `-Wswitch`), on the enums' handles:
+  - An enum's entry and its enumerators' keep its tag, or the first typedef's of an enum without one (clang's name
+    for linkage), and the enumerators' entry is the enum's identity. Only named enums take part in the first two.
+  - A comparison's operands are both enums' where the `and` of their handles has `BUSTER_TAPE_ENUM_BITS`: one test in
+    `tape_cc_binary`'s integer comparison, where they are read (a bit-field's too), and one where both are constants.
+  - An assignment, an initializer, an argument and a return whose target's handle is an enum's look at the value's
+    enum (`tape_cc_enum_conversion`, cold), inside the branch `BUSTER_TAPE_POINTERS_DIFFER` takes where the types
+    differ (`BUSTER_TAPE_ENUMS_DIFFER`). A store to an enum's bit-field does too.
+  - A conditional's integer result keeps an enum arm's handle where its class is the result's, as clang looks at
+    each arm's conversion (`c ? B1 : 0`). Arms of two named enums leave, wider than clang.
+  - A bit-field of an enum's type reads as a view of the enum with the promoted type's class, made once a field.
+  - Each enum's enumerators' values are kept together (TapeCC.enum_values). A switch on an enum's object (not on an
+    enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
+    enumerator no case has.
+  - Each leaves but under `-w`.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

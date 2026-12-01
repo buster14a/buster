@@ -581,18 +581,25 @@ struct TapeIdents
 #define BUSTER_TAPE_IDENT_SLOTS_MAX (UINT32_C(1) << 21)
 #define BUSTER_TAPE_IDENT_BYTES_MAX (UINT32_C(1) << 27)
 
-// The hash of a name's zero-padded first 16 bytes and its length: two CRC32C steps, three cycles each on Zen 5.
-static inline uint32_t tape_ident_hash(uint64_t low, uint64_t high, uint32_t length)
+// A name's first 32 bytes, zero past its end (bytes past it aren't read). The first 16 are its key, the slot's.
+static inline __m256i tape_ident_first32(const uint8_t* text, uint32_t length)
 {
-    return (uint32_t)_mm_crc32_u64(_mm_crc32_u64(length, low), high);
+    return _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length), text);
 }
 
-// A name's first 16 bytes, zero padded, from text that has 16 readable bytes at `text` whatever its length (the
-// sources and the tables are padded so).
-static inline __m128i tape_ident_key(const uint8_t* text, uint32_t length)
+// What a name hashes as: its first 16 bytes with its next 16 folded in by xor. Names of 17 to 32 bytes that share
+// their first 16 and their length would otherwise all hash alike: Zydis, which the RAD Debugger includes, has 159
+// ZYDIS_MNEMONIC_V... of 24 bytes, and the lexer's lookups of them walked a chain of their slots (#3743). A name of
+// 16 bytes or fewer hashes as its key alone, as before.
+static inline __m128i tape_ident_fold(__m256i first32)
 {
-    const __mmask16 keep = (__mmask16)_bzhi_u32(0xffffu, length);
-    return _mm_maskz_loadu_epi8(keep, text);
+    return _mm_xor_si128(_mm256_castsi256_si128(first32), _mm256_extracti128_si256(first32, 1));
+}
+
+// The hash of a name's folded bytes (tape_ident_fold) and its length: two CRC32C steps, three cycles each on Zen 5.
+static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
+{
+    return (uint32_t)_mm_crc32_u64(_mm_crc32_u64(length, (uint64_t)_mm_cvtsi128_si64(folded)), (uint64_t)_mm_extract_epi64(folded, 1));
 }
 
 #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
@@ -646,15 +653,18 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
         {
             memset(slots, 0, (uint64_t)idents->other_used * sizeof(TapeSlot));
         }
+        // The rest of the new table's pages in one call, as the first table's (tape_idents_init): the loop below reads
+        // a slot before it writes one, so each fresh page would cost two faults.
+        (void)madvise(slots + idents->other_used, (uint64_t)(capacity - idents->other_used) * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
         for (uint32_t i = 0; i < old_capacity; i += 1)
         {
             if (old_slots[i].id != 0)
             {
-                uint64_t low;
-                uint64_t high;
-                memcpy(&low, old_slots[i].name, 8);
-                memcpy(&high, old_slots[i].name + 8, 8);
-                uint32_t at = tape_ident_hash(low, high, old_slots[i].length) & mask & ~1u;
+                // The slot keeps the name's first 16 bytes; the next 16 are in its whole text.
+                const uint32_t length = old_slots[i].length;
+                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length > 16u ? length - 16u : 0u);
+                const __m128i folded = _mm_xor_si128(_mm_loadu_si128((const __m128i*)old_slots[i].name), _mm_maskz_loadu_epi8(rest, idents->bytes + old_slots[i].text + 16u));
+                uint32_t at = tape_ident_hash(folded, length) & mask & ~1u;
                 while (slots[at].id != 0)
                 {
                     at = (at + 1u) & mask;
@@ -706,11 +716,10 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents, 
 // The slot's address is good until the next new name (the table may grow); its id for good.
 static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text, uint32_t length)
 {
-    const __m128i key = tape_ident_key(text, length);
-    const uint64_t low = (uint64_t)_mm_cvtsi128_si64(key);
-    const uint64_t high = (uint64_t)_mm_extract_epi64(key, 1);
+    const __m256i first32 = tape_ident_first32(text, length);
+    const __m128i key = _mm256_castsi256_si128(first32);
     // The probe starts at the even slot of the hash's pair: the pair is one cache line, which a lexer can test whole.
-    uint32_t at = tape_ident_hash(low, high, length) & idents->mask & ~1u;
+    uint32_t at = tape_ident_hash(tape_ident_fold(first32), length) & idents->mask & ~1u;
     TapeSlot* result = NULL;
     bool searching = true;
     while (searching)

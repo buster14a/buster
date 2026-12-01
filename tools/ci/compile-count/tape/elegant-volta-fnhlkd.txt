@@ -1,1 +1,1 @@
--0.38 #3820, step 1's fifth part: twenty-odd detection families on rare paths, 8-byte bit-field units, type names in types' constants and C99 inline definitions, paid by an attribute's action read from its identifier's slot; step 1 stated +1.34, -0.08, +0.17 and +0.26 before
++0.08 #3820, step 1's seventh part: enums' own types and their warnings (-Wenum-compare, -Wimplicit-enum-enum-cast and -Wswitch); step 1 stated +1.34, -0.08, +0.17, +0.26, -0.38 and +0.03 before

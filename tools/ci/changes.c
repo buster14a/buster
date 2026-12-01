@@ -3148,7 +3148,7 @@ static bool changes_oracle_policy(Text workflow, Text row)
         {
             job = 1;
         }
-        else if (text_equal_c(line, "  benchmarks:"))
+        else if (text_equal_c(line, "  benchmark-prepare:"))
         {
             job = 2;
         }
@@ -3164,7 +3164,7 @@ static bool changes_oracle_policy(Text workflow, Text row)
         native_modes |= job == 2 && text_equal_c(line, "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check' || 'use' }}");
         native_revision |= job == 2 && text_equal_c(line, "          ref: ${{ github.sha }}");
         const bool comment = line.length > 8 && memcmp(line.data, "        #", 9) == 0;
-        native_step |= job == 2 && after_native_id && text_equal_c(line, "        if: github.event_name != 'pull_request'");
+        native_step |= job == 2 && after_native_id && text_equal_c(line, "        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')");
         after_native_id = job == 2 && (text_equal_c(line, "        id: native") || (after_native_id && comment));
     }
     offset = 0;
@@ -3260,9 +3260,9 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
           "      BUSTER_ORACLE_CACHE: ${{ (github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog') && 'check' || 'use' }}" },
         { "(github.event_name == 'workflow_dispatch' && inputs.purpose != 'backlog')) && 'check'", "github.event_name == 'workflow_dispatch') && 'check'" },
         { "&& 'check' || 'use'", "&& 'use' || 'use'" },
-        // Native correctness is skipped on pull requests alone.
-        { "        if: github.event_name != 'pull_request'\n        run: |\n          # The record tells", "        if: github.event_name == 'push'\n        run: |\n          # The record tells" },
-        { "        if: github.event_name != 'pull_request'\n        run: |\n          # The record tells", "        if: false\n        run: |\n          # The record tells" },
+        // A new campaign runs native correctness; only sealed preparation may reuse it.
+        { "        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')", "        if: github.event_name == 'push'" },
+        { "        if: steps.campaign_tree.outputs.prepare != 'false' && (github.event_name != 'pull_request')", "        if: false" },
     };
     const char* original = text_terminated(workflow);
     for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
@@ -3287,7 +3287,7 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
     } jobs[] = {
         { true, "\n  draw-1:\n" },
         { true, "\n      - name: Check out triggering commit\n        if: env.BUSTER_SHARD != ''\n" },
-        { false, "\n  benchmarks:\n" },
+        { false, "\n  benchmark-prepare:\n" },
     };
     for (uint32_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); i += 1)
     {
@@ -3295,6 +3295,200 @@ static void changes_test_oracle_policy(ChangesTest* test, Text workflow, Text ro
         Text changed = changes_mutant(jobs[i].row ? row : workflow, jobs[i].job, "          ref: ${{ github.sha }}", "          ref: main", &found);
         const bool valid = jobs[i].row ? changes_oracle_policy(workflow, changed) : changes_oracle_policy(changed, row);
         changes_expect(test, found && !valid, "oracle policy rejects a different tested revision", text_c(jobs[i].job));
+    }
+}
+
+// A job's complete source, without its following job. These policy checks use the repository's YAML spelling,
+// as the oracle/merge-queue checks do; they never evaluate arbitrary workflow expressions.
+static Text changes_campaign_job(Text workflow, const char* name)
+{
+    Text result = { 0 };
+    Text key = text_concat(text_concat(text_c("  "), text_c(name)), text_c(":"));
+    size_t offset = 0;
+    size_t begin = 0;
+    size_t line_start = 0;
+    bool inside = false;
+    Text line;
+    while (text_next_line(workflow, &offset, &line))
+    {
+        const bool job = line.length > 2 && line.data[0] == ' ' && line.data[1] == ' ' && line.data[2] != ' ' && line.data[2] != '#';
+        if (inside && job)
+        {
+            result = (Text){ .data = workflow.data + begin, .length = line_start - begin };
+            inside = false;
+        }
+        if (text_equal(line, key))
+        {
+            begin = line_start;
+            inside = true;
+        }
+        line_start = offset;
+    }
+    if (inside)
+    {
+        result = (Text){ .data = workflow.data + begin, .length = workflow.length - begin };
+    }
+    return result;
+}
+
+static bool changes_campaign_policy(Text workflow, Text inventory)
+{
+    const Text prepare = changes_campaign_job(workflow, "benchmark-prepare");
+    const Text blocks = changes_campaign_job(workflow, "benchmark-blocks");
+    const Text aggregate = changes_campaign_job(workflow, "benchmarks");
+    const char* preparation = text_terminated(prepare);
+    const char* execution = text_terminated(blocks);
+    const char* coverage = text_terminated(aggregate);
+    bool valid = prepare.length != 0 && blocks.length != 0 && aggregate.length != 0;
+    valid = valid && strstr(preparation, "run: bash tools/ci/campaign.sh prepare-tree\n") != NULL && strstr(preparation, "run: bash tools/ci/campaign.sh save\n") != NULL;
+    valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_REQUEST: ${{ inputs.campaign_request }}\n") != NULL;
+    valid = valid && strstr(preparation, "      BUSTER_NIGHTLY_REQUEST: ${{ inputs.request }}\n") != NULL;
+    valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
+    valid = valid && strstr(execution, "    needs: [changes, evidence, benchmark-prepare]\n") != NULL;
+    valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n") != NULL;
+    valid = valid && strstr(execution, "      max-parallel: 1\n") != NULL && strstr(execution, "      fail-fast: false\n") != NULL;
+    valid = valid && strstr(execution, "      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.matrix) }}\n") != NULL;
+    valid = valid && strstr(execution, "    timeout-minutes: ${{ matrix.minutes }}\n") != NULL;
+    valid = valid && strstr(execution, "          JOB_MINUTES: ${{ matrix.minutes }}\n") != NULL;
+    valid = valid && strstr(execution, "          BOUND=$((JOB_MINUTES + 5))\n") != NULL;
+    valid = valid && strstr(execution, "        run: bash tools/ci/campaign.sh begin \"$BUSTER_CAMPAIGN_BLOCK\"\n") != NULL;
+    valid = valid && strstr(execution, "        id: campaign_finish\n        if: always()\n") != NULL;
+    valid = valid && strstr(execution, "              bash tools/ci/campaign.sh finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
+    valid = valid && strstr(execution, "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n") != NULL;
+    valid = valid && strstr(coverage, "    runs-on: ubuntu-26.04\n") != NULL;
+    valid = valid && strstr(coverage, "    needs: [evidence, benchmark-prepare, benchmark-blocks]\n") != NULL;
+    valid = valid && strstr(coverage, "          pattern: campaign-*\n") != NULL;
+    valid = valid && strstr(coverage, "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
+    valid = valid && strstr(text_terminated(workflow), "          RECORD_HARDWARE_PROTOCOL: campaign\n") != NULL;
+    // Qualification compares the persisted campaign's binaries even when preparation is reused. Its artifacts
+    // stay in this job's temporary directory, outside the scratch directory campaign-step gives the command.
+    const ChangesSteps preparation_steps = changes_split_steps(prepare);
+    const ChangesStep* install = changes_find_step(&preparation_steps, text_c("Verify-the-bundle-before-executing-any-of-its-programs"));
+    const ChangesStep* capture = changes_find_step(&preparation_steps, text_c("Capture-hosted-and-host-built-compiler-behavior-under-the-existing-lock"));
+    const ChangesStep* upload = changes_find_step(&preparation_steps, text_c("Preserve-complete-or-interrupted-bundle-qualification-evidence"));
+    const ChangesStep* cleanup = changes_find_step(&preparation_steps, text_c("Remove-this-job-s-installed-measurement-bundle"));
+    const ChangesStep* raddebugger = changes_find_step(&preparation_steps, text_c("Fetch-the-RAD-Debugger-s-sources-at-their-pinned-commit"));
+    const char* install_body = install != NULL ? text_terminated(install->body) : "";
+    const char* capture_body = capture != NULL ? text_terminated(capture->body) : "";
+    const char* upload_body = upload != NULL ? text_terminated(upload->body) : "";
+    const char* cleanup_body = cleanup != NULL ? text_terminated(cleanup->body) : "";
+    const char* raddebugger_body = raddebugger != NULL ? text_terminated(raddebugger->body) : "";
+    const char* bundle_report = text_terminated(changes_campaign_job(workflow, "zen5-bundle-report"));
+    valid = valid && strstr(preparation, "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n") != NULL;
+    valid = valid && strstr(install_body, "        run: bash tools/ci/zen5-bundle.sh install \"$RUNNER_TEMP/zen5-download\" \"$DIGEST\" \"$IDENTITY_DIGEST\" \"$RUNNER_TEMP/zen5-installed\"\n") != NULL;
+    valid = valid && strstr(install_body, "tools/ci/campaign-step.sh") == NULL;
+    valid = valid && strstr(capture_body, "        if: inputs.measurement_bundle == 'qualify'\n") != NULL;
+    valid = valid && strstr(capture_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+    valid = valid && strstr(capture_body, "          BUNDLE: ${{ steps.zen5_install.outputs.installed }}\n") != NULL;
+    valid = valid && strstr(capture_body, "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n") != NULL;
+    valid = valid && strstr(capture_body, "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n") != NULL;
+    valid = valid && strstr(upload_body, "          path: ${{ runner.temp }}/zen5-qualification-record/\n") != NULL;
+    valid = valid && strstr(cleanup_body, "        if: ${{ always() && inputs.measurement_bundle == 'qualify' }}\n") != NULL;
+    valid = valid && strstr(cleanup_body, "        run: rm -rf -- \"$RUNNER_TEMP/zen5-installed\" \"$RUNNER_TEMP/zen5-download\"\n") != NULL;
+    valid = valid && strstr(raddebugger_body, "        if: steps.campaign_tree.outputs.prepare != 'false'\n") != NULL;
+    valid = valid && strstr(raddebugger_body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+    valid = valid && strstr(bundle_report, "    needs: [benchmark-prepare, prepare-zen5]\n") != NULL;
+    valid = valid && strstr(bundle_report, "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n") != NULL;
+    TextList early = { 0 };
+    changes_step_commands(prepare, &early);
+    valid = valid && early.count == 0;
+
+    const ChangesSteps steps = changes_split_steps(blocks);
+    size_t offset = 0;
+    uint32_t cases = 0;
+    TextList groups = { 0 };
+    Text line;
+    while (valid && text_next_line(inventory, &offset, &line))
+    {
+        if (line.length != 0 && line.data[0] != '#')
+        {
+            Text fields[4] = { 0 };
+            uint32_t fields_count = 0;
+            size_t start = 0;
+            for (size_t i = 0; i <= line.length && fields_count < 4; i += 1)
+            {
+                if (i == line.length || line.data[i] == '\t')
+                {
+                    fields[fields_count] = (Text){ .data = line.data + start, .length = i - start };
+                    fields_count += 1;
+                    start = i + 1;
+                }
+            }
+            cases += 1;
+            char identifier[16];
+            snprintf(identifier, sizeof(identifier), "c%03u", cases);
+            valid = fields_count == 4 && start == line.length + 1 && text_equal_c(fields[2], identifier) && fields[0].length != 0 && fields[1].length != 0 && fields[3].length != 0;
+            if (!list_contains(&groups, fields[0]))
+            {
+                list_append(&groups, fields[0]);
+            }
+            const Text step_name = changes_step_name(text_concat(text_c("      - name: "), fields[3]));
+            const ChangesStep* step = changes_find_step(&steps, step_name);
+            const char* body = step != NULL ? text_terminated(step->body) : "";
+            const char* identity = text_concat(text_concat(text_c("          BUSTER_CAMPAIGN_CASE: "), fields[2]), text_c("\n")).data;
+            const char* id = text_concat(text_concat(text_c("        id: "), fields[2]), text_c("\n")).data;
+            const char* guard = text_concat(text_concat(text_c("        if: ${{ steps.campaign_begin.outputs.run == 'true' && matrix.block == '"), fields[0]), text_c("' && (")).data;
+            const char* case_at = strstr(body, identity);
+            valid = valid && step != NULL && case_at != NULL && strstr(case_at + strlen(identity), identity) == NULL;
+            valid = valid && strstr(body, id) != NULL && strstr(body, guard) != NULL;
+            valid = valid && strstr(body, "        shell: bash tools/ci/campaign-step.sh {0}\n") != NULL;
+            valid = valid && strstr(body, "        continue-on-error:") == NULL;
+        }
+    }
+    uint32_t assigned = 0;
+    for (uint32_t i = 0; i < steps.count; i += 1)
+    {
+        assigned += strstr(text_terminated(steps.items[i].body), "          BUSTER_CAMPAIGN_CASE:") != NULL ? 1 : 0;
+    }
+    // The full inventory is deliberately explicit: adding or removing a case updates this contract and its review.
+    valid = valid && cases == 77 && assigned == cases && groups.count == 10;
+    return valid;
+}
+
+static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const char* root)
+{
+    Text inventory = { 0 };
+    const bool readable = read_file(path_join(root, text_c("tools/ci/campaign-inventory.tsv")), &inventory);
+    changes_expect(test, readable && changes_campaign_policy(workflow, inventory), "campaign policy: every declared case in one bounded job, hosted complete-set verification", (Text){ 0 });
+    static const struct
+    {
+        const char* before;
+        const char* after;
+    } mutants[] = {
+        { "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n", "      BUSTER_CAMPAIGN_NATIVE_MODE: smoke\n" },
+        { "      max-parallel: 1\n", "      max-parallel: 10\n" },
+        { "      fail-fast: false\n", "      fail-fast: true\n" },
+        { "    timeout-minutes: ${{ matrix.minutes }}\n", "    timeout-minutes: 25\n" },
+        { "          BOUND=$((JOB_MINUTES + 5))\n", "          BOUND=1\n" },
+        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n", "    if: always()\n" },
+        { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
+        { "          BUSTER_CAMPAIGN_CASE: c001\n", "          BUSTER_CAMPAIGN_CASE: c002\n" },
+        { "        id: c050\n", "        id: c050\n        continue-on-error: true\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: |\n          # Pin to one permitted CPU", "        shell: bash\n        run: |\n          # Pin to one permitted CPU" },
+        { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
+        { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
+        { "    needs: [evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [evidence, benchmark-prepare]\n" },
+        { "          pattern: campaign-*\n", "          pattern: campaign-*-${{ github.run_attempt }}\n" },
+        { "        run: bash tools/ci/campaign.sh collect \"$RUNNER_TEMP/campaign-evidence\"\n", "        run: true\n" },
+        { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
+        { "      bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}\n", "" },
+        { "        run: bash tools/ci/zen5-bundle.sh install", "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-bundle.sh install" },
+        { "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify'\n", "      - name: Capture hosted and host-built compiler behavior under the existing lock\n        if: inputs.measurement_bundle == 'qualify' && steps.campaign_tree.outputs.prepare != 'false'\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/zen5-qualify.sh capture", "        shell: bash\n        run: bash tools/ci/zen5-qualify.sh capture" },
+        { "          CAPTURE: ${{ runner.temp }}/zen5-qualification-record\n", "          CAPTURE: ${{ runner.temp }}/campaign-capture\n" },
+        { "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$CAPTURE\"\n", "        run: bash tools/ci/zen5-qualify.sh capture \"$BUNDLE\" \"$RUNNER_TEMP/zen5-qualification-record\"\n" },
+        { "          path: ${{ runner.temp }}/zen5-qualification-record/\n", "          path: ${{ runner.temp }}/campaign-capture/\n" },
+        { "      - name: Remove this job's installed measurement bundle\n", "      - name: Removed bundle cleanup\n" },
+        { "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: steps.campaign_tree.outputs.prepare != 'false'\n", "      - name: Fetch the RAD Debugger's sources at their pinned commit\n        if: true\n" },
+        { "        shell: bash tools/ci/campaign-step.sh {0}\n        run: bash tools/ci/fetch-raddebugger.sh", "        shell: bash\n        run: bash tools/ci/fetch-raddebugger.sh" },
+        { "    needs: [benchmark-prepare, prepare-zen5]\n", "    needs: [benchmarks, prepare-zen5]\n" },
+        { "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmark-prepare.outputs.bundle_capture_digest }}\n", "          BUSTER_QUALIFICATION_DIGEST: ${{ needs.benchmarks.outputs.bundle_capture_digest }}\n" },
+    };
+    for (uint32_t i = 0; i < sizeof(mutants) / sizeof(mutants[0]); i += 1)
+    {
+        bool found = false;
+        const Text changed = changes_mutant(workflow, "\n  benchmark-prepare:\n", mutants[i].before, mutants[i].after, &found);
+        changes_expect(test, found && !changes_campaign_policy(changed, inventory), "campaign policy rejects incomplete, unbounded or unverified execution", text_c(mutants[i].before));
     }
 }
 
@@ -3313,7 +3507,7 @@ static bool changes_main_policy(Text workflow)
         uint32_t job;
         const char* line;
     } required[] = {
-        { 0, "  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}" },
+        { 0, "  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'workflow_dispatch' && format('campaign-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}" },
         { 0, "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}" },
         { 5, "    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.purpose == 'backlog')" },
         { 5, "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then" },
@@ -3550,8 +3744,9 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  merge_group:", "    branches: [main]", "    branches: [release]", "merge queue of another branch" },
         { "  merge_group:", "    types: [checks_requested]", "    types: [destroyed]", "merge queue without its checks" },
         { "  merge_group:", "  merge_group:\n    types: [checks_requested]\n    branches: [main]\n", "", "missing merge-queue trigger" },
-        { "concurrency:", "  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}", "  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'schedule' && 'schedule') || github.ref }}", "shared candidate pending slot" },
+        { "concurrency:", "  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id)) || (github.event_name == 'workflow_dispatch' && format('campaign-{0}', github.run_id)) || (github.event_name == 'schedule' && 'schedule') || github.ref }}", "  group: buster-fast-9700x-${{ github.event.pull_request.number || (github.event_name == 'schedule' && 'schedule') || github.ref }}", "shared candidate pending slot" },
         { "concurrency:", " || (github.event_name == 'merge_group' && format('queue-{0}', github.run_id))", "", "candidates share one pending slot" },
+        { "concurrency:", " || (github.event_name == 'workflow_dispatch' && format('campaign-{0}', github.run_id))", "", "distinct campaign requests share one replaceable pending slot" },
         { "  changes:", " || github.event_name == 'merge_group' || ", " || ", "a candidate skips the selector and its self-tests" },
         { "  changes:", "          if [ \"$GITHUB_EVENT_NAME\" = merge_group ]; then", "          if false; then", "a candidate decided by its change alone" },
         { "  changes:", "--event merge_group --files", "--event push --files", "a candidate decided as a push" },
@@ -4367,6 +4562,7 @@ static int changes_self_test(const char* root)
         changes_test_mutation(&test, workflow, root);
         changes_test_sources(&test, root);
         changes_test_oracle_policy(&test, workflow, row);
+        changes_test_campaign_policy(&test, workflow, root);
         changes_test_main_policy(&test, workflow);
         changes_test_row_policy(&test, row);
         changes_test_shard_policy(&test, workflow, row);
