@@ -12201,7 +12201,7 @@ arguments against the function. The checker now gives these as clang does.
     `mode` before the handler checks whether its argument is an identifier.
     The reading gives up,
     keeping main's error, at what it doesn't follow, one example each:
-    - an argument in an identifier slot that starts with an identifier:
+    - in a GNU prefix or C23 list, an identifier slot with a trailing operator:
       `mode(y + 1)` (clang's "expected ')'");
     - a tag, a brace, `_Generic` or `_Atomic`:
       `mode(sizeof(struct S *) + y)`;
@@ -12214,9 +12214,7 @@ arguments against the function. The checker now gives these as clang does.
     - a correction to a library builtin that needs a declaration, or a
       misspelled type name that prevents the expression from being parsed.
     - a later argument of the declaration's attributes after one it gave up
-      on, whose error clang gives first, or after one that starts with an
-      identifier but is more, whose "expected ')'" skips clang's list:
-      `mode(a + 1), mode((int)y)`;
+      on, whose error clang gives first;
     - a C23 attribute whose balanced tokens don't prove the operand and
       operator shape checked here, for example `[[gnu::mode(-1 y)]]`.
       A grouped pointer followed by flat array bounds can prove a type
@@ -12224,6 +12222,12 @@ arguments against the function. The checker now gives these as clang does.
     - a nested C23 list that needs its own full type-attribute or argument
       evaluation, such as `mode((int [[clang::address_space(1)]])y)`, or
       a cast operand whose own diagnostics need full expression checking.
+
+    An identifier slot in a GNU attribute after a declarator consumes its leading
+    identifier. A trailing operator gives the parser's expected-`)` error
+    and skips the rest of the list using the existing recovery
+    (`mode(a + 1), mode((int)y)`). Prefix and tag-specifier lists and C23
+    syntax have separate recovery paths.
 
     Supported declaration-attribute lists within an operand's type specifiers
     use the usual type-placement diagnostic before parsing the outer operand.

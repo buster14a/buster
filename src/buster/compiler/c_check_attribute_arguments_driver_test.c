@@ -1815,6 +1815,14 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void c(int *); void g(void) { int v __attribute__((cleanup(sizeof(int (*)[y])))); }\n",
         "int v __attribute__((mode(sizeof undeclared)));\n",
         "int v __attribute__((mode(sizeof yy)));\n",
+        // GNU identifier slots end at the first identifier. The parser drops the rejected list tail.
+        "int v __attribute__((mode(a + 1), mode((int)y))); int q = missing;\n",
+        "int v __attribute__((unrelated, mode(a(5)), another));\n",
+        "int f(const char *, ...) __attribute__((format(y + 1, 1, 2)));\n",
+        "void f(void) __attribute__((cpu_dispatch(a.b, (int)y)));\n",
+        "void f(void) __attribute__((cpu_dispatch(ivybridge, skylake + 2)));\n",
+        "void c(int *); void g(void) { int v __attribute__((mode(a.b), cleanup((int)y))); }\n",
+        "enum { N = 7 }; int v __attribute__((aligned(N + 1))); int w __attribute__((mode(QI)));\n",
         // After cleanup's error the reader goes on past the declaration as before; after mode's, format's and the cpu
         // attributes' the declaration goes on.
         "void c(int *); void g(void) { int v __attribute__((cleanup((int)y))); int w = \"s\"; }\n",
@@ -1915,18 +1923,13 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     // clang, or none), a C23 attribute's `[[` in a type name, and a paste's name;
     // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
-    // clang gives first, or after one that starts with an identifier but is more (clang's "expected ')'").
+    // clang gives first.
     static const char* const frozen[][2] = {
         { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
         { "void f(void) __attribute__((cpu_dispatch(ivybridge, (int)__builtin_expect, (int)y)));\n",
           "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
-        { "void f(void) __attribute__((cpu_dispatch(a.b, (int)y)));\n", "1:29: error: 'cpu_dispatch' attribute requires an identifier\n" },
-        { "int v __attribute__((mode(a + 1), mode((int)y)));\n",
-          "1:22: error: 'mode' attribute requires an identifier\n1:35: error: 'mode' attribute requires an identifier\n" },
-        { "void c(int *); void g(void) { int v __attribute__((mode(a.b), cleanup((int)y))); }\n",
-          "1:52: error: 'mode' attribute requires an identifier\n1:63: error: invalid or unsupported declaration\n" },
         { "struct S { int N; void (*f)(void) __attribute__((cleanup(-N))); };\n", "1:50: error: invalid or unsupported declaration\n" },
     };
     for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
