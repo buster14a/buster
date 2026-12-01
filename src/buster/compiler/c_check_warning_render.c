@@ -2903,6 +2903,7 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
         case CHECK_WARNING_EVENT_CONVENTION_UNSUPPORTED:
         case CHECK_WARNING_EVENT_ATTRIBUTE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS:
+        case CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED:
         case CHECK_WARNING_EVENT_RETURN_POINTERS_REFERENCES:
         case CHECK_WARNING_EVENT_ARGUMENT_UNSUPPORTED:
         case CHECK_WARNING_EVENT_GCC_VARIADIC:
@@ -3054,6 +3055,8 @@ static const char* check_driver_warning_message(const Parser* parser, Preprocess
                 check_warning_text(scratch,
                                         event->kind == CHECK_WARNING_EVENT_TYPE_POSITION ? "attribute '%.*s%s%.*s' ignored, because it cannot be applied to a type" :
                                         event->kind == CHECK_WARNING_EVENT_RETURN_POINTERS ? "'%.*s%s%.*s' attribute only applies to return values that are pointers" :
+                                        event->kind == CHECK_WARNING_EVENT_ATTRIBUTE_SIGNATURE_IGNORED ?
+                                            "'%.*s%s%.*s' attribute ignored because Clang does not yet support this attribute signature" :
                                         event->kind == CHECK_WARNING_EVENT_GCC_VARIADIC ? "GCC requires a function with the '%.*s%s%.*s' attribute to be variadic" :
                                         event->kind == CHECK_WARNING_EVENT_FUNCTIONS_METHODS || event->kind == CHECK_WARNING_EVENT_OWNERSHIP_FUNCTIONS ?
                                             "'%.*s%s%.*s' attribute only applies to functions and methods" :

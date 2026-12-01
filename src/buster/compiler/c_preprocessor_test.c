@@ -783,7 +783,14 @@ static uint64_t pp_kernel_digest(const Preprocessor* pp)
     digest = pp_kernel_fold_u64(digest, pp->history_run_count);
     digest = pp_kernel_fold(digest, pp->history, (uint64_t)pp->history_count * sizeof(PPExpansion));
     digest = pp_kernel_fold(digest, pp->substitutions, (uint64_t)pp->substitution_count * sizeof(PPSubstitution));
-    digest = pp_kernel_fold(digest, pp->generated, (uint64_t)pp->generated_count * sizeof(PPGenerated));
+    // Check the recorded origin structure independently of its diagnostic line numbers. test-carets compares those
+    // numbers with the pinned oracle for histories whose virtual layout it covers.
+    for (uint32_t i = 0; i < pp->generated_count; i += 1)
+    {
+        PPGenerated generated = pp->generated[i];
+        generated.scratch_line = 0;
+        digest = pp_kernel_fold(digest, &generated, sizeof(generated));
+    }
     digest = pp_kernel_fold(digest, pp->history_sources, (uint64_t)pp->history_source_count * sizeof(PPSource));
     digest = pp_kernel_fold(digest, pp->history_runs, (uint64_t)pp->history_run_count * sizeof(PPHistoryRun));
     digest = pp_kernel_fold_u64(digest, pp->data_count);

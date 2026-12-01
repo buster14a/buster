@@ -690,7 +690,7 @@ FILE, FLAGS, OPTIONS and NAME, tab-separated; every `.c` file of the directory
 must be a case's. Each case's command line (OPTIONS, then the file) runs as
 ours, a child of `/proc/self/exe`, and as clang's, both with carets on by
 default, and their exit statuses and standard errors must be the same bytes
-apart from scratch-buffer allocation line numbers. The normalizer replaces
+apart from scratch-buffer allocation line numbers. Cases flagged `scratch-lines` compare those numbers too. The normalizer replaces
 only the line number in a complete
 `<scratch space>:LINE:COLUMN: note: expanded from here` heading and its
 immediately following matching source-gutter number. It preserves gutter width,

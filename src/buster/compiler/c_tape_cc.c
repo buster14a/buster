@@ -2102,7 +2102,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
             {
                 if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
                 {
-                    tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+                    tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
                 }
             }
             tape_cc_discard(cc, cc->vtop);
@@ -2121,7 +2121,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
         {
             if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
             {
-                tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
+                tape_cc_bail_warning(cc, "a comma's left operand without an effect (-Wunused-value)");
             }
             cc->last = 0;
         }
@@ -2965,7 +2965,7 @@ static void tape_cc_expression_statement(TapeCC* cc)
     tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
     if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
     {
-        tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+        tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
     }
     // A call of a noreturn function as the whole statement: no path goes on (#3820).
     if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0, 0))

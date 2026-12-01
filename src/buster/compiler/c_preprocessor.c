@@ -1554,7 +1554,9 @@ struct PPGenerated
     uint32_t end;
     uint32_t first;
     uint32_t count;
-    PPGeneratedKind kind;
+    uint32_t kind : 8;
+    // The virtual line of a paste or pragma spelling for its diagnostic note.
+    uint32_t scratch_line : 24;
 };
 
 typedef struct PPHistoryRun PPHistoryRun;
@@ -1858,6 +1860,10 @@ struct Preprocessor
     Arena scratch[2];
     uint32_t scratch_range[2];
     uint32_t scratch_used[2];
+    // Clang numbers the combined stream of synthesized spellings in its own virtual buffers.
+    uint64_t scratch_diagnostic_used;
+    uint32_t scratch_diagnostic_line;
+    bool scratch_diagnostic_time;
     // Macros: by IdentId (macro_of, and is_macro's bits), and the records.
     PPMacroId* macro_of;
     uint64_t* is_macro;

@@ -2924,3 +2924,46 @@
           "    return twice(x) * 3 + x;\n"
           "}\n",
     },
+    {
+        // The compiles are -w's (tape_test_compile): the three warnings below are off, and the unit stays. And a
+        // vector's typedefs are one type: __m128i and __m128i_u, by other names.
+        .name = "what -w turns off, and one vector type under two typedefs",
+        .argument = 5,
+        .expected = INT64_C(54),
+        .source =
+          "typedef long long v2 __attribute__((vector_size(16)));\n"
+          "typedef long long v2u __attribute__((vector_size(16), aligned(1)));\n"
+          "typedef v2u (*loader)(const v2u*);\n"
+          "static long sum(const v2u* p)\n"
+          "{\n"
+          "    return (*p)[0] + (*p)[1];\n"
+          "}\n"
+          "static v2u load(const v2u* p)\n"
+          "{\n"
+          "    return *p;\n"
+          "}\n"
+          "static v2 twice(const v2* p)\n"
+          "{\n"
+          "    return *p + *p;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    v2 a = { x, 3 };\n"
+          "    v2u b = { 7, x };\n"
+          "    const v2* pa = &a;\n"
+          "    const v2u* pb = pa;\n"
+          "    loader f = load;\n"
+          "    v2 (*g)(const v2u*) = twice;\n"
+          "    long r = sum(&a) + sum(pb) + f(&a)[1] + g(&b)[0];\n"
+          "    x;\n"
+          "    (x, r += 1);\n"
+          "    r += (x == x) * 10;\n"
+          "    r += ({ x; r, x + 2; });\n"
+          "    for (long i = 0; i < 3; i, i += 1)\n"
+          "    {\n"
+          "        r + i;\n"
+          "        r += i == i;\n"
+          "    }\n"
+          "    return r;\n"
+          "}\n",
+    },

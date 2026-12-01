@@ -674,6 +674,13 @@ summary at selection: its lowering, passes and optimization are moved, not
 repeated. A summary is a function of its body and its callees' summaries, so
 the objects are the same by any lane count.
 
+Each stack frame remembers the next call to examine. After a callee's summary
+is ready, the lane resumes its caller at the following call, visiting each edge
+once. A body with only external or indirect calls needs no callee list or
+per-body marks. Vectorization and instruction selection both use the current
+function's target, including when a lane builds a baseline callee's summary
+for an AVX-512 caller.
+
 A caller copies its direct callees' summaries: the unit of the caller and all
 of those callees, each once, by symbol (step 1 took the first 64, which a
 dispatch loop such as `sqlite3VdbeExec` passes; #2541 step 2), goes through

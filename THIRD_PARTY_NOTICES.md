@@ -304,7 +304,11 @@ oracle. LLVM revision `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`'s
 `clang/lib/Parse/ParseStmt.cpp`, `ParseExpr.cpp`,
 `clang/lib/Sema/SemaStmt.cpp` and `SemaStmtAttr.cpp` were consulted for
 statement recovery and attribute-handler behavior. No upstream implementation
-or test fixture is imported.
+or test fixture is imported. The operators' RecoveryExpr model in that
+classifier, the rejected views' statement-attribute warnings and the original
+fixture `recovered-operators.c` follow Clang 23.1.4's diagnostics and its
+`-Xclang -ast-dump` output, run externally as the oracle; no Clang source was
+consulted or imported for them.
 
 The deep aggregate-call setup, argument bound and extended generated/guarded
 native fixtures in `tier0.c`, `tier0_generate.c`, `tier0_test.c`,
