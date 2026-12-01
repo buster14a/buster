@@ -813,6 +813,10 @@ struct CheckLowerWriter
     // (`aggregates`).
     uint32_t* argument_sizes;
     uint32_t* call_result_objects;
+    // The rows of the calls that never return (#3910, Tier0Function.call_noreturn), in the order they were made,
+    // noreturn_count of them: a body's few, which its end makes the function's column.
+    uint32_t* noreturn_calls;
+    uint32_t noreturn_count;
     // Tail calls (#147's musttail): whether the function has one, which its TAIL_CALL entries' rows then say
     // (Tier0Function.call_tails); and the call node a musttail return lowers now (check_lower_tail_return), which
     // check_lower_call_body makes a TAIL_CALL.
@@ -7395,6 +7399,23 @@ static bool check_lower_calls_twice(const CheckLowerWriter* writer, uint32_t obj
     return declared || named;
 }
 
+// Whether call row `call` never returns (#3910, Tier0Function.call_noreturn), and if so adds it to the body's
+// (CheckLowerWriter.noreturn_calls): its callee's function type, `function` (or a pointer to one), is noreturn (GNU's
+// attribute, or a library function's that clang makes so, check_input_library_noreturn), or `object`, the function it
+// calls directly (0 for none), is declared so (CHECK_INPUT_FUNCTION_NORETURN: C11's _Noreturn and C23's [[noreturn]],
+// which aren't its type's), as clang's code generation marks such a call. analyzer_noreturn, which the analyzer's CFG
+// alone reads, doesn't count: its function may return.
+static void check_lower_call_noreturn(CheckLowerWriter* writer, uint32_t call, TypeId function, uint32_t object)
+{
+    const CheckProgram* program = writer->program;
+    const CheckInput* input = program->input;
+    const uint32_t declaration = object != 0 && object < program->object_count && program->object_declarations != NULL ? program->object_declarations[object] : BUSTER_CHECK_NONE;
+    const bool declared = declaration < input->token_count && input->function_flags != NULL && (input->function_flags[declaration] & CHECK_INPUT_FUNCTION_NORETURN) != 0;
+    const bool noreturn = declared || (function != 0 && type_callee_noreturn(program->types, function));
+    writer->noreturn_calls[writer->noreturn_count] = call;
+    writer->noreturn_count += noreturn ? 1 : 0;
+}
+
 // A call's result destination (check_lower_call_body's `destination`) that is where the function's own hidden pointer
 // points (#2684): the call passes that pointer on, its result object BUSTER_TIER0_RESULT_HIDDEN, one past this.
 #define BUSTER_CHECK_LOWER_HIDDEN (BUSTER_TIER0_RESULT_HIDDEN - 1)
@@ -7522,6 +7543,10 @@ static inline __attribute__((always_inline)) bool check_lower_call_body(CheckLow
         writer->call_first[call] = writer->argument_count;
         writer->call_counts[call] = count + chained;
         writer->call_variadic[call] = variadic;
+        if (!builtin)
+        {
+            check_lower_call_noreturn(writer, call, type, direct ? value.object : 0);
+        }
         writer->call_result_objects[call] = !object_result ? 0 : object == BUSTER_CHECK_LOWER_HIDDEN ? BUSTER_TIER0_RESULT_HIDDEN : object + 1;
         // Tier 1 returns a forwarded result into an object of its own and copies it (ir_lower): past the inline copy's
         // limit by memmove, as the lowering's copy of a call's object was (Tier0Function.hidden_copy).
@@ -21438,6 +21463,7 @@ static bool check_lower_writer_begin(CheckLowerWriter* writer, CheckLowerAbi* ab
     BUSTER_CHECK_LOWER_COLUMN(argument_classes, uint8_t, argument_capacity);
     BUSTER_CHECK_LOWER_COLUMN(argument_sizes, uint32_t, argument_capacity);
     BUSTER_CHECK_LOWER_COLUMN(call_result_objects, uint32_t, abi_capacity);
+    BUSTER_CHECK_LOWER_COLUMN(noreturn_calls, uint32_t, abi_capacity);
     BUSTER_CHECK_LOWER_COLUMN(varargs, CBuiltinVaLowerCall, (uint64_t)program->stream->varargs_count + 1);
     BUSTER_CHECK_LOWER_COLUMN(builtins, CBuiltinLowerCall, (uint64_t)shared->builtin_count + 1);
     BUSTER_CHECK_LOWER_COLUMN(builtin_operands, CheckLowerBuiltinOperands, (uint64_t)shared->integer_builtin_count + 1);
@@ -21549,6 +21575,7 @@ static bool check_lower_fit_calls(CheckLowerWriter* writer, uint64_t calls, uint
         BUSTER_CHECK_LOWER_GROW(writer->call_counts, uint32_t);
         BUSTER_CHECK_LOWER_GROW(writer->call_variadic, uint8_t);
         BUSTER_CHECK_LOWER_GROW(writer->call_result_objects, uint32_t);
+        BUSTER_CHECK_LOWER_GROW(writer->noreturn_calls, uint32_t);
 #undef BUSTER_CHECK_LOWER_GROW
         abi->capacity = valid ? (uint32_t)grown : abi->capacity;
     }
@@ -21653,6 +21680,7 @@ static void check_lower_taken_call(CheckLowerWriter* writer, const NodeFrontType
         writer->call_counts[call] = count;
         writer->call_variadic[call] = variadic;
         writer->call_result_objects[call] = 0;
+        check_lower_call_noreturn(writer, call, function, object);
         abi->first[abi->count] = abi->argument_count;
         abi->results[abi->count] = result;
         abi->counts[abi->count] = count;
@@ -21981,6 +22009,7 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
         }
         writer->local_count = 0;
         writer->call_count = 0;
+        writer->noreturn_count = 0;
         writer->argument_count = 0;
         writer->builtin_count = 0;
         writer->atomic_count = 0;
@@ -22569,6 +22598,24 @@ static inline __attribute__((always_inline)) void check_lower_part_body(CheckLow
                     }
                 }
                 function->call_tails = tails;
+            }
+            else
+            {
+                check_lower_fail(writer, CHECK_PROGRAM_RESOURCE);
+            }
+        }
+        if (writer->noreturn_count != 0 && status->status == CHECK_PROGRAM_OK)
+        {
+            // The calls that never return (#3910, Tier0Function.call_noreturn), a byte a row, which ir_lower ends paths at.
+            uint8_t* noreturn = BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, writer->call_count);
+            if (noreturn != 0)
+            {
+                memset(noreturn, 0, writer->call_count);
+                for (uint32_t k = 0; k < writer->noreturn_count; k += 1)
+                {
+                    noreturn[writer->noreturn_calls[k]] = 1;
+                }
+                function->call_noreturn = noreturn;
             }
             else
             {

@@ -1575,6 +1575,130 @@ static void ir_lower_test_chain(IrLowerTestTally* tally)
     arena_release(&execution);
 }
 
+// #3910's callee that should never return, a native that does: the IR interpreter then reaches what follows its call.
+static __attribute__((noinline)) int64_t ir_lower_test_noreturn_native(int64_t code)
+{
+    return code + 1;
+}
+
+// #3910: a call that never returns (Tier0Function.call_noreturn) ends its path. f(m, n), locals 0 and 1:
+//     0: if (n != 0) goto 4;   2: fail(n);   4: return 0 - m;
+// fail's row marked, the call's block ends in an IR_UNREACHABLE right after it, which no edge leaves: m, read at 4 only,
+// is no longer live across the call. Unmarked, the block goes on into 4. g(m, n): return m + value(n), value's row
+// marked, of an I64 result: the call ends its block in the expression's middle, and the entries after it start one that
+// it doesn't reach, which keeps the call's stack (m and the result) for them, as a fall-through would. Each lowers,
+// verifies and promotes; the interpreter runs f(7, 5) to -7 both ways, and with the native callee returning, f(7, 0)
+// goes on to -7 unmarked and reaches the unreachable marked, as g does: an undefined behavior it reports.
+static void ir_lower_test_noreturn(IrLowerTestTally* tally)
+{
+    const uint8_t f_kinds[] = {
+        BUSTER_TYPED_LOCAL, BUSTER_TYPED_BRANCH_TRUE, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CALL, BUSTER_TYPED_LOCAL, BUSTER_TYPED_NEG, BUSTER_TYPED_RETURN,
+    };
+    const uint8_t f_classes[] = {
+        BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_VOID, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64,
+    };
+    const uint64_t f_values[] = { 1, 4, 1, 0, 0, 0, 0 };
+    const uint8_t g_kinds[] = {
+        BUSTER_TYPED_LOCAL, BUSTER_TYPED_LOCAL, BUSTER_TYPED_CALL, BUSTER_TYPED_ADD, BUSTER_TYPED_RETURN,
+    };
+    const uint8_t g_classes[] = {
+        BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64,
+    };
+    const uint64_t g_values[] = { 0, 1, 0, 0, 0 };
+    const uint8_t local_classes[] = { BUSTER_TYPED_CLASS_I64, BUSTER_TYPED_CLASS_I64 };
+    const uint8_t local_flags[] = { 0, 0 };
+    const AbiLocation parameters[] = {
+        { .registers = { BUSTER_ABI_RDI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+        { .registers = { BUSTER_ABI_RSI, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
+    };
+    const AbiReturn result = { .kind = BUSTER_ABI_RESULT_REGISTERS, .registers = { BUSTER_ABI_RAX, BUSTER_ABI_REGISTER_NONE } };
+    const AbiCall void_call = { .integer_registers = 1, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2 };
+    const AbiCall value_call = { .integer_registers = 1, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .result = result };
+    const AbiLocation argument = parameters[0];
+    const uint8_t argument_class = BUSTER_TYPED_CLASS_I64;
+    const SymbolId native_symbol = 2;
+    const uint32_t first = 0;
+    const uint32_t count = 1;
+    const uint8_t variadic = 0;
+    const uint8_t marked = 1;
+    Tier0Function f = {
+        .kinds = f_kinds,
+        .classes = f_classes,
+        .values = f_values,
+        .count = BUSTER_ARRAY_LENGTH(f_kinds),
+        .local_classes = local_classes,
+        .local_flags = local_flags,
+        .local_count = 2,
+        .parameter_count = 2,
+        .parameters = parameters,
+        .result = result,
+        .call_targets = &native_symbol,
+        .call_first = &first,
+        .call_argument_counts = &count,
+        .call_variadic = &variadic,
+        .calls = &void_call,
+        .argument_locations = &argument,
+        .argument_classes = &argument_class,
+        .call_count = 1,
+        .argument_count = 1,
+    };
+    Tier0Function g = f;
+    g.kinds = g_kinds;
+    g.classes = g_classes;
+    g.values = g_values;
+    g.count = BUSTER_ARRAY_LENGTH(g_kinds);
+    g.calls = &value_call;
+    g.call_noreturn = &marked;
+    Arena output = arena_reserve(1ull << 20);
+    Arena scratch = arena_reserve(1ull << 20);
+    Arena execution = arena_reserve(1ull << 28);
+    const bool ready = output.base != 0 && scratch.base != 0 && execution.base != 0;
+    const InterpreterNativeBinding native = { .symbol = native_symbol, .address = (void*)ir_lower_test_noreturn_native };
+    const SymbolId symbol = 1;
+    for (uint32_t variant = 0; ready && variant < 3; variant += 1)
+    {
+        // f unmarked, f marked, g marked.
+        Tier0Function source = variant == 2 ? g : f;
+        source.call_noreturn = variant == 0 ? 0 : &marked;
+        IrFunction lowered = { 0 };
+        if (ir_lower_test_lower_unfolded(tally, &source, IR_I64, 3, &output, &scratch, &lowered, 0, variant))
+        {
+            // The call's block: its last instruction, and whether it holds anything after the call.
+            uint32_t call = BUSTER_IR_NONE;
+            for (uint32_t i = 0; i < lowered.instruction_count; i += 1)
+            {
+                call = lowered.op[i] == IR_CALL ? i : call;
+            }
+            uint32_t end = lowered.instruction_count;
+            for (uint32_t b = 0; call != BUSTER_IR_NONE && b < lowered.block_count; b += 1)
+            {
+                end = lowered.block_offsets[b] <= call && call < lowered.block_offsets[b + 1] ? lowered.block_offsets[b + 1] : end;
+            }
+            const bool stops = call != BUSTER_IR_NONE && end == call + 2 && lowered.op[call + 1] == IR_UNREACHABLE;
+            const bool goes_on = call != BUSTER_IR_NONE && end > call + 1 && lowered.op[end - 1] == IR_BR;
+            ir_lower_test_expect(tally, variant == 0 ? goes_on : stops,
+                                 variant == 0 ? "an unmarked call's block goes on past it" : "a call that never returns ends its block in an unreachable, which no edge leaves", 0, variant);
+            ir_lower_test_promote(tally, &lowered, &output, &scratch, 0, variant);
+            const IrInterpreterFunction code = { .symbol = symbol, .function = &lowered };
+            const IrInterpreterProgram program = { .functions = &code, .function_count = 1, .natives = &native, .native_count = 1 };
+            const InterpreterValue passing[2] = { { .low = 7 }, { .low = 5 } };
+            const InterpreterValue failing[2] = { { .low = 7 }, { .low = 0 } };
+            const InterpreterResult taken = ir_interpret(&program, symbol, passing, 2, 0, &execution);
+            const InterpreterResult failed = ir_interpret(&program, symbol, failing, 2, 0, &execution);
+            const bool passes = variant == 2 || (taken.status == INTERPRETER_OK && taken.value.low == (uint64_t)-7);
+            const bool fails = variant == 0 ? failed.status == INTERPRETER_OK && failed.value.low == (uint64_t)-7 : failed.status == INTERPRETER_UNDEFINED;
+            ir_lower_test_expect(tally, passes && fails && (variant != 2 || taken.status == INTERPRETER_UNDEFINED),
+                                 variant == 0 ? "an unmarked call returns into its path" : "a marked call's path ends: a callee that returns reaches the unreachable", 0, variant);
+        }
+        arena_pop_to(&output, 0);
+        arena_pop_to(&scratch, 0);
+        arena_pop_to(&execution, 0);
+    }
+    arena_release(&output);
+    arena_release(&scratch);
+    arena_release(&execution);
+}
+
 // An aggregate of no size passed on the stack (#1879): a record of a flexible array member alone is MEMORY, and clang
 // passes it byval in an 8-byte slot, its value (its address, argument_sizes 0) in no register, before a long in rdi.
 // A call without records would place the address by its class in rdi, so the IR keeps the call's records
@@ -5630,6 +5754,7 @@ static int run_ir_lower_tests(int argc, char** argv)
         ir_lower_test_aggregates(&tally);
         ir_lower_test_ignored_scan(&tally);
         ir_lower_test_chain(&tally);
+        ir_lower_test_noreturn(&tally);
         ir_lower_test_empty_stack(&tally);
         ir_lower_test_narrow(&tally);
         ir_lower_test_objects(&tally);

@@ -953,8 +953,15 @@ static bool tier0_inline_tables(const Tier0InlineInput* input, const Tier0Inline
         bodies_column |= callee->call_asm != 0;
     }
     uint32_t* call_asm = bodies_column ? BUSTER_TIER0_INLINE_PUSH(arena, uint32_t, rows) : 0;
+    // The calls that never return (#3910): the caller's and its sites' callees' rows, where any of them has the column.
+    bool noreturn_column = caller->call_noreturn != 0;
+    for (uint32_t s = 0; s < plan->site_count; s += 1)
+    {
+        noreturn_column |= input->callees[plan->distinct[plan->sites[s].callee].index]->call_noreturn != 0;
+    }
+    uint8_t* call_noreturn = noreturn_column ? BUSTER_TIER0_INLINE_PUSH(arena, uint8_t, rows) : 0;
     Tier0AsmBody* asm_bodies = body_count != 0 ? BUSTER_TIER0_INLINE_PUSH(arena, Tier0AsmBody, body_count) : 0;
-    bool valid = (!bodies_column || call_asm != 0) && (body_count == 0 || asm_bodies != 0) && body_count <= UINT32_MAX;
+    bool valid = (!bodies_column || call_asm != 0) && (body_count == 0 || asm_bodies != 0) && body_count <= UINT32_MAX && (!noreturn_column || call_noreturn != 0);
     valid = valid && local_classes != 0 && local_flags != 0 && (!plan->sizes || (local_sizes != 0 && local_alignments != 0)) && call_targets != 0 && call_first != 0 &&
                  call_argument_counts != 0 && call_variadic != 0 && calls != 0 && (!plan->result_objects || call_result_objects != 0) &&
                  (caller->call_tails == 0 || call_tails != 0) && argument_locations != 0 && argument_classes != 0 && (!plan->argument_sizes || argument_sizes != 0) &&
@@ -1000,6 +1007,17 @@ static bool tier0_inline_tables(const Tier0InlineInput* input, const Tier0Inline
         {
             tier0_inline_copy(call_tails, caller->call_tails, own_rows);
             tier0_inline_fill(call_tails + own_rows, 0, rows - own_rows);
+        }
+        if (call_noreturn != 0)
+        {
+            if (caller->call_noreturn != 0)
+            {
+                tier0_inline_copy(call_noreturn, caller->call_noreturn, own_rows);
+            }
+            else
+            {
+                tier0_inline_fill(call_noreturn, 0, own_rows);
+            }
         }
         if (call_asm != 0)
         {
@@ -1105,6 +1123,14 @@ static bool tier0_inline_tables(const Tier0InlineInput* input, const Tier0Inline
                 tier0_inline_copy(call_variadic + base, callee->call_variadic, count);
                 tier0_inline_copy(calls + base, callee->calls, (uint64_t)count * sizeof(AbiCall));
             }
+            if (call_noreturn != 0 && callee->call_noreturn != 0)
+            {
+                tier0_inline_copy(call_noreturn + base, callee->call_noreturn, count);
+            }
+            else if (call_noreturn != 0)
+            {
+                tier0_inline_fill(call_noreturn + base, 0, count);
+            }
             for (uint32_t c = 0; c < count; c += 1)
             {
                 call_first[base + c] = callee->call_first[c] + site->argument_base;
@@ -1152,6 +1178,7 @@ static bool tier0_inline_tables(const Tier0InlineInput* input, const Tier0Inline
         g->calls = calls;
         g->call_result_objects = call_result_objects;
         g->call_tails = call_tails;
+        g->call_noreturn = call_noreturn;
         g->call_count = (uint32_t)rows;
         g->call_asm = call_asm;
         g->asm_bodies = asm_bodies;

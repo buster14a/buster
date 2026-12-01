@@ -210,6 +210,16 @@ static bool ir_typed_control(uint8_t kind)
     return kind >= BUSTER_TYPED_BRANCH_FALSE && kind <= BUSTER_TYPED_RETURN;
 }
 
+// Whether entry `i` is a CALL that never returns (#3910, Tier0Function.call_noreturn): its block ends with it, in an
+// IR_UNREACHABLE, and the next entry starts a block of its own that the call doesn't reach, so that no value is live
+// across the call. The next block keeps the stack the call leaves, as a fall-through would, which no edge brings it: the
+// typed stream goes on there, and Tier 0 compiles it as it is. An asm body's CALL never stops.
+static bool ir_typed_noreturn(const Tier0Function* input, uint32_t i)
+{
+    const uint64_t call = input->values[i];
+    return input->call_noreturn != 0 && input->kinds[i] == BUSTER_TYPED_CALL && input->call_noreturn[call] != 0 && (input->call_asm == 0 || input->call_asm[call] == 0);
+}
+
 static IrTypedPlan ir_typed_plan(const Tier0Function* input, Arena* scratch)
 {
     IrTypedPlan plan = {0};
@@ -243,6 +253,12 @@ static IrTypedPlan ir_typed_plan(const Tier0Function* input, Arena* scratch)
                     leaders[input->values[i]] = 1;
                 }
             }
+        }
+        // A call that never returns ends its block (#3910): the entries after it start the next, which the plan's walk
+        // below enters with the call's stack, as a fall-through, though the emission gives the call's block no edge.
+        for (uint32_t i = 0; input->call_noreturn != 0 && i < count; i += 1)
+        {
+            leaders[i + 1] |= (uint8_t)ir_typed_noreturn(input, i);
         }
         // Every label starts a block, which an indirect jump may reach (tier0_validate: each entry at most count).
         for (uint32_t k = 0; k < input->label_count; k += 1)
@@ -1663,7 +1679,8 @@ static uint32_t ir_typed_successors(const Tier0Function* input, const IrTypedPla
     const uint32_t block = node - 1;
     const uint32_t end = node != 0 && !dispatch ? plan->block_firsts[block + 1] : 0;
     const bool body = node != 0 && !dispatch && plan->block_firsts[block] < end;
-    const uint8_t kind = body ? input->kinds[end - 1] : BUSTER_TYPED_RETURN;
+    // A block that a call that never returns ends (#3910) has no successor, as a return's.
+    const uint8_t kind = body && !ir_typed_noreturn(input, end - 1) ? input->kinds[end - 1] : BUSTER_TYPED_RETURN;
     const uint32_t target = body ? (uint32_t)input->values[end - 1] : 0;
     // A jump of a jump table goes to its table's labels; a goto * to the dispatch block, which goes to the labels of no
     // table, or to every label where none is of no table (ir_typed_labels and the dispatch's br_indirect).
