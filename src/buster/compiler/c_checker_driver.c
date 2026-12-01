@@ -7127,17 +7127,36 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                             char declared[512];
                             snprintf(declared, sizeof(declared), "'%.*s' declared here", other_length, other);
                             const uint32_t note_source = meant < count ? parse_source_index(&parser->tokens, meant) : BUSTER_CHECK_NONE;
-                            pp_history_ensure(pp);
-                            const PPDiagnosticSourceNote note = {
-                                .location = note_source < pp->output.count ? pp->output.locations[note_source] : 0,
-                                .origin = pp_history_at(pp, note_source),
-                                .message = declared,
-                            };
-                            pp_diagnostic_fixit_tokens(pp, source, source, check_warning_text(scratch, "%.*s", other_length, other));
-                            pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
-                                                              PP_DIAGNOSTIC_SEMANTIC, &note, predefined || meant < count ? 1u : 0u,
-                                                              "%s '%.*s'; did you mean '%.*s'?", unknown_type ? "unknown type name" : "use of undeclared identifier",
-                                                              (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
+                            if (report->attribute_name && meant < count)
+                            {
+                                PPOutputDiagnosticNote note = { .token = note_source, .message = declared };
+                                note.fixits[0] = (PPDiagnosticFixIt)
+                                {
+                                    .range = { .begin = source, .end = source, .pending = PP_RANGE_TOKENS },
+                                    .text = check_warning_text(scratch, "%.*s", other_length, other),
+                                };
+                                note.fixit_count = 1;
+                                pp_diagnose_output_notes_at(pp, PP_SEVERITY_ERROR, source, publication, &note, 1,
+                                                            "use of undeclared identifier '%.*s'; did you mean '%.*s'?",
+                                                            (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
+                            }
+                            else
+                            {
+                                pp_history_ensure(pp);
+                                const PPDiagnosticSourceNote note = {
+                                    .location = note_source < pp->output.count ? pp->output.locations[note_source] : 0,
+                                    .origin = pp_history_at(pp, note_source),
+                                    .message = declared,
+                                };
+                                if (!report->attribute_name)
+                                {
+                                    pp_diagnostic_fixit_tokens(pp, source, source, check_warning_text(scratch, "%.*s", other_length, other));
+                                }
+                                pp_diagnose_placed_sources_phase(pp, PP_SEVERITY_ERROR, pp->output.locations[source], pp_history_at(pp, source), publication,
+                                                                 PP_DIAGNOSTIC_SEMANTIC, &note, predefined || meant < count ? 1u : 0u,
+                                                                 "%s '%.*s'; did you mean '%.*s'?", unknown_type ? "unknown type name" : "use of undeclared identifier",
+                                                                 (int)intern_length(pp->table, name), intern_bytes(pp->table, name), other_length, other);
+                            }
                         }
                         else if (kind == CHECK_INPUT_UNDECLARED && named)
                         {

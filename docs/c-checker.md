@@ -12119,12 +12119,8 @@ arguments against the function. The checker now gives these as clang does.
     - a builtin's or a library function's name that no declaration hides,
       which clang refuses uncalled or declares with its own diagnostic:
       `mode(sizeof __sync_fetch_and_add)`, `mode(sizeof printf)`;
-    - an undeclared name that clang's typo correction may correct, such
-      as `mode(sizeof countr)` with a visible `counter`, or
-      `mode(sizeof sizeog)`. Ordinary values are not typo candidates
-      after a cast. The reader reports plain undeclared names after the
-      50-search limit. With `--deferred-bodies`, a body whose argument
-      needs a search is read in source order to preserve that limit.
+    - a correction to a library builtin that needs a declaration, or a
+      misspelled type name that prevents the expression from being parsed.
     - a later argument of the declaration's attributes after one it gave up
       on, whose error clang gives first, or after one that starts with an
       identifier but is more, whose "expected ')'" skips clang's list:
@@ -12146,6 +12142,14 @@ arguments against the function. The checker now gives these as clang does.
     the attribute handler.
     A GNU declaration attribute on a type name reads these operands
     before it issues the type-placement warning.
+
+    The attribute reader shares the ordered typo budget. In expression
+    operands of identifier arguments, a correction to a visible value
+    retains its declaration note and lets the handler run. A keyword or
+    type suggestion diagnoses the name and drops the item. After a cast,
+    ordinary values are outside the search. After 50 searches the reader
+    reports plain undeclared names. Deferred bodies with a name to search
+    replay in source order.
   - Parameters: alloc_size's and alloc_align's index of a parameter of no
     integer type is "'X' attribute argument may only refer to a function
     parameter of integer type" at the argument; format's and format_arg's of

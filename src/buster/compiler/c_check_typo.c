@@ -42,6 +42,8 @@ typedef enum CheckTypoMode
 {
     // A value: an object, a function or an enumerator (CastExpressionIdValidator); before `=`, `->` or `.`, not a function.
     CHECK_TYPO_VALUE,
+    // An attribute operand during the walk, with the ordinary binding map at the operand's scope.
+    CHECK_TYPO_ATTRIBUTE_VALUE,
     // An undeclared function's call: a function alone (DeclFilterCCC<FunctionDecl>).
     CHECK_TYPO_FUNCTION,
     // A parameter's unknown type name (Sema::DiagnoseUnknownTypeName's): a typedef's name, or a type specifier's or a
@@ -830,7 +832,8 @@ static uint32_t check_typo_search(CheckInputReader* reader, CheckTypoScope* scop
         // Each name's innermost declaration (the latest kept of its key) that the place takes, and the keywords it offers
         // (check_typo_place); the nearest is taken where it is the only one that near, a statement start's typedef or
         // keyword counting as near without being taken.
-        const CheckTypoPlace place = mode == CHECK_TYPO_VALUE ? check_typo_place(reader, token) :
+        const bool attribute = mode == CHECK_TYPO_ATTRIBUTE_VALUE;
+        const CheckTypoPlace place = mode == CHECK_TYPO_VALUE || attribute ? check_typo_place(reader, token) :
                                      mode == CHECK_TYPO_TYPE ? (CheckTypoPlace){ .keywords = CHECK_TYPO_KEYWORD_TYPE, .types = true, .statement = true } :
                                                                (CheckTypoPlace){ .values = true };
         uint32_t best = UINT32_MAX;
@@ -841,13 +844,19 @@ static uint32_t check_typo_search(CheckInputReader* reader, CheckTypoScope* scop
         for (uint32_t k = 0; k < kept; k += 1)
         {
             const uint32_t at = typo->candidates[k];
+            const uint8_t source = scope->sources[at];
+            const uint32_t event = scope->events[at];
             bool shadowed = false;
-            for (uint32_t later = k + 1; later < kept; later += 1)
+            if (attribute)
+            {
+                // The attribute reader has not advanced past the use. Its live map already has the innermost names.
+                const uint32_t visible = c_bindings_lookup(bindings, C_BINDING_ORDINARY, scope->keys[at] % name_capacity);
+                shadowed = source == CHECK_TYPO_BINDING ? visible != event + 1 : visible != 0;
+            }
+            for (uint32_t later = k + 1; !attribute && later < kept; later += 1)
             {
                 shadowed |= scope->keys[typo->candidates[later]] == scope->keys[at];
             }
-            const uint8_t source = scope->sources[at];
-            const uint32_t event = scope->events[at];
             const uint8_t kind = source == CHECK_TYPO_PREDECLARED ? C_BINDING_TYPEDEF :
                                  source == CHECK_TYPO_BUILTIN_USE ? C_BINDING_FUNCTION : bindings->kind[event];
             const uint32_t distance = typo->distances[k];
@@ -1032,6 +1041,15 @@ static void check_typo_suggestion(const CheckInputReader* reader, uint32_t token
     *subject = searched && reader->typo->suggested_type != BUSTER_CHECK_NONE ? reader->typo->suggested_type + 1 : 0;
 }
 
+// A keyword or type suggestion in a value-only attribute operand leaves the expression invalid. A library builtin's
+// recovery can introduce a declaration and needs the full expression reader.
+static bool check_typo_attribute_suggestion(const CheckInputReader* reader, uint32_t token, uint32_t* detail, uint32_t* subject)
+{
+    check_typo_suggestion(reader, token, detail, subject);
+    *detail &= ~(uint32_t)CHECK_TYPO_STATEMENT;
+    return (*detail & CHECK_TYPO_BUILTIN) == 0;
+}
+
 // An undeclared function's call at `token`, read by the walk before its implicit declaration is bound: the declaration
 // token of the function it may have meant, or BUSTER_CHECK_NONE. Past the limit's count of the calls' own searches
 // alone none is made; the values' are counted in once they are known (check_typo_finish).
@@ -1058,7 +1076,7 @@ static uint32_t check_typo_function(CheckInputReader* reader, uint32_t token)
 // declarations visible are the stream's so far, as for an undeclared function's call. The declare event of the name it
 // corrects to, or BUSTER_CHECK_NONE. It counts toward the limit with the walk's calls, in the walk's order; a value's
 // search that the answers make later in a body before it isn't counted there.
-static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token)
+static uint32_t check_typo_walk_value_in(CheckInputReader* reader, uint32_t token, CheckTypoMode mode)
 {
     uint32_t result = BUSTER_CHECK_NONE;
     if (!reader->typo_disabled && check_typo_ready(reader) &&
@@ -1067,9 +1085,19 @@ static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token)
         CheckTypo* typo = reader->typo;
         typo->walk_searches += 1;
         typo->walk_value_tokens[typo->walk_value_count++] = token;
-        result = check_typo_search(reader, &typo->walk, token, reader->parser->tokens.names[token], reader->bindings.count, CHECK_TYPO_VALUE);
+        result = check_typo_search(reader, &typo->walk, token, reader->parser->tokens.names[token], reader->bindings.count, mode);
     }
     return result;
+}
+
+static uint32_t check_typo_walk_value(CheckInputReader* reader, uint32_t token)
+{
+    return check_typo_walk_value_in(reader, token, CHECK_TYPO_VALUE);
+}
+
+static uint32_t check_typo_attribute_value(CheckInputReader* reader, uint32_t token)
+{
+    return check_typo_walk_value_in(reader, token, CHECK_TYPO_ATTRIBUTE_VALUE);
 }
 
 // Array completion needs a negative lookup before the binding answers publish the diagnostic. A possible correction
