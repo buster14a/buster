@@ -7569,8 +7569,8 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                            report->note_kind == CHECK_INPUT_NOTE_CONSTANT_CONVERSION ? "this conversion is not allowed in a constant expression" :
                                            constant ? "subexpression not valid in a constant expression" : "to match this '('",
                             };
-                            // A missing outer delimiter of suppress's string list (#2332), located just after the
-                            // preceding token by the same adapter as the parser's ExpectAndConsume diagnostics.
+                            // A missing outer attribute delimiter starts after the preceding token, like the parser's
+                            // ExpectAndConsume diagnostics.
                             const bool delimiter = (argument_error == CHECK_ARGUMENT_EXPECTED_PAREN || argument_error == CHECK_ARGUMENT_EXPECTED_SQUARE || argument_error == CHECK_ARGUMENT_EXPECTED_COMMA) &&
                                                    (report->detail >> 8) != 0;
                             // (A `,` or `=` clang's ExpectAndConsume expects just past the token before: past the identifier's end.)
@@ -7591,8 +7591,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                                 else
                                 {
                                     const ParseDiagnostic diagnostic = { .token = located, .place = BUSTER_PARSE_AFTER_PREVIOUS };
-                                    pp_diagnose_placed_notes_phase(pp, PP_SEVERITY_ERROR, parse_diagnostic_location(parser, pp, &diagnostic), 0, publication,
-                                                                 PP_DIAGNOSTIC_SEMANTIC, NULL, 0, "%s", text);
+                                    const uint32_t location = parse_diagnostic_location(parser, pp, &diagnostic);
+                                    if ((report->detail >> 8) == BUSTER_CHECK_ATTRIBUTE_INSERT_DELIMITER)
+                                    {
+                                        const char* fixit = argument_error == CHECK_ARGUMENT_EXPECTED_PAREN ? ")" : argument_error == CHECK_ARGUMENT_EXPECTED_SQUARE ? "]" : ",";
+                                        pp_diagnostic_fixit_characters(pp, location, 0, fixit);
+                                    }
+                                    pp_diagnose_placed_notes_phase(pp, PP_SEVERITY_ERROR, location, 0, publication, PP_DIAGNOSTIC_SEMANTIC, NULL, 0, "%s", text);
                                 }
                             }
                             else if (past)
