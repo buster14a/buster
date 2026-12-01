@@ -2232,6 +2232,10 @@ struct CheckInputReader
     // goto names it, or a label's address where its function has an indirect goto (check_input_fallthrough_targets). For
     // the placement pass alone, like the scans above; null outside it, where each query scans.
     uint8_t* fallthrough_targets;
+    // The enumerations' definitions in token order (their tag's type and braces), for a switch's enumeration coverage
+    // (check_input_fallthrough_covered, #1844): for the placement pass alone, made at its start; null outside it.
+    CheckInputEnumDefinition* fallthrough_enums;
+    uint32_t fallthrough_enum_count;
     uint32_t fallthrough_capacity;
     // The statement attributes' checks of a statement with a _Generic or __builtin_choose_expr in it (#147: nomerge's, and
     // clang's statement noinline's and always_inline's), whose calls are its selections' selected arms' alone: recorded
