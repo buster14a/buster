@@ -490,7 +490,8 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
      (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
-     ((to) == TAPE_CLASS_PTR) | ((((BUSTER_TAPE_CLASSES_INTEGER >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
+     (((to) == TAPE_CLASS_PTR) & !(((v)->kind == TAPE_VALUE_IMM) & ((v)->imm == 0))) | \
+     ((((BUSTER_TAPE_CLASSES_INTEGER >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
 
 // Whether two pointer types (their own const bits off) point to compatible types, as C has it where the path can tell:
 // the same handle, arrays and functions of one shape (tape_cc_types_compatible), and a function declared without a
@@ -553,12 +554,14 @@ static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
 }
 
 // Whether a conversion of a value of type `from` (class `cls`) to type `to` needs tape_cc_qualifier_check: the types
-// differ, the target is a pointer, the value is a pointer, an array or a function, and neither side is a `void *` that
-// keeps its pointee's const. A pointer to the same type, an integer made a pointer (the conversion table's) and a
-// `void *` either way are common and fine: those tests keep them from the call (#3820).
+// differ, the target is a pointer that isn't the value's type given a const at its first level (`char *` to
+// `const char *`, strlen's argument), the value is a pointer, an array or a function, and neither side is a `void *`
+// that keeps its pointee's const. A pointer to the same type, an integer made a pointer (the conversion table's) and a
+// `void *` either way are common and fine: those tests, cheapest first, keep them from the call (#3820).
 #define BUSTER_TAPE_VOID_POINTER (BUSTER_TAPE_T_VOID + 1u)
 #define BUSTER_TAPE_POINTERS_DIFFER(from, to, cls) \
     (__builtin_expect((from) != (to), 0) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
+     !(((from) | BUSTER_TAPE_TYPE_CONST) == (to) && ((to) & BUSTER_TAPE_TYPE_DEPTH) == 1u) && \
      (((from) & BUSTER_TAPE_TYPE_DEPTH) != 0 || (cls) == TAPE_CLASS_ARRAY || (cls) == TAPE_CLASS_FUNCTION) && \
      !((((to) & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER || ((from) & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER) && \
        (((from) & BUSTER_TAPE_TYPE_CONST) == 0 || ((to) & BUSTER_TAPE_TYPE_CONST) != 0)))
