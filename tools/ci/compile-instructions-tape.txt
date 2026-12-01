@@ -1,7 +1,8 @@
 # The user instructions of the tape path's compile (--tape -c) of the frozen corpus's sqlite3.c on the 9700X, as its
 # job's build counts them (#3818): "Hold sqlite3.c's compile to its instructions' baseline" fails the run where the
 # median of three compiles is more than half a percent from this count, above or below (docs/commands/ci.md). A change
-# that means to move the count, a feature's cost or a cut's gain, writes the count that step prints here. Read at
-# #3820's fifth part (main 094ae7095 read 163,848,517) by a Release build of the job's toolchain on CPU 2: the median
-# of three compiles. #3817 holds its step 1's moves to zero or less, so later step 1 changes pay the rest back.
-163893149
+# that means to move the count, a feature's cost or a cut's gain, writes the count that step prints here.
+# After #3820's fourth part (163,834,655), the short-hex lexer and batched byte initializers from #3866 measured
+# 162,920,467 on CPU 2 in the Release build; #3820's fifth part, merged with them, read 162,960,162 (main 51254575b
+# read 162,915,547). #3817 holds step 1's moves to zero or less.
+162960162

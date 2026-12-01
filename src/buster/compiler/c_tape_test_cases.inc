@@ -1428,7 +1428,7 @@
     {
         .name = "character and integer constants",
         .argument = 0,
-        .expected = INT64_C(2195933033),
+        .expected = INT64_C(4391248324),
         .source =
           "long run(long x)\n"
           "{\n"
@@ -1436,7 +1436,25 @@
           "    r += (long)sizeof(1) + (long)sizeof(1l) * 10 + (long)sizeof(4294967296) * 100 + (long)sizeof(2147483648) * 1000 + (long)sizeof(0x80000000) * 10000;\n"
           "    r += (long)sizeof('a') * 100000 + (long)sizeof(1.0) * 1000000 + (long)sizeof(1.0f) * 10000000;\n"
           "    r += (-2147483647 - 1 < 0) + (0x80000000 > 0) * 2 + (18446744073709551615ull == -1ul) * 4;\n"
+          "    r += (long)0Xf + 0xA9 + 0XaBc + 0xdE0F + 0xB00B5 + 0XaBcDeF + 0x7654321 + 0X7ABCdeF0;\n"
+          "    r += (0xFFFFFFFF >> 31) + (0x80u >> 4) + (long)0x1.Ap4;\n"
           "    return r + x;\n"
+          "}\n",
+    },
+    {
+        .name = "byte array initializers across tape windows",
+        .argument = 0,
+        .expected = INT64_C(113520),
+        .source =
+          "#define ROW 0,1,15,16,31,32,63,64,127,128,129,160,192,224,254,255\n"
+          "static const unsigned char bytes[] = { ROW, ROW, [35] = (1u << 7), 7 };\n"
+          "static const signed char signs[18] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,127,-1,3 };\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long sum = x + (long)sizeof(bytes) * 1000 + (long)sizeof(signs);\n"
+          "    for (unsigned i = 0; i < sizeof(bytes); ++i) sum += (long)(i + 1) * bytes[i];\n"
+          "    for (unsigned i = 0; i < sizeof(signs); ++i) sum += (long)(i + 1) * signs[i];\n"
+          "    return sum;\n"
           "}\n",
     },
     {

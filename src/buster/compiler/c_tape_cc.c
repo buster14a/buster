@@ -594,16 +594,57 @@ static bool tape_cc_init_label(TapeCC* cc, TapeInitTarget* target, uint32_t type
     return taken;
 }
 
+// Consume whole groups of 16 int/comma pairs at the start of a static char array. Leave the first unhandled
+// group at its original token so expressions, designators, excess elements and narrowing get their usual checks.
+static __attribute__((noinline)) uint32_t tape_cc_init_bytes(TapeCC* cc, TapeInitTarget* target, uint32_t capacity, uint32_t maximum)
+{
+    const __m256i pairs = _mm256_set1_epi16(TAPE_INT | (TAPE_COMMA << 8));
+    const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+    const __m512i limit = _mm512_set1_epi32((int)maximum);
+    uint32_t count = 0;
+    while (capacity - count >= 16u && cc->bail == NULL)
+    {
+        const uint8_t* const kinds = cc->kinds + cc->pos;
+        const uint32_t different = ~(uint32_t)_mm256_cmpeq_epi8_mask(_mm256_loadu_si256((const __m256i*)kinds), pairs);
+        if (different != 0)
+        {
+            // Only a window boundary can split a matching group. The tape pads kinds with TAPE_END.
+            if (kinds[_tzcnt_u32(different)] != TAPE_END || tape_cc_peek(cc, 31) == TAPE_EOF)
+            {
+                break;
+            }
+        }
+        else
+        {
+            const uint32_t* const data = cc->data + cc->pos;
+            const __m512i values = _mm512_permutex2var_epi32(_mm512_loadu_si512(data), even, _mm512_loadu_si512(data + 16));
+            if (_mm512_cmpgt_epu32_mask(values, limit) != 0)
+            {
+                break;
+            }
+            uint8_t* const bytes = tape_cc_static_bytes(cc, target, count + 16u);
+            if (cc->bail == NULL)
+            {
+                _mm_storeu_si128((__m128i*)(bytes + count), _mm512_cvtepi32_epi8(values));
+                cc->pos += 32;
+                count += 16;
+            }
+        }
+    }
+    return count;
+}
+
 static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t type, uint32_t* count)
 {
     const uint32_t cls = tape_cc_class(cc, type);
     const bool aggregate = cls == TAPE_CLASS_RECORD || cls == TAPE_CLASS_ARRAY;
+    const bool chars = tape_cc_is_char_array(cc, type);
     const uint32_t first = tape_cc_peek(cc, 0);
     if (count != NULL)
     {
         *count = 0;
     }
-    if (tape_cc_is_char_array(cc, type) && (first == TAPE_STRING || (first == TAPE_LBRACE && tape_cc_peek(cc, 1) == TAPE_STRING)))
+    if (chars && (first == TAPE_STRING || (first == TAPE_LBRACE && tape_cc_peek(cc, 1) == TAPE_STRING)))
     {
         const bool braced = first == TAPE_LBRACE;
         cc->pos += braced;
@@ -660,6 +701,13 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
         else
         {
             (void)tape_cc_static_bytes(cc, target, tape_cc_size(cc, type));
+            if (chars && frames[0].count >= 16u)
+            {
+                const uint32_t element = cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].inner;
+                const uint32_t maximum = tape_cc_class(cc, element) == TAPE_CLASS_U8 ? UINT8_MAX : INT8_MAX;
+                frames[0].index = tape_cc_init_bytes(cc, target, frames[0].count, maximum);
+                frames[0].high = frames[0].index;
+            }
         }
         while (depth != 0 && cc->bail == NULL)
         {

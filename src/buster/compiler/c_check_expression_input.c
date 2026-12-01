@@ -1100,7 +1100,13 @@ static bool check_input_expression_prefix(CheckInputReader* reader, CheckInputBa
     const bool acted = op != CHECK_OP_COUNT && values.count == 1;
     if (acted)
     {
-        check_input_expression_value(reader, token, check_input_expression_operator(reader, batch, op, token, values.first, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE));
+        const uint32_t node = check_input_expression_operator(reader, batch, op, token, values.first, BUSTER_CHECK_NONE, BUSTER_CHECK_NONE);
+        // `__extension__`'s SELECT passes its operand's value but not as a null pointer constant or a literal zero (#1844).
+        if (node != BUSTER_CHECK_NONE && op == CHECK_OP_SELECT)
+        {
+            batch->members[node - batch->base] = BUSTER_CHECK_SELECT_EXTENSION;
+        }
+        check_input_expression_value(reader, token, node);
     }
     return acted;
 }

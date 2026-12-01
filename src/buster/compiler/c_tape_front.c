@@ -1769,6 +1769,36 @@ static inline bool front_decimal(uint64_t word, uint32_t length, uint32_t* value
     return all;
 }
 
+// One to eight bytes after 0x in a complete preprocessing number. Only an unsuffixed int fits directly on the tape.
+static inline bool front_hex_int(const uint8_t* text, uint32_t length, uint32_t* value)
+{
+    const __m128i bytes = _mm_loadu_si64(text);
+    const __m128i decimal = _mm_sub_epi8(bytes, _mm_set1_epi8('0'));
+    const __m128i letter = _mm_sub_epi8(_mm_or_si128(bytes, _mm_set1_epi8(0x20)), _mm_set1_epi8('a'));
+    const __mmask16 letters = _mm_cmple_epu8_mask(letter, _mm_set1_epi8(5));
+    const __mmask16 valid = letters | _mm_cmple_epu8_mask(decimal, _mm_set1_epi8(9));
+    const __m128i nibbles = _mm_mask_add_epi8(decimal, letters, letter, _mm_set1_epi8(10));
+    // Put the first digit at the high end, pack four bits per byte, then drop the bytes beyond this token.
+    const uint64_t ordered = __builtin_bswap64((uint64_t)_mm_cvtsi128_si64(nibbles));
+    *value = (uint32_t)_pext_u64(ordered, UINT64_C(0x0f0f0f0f0f0f0f0f)) >> ((8u - length) * 4u);
+    return _bzhi_u32((uint32_t)~valid, length) == 0 && *value <= INT32_MAX;
+}
+
+// The block lexer already has the number's extent. A small hexadecimal int needs no further scan.
+static __attribute__((noinline)) uint8_t front_lex_number(TapeFront* F, const uint8_t* q, uint32_t length, uint32_t* data)
+{
+    uint8_t kind = TAPE_INT;
+    if (!(length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x' && front_hex_int(q + 2, length - 2u, data)))
+    {
+        if (front_number(F, q, &kind, data) != q + length)
+        {
+            kind = TAPE_FRONT_UNTAKEN;
+            *data = (uint32_t)(q - F->text);
+        }
+    }
+    return kind;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The block lexer. It takes the text 64 bytes at a time, each block where the last one ended, so one block's
 // classification doesn't wait for another's. One table lookup classifies a block's bytes. Block comments are a mask:
@@ -2363,7 +2393,6 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         uint64_t word;
         memcpy(&word, q, 8);
         uint32_t value = 0;
-        // A decimal constant of 8 digits or fewer without a branch on its digits; any other by front_number.
         const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
         if (__builtin_expect(plain, 1))
         {
@@ -2372,11 +2401,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
         }
         else
         {
-            uint8_t number_kind = 0;
-            uint32_t number_data = 0;
-            const uint8_t* const number_end = front_number(F, q, &number_kind, &number_data);
-            kinds[index] = number_end == q + length ? number_kind : TAPE_FRONT_UNTAKEN;
-            data[index] = number_end == q + length ? number_data : (uint32_t)(q - text);
+            kinds[index] = front_lex_number(F, q, length, data + index);
         }
     }
     // The tokens the resolution must look at: the kinds of the front's own.

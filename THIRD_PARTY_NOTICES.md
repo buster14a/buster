@@ -17,6 +17,18 @@ the maintainer's confirmation does not purport to grant anyone else's rights.
 
 ## Path and portion inventory
 
+The `sizeof` operand and `__builtin_choose_expr` statement recovery, synthetic
+view warning filtering, duplicate-weakref handling and first-target selection
+for #1447 are original project material under the default terms. Their runtime
+fixtures in `tests/checker/query-operand-recovery/`,
+`tests/checker/choose-statement-recovery/`, the `duplicate-weakref-*.c` files in
+`tests/checker/weak-alias/` and
+`tests/checker/programs/program-aliases/duplicate-weakrefs.c`, together
+with the existing harness integration, are original too. Clang 23.1.4 at LLVM
+revision `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5` runs externally as the
+diagnostic and execution oracle. No upstream implementation, fixture or
+generated data is imported.
+
 The diagnostic-recovery corrections in `c_checker_driver.c` for #1447,
 their private driver checks, and the original runtime fixtures under
 `tests/checker/for-increment-recovery/`, `tests/checker/fatal-recovery/` and

@@ -89,6 +89,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    return x +;\n}\n",
     },
     {
+        .name = "a nonhex digit in a short hexadecimal integer",
+        .source = "int value = 0x1g;\n",
+    },
+    {
+        .name = "a sign after hexadecimal e in the same preprocessing number",
+        .source = "int value = 0x1e+2;\n",
+    },
+    {
         .name = "a label's address outside a function",
         .source = "void* place = &&here;\nlong run(long x)\n{\nhere:\n    return x;\n}\n",
     },
@@ -346,6 +354,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "an int constant made a short (-Wconstant-conversion)",
         .source = "long run(long x)\n{\n    short s = 70000;\n    return x + s;\n}\n",
+    },
+    {
+        .name = "a narrowing value inside a group of signed char initializers",
+        .source = "signed char bytes[] = { 0,1,2,3,4,5,6,7,128,9,10,11,12,13,14,15, };\n",
+    },
+    {
+        .name = "a byte after a full array of sixteen elements",
+        .source = "unsigned char bytes[16] = { 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };\n",
     },
     {
         .name = "an assignment of a const record's member through a pointer",

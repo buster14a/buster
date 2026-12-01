@@ -487,9 +487,12 @@ static bool check_program_aliases(CheckProgram* program, CheckProgramTargetEvent
                 const CheckInputAttribute* attribute = attributes->records + i;
                 weakref = weakref == NULL && !attribute->ignored && attribute->kind == CHECK_ATTRIBUTE_WEAKREF ? attribute : weakref;
                 ifunc = ifunc == NULL && !attribute->ignored && attribute->kind == CHECK_ATTRIBUTE_IFUNC ? attribute : ifunc;
-                alias = alias == NULL && !attribute->ignored && attribute->kind == CHECK_ATTRIBUTE_ALIAS ? attribute : alias;
+                const bool targeted = attribute->kind == CHECK_ATTRIBUTE_ALIAS ||
+                                      (attribute->kind == CHECK_ATTRIBUTE_WEAKREF && attribute->argument_count != 0);
+                alias = alias == NULL && !attribute->ignored && targeted ? attribute : alias;
             }
-            const CheckInputAttribute* named = weakref != NULL ? (weakref->argument_count != 0 || alias == NULL ? weakref : alias) : ifunc != NULL ? ifunc : alias;
+            // The first alias target wins even when a bare weakref precedes it or a later weakref spells another.
+            const CheckInputAttribute* named = weakref != NULL ? alias : ifunc != NULL ? ifunc : alias;
             const uint8_t kind = weakref != NULL ? CHECK_PROGRAM_WEAKREF : ifunc != NULL ? CHECK_PROGRAM_IFUNC : CHECK_PROGRAM_ALIAS;
             aliases[entries] = (CheckProgramAlias){
                 .object = (uint32_t)(keys[e] >> 32),

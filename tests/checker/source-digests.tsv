@@ -32,7 +32,7 @@ sources/GNU choose exact selected lvalue@ebd0c13d	d98efe6460ae4ccb
 sources/GNU complex integer product wraps its components@d97806a1	ae64a5a5b1b91381
 sources/GNU constant array bound and raw attribute@648b130f	ff67e5a5e93892e6
 sources/GNU discarded void indirection@c4c8e95b	f72dea92f11094cf
-sources/GNU extension prefix preserves operand category@29a2ecfa	e425413b4008375c
+sources/GNU extension prefix preserves operand category@29a2ecfa	88219637678c16ad
 sources/GNU fallthrough null statement@1e7e87b0	2358063ffaf20a51
 sources/GNU folded-constant extension@72058c43	f44a6deb0553a18c
 sources/GNU full-width overflow and shift constants@6b391340	c37da935f93bc3b6
@@ -685,7 +685,7 @@ sources/multiversioning: used beside target default@b0891195	a545c39b33b94bf2
 sources/musttail: GNU's noreturn and C11's _Noreturn callees@076492f9	3b25b579b19b91cb
 sources/musttail: GNU's other spelling@fd05112f	c6f0a9a8fc2d76e5
 sources/musttail: _Generic's call@ce0664a1	dc1e99a22b815f8d
-sources/musttail: __extension__'s call@9b1bc428	4c7bc9afaac48110
+sources/musttail: __extension__'s call@9b1bc428	3176a97da2c67e81
 sources/musttail: a K&R definition's promoted parameters@047b9025	3250a59379dbfc52
 sources/musttail: a [[noreturn]] clang drops after the definition, in C23@818f1dc3	aadce35bb41a6e2f
 sources/musttail: a [[noreturn]] clang drops after the definition@818f1dc3	aadce35bb41a6e2f
@@ -827,7 +827,7 @@ sources/overload nested calls use selected type@cea305cb	5d9cf8bd1fab0a8d
 sources/overload one unmarked signature@81dda6e4	4fc2581f66cc2a1e
 sources/overload parenthesized callee@7ed6e6df	d69b9983f3851903
 sources/overload selects ordinary unmarked definition@33df8e46	f4f1902b5db524c4
-sources/overload standard attribute in clang's namespace@3effea2e	13a056f4b8a27f8a
+sources/overload standard attribute in clang's namespace@3effea2e	ad5dc354861bdaeb
 sources/overload tgmath selection and unavailable fallback@8a0a2fe8	97f392cb13f05913
 sources/overload typeof uses selected type@0c9e2a5b	a7e5f4c113ffb7dc
 sources/overload zero argument call in raw attribute@cf0c519d	3c559de7c8a296a0
