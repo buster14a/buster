@@ -743,12 +743,11 @@ is one test where the code is hot, without a branch inside, and a cold function 
     enumerator, which is an int) checks its cases at its end: a case no enumerator has, and without a default an
     enumerator no case has.
   - Each leaves but under `-w`.
-- **Pointers compared with integers and with other pointers** (`-Wpointer-integer-compare`, its ordered form,
-  `-Wcompare-distinct-pointer-types`): in `tape_cc_binary_pointer`'s comparison, each test where the code already
-  tells the operands apart. An integer on the left is in its own branch; one on the right is looked at where its
-  compare is made, past the null constant's `test` (or behind `b->imm != 0` against an object), and a non-constant one
-  in the register branch. Pointers whose handles differ, the right one no void*'s null constant, are compared with
-  qualifiers off but below the pointee's own level (`char **` and `const char **` are distinct).
+- **Pointers compared with integers** (`-Wpointer-integer-compare` and its ordered form): in
+  `tape_cc_binary_pointer`'s comparison, each test where the code already tells the operands apart. An integer on the
+  left is in its own branch; a constant on the right is looked at where its compare is made, past the null constant's
+  `test` (or behind `b->imm != 0` against an object). Not a variable on the right, nor pointers of distinct types
+  (`-Wcompare-distinct-pointer-types`): with them the checks cost 37.6 K instructions on `sqlite3.c`.
 - **A pointer cast to a smaller integer** (`-Wpointer-to-int-cast`): one test of the cast's source class, in the cast's
   reduction (14 K instructions on `sqlite3.c`), which a static initializer's constant cast reaches too.
 - **Absolute value functions** (`-Wabsolute-value`): abs, labs, llabs, fabs, fabsf and fabsl, by their names when

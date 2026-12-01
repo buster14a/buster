@@ -991,18 +991,6 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "pointers to distinct types compared, without -w (-Wcompare-distinct-pointer-types)",
-        .source = "long run(long x)\n{\n    long* p = &x;\n    char* c = (char*)p;\n    return p == c;\n}\n",
-        .reason = "-Wcompare-distinct-pointer-types",
-        .loud = true,
-    },
-    {
-        .name = "char** and const char** compared, without -w (-Wcompare-distinct-pointer-types)",
-        .source = "long run(long x)\n{\n    char* s = (char*)&x;\n    char** p = &s;\n    const char** k = 0;\n    return p == k;\n}\n",
-        .reason = "-Wcompare-distinct-pointer-types",
-        .loud = true,
-    },
-    {
         .name = "a pointer cast to a char, without -w (-Wpointer-to-int-cast)",
         .source = "long run(long x)\n{\n    return (char)&x;\n}\n",
         .reason = "-Wpointer-to-int-cast",

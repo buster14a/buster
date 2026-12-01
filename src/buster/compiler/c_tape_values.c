@@ -2455,7 +2455,8 @@ static __attribute__((noinline, cold)) void tape_cc_pointer_check(TapeCC* cc, ui
 
 // A comparison of a pointer whose operands' types differ, the right one no null pointer constant (#3820): a pointer and
 // an integer are clang's -Wpointer-integer-compare (== and !=) or its ordered comparison's warning, and pointers to
-// types that aren't compatible, neither a void*, -Wcompare-distinct-pointer-types; each a warning -w turns off.
+// types that aren't compatible, neither a void*, -Wcompare-distinct-pointer-types; each a warning -w turns off. (Its
+// callers reach it with an integer alone, tape_cc_binary_pointer.)
 static __attribute__((noinline, cold)) void tape_cc_pointer_compare_check(TapeCC* cc, uint32_t token, const TapeValue* a, const TapeValue* b, uint32_t ca, uint32_t cb)
 {
     if (ca != TAPE_CLASS_PTR || cb != TAPE_CLASS_PTR)
@@ -2618,9 +2619,10 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             cb = c;
             token = tape_token_swapped[token];
         }
-        // A pointer and an integer other than a null pointer constant (an integer 0, on the right), and pointers of
-        // distinct types but for a null pointer constant of void*'s, are looked at further (#3820), each where the code
-        // below already tells them apart: an integer on the left, here; one on the right, where its compare is made.
+        // A pointer and an integer other than a null pointer constant are looked at further (#3820), where the code below
+        // already tells them apart: an integer on the left, here; a constant on the right, where its compare is made.
+        // (Not a variable on the right, nor pointers of distinct types: narrower, each test there cost sqlite3.c's
+        // compile more than its unit's worth, 37.6 K instructions with them.)
         if (ca != TAPE_CLASS_PTR)
         {
             tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
@@ -2631,11 +2633,6 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
         {
             tape_cc_convert(cc, b, cb, BUSTER_TAPE_T_ULONG);
             cb = TAPE_CLASS_U64;
-        }
-        else if (__builtin_expect(a->type != b->type, 0) && cb == TAPE_CLASS_PTR && ca == TAPE_CLASS_PTR &&
-                 !(b->kind == TAPE_VALUE_IMM && b->imm == 0 && (b->type & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER))
-        {
-            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
         }
         tape_cc_ready(cc, a);
         if (a->kind == TAPE_VALUE_IMM && b->kind == TAPE_VALUE_IMM)
@@ -2675,10 +2672,6 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             }
             else
             {
-                if (__builtin_expect(cb != TAPE_CLASS_PTR, 0))
-                {
-                    tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
-                }
                 tape_cc_to_reg(cc, a, ca);
                 tape_cc_ready(cc, b);
                 if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0)
