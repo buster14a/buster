@@ -183,10 +183,35 @@ static uint32_t check_input_label_statement_end(const CheckInputReader* reader, 
 }
 
 // The order of a label's diagnostics at its statement's end (#1844): an inner label's (a later colon's) first, and within
-// one label its attributes' by their tokens, then its redefinition (`token` BUSTER_CHECK_NONE).
+// one label its attributes' by their tokens, as clang's ProcessDeclAttributeList handles them in order, then its
+// redefinition (`token` BUSTER_CHECK_NONE).
 static uint64_t check_input_label_suborder(const Parser* parser, uint32_t colon, uint32_t token)
 {
     return ((uint64_t)(parser->tokens.count - colon) << 32) | (token != BUSTER_CHECK_NONE ? (uint64_t)token + 1 : UINT64_C(0xffffffff));
+}
+
+// Whether a label attribute's error read with its list is one of clang's handlers' (#1844), which it gives once it has
+// read the label's statement, rather than its parser's, which keep their places: a list's syntax (an expected token's,
+// suppress's among them), an argument's lexing, lookup or expression (an undeclared name's, a member's, an operator's),
+// a type argument's, a string argument's, which ParseUnevaluatedStringLiteralExpression wants, a standard attribute's
+// argument list and a counted argument's.
+static bool check_input_label_handler_report(const CheckInputReport* report)
+{
+    const uint32_t kind = report->detail & 0xffu;
+    // (The low byte is a count check's kind, or an argument error's.)
+    const bool list = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT_COUNT && (kind == BUSTER_CHECK_COUNT_FORBIDDEN || kind == BUSTER_CHECK_COUNT_EMPTY);
+    const bool argument = report->message == CHECK_INPUT_ATTRIBUTE_ARGUMENT &&
+                          (kind == CHECK_ARGUMENT_STRING_LITERAL || kind == CHECK_ARGUMENT_UNKNOWN_TYPE || kind == CHECK_ARGUMENT_EXPECTED_TYPE ||
+                           kind == CHECK_ARGUMENT_EXPECTED_PAREN || kind == CHECK_ARGUMENT_EXPECTED_SQUARE || kind == CHECK_ARGUMENT_EXPECTED_EXPRESSION ||
+                           kind == CHECK_ARGUMENT_EXPECTED_COMMA || kind == CHECK_ARGUMENT_EXPECTED_DECLARATOR || kind == CHECK_ARGUMENT_REQUIRED_AFTER ||
+                           kind == CHECK_ARGUMENT_EXPRESSION_MEMBER_BASE || kind == CHECK_ARGUMENT_EXPRESSION_MEMBER_NAME ||
+                           kind == CHECK_ARGUMENT_EXPRESSION_SIZEOF || kind == CHECK_ARGUMENT_EXPRESSION_CALL_COUNT ||
+                           kind == CHECK_ARGUMENT_EXPRESSION_BINARY || kind == CHECK_ARGUMENT_EXPRESSION_ARROW_POINTER ||
+                           kind == CHECK_ARGUMENT_EXPRESSION_INCOMPLETE_ARITHMETIC);
+    const bool parsed = report->message == CHECK_INPUT_UNEVALUATED_ESCAPE || report->message == CHECK_INPUT_UNDECLARED ||
+                        report->message == CHECK_INPUT_COUNTED_REQUIRED || report->message == CHECK_INPUT_COUNTED_PAREN ||
+                        report->message == CHECK_INPUT_ATTRIBUTE_STRING_ARGUMENT || report->message == CHECK_INPUT_ATTRIBUTE_ANNOTATE_STRING;
+    return check_input_attribute_recoverable(report) && !list && !argument && !parsed;
 }
 
 // A label's attributes from `first` to `after` (#147): GNU ones right after a named label's colon, as clang's parser takes
@@ -196,7 +221,7 @@ static uint64_t check_input_label_suborder(const Parser* parser, uint32_t colon,
 // attribute the parser drops cannot hide another's subject error or acquire one of its own. A handler's recovered
 // subject error is not diagnosed again by the label-only refusal checks. Their tokens are then the label's, which no
 // declaration or statement reads again.
-static void check_input_label_attributes(CheckInputReader* reader, uint32_t first, uint32_t after)
+static void check_input_label_attributes(CheckInputReader* reader, uint32_t first, uint32_t after, bool colon)
 {
     const Parser* parser = reader->parser;
     const uint32_t count = parser->tokens.count;
@@ -204,10 +229,12 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
     // errors precede any subject errors, even when the refused attribute occurs first in the list.
     uint32_t cursor = first;
     CheckInputAttributes* attributes = 0;
+    const uint32_t read_recovered = reader->output->recovered_count;
+    const uint32_t read_warnings = reader->warning_events.count;
     bool valid = after > first && after < count && check_input_read_attributes(reader, &cursor, after, &attributes) && cursor == after;
     // A label's subject as clang's attributes name it (#147): the warning for those that apply elsewhere.
-    // The label's name: before its colon, or after the attributes before it.
-    const bool colon = first >= 2 && parser->tokens.kinds[first - 1] == PARSE_KIND_COLON;
+    // The label's name: before its colon (`colon`: they follow it), or after the attributes before it, which can follow
+    // an outer label's colon (`a: [[x]] b:`, #1844).
     reader->attribute_declaration = colon ? first - 1 : after + 1;
     // clang processes a label's attributes once it has read the label's statement (#1844, ParseLabeledStatement's
     // ProcessDeclAttributeList after ParseStatement): their subjects' diagnostics and refusals complete at the statement's
@@ -216,6 +243,13 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
     const uint32_t statement_end = check_input_label_statement_end(reader, label_colon, after);
     const uint32_t completion = reader->attribute_completion;
     const uint32_t sema_reports = reader->output->report_count;
+    const uint32_t sema_recovered = reader->output->recovered_count;
+    // Its parser's recovered errors keep their places rather than wait for its subjects' (check_input_label_handler_report).
+    for (uint32_t r = read_recovered; r < sema_recovered; r += 1)
+    {
+        CheckInputReport* report = reader->output->recovered_reports + r;
+        report->pending = report->pending && check_input_label_handler_report(report);
+    }
     reader->attribute_completion = statement_end;
     valid = valid && check_input_attribute_subjects(reader, attributes, BUSTER_CHECK_SUBJECT_LABEL, 0, first, BUSTER_CHECK_NONE);
     reader->attribute_completion = completion;
@@ -233,7 +267,28 @@ static void check_input_label_attributes(CheckInputReader* reader, uint32_t firs
     {
         CheckInputReport* report = reader->output->reports + r;
         report->completion = report->completion < statement_end ? statement_end : report->completion;
-        report->suborder = report->suborder == 0 ? check_input_label_suborder(parser, label_colon, report->token) : report->suborder;
+        report->suborder = check_input_label_suborder(parser, label_colon, report->token);
+    }
+    // Its handlers' errors that clang recovers from (check_input_attribute_errors_recover) take the same order, those read
+    // with the lists among them (check_input_label_handler_report).
+    for (uint32_t r = read_recovered; r < reader->output->recovered_count; r += 1)
+    {
+        CheckInputReport* report = reader->output->recovered_reports + r;
+        if (r >= sema_recovered || check_input_label_handler_report(report))
+        {
+            report->completion = report->completion < statement_end ? statement_end : report->completion;
+            report->suborder = check_input_label_suborder(parser, label_colon, report->token);
+            report->pending = false;
+        }
+    }
+    // So do the warnings its handlers' checks gave there (check_input_attribute_subjects), a held one's band aside.
+    for (uint32_t w = read_warnings; w < reader->warning_events.count; w += 1)
+    {
+        CheckWarningEvent* event = reader->warning_events.events + w;
+        if (event->completion_kind == CHECK_WARNING_COMPLETE_AT_TOKEN && event->completion == statement_end && (event->suborder >> 63) == 0)
+        {
+            event->suborder = check_input_label_suborder(parser, label_colon, event->token);
+        }
     }
     // An unused (or maybe_unused) attribute marks the label used for -Wunused-label (#2264): recorded at its colon.
     bool unused = false;
@@ -1239,11 +1294,11 @@ static void check_input_statement_attributes(CheckInputReader* reader, uint32_t 
             const uint32_t close = parser->tree.parents[end + 1];
             end = close > end + 1 && close < count ? close + 1 : count;
         }
-        check_input_label_attributes(reader, first, end);
+        check_input_label_attributes(reader, first, end, true);
     }
     else if (named && body)
     {
-        check_input_label_attributes(reader, first, after);
+        check_input_label_attributes(reader, first, after, false);
     }
     else if (body && next == PARSE_KIND_ASM)
     {

@@ -433,11 +433,45 @@ static void check_test_driver_label_attributes(CheckTest* test, const char* clan
           "int f(int x) {\nl: __attribute__((section(\"s\"))) x = undeclared;\nm: ;\nm: return missing;\n}\n"
           "int g(int x) {\n[[gnu::section(\"t\")]] a: b: __attribute__((section(\"u\"))) return absent;\n}\n"
           "int h(int x) {\nL: L: return gone;\n}\n" },
+        // An inner label's attribute errors come before an outer one's, whether the inner label's lists follow the outer
+        // label's colon or come before its name.
+        { "nested labels' attribute errors",
+          "int g(int x) {\n[[gnu::section(\"t\")]] a: [[gnu::section(\"u\")]] b: return absent;\n}\n"
+          "int k(int x) {\na: __attribute__((section(\"t\"))) b: __attribute__((section(\"u\"))) c: return 0;\n}\n" },
+        // A label's handlers' errors read with its lists (an alignment's, an argument count's) wait for its statement too, in
+        // its lists' order with its subjects' and their warnings; its parser's (a string literal's, an undeclared name's)
+        // keep their places.
+        { "a label's handler errors after its statement",
+          "int g(int x) {\nb: __attribute__((section(\"u\"), aligned(3))) return absent;\n}\n"
+          "int h(int x) {\nb: __attribute__((section(1), aligned(3))) return absent;\n}\n"
+          "int i(int x) {\nb: __attribute__((noreturn(1), cold)) return absent;\n}\n"
+          "int j(int x) {\nb: __attribute__((annotate(1), unused(2))) x = absent;\n}\n"
+          "int k(int x) {\nb: __attribute__((aligned(undeclared), section(\"u\"))) return absent;\n}\n" },
+        // C23 lists after a label's GNU ones are those of what follows it: an inner label's or a statement's.
+        { "C23 lists after a label's GNU lists",
+          "int g(int x) {\nq: __attribute__((cold)) __attribute__((hot)) [[gnu::section(\"t\")]] [[gnu::cold]] r: return 0;\n}\n"
+          "int h(int x) {\nq: __attribute__((cold)) [[gnu::section(\"t\")]] return 0;\n}\n" },
         // A standard attribute's arguments that fail to parse drop it, and clang's parser checks the attribute parsed before it
         // instead, by that one's count, after the arguments' error (#1844); one parsed after a failed one has none before it.
         { "a failed standard attribute's list checks the one before it", "[[deprecated(\"a\"), maybe_unused(missing)]] int y;\n" },
         { "a failed string literal checks the attribute before it", "[[maybe_unused, deprecated(missing)]] int q;\n" },
         { "a failed attribute before a failed list", "[[deprecated(1), maybe_unused(missing)]] int r;\n" },
+        // An argument that stops where an operand is due, or holds nothing, is the parser's "expected expression" at its end,
+        // which drops the attribute (and checks the one before it), the unit read on (#1844).
+        { "standard attributes' lists that end early",
+          "[[maybe_unused(1+)]] int a;\n[[deprecated, maybe_unused(1+)]] int b;\n[[deprecated(\"x\"), maybe_unused((int))]] int c;\n"
+          "[[noreturn(-)]] void f(void);\n[[fallthrough(1,)]] int d;\n[[maybe_unused(,1)]] int e;\nint *p = 1;\n" },
+        // Casts and type queries parse, so the list is the parser's refusal; their names are looked up as the parser does.
+        { "standard attributes' lists of casts and type queries",
+          "typedef int T;\n[[maybe_unused(sizeof(int))]] int a;\n[[maybe_unused((int)1)]] int b;\n"
+          "[[maybe_unused(sizeof(T)), deprecated()]] int c;\n[[maybe_unused(sizeof(undeclared_t))]] int d;\nint *p = 1;\n" },
+        // So are a scoped attribute's lists of the wrong count, before any count's error.
+        { "scoped attributes' lists that end early",
+          "[[gnu::cold(1+)]] int f(void);\n[[gnu::cold(1,)]] int g(void);\nint h(int x) {\n[[clang::nomerge(1+)]] return x;\n}\nint *p = 1;\n" },
+        // An undeclared name in a list's arguments drops its attribute alone: the declaration and the unit go on.
+        { "undeclared names in attribute arguments",
+          "[[maybe_unused(undeclared)]] int a;\n__attribute__((annotate(\"a\", missing))) int b;\n"
+          "[[clang::annotate(\"a\", 1, absent + 1), deprecated]] int c;\nint f(void) { return c; }\nint *p = 1;\n" },
         // fallthrough off a statement is clang's error at each declarator, a parameter's and a label's too, before its count's,
         // and the unit is read on past it (#1844).
         { "fallthrough on declarations",

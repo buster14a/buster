@@ -9867,7 +9867,15 @@ definition, which gotos reach, and the outer the redefinition. The error is
 given once the label's statement is read, after that statement's errors, as
 clang's ActOnLabelStmt gives it after ParseLabeledStatement reads the
 statement and processes the label's attributes, whose diagnostics come first
-there (#1844, `check_input_label_statement_end`). The
+there (#1844, `check_input_label_statement_end`): an inner label's before an
+outer one's, whether its lists follow the outer label's colon or come before
+its name (`check_input_label_suborder`), each label's in its lists' order, with
+the errors its handlers give while the lists are read (an alignment's, an
+argument count's) and their warnings; its parser's (a string literal argument's,
+an undeclared name's, a standard attribute's list's) keep their places
+(`check_input_label_handler_report`). C23 lists after a label's GNU ones are
+what follows the label's: an inner label's, a statement's or a declaration's,
+not a type's. The
 redefinition is recovered (#1447): clang drops the label and keeps its
 statement, so the unit is read on as a valid one, and a later duplicate case in
 the body is given too. A name that a block's lists declare
@@ -12107,8 +12115,20 @@ arguments against the function. The checker now gives these as clang does.
   the attribute and checks the one it parsed before it in the sequence
   instead, by that one's count, as after an escape's error
   (`check_input_attribute_standard_previous`, after the arguments' own
-  error). A list the reader can't parse itself (a syntax error, `(1+)`, or a
-  type name, `(sizeof(int))`) keeps the count's error or the later parse's.
+  error). An argument that stops where an operand is due, or holds nothing
+  (`(1+)`, `((int))`, `(1,)`), is the parser's "expected expression" at its
+  end, a failed parse too, as it is before a scoped attribute's count
+  (`[[clang::nomerge(1+)]]`: `check_input_attribute_dangling`); casts and type
+  queries parse (`(sizeof(int))`, `((int)1)`), their names looked up as the
+  parser does, an undeclared one's error a failed parse
+  (`check_input_attribute_expression_form`,
+  `check_input_attribute_unbound_name`). An undeclared name in a list's
+  arguments, `annotate`'s later ones too, drops its attribute alone, the
+  declaration read on (`CheckInputReport.attribute_name`). A list of a shape
+  the reader can't tell (a call, a conditional, `(1 ? 2 : 3)`) keeps the
+  count's error or the later parse's, and the GNU spelling's syntax errors
+  stay its parser's, which stop the unit where clang's parser skips to the
+  list's `)` and reads on.
   A scoped one's count is Sema's, after its subject: `fallthrough` off a
   statement, a label's and each declarator's, a parameter's too, is "'X'
   attribute cannot be applied to a declaration"

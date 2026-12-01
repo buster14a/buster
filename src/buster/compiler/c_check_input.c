@@ -8216,7 +8216,17 @@ static bool check_input_read_attributes(CheckInputReader* reader, uint32_t* curs
             {
                 check_input_attribute_argument_error(reader, &parsed, attribute, attribute->argument_end, CHECK_ARGUMENT_EXPECTED_EXPRESSION, 0);
             }
+            const uint32_t reported = reader->output->report_count;
             valid = !trailing && check_input_attribute_annotate(reader, &parsed, attribute);
+            // An argument's name that names nothing (#1844): clang's parser drops the attribute after its "use of undeclared
+            // identifier" and the declaration goes on (check_input_attribute_errors_recover, CheckInputReport.attribute_name).
+            for (uint32_t r = reported; r < reader->output->report_count; r += 1)
+            {
+                CheckInputReport* report = reader->output->reports + r;
+                const bool undeclared = report->message == CHECK_INPUT_UNDECLARED;
+                report->attribute = undeclared ? attribute->first : report->attribute;
+                report->attribute_name |= undeclared;
+            }
         }
         else if (attribute->kind == CHECK_ATTRIBUTE_UNKNOWN && !attribute->keyword && attribute->argument_count >= 2 && attribute->argument_count <= 8 &&
                  check_input_ownership_indices(reader, attribute))
