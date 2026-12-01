@@ -5579,15 +5579,18 @@ once on the first error that highlights a referenced parameter. The caret
 renderer uses those ranges and the replacement index for variadic and
 `strftime` format checks.
 
+The `weakref` linkage and `no_builtin` definition checks publish at the
+declaration's completion boundary. They follow the ordinary attribute handlers
+wherever their attributes appear in the list. The multiversioning diagnostics
+keep their established precedence.
+
 On other declarators, the subject checks' errors (`format(printf,
 1, 2), tls_model("global-dynamic"), alloc_size(1)`) and the unknown
 attributes' warnings (`unknown_attr_xyz, format(printf, 1, 2)`) complete after
 every waiting error and the warnings held with them, wherever their attributes
-are. Some handlers' errors complete before every waiting error and held
-warning, as before this hold: weakref's internal linkage, no_builtin's
-definitions only, sentinel's argument count and diagnose_if's diagnostic type
-(`int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2),
-weakref("x")));` gives weakref's error first, where clang gives it last). A shared specifier list's aligned error, given again for a later
+are. The `sentinel` argument count and `diagnose_if` diagnostic type errors
+complete before the earlier attributes' waiting errors and held warnings. A
+shared specifier list's aligned error, given again for a later
 declarator at its subject check (`CheckInputAttributeRepeat`), holds none of
 that declarator's warnings (`__attribute__((aligned(3))) int f(int, ...),
 g(int, ...) __attribute__((alloc_size(1)));`). A type attribute's error that
