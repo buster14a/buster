@@ -1671,6 +1671,26 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "void f(void) __attribute__((cpu_specific(1, sizeof y)));\n",
         "void *f(int) __attribute__((malloc(sizeof y)));\n",
         "enum __attribute__((enum_extensibility((int)y))) E { A };\n",
+        // Standard spellings read expression operands before placement and handler checks, even on a function chunk.
+        "int v [[gnu::mode(sizeof(y))]];\n",
+        "int v [[__gnu__::__mode__(-y)]];\n",
+        "typedef int T; int v [[gnu::mode((const T *)y)]];\n",
+        "[[gnu::mode(sizeof y)]] int v, w; int next = missing;\n",
+        "int v [[gnu::mode((int)y), gnu::mode(-z)]];\n",
+        "int f [[gnu::format((int)y, 1, 2)]] (const char *, ...);\n",
+        "int f(const char *, ...) [[gnu::format((int)y, 1, 2)]];\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof(int) + y)]]; }\n",
+        "void c(int *); void g(void) { int v [[__gnu__::__cleanup__(c + y)]]; }\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup((int)y), gnu::aligned(3)]]; int w = missing; }\n",
+        "int v [[gnu::mode(QI)]];\n",
+        "int y; int v [[gnu::mode(sizeof y)]];\n",
+        "int f(const char *, ...) [[gnu::format(printf, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format((int)x, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format((int)y, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format((int)x, 1, 2)]]; int v [[gnu::mode(sizeof x)]];\n",
+        "int f(int x, ...) [[gnu::format(sizeof x, 1, 2), gnu::format(sizeof y, 1, 2)]];\n",
+        "int f(int x, ...) [[gnu::format(sizeof x, 1, 2)]] [[gnu::format(sizeof y, 1, 2)]];\n",
+        "void c(int *); void g(void) { int v [[gnu::cleanup(c)]] = 1; }\n",
         // A typedef's name after a type name's qualifiers is its specifier, and an abstract declarator's grouping
         // parentheses hold no parameters; names too short or too far from any other for clang's typo correction.
         "typedef int T; int v __attribute__((mode((const T)y)));\n",
@@ -1761,15 +1781,10 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
     // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
     // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, a paste's name and a name after a line splice;
-    // a C23-spelled attribute's argument, whose syntax errors clang gives instead (`-1 y`), which the checker's parser
-    // doesn't check; and the declaration's later arguments after one the reading gave up on (a name clang's typo
+    // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
     // clang gives first, or after one that starts with an identifier but is more (clang's "expected ')'").
     static const char* const frozen[][2] = {
-        { "int v [[gnu::mode(sizeof(y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
-        { "int v [[__gnu__::__mode__(-y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
-        { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof(int) + y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },
-        { "void c(int *); void g(void) { int v [[__gnu__::__cleanup__(c + y)]]; }\n", "1:48: error: invalid or unsupported declaration\n" },
         { "int v [[gnu::mode(-1 y)]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "int v [[gnu::mode((1 y))]];\n", "1:9: error: 'gnu::mode' attribute requires an identifier\n" },
         { "void c(int *); void g(void) { int v [[gnu::cleanup(sizeof (int)y)]]; }\n", "1:44: error: invalid or unsupported declaration\n" },

@@ -9575,15 +9575,34 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         function->last_declaration = declaration;
                     }
                 }
-                valid = c_bindings_restore(&reader->bindings, frame->binding_mark, close);
-                reader->output->resource |= !valid;
+                // A standard list attached to the function chunk still sees its prototype's names.
+                // A following GNU list belongs to the declarator and is read after the scope closes.
+                uint32_t suffix = close + 1;
+                uint32_t chunk_end = suffix;
+                while (chunk_end < frame->end && parser->tokens.kinds[chunk_end] == PARSE_KIND_L_SQUARE &&
+                       check_input_attribute_starts(parser, chunk_end, frame->end))
+                {
+                    const uint32_t last = parser->tree.parents[chunk_end];
+                    if (last <= chunk_end || last >= frame->end)
+                    {
+                        break;
+                    }
+                    chunk_end = last + 1;
+                }
+                if (chunk_end > suffix)
+                {
+                    valid = check_input_read_attributes(reader, &suffix, chunk_end, &frame->attributes);
+                }
+                const bool restored = c_bindings_restore(&reader->bindings, frame->binding_mark, suffix > close + 1 ? suffix : close);
+                reader->output->resource |= !restored;
+                valid &= restored;
                 reader->prototype_depth -= 1;
                 for (uint32_t parameter = function->names; parameter != BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
                 {
                     reader->parameter_seen[parser->tokens.names[parameter]] = reader->parameter_previous[parameter];
                 }
                 reader->ignored[close] = true;
-                frame->cursor = close + 1;
+                frame->cursor = suffix;
                 frame->state = 1;
             }
             else if (i < close && parser->tokens.kinds[i] == PARSE_KIND_ELLIPSIS)
