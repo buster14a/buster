@@ -9,6 +9,8 @@ dropped-values-gnu17	dropped-values.c	1	5	0	-	-	expression failures drop attribu
 dropped-values-gnu23	dropped-values.c	0	5	0	-	-std=gnu23	expression failures drop attributes while implicit function recovery keeps its attribute
 hard-controls-gnu17	hard-controls.c	0	3	0	-	-	hard statement attribute errors remain on otherwise valid subjects
 hard-controls-gnu23	hard-controls.c	0	3	0	-	-std=gnu23	hard statement attribute errors remain on otherwise valid subjects
+recovered-operators-gnu17	recovered-operators.c	3	17	1	-	-	operators keep RecoveryExprs of their left operands and calls clang's recovery keeps
+recovered-operators-gnu23	recovered-operators.c	3	17	1	-	-std=gnu23	operators keep RecoveryExprs of their left operands and calls clang's recovery keeps
 surviving-binary-gnu17	surviving-binary.c	3	5	0	-	-	valid left operands retain recovery subjects and following attribute diagnostics
 surviving-binary-gnu23	surviving-binary.c	3	5	0	-	-std=gnu23	valid left operands retain recovery subjects and following attribute diagnostics
 surviving-blocks-gnu17	surviving-blocks.c	3	5	0	-	-	blocks survive rejected child statements and retain their attributes

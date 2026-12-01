@@ -5,7 +5,9 @@
 // tokens: bit 0 means no expression survived parsing, bit 1 a builtin function used without a call, and bit 2 a cast
 // whose resolved target is void. A return or void cast can recover a builtin placeholder while an expression statement
 // cannot. Cast and subscript type failures belong on their closing expression nodes; operators whose type errors
-// retain a recovery expression must not be marked as parser failures.
+// retain a recovery expression must not be marked as parser failures. The reduction adds bit 3, an operator clang 23's
+// ParseRHSOfBinaryExpression kept as a RecoveryExpr of its left operand because its right operand failed, and bit 4, an
+// operator whose first leaf (the cast expression the parser read first) failed.
 //
 // This is an iterative reduction of the parser tree, paid only by rejected units with statement diagnostics. It
 // models statement survival, not control-flow reachability: both if branches count even for a constant condition.
@@ -13,6 +15,7 @@
 static bool check_input_statement_recovery(const Parser* parser, const uint8_t* failures, uint8_t* dropped, uint8_t* calls, Arena* scratch)
 {
     enum { CALL_IGNORED = 1u, CALL_RECOVERED = 2u, CALL_ARGUMENT = 4u };
+    enum { STATE_FAILED = 1u, STATE_RECOVERED = 8u, STATE_LEADING = 16u };
     const uint32_t count = parser->tokens.count;
     const uint64_t slots = (uint64_t)count + 1;
     const uint64_t mark = scratch->length;
@@ -31,7 +34,6 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
     if (valid && count != 0)
     {
         const uint32_t* postorder = ready ? parser->postorder : columns;
-        const uint32_t* ends = ready ? parser->ends : columns + 2 * slots;
         const uint32_t* children = ready ? parser->first_children : columns + 3 * slots;
         const uint32_t* siblings = ready ? parser->next_siblings : columns + 4 * slots;
         if (!ready)
@@ -66,17 +68,44 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             // A non-void cast or subscript cannot consume that result; ordinary operators perform their own recovery.
             const bool void_chain = role == PARSE_ROLE_CLOSE_CAST || role == PARSE_ROLE_CLOSE_SUBSCRIPT || role == PARSE_ROLE_CLOSE_GROUP ||
                                     (role == PARSE_ROLE_PREFIX && kind == PARSE_KIND_EXTENSION);
-            uint8_t result = (failures[token] & 3u) | ((before | after) & (void_chain ? 7u : 3u));
+            // A kept RecoveryExpr fails as any operand but an operator's right one: under a unary operator, in
+            // parentheses, a cast, a member, a subscript. A statement keeps it whole.
+            const uint8_t kept = (failures[token] & 3u) | ((before | after) & (void_chain ? 7u : 3u));
+            uint8_t result = kept | (((before | after) & STATE_RECOVERED) != 0 ? STATE_FAILED : 0u);
             bool statement = false;
             if ((role >= PARSE_ROLE_MULTIPLICATIVE && role <= PARSE_ROLE_ASSIGN) || role == PARSE_ROLE_COMMA || role == PARSE_ROLE_CLOSE_TERNARY)
             {
-                // A failed right operand retains the parsed left operand only at the statement's semicolon. A ')',
-                // comma or other token after that operand makes the whole expression fail. A failed left operand (or
-                // conditional's middle operand, also before ':') has no such recovery. Type errors of completed
-                // operators retain a recovery expression and do not arrive in failures.
-                const uint32_t end = ends[token];
-                const bool semicolon = end + 1 < count && parser->tokens.kinds[end + 1] == PARSE_KIND_SEMI;
-                result = (uint8_t)((failures[token] & 1u) != 0 || (before & 1u) != 0 || ((after & 1u) != 0 && !semicolon));
+                // clang's ParseRHSOfBinaryExpression keeps an operator whose right operand failed as a RecoveryExpr of
+                // its left operand, which fails in turn as a left operand; a right operand whose own operators failed
+                // from their first leaf (`x + undeclared * 2`) fails the operator, and a failed left operand (or a
+                // conditional's condition or middle operand, also before ':') has no recovery. A kept RecoveryExpr is
+                // a right operand like any other. Type errors of completed operators retain a recovery expression and
+                // do not arrive in failures.
+                uint32_t first = BUSTER_PARSE_NONE;
+                uint32_t right = BUSTER_PARSE_NONE;
+                for (uint32_t child = children[token]; child < count; child = siblings[child])
+                {
+                    const bool opener = parse_role_rules[parser->tree.roles[child]] == PARSE_RULE_OPENER;
+                    first = child < token && !opener && first >= count ? child : first;
+                    right = child > token && right >= count ? child : right;
+                }
+                const uint8_t right_role = right < count ? parser->tree.roles[right] : PARSE_ROLE_NONE;
+                const bool right_operator = (right_role >= PARSE_ROLE_MULTIPLICATIVE && right_role <= PARSE_ROLE_ASSIGN) || right_role == PARSE_ROLE_COMMA ||
+                                            right_role == PARSE_ROLE_CLOSE_TERNARY;
+                const uint8_t first_role = first < count ? parser->tree.roles[first] : PARSE_ROLE_NONE;
+                const bool first_operator = (first_role >= PARSE_ROLE_MULTIPLICATIVE && first_role <= PARSE_ROLE_ASSIGN) || first_role == PARSE_ROLE_COMMA ||
+                                            first_role == PARSE_ROLE_CLOSE_TERNARY;
+                const bool left_failed = (failures[token] & 1u) != 0 || (before & (STATE_FAILED | STATE_RECOVERED)) != 0;
+                const bool right_failed = (after & STATE_FAILED) != 0;
+                const bool right_leading = right_operator && right < count && (state[right] & STATE_LEADING) != 0;
+                const bool leading = first < count && (first_operator ? (state[first] & STATE_LEADING) != 0 : (state[first] & STATE_FAILED) != 0);
+                const bool failed = left_failed || (right_failed && right_leading);
+                result = failed ? (uint8_t)(STATE_FAILED | (leading ? STATE_LEADING : 0u)) : right_failed ? STATE_RECOVERED : 0u;
+                if (calls != NULL && !failed && right_failed && right < count)
+                {
+                    // The RecoveryExpr leaves its right operand out, with its calls.
+                    calls[right] |= CALL_IGNORED;
+                }
             }
             else if (role == PARSE_ROLE_CLOSE_CALL)
             {
@@ -127,13 +156,19 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             else if (role == PARSE_ROLE_RETURN && kind == PARSE_KIND_RETURN)
             {
                 // Return-result initialization can retain a builtin placeholder's failed conversion. An expression
-                // that the parser could not form, unlike that conversion, discards the return statement.
-                result &= 1u;
+                // that the parser could not form, unlike that conversion, discards the return statement; a kept
+                // RecoveryExpr doesn't.
+                result = kept & 1u;
+            }
+            else if (role == PARSE_ROLE_RETURN)
+            {
+                // A computed goto's target, which a kept RecoveryExpr is too.
+                result = kept;
             }
             else if (role == PARSE_ROLE_TERMINATOR)
             {
                 statement = true;
-                result = declaration ? 0 : (uint8_t)(result != 0);
+                result = declaration ? 0 : (uint8_t)(kept != 0);
             }
             else if (role == PARSE_ROLE_CLOSE_CONDITION || role == PARSE_ROLE_CLOSE_FOR)
             {
@@ -209,7 +244,7 @@ static bool check_input_statement_recovery(const Parser* parser, const uint8_t* 
             const uint32_t token = postorder[position];
             const bool argument = (calls[token] & CALL_ARGUMENT) != 0;
             const bool separator = parser->tree.roles[token] == PARSE_ROLE_SEPARATOR;
-            calls[token] |= argument && !separator && (state[token] & 1u) != 0 ? CALL_IGNORED : 0;
+            calls[token] |= argument && !separator && (state[token] & (STATE_FAILED | STATE_RECOVERED)) != 0 ? CALL_IGNORED : 0;
             const uint8_t inherit = (calls[token] & CALL_IGNORED) | (argument && separator ? CALL_ARGUMENT : 0);
             for (uint32_t child = children[token]; inherit != 0 && child < count; child = siblings[child])
             {

@@ -1388,6 +1388,32 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int counter; int f(int x) { [[clang::nomerge(1)]] return countr; [[clang::nomerge(2)]] return (countr); [[clang::nomerge(3)]] x = missing;"
         " [[clang::nomerge(4)]] return __builtin_expect; [[clang::nomerge(5)]] { return missing; } [[clang::nomerge(6)]] return x; }\n",
         "typedef void VT; void f(int x) { [[clang::nomerge(1)]] return (VT)__builtin_expect; } int g(int x) { [[deprecated(1)]] [[maybe_unused(missing)]] return x; }\n",
+        // An operator whose right operand failed is clang's RecoveryExpr of its left operand, which fails as a left operand
+        // and under a unary operator or parentheses; a right operand whose first leaf failed with operators after it fails
+        // its operator (c_check_statement_recovery.c). Such a RecoveryExpr leaves its right operand's calls out of the
+        // statement for nomerge's and clang's noinline's warning, and an implicitly declared function's call is a call.
+        "int g(int); int f(int x) { [[clang::nomerge(1)]] return -undeclared; [[clang::nomerge(2)]] x = undeclared + 1; [[clang::nomerge(3)]] x = undeclared;"
+        " [[clang::nomerge(4)]] x = 1 + undeclared + 2; [[clang::nomerge(5)]] return 1 + undeclared + 2; [[clang::nomerge(6)]] x = 1 << undeclared + 2;"
+        " [[clang::nomerge(7)]] x + undeclared * 2; return 0; }\n",
+        "int g(int); int f(int x) { [[clang::nomerge]] return undeclared; [[clang::nomerge]] x = undeclared; [[clang::nomerge]] return g(undeclared);"
+        " [[clang::nomerge]] return g(1) + undeclared; [[clang::nomerge]] x, undeclared; [[clang::nomerge]] undeclared, x; }\n",
+        "int f(int x) { [[clang::nomerge(1)]] if (x) return undeclared; [[clang::nomerge(2)]] if (x) return undeclared; else return 1;"
+        " [[clang::nomerge(3)]] for (;;) return undeclared; [[clang::nomerge(4)]] for (; undeclared;) x++; [[clang::nomerge(5)]] while (undeclared) x++; return 0; }\n",
+        "int f(int x) { [[deprecated(\"x\")]] return undeclared; [[clang::musttail(1)]] return -undeclared; [[clang::musttail(1)]] return x;"
+        " [[foo]] x = undeclared; __attribute__((foo)) return undeclared; return 0; }\n",
+        "int f(int x) { [[clang::nomerge]] __builtin_expect; [[clang::nomerge]] x = __builtin_expect; [[clang::nomerge(1)]] return (long)__builtin_expect; }\n",
+        "int g(void); int (*h(int))(int); int f(int x) { [[clang::noinline]] x = g() + undeclared; [[clang::noinline]] x = -(g() + undeclared);"
+        " [[clang::always_inline]] return h(1)(undeclared); }\n",
+        "void *p; int f(int x) { [[clang::nomerge(1)]] goto *(p + undeclared); [[clang::nomerge(2)]] goto *p + (long)undeclared; l: return &&l != 0; }\n",
+        "int g(int); int f(int x) { [[clang::nomerge(1)]] undeclared(1); [[clang::nomerge]] return x + undeclared(1); [[clang::nomerge]] return g(undeclared(1));"
+        " [[clang::nomerge]] { return undeclared; } }\n",
+        "int g(int); int f(int x) { [[clang::nomerge]] x = 1 + g(1) * undeclared; [[clang::nomerge]] x = g(1) + undeclared; [[clang::nomerge]] { g(1) + undeclared + 2; }"
+        " [[clang::nomerge]] x = x ? undeclared : 1; return 0; }\n",
+        "struct S { int a; }; int f(int x) { [[clang::nomerge(1)]] return (struct S)x; [[clang::nomerge(2)]] x = (struct S)x; [[clang::nomerge]] (struct S)x;"
+        " [[clang::nomerge]] x += (struct S)x; return 0; }\n",
+        // sizeof of an incomplete type and an unmatched generic selection are Sema's ExprErrors too.
+        "struct I; int f(int x, struct I *p) { [[clang::nomerge(1)]] return x[1]; [[clang::nomerge(2)]] return sizeof(struct I);"
+        " [[clang::nomerge]] _Generic(x, float: 1); [[clang::nomerge]] x = 1 + _Generic(x, float: 1); return 0; }\n",
         "void h(void); void g(void) { [[clang::nomerge(1)]] h(); } void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",
         "void h(void); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: [[clang::nomerge(1)]] h(); } }\n",
         "int x __attribute__((aligned(3))); void f(int c) { switch (c) { case 0: [[fallthrough]]; c++; case 1: ; } }\n",

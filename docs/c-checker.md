@@ -10353,9 +10353,25 @@ change, it refused such a declaration by name.
   attribute-argument diagnostics keep their original publication rules.
   `check_input_statement_dropped` handles unresolved operands and bare
   builtin references after binding; `check_driver_statement_attributes`
-  handles nonrecovering cast/subscript errors once typed graph diagnostics
-  are available. Both use `c_check_statement_recovery.c`'s bounded iterative
-  parser-tree reduction, only for rejected units with affected diagnostics.
+  handles nonrecovering cast/subscript errors, sizeof's and alignof's of an
+  incomplete type and unmatched generic selections once typed graph
+  diagnostics are available. Both use `c_check_statement_recovery.c`'s
+  bounded iterative parser-tree reduction, only for rejected units with
+  affected diagnostics. Its operators follow clang 23's AST dumps of
+  `ParseRHSOfBinaryExpression`'s recovery: an operator whose right operand
+  failed is a RecoveryExpr of its left operand (bit 3), which fails in turn as
+  an operator's left operand and as any other node's operand (parentheses, a
+  unary operator, a cast, a member, a subscript), but is taken as an
+  operator's right operand and by a statement; and a right operand whose
+  first leaf failed with operators after it (bit 4) fails its operator:
+  `x = 1 + undeclared + 2;` and `x = g(1) + undeclared;` keep their
+  statements, `x = undeclared + 1;`, `x + undeclared * 2;` and
+  `undeclared, x;` don't. Such a RecoveryExpr leaves its right operand's calls
+  out of the call finder's statement (nomerge's "no call expression"
+  warning), and an implicitly declared function's call stays a call. A
+  rejected unit's view that leaves out an attributed statement's first
+  tokens moves its attributes' warnings, which it takes for the first
+  reading's by their statement (`check_driver_statement_event_known`).
   The driver replaces private report/event views; it never mutates already
   published buffers, and suppressed warnings retain their identities.
   A failed operand can discard a unary expression, return, call callee or
