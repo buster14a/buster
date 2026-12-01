@@ -371,7 +371,7 @@ static void tape_cc_init_store(TapeCC* cc, TapeInitTarget* target, uint32_t type
     {
         tape_cc_qualifier_check(cc, value, type);
     }
-    if (__builtin_expect(type >= BUSTER_TAPE_ENUM_HANDLE, 0))
+    else if (BUSTER_TAPE_ENUMS_DIFFER(value->type, type))
     {
         tape_cc_enum_conversion(cc, value->type, type);
     }
@@ -3517,7 +3517,7 @@ static void tape_cc_return(TapeCC* cc)
         {
             tape_cc_qualifier_check(cc, v, result_type);
         }
-        if (__builtin_expect(result_type >= BUSTER_TAPE_ENUM_HANDLE, 0))
+        else if (BUSTER_TAPE_ENUMS_DIFFER(v->type, result_type))
         {
             tape_cc_enum_conversion(cc, v->type, result_type);
         }

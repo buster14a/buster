@@ -579,6 +579,11 @@ static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
 // that keeps its pointee's const. A pointer to the same type, an integer made a pointer (the conversion table's) and a
 // `void *` either way are common and fine: those tests, cheapest first, keep them from the call (#3820).
 #define BUSTER_TAPE_VOID_POINTER (BUSTER_TAPE_T_VOID + 1u)
+// Whether a value of type `from` made an object of an enum's type `to` may be another enum's (#3820): only types that
+// differ, a test POINTERS_DIFFER already makes; then the enum's handle (an `else` of POINTERS_DIFFER's, whose `to` is a
+// pointer's). The value's enum is looked at in tape_cc_enum_conversion, a bit-field's too.
+#define BUSTER_TAPE_ENUMS_DIFFER(from, to) (__builtin_expect((from) != (to), 0) && __builtin_expect((to) >= BUSTER_TAPE_ENUM_HANDLE, 0))
+
 #define BUSTER_TAPE_POINTERS_DIFFER(from, to, cls) \
     (__builtin_expect((from) != (to), 0) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
      !(((from) | BUSTER_TAPE_TYPE_CONST) == (to) && ((to) & BUSTER_TAPE_TYPE_DEPTH) == 1u) && \

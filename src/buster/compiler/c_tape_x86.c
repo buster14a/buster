@@ -169,7 +169,6 @@ typedef enum TapeTypeKind
 #define BUSTER_TAPE_TYPE_OLD_STYLE 0x04u // a function declared with ()
 #define BUSTER_TAPE_TYPE_PACKED    0x08u
 #define BUSTER_TAPE_TYPE_SIGNED    0x10u // a bit-field's
-#define BUSTER_TAPE_TYPE_ENUM_PARAMS 0x10u // a function's: a parameter of an enum's type, or of a pointer to one (#3820)
 #define BUSTER_TAPE_TYPE_FLEXIBLE  0x20u // an array without a size
 // A record of 16 bytes with a long double in it (tape_cc_record_x87 has the ABI's cases): one that is long doubles
 // and nothing else, which is passed in memory and returned on the x87 stack; one whose classes the path doesn't

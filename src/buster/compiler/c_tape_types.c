@@ -2679,7 +2679,7 @@ typedef struct TapeSuffix TapeSuffix;
 struct TapeSuffix
 {
     uint8_t is_function;
-    uint8_t flags;             // a function's BUSTER_TAPE_TYPE_VARIADIC, _OLD_STYLE and _ENUM_PARAMS; an array's _FLEXIBLE
+    uint8_t flags;             // a function's BUSTER_TAPE_TYPE_VARIADIC and BUSTER_TAPE_TYPE_OLD_STYLE; an array's _FLEXIBLE
     uint32_t count;            // an array's elements; a function's parameters
     uint32_t first;            // a function's first parameter type (TapeCC.params)
 };
@@ -2894,15 +2894,7 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                         memcpy(dw->param_places, staged_places + f->param_base, (uint64_t)(count < BUSTER_TAPE_DWARF_PARAM_PLACES ? count : BUSTER_TAPE_DWARF_PARAM_PLACES) * 8u);
 #endif
                     }
-                    // (A parameter of an enum's type, or of a pointer to one, is marked on the function's type: its
-                    // calls look at their arguments' enums, #3820.)
-                    uint32_t top = 0;
-                    for (uint32_t i = 0; i < count; i += 1)
-                    {
-                        top = staged_types[f->param_base + i] > top ? staged_types[f->param_base + i] : top;
-                    }
-                    const uint32_t enums = top >= BUSTER_TAPE_ENUM_HANDLE ? BUSTER_TAPE_TYPE_ENUM_PARAMS : 0u;
-                    suffixes[suffix_count] = (TapeSuffix){ .is_function = 1, .flags = (uint8_t)((f->variadic ? BUSTER_TAPE_TYPE_VARIADIC : 0) | enums), .count = count, .first = first };
+                    suffixes[suffix_count] = (TapeSuffix){ .is_function = 1, .flags = (uint8_t)(f->variadic ? BUSTER_TAPE_TYPE_VARIADIC : 0), .count = count, .first = first };
                     suffix_count += 1;
                     f->suffix_counts[f->level] += 1;
                 }
