@@ -1236,14 +1236,14 @@ static uint32_t check_typo_distance_bits(const uint8_t* pattern, uint32_t patter
 static CheckOp check_input_binary(uint8_t kind);
 
 // Whether clang's typo correction may correct the undeclared `name` (#1447, check_input_attribute_undeclared), whose error
-// then names the correction and may keep the attribute: a spelling of 3 bytes or more that another of the unit's names
-// (visible or not, a keyword's too) is near, an edit distance of at most a third of its length, as clang's search takes
-// one (check_typo_search). A spelling past 64 bytes, a reader of no names, and every search past clang's limit on them
-// (BUSTER_CHECK_TYPO_LIMIT, counted in CheckInputReader.attribute_typo_searches), count as one, so that the reader makes
-// at most that many searches a unit. The count is source order's: a deferred reader's lane, which reads a body out of
-// that order, refuses a search, and the unit is read in source order (check_input_lane_refuse).
-static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t name)
+// then names the correction and may keep the attribute. Only visible names of the accepted kind and keywords
+// can be candidates. A cast's operand uses clang's type and keyword search (check_typo_place), so a nearby value is no candidate
+// there. Past BUSTER_CHECK_TYPO_LIMIT there are no suggestions. A deferred lane refuses the search so the
+// source-ordered run counts the names and applies the limit.
+static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t token)
 {
+    const Parser* parser = reader->parser;
+    const uint32_t name = parser->tokens.names[token];
     const InternTable* table = reader->pp != NULL ? reader->pp->table : NULL;
     const uint32_t length = table != NULL ? intern_length(table, name) : 0;
     const uint8_t* spelling = table != NULL ? intern_bytes(table, name) : NULL;
@@ -1251,12 +1251,16 @@ static bool check_input_attribute_correctable(CheckInputReader* reader, uint32_t
     check_input_lane_refuse(reader, reader->lane && searched, "an undeclared name in an attribute's argument that typo correction may correct");
     const bool spent = searched && (reader->lane || reader->attribute_typo_searches >= BUSTER_CHECK_TYPO_LIMIT);
     reader->attribute_typo_searches += searched && !spent;
-    bool near = table == NULL || length > 64 || spent;
-    for (uint32_t other = 1; !near && searched && other < table->count; other += 1)
+    bool near = table == NULL || length > 64 || (reader->lane && searched);
+    const bool values = token == 0 || parser->tree.roles[token - 1] != PARSE_ROLE_CLOSE_CAST;
+    for (uint32_t other = 1; !near && searched && !spent && other < table->count; other += 1)
     {
         const uint32_t other_length = intern_length(table, other);
         const uint32_t difference = other_length > length ? other_length - length : length - other_length;
-        const bool close = other != name && 3 * difference <= length;
+        const bool comparable = other != name && difference <= length / 3;
+        const uint32_t handle = comparable ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, other) : 0;
+        const bool candidate = handle != 0 && (reader->bindings.kind[handle - 1] != C_BINDING_TYPEDEF) == values;
+        const bool close = comparable && (candidate || c_name_is_keyword(other, parser->language));
         near = close && 3 * check_typo_distance_bits(spelling, length, intern_bytes(table, other), other_length) <= length;
     }
     return near;
@@ -1463,7 +1467,7 @@ static uint32_t check_input_attribute_undeclared(CheckInputReader* reader, uint3
     }
     arena_pop_to(reader->scratch, mark);
     const bool elsewhere = result != BUSTER_CHECK_NONE && (check_input_attribute_record_scope(reader, result) || check_input_attribute_misplaced(reader, result) ||
-                                                           check_input_attribute_correctable(reader, parser->tokens.names[result]));
+                                                           check_input_attribute_correctable(reader, result));
     *gave_up = unsure || elsewhere;
     return elsewhere ? BUSTER_CHECK_NONE : result;
 }
