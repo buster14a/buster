@@ -974,7 +974,7 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a member of a parenthesized comma's record (an rvalue to clang)",
         .source = "struct S { unsigned v : 3; };\nlong run(long x)\n{\n    struct S s = { 1 };\n    ((void)0, s).v = 2;\n    return x + s.v;\n}\n",
-        .reason = "a comma's value that is a record",
+        .reason = "a comma's value, which is no object, or its record's member",
     },
     {
         .name = "a statement expression's 0 made a pointer (clang's -Wint-conversion error)",

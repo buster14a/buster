@@ -366,8 +366,7 @@ typedef enum TapeOpKind
     TAPE_OP_OROR,              // a: the true jumps so far
     TAPE_OP_TERNARY,           // flags: the arm; a: the jumps to the else arm; b: the jump over it; c: the result's register
     TAPE_OP_SIZEOF,            // sizeof or _Alignof of an expression: token says which
-    TAPE_OP_DEAD,              // code made above it is not kept: a: what ends it (TapeDeadEnd)
-    TAPE_OP_PAREN_COMMA        // a parenthesis with a comma operator at its level (#3820): its value is no object
+    TAPE_OP_DEAD               // code made above it is not kept: a: what ends it (TapeDeadEnd)
 } TapeOpKind;
 
 #define BUSTER_TAPE_LOCAL_STATICS 256u
