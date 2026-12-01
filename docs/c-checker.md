@@ -9985,9 +9985,16 @@ clang's error at the `__auto_type` or `auto` keyword, in its words (#1844):
 in declaration of 'd'", each deduction without the specifiers' qualifiers and
 spelled as its initializer spells it (`'T' (aka 'int')`), once a declaration,
 as clang's comparison of its declarators stops there
-(`CheckInputReader.declaration_deduced_first`). The later declarator is
-invalid, its uses quiet (`check_input_invalid_declare`), and the reader goes
-on past the error. A nullability specifier on `__auto_type` checks the
+(`CheckInputReader.declaration_deduced_first`). Clang's
+`FinalizeDeclaratorGroup` gives it once the whole declaration is parsed, so it
+completes at the declaration's `;`, in the declaration phase, after every
+declarator's initializer warnings (`PP_DIAGNOSTIC_DECLARATION`). The later
+declarator is invalid, its uses quiet (`check_input_invalid_declare`), and
+the reader goes on past the error. A rejected unit's view leaves out that
+declarator alone, not the declaration its keyword starts
+(`check_driver_deduced_declarator`), so the other declarators' initializers
+give their warnings there too; the mismatched declarator's own initializer's
+are lost in a view (#1844). A nullability specifier on `__auto_type` checks the
 deduced base before the declaration applies its own qualifiers. If that base
 isn't a pointer, the diagnostic names its type and points to the specifier.
 A qualifier written next to `*` applies to that pointer level. The reader

@@ -7888,9 +7888,13 @@ static bool check_driver_reports_from(const Parser* parser, const Parser* origin
                         {
                             pp_diagnostic_phase(pp, previous, PP_DIAGNOSTIC_INITIALIZER);
                         }
-                        else if (after_extern_initializer || alias_end <= count)
+                        else if (after_extern_initializer || alias_end <= count ||
+                                 (phase == 0 && (input->reports[index].message == CHECK_INPUT_AUTO_TYPE_MISMATCH ||
+                                                 input->reports[index].message == CHECK_INPUT_AUTO_DEDUCED_MISMATCH)))
                         {
-                            // Validate constants and definition attributes after attaching the initializer.
+                            // Validate constants and definition attributes after attaching the initializer. Two
+                            // declarators' different deductions are clang's FinalizeDeclaratorGroup's, after every
+                            // initializer's diagnostics at the declaration's end, a rejected unit's view's too (#1844).
                             pp_diagnostic_phase(pp, previous, PP_DIAGNOSTIC_DECLARATION);
                         }
                     }
@@ -9050,6 +9054,23 @@ static bool check_driver_edit_site(CheckDriverEditor* editor, uint32_t token)
         at = at < count ? parser->tree.parents[at] : at;
     }
     return valid && done;
+}
+
+// The declarator whose deduction differs from an earlier one's in its declaration (#1844, CHECK_INPUT_AUTO_TYPE_MISMATCH,
+// CHECK_INPUT_AUTO_DEDUCED_MISMATCH), for the error at `token`, its declaration's keyword; else `token`. Clang deduces
+// each declarator as it parses it and gives its initializers' warnings before that error, which a view that left out the
+// whole declaration would lose (`__auto_type d = c + "b", e = 2;`'s -Wstring-plus-int): it leaves out that declarator
+// alone, and its uses.
+static uint32_t check_driver_deduced_declarator(const CheckInput* input, uint32_t token)
+{
+    uint32_t result = token;
+    for (uint32_t r = 0; r < input->report_count && result == token; r += 1)
+    {
+        const CheckInputReport* report = input->reports + r;
+        const bool deduced = report->message == CHECK_INPUT_AUTO_TYPE_MISMATCH || report->message == CHECK_INPUT_AUTO_DEDUCED_MISMATCH;
+        result = deduced && report->token == token && report->detail < input->token_count ? report->detail : result;
+    }
+    return result;
 }
 
 // What of a rejected unit's error at `token` its view leaves out (check_driver_rejected_common): the nearest part around
@@ -10875,8 +10896,9 @@ static void check_driver_rejected_common(const Parser* unit, const Parser* origi
         bool ready = true;
         for (uint32_t e = 0; ready && e < known_count; e += 1)
         {
-            // The body whose tokens hold the error: the last one to begin at or before it.
-            const uint32_t token = known[e];
+            // The body whose tokens hold the error: the last one to begin at or before it. (Two declarators' different
+            // deductions are the later one's, which the view leaves out alone: check_driver_deduced_declarator.)
+            const uint32_t token = check_driver_deduced_declarator(first_input, known[e]);
             uint32_t low = 0;
             uint32_t high = body_count;
             while (low < high)
