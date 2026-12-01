@@ -110,7 +110,7 @@ static ForeignGcError foreign_gc_validate(const Link* link, const ForeignGcRoots
     uint64_t fixups = 0;
     for (AtomId atom = 1; result == FOREIGN_GC_ERROR_NONE && atom < atoms->count; atom += 1)
     {
-        if (atoms->class[atom] == BUSTER_LINK_CLASS_NONE || atoms->class[atom] >= BUSTER_LINK_CLASS_COUNT || !link_check_fixups(link, atom, owned))
+        if (atoms->class[atom] == BUSTER_LINK_CLASS_NONE || atoms->class[atom] >= BUSTER_LINK_CLASS_COUNT || !link_check_fixups(link, atom, owned, false))
         {
             result = FOREIGN_GC_ERROR_INPUT;
         }

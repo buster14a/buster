@@ -3882,18 +3882,12 @@ static void foreign_groups(Foreign* foreign, ForeignLane* lane)
     for (uint64_t p = mine.begin; p < mine.end; p += 1)
     {
         const ForeignTable* table = &foreign->tables[p];
-        for (uint32_t r = 0; r < foreign->round_count; r += 1)
+        // The group columns start clear. Each signature already names its winning group across all rounds.
+        for (uint32_t e = 0; e < table->group_count; e += 1)
         {
-            ForeignRound* round = &foreign->rounds[r];
-            for (uint64_t i = round->partition_begin[p]; i < round->partition_begin[p + 1]; i += 1)
-            {
-                const ForeignRecord record = round->records[i];
-                if ((record.tag & BUSTER_FOREIGN_TAG_CLASS) == FOREIGN_CLASS_GROUP)
-                {
-                    const uint32_t group = round->first_group + record.item;
-                    round->groups.kept[record.item] = table->groups[record.entry].group == group ? 1 : 0;
-                }
-            }
+            const uint32_t group = table->groups[e].group;
+            const ForeignRound* round = foreign_group_round(foreign, group);
+            round->groups.kept[group - round->first_group] = 1;
         }
     }
     lane_sync();
