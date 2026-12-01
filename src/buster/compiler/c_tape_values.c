@@ -497,6 +497,12 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
 };
 #define BUSTER_TAPE_CONVERSION_TARGET(from, to) (((tape_conversion_targets[(from)] >> (to)) & 1u) != 0)
 
+// Whether an implicit conversion's value has a type other than its target's, the test before every check of one: a
+// value of the target's own type needs none (#3820). Its class is the target's, and the table above questions no
+// conversion to the same class but a bit-field's, whose value of the field's own type is the one an assignment to it
+// left, which the field holds. The types match at about three of four assignments and arguments in sqlite3.c.
+#define BUSTER_TAPE_TYPES_DIFFER(from, to) __builtin_expect((from) != (to), 0)
+
 // Whether `v`'s implicit conversion from class `from` to class `to` needs tape_cc_conversion_check: a constant out of
 // the range the target holds whatever its type (or whose bits the range can't read), or a conditional with constant
 // arms.
