@@ -348,6 +348,16 @@ static __attribute__((cold, noinline)) void tape_cc_conversion_check(TapeCC* cc,
     if (reason != NULL)
     {
     }
+    else if (to == TAPE_CLASS_PTR && tape_class_in(from, BUSTER_TAPE_CLASSES_INTEGER))
+    {
+        // An integer made a pointer: only a null pointer constant is one (-Wint-conversion). (An expression that is 0
+        // but no literal is -Wnon-literal-null-conversion's, which the path doesn't tell apart yet.)
+        reason = v->kind == TAPE_VALUE_IMM && v->imm == 0 ? NULL : "an integer made a pointer without a cast (-Wint-conversion)";
+    }
+    else if (tape_class_in(to, BUSTER_TAPE_CLASSES_INTEGER) && to != TAPE_CLASS_BOOL && (from == TAPE_CLASS_PTR || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION))
+    {
+        reason = "a pointer made an integer without a cast (-Wint-conversion)";
+    }
     else if (to == TAPE_CLASS_BOOL && (tape_cc_address_known(cc, v) || from == TAPE_CLASS_ARRAY || from == TAPE_CLASS_FUNCTION || (shape & BUSTER_TAPE_LAST_ADDRESS) != 0) &&
              !(v->kind == TAPE_VALUE_GLOBAL && v->sym == cc->compiled->section_syms[TAPE_SECTION_STRINGS]))
     {
@@ -443,29 +453,30 @@ static const int64_t tape_conversion_high[TAPE_CLASS_COUNT] = {
 
 // The classes a conversion from each class can be questioned at (tape_cc_conversion_check): a narrower integer, a floating
 // type an integer may not be exact in, an integer from a floating value, a _Bool from an address or a floating value,
-// and a bit-field from anything. A conversion to the same class, to a wider integer, or between integers of one width
-// never is: each site tests its pair's bit before BUSTER_TAPE_CONVERSION_SUSPECT, one load and a shift (#3820).
+// a bit-field from anything, and a pointer from an integer or the reverse (-Wint-conversion). A conversion to the same
+// class, to a wider integer, or between integers of one width never is: each site tests its pair's bit before
+// BUSTER_TAPE_CONVERSION_SUSPECT, one load and a shift (#3820).
 #define BUSTER_TAPE_TARGETS(...) (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BITFIELD) | __VA_ARGS__)
 #define BUSTER_TAPE_TARGETS_8 (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I8) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U8))
 #define BUSTER_TAPE_TARGETS_16 (BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I16) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U16))
 #define BUSTER_TAPE_TARGETS_32 (BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U32))
 #define BUSTER_TAPE_TARGETS_64 (BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_I64) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_U64))
 static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
-    [TAPE_CLASS_I8] = BUSTER_TAPE_TARGETS(0u),
-    [TAPE_CLASS_U8] = BUSTER_TAPE_TARGETS(0u),
-    [TAPE_CLASS_I16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8),
-    [TAPE_CLASS_U16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8),
-    [TAPE_CLASS_I32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32)),
-    [TAPE_CLASS_U32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32)),
-    [TAPE_CLASS_I64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT),
-    [TAPE_CLASS_U64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT),
-    [TAPE_CLASS_PTR] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
-    [TAPE_CLASS_BOOL] = BUSTER_TAPE_TARGETS(0u),
+    [TAPE_CLASS_I8] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_U8] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_I16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_U16] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_8 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_I32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_U32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_16 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F32) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_I64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_U64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_32 | BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
+    [TAPE_CLASS_PTR] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_BOOL] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_PTR)),
     [TAPE_CLASS_F32] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
     [TAPE_CLASS_F64] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
     [TAPE_CLASS_F80] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
-    [TAPE_CLASS_ARRAY] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
-    [TAPE_CLASS_FUNCTION] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_ARRAY] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
+    [TAPE_CLASS_FUNCTION] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_BOOL)),
     [TAPE_CLASS_BITFIELD] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64),
     [TAPE_CLASS_I128] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT),
     [TAPE_CLASS_U128] = BUSTER_TAPE_TARGETS(BUSTER_TAPE_TARGETS_64 | BUSTER_TAPE_CLASSES_FLOAT),
@@ -478,7 +489,54 @@ static const uint32_t tape_conversion_targets[TAPE_CLASS_COUNT] = {
 #define BUSTER_TAPE_CONVERSION_SUSPECT(v, from, to, shape) \
     ((((v)->kind == TAPE_VALUE_IMM) & (((v)->imm < tape_conversion_low[(to)]) | ((v)->imm > tape_conversion_high[(to)]) | (((BUSTER_TAPE_CLASSES_UNREAD >> (from)) & 1u) != 0))) | \
      (((v)->kind != TAPE_VALUE_IMM) & (((v)->flags & BUSTER_TAPE_VALUE_ARMS) != 0)) | \
-     (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)))
+     (((((BUSTER_TAPE_KINDS_ADDRESS >> (v)->kind) & 1u) != 0) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION) | (((shape) & BUSTER_TAPE_LAST_ADDRESS) != 0)) & ((to) == TAPE_CLASS_BOOL)) | \
+     ((to) == TAPE_CLASS_PTR) | ((((BUSTER_TAPE_CLASSES_INTEGER >> (to)) & 1u) != 0) & ((to) != TAPE_CLASS_BOOL) & (((from) == TAPE_CLASS_PTR) | ((from) == TAPE_CLASS_ARRAY) | ((from) == TAPE_CLASS_FUNCTION))))
+
+// Whether two pointer types (their own const bits off) point to compatible types, as C has it where the path can tell:
+// the same handle, arrays and functions of one shape (tape_cc_types_compatible), and a function declared without a
+// prototype beside any function of the same result (#3820). An enum is its integer type in the path.
+static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
+{
+    // tape_cc_types_compatible's walk with every level's const off: the qualifiers are tape_cc_qualifier_check's, and an
+    // array's const sits on its handle or on its elements as it was reached.
+    bool compatible = false;
+    bool comparing = (a & BUSTER_TAPE_TYPE_DEPTH) == (b & BUSTER_TAPE_TYPE_DEPTH);
+    uint32_t x = a - 1u;
+    uint32_t y = b - 1u;
+    for (uint32_t steps = 0; comparing && steps < 8u; steps += 1)
+    {
+        x &= ~BUSTER_TAPE_TYPE_CONST;
+        y &= ~BUSTER_TAPE_TYPE_CONST;
+        comparing = false;
+        if (x == y)
+        {
+            compatible = true;
+        }
+        else if ((x & BUSTER_TAPE_TYPE_DEPTH) == (y & BUSTER_TAPE_TYPE_DEPTH))
+        {
+            const TapeType* const tx = cc->types + (x >> BUSTER_TAPE_TYPE_SHIFT);
+            const TapeType* const ty = cc->types + (y >> BUSTER_TAPE_TYPE_SHIFT);
+            if (tx->kind == TAPE_TYPE_ARRAY && ty->kind == TAPE_TYPE_ARRAY && (tx->count == ty->count || ((tx->flags | ty->flags) & BUSTER_TAPE_TYPE_FLEXIBLE) != 0))
+            {
+                x = tx->inner + (x & BUSTER_TAPE_TYPE_DEPTH);
+                y = ty->inner + (y & BUSTER_TAPE_TYPE_DEPTH);
+                comparing = true;
+            }
+            else if (tx->kind == TAPE_TYPE_FUNCTION && ty->kind == TAPE_TYPE_FUNCTION)
+            {
+                compatible = tape_cc_types_compatible(cc, x, y) || cc->transparent_count != 0;
+            }
+        }
+    }
+    if (!compatible && (a & BUSTER_TAPE_TYPE_DEPTH) == 1u && (b & BUSTER_TAPE_TYPE_DEPTH) == 1u)
+    {
+        const TapeType* const ta = cc->types + (a >> BUSTER_TAPE_TYPE_SHIFT);
+        const TapeType* const tb = cc->types + (b >> BUSTER_TAPE_TYPE_SHIFT);
+        compatible = ta->kind == TAPE_TYPE_FUNCTION && tb->kind == TAPE_TYPE_FUNCTION && ((ta->flags | tb->flags) & BUSTER_TAPE_TYPE_OLD_STYLE) != 0 &&
+                     tape_cc_types_compatible(cc, ta->inner & ~BUSTER_TAPE_TYPE_CONST, tb->inner & ~BUSTER_TAPE_TYPE_CONST);
+    }
+    return compatible;
+}
 
 // Whether a type's base is const: its handle's bit, or, for an array, its innermost element's.
 static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
@@ -494,12 +552,16 @@ static bool tape_cc_const_base(const TapeCC* cc, uint32_t type)
     return qualified;
 }
 
-// Whether a conversion of a value of type `from` to type `to` needs tape_cc_qualifier_check: their const bits differ, the
-// target is a pointer, and the const is the value's (dropped) or below the first level. A const value that isn't a
-// pointer (a const record's member read) and a pointer given a const at its first level (`char *` to `const char *`)
-// are common, and fine: the tests after the first keep them from the call (#3820).
-#define BUSTER_TAPE_QUALIFIERS_DIFFER(from, to) ((__builtin_expect((((from) ^ (to)) & BUSTER_TAPE_TYPE_CONST) != 0, 0)) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
-                                                 (((from) & BUSTER_TAPE_TYPE_CONST) != 0 || ((to) & BUSTER_TAPE_TYPE_DEPTH) > 1u))
+// Whether a conversion of a value of type `from` (class `cls`) to type `to` needs tape_cc_qualifier_check: the types
+// differ, the target is a pointer, the value is a pointer, an array or a function, and neither side is a `void *` that
+// keeps its pointee's const. A pointer to the same type, an integer made a pointer (the conversion table's) and a
+// `void *` either way are common and fine: those tests keep them from the call (#3820).
+#define BUSTER_TAPE_VOID_POINTER (BUSTER_TAPE_T_VOID + 1u)
+#define BUSTER_TAPE_POINTERS_DIFFER(from, to, cls) \
+    (__builtin_expect((from) != (to), 0) && ((to) & BUSTER_TAPE_TYPE_DEPTH) != 0 && \
+     (((from) & BUSTER_TAPE_TYPE_DEPTH) != 0 || (cls) == TAPE_CLASS_ARRAY || (cls) == TAPE_CLASS_FUNCTION) && \
+     !((((to) & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER || ((from) & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER) && \
+       (((from) & BUSTER_TAPE_TYPE_CONST) == 0 || ((to) & BUSTER_TAPE_TYPE_CONST) != 0)))
 
 // A pointer's implicit conversion that drops its pointee's const (-Wincompatible-pointer-types-discards-qualifiers, #3820),
 // tested where the two types' const bits differ, or the value is an array (whose elements' const its decay gives).
@@ -513,6 +575,10 @@ static __attribute__((noinline, cold)) void tape_cc_qualifier_check(TapeCC* cc, 
     {
         const uint32_t inner = cc->types[from_type >> BUSTER_TAPE_TYPE_SHIFT].inner;
         from_type = (inner | ((inner & BUSTER_TAPE_TYPE_DEPTH) == 0 ? (from_type & BUSTER_TAPE_TYPE_CONST) : 0u)) + 1u;
+    }
+    else if ((from_type & BUSTER_TAPE_TYPE_DEPTH) == 0 && tape_cc_class(cc, from_type) == TAPE_CLASS_FUNCTION)
+    {
+        from_type += 1u;
     }
     const uint32_t from_depth = from_type & BUSTER_TAPE_TYPE_DEPTH;
     const uint32_t to_depth = to_type & BUSTER_TAPE_TYPE_DEPTH;
@@ -546,6 +612,13 @@ static __attribute__((noinline, cold)) void tape_cc_qualifier_check(TapeCC* cc, 
     if (dropped)
     {
         tape_cc_bail(cc, "a pointer's conversion that drops its pointee's const (-Wincompatible-pointer-types-discards-qualifiers)");
+    }
+    else if (from_depth != 0 && to_depth != 0 && (from_type & ~BUSTER_TAPE_TYPE_CONST) != void_pointer && (to_type & ~BUSTER_TAPE_TYPE_CONST) != void_pointer &&
+             !transparent && !tape_cc_pointees_compatible(cc, from_type & ~BUSTER_TAPE_TYPE_CONST, to_type & ~BUSTER_TAPE_TYPE_CONST))
+    {
+        // Pointers to types that aren't compatible: a `void *` takes and gives any (-Wincompatible-pointer-types,
+        // -Wincompatible-function-pointer-types, and -Wpointer-sign between an integer's signednesses).
+        tape_cc_bail(cc, "a pointer's conversion between types that aren't compatible (-Wincompatible-pointer-types, -Wpointer-sign)");
     }
 }
 

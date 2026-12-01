@@ -400,7 +400,7 @@ static void tape_cc_assign(TapeCC* cc, uint32_t token, uint32_t before, uint32_t
         {
             tape_cc_conversion_check(cc, value, place->type, before, BUSTER_TAPE_GATE_EVALUATED);
         }
-        if (BUSTER_TAPE_QUALIFIERS_DIFFER(value->type, place->type) || __builtin_expect(from == TAPE_CLASS_ARRAY, 0))
+        if (BUSTER_TAPE_POINTERS_DIFFER(value->type, place->type, from))
         {
             tape_cc_qualifier_check(cc, value, place->type);
         }
@@ -989,7 +989,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             {
                 tape_cc_conversion_check(cc, v, params[i], 0u, BUSTER_TAPE_GATE_EVALUATED);
             }
-            if (BUSTER_TAPE_QUALIFIERS_DIFFER(v->type, params[i]) && i < param_count)
+            if (BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from) && i < param_count)
             {
                 tape_cc_qualifier_check(cc, v, params[i]);
             }
@@ -1109,7 +1109,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
             tape_cc_conversion_check(cc, v, to_type, 0u, BUSTER_TAPE_GATE_EVALUATED);
         }
         // (Against the parameter's own type: a transparent union's takes any of its members' types.)
-        if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_QUALIFIERS_DIFFER(v->type, params[i]))
+        if (__builtin_expect(i < param_count, 1) && BUSTER_TAPE_POINTERS_DIFFER(v->type, params[i], from))
         {
             tape_cc_qualifier_check(cc, v, params[i]);
         }
