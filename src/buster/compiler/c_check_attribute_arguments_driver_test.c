@@ -1953,6 +1953,19 @@ static void check_test_driver_attribute_order(CheckTest* test, const char* clang
         { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1)))) {}\n", NULL },
         { "void h(int p, int (*p)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },
         { "__attribute__((alloc_size(2))) int f(int (*)(int, ...) __attribute__((format(printf, 1, 2))), int);\n", NULL },
+        // The post-handler checks run after the entire declaration's attribute list.
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), weakref(\"x\")));\n", NULL },
+        { "int f(int, ...) __attribute__((weakref(\"x\"), format(printf, 1, 2), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), weakref(\"x\"), format(bar, 1, 2)));\n", NULL },
+        { "__attribute__((weakref(\"x\"))) int f(int (*p)(int, ...) __attribute__((format(printf, 1, 2))), int n);\n", NULL },
+        { "int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2), no_builtin(\"memcpy\")));\n", NULL },
+        { "int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2), format(bar, 1, 2)));\n", "-Werror" },
+        { "int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(bar, 1, 2)));\n", NULL },
+        { "void g(void) { int f(int, ...) __attribute__((no_builtin(\"memcpy\"), format(printf, 1, 2), format(bar, 1, 2))); }\n", NULL },
+        { "[[gnu::weakref(\"x\")]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "[[clang::no_builtin(\"memcpy\")]] int f(int, ...) __attribute__((format(printf, 1, 2), format(bar, 1, 2)));\n", NULL },
+        { "int x(int n) { return n; }\nstatic int f(int) __attribute__((weakref(\"x\")));\nint main(void) { return f(0); }\n", NULL },
+        { "__attribute__((no_builtin(\"memcpy\"))) int f(void) { return 1; }\n", NULL },
     };
     static const CheckAttributeOrderUnit ranges[] = {
         { "void h(int (*)(int, ...) __attribute__((format(printf, 1, 2), alloc_size(1))));\n", NULL },

@@ -13688,6 +13688,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             reader->subject_function_list = function && !is_typedef ? function_list : BUSTER_CHECK_NONE;
             reader->subject_identifier_list = identifier_list;
             const uint32_t attribute_begin = check_input_attribute_begin(parser, declaration_group, count);
+            const uint32_t attribute_handler_end = attribute_completion != 0 ? attribute_completion : reader->attribute_completion;
             CheckAttributeOrder order = {
                 .begin = declaration_group,
                 .completion = attribute_completion,
@@ -13697,7 +13698,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                                                                     attribute_completion != 0 ? &order : NULL);
             reader->attribute_parameters = 0;
             reader->subject_function_list = BUSTER_CHECK_NONE;
-            valid = valid && check_input_attribute_definition(reader, attributes, subject);
+            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_handler_end);
             // diagnose_if's and enable_if's conditions (#1447, c_check_condition.c), in the function's parameter scope, after the
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
@@ -13993,13 +13994,7 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                     }
                     if (valid && attribute->kind == CHECK_ATTRIBUTE_WEAKREF && !attribute->ignored && check_input_linkage(reader->declaration_bits, name) != 1)
                     {
-                        const uint32_t reports = reader->output->report_count;
-                        check_input_report(reader, attribute->name_token, CHECK_INPUT_WEAKREF_LINKAGE);
-                        // clang's multiversioning check comes before the weakref's linkage error (#839).
-                        if (reader->output->report_count != reports && check_input_attribute_multiversion_present(attributes))
-                        {
-                            reader->output->reports[reports].sort = name + 1;
-                        }
+                        check_input_attribute_after_handlers(reader, attributes, attribute, CHECK_INPUT_WEAKREF_LINKAGE, name, attribute_handler_end);
                         valid = false;
                     }
                     if (attribute->kind == CHECK_ATTRIBUTE_WEAK && !attribute->ignored && check_input_linkage(reader->declaration_bits, name) != 2)

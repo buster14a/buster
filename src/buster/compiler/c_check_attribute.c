@@ -10175,6 +10175,28 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
     return check_input_attribute_subjects_ordered(reader, attributes, declaration, type, begin, name, NULL);
 }
 
+// These checks run after Clang processes the declaration's attribute lists. Locate them at the attribute and publish
+// them after the ordinary handlers at the same declarator boundary. The multiversioning checks keep their own order.
+static void check_input_attribute_after_handlers(CheckInputReader* reader, const CheckInputAttributes* attributes,
+                                                const CheckInputAttribute* attribute, CheckInputMessage message, uint32_t name, uint32_t completion)
+{
+    const uint32_t reports = reader->output->report_count;
+    check_input_report(reader, attribute->standard ? attribute->first : attribute->name_token, message);
+    if (reader->output->report_count != reports)
+    {
+        CheckInputReport* report = reader->output->reports + reports;
+        if (check_input_attribute_multiversion_present(attributes))
+        {
+            report->sort = name + 1;
+        }
+        else if (completion != 0)
+        {
+            report->completion = completion;
+            report->suborder = 2 * BUSTER_CHECK_DECLARATION_ATTRIBUTE_ORDER + (uint64_t)attribute->first + 1;
+        }
+    }
+}
+
 // One pass over a declaration's attributes, for those whose place on a definition matters. clang's no_builtin is
 // permitted on a function's definition alone: on another function's declaration it is an error at its name, and on
 // anything else clang warns that it only applies to functions and ignores it. Its arguments are kept as written, as an
@@ -10187,7 +10209,7 @@ static bool check_input_attribute_subjects(CheckInputReader* reader, CheckInputA
 // An ifunc anywhere but on a function is ignored (clang warns, which isn't modeled). A weakref on a typedef is an error;
 // in a block it is too, and dropped; and one without a target is the next error, at the list's first attribute, after
 // which clang drops it (ProcessDeclAttributeList). Whether the declaration's attributes are valid.
-static bool check_input_attribute_definition(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttributeSubject subject)
+static bool check_input_attribute_definition(CheckInputReader* reader, CheckInputAttributes* attributes, CheckInputAttributeSubject subject, uint32_t completion)
 {
     bool valid = true;
     bool defining = subject.function ? subject.function_definition : subject.variable_definition;
@@ -10229,13 +10251,7 @@ static bool check_input_attribute_definition(CheckInputReader* reader, CheckInpu
             valid = !subject.function || subject.function_definition;
             if (!valid)
             {
-                const uint32_t reports = reader->output->report_count;
-                check_input_report(reader, attribute->name_token, CHECK_INPUT_NO_BUILTIN_DEFINITION);
-                // clang reports the multiversioning conflict first; this declaration-only error follows it (#839).
-                if (reader->output->report_count != reports && check_input_attribute_multiversion_present(attributes))
-                {
-                    reader->output->reports[reports].sort = subject.name + 1;
-                }
+                check_input_attribute_after_handlers(reader, attributes, attribute, CHECK_INPUT_NO_BUILTIN_DEFINITION, subject.name, completion);
             }
         }
         else if (kind == CHECK_ATTRIBUTE_WEAKREF && (subject.is_typedef || !subject.file))
