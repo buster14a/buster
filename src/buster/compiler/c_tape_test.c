@@ -938,6 +938,18 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
+        // A static row's entry of one token that the row's run writes (#3743) is asked what the store asks of it.
+        .name = "another enum's enumerator as an enum member's entry in a static row, without -w (-Wimplicit-enum-enum-cast)",
+        .source = "enum A { A1, A2 };\nenum B { B1, B2 };\nstruct S { int x; enum A a; };\nstatic struct S s = { 1, B2 };\nlong run(long x)\n{\n    return x + s.a;\n}\n",
+        .reason = "-Wimplicit-enum-enum-cast",
+        .loud = true,
+    },
+    {
+        .name = "a constant one past its member's range as an entry of one token in a static row (-Wconstant-conversion)",
+        .source = "struct S { int x; unsigned char c; };\nstatic const struct S s = { 1, 256 };\nlong run(long x)\n{\n    return x + s.c;\n}\n",
+        .reason = "-Wconstant-conversion",
+    },
+    {
         .name = "a conditional of two named enums' enumerators, without -w",
         .source = "enum A { A1, A2 };\nenum B { B1, B2 };\nlong run(long x)\n{\n    int r = x ? A1 : B2;\n    return r;\n}\n",
         .reason = "two enums' values",

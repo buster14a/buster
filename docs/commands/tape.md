@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
 ./build/compiler test-tape --cross-check
 ```
 
-- **Programs.** 107 small programs, each a `long run(long)`, are compiled by
+- **Programs.** 108 small programs, each a `long run(long)`, are compiled by
   the path with no predefined macros and no search directories, loaded in the
   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
   `PC32` and `PLT32` relocations applied, the code's pages made executable)
@@ -277,7 +277,15 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   bytes the hash takes and the 80 the lexer compares itself; and six
   thousand enumerators of 26 bytes with the same first 16, pasted by
   macros, so that the table grows while they are made, sixty of them
-  looked up by the lexer after.
+  looked up by the lexer after. One is static rows whose entries are
+  written in runs
+  ([why](../tape-path.md#static-rows-entries-written-in-runs-3743)):
+  bit-fields of every unit size, signed and unsigned, a `_Bool`'s and an
+  enum's, at their ranges' ends, and integer members, with what stops a run
+  among the rows: an operation, a designator, a negative number, an array
+  and a record member with braces and without, a short row, a trailing
+  comma, and rows without braces; and a `_Bool` member given 2, which it
+  holds as 1.
 - **Search directories.** Five directories of real files, searched in
   turn ([what their lists are for](../tape-path.md#the-units-files-3743)).
   Two names that are nowhere have every directory listed or given up on,
@@ -339,7 +347,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions 
   direct path's log gets the line; with `--tape -MD` both get one, this
   path's naming the dependency rule, and the rule's file is written. Four
   faults in that order: three fail it, and the fourth does not build.
-- **Refusals.** 180 units the path must leave (a syntax error, an
+- **Refusals.** 196 units the path must leave (a syntax error, an
   undeclared name, an `#error`, an unterminated comment or conditional, a
   missing include, a `_Pragma` that pops a macro's definition, a `_Complex`
   type and others): it answers 1, names a reason, and no object exists
