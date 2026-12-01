@@ -392,7 +392,9 @@ static uint32_t check_input_statement_call(const CheckInputReader* reader, uint3
         const bool grouped = at + 1 < end && parser->tokens.kinds[at + 1] == PARSE_KIND_L_PAREN && parser->tree.parents[at + 1] > at + 1 &&
                              parser->tree.parents[at + 1] < end;
         const bool skipped = kind == PARSE_KIND_SIZEOF || kind == PARSE_KIND_TYPEOF || kind == PARSE_KIND_ATTRIBUTE;
-        const bool declarator = at > 0 && reader->declaration_kinds[at - 1] != 0;
+        // (Not an implicit declaration's name, which its call made: `undeclared();` stays a call, #1844.)
+        const bool implicit = at > 0 && reader->output->function_flags != NULL && (reader->output->function_flags[at - 1] & CHECK_INPUT_FUNCTION_IMPLICIT) != 0;
+        const bool declarator = at > 0 && reader->declaration_kinds[at - 1] != 0 && !implicit;
         const bool reached = unselected == NULL || unselected[at - base] == 0;
         const uint32_t close = parser->tree.parents[at];
         const bool recovered = reader->statement_ignored_calls != NULL &&
