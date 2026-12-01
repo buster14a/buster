@@ -34,6 +34,15 @@ static inline bool tape_cc_evaluated(const TapeCC* cc)
     return BUSTER_TAPE_EVALUATED(cc);
 }
 
+// Where the full pipeline's run-time diagnostics speak (#3820): where the operation is evaluated, and anywhere in an
+// unselected _Generic association, which clang's CFG doesn't hold, so that what it queued there is said even under a
+// constant condition that skips it (cc->detached: the associations being read). Not inside an operand that isn't
+// evaluated (sizeof's) or a constant expression, where nothing is queued.
+static inline bool tape_cc_diagnosed(const TapeCC* cc)
+{
+    return tape_cc_evaluated(cc) || ((cc->detached != 0) & (cc->unevaluated == 0) & (cc->constant == 0));
+}
+
 // What the last operation that made a value was (TapeCC.last, #3820): an assignment, ++ or --, a call of a function
 // that is neither const nor pure, or a cast to void has an effect; a call of a warn_unused_result function makes a
 // value that must be used, and one of a noreturn function ends what follows it. An operator that makes a value has
@@ -2065,7 +2074,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
         if (b->kind == TAPE_VALUE_IMM)
         {
             // A count the full pipeline questions: negative, or the left operand's width or more (#3820).
-            if (__builtin_expect((tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED) && b->imm < 0) || (uint64_t)b->imm >= (wide ? 64u : 32u), 0) && tape_cc_evaluated(cc))
+            if (__builtin_expect((tape_class_in(cb, BUSTER_TAPE_CLASSES_SIGNED) && b->imm < 0) || (uint64_t)b->imm >= (wide ? 64u : 32u), 0) && tape_cc_diagnosed(cc))
             {
                 tape_cc_bail(cc, "a shift by a constant count the full pipeline questions");
             }
@@ -2141,7 +2150,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
     {
         // Division and remainder: the dividend in rax (and rdx), the result in rax or rdx.
         const bool remainder = token == TAPE_PERCENT;
-        if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_evaluated(cc))
+        if (__builtin_expect(b->kind == TAPE_VALUE_IMM && b->imm == 0, 0) && tape_cc_diagnosed(cc))
         {
             // -Wdivision-by-zero's (#3820).
             tape_cc_bail(cc, "a division or a remainder by a constant zero");
@@ -2863,7 +2872,7 @@ static void tape_cc_binary(TapeCC* cc, uint32_t token, TapeValue* a, TapeValue* 
             const TapeConst y = { .value = b->imm, .is_unsigned = (uint8_t)!tape_class_in(pb, BUSTER_TAPE_CLASSES_SIGNED), .is_wide = (uint8_t)tape_class_in(pb, BUSTER_TAPE_CLASSES_WIDE) };
             const uint32_t questioned = BUSTER_TAPE_QUESTIONABLE(token) ? tape_const_questioned(token, x, y) : BUSTER_TAPE_QUESTION_NONE;
             if (__builtin_expect(questioned != BUSTER_TAPE_QUESTION_NONE, 0) &&
-                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_evaluated(cc))))
+                (questioned == BUSTER_TAPE_QUESTION_ALWAYS || (questioned == BUSTER_TAPE_QUESTION_EVALUATED ? cc->dead == cc->constant : tape_cc_diagnosed(cc))))
             {
                 tape_cc_bail(cc, "a constant operation the full pipeline questions (a shift, a division by zero, an overflow)");
             }

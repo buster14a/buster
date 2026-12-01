@@ -364,7 +364,12 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
     }
     else
     {
-        // The general way: the object's value in a register of its own, the operator, the store.
+        // The general way: the object's value in a register of its own, the operator, the store. A pointer takes only
+        // an integer, added or subtracted: `p -= q` is clang's error (#3820).
+        if (__builtin_expect(pc == TAPE_CLASS_PTR, 0) && !(tape_class_in(vc, BUSTER_TAPE_CLASSES_INTEGER) && (token == TAPE_PLUS || token == TAPE_MINUS)))
+        {
+            tape_cc_bail(cc, "a compound assignment to a pointer of an operand it doesn't take");
+        }
         TapeValue* const current = cc->vtop;
         TapeValue* const operand = cc->vtop + 1;
         *operand = *value;
@@ -3965,6 +3970,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             tape_cc_discard(cc, cc->vtop);
             cc->vtop -= 1;
             tape_cc_dead_leave(cc);
+            cc->detached -= 1;
             op->flags = 0;
         }
         else if (cc->vtop->kind == TAPE_VALUE_FLAGS)
@@ -3988,6 +3994,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool 
             {
                 op->flags = BUSTER_TAPE_OP_GENERIC_DEAD;
                 tape_cc_dead_enter(cc);
+                cc->detached += 1;
             }
             state = TAPE_EXPR_OPERAND;
         }

@@ -221,6 +221,11 @@ static uint32_t tape_cc_pointer_to(TapeCC* cc, uint32_t type)
     return result;
 }
 
+static inline bool tape_cc_type_complete(const TapeCC* cc, uint32_t type)
+{
+    return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 || (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) != 0;
+}
+
 static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, bool flexible)
 {
     const uint64_t element_size = tape_cc_size(cc, element);
@@ -230,9 +235,10 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     {
         tape_cc_bail(cc, "an array too large for the path");
     }
-    else if (element_class == TAPE_CLASS_FUNCTION || element_class == TAPE_CLASS_VOID || element_class == TAPE_CLASS_BITFIELD)
+    else if (element_class == TAPE_CLASS_FUNCTION || element_class == TAPE_CLASS_VOID || element_class == TAPE_CLASS_BITFIELD || !tape_cc_type_complete(cc, element))
     {
-        tape_cc_bail(cc, "an array of a type that has no objects");
+        // (An incomplete element, an array without its size among them, is clang's error, #3820.)
+        tape_cc_bail(cc, "an array of a type that has no objects, or of an incomplete one");
     }
     else
     {
@@ -243,10 +249,6 @@ static uint32_t tape_cc_array_of(TapeCC* cc, uint32_t element, uint64_t count, b
     return type;
 }
 
-static inline bool tape_cc_type_complete(const TapeCC* cc, uint32_t type)
-{
-    return (type & BUSTER_TAPE_TYPE_DEPTH) != 0 || (cc->types[type >> BUSTER_TAPE_TYPE_SHIFT].flags & BUSTER_TAPE_TYPE_COMPLETE) != 0;
-}
 
 // The type `*p` has for a pointer type; an array's element for an array.
 static inline uint32_t tape_cc_pointee(const TapeCC* cc, uint32_t type)
@@ -753,6 +755,11 @@ static __attribute__((noinline, cold)) void tape_cc_attribute_nonnull(TapeCC* cc
         {
             cc->pos += 1;
             const int64_t index = tape_cc_const_int_value(cc);
+            // (An index past the function's parameters is clang's error: tape_cc_call_record sees those up to 32.)
+            if (index < 1 || index > 32)
+            {
+                tape_cc_bail(cc, "a nonnull attribute's index out of bounds");
+            }
             attributes->nonnull |= index >= 1 && index <= 32 ? UINT32_C(1) << (index - 1) : 0u;
         } while (cc->bail == NULL && tape_cc_peek(cc, 0) == TAPE_COMMA);
         tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a nonnull attribute");
@@ -1167,10 +1174,13 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
     else
     {
         const bool is_unsigned = (bits & BUSTER_TAPE_SPEC_UNSIGNED) != 0;
+        const bool is_signed_or_unsigned = (bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0;
+        bool signless = false;
         switch (bits & ~(BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED))
         {
-            case BUSTER_TAPE_SPEC_VOID: type = BUSTER_TAPE_T_VOID; break;
-            case BUSTER_TAPE_SPEC_BOOL: type = BUSTER_TAPE_T_BOOL; break;
+            // (A signedness on a type that has none is clang's error, #3820.)
+            case BUSTER_TAPE_SPEC_VOID: type = BUSTER_TAPE_T_VOID; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_BOOL: type = BUSTER_TAPE_T_BOOL; signless = is_signed_or_unsigned; break;
             case BUSTER_TAPE_SPEC_CHAR:
                 type = is_unsigned ? BUSTER_TAPE_TYPE(TAPE_BASIC_UCHAR) : ((bits & BUSTER_TAPE_SPEC_SIGNED) != 0 ? BUSTER_TAPE_TYPE(TAPE_BASIC_SCHAR) : BUSTER_TAPE_T_CHAR);
                 break;
@@ -1191,10 +1201,14 @@ static uint32_t tape_cc_spec_type(TapeCC* cc, const TapeSpec* spec)
                 type = is_unsigned ? BUSTER_TAPE_T_ULLONG : BUSTER_TAPE_T_LLONG;
                 break;
             case BUSTER_TAPE_SPEC_INT128: type = is_unsigned ? BUSTER_TAPE_T_UINT128 : BUSTER_TAPE_T_INT128; break;
-            case BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_FLOAT; break;
-            case BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_DOUBLE; break;
-            case BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_LDOUBLE; break;
+            case BUSTER_TAPE_SPEC_FLOAT: type = BUSTER_TAPE_T_FLOAT; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_DOUBLE; signless = is_signed_or_unsigned; break;
+            case BUSTER_TAPE_SPEC_LONG | BUSTER_TAPE_SPEC_DOUBLE: type = BUSTER_TAPE_T_LDOUBLE; signless = is_signed_or_unsigned; break;
             default: tape_cc_bail(cc, "type specifiers that don't combine"); break;
+        }
+        if (__builtin_expect(signless, 0))
+        {
+            tape_cc_bail(cc, "a signedness on a type that has none");
         }
     }
     if (__builtin_expect((spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0, 0))
@@ -1238,7 +1252,7 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_SIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_SIGNED; cc->pos += 1; break;
         case TAPE_KW_UNSIGNED: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & (BUSTER_TAPE_SPEC_SIGNED | BUSTER_TAPE_SPEC_UNSIGNED)) != 0); spec->bits |= BUSTER_TAPE_SPEC_UNSIGNED; cc->pos += 1; break;
         case TAPE_KW_BOOL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_BOOL) != 0); spec->bits |= BUSTER_TAPE_SPEC_BOOL; cc->pos += 1; break;
-        case TAPE_KW_INT128: spec->bits |= BUSTER_TAPE_SPEC_INT128; cc->pos += 1; break;
+        case TAPE_KW_INT128: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->bits & BUSTER_TAPE_SPEC_INT128) != 0); spec->bits |= BUSTER_TAPE_SPEC_INT128; cc->pos += 1; break;
         case TAPE_KW_COMPLEX:
         case TAPE_KW_FLOAT128:
         case TAPE_KW_ATOMIC:
@@ -1255,8 +1269,8 @@ static inline TapeSpecStep tape_cc_spec_token(TapeCC* cc, TapeSpec* spec)
         case TAPE_KW_RESTRICT: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_RESTRICT) != 0); spec->flags |= BUSTER_TAPE_SPEC_RESTRICT; cc->pos += 1; break;
         case TAPE_KW_EXTENSION: cc->pos += 1; break;
         case TAPE_KW_INLINE: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_INLINE) != 0); spec->flags |= BUSTER_TAPE_SPEC_INLINE; cc->pos += 1; break;
-        case TAPE_KW_NORETURN: spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN; cc->pos += 1; break;
-        case TAPE_KW_THREAD_LOCAL: spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
+        case TAPE_KW_NORETURN: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->attributes.flags & BUSTER_TAPE_ATTR_NORETURN) != 0); spec->attributes.flags |= BUSTER_TAPE_ATTR_NORETURN; cc->pos += 1; break;
+        case TAPE_KW_THREAD_LOCAL: BUSTER_TAPE_SPEC_REPEAT(spec, (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0); spec->flags |= BUSTER_TAPE_SPEC_THREAD; cc->pos += 1; break;
         case TAPE_KW_TYPEDEF: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_TYPEDEF; cc->pos += 1; break;
         case TAPE_KW_EXTERN: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_EXTERN; cc->pos += 1; break;
         case TAPE_KW_STATIC: BUSTER_TAPE_SPEC_REPEAT(spec, spec->storage != 0); spec->storage = TAPE_STORAGE_STATIC; cc->pos += 1; break;
@@ -2562,9 +2576,11 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
             else if (kind == TAPE_ELLIPSIS)
             {
                 // (Without a named parameter before it, C23's `f(...)`: the full pipeline refuses it, #3820.)
-                if (staged == f->param_base)
+                // (Nor without a comma before it, `f(int ...)`: clang's error. A window that starts at it doesn't
+                // say.)
+                if (staged == f->param_base || (cc->pos != 0 && cc->kinds[cc->pos - 1u] != TAPE_COMMA))
                 {
-                    tape_cc_bail(cc, "a variadic parameter list without a named parameter");
+                    tape_cc_bail(cc, "a variadic parameter list without a named parameter, or without a comma before its ...");
                 }
                 cc->pos += 1;
                 f->variadic = 1;
@@ -2593,13 +2609,21 @@ static void tape_cc_declarator(TapeCC* cc, uint32_t base, TapeDeclarator* out)
                     uint32_t dtype = dw->declarator_dtype;
                     const uint32_t declared = staged_types[staged];
 #endif
-                    if (cls == TAPE_CLASS_ARRAY)
+                    // (A void parameter beside others, or named, is clang's error: `(void)` alone was read before, #3820.)
+                    if (__builtin_expect((BUSTER_TAPE_CLASS_BIT(cls) & (BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_ARRAY) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_FUNCTION) | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_VOID))) != 0, 0))
                     {
-                        staged_types[staged] = tape_cc_pointer_to(cc, cc->types[staged_types[staged] >> BUSTER_TAPE_TYPE_SHIFT].inner);
-                    }
-                    else if (cls == TAPE_CLASS_FUNCTION)
-                    {
-                        staged_types[staged] = tape_cc_pointer_to(cc, staged_types[staged]);
+                        if (cls == TAPE_CLASS_ARRAY)
+                        {
+                            staged_types[staged] = tape_cc_pointer_to(cc, cc->types[staged_types[staged] >> BUSTER_TAPE_TYPE_SHIFT].inner);
+                        }
+                        else if (cls == TAPE_CLASS_FUNCTION)
+                        {
+                            staged_types[staged] = tape_cc_pointer_to(cc, staged_types[staged]);
+                        }
+                        else
+                        {
+                            tape_cc_bail(cc, "a void parameter that isn't the list's only one");
+                        }
                     }
 #if BUSTER_TAPE_DWARF
                     dtype = staged_types[staged] != declared ? tape_dwarf_adjusted(cc, dtype, staged_types[staged]) : dtype;

@@ -529,7 +529,18 @@ is one test where the code is hot, without a branch inside, and a cold function 
   (`f.n`, in either order: the asm labels with a '.' and the statics are kept, and the full pipeline refuses the
   pair); a tag new in a parameter list (`-Wvisibility`: the declarators count the lists they have open).
 - **`#if`'s conversions**: a negative signed operand the usual conversions make unsigned where it is evaluated
-  (the front's `front_reduce`; a shift's operands and the logical operators' aren't converted).
+  (the front's `front_reduce`, behind the rare unsigned operand; a shift's operands and the logical operators'
+  aren't converted).
+- **Unselected `_Generic` associations** (`cc->detached`): the run-time diagnostics (a shift's count, a division by
+  zero) speak there even under a constant condition that skips them, as clang's queue does for code its CFG doesn't
+  hold (`tape_cc_diagnosed`), but not in sizeof's operand or a constant expression.
+- **Specifiers and declarators**: `_Noreturn`, `__int128` or `_Thread_local` twice, a signedness on `void`, `_Bool`
+  or a floating type; an object-like macro's body right after its name (`-Wc99-extensions`, the front's #define);
+  a `#pragma pack(push)` open at the unit's end (`-Wpragma-pack`); a `void` parameter beside others; `...` without a
+  comma before it; an array of an incomplete element (an array without its size among them); a `nonnull` index past
+  a non-variadic function's parameters.
+- **Statements and operators**: a switch on a value known to be 0 or 1 (`-Wswitch-bool`: the condition's truth shape
+  or a `_Bool`), and a pointer's compound assignment of anything but an integer added or subtracted (`p -= q`).
 
 Wider than the full pipeline, on purpose: a same-width constant in hex (`signed char c = 0xff`), a floating constant
 that is no literal, a conditional's arm at a width's edge, a comma's floating value, a literal conversion in sizeof,

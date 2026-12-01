@@ -52,6 +52,47 @@
           "}\n",
     },
     {
+        .name = "unselected _Generic arms in constants and sizeof, packs that close, variadic pointers, a switch on an integer",
+        .argument = 5,
+        .expected = INT64_C(42),
+        .source =
+          "_Static_assert(_Generic(1, int: 1, default: 1 / 0), \"chosen\");\n"
+          "#pragma pack(push, 1)\n"
+          "struct Packed\n"
+          "{\n"
+          "    char c;\n"
+          "    int i;\n"
+          "};\n"
+          "#pragma pack(pop)\n"
+          "static long count(const char* format, ...)\n"
+          "{\n"
+          "    return format[0] != 0;\n"
+          "}\n"
+          "static long pick(long (*f)(const char*, ...), long (*g)(void))\n"
+          "{\n"
+          "    return f(\"x\") + (g == 0);\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    long a[3] = { x, x + 1, x + 2 };\n"
+          "    long* p = a + 2;\n"
+          "    p -= 1;\n"
+          "    signed char s = (signed char)x;\n"
+          "    long double l = (long double)x;\n"
+          "    long r = _Generic(x, long: 1, default: (long)sizeof(x << 70)) + (long)sizeof(_Generic(x, long: x, default: x >> 70));\n"
+          "    switch (x & 3)\n"
+          "    {\n"
+          "        case 1:\n"
+          "            r += 10;\n"
+          "            break;\n"
+          "        default:\n"
+          "            r += 20;\n"
+          "            break;\n"
+          "    }\n"
+          "    return r + *p + s + (long)l + pick(count, 0) + (long)sizeof(struct Packed);\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

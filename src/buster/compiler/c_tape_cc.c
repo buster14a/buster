@@ -927,6 +927,15 @@ static void tape_cc_initializer(TapeCC* cc, TapeInitTarget* target, uint32_t typ
 // sees), and its nonnull parameters, every declaration's. Past the table's room the unit leaves.
 static __attribute__((noinline, cold)) void tape_cc_call_record(TapeCC* cc, uint32_t sym, uint32_t mark, uint32_t nonnull)
 {
+    // A nonnull index past the parameters of a function that isn't variadic is clang's error ("out of bounds").
+    const uint32_t type = cc->compiled->syms[sym].type;
+    const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+    const bool fixed = (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && function->kind == TAPE_TYPE_FUNCTION && (function->flags & (BUSTER_TAPE_TYPE_VARIADIC | BUSTER_TAPE_TYPE_OLD_STYLE)) == 0;
+    const uint32_t params = fixed ? function->count : 32u;
+    if (nonnull != UINT32_MAX && params < 32u && (nonnull >> params) != 0)
+    {
+        tape_cc_bail(cc, "a nonnull attribute's index past the function's parameters");
+    }
     uint32_t at = (sym * 2654435761u) >> 22;
     _Static_assert(BUSTER_TAPE_CALL_TABLE == 1024u, "the hash's ten bits index the table");
     while (cc->format_syms[at] != sym && cc->format_syms[at] != 0 && cc->format_count < BUSTER_TAPE_CALL_TABLE - 1u)
@@ -3687,6 +3696,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
                 tape_cc_expr(cc, 0);
                 TapeValue* const v = cc->vtop;
                 const uint32_t cls = tape_cc_decay(cc, v);
+                // A value known to be 0 or 1 (a _Bool, a comparison's, a logical operator's): clang's
+                // -Wswitch-bool (#3820).
+                if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_TRUTH) != 0 || cls == TAPE_CLASS_BOOL, 0))
+                {
+                    tape_cc_bail(cc, "a switch on a truth (-Wswitch-bool)");
+                }
                 TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_SWITCH);
 #if BUSTER_TAPE_DWARF
                 control->place = place;

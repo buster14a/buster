@@ -623,6 +623,7 @@ struct TapeCC
     uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
     uint32_t dotted_label_count;
     uint32_t param_lists;      // the parameter lists the declarators have open: a tag new there is -Wvisibility's (#3820)
+    uint32_t detached;         // the unselected _Generic associations being read: run-time diagnostics speak there (#3820)
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)

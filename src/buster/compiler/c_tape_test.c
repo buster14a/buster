@@ -490,6 +490,66 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wvisibility",
     },
     {
+        .name = "a shift by a constant count in an unselected _Generic association, under a constant condition",
+        .source = "long run(long x)\n{\n    if (0)\n    {\n        return _Generic(x, long: x, default: x << 70);\n    }\n    return x;\n}\n",
+        .reason = "a shift by a constant count",
+    },
+    {
+        .name = "a signedness on a floating type",
+        .source = "long run(long x)\n{\n    unsigned double d = 1;\n    return x + (long)d;\n}\n",
+        .reason = "signedness",
+    },
+    {
+        .name = "__int128 twice",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(__int128 __int128);\n}\n",
+        .reason = "repeated",
+    },
+    {
+        .name = "_Noreturn twice (-Wduplicate-decl-specifier)",
+        .source = "_Noreturn void _Noreturn stop(void)\n{\n    for (;;)\n    {\n    }\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "repeated",
+    },
+    {
+        .name = "an object-like macro's body right after its name (-Wc99-extensions)",
+        .source = "#define ONE+1\nlong run(long x)\n{\n    return x ONE;\n}\n",
+        .reason = "white space",
+    },
+    {
+        .name = "a #pragma pack(push) left open (-Wpragma-pack)",
+        .source = "#pragma pack(push)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "pack",
+    },
+    {
+        .name = "a switch on a comparison (-Wswitch-bool)",
+        .source = "long run(long x)\n{\n    switch (x > 2)\n    {\n        case 0:\n            return 1;\n        default:\n            return 2;\n    }\n}\n",
+        .reason = "-Wswitch-bool",
+    },
+    {
+        .name = "a nonnull index past the parameters",
+        .source = "long first(long* p) __attribute__((nonnull(2)));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "nonnull",
+    },
+    {
+        .name = "a pointer minus-assigned a pointer",
+        .source = "long run(long x)\n{\n    long a[2] = { x, x };\n    long* p = a + 1;\n    long* q = a;\n    p -= q;\n    return *p;\n}\n",
+        .reason = "compound assignment to a pointer",
+    },
+    {
+        .name = "a parameter list's ... without a comma before it",
+        .source = "long run(long x)\n{\n    long (*f)(const char* ...) = 0;\n    return x + (f != 0);\n}\n",
+        .reason = "comma before its ...",
+    },
+    {
+        .name = "a void parameter beside another",
+        .source = "long run(long x)\n{\n    long (*f)(void, int) = 0;\n    return x + (f != 0);\n}\n",
+        .reason = "void parameter",
+    },
+    {
+        .name = "an array of arrays without their size",
+        .source = "long run(long x)\n{\n    extern long table[2][];\n    return x;\n}\n",
+        .reason = "incomplete",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

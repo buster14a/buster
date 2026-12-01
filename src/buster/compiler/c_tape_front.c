@@ -2906,6 +2906,12 @@ static void front_define(TapeFront* F)
         ok = ok && i < n && toks[i].kind == TAPE_RPAREN;
         i += 1;
     }
+    else if (ok && n > 1 && (toks[1].flags & BUSTER_FRONT_TOK_SPACE) == 0)
+    {
+        // An object-like macro's body that starts right after its name: C99 wants white space there, and clang says
+        // so (-Wc99-extensions, #3820).
+        front_bail(F, "an object-like macro's name without white space after it");
+    }
     if (!ok)
     {
         front_bail(F, "a #define the front doesn't take");
@@ -4481,8 +4487,11 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
             }
             // A negative signed operand that the usual conversions make unsigned where it is evaluated: clang warns
             // (#3820). A shift's operands and the logical operators' aren't converted.
-            const bool converted = op != TAPE_SHL && op != TAPE_SHR && op != TAPE_AMPAMP && op != TAPE_PIPEPIPE;
-            ok = ok && !(converted && u && !dead && ((!a.is_unsigned && sa < 0) || (!b.is_unsigned && sb < 0)));
+            if (__builtin_expect(u, 0))
+            {
+                const bool converted = op != TAPE_SHL && op != TAPE_SHR && op != TAPE_AMPAMP && op != TAPE_PIPEPIPE;
+                ok = ok && !(converted && !dead && ((!a.is_unsigned && sa < 0) || (!b.is_unsigned && sb < 0)));
+            }
             values[n - 2u] = r;
             n -= 1;
         }
@@ -6417,6 +6426,11 @@ static void front_file_end(TapeFront* F)
     if (F->conditional_count != file->conditional_base)
     {
         front_bail(F, "a conditional without its #endif");
+    }
+    else if (F->file_depth == 1u && F->pack_depth != 0)
+    {
+        // clang says a #pragma pack(push) left open at the unit's end (-Wpragma-pack, #3820).
+        front_bail(F, "a #pragma pack(push) without its pop at the unit's end");
     }
     else
     {
