@@ -1100,6 +1100,7 @@ static const CheckAttestedField check_attested_reader_fields[] =
     { "constant_present", CHECK_ATTESTED_FIELD_OWN },
     { "cached_constant_count", CHECK_ATTESTED_FIELD_OWN },
     { "cached_constant_capacity", CHECK_ATTESTED_FIELD_CONSEQUENCE },
+    { "enum_ranges", CHECK_ATTESTED_FIELD_AMBIENT },
     { "offsetof_record", CHECK_ATTESTED_FIELD_TRANSIENT },
     { "builtin_names", CHECK_ATTESTED_FIELD_NAME },
     { "intrinsic_names", CHECK_ATTESTED_FIELD_NAME },
