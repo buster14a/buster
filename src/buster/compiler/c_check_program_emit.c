@@ -1829,8 +1829,14 @@ static __attribute__((noinline, cold)) void check_program_emit_patchable(CheckEm
 
 // Resolve optional optimized locations after branch sizing, then group by stable source local in one count/place/fill
 // pass. The input remains record-relative; only these retained bytes acquire patchable-entry adjustments. All arrays
-// are lane-owned and disjoint, and their counts/pointers remain unchanged across these bounded scans.
-static CheckProgramStatus check_program_emit_locations(CheckEmitBody* body, const EmittedCode* code, uint32_t locals, const uint32_t* offsets, Arena* scratch)
+// are lane-owned and disjoint, and their counts/pointers remain unchanged across these bounded scans. Only the ranges the
+// debug stage reads are kept (#3880): of the body's `own` locals, those a declaration or a parameter names (`bindings`,
+// the lowering's, whose token the debug stage maps to its local); an expanded callee's, past them, it reads through its
+// instance. The lowering's temporaries, whose binding has no token, it never reads: in RAD's raddbg_main.c they had
+// 12.4 million of Tier 1's 13.0 million ranges, each kept twice in 32 bytes until the debug stage. Without `bindings`,
+// every range is kept.
+static CheckProgramStatus check_program_emit_locations(CheckEmitBody* body, const EmittedCode* code, uint32_t locals, const uint32_t* offsets,
+                                                       const CheckDebugBinding* bindings, uint32_t own, Arena* scratch)
 {
     const EmittedLocalRange* ranges = code->local_ranges;
     const uint32_t count = code->local_range_count;
@@ -1849,7 +1855,8 @@ static CheckProgramStatus check_program_emit_locations(CheckEmitBody* body, cons
                 const EmittedLocalRange range = ranges[r];
                 const bool valid = range.local < locals && range.begin < range.end && range.end <= code->count && range.value_bytes <= 8;
                 status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_BACKEND;
-                if (valid && offsets[range.begin] < offsets[range.end])
+                const bool read = bindings == NULL || range.local >= own || bindings[range.local].token != BUSTER_CHECK_NONE;
+                if (valid && read && offsets[range.begin] < offsets[range.end])
                 {
                     first[range.local + 1] += 1;
                 }
@@ -1864,7 +1871,8 @@ static CheckProgramStatus check_program_emit_locations(CheckEmitBody* body, cons
                 const EmittedLocalRange range = ranges[r];
                 const uint32_t begin = offsets[range.begin];
                 const uint32_t end = offsets[range.end];
-                if (begin < end)
+                const bool read = bindings == NULL || range.local >= own || bindings[range.local].token != BUSTER_CHECK_NONE;
+                if (read && begin < end)
                 {
                     const uint32_t index = next[range.local];
                     const bool ordered = index == first[range.local] || locations[index - 1].end <= begin;
@@ -2348,7 +2356,8 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
                 }
                 if (valid)
                 {
-                    const CheckProgramStatus locations = check_program_emit_locations(body, code, locals, offsets, scratch);
+                    const CheckProgramStatus locations = check_program_emit_locations(body, code, locals, offsets, run->lowered->debug_bindings[b],
+                                                                                      function->local_count, scratch);
                     valid = locations == CHECK_PROGRAM_OK;
                     failure = valid ? failure : locations;
                 }

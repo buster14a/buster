@@ -44,7 +44,7 @@ static void check_debug_tier1_values_locations(CheckDebugTestTally* tally)
             case 10: code.local_ranges = NULL; code.local_range_count = 0; break;
             case 11: ranges[0].value_bytes = 9; break;
         }
-        const CheckProgramStatus status = check_program_emit_locations(&body, &code, 4, offsets, &scratch);
+        const CheckProgramStatus status = check_program_emit_locations(&body, &code, 4, offsets, NULL, 0, &scratch);
         const CheckProgramStatus expected = change == 0 || change == 10 ? CHECK_PROGRAM_OK : change >= 7 && change <= 9 ? CHECK_PROGRAM_RESOURCE : CHECK_PROGRAM_BACKEND;
         check_debug_test_expect(tally, status == expected && (change == 0 || body.debug_location_count == 0),
                                 "optimized locations reject invalid local IDs, bounds, overlaps, ordering and missing storage without publication", NULL);
