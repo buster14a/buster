@@ -1368,7 +1368,57 @@ static uint32_t check_input_attribute_pointer_group(const Parser* parser, uint32
 }
 
 #define BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS 64u
-static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader, uint32_t open, uint32_t end, uint32_t type_end, bool report);
+static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader, uint32_t open, uint32_t end, uint32_t type_end, uint64_t* unknown);
+static void check_input_attribute_nested_unknown(CheckInputReader* reader, uint32_t item, uint32_t completion);
+
+// Prove the end of a cast's simple operand. A call or postfix expression may still fail after its initial name.
+// The attribute expression's token limit bounds the scan, including any grouping parentheses.
+static uint32_t check_input_attribute_cast_atom(const Parser* parser, uint32_t first, uint32_t end)
+{
+    const uint8_t* kinds = parser->tokens.kinds;
+    uint32_t token = first;
+    uint32_t limit = end;
+    while (token < limit && kinds[token] == PARSE_KIND_L_PAREN)
+    {
+        const uint32_t close = parser->tree.parents[token];
+        limit = close > token && close < limit && (token == first || close + 1 == limit) ? close : token;
+        token += 1;
+    }
+    const uint8_t kind = token < limit ? kinds[token] : PARSE_KIND_END;
+    const bool atom = kind == PARSE_KIND_IDENTIFIER || kind == PARSE_KIND_NUMBER || kind == PARSE_KIND_CHARACTER || kind == PARSE_KIND_STRING;
+    const uint32_t after = first < token ? parser->tree.parents[first] + 1 : token + 1;
+    const uint8_t following = after < end ? kinds[after] : PARSE_KIND_END;
+    const bool postfix = following == PARSE_KIND_L_PAREN || following == PARSE_KIND_L_SQUARE || following == PARSE_KIND_PERIOD ||
+                         following == PARSE_KIND_ARROW || following == PARSE_KIND_PLUSPLUS || following == PARSE_KIND_MINUSMINUS;
+    return atom && !postfix && (first == token || token + 1 == limit) ? token : BUSTER_CHECK_NONE;
+}
+
+// A cast with a simple operand only forms its type after resolving the operand. A type query forms it at its close.
+// Hold each unknown warning until that point, with the type's opening token to check for earlier errors.
+static void check_input_attribute_nested_completion(const Parser* parser, uint32_t first, uint32_t end, uint32_t type_open, uint32_t list,
+                                                    uint64_t items, uint64_t* pending, uint8_t* begins, uint8_t* finishes)
+{
+    if (items != 0 && type_open >= first && type_open < list)
+    {
+        const uint32_t type_end = parser->tree.parents[type_open];
+        const bool query = type_open > first && (parser->tokens.kinds[type_open - 1] == PARSE_KIND_SIZEOF ||
+                                                parser->tokens.kinds[type_open - 1] == PARSE_KIND_TYPEOF);
+        const bool closed = type_end > list && type_end < end;
+        const uint32_t atom = !query && closed ? check_input_attribute_cast_atom(parser, type_end + 1, end) : BUSTER_CHECK_NONE;
+        if (closed && (query || atom < end))
+        {
+            const uint8_t finish = (uint8_t)(query ? type_end - first : BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS + atom - first);
+            while (items != 0)
+            {
+                const uint32_t item = list - first + (uint32_t)__builtin_ctzll(items);
+                begins[item] = (uint8_t)(type_open - first);
+                finishes[item] = finish;
+                *pending |= UINT64_C(1) << item;
+                items = _blsr_u64(items);
+            }
+        }
+    }
+}
 
 // Report the names that name nothing in an attribute's argument from `first` to `end` that clang's parser reads as an
 // expression and the checker no other way (#1447): an identifier argument that starts with no identifier (mode's, format's
@@ -1394,6 +1444,10 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                                (attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER || attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_LIST ||
                                 attribute->schema == CHECK_ATTRIBUTE_IDENTIFIER_INTEGERS);
     bool reported = false;
+    uint64_t pending = 0;
+    uint64_t rejected = 0;
+    uint8_t warning_begins[BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS];
+    uint8_t warning_finishes[BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS];
     // By depth past the argument's: the last `(` the reading passed at it, the opener of a `)` it then reaches there.
     const uint64_t mark = reader->scratch->length;
     const uint32_t base = first < end ? parser->tree.depths[first] : 0;
@@ -1404,7 +1458,8 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
     {
         openings[at] = BUSTER_CHECK_NONE;
     }
-    for (uint32_t token = first; !unsure && !reader->output->resource && token < end; token += 1)
+    uint32_t token = first;
+    for (; !unsure && !reader->output->resource && token < end; token += 1)
     {
         const uint8_t kind = parser->tokens.kinds[token];
         const uint8_t previous = token > first ? parser->tokens.kinds[token - 1] : PARSE_KIND_END;
@@ -1474,12 +1529,14 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                                 builtin_intrinsic_lookup((const char*)spelled.pointer, (uint32_t)spelled.length) != NULL;
         const bool builtin = (spelled.length > 10 && memcmp(spelled.pointer, "__builtin_", 10) == 0) || catalogued;
         const bool standard = kind == PARSE_KIND_L_SQUARE && next == PARSE_KIND_L_SQUARE;
-        const uint32_t type_open = standard && attribute->standard && placed && depth > base ? openings[depth - base - 1] : BUSTER_CHECK_NONE;
-        const uint32_t type_end = type_open != BUSTER_CHECK_NONE && type_open < token ? parser->tree.parents[type_open] : BUSTER_CHECK_NONE;
+        const uint32_t type_open = standard && placed && depth > base ? openings[depth - base - 1] : BUSTER_CHECK_NONE;
+        const uint32_t type_end = attribute->standard && type_open < token ? parser->tree.parents[type_open] : BUSTER_CHECK_NONE;
+        uint64_t unknown = 0;
         const uint32_t list = standard && end - first <= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS ?
-                              check_input_attribute_nested_type_list(reader, token, end, type_end, true) : BUSTER_CHECK_NONE;
+                              check_input_attribute_nested_type_list(reader, token, end, type_end, &unknown) : BUSTER_CHECK_NONE;
         if (list != BUSTER_CHECK_NONE)
         {
+            check_input_attribute_nested_completion(parser, first, end, type_open, token, unknown, &pending, warning_begins, warning_finishes);
             token = list;
             continue;
         }
@@ -1520,9 +1577,31 @@ static bool check_input_attribute_undeclared(CheckInputReader* reader, CheckInpu
                     reader->output->reports[before].detail = detail;
                     reader->output->reports[before].subject = subject;
                     reported = true;
+                    if (token - first < BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS)
+                    {
+                        rejected |= UINT64_C(1) << (token - first);
+                    }
                 }
             }
         }
+    }
+    const uint32_t completed = token - (unsure && token > first);
+    while (pending != 0 && !reader->output->resource)
+    {
+        const uint32_t item = (uint32_t)__builtin_ctzll(pending);
+        const bool cast = warning_finishes[item] >= BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS;
+        const uint32_t finish = warning_finishes[item] % BUSTER_CHECK_ATTRIBUTE_EXPRESSION_TOKENS;
+        const uint32_t at = first + finish;
+        const uint64_t errors = _bzhi_u64(rejected, finish + 1) >> warning_begins[item];
+        const uint32_t name = cast && parser->tokens.kinds[at] == PARSE_KIND_IDENTIFIER ? parser->tokens.names[at] : 0;
+        const uint32_t handle = name != 0 ? c_bindings_lookup(&reader->bindings, C_BINDING_ORDINARY, name) : 0;
+        const bool value = name == 0 || (handle != 0 && reader->bindings.kind[handle - 1] != C_BINDING_TYPEDEF) ||
+                           (handle == 0 && reader->output->declarations != NULL && reader->output->declarations[at] < parser->tokens.count);
+        if (at < completed && errors == 0 && value)
+        {
+            check_input_attribute_nested_unknown(reader, first + item, at + 1);
+        }
+        pending = _blsr_u64(pending);
     }
     arena_pop_to(reader->scratch, mark);
     attributes->arguments_abandoned |= unsure;
@@ -1587,7 +1666,7 @@ static uint8_t check_input_attribute_expression_form(CheckInputReader* reader, u
                 {
                     const bool standard = type + 1 < close && kinds[type + 1] == PARSE_KIND_L_SQUARE;
                     const uint32_t list = standard && !pointer && !grouped && !array ?
-                                          check_input_attribute_nested_type_list(reader, type, close, close, false) : BUSTER_CHECK_NONE;
+                                          check_input_attribute_nested_type_list(reader, type, close, close, NULL) : BUSTER_CHECK_NONE;
                     const uint32_t past = list != BUSTER_CHECK_NONE ? list : parser->tree.parents[type];
                     valid = standard ? list != BUSTER_CHECK_NONE : past > type && past < close &&
                                        check_input_attribute_array_bound_shape(kinds, type + 1, past);
@@ -5171,9 +5250,10 @@ static void check_input_standard_attribute_warning(CheckInputReader* reader, uin
     }
 }
 
-// A bounded leaf list on an operand's type specifiers can use the ordinary type-placement diagnostic. Prove the
-// arguments before emitting it: an unproved operand or a type attribute still needs the full attribute reader.
-static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader, uint32_t open, uint32_t end, uint32_t type_end, bool report)
+// A bounded leaf list on an operand's type specifiers can use the ordinary type-placement diagnostic. Unknown
+// C23 attributes skip their balanced argument tokens and leave their warning to the surrounding type's completion.
+// A known attribute's unproved operand or type effect still needs the full attribute reader.
+static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader, uint32_t open, uint32_t end, uint32_t type_end, uint64_t* unknown)
 {
     const Parser* parser = reader->parser;
     const uint8_t* kinds = parser->tokens.kinds;
@@ -5185,6 +5265,7 @@ static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader,
                  kinds[close] == PARSE_KIND_R_SQUARE && kinds[close - 1] == PARSE_KIND_R_SQUARE &&
                  (explicit_type || check_input_standard_place(parser, open) == BUSTER_CHECK_PLACE_SPECIFIERS);
     uint64_t misplaced = 0;
+    uint64_t unrecognized = 0;
     const uint32_t list_end = close - 1;
     for (uint32_t item = open + 2; valid && item < list_end;)
     {
@@ -5201,8 +5282,8 @@ static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader,
         const bool known = check_input_attribute_clang_knows(scope, spelled, scoped, true);
         const CheckInputFactRow* fact = known ? check_input_fact_row(scope, spelled, scoped, true) : NULL;
         const bool bare = name + 1 == next;
-        valid = parser->tokens.names[name] != 0 && fact != NULL &&
-                (fact->flags & (BUSTER_CHECK_FACT_TYPE | BUSTER_CHECK_FACT_CUSTOM_PARSING)) == 0;
+        valid = parser->tokens.names[name] != 0 && (!known || (fact != NULL &&
+                (fact->flags & (BUSTER_CHECK_FACT_TYPE | BUSTER_CHECK_FACT_CUSTOM_PARSING)) == 0));
         if (valid && !bare)
         {
             const bool parenthesized = kinds[name + 1] == PARSE_KIND_L_PAREN && parser->tree.parents[name + 1] == next - 1;
@@ -5210,22 +5291,21 @@ static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader,
             const bool identifier = schema != NULL && (schema->flags & BUSTER_CHECK_ARGUMENTS_IDENTIFIER) != 0;
             const bool literal = schema != NULL && schema->strings != 0;
             const uint8_t value = kinds[name + 2];
-            valid = parenthesized && name + 4 == next &&
-                    (identifier ? value == PARSE_KIND_IDENTIFIER : !literal && (value == PARSE_KIND_NUMBER || value == PARSE_KIND_CHARACTER));
+            valid = parenthesized && (!known || (name + 4 == next &&
+                    (identifier ? value == PARSE_KIND_IDENTIFIER : !literal && (value == PARSE_KIND_NUMBER || value == PARSE_KIND_CHARACTER))));
         }
         uint32_t bound = 0;
         valid &= fact == NULL || check_input_attribute_count_check(fact, bare ? 0 : 1, &bound) == BUSTER_CHECK_COUNT_NONE;
-        if (valid)
-        {
-            misplaced |= UINT64_C(1) << (item - open);
-        }
+        misplaced |= valid && known ? UINT64_C(1) << (item - open) : 0;
+        unrecognized |= valid && !known ? UINT64_C(1) << (item - open) : 0;
         item = next + 1;
     }
-    if (valid && report)
+    if (valid && unknown != NULL)
     {
         check_input_standard_attribute_warning(reader, open);
+        *unknown = unrecognized;
     }
-    if (valid && report && misplaced != 0)
+    if (valid && unknown != NULL && misplaced != 0)
     {
         const uint32_t reports = reader->output->report_count;
         while (misplaced != 0 && !reader->output->resource)
@@ -5242,6 +5322,24 @@ static uint32_t check_input_attribute_nested_type_list(CheckInputReader* reader,
         valid = check_input_recover_reports(reader, reports);
     }
     return valid ? close : BUSTER_CHECK_NONE;
+}
+
+static void check_input_attribute_nested_unknown(CheckInputReader* reader, uint32_t item, uint32_t completion)
+{
+    const Parser* parser = reader->parser;
+    const bool scoped = parser->tokens.kinds[item + 1] == PARSE_KIND_COLON && parser->tokens.kinds[item + 2] == PARSE_KIND_COLON;
+    const CheckWarningEvent event =
+    {
+        .id = CHECK_WARNING_ID_UNKNOWN_ATTRIBUTE,
+        .kind = CHECK_WARNING_EVENT_UNKNOWN_ATTRIBUTE,
+        .token = item,
+        .source = BUSTER_CHECK_WARNING_NO_SOURCE,
+        .completion_kind = CHECK_WARNING_COMPLETE_AT_TOKEN,
+        .completion = completion,
+        .payload = { .name = parser->tokens.names[item + (scoped ? 3 : 0)], .token = BUSTER_CHECK_WARNING_NO_SOURCE,
+                     .data = (scoped ? parser->tokens.names[item] : 0) | BUSTER_CHECK_WARNING_STANDARD_ATTRIBUTE },
+    };
+    check_input_warning_once(reader, &event);
 }
 
 // A count check belongs to a handler. Expressions with a name the parser cannot resolve never reach that handler.
