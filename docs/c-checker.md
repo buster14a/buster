@@ -12079,12 +12079,12 @@ arguments against the function. The checker now gives these as clang does.
     - a C23 attribute's `[[`, whose names aren't uses and whose own errors
       clang may give first, or `__auto_type`, which clang refuses in a type
       name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`;
-    - a name where the checker's place for the error may not be clang's: one
-      a paste spelled (clang numbers its scratch space's lines from its own
-      earlier spellings) or one after a line splice (clang places it at the
-      backslash), or after more than 256 bytes of white space, which bounds
-      the search for one: `mode(sizeof CAT(y, z))`, `mode(sizeof \` then `y`
-      on the next line.
+    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
+      Clang numbers its scratch space's lines from its earlier spellings.
+
+    The name's diagnostic uses its lexed start. An adjacent line splice
+    begins the token at the backslash. Whitespace after a splice leaves
+    the caret on the identifier's physical line.
 
     Remaining differences where it reports: only the argument's first error
     is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps

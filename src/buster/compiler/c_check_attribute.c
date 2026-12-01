@@ -1306,45 +1306,14 @@ static bool check_input_attribute_record_scope(CheckInputReader* reader, uint32_
     return reader->attribute_scopes == NULL || token >= count || (reader->attribute_scopes[token] & 1) != 0;
 }
 
-// Whether `location`'s bytes follow a line splice, past white space: a backslash, or the `??/` trigraph, before them. More
-// than BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE bytes of white space count as one, so that the names a macro's one spelling
-// gives cost no more than that each.
-#define BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE 256u
-static bool check_input_attribute_spliced(const Preprocessor* pp, uint32_t location)
-{
-    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
-    const uint8_t* bytes = range != BUSTER_PP_NONE ? pp->ranges[range].bytes : NULL;
-    const uint32_t start = bytes != NULL ? location - pp->ranges[range].base : 0;
-    uint32_t at = start;
-    while (at > 0 && start - at <= BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE &&
-           (bytes[at - 1] == ' ' || bytes[at - 1] == '\t' || bytes[at - 1] == '\n' || bytes[at - 1] == '\r' || bytes[at - 1] == '\v' || bytes[at - 1] == '\f'))
-    {
-        at -= 1;
-    }
-    const bool trigraph = at >= 3 && bytes[at - 1] == '/' && bytes[at - 2] == '?' && bytes[at - 3] == '?';
-    return bytes == NULL || start - at > BUSTER_CHECK_ATTRIBUTE_SPLICE_SPACE || (at > 0 && bytes[at - 1] == '\\') || trigraph;
-}
-
-// Whether the checker may place `token`'s "use of undeclared identifier" where clang doesn't (#1447,
-// check_input_attribute_undeclared): a name spelled in the scratch space (a paste's), whose line there clang counts from
-// its own earlier spellings, or one a line splice precedes, written there or where a macro's expansion puts it, which
-// clang places at the backslash; or one of no place.
+// Pasted names still lack Clang's scratch space line in the macro note.
 static bool check_input_attribute_misplaced(CheckInputReader* reader, uint32_t token)
 {
-    Preprocessor* pp = reader->pp;
-    bool misplaced = true;
-    if (pp != NULL && token < reader->parser->tokens.count)
-    {
-        const uint32_t source = parse_source_index(&reader->parser->tokens, token);
-        const bool placed = source < pp->output.count && pp->output.locations != NULL;
-        const uint32_t location = placed ? pp->output.locations[source] : 0;
-        const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
-        const bool scratch = range == BUSTER_PP_NONE || pp->ranges[range].file == BUSTER_PP_NONE;
-        const uint32_t origin = !scratch && pp_history_ensure(pp) ? pp_history_at(pp, source) : 0;
-        const uint32_t expansion = origin != 0 ? pp_expansion_location(pp, source, origin) : location;
-        misplaced = scratch || check_input_attribute_spliced(pp, location) || (expansion != location && check_input_attribute_spliced(pp, expansion));
-    }
-    return misplaced;
+    const Preprocessor* pp = reader->pp;
+    const uint32_t source = token < reader->parser->tokens.count ? parse_source_index(&reader->parser->tokens, token) : BUSTER_PP_NONE;
+    const uint32_t location = pp != NULL && source < pp->output.count && pp->output.locations != NULL ? pp->output.locations[source] : 0;
+    const uint32_t range = location != 0 ? pp_find_range(pp, location) : BUSTER_PP_NONE;
+    return range == BUSTER_PP_NONE || pp->ranges[range].file == BUSTER_PP_NONE;
 }
 
 // The first name that names nothing in an attribute's argument from `first` to `end` that clang's parser reads as an
