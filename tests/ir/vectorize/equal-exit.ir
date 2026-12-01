@@ -1,0 +1,21 @@
+function (i64, i32, i64) -> void {
+b0:
+  %0 = param.i64 0
+  %1 = param.i32 1
+  %2 = param.i64 2
+  %3 = const.i64 0x00000000000000000000000000000000
+  %4 = br.void b1
+b1:
+  %5 = phi.i64 [%3, b0], [%12, b2]
+  %6 = icmp.i1 %2, %5 eq
+  %7 = cbr.void %6, b3, b2
+b2:
+  %8 = inttoptr.ptr %0
+  %9 = address.ptr %8 + %5 * 4 offset=0
+  %10 = store.void %9, %1 align=1
+  %11 = const.i64 0x00000000000000000000000000000001
+  %12 = add.i64 %5, %11
+  %13 = br.void b1
+b3:
+  %14 = ret.void
+}

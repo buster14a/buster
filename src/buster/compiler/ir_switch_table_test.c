@@ -209,7 +209,9 @@ static bool ir_switch_table_test_text(const IrSwitchTableTestCase* c, char* text
         }
         for (uint32_t p = joined ? 1 : 0; p < c->listed; p += 1)
         {
-            at += at < room ? (uint64_t)snprintf(text + at, room - at, "%s[%%%u, b%u]", joined || p != 0 ? ", " : "", arm_rows[p], arm_blocks[p]) : 0;
+            // Phi pairs need not follow the dispatch's label order or the next phi's pair order.
+            const uint32_t arm = c->listed - 1 - p + (joined ? 1 : 0);
+            at += at < room ? (uint64_t)snprintf(text + at, room - at, "%s[%%%u, b%u]", joined || p != 0 ? ", " : "", arm_rows[arm], arm_blocks[arm]) : 0;
         }
         at += at < room ? (uint64_t)snprintf(text + at, room - at, "\n  %%%u = phi.%s ", phi + 1, s) : 0;
         if (joined)

@@ -185,6 +185,24 @@ static uint32_t ir_switch_table_incoming(const IrFunction* f, uint32_t phi, uint
     return result;
 }
 
+// A verified phi has exactly one value for each predecessor of its block. Split eight
+// (block, value) pairs at a time and publish those values by their unsigned block IDs.
+static void ir_switch_table_index_phi(const IrFunction* f, uint32_t phi, uint32_t* incoming)
+{
+    const uint32_t count = f->b[phi];
+    const uint32_t* pairs = f->extra + f->a[phi];
+    for (uint32_t first = 0; first < count;)
+    {
+        const uint32_t lanes = count - first < 8 ? count - first : 8;
+        const __mmask8 active = (__mmask8)((1u << lanes) - 1);
+        const __m512i pair = _mm512_maskz_loadu_epi64(active, pairs + (uint64_t)first * 2);
+        const __m512i blocks = _mm512_and_si512(pair, _mm512_set1_epi64(UINT32_MAX));
+        const __m256i values = _mm512_cvtepi64_epi32(_mm512_srli_epi64(pair, 32));
+        _mm512_mask_i64scatter_epi32(incoming, active, blocks, values, 4);
+        first += lanes;
+    }
+}
+
 // The 32-bit entry that gives constant row `row`'s value at `type`, or false where an i64 doesn't fit 32 signed bits.
 static bool ir_switch_table_entry(const IrFunction* f, uint32_t row, uint32_t type, int32_t* entry)
 {
@@ -203,8 +221,9 @@ static bool ir_switch_table_type(uint32_t type)
 
 // Whether dispatch `terminator`, which loads table `table`, converts, its plan in `plan` and its labels' constants'
 // entries in `entries` (one per listed label).
-static bool ir_switch_table_match(const IrFunction* f, uint32_t terminator, const IrSwitchTable* table, int32_t* entries, IrSwitchTablePlan* plan)
+static bool ir_switch_table_match(const IrFunction* f, uint32_t terminator, const IrSwitchTable* table, int32_t* entries, IrSwitchTablePlan* plan, Arena* scratch, bool* ok)
 {
+    const uint64_t mark = scratch->length;
     const uint32_t listed = f->c[terminator];
     const uint32_t list = f->b[terminator];
     const uint32_t target = ir_switch_table_address(f, f->a[terminator], 1);
@@ -255,15 +274,20 @@ static bool ir_switch_table_match(const IrFunction* f, uint32_t terminator, cons
     {
         join_end += 1;
     }
+    // Every arm validated above branches to the join, or is the join reached from dispatch.
+    // Each queried predecessor is therefore overwritten by every phi. No clearing is needed.
+    uint32_t* incoming = join_first != join_end ? ir_allocate_written(scratch, f->block_count, sizeof(uint32_t), ok) : NULL;
+    valid = valid && *ok;
     for (uint32_t r = join_first; valid && r < join_end; r += 1)
     {
+        ir_switch_table_index_phi(f, r, incoming);
         bool same = true;
         bool constants = true;
         uint32_t first_value = BUSTER_IR_NONE;
         for (uint32_t p = 0; valid && p < listed; p += 1)
         {
             const uint32_t block = f->labels[f->extra[list + p]];
-            const uint32_t value = ir_switch_table_incoming(f, r, block == join ? dispatch : block);
+            const uint32_t value = incoming[block == join ? dispatch : block];
             valid = value < f->instruction_count;
             first_value = p == 0 ? value : first_value;
             same &= value == first_value;
@@ -282,10 +306,14 @@ static bool ir_switch_table_match(const IrFunction* f, uint32_t terminator, cons
         phi_type = feeds ? f->type[r] : phi_type;
     }
     valid = valid && (returns != 0 || phi != BUSTER_IR_NONE);
+    if (valid && phi != BUSTER_IR_NONE && phi + 1 != join_end)
+    {
+        ir_switch_table_index_phi(f, phi, incoming);
+    }
     for (uint32_t p = 0; valid && p < listed; p += 1)
     {
         const uint32_t block = f->labels[f->extra[list + p]];
-        const uint32_t constant = returns != 0 ? f->a[f->block_offsets[block + 1] - 1] : ir_switch_table_incoming(f, phi, block == join ? dispatch : block);
+        const uint32_t constant = returns != 0 ? f->a[f->block_offsets[block + 1] - 1] : incoming[block == join ? dispatch : block];
         valid = ir_switch_table_entry(f, constant, phi_type, &entries[p]);
     }
     // The value the dispatch gives: the load (i32), its sign extension (i64), or the load retyped (i8, i16), where nothing
@@ -314,6 +342,7 @@ static bool ir_switch_table_match(const IrFunction* f, uint32_t terminator, cons
         .retype = retype,
         .joined = others != BUSTER_IR_NONE,
     };
+    arena_pop_to(scratch, mark);
     return valid;
 }
 
@@ -456,7 +485,7 @@ static IrCheck ir_switch_tables(const IrFunction* f, const IrSwitchTable* tables
         const uint32_t terminator = owners[k];
         const bool owned = terminator < f->instruction_count && f->b[terminator] != BUSTER_IR_NONE && f->c[terminator] != 0;
         constants[k] = owned && ir_switch_table_places(&tables[k], f->c[terminator]) ? ir_allocate(scratch, f->c[terminator], 4, &ok) : 0;
-        const bool planned = constants[k] != 0 && ir_switch_table_match(f, terminator, &tables[k], constants[k], &plans[k]);
+        const bool planned = constants[k] != 0 && ir_switch_table_match(f, terminator, &tables[k], constants[k], &plans[k], scratch, &ok);
         constants[k] = planned ? constants[k] : 0;
         converted += planned;
         words += planned ? ir_switch_table_extra(f, &plans[k], table_count) : 0;
