@@ -350,6 +350,16 @@
           "}\n",
     },
     {
+        .name = "packed bit-fields across up to eight bytes",
+        .argument = 5,
+        .expected = INT64_C(-366),
+        .source =
+          "struct __attribute__((packed)) Big{char head;unsigned long long a:51,b:40;signed long long c:60;unsigned d:25;char tail;};int tested(int n){struct Big v[2]={{1,2,3,-4,5,6},{7,0x123456789abcdULL,0x89abcdef01ULL,-1,0x1234567,8}};struct Big*p=&v[1];p->c=-0x123456789abcdLL*n;p->b+=p->d;p->d^=n;p->c++;return v[0].c+p->head+p->tail+(int)(p->a%997)+(int)(p->b%1009)+(int)(p->c%1013)+(int)(p->d%1021);}long run(long x)\n"
+          "{\n"
+          "    return tested((int)x);\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

@@ -310,8 +310,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
     },
     {
-        .name = "a packed bit-field across more than four bytes",
+        .name = "a packed bit-field whose 8-byte unit would pass its record's end",
         .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned v : 32; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned)x;\n    return s.v;\n}\n",
+        .reason = "record's end",
+    },
+    {
+        .name = "a packed bit-field across more than eight bytes",
+        .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned long long v : 64; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned long long)x;\n    return (long)s.v;\n}\n",
+        .reason = "more than eight bytes",
     },
     {
         .name = "a compound literal in a static object's initializer",

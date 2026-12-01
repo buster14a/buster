@@ -3026,7 +3026,7 @@ static inline bool tape_cc_argument_refused(const TapeCC* cc, uint32_t type, uin
 }
 
 // A bit-field of a packed record (#pragma pack(1), the packed attribute): at the record's next bit, whatever its type's
-// units, and read and written through the smallest unit of 1, 2 or 4 bytes that ends at its last byte (or starts at
+// units, and read and written through the smallest unit of 1, 2, 4 or 8 bytes that ends at its last byte (or starts at
 // the record's start, where it is shorter: the record must then be that long). Its unit's offset; `type` becomes the
 // bit-field's own for a named one.
 static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* cc, TapeRecordFrame* f, uint32_t* type, uint32_t width, uint32_t cls, bool named)
@@ -3042,10 +3042,10 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_packed_bitfield(TapeCC* 
         const uint64_t start = f->is_union ? 0u : f->bits;
         const uint64_t end = (start + width + 7u) / 8u;
         const uint64_t span = end - start / 8u;
-        const uint32_t unit = span <= 1u ? 1u : (span <= 2u ? 2u : (span <= 4u ? 4u : 0u));
+        const uint32_t unit = span <= 1u ? 1u : (span <= 2u ? 2u : (span <= 4u ? 4u : (span <= 8u ? 8u : 0u)));
         if (unit == 0)
         {
-            tape_cc_bail(cc, "a packed bit-field across more than four bytes");
+            tape_cc_bail(cc, "a packed bit-field across more than eight bytes");
         }
         else
         {

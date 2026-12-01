@@ -290,7 +290,8 @@ F="-O0 -DBUILD_DEBUG=1 -mcx16 -I../src/ -I../local/ -D_GNU_SOURCE -D_USE_MATH_DE
   before a quote (a raw string's start; the tests compile with raw strings
   on, as GNU C does). Five are where the RAD Debugger's features stop: a
   `vector_size` on a member, an asm statement it doesn't recognize, a packed
-  bit-field across more than four bytes, a compound literal in a static
+  bit-field across more than eight bytes (or whose unit would pass its record's
+  end), a compound literal in a static
   object's initializer, and a `for` inside a statement expression.
 
 - **`-g`** (`c_tape_debug_test.c`). Every program above is compiled with
