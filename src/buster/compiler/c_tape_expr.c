@@ -2613,7 +2613,7 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
                               (a->kind != TAPE_VALUE_IND || (a->sym != 0 && a->index == 0)), 0) &&
              !tape_class_in(tape_cc_class(cc, a->type), BUSTER_TAPE_CLASSES_FLOAT | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_F80)))
     {
-        tape_cc_bail(cc, "a comparison of an object with itself (-Wtautological-compare)");
+        tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
     }
     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
 }
@@ -3088,7 +3088,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
         tape_cc_dead_check(cc);
         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
         {
-            tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
+            tape_cc_bail_warning(cc, "a comma's left operand without an effect (-Wunused-value)");
         }
         if (kind == TAPE_OP_PAREN || kind == TAPE_OP_BASE)
         {
