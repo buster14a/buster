@@ -1638,6 +1638,9 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         // operator, is its error before any handler's; mode's, format's and the cpu attributes' are dropped while their
         // lists and declarations go on.
         "int v __attribute__((mode(sizeof y)));\n",
+        "int v __attribute__((mode(sizeof \\\ny))); int w = missing;\n",
+        "int v __attribute__((mode(sizeof \\\n  y))); int w = missing;\n",
+        "int v = \\\ny; int w = \\\n  z;\n",
         "int v __attribute__((__mode__((int)y)));\n",
         "int v __attribute__((mode(sizeof y), aligned(3)));\n",
         "int v __attribute__((mode(sizeof y))); int w = \"s\";\n",
@@ -1780,7 +1783,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
     }
     // The shapes check_input_attribute_undeclared gives up on where clang's error isn't the handler's either (#1447),
     // frozen as main gives them: a name in a record's braces or in the GNU lists right after its `}` (a member's, to
-    // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, a paste's name and a name after a line splice;
+    // clang, or none), a C23 attribute's `[[` or `__auto_type` in a type name, and a paste's name;
     // an invalid C23-spelled expression argument (`-1 y`); and the declaration's later arguments after one the reading gave up on (a name clang's typo
     // correction may correct, a builtin's, an abstract declarator's parentheses that hold more than `*`s), whose error
     // clang gives first, or after one that starts with an identifier but is more (clang's "expected ')'").
@@ -1808,7 +1811,6 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
         { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
         { "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n", "2:22: error: 'mode' attribute requires an identifier\n" },
-        { "int v __attribute__((mode(sizeof \\\ny)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
     };
     for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
     {

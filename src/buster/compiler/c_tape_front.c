@@ -2931,6 +2931,12 @@ static void front_define(TapeFront* F)
         ok = ok && i < n && toks[i].kind == TAPE_RPAREN;
         i += 1;
     }
+    else if (ok && n > 1 && (toks[1].flags & BUSTER_FRONT_TOK_SPACE) == 0)
+    {
+        // An object-like macro's body that starts right after its name: C99 wants white space there, and clang says
+        // so (-Wc99-extensions, #3820).
+        front_bail(F, "an object-like macro's name without white space after it");
+    }
     if (!ok)
     {
         front_bail(F, "a #define the front doesn't take");
@@ -2988,8 +2994,9 @@ static void front_define(TapeFront* F)
         F->body_kinds[body + count] = tok.kind;
         F->body_flags[body + count] = tok.flags & BUSTER_FRONT_TOK_SPACE;
         // A parenthesis a macro's body writes says so in its data, which a parenthesis in the text has as 0: clang
-        // keeps quiet of an == such a parenthesis encloses as a condition (-Wparentheses-equality, #3820).
-        F->body_data[body + count] = tok.kind == TAPE_LPAREN ? 1u : tok.data;
+        // keeps quiet of an == such a parenthesis encloses as a condition (-Wparentheses-equality, #3820). So do && and
+        // ||, for -Wconstant-logical-operand.
+        F->body_data[body + count] = ((tok.kind == TAPE_LPAREN) | (tok.kind == TAPE_AMPAMP) | (tok.kind == TAPE_PIPEPIPE)) != 0 ? 1u : tok.data;
         F->body_spell[body + count] = tok.spell;
         count += 1;
     }
@@ -4503,6 +4510,13 @@ static bool front_reduce(uint8_t op, FrontValue* values, uint32_t* value_count, 
                 case TAPE_PIPEPIPE: r.bits = a.bits != 0 || b.bits != 0; r.is_unsigned = false; break;
                 default: ok = false; break;
             }
+            // A negative signed operand that the usual conversions make unsigned where it is evaluated: clang warns
+            // (#3820). A shift's operands and the logical operators' aren't converted.
+            if (__builtin_expect(u, 0))
+            {
+                const bool converted = op != TAPE_SHL && op != TAPE_SHR && op != TAPE_AMPAMP && op != TAPE_PIPEPIPE;
+                ok = ok && !(converted && !dead && ((!a.is_unsigned && sa < 0) || (!b.is_unsigned && sb < 0)));
+            }
             values[n - 2u] = r;
             n -= 1;
         }
@@ -5585,8 +5599,9 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // Warnings are not this path's: a well-formed one changes nothing here; any other is clang's diagnostic.
         const char* const third = n >= 3 && front_kind_is_name(sink->kinds[2]) ? tape_ident_text(idents, sink->data[2]) : "";
-        // (One that makes a warning an error would make this path, which gives no warnings, take what clang refuses.)
-        const bool level = strcmp(third, "ignored") == 0 || strcmp(third, "warning") == 0;
+        // (One that makes a warning an error would make this path, which gives no warnings, take what clang refuses;
+        // one that turns a warning on, the many clang has off, would let the path miss what it then says, #3820.)
+        const bool level = strcmp(third, "ignored") == 0;
         if (n == 3 && strcmp(third, "push") == 0)
         {
             F->diagnostic_depth += 1;
@@ -5607,29 +5622,62 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     }
     else if (strcmp(first, "clang") == 0 && strcmp(second, "loop") == 0 && n > 2 && (n - 2u) % 4u == 0)
     {
-        // Loop hints change no meaning: NAME(ARGUMENT) each, of the names clang has.
+        // Loop hints change no meaning, but clang checks them (#3820): NAME(ARGUMENT) each, a state word its category
+        // takes or a positive integer literal for a count (a name there is a constant the full pipeline doesn't read),
+        // no category's state or count twice, no incompatible pair; and a loop follows, which the generator checks of
+        // the TAPE_PRAGMA_LOOP token carrying the hints (one pragma's joined with the next's).
         static const char* const hints[] = { "vectorize", "interleave", "unroll", "unroll_count", "vectorize_width", "interleave_count", "distribute", "vectorize_predicate",
                                              "unroll_and_jam", "unroll_and_jam_count", "pipeline", "pipeline_initiation_interval" };
+        static const uint8_t categories[] = { 0, 1, 2, 2, 0, 1, 4, 5, 3, 3, 6, 6 };
+        static const uint8_t counted[] = { 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0, 1 };
+        // The state words each state hint takes: enable 1, disable 2, assume_safety 4, full 8.
+        static const uint8_t words[] = { 7, 7, 11, 0, 0, 0, 3, 3, 11, 0, 2, 0 };
         bool ok = true;
+        bool refused = false;
+        uint32_t mask = 0;
         for (uint32_t i = 2; ok && i < n; i += 4)
         {
             const char* const hint = front_kind_is_name(sink->kinds[i]) ? tape_ident_text(idents, sink->data[i]) : "";
-            bool known = false;
+            uint32_t found = UINT32_MAX;
             for (uint32_t h = 0; h < sizeof(hints) / sizeof(hints[0]); h += 1)
             {
-                known = known || strcmp(hint, hints[h]) == 0;
+                found = strcmp(hint, hints[h]) == 0 ? h : found;
             }
-            ok = known && sink->kinds[i + 1u] == TAPE_LPAREN && (front_kind_is_name(sink->kinds[i + 2u]) || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN;
+            ok = found != UINT32_MAX && sink->kinds[i + 1u] == TAPE_LPAREN && (front_kind_is_name(sink->kinds[i + 2u]) || sink->kinds[i + 2u] == TAPE_INT) && sink->kinds[i + 3u] == TAPE_RPAREN;
+            if (ok)
+            {
+                uint32_t word = 0;
+                if (front_kind_is_name(sink->kinds[i + 2u]))
+                {
+                    const char* const argument = tape_ident_text(idents, sink->data[i + 2u]);
+                    word = strcmp(argument, "enable") == 0 ? 1u : (strcmp(argument, "disable") == 0 ? 2u : (strcmp(argument, "assume_safety") == 0 ? 4u : (strcmp(argument, "full") == 0 ? 8u : 0u)));
+                }
+                const uint32_t c = categories[found];
+                const bool count = counted[found] != 0;
+                ok = count ? sink->kinds[i + 2u] == TAPE_INT && sink->data[i + 2u] != 0 : (word & words[found]) != 0;
+                const uint32_t bits = count ? 2u << (3u * c) : ((1u | (word == 2u ? 4u : 0u)) << (3u * c));
+                mask = tape_loop_hints_combine(mask, bits, &refused);
+            }
         }
-        if (!ok)
+        if (!ok || refused)
         {
-            front_bail(F, "a #pragma the front doesn't take");
+            front_bail(F, "a #pragma clang loop the full pipeline refuses (an argument, a hint twice, two that don't combine)");
+        }
+        else
+        {
+            const FrontTok tok = { .kind = TAPE_PRAGMA_LOOP, .data = mask };
+            front_emit(F, &tok);
         }
     }
     else if (strcmp(first, "clang") == 0 && strcmp(second, "optimize") == 0 && n == 3 && front_kind_is_name(sink->kinds[2]) &&
              (strcmp(tape_ident_text(idents, sink->data[2]), "on") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "off") == 0))
     {
         // Optimization is not this path's.
+    }
+    else if (strcmp(first, "fenv_access") == 0 && n == 4 && sink->kinds[1] == TAPE_LPAREN && front_kind_is_name(sink->kinds[2]) && sink->kinds[3] == TAPE_RPAREN &&
+             (strcmp(tape_ident_text(idents, sink->data[2]), "on") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "off") == 0))
+    {
+        // The floating-point environment's access (#3820): clang takes it quietly and makes the same code here.
     }
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
@@ -6409,6 +6457,11 @@ static void front_file_end(TapeFront* F)
     if (F->conditional_count != file->conditional_base)
     {
         front_bail(F, "a conditional without its #endif");
+    }
+    else if (F->file_depth == 1u && F->pack_depth != 0)
+    {
+        // clang says a #pragma pack(push) left open at the unit's end (-Wpragma-pack, #3820).
+        front_bail(F, "a #pragma pack(push) without its pop at the unit's end");
     }
     else
     {

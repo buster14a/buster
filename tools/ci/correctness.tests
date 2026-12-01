@@ -243,8 +243,8 @@ grep -q "^test-raddebugger: 8 runs of the RAD Debugger's programs: every build a
 test -f build/c-testsuite/tests/single-exec/00001.c
 corpus=(--predefines "$BUSTER_CORPUS/provenance/gnu17-pinned-predefines.txt" --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc
     -isystem "$BUSTER_CORPUS/headers/usr/lib/clang/23/include" -isystem "$BUSTER_CORPUS/headers/usr/local/include" -isystem "$BUSTER_CORPUS/headers/usr/include")
-"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 183 --tape-floor 485 tests -- "${corpus[@]}"
-"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 3 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 63 --tape-floor 502 tests -- "${corpus[@]}"
+"$BUSTER_COMPILER" test-tape --differential --jobs "${CORES:-4}" --tape-ceiling 0 --tape-floor 198 build/c-testsuite/tests/single-exec -- "${corpus[@]}"
 == Test the lanes [8 CPUs]
 "$BUSTER_COMPILER" test-lanes
 == Test the per-file jobs on the repository's sources, flat [8 CPUs]

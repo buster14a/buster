@@ -309,8 +309,10 @@ typedef enum TapeValueKind
 
 #define BUSTER_TAPE_INDEX_PRESENT 0x80u
 
-// A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken (#3820).
+// A LOCAL binding's sym, unused otherwise: a register object's, whose address isn't taken, and a parameter declared as
+// an array, which is a pointer: sizeof of it is -Wsizeof-array-argument's (#3820).
 #define BUSTER_TAPE_LOCAL_REGISTER 1u
+#define BUSTER_TAPE_LOCAL_ARRAY_PARAM 2u
 
 typedef struct TapeValue TapeValue;
 struct TapeValue
@@ -354,6 +356,10 @@ typedef enum TapeOpKind
     TAPE_OP_SIZEOF,            // sizeof or _Alignof of an expression: token says which
     TAPE_OP_DEAD               // code made above it is not kept: a: what ends it (TapeDeadEnd)
 } TapeOpKind;
+
+#define BUSTER_TAPE_LOCAL_STATICS 256u
+#define BUSTER_TAPE_BLOCK_SYMBOLS 64u
+#define BUSTER_TAPE_DOTTED_LABELS 8u
 
 typedef struct TapeOp TapeOp;
 struct TapeOp
@@ -612,8 +618,24 @@ struct TapeCC
     uint32_t pending_type;
     uint32_t pending_name;
     uint32_t static_counter;   // for the names of functions' static objects
+    uint32_t inline_mark;      // the symbols' count where a declaration's `inline` was read (tape_cc_inline_definition)
+    uint32_t inline_definitions; // C99 inline definitions read: their names' symbols are marked until the unit's end
+    // Functions' static objects (each its function's name and its own, the first BUSTER_TAPE_LOCAL_STATICS of
+    // local_static_count) and the asm labels with a '.' (TapeCompiled.names), which clang's name for such an object
+    // could be: the full pipeline refuses a label that is (#3820).
+    uint32_t local_statics[2u * BUSTER_TAPE_LOCAL_STATICS];
+    uint32_t local_static_count;
+    uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
+    uint32_t dotted_label_count;
+    uint32_t param_lists;      // the parameter lists the declarators have open: a tag new there is -Wvisibility's (#3820)
+    uint32_t detached;         // the unselected _Generic associations being read: run-time diagnostics speak there (#3820)
+    // The symbols a block declared (an extern object, a function): their later declarations, and theirs, are compared
+    // with the symbol's type (#3820). Past the room the unit leaves.
+    uint32_t block_symbols[BUSTER_TAPE_BLOCK_SYMBOLS];
+    uint32_t block_symbol_count;
     uint32_t star_arrays;      // the [*] parameters read so far: a function's definition can't have one (#3820)
     uint32_t register_params;  // the definition's own parameters declared register, a bit each (#3820)
+    uint32_t array_params;     // ... and declared as arrays
     bool function_noreturn;    // the function being compiled is noreturn: a return, or its end reached, leaves (#3820)
     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
@@ -662,6 +684,7 @@ struct TapeCC
     uint32_t id_memcpy;
     uint32_t id_memset;
     uint32_t attribute_ids[128];
+    uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
     uint32_t mode_ids[16];
 
     TapeValue values[BUSTER_TAPE_VALUE_STACK];

@@ -53,7 +53,8 @@ struct TapeTestRefusal
 {
     const char* name;
     const char* source;
-    bool loud;             // compiled without -w: the unit leaves for a warning that -w would turn off
+    const char* reason;        // where set, the path's reason must hold it: the unit leaves for this rule and no other
+    bool loud;                 // compiled without -w: the unit leaves for a warning that -w would turn off
 };
 
 // A unit whose functions `first` and `second` have the same statements in another order.
@@ -343,8 +344,14 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .source = "long run(long x)\n{\n    __asm__ __volatile__(\"nop\");\n    return x;\n}\n",
     },
     {
-        .name = "a packed bit-field across more than four bytes",
+        .name = "a packed bit-field whose 8-byte unit would pass its record's end",
         .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned v : 32; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned)x;\n    return s.v;\n}\n",
+        .reason = "record's end",
+    },
+    {
+        .name = "a packed bit-field across more than eight bytes",
+        .source = "#pragma pack(push, 1)\nstruct S { unsigned char c : 7; unsigned long long v : 64; };\n#pragma pack(pop)\nlong run(long x)\n{\n    struct S s = { 0 };\n    s.v = (unsigned long long)x;\n    return (long)s.v;\n}\n",
+        .reason = "more than eight bytes",
     },
     {
         .name = "a compound literal in a static object's initializer",
@@ -457,6 +464,322 @@ static const TapeTestRefusal tape_test_refusals[] = {
     {
         .name = "a pointer to char made a pointer to unsigned char (-Wpointer-sign)",
         .source = "long run(long x)\n{\n    char c = (char)x;\n    unsigned char* u = &c;\n    return *u;\n}\n",
+    },
+    {
+        .name = "a #pragma clang loop without a loop after it",
+        .source = "long run(long x)\n{\n#pragma clang loop vectorize(disable)\n    x += 1;\n    return x;\n}\n",
+    },
+    {
+        .name = "#pragma clang loop hints that don't combine (unroll(enable) and unroll_count(4))",
+        .source = "long run(long x)\n{\n    long s = 0;\n#pragma clang loop unroll(enable) unroll_count(4)\n    for (long i = 0; i < x; i++) s += i;\n    return s;\n}\n",
+    },
+    {
+        .name = "a logical operator's constant operand other than 0 or 1 (-Wconstant-logical-operand)",
+        .source = "long run(long x)\n{\n    return x && 4;\n}\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a constant logical operator's operand other than 0 or 1, in an enumerator's value",
+        .source = "enum { BOTH = 1 && 4 };\nlong run(long x)\n{\n    return x + BOTH;\n}\n",
+        .reason = "-Wconstant-logical-operand",
+    },
+    {
+        .name = "a _Generic association of a qualified type (-Wunreachable-code-generic-assoc)",
+        .source = "long run(long x)\n{\n    return _Generic(x, const long: 1, long: 2);\n}\n",
+        .reason = "_Generic association",
+    },
+    {
+        .name = "a _Generic association of a pointer's own qualifier",
+        .source = "long run(long x)\n{\n    long* p = &x;\n    return _Generic(p, long* const: 1, long*: 2);\n}\n",
+        .reason = "_Generic association",
+    },
+    {
+        .name = "two _Generic associations of compatible types",
+        .source = "typedef long L;\nlong run(long x)\n{\n    return _Generic(x, long: 1, L: 2);\n}\n",
+        .reason = "_Generic association",
+    },
+    {
+        .name = "a fallthrough attribute outside a switch",
+        .source = "long run(long x)\n{\n    __attribute__((fallthrough));\n    return x;\n}\n",
+        .reason = "fallthrough",
+    },
+    {
+        .name = "a fallthrough attribute not before a case's label",
+        .source = "long run(long x)\n{\n    switch (x)\n    {\n        case 0:\n            __attribute__((fallthrough));\n            x += 1;\n        case 1:\n            break;\n    }\n    return x;\n}\n",
+        .reason = "fallthrough",
+    },
+    {
+        .name = "an asm label naming a function's static object as clang names it",
+        .source = "extern long seen __asm__(\"run.n\");\nlong run(long x)\n{\n    static long n;\n    n += x;\n    return n;\n}\n",
+        .reason = "block-scope static",
+    },
+    {
+        .name = "a function's static object that an earlier asm label names as clang does",
+        .source = "long run(long x)\n{\n    static long n;\n    n += x;\n    return n;\n}\nextern long seen __asm__(\"run.n\");\n",
+        .reason = "block-scope static",
+    },
+    {
+        .name = "an asm label on an automatic variable, which clang ignores",
+        .source = "long run(long x)\n{\n    long y __asm__(\"y1\") = x;\n    return y;\n}\n",
+        .reason = "automatic variable",
+    },
+    {
+        .name = "a negative value that #if's conversions make unsigned",
+        .source = "#if -1 > 0u\n#endif\nlong run(long x)\n{\n    return x;\n}\n",
+    },
+    {
+        .name = "a named bit-field of no width",
+        .source = "struct S\n{\n    int a : 0;\n};\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "no width",
+    },
+    {
+        .name = "a tag declared in a parameter list (-Wvisibility)",
+        .source = "long run(struct T* p)\n{\n    return p != 0;\n}\n",
+        .reason = "-Wvisibility",
+    },
+    {
+        .name = "a shift by a constant count in an unselected _Generic association, under a constant condition",
+        .source = "long run(long x)\n{\n    if (0)\n    {\n        return _Generic(x, long: x, default: x << 70);\n    }\n    return x;\n}\n",
+        .reason = "a shift by a constant count",
+    },
+    {
+        .name = "a signedness on a floating type",
+        .source = "long run(long x)\n{\n    unsigned double d = 1;\n    return x + (long)d;\n}\n",
+        .reason = "signedness",
+    },
+    {
+        .name = "__int128 twice",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(__int128 __int128);\n}\n",
+        .reason = "repeated",
+    },
+    {
+        .name = "_Noreturn twice (-Wduplicate-decl-specifier)",
+        .source = "_Noreturn void _Noreturn stop(void)\n{\n    for (;;)\n    {\n    }\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "repeated",
+    },
+    {
+        .name = "an object-like macro's body right after its name (-Wc99-extensions)",
+        .source = "#define ONE+1\nlong run(long x)\n{\n    return x ONE;\n}\n",
+        .reason = "white space",
+    },
+    {
+        .name = "a #pragma pack(push) left open (-Wpragma-pack)",
+        .source = "#pragma pack(push)\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "pack",
+    },
+    {
+        .name = "a switch on a comparison (-Wswitch-bool)",
+        .source = "long run(long x)\n{\n    switch (x > 2)\n    {\n        case 0:\n            return 1;\n        default:\n            return 2;\n    }\n}\n",
+        .reason = "-Wswitch-bool",
+    },
+    {
+        .name = "a nonnull index past the parameters",
+        .source = "long first(long* p) __attribute__((nonnull(2)));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "nonnull",
+    },
+    {
+        .name = "a pointer minus-assigned a pointer",
+        .source = "long run(long x)\n{\n    long a[2] = { x, x };\n    long* p = a + 1;\n    long* q = a;\n    p -= q;\n    return *p;\n}\n",
+        .reason = "compound assignment to a pointer",
+    },
+    {
+        .name = "a parameter list's ... without a comma before it",
+        .source = "long run(long x)\n{\n    long (*f)(const char* ...) = 0;\n    return x + (f != 0);\n}\n",
+        .reason = "comma before its ...",
+    },
+    {
+        .name = "a void parameter beside another",
+        .source = "long run(long x)\n{\n    long (*f)(void, int) = 0;\n    return x + (f != 0);\n}\n",
+        .reason = "void parameter",
+    },
+    {
+        .name = "an array of arrays without their size",
+        .source = "long run(long x)\n{\n    extern long table[2][];\n    return x;\n}\n",
+        .reason = "incomplete",
+    },
+    {
+        .name = "a function declared in a block with another type than the file's declaration",
+        .source = "long other(long);\nlong run(long x)\n{\n    long other(double);\n    return x;\n}\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "a function declared in a block, then at file scope with another type",
+        .source = "long run(long x)\n{\n    long other(long);\n    return x;\n}\nlong other(double);\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "an extern object declared in a block with another type",
+        .source = "int shared;\nlong run(long x)\n{\n    extern long shared;\n    return x;\n}\n",
+        .reason = "conflicts",
+    },
+    {
+        .name = "an object declared thread-local, then not",
+        .source = "extern _Thread_local long shared;\nlong shared;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "thread-local",
+    },
+    {
+        .name = "va_arg of a pointer that isn't a va_list",
+        .source = "long run(long x)\n{\n    char* p = 0;\n    return x + __builtin_va_arg(p, int);\n}\n",
+        .reason = "va_list",
+    },
+    {
+        .name = "__builtin_prefetch's access that isn't a constant",
+        .source = "long run(long x)\n{\n    __builtin_prefetch(&x, x & 1);\n    return x;\n}\n",
+        .reason = "__builtin_prefetch",
+    },
+    {
+        .name = "__builtin_assume of a record",
+        .source = "struct S\n{\n    long a;\n};\nlong run(long x)\n{\n    struct S s = { x };\n    __builtin_assume(s);\n    return x;\n}\n",
+        .reason = "__builtin_assume",
+    },
+    {
+        .name = "a warn_unused_result typedef",
+        .source = "typedef long Required __attribute__((warn_unused_result));\nRequired work(long);\nlong run(long x)\n{\n    return work(x);\n}\n",
+        .reason = "warn_unused_result",
+    },
+    {
+        .name = "sizeof of a parameter declared as an array (-Wsizeof-array-argument)",
+        .source = "long run(long x, long values[4])\n{\n    return x + (long)sizeof(values);\n}\n",
+        .reason = "-Wsizeof-array-argument",
+    },
+    {
+        .name = "sizeof of memset's pointer as its length (-Wsizeof-pointer-memaccess)",
+        .source = "typedef unsigned long size_t;\nvoid* memset(void*, int, size_t);\nlong run(long x)\n{\n    long* p = &x;\n    memset(p, 0, sizeof(p));\n    return x;\n}\n",
+        .reason = "-Wsizeof-pointer-memaccess",
+    },
+    {
+        .name = "an enumerator named twice",
+        .source = "enum E\n{\n    A = 1,\n    A = 2\n};\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "enumerator",
+    },
+    {
+        .name = "an enumerator with a mode",
+        .source = "enum E\n{\n    A __attribute__((mode(QI))) = 1\n};\nlong run(long x)\n{\n    return x + A;\n}\n",
+        .reason = "enumerator",
+    },
+    {
+        .name = "a typedef of an array named again with a size",
+        .source = "typedef long Row[];\ntypedef long Row[3];\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "typedef named again",
+    },
+    {
+        .name = "a struct that ends with a flexible array member before another member",
+        .source = "struct S\n{\n    long n;\n    long a[];\n};\nstruct P\n{\n    struct S s;\n    long after;\n};\nlong run(long x)\n{\n    return x + (long)sizeof(struct P);\n}\n",
+        .reason = "flexible array member",
+    },
+    {
+        .name = "a #pragma clang diagnostic that turns a warning on",
+        .source = "#pragma clang diagnostic warning \"-Wunused-variable\"\nlong run(long x)\n{\n    long unused;\n    return x;\n}\n",
+        .reason = "#pragma",
+    },
+    {
+        .name = "a call of a deprecated function (-Wdeprecated-declarations)",
+        .source = "static long old(long x) __attribute__((deprecated));\nstatic long old(long x)\n{\n    return x;\n}\nlong run(long x)\n{\n    return old(x);\n}\n",
+        .reason = "deprecated",
+    },
+    {
+        .name = "a deprecated enumerator",
+        .source = "enum E\n{\n    OLD __attribute__((deprecated)) = 1\n};\nlong run(long x)\n{\n    return x + OLD;\n}\n",
+        .reason = "deprecated",
+    },
+    {
+        .name = "_Alignas on a typedef",
+        .source = "_Alignas(8) typedef int I;\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "_Alignas",
+    },
+    {
+        .name = "_Alignas on a function",
+        .source = "_Alignas(8) long run(long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "_Alignas",
+    },
+    {
+        .name = "* of a null pointer constant (-Wnull-dereference)",
+        .source = "long run(long x)\n{\n    if (x > 100)\n    {\n        *(long*)0 = x;\n    }\n    return x;\n}\n",
+        .reason = "-Wnull-dereference",
+    },
+    {
+        .name = "an atomic exchange of a const object",
+        .source = "long run(long x)\n{\n    const long* p = &x;\n    return __atomic_exchange_n(p, 1, 5);\n}\n",
+        .reason = "const object",
+    },
+    {
+        .name = "a builtin function's name that isn't called",
+        .source = "long run(long x)\n{\n    (void)__builtin_trap;\n    return x;\n}\n",
+        .reason = "isn't called",
+    },
+    {
+        .name = "a comparison inside & in an enumerator's value (-Wparentheses)",
+        .source = "enum E\n{\n    A = 1 < 2 & 3\n};\nlong run(long x)\n{\n    return x + A;\n}\n",
+        .reason = "precedence",
+    },
+    {
+        .name = "a float compared with a double constant it can't hold (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    float f = (float)x;\n    return f == 0.1;\n}\n",
+        .reason = "-Wliteral-range",
+    },
+    {
+        .name = "an if whose unbraced body's if has an else (-Wdangling-else)",
+        .source = "long run(long x)\n{\n    if (x > 1)\n        if (x > 2)\n            x += 1;\n        else\n            x -= 1;\n    return x;\n}\n",
+        .reason = "-Wdangling-else",
+    },
+    {
+        .name = "an if whose unbraced loop's if has an else (-Wdangling-else)",
+        .source = "long run(long x)\n{\n    if (x > 1)\n        while (x > 10)\n            if (x > 20)\n                x -= 2;\n            else\n                x -= 1;\n    return x;\n}\n",
+        .reason = "-Wdangling-else",
+    },
+    {
+        .name = "a 0 an operation made, made a pointer (-Wnon-literal-null-conversion)",
+        .source = "long run(long x)\n{\n    long* p = 1 - 1;\n    return x + (p == 0);\n}\n",
+        .reason = "-Wnon-literal-null-conversion",
+    },
+    {
+        .name = "_Alignas asking less than the type's alignment",
+        .source = "_Alignas(1) long shared;\nlong run(long x)\n{\n    return x + shared;\n}\n",
+        .reason = "_Alignas",
+    },
+    {
+        .name = "a weak symbol's address as a _Bool in a static initializer, which isn't a constant",
+        .source = "extern long w __attribute__((weak));\n_Bool b = (_Bool)&w;\nlong run(long x)\n{\n    return x + b;\n}\n",
+        .reason = "isn't a constant",
+    },
+    {
+        .name = "a void parameter beside others in a type name in an enumerator",
+        .source = "enum { A = sizeof(int (*)(void, int)) };\nlong run(long x)\n{\n    return x + A;\n}\n",
+        .reason = "void parameter",
+    },
+    {
+        .name = "a zero array bound in a type name in an enumerator",
+        .source = "enum { A = sizeof(int[0]) + 1 };\nlong run(long x)\n{\n    return x + A;\n}\n",
+    },
+    {
+        .name = "a C99 inline definition, then a declaration without inline that makes it external",
+        .source = "inline long f(long x)\n{\n    return x + 1;\n}\nlong f(long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "makes an earlier inline definition external",
+    },
+    {
+        .name = "a C99 inline definition, then an extern inline one's declaration",
+        .source = "inline long f(long x)\n{\n    return x + 1;\n}\nextern inline long f(long x);\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "makes an earlier inline definition external",
+    },
+    {
+        .name = "an inline definition after a declaration of its name",
+        .source = "inline long f(long x);\ninline long f(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "declared before it",
+    },
+    {
+        .name = "a weak C99 inline definition, which clang emits",
+        .source = "__attribute__((weak)) inline long f(long x)\n{\n    return x + 1;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "weak inline definition",
+    },
+    {
+        .name = "an alias of a C99 inline definition, which clang refuses",
+        .source = "inline long f(long x)\n{\n    return x + 1;\n}\nlong g(long x) __attribute__((alias(\"f\")));\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "an alias in a unit with an inline definition",
+    },
+    {
+        .name = "a modifiable static object in a C99 inline definition (-Wstatic-local-in-inline)",
+        .source = "inline long f(long x)\n{\n    static long calls;\n    calls += 1;\n    return x + calls;\n}\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "-Wstatic-local-in-inline",
     },
     {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
@@ -1031,7 +1354,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
             }
             (void)unlink(paths.object);
         }
-        const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0;
+        const bool passed = status == 1 && bail != NULL && access(paths.object, F_OK) != 0 && (test->reason == NULL || strstr(bail, test->reason) != NULL);
         if (!passed)
         {
             fprintf(stderr, "test-tape: %s: the path answered %d (%s)%s\n", test->name, status, bail != NULL ? bail : "no reason", access(paths.object, F_OK) == 0 ? " and wrote an object" : "");

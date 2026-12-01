@@ -6951,12 +6951,18 @@ The later phases are left:
   uncompleted type of an array whose braced initializer is rejected. Before
   the graph reads its expressions, each use bound to that declaration gets
   the restored type, so a later `sizeof(a)` diagnoses the incomplete array.
-  An earlier complete bound or a successfully corrected name keeps the
-  completed type. An initializer that is no list, which the reader
+  The ordered walk also withholds the bound when it can prove that an
+  initializer operand has no binding or possible typo correction. A
+  subsequent redeclaration can supply its bound, and an enumerator's
+  `sizeof` sees the incomplete type, diagnoses its operand and continues.
+  An earlier complete bound, a successfully corrected name or the valid
+  final value of a statement expression keeps the completed type. An
+  initializer that is no list, which the reader
   drops, is found from its tokens (the `=` after the name's `[` `]`), and its
   recovered error is one the readings read past. Differences left: a
-  redeclaration or constant query checked before late name recovery can
-  still see the list's provisional bound. A declaration with another
+  query can still see a provisional bound where the early lookup cannot
+  rule out a correction or the initializer is rejected later for a type
+  error. A declaration with another
   declarator or storage class can still be left out of the recovery view.
   A file-scope use of a left-out declaration's name
   elsewhere, or an error outside every body other than an initializer's, a
@@ -12079,12 +12085,12 @@ arguments against the function. The checker now gives these as clang does.
     - a C23 attribute's `[[`, whose names aren't uses and whose own errors
       clang may give first, or `__auto_type`, which clang refuses in a type
       name: `mode((int [[gnu::aligned(4)]])y)`, `mode((__auto_type)y)`;
-    - a name where the checker's place for the error may not be clang's: one
-      a paste spelled (clang numbers its scratch space's lines from its own
-      earlier spellings) or one after a line splice (clang places it at the
-      backslash), or after more than 256 bytes of white space, which bounds
-      the search for one: `mode(sizeof CAT(y, z))`, `mode(sizeof \` then `y`
-      on the next line.
+    - a name spelled by a paste, such as `mode(sizeof CAT(y, z))`.
+      Clang numbers its scratch space's lines from its earlier spellings.
+
+    The name's diagnostic uses its lexed start. An adjacent line splice
+    begins the token at the backslash. Whitespace after a splice leaves
+    the caret on the identifier's physical line.
 
     Remaining differences where it reports: only the argument's first error
     is given (`mode(sizeof y + z)` lacks z's), `mode(sizeof y++)` keeps
