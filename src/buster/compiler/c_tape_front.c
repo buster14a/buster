@@ -2898,10 +2898,11 @@ static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
 
 static uint32_t front_macro_use(TapeFront* F, uint32_t id);
 
-// A #define from its line's tokens (from the macro's name on). `lazy`: 0, or the lazy macro whose line the tokens are,
-// read where it is first used: its record is filled where it stands, as the #define would have made it then (it was
-// defined where no other definition stood, so there is none to compare).
-static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, uint32_t lazy)
+// A #define from its line's tokens (from the macro's name on). `existing`: the macro the name is now, its body read
+// (front_define looks it up, so that nothing here reads a lazy line: this also fills one). `lazy`: 0, or the lazy macro
+// whose line the tokens are, read where it is first used: its record is filled where it stands, as the #define would
+// have made it then (it was defined where no other definition stood, so there is none to compare).
+static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, uint32_t existing, uint32_t lazy)
 {
     const FrontTok* toks = *line;
     uint32_t parameter_ids[BUSTER_FRONT_PARAMETERS + 1u];
@@ -2909,8 +2910,6 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
     uint8_t flags = 0;
     bool ok = n != 0 && front_kind_is_name(toks[0].kind) && toks[0].data != F->id_defined;
     const uint32_t id = ok ? toks[0].data : 0;
-    // (A lazy macro read where it is used is that name's macro: the name isn't looked up again.)
-    const uint32_t existing = ok && lazy == 0 ? front_macro_use(F, id) : 0;
     uint32_t i = 1;
     if (ok && n > 1 && toks[1].kind == TAPE_LPAREN && (toks[1].flags & BUSTER_FRONT_TOK_SPACE) == 0)
     {
@@ -3116,7 +3115,11 @@ static void front_define_from(TapeFront* F, FrontTok* const* line, uint32_t n, u
 
 static void front_define(TapeFront* F)
 {
-    front_define_from(F, &F->line_toks, F->line_tok_count, 0);
+    const FrontTok* const toks = F->line_toks;
+    const uint32_t n = F->line_tok_count;
+    // The macro the name is now, a lazy one's line read: a redefinition is compared with it.
+    const uint32_t existing = n != 0 && front_kind_is_name(toks[0].kind) && toks[0].data != F->id_defined ? front_macro_use(F, toks[0].data) : 0;
+    front_define_from(F, &F->line_toks, n, existing, 0);
 }
 
 // A lazy macro's #define line read as its #define would have read it, from the same place in the same text: its
@@ -3132,7 +3135,7 @@ static __attribute__((noinline, cold)) void front_macro_read(TapeFront* F, uint3
                     front_line_tokens_into(F, &F->lazy_line, &F->lazy_toks, &F->lazy_tok_capacity, &F->lazy_tok_count);
     if (ok)
     {
-        front_define_from(F, &F->lazy_toks, F->lazy_tok_count, m);
+        front_define_from(F, &F->lazy_toks, F->lazy_tok_count, 0, m);
     }
     else
     {
