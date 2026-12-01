@@ -1641,6 +1641,7 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         "int v __attribute__((mode(sizeof \\\ny))); int w = missing;\n",
         "int v __attribute__((mode(sizeof \\\n  y))); int w = missing;\n",
         "int v = \\\ny; int w = \\\n  z;\n",
+        "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n",
         "int v __attribute__((__mode__((int)y)));\n",
         "int v __attribute__((mode(sizeof y), aligned(3)));\n",
         "int v __attribute__((mode(sizeof y))); int w = \"s\";\n",
@@ -1810,7 +1811,6 @@ static void check_test_driver_attribute_arguments(CheckTest* test, const char* c
         { "typedef struct { int N; } __attribute__((packed, mode(-N))) T;\n", "1:50: error: 'mode' attribute requires an identifier\n" },
         { "int v __attribute__((mode((int [[gnu::aligned(4)]])y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
         { "int v __attribute__((mode((__auto_type)y)));\n", "1:22: error: 'mode' attribute requires an identifier\n" },
-        { "#define CAT(a, b) a##b\nint v __attribute__((mode(sizeof CAT(y, z))));\n", "2:22: error: 'mode' attribute requires an identifier\n" },
     };
     for (uint32_t unit = 0; unit < BUSTER_ARRAY_LENGTH(frozen); unit += 1)
     {

@@ -1500,7 +1500,7 @@ static PPScratchSnippet pp_diagnostic_scratch_view(const Preprocessor* pp, const
         const uint32_t length = terminator != NULL ? (uint32_t)(terminator - bytes) : 0;
         const uint32_t caret = note->location - note->scratch;
         uint32_t start = 0;
-        uint32_t line = 1;
+        uint32_t line = note->scratch_line != 0 ? note->scratch_line : 1;
         bool found = false;
         while (terminator != NULL && !found && start <= caret && start <= length)
         {
@@ -1643,6 +1643,7 @@ static void pp_render_diagnostic(Preprocessor* pp, PPSeverity severity, uint32_t
                 .origin = 0,
                 .column = start != 0 && location >= start && location - start <= UINT32_MAX - 2 ? location - start + 2 : 0,
                 .scratch = generated->location,
+                .scratch_line = generated->scratch_line,
                 .pragma = generated->kind == PP_GENERATED_PRAGMA,
             };
             location = generated->anchor;
