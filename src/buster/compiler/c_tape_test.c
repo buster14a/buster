@@ -665,6 +665,11 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "precedence",
     },
     {
+        .name = "a float compared with a double constant it can't hold (-Wliteral-range)",
+        .source = "long run(long x)\n{\n    float f = (float)x;\n    return f == 0.1;\n}\n",
+        .reason = "-Wliteral-range",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },

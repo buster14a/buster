@@ -1940,6 +1940,17 @@ static __attribute__((noinline)) void tape_cc_binary_float(TapeCC* cc, uint32_t 
     const uint32_t cls = ca == TAPE_CLASS_F64 || cb == TAPE_CLASS_F64 ? TAPE_CLASS_F64 : TAPE_CLASS_F32;
     const uint32_t type = tape_class_types[cls];
     const bool compare = token >= TAPE_LT && token <= TAPE_NE;
+    // A float compared for equality with a double constant a float can't hold exactly: always false (always true for
+    // !=), clang's -Wliteral-range (#3820). (A float written as a double with a cast isn't seen: narrower.)
+    if ((token == TAPE_EQ || token == TAPE_NE) && ((ca == TAPE_CLASS_F32 && cb == TAPE_CLASS_F64 && b->kind == TAPE_VALUE_IMM) ||
+                                                   (cb == TAPE_CLASS_F32 && ca == TAPE_CLASS_F64 && a->kind == TAPE_VALUE_IMM)))
+    {
+        const double constant = tape_imm_double(ca == TAPE_CLASS_F32 ? b->imm : a->imm);
+        if ((double)(float)constant != constant)
+        {
+            tape_cc_bail(cc, "a float compared with a double constant it can't hold (-Wliteral-range)");
+        }
+    }
     if (ca != cls)
     {
         tape_cc_convert(cc, a, ca, type);

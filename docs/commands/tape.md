@@ -564,6 +564,8 @@ is one test where the code is hot, without a branch inside, and a cold function 
 - **Precedence in types' constants** (enumerators' values, array sizes): the types' evaluator keeps the operator that
   made each value (0 through parentheses) and asks `tape_const_precedence`: one comparison inside `&`, `^` or `|`,
   `&&` inside `||`, `&` or `^` inside `|`, `&` inside `^`, `+` or `-` inside a shift, `!` on a comparison's left.
+- **Floating comparisons**: a float compared for equality with a double constant a float can't hold exactly
+  (`-Wliteral-range`, in the floating operators' own path; a float made a double by a cast isn't seen).
 - **Sizes clang questions**, at sizeof's reduce: of a parameter declared as an array (`-Wsizeof-array-argument`; the
   declarator marks such a definition's parameters, and their bindings get `BUSTER_TAPE_LOCAL_ARRAY_PARAM` only where
   one has it), and of a pointer object as a memory function's length beside the same object as its pointer

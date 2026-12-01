@@ -3595,6 +3595,11 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                 any = true;
                 depth -= 1;
             }
+            else if (tape_cc_peek(cc, 0) == TAPE_SEMI && spec.bits == 0 && spec.flags == 0 && spec.storage == 0)
+            {
+                // A `;` alone among the members: GNU C's empty member declaration, which clang takes quietly (#3820).
+                cc->pos += 1;
+            }
             else if (!any || (spec.bits == 0 && spec.flags == 0 && spec.storage == 0))
             {
                 tape_cc_bail(cc, "expected a member declaration");

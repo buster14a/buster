@@ -204,6 +204,26 @@
           "}\n",
     },
     {
+        .name = "empty member declarations",
+        .argument = 5,
+        .expected = INT64_C(77),
+        .source =
+          "struct S\n"
+          "{\n"
+          "    ;\n"
+          "    char a[63];\n"
+          "    ;\n"
+          "    unsigned long n;\n"
+          "    ;\n"
+          "};\n"
+          "long run(long x)\n"
+          "{\n"
+          "    struct S s;\n"
+          "    s.n = (unsigned long)x;\n"
+          "    return (long)sizeof(struct S) + (long)s.n;\n"
+          "}\n",
+    },
+    {
         .name = "loop hints before loops",
         .argument = 10,
         .expected = INT64_C(60),

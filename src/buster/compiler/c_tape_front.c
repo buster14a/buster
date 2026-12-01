@@ -5649,6 +5649,11 @@ static void front_pragma(TapeFront* F, const FrontSink* sink)
     {
         // Optimization is not this path's.
     }
+    else if (strcmp(first, "fenv_access") == 0 && n == 4 && sink->kinds[1] == TAPE_LPAREN && front_kind_is_name(sink->kinds[2]) && sink->kinds[3] == TAPE_RPAREN &&
+             (strcmp(tape_ident_text(idents, sink->data[2]), "on") == 0 || strcmp(tape_ident_text(idents, sink->data[2]), "off") == 0))
+    {
+        // The floating-point environment's access (#3820): clang takes it quietly and makes the same code here.
+    }
     else if ((push || strcmp(first, "pop_macro") == 0) && n == 4 && sink->kinds[1] == TAPE_LPAREN && sink->kinds[2] == TAPE_STRING && sink->kinds[3] == TAPE_RPAREN)
     {
         const TapeString string = F->tape->strings[sink->data[2]];
