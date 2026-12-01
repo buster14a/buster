@@ -174,11 +174,13 @@ offline bundle alike. CI puts it in `build/raddebugger`.
   `pkg-config --libs x11 xext xfixes xrandr gl egl freetype2`.
 - clang `-O0` builds the reference. `--builds` names the others: `tier0`
   (`-c --no-direct`), `tier1` (`-c --no-direct --tier1`) and `tape` (`-c
-  --tape`), `tape` by default. The full pipeline compiles none of the units on
-  2026-12-01 (AVX-512 intrinsics: "vector machine operation unavailable"; 16-byte
-  atomics in `lnk.c`; a declaration in a statement expression in
-  `linux_demon.c`), which only the tape path does, so CI runs `tape` alone (the
-  owner's choice). Tier 0 and `--tier1` join once they compile the units.
+  --tape`), `tape` by default. On 2026-12-01 the full pipeline compiled none of
+  the units (AVX-512 intrinsics at AVX-512F without AVX512VL; GNU's 16-byte
+  compare-exchange in `lnk.c`; `offsetof` with a runtime index in
+  `linux_demon.c`). #3880's fixes make Tier 0 and `--tier1` compile all five,
+  and their builds agree with clang's in every run. CI still runs `tape`
+  alone: `raddbg_main.c` (6.3 million tokens) takes `--tier1` longer than clang
+  -O0 and 4 GiB, which a row can't hold yet.
 - The tape path's build must be that path's: each unit's object's `.comment`
   must say "buster tape". A unit the path leaves is another path's, and its
   line says why: `--tape's lnk.c: the tape path left it (FAILED: REASON; the

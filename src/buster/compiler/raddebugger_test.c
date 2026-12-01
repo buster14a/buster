@@ -15,8 +15,10 @@
 // clang assembles once for every build, -latomic, -lpthread -lm -lrt -ldl, and for raddbg X11, Xext, Xfixes, Xrandr, GL,
 // EGL and FreeType (pkg-config's). clang -O0 (--clang) builds the reference; --builds names the others, a
 // comma-separated list of `tier0` (-c --no-direct), `tier1` (-c --no-direct --tier1) and `tape` (-c --tape), `tape` by
-// default: the full pipeline compiles none of the units yet (vectors, 16-byte atomics, a statement expression's
-// declaration), which only the tape path does. Each build compiles its units at once. The tape path's build must be
+// default, the one CI runs: the full pipeline compiles the units since #3880's fixes (AVX-512F without AVX512VL, GNU's
+// 16-byte compare-exchange, offsetof with a runtime index), and Tier 0's and --tier1's builds agree with clang's, but
+// CI doesn't run them yet: --tier1 takes 7.5 s and 4 GiB on raddbg_main.c, more than clang -O0. Each build compiles its
+// units at once. The tape path's build must be
 // that path's: each unit's object's .comment must say it wrote it (a unit the path leaves is another path's, and the
 // line says why: the path's reason, BUSTER_TEST_TAPE_BAILS's). Each build then runs, in order:
 // - metagen over a copy of the tree's sources without their generated files, from its build directory, where build.sh
