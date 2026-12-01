@@ -358,6 +358,9 @@ typedef enum TapeOpKind
 } TapeOpKind;
 
 #define BUSTER_TAPE_LOCAL_STATICS 256u
+// Enums declared before their definitions (tape_cc_enum_forward), and the file-scope typedefs of them.
+#define BUSTER_TAPE_FORWARD_ENUMS 16u
+#define BUSTER_TAPE_FORWARD_TYPEDEFS 32u
 #define BUSTER_TAPE_BLOCK_SYMBOLS 64u
 #define BUSTER_TAPE_DOTTED_LABELS 8u
 
@@ -620,6 +623,12 @@ struct TapeCC
     uint32_t static_counter;   // for the names of functions' static objects
     uint32_t inline_mark;      // the symbols' count where a declaration's `inline` was read (tape_cc_inline_definition)
     uint32_t inline_definitions; // C99 inline definitions read: their names' symbols are marked until the unit's end
+    // Enums declared before their definitions: each one's placeholder type until its definition, and the file-scope
+    // typedefs of one, given the enum's type then (tape_cc_enum_forward, tape_cc_enum_complete).
+    uint32_t forward_enums[BUSTER_TAPE_FORWARD_ENUMS];
+    uint32_t forward_enum_count;
+    uint32_t forward_typedefs[BUSTER_TAPE_FORWARD_TYPEDEFS];
+    uint32_t forward_typedef_count;
     // Functions' static objects (each its function's name and its own, the first BUSTER_TAPE_LOCAL_STATICS of
     // local_static_count) and the asm labels with a '.' (TapeCompiled.names), which clang's name for such an object
     // could be: the full pipeline refuses a label that is (#3820).

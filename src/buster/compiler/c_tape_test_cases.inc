@@ -2924,3 +2924,24 @@
           "    return twice(x) * 3 + x;\n"
           "}\n",
     },
+    {
+        .name = "enums declared before their definitions, through typedefs",
+        .argument = 5,
+        .expected = INT64_C(1412),
+        .source =
+          "typedef enum Kind Kind;\n"
+          "typedef const enum Sign Sign;\n"
+          "enum Kind { KIND_A, KIND_B, KIND_C };\n"
+          "enum Sign { SIGN_NEGATIVE = -2, SIGN_ZERO, SIGN_POSITIVE };\n"
+          "static Kind table[3] = { KIND_C, KIND_A, KIND_B };\n"
+          "static long classify(Kind kind, Sign sign)\n"
+          "{\n"
+          "    return (long)kind * 10 + (sign < SIGN_ZERO ? 1 : 2) + (long)sizeof(Kind) * 100;\n"
+          "}\n"
+          "long run(long x)\n"
+          "{\n"
+          "    Sign sign = x < 0 ? SIGN_NEGATIVE : SIGN_POSITIVE;\n"
+          "    enum Kind k = table[x % 3];\n"
+          "    return classify(k, sign) + (long)(Kind)(x % 2) * 1000;\n"
+          "}\n",
+    },

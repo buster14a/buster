@@ -2613,6 +2613,10 @@ static bool tape_cc_declaration(TapeCC* cc)
             {
                 tape_cc_typedef_again(cc, cc->bindings[name].type, type);
             }
+            if (__builtin_expect(cc->forward_enum_count != 0, 0))
+            {
+                tape_cc_enum_forward_typedef(cc, name, type);
+            }
 #if BUSTER_TAPE_DWARF
             // (A type the declaration changed after its declarator, a vector's or an aligned record's, is spelled by its handle.)
             tape_cc_bind(cc, name, (TapeValue){ .type = type, .kind = TAPE_VALUE_TYPEDEF, .sym = tape_dwarf_typedef(cc, name, type == declarator.type ? declarator.dtype : type, declarator.place) });

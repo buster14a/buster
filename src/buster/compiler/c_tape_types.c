@@ -3374,6 +3374,109 @@ static void tape_cc_members_flatten(TapeCC* cc, uint32_t record, uint32_t anonym
     }
 }
 
+// An enum's tag that isn't one defined enum's (#3820). At file scope, a tag no type has yet, without a body, declares
+// the enum before its definition (clang takes it without -Wpedantic): the tag names a placeholder of a class the path
+// refuses wherever a type's class matters, so an object, a member or sizeof of it leaves, as an incomplete type does
+// for clang, and a pointer to it stays a pointer to the placeholder. The placeholder's definition, a body at file scope
+// for that tag, returns the placeholder for tape_cc_enum_complete. Anything else leaves (a record's tag, an enum defined
+// again, an inner scope's). The placeholder, or 0.
+static __attribute__((noinline, cold)) uint32_t tape_cc_enum_forward(TapeCC* cc, uint32_t tag, bool body)
+{
+    uint32_t forward = 0;
+    const uint32_t now = cc->tags[tag];
+    bool known = false;
+    for (uint32_t i = 0; i < cc->forward_enum_count && now != 0; i += 1)
+    {
+        known = known || cc->forward_enums[i] == now;
+    }
+    if (cc->scope_depth != 0)
+    {
+        tape_cc_bail(cc, "an enum tag that isn't one defined enum's");
+    }
+    else if (body && known)
+    {
+        forward = now;
+    }
+    else if (!body && now == 0 && cc->forward_enum_count < BUSTER_TAPE_FORWARD_ENUMS)
+    {
+        forward = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_BASIC, .abi = BUSTER_TAPE_ABI_MEMORY, .size = 0, .align = 1 }, TAPE_CLASS_UNSUPPORTED);
+        if (forward == BUSTER_TAPE_T_UNSUPPORTED)
+        {
+            tape_cc_bail(cc, "the types' table is full");
+            forward = 0;
+        }
+        else
+        {
+            cc->forward_enums[cc->forward_enum_count] = forward;
+            cc->forward_enum_count += 1;
+            tape_cc_bind_tag(cc, tag, forward);
+        }
+    }
+    else
+    {
+        tape_cc_bail(cc, "an enum tag that isn't one defined enum's");
+    }
+    return forward;
+}
+
+// A file-scope typedef of a type the unit has enums declared before their definitions beside: one of such an enum
+// (with its qualifiers) is kept, to be given the enum's type at its definition (tape_cc_enum_complete). A block's
+// keeps the placeholder.
+static __attribute__((noinline, cold)) void tape_cc_enum_forward_typedef(TapeCC* cc, uint32_t name, uint32_t type)
+{
+    bool forward = false;
+    for (uint32_t i = 0; i < cc->forward_enum_count; i += 1)
+    {
+        forward = forward || cc->forward_enums[i] == (type & ~BUSTER_TAPE_TYPE_CONST);
+    }
+    if (forward && cc->scope_depth == 0)
+    {
+        if (cc->forward_typedef_count < BUSTER_TAPE_FORWARD_TYPEDEFS)
+        {
+            cc->forward_typedefs[cc->forward_typedef_count] = name;
+            cc->forward_typedef_count += 1;
+        }
+        else
+        {
+            tape_cc_bail(cc, "more typedefs of enums declared before their definitions than the path keeps");
+        }
+    }
+}
+
+// An enum declared before its definition, defined (tape_cc_enum_forward): the typedefs of its placeholder name its type
+// now, and with -g their entries name the enum's (`sugar`, its dtype). Types made of the placeholder (a pointer to it, a
+// function of it) keep it.
+static __attribute__((noinline, cold)) void tape_cc_enum_complete(TapeCC* cc, uint32_t forward, uint32_t type, uint32_t sugar)
+{
+    (void)sugar;
+    for (uint32_t i = 0; i < cc->forward_typedef_count; i += 1)
+    {
+        TapeValue* const binding = cc->bindings + cc->forward_typedefs[i];
+        if (binding->kind == TAPE_VALUE_TYPEDEF && (binding->type & ~BUSTER_TAPE_TYPE_CONST) == forward)
+        {
+            const uint32_t qualified = binding->type & BUSTER_TAPE_TYPE_CONST;
+            binding->type = type | qualified;
+#if BUSTER_TAPE_DWARF
+            TapeDwarf* const dw = cc->dwarf;
+            const uint32_t target = sugar == 0 ? type | qualified : qualified != 0 ? tape_dwarf_qualified(cc, sugar, BUSTER_TAPE_QUALIFIER_CONST) : sugar;
+            if ((binding->sym & BUSTER_TAPE_DTYPE_SUGAR) != 0 && dw->sugars[binding->sym & ~BUSTER_TAPE_DTYPE_SUGAR].kind == TAPE_SUGAR_TYPEDEF)
+            {
+                dw->sugars[binding->sym & ~BUSTER_TAPE_DTYPE_SUGAR].target = target;
+            }
+            else
+            {
+                dw->full = true;
+            }
+#endif
+        }
+    }
+    for (uint32_t i = 0; i < cc->forward_enum_count; i += 1)
+    {
+        cc->forward_enums[i] = cc->forward_enums[i] == forward ? cc->forward_enums[cc->forward_enum_count - 1u] : cc->forward_enums[i];
+    }
+    cc->forward_enum_count -= 1;
+}
+
 // An enum's body after its `{`: its enumerators bound, the `}` taken. Returns the enum's type.
 static uint32_t tape_cc_enum_body(TapeCC* cc)
 {
@@ -3482,11 +3585,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
             spec.sugar = tag != 0 && cc->tags[tag] != 0 ? tape_dwarf_tag_enum(cc->dwarf, tag) : 0u;
 #endif
             // A tag of a record, an enum defined again (even in an inner scope, which could shadow it), and one not
-            // yet defined (an incomplete type) leave the path (#3820).
+            // yet defined (an incomplete type) leave the path (#3820), but for an enum declared at file scope before
+            // its definition (tape_cc_enum_forward).
             const bool body = tape_cc_peek(cc, 0) == TAPE_LBRACE;
+            uint32_t forward = 0;
             if (tag != 0 && (body ? cc->tags[tag] != 0 : (cc->tags[tag] == 0 || tape_cc_class(cc, cc->tags[tag]) == TAPE_CLASS_RECORD)))
             {
-                tape_cc_bail(cc, "an enum tag that isn't one defined enum's");
+                forward = tape_cc_enum_forward(cc, tag, body);
+                type = body ? type : forward;
             }
             if (tape_cc_accept(cc, TAPE_LBRACE))
             {
@@ -3512,7 +3618,14 @@ static inline __attribute__((always_inline)) bool tape_cc_specifiers(TapeCC* cc,
                     // Without a tag, in a member's declaration: its entry is that record's child.
                     tape_dwarf_owned(cc->dwarf, frames[depth - 1u].type >> BUSTER_TAPE_TYPE_SHIFT, &cc->dwarf->enums[defined].owner);
                 }
+                const uint32_t forward_sugar = spec.sugar;
+#else
+                const uint32_t forward_sugar = 0;
 #endif
+                if (__builtin_expect(forward != 0, 0))
+                {
+                    tape_cc_enum_complete(cc, forward, type, forward_sugar);
+                }
             }
             else if (tag == 0)
             {

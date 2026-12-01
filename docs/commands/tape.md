@@ -608,6 +608,12 @@ is one test where the code is hot, without a branch inside, and a cold function 
   file-scope declaration that makes the definition external, a modifiable static object in the body
   (`-Wstatic-local-in-inline`; a pointer's own const isn't told from its target's), a weak one (clang emits it) and a
   unit with an alias. GNU's rules (`-fgnu89-inline`, gnu89) keep a unit off the path before it starts.
+- **Enums declared before their definitions** (`typedef enum E E;` and then `enum E { ... }`, at file scope): the tag
+  names a placeholder of a class the path refuses wherever a type's class matters, so an object, a member or sizeof of
+  it before the definition leaves, as clang's incomplete type is an error there, and a pointer to it stays a pointer to
+  the placeholder (`tape_cc_enum_forward`, cold). The definition gives the file-scope typedefs of the placeholder the
+  enum's type, and with `-g` their entries the enum's (`tape_cc_enum_complete`). A block's definition of such a tag
+  leaves.
 - **Non-literal null pointer constants** (`-Wnon-literal-null-conversion`): a 0 that an operation made (`1 - 1`, a
   cast's), made a pointer at an assignment, an initializer or a return, whose shape (TapeCC.last) the conversion's
   suspect test already reads. An argument's shape isn't kept, nor an enumerator's: narrower.

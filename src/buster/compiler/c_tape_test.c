@@ -756,6 +756,21 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .reason = "-Wstatic-local-in-inline",
     },
     {
+        .name = "sizeof of an enum declared before its definition, before it",
+        .source = "typedef enum E E;\nlong n = sizeof(E);\nenum E { A };\nlong run(long x)\n{\n    return x + n;\n}\n",
+        .reason = "sizeof of a type that has no size",
+    },
+    {
+        .name = "a member of an enum declared before its definition, before it",
+        .source = "typedef enum E E;\nstruct S { E e; };\nenum E { A };\nlong run(long x)\n{\n    return x;\n}\n",
+        .reason = "a member of a type that has no objects",
+    },
+    {
+        .name = "a block's enum of a tag declared at file scope before its definition",
+        .source = "enum E;\nlong run(long x)\n{\n    enum E { A };\n    return x + A;\n}\n",
+        .reason = "an enum tag that isn't one defined enum's",
+    },
+    {
         .name = "_Alignof of an expression (-Wgnu-alignof-expression)",
         .source = "long run(long x)\n{\n    return x + (long)_Alignof(x);\n}\n",
     },
