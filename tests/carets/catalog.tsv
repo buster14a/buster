@@ -91,6 +91,8 @@ fixits-conversions	fixits-conversions.c	-	-fsyntax-only	address and dereference 
 ranges-const-notes	ranges-const-notes.c	-	-fsyntax-only	const declaration notes and lvalue-cast operands have independent ranges
 fixits-warning-events	fixits-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wmissing-variable-declarations	retained logical, absolute-value and linkage suggestions
 ranges-warning-events	ranges-warning-events.c	-	-std=gnu17 -fsyntax-only -Wall -Wextra -Wpedantic -Wmissing-variable-declarations	retained warning operand ranges
+attribute-tag-operands	attribute-tag-operands.c	-	-std=gnu23 -fsyntax-only -Wpedantic	attribute operand tag lookup, incomplete query ranges and kind fix-its
+attribute-tag-operands-valid	attribute-tag-operands-valid.c	-	-std=gnu23 -c -o /dev/null	valid named tag queries as allocation attribute indices
 fixits-string-plus	fixits-string-plus.c	-	-fsyntax-only	string addition suggestions insert indexing at the correct boundaries
 ranges-operands	ranges-operands.c	-	-fsyntax-only	invalid unary, binary, conditional, subscript and call operands
 embedded-directive-pedantic	embedded-directives.c	-	-E -o /dev/null -pedantic	active directives in macro arguments under -pedantic
