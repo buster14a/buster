@@ -702,8 +702,7 @@ static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32
 #define BUSTER_TAPE_ATTR_MUST_USE  0x1000u // warn_unused_result: a discarded call is -Wunused-result's (#3820)
 #define BUSTER_TAPE_ATTR_ALIGNAS   0x2000u // _Alignas, a variable's or a member's alone (#3820)
 #define BUSTER_TAPE_ATTR_DEPRECATED 0x4000u // deprecated or unavailable: a function's call, an enumerator, leave (#3820)
-#define BUSTER_TAPE_ATTR_DECLARATION 0x8000u // any but a type's (noreturn, may_alias, cdecl, vector_size): clang ignores it in
-                                             // a type name, with -Wignored-attributes (#3820)
+#define BUSTER_TAPE_ATTR_LISTED     0x8000u // an __attribute__ list was read: a type name's are looked at (#3820)
 _Static_assert((BUSTER_TAPE_ATTR_PACKED | BUSTER_TAPE_ATTR_NORETURN | BUSTER_TAPE_ATTR_WEAK | BUSTER_TAPE_ATTR_HIDDEN | BUSTER_TAPE_ATTR_PROTECTED |
                 BUSTER_TAPE_ATTR_USED | BUSTER_TAPE_ATTR_MODE | BUSTER_TAPE_ATTR_NODEBUG | BUSTER_TAPE_ATTR_RODATA |
                 BUSTER_TAPE_ATTR_TRANSPARENT | BUSTER_TAPE_ATTR_PURE | BUSTER_TAPE_ATTR_MUST_USE) ==
@@ -757,31 +756,13 @@ typedef enum TapeAttributeAction
     TAPE_ATTRIBUTE_TYPE        // a type's attribute the path has nothing to do for (may_alias, cdecl), #3820
 } TapeAttributeAction;
 
-// Each action's mark of a declaration's attribute (BUSTER_TAPE_ATTR_DECLARATION): all but a type's, by one load.
-static const uint16_t tape_attribute_declarations[] = {
-    [TAPE_ATTRIBUTE_IGNORE] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_PACKED] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_ALIGNED] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_NORETURN] = 0,
-    [TAPE_ATTRIBUTE_WEAK] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_VISIBILITY] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_USED] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_MODE] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_FALLTHROUGH] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_NODEBUG] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_VECTOR_SIZE] = 0,
-    [TAPE_ATTRIBUTE_SECTION] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_TRANSPARENT_UNION] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_ALIAS] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_PURE] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_MUST_USE] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_DEPRECATED] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_FORMAT] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_NONNULL] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_TARGET] = BUSTER_TAPE_ATTR_DECLARATION,
-    [TAPE_ATTRIBUTE_TYPE] = 0,
+// Whether each action's attribute is a type's (noreturn, vector_size, may_alias, cdecl), which a type name takes: clang
+// ignores any other there, with -Wignored-attributes (#3820, tape_cc_type_name_attributes).
+static const uint8_t tape_attribute_of_types[] = {
+    [TAPE_ATTRIBUTE_NORETURN] = 1,
+    [TAPE_ATTRIBUTE_VECTOR_SIZE] = 1,
+    [TAPE_ATTRIBUTE_TYPE] = 1,
 };
-_Static_assert(sizeof(tape_attribute_declarations) / sizeof(tape_attribute_declarations[0]) == TAPE_ATTRIBUTE_TYPE + 1u, "a mark for every attribute action");
 
 typedef struct TapeAttributeName TapeAttributeName;
 struct TapeAttributeName
@@ -1074,6 +1055,7 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
         const uint32_t kind = tape_cc_peek(cc, 0);
         if (kind == TAPE_KW_ATTRIBUTE)
         {
+            attributes->flags |= BUSTER_TAPE_ATTR_LISTED;
             cc->pos += 1;
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
             tape_cc_expect(cc, TAPE_LPAREN, "expected (( after __attribute__");
@@ -1115,7 +1097,6 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
                     else
                     {
                         const bool arguments = tape_cc_peek(cc, 0) == TAPE_LPAREN;
-                        attributes->flags |= tape_attribute_declarations[action];
                         switch (action)
                         {
                             case TAPE_ATTRIBUTE_PACKED: attributes->flags |= BUSTER_TAPE_ATTR_PACKED; break;

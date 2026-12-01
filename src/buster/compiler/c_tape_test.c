@@ -1021,8 +1021,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
         .loud = true,
     },
     {
-        .name = "aligned in a type name's declarator, without -w (-Wignored-attributes)",
-        .source = "long run(long x)\n{\n    return x + (long)sizeof(long (__attribute__((aligned(16))) *));\n}\n",
+        .name = "aligned among a sizeof's type name's specifiers, without -w (-Wignored-attributes)",
+        .source = "long run(long x)\n{\n    return x + (long)sizeof(__attribute__((aligned(16))) long);\n}\n",
         .reason = "-Wignored-attributes",
         .loud = true,
     },

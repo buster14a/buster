@@ -2619,26 +2619,20 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             token = tape_token_swapped[token];
         }
         // A pointer and an integer other than a null pointer constant (an integer 0, on the right), and pointers of
-        // distinct types but for a null pointer constant of void*'s, are looked at further (#3820).
+        // distinct types but for a null pointer constant of void*'s, are looked at further (#3820), each where the code
+        // below already tells them apart: an integer on the left, here; one on the right, where its compare is made.
         if (ca != TAPE_CLASS_PTR)
         {
             tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
             tape_cc_convert(cc, a, ca, BUSTER_TAPE_T_ULONG);
             ca = TAPE_CLASS_U64;
         }
-        if (cb != TAPE_CLASS_PTR)
+        if (cb != TAPE_CLASS_PTR && cb != TAPE_CLASS_U64 && cb != TAPE_CLASS_I64)
         {
-            if (b->kind != TAPE_VALUE_IMM || b->imm != 0)
-            {
-                tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
-            }
-            if (cb != TAPE_CLASS_U64 && cb != TAPE_CLASS_I64)
-            {
-                tape_cc_convert(cc, b, cb, BUSTER_TAPE_T_ULONG);
-                cb = TAPE_CLASS_U64;
-            }
+            tape_cc_convert(cc, b, cb, BUSTER_TAPE_T_ULONG);
+            cb = TAPE_CLASS_U64;
         }
-        else if (__builtin_expect(a->type != b->type, 0) && ca == TAPE_CLASS_PTR &&
+        else if (__builtin_expect(a->type != b->type, 0) && cb == TAPE_CLASS_PTR && ca == TAPE_CLASS_PTR &&
                  !(b->kind == TAPE_VALUE_IMM && b->imm == 0 && (b->type & ~BUSTER_TAPE_TYPE_CONST) == BUSTER_TAPE_VOID_POINTER))
         {
             tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
@@ -2656,6 +2650,10 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
             {
                 if (((BUSTER_TAPE_KINDS_MEMORY >> a->kind) & 1u) != 0)
                 {
+                    if (__builtin_expect(b->imm != 0, 0) && cb != TAPE_CLASS_PTR)
+                    {
+                        tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+                    }
                     tape_x_alu_mi(cc, TAPE_ALU_CMP, a, (int32_t)b->imm, 8);
                 }
                 else
@@ -2667,12 +2665,20 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
                     }
                     else
                     {
+                        if (cb != TAPE_CLASS_PTR)
+                        {
+                            tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+                        }
                         tape_x_alu_ri(cc, TAPE_ALU_CMP, a->reg, (int32_t)b->imm, true);
                     }
                 }
             }
             else
             {
+                if (__builtin_expect(cb != TAPE_CLASS_PTR, 0))
+                {
+                    tape_cc_pointer_compare_check(cc, token, a, b, ca, cb);
+                }
                 tape_cc_to_reg(cc, a, ca);
                 tape_cc_ready(cc, b);
                 if (((BUSTER_TAPE_KINDS_MEMORY >> b->kind) & 1u) != 0)
