@@ -7844,6 +7844,17 @@ static uint32_t check_driver_operand_groups(uint32_t operands)
     return operands != 0 ? 31u - (uint32_t)__builtin_clz(operands) : 0;
 }
 
+// A static replacement only exists to carry complete operands. Without any, leave the original
+// declaration uninitialized, as the ordinary edit does.
+static uint8_t check_driver_view_edit(const uint8_t* edits, const uint8_t* casts, uint32_t token, uint32_t count)
+{
+    const uint8_t edit = edits[token];
+    const uint32_t value = edit == CHECK_DRIVER_EDIT_STATIC_VALUE ? token :
+                           edit == CHECK_DRIVER_EDIT_KEEP && token + 1 < count && edits[token + 1] == CHECK_DRIVER_EDIT_STATIC_VALUE ?
+                           token + 1 : count;
+    return value < count && (casts == NULL || (casts[value] & CHECK_DRIVER_CAST_TAIL) == 0) ? CHECK_DRIVER_EDIT_DROP : edit;
+}
+
 static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Parser* original, const uint8_t* edits, const uint8_t* casts, const uint32_t* owners, Arena* output,
                                        Arena* scratch)
 {
@@ -7861,21 +7872,22 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
     uint32_t grouped_count = 0;
     for (uint32_t token = 0; token < count; token += 1)
     {
-        const uint8_t cast = casts != NULL && edits[token] == CHECK_DRIVER_EDIT_KEEP ? casts[token] & 7u : 0u;
-        total64 += edits[token] == CHECK_DRIVER_EDIT_KEEP || edits[token] == CHECK_DRIVER_EDIT_EMPTY || edits[token] == CHECK_DRIVER_EDIT_EXTERN ||
-                   edits[token] == CHECK_DRIVER_EDIT_STATIC_VALUE ? 1u :
-                   edits[token] == CHECK_DRIVER_EDIT_DROP ? 0u : edits[token] == CHECK_DRIVER_EDIT_BLOCK || edits[token] == CHECK_DRIVER_EDIT_EXTERN_BEFORE ? 2u : 3u;
+        const uint8_t edit = check_driver_view_edit(edits, casts, token, count);
+        const uint8_t cast = casts != NULL && edit == CHECK_DRIVER_EDIT_KEEP ? casts[token] & 7u : 0u;
+        total64 += edit == CHECK_DRIVER_EDIT_KEEP || edit == CHECK_DRIVER_EDIT_EMPTY || edit == CHECK_DRIVER_EDIT_EXTERN ||
+                   edit == CHECK_DRIVER_EDIT_STATIC_VALUE ? 1u :
+                   edit == CHECK_DRIVER_EDIT_DROP ? 0u : edit == CHECK_DRIVER_EDIT_BLOCK || edit == CHECK_DRIVER_EDIT_EXTERN_BEFORE ? 2u : 3u;
         total64 += cast_tokens[cast];
-        const bool pointer = edits[token] == CHECK_DRIVER_EDIT_POINTER_VALUE;
+        const bool pointer = edit == CHECK_DRIVER_EDIT_POINTER_VALUE;
         total64 += pointer ? BUSTER_ARRAY_LENGTH(pointer_kinds) : 0u;
         // A left-out statement's or initializer's operand's token, and its wrapping tokens (CHECK_DRIVER_CAST_OPERAND).
-        const uint8_t operand = casts != NULL && edits[token] != CHECK_DRIVER_EDIT_KEEP ? casts[token] : 0u;
+        const uint8_t operand = casts != NULL && edit != CHECK_DRIVER_EDIT_KEEP ? casts[token] : 0u;
         total64 += (operand & CHECK_DRIVER_CAST_OPERAND) != 0 ? 1u + ((operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0 ? 4u : 0u) +
                                                               ((operand & CHECK_DRIVER_CAST_OPERAND_LAST) != 0 ? 2u : 0u) : 0u;
         // A left-out initializer's kept operands (CHECK_DRIVER_CAST_TAIL): `= (` or `(` for the `-*__func__` it takes, and
         // `-*__func__)` after them.
-        total64 += (operand & CHECK_DRIVER_CAST_TAIL) != 0 ? (edits[token] == CHECK_DRIVER_EDIT_DROP ? 6u : 2u) : 0u;
-        grouped |= check_driver_initializer_replacement(edits[token]) && (operand & CHECK_DRIVER_CAST_TAIL) != 0;
+        total64 += (operand & CHECK_DRIVER_CAST_TAIL) != 0 ? (edit == CHECK_DRIVER_EDIT_DROP ? 6u : 2u) : 0u;
+        grouped |= check_driver_initializer_replacement(edit) && (operand & CHECK_DRIVER_CAST_TAIL) != 0;
         grouped_count += grouped && (operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0;
         if (grouped && (token + 1 == count || edits[token + 1] != CHECK_DRIVER_EDIT_DROP))
         {
@@ -7944,9 +7956,10 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
         for (uint32_t token = 0; valid && token < count; token += 1)
         {
             result->to_view[token] = written;
-            const uint8_t operand = casts != NULL && edits[token] != CHECK_DRIVER_EDIT_KEEP ? casts[token] : 0u;
+            const uint8_t edit = check_driver_view_edit(edits, casts, token, count);
+            const uint8_t operand = casts != NULL && edit != CHECK_DRIVER_EDIT_KEEP ? casts[token] : 0u;
             const bool tail = (operand & CHECK_DRIVER_CAST_TAIL) != 0;
-            const bool initializer = check_driver_initializer_replacement(edits[token]);
+            const bool initializer = check_driver_initializer_replacement(edit);
             if (tail || initializer)
             {
                 const uint32_t declaration = initializer && token != 0 && owners != NULL ? owners[token - 1] : count;
@@ -7954,7 +7967,7 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 tail_last = token;
                 tail_name = declaration < count ? original->tokens.names[declaration] : 0;
                 tail_close = tail;
-                tail_static = edits[token] == CHECK_DRIVER_EDIT_STATIC_VALUE;
+                tail_static = edit == CHECK_DRIVER_EDIT_STATIC_VALUE;
                 tail_operands = 0;
                 tail_operand = 0;
                 tail_open = 0;
@@ -7962,7 +7975,7 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
             if (tail)
             {
                 // Open the comma expression and restore its `=` if the edit removed it.
-                const bool dropped = edits[token] == CHECK_DRIVER_EDIT_DROP;
+                const bool dropped = edit == CHECK_DRIVER_EDIT_DROP;
                 const uint8_t kinds[2] = { PARSE_KIND_EQUAL, PARSE_KIND_L_PAREN };
                 for (uint32_t b = dropped ? 0u : 1u; b < 2; b += 1)
                 {
@@ -7980,9 +7993,9 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                     tail_operands += initializer && (casts[tail_last] & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0;
                 }
             }
-            if (!tail && (edits[token] == CHECK_DRIVER_EDIT_BLOCK || edits[token] == CHECK_DRIVER_EDIT_VALUE))
+            if (!tail && (edit == CHECK_DRIVER_EDIT_BLOCK || edit == CHECK_DRIVER_EDIT_VALUE))
             {
-                const bool block = edits[token] == CHECK_DRIVER_EDIT_BLOCK;
+                const bool block = edit == CHECK_DRIVER_EDIT_BLOCK;
                 // A statement's `;` is its last token, whose source the braces take.
                 uint32_t last = token;
                 while (block && last + 1 < count && edits[last + 1] == CHECK_DRIVER_EDIT_DROP)
@@ -8009,7 +8022,7 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 }
                 block_last = block ? last : block_last;
             }
-            else if (edits[token] == CHECK_DRIVER_EDIT_EMPTY)
+            else if (edit == CHECK_DRIVER_EDIT_EMPTY)
             {
                 view->tokens.kinds[written] = PARSE_KIND_SEMI;
                 view->tokens.names[written] = 0;
@@ -8018,7 +8031,7 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 result->to_original[written] = BUSTER_CHECK_NONE;
                 written += 1;
             }
-            if (edits[token] == CHECK_DRIVER_EDIT_EXTERN || edits[token] == CHECK_DRIVER_EDIT_EXTERN_BEFORE)
+            if (edit == CHECK_DRIVER_EDIT_EXTERN || edit == CHECK_DRIVER_EDIT_EXTERN_BEFORE)
             {
                 // `extern`, at the token's source, in its place or before it.
                 view->tokens.kinds[written] = PARSE_KIND_STORAGE;
@@ -8028,7 +8041,7 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 result->to_original[written] = BUSTER_CHECK_NONE;
                 written += 1;
             }
-            if (edits[token] == CHECK_DRIVER_EDIT_KEEP || edits[token] == CHECK_DRIVER_EDIT_EXTERN_BEFORE)
+            if (edit == CHECK_DRIVER_EDIT_KEEP || edit == CHECK_DRIVER_EDIT_EXTERN_BEFORE)
             {
                 // A conversion's source's casts (CHECK_DRIVER_CAST_*), at its first token's source, and its `)` at its last's.
                 static const uint8_t prefix[8] = {

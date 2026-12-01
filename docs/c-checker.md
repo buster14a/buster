@@ -6822,7 +6822,8 @@ The later phases are left:
   to bound the replacement expression's depth. Static and thread-local scalar
   expressions use the same operand selection, including in files without a
   function. The recovery graph checks the replacement and the initializer
-  planner skips it. A declaration of a typedef's type among a statement expression's
+  planner skips it. A declaration with no retained operands stays uninitialized
+  in the view. A declaration of a typedef's type among a statement expression's
   earlier statements, whose sugar the view's reading loses, are still left out;
   and a statement expression under another operator of a condition
   (`if (({ x = x; s.b; }) + 1)`) is replaced with the whole condition.
