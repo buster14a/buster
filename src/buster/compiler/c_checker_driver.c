@@ -7940,6 +7940,14 @@ enum
     CHECK_DRIVER_CAST_TAIL = 128,
 };
 
+// Extra flags on the original-token incomplete column. They are consumed while making the view;
+// only CHECK_COMMON_VIEW_INCOMPLETE reaches the common-warning pass.
+enum
+{
+    CHECK_DRIVER_QUERY_OPEN = 4,
+    CHECK_DRIVER_QUERY_CLOSE = 8,
+};
+
 // A rejected unit's private view (#1447, check_driver_rejected_common): its tokens with what holds an error left out,
 // reparsed, as a repair's view is (c_check_repair.c). `edits` gives each original token's fate (CHECK_DRIVER_EDIT_*).
 // The view's tokens keep their sources, so its diagnostics are the original places; a brace's source is its statement's
@@ -7990,8 +7998,8 @@ static uint8_t check_driver_view_edit(const uint8_t* edits, const uint8_t* casts
            replacement;
 }
 
-static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Parser* original, const uint8_t* edits, const uint8_t* casts, const uint32_t* owners, Arena* output,
-                                       Arena* scratch)
+static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Parser* original, const uint8_t* edits, const uint8_t* casts,
+                                       const uint8_t* incomplete, const uint32_t* owners, Arena* output, Arena* scratch)
 {
     const uint64_t scratch_mark = scratch->length;
     const uint32_t count = original->tokens.count;
@@ -8001,6 +8009,38 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
     static const uint8_t pointer_kinds[] = {
         PARSE_KIND_L_PAREN, PARSE_KIND_TYPEOF, PARSE_KIND_L_PAREN, PARSE_KIND_IDENTIFIER, PARSE_KIND_R_PAREN,
         PARSE_KIND_R_PAREN, PARSE_KIND_L_PAREN, PARSE_KIND_TYPE, PARSE_KIND_R_PAREN,
+    };
+    // (void)sizeof(({ before a retained lexical block, then an integer value and })); after it.
+    static const uint8_t query_open_kinds[] =
+    {
+        PARSE_KIND_L_PAREN,
+        PARSE_KIND_TYPE,
+        PARSE_KIND_R_PAREN,
+        PARSE_KIND_SIZEOF,
+        PARSE_KIND_L_PAREN,
+        PARSE_KIND_L_PAREN,
+        PARSE_KIND_L_BRACE,
+    };
+    static const uint32_t query_open_names[] =
+    {
+        0,
+        C_NAME_VOID,
+        0,
+        C_NAME_SIZEOF,
+        0,
+        0,
+        0,
+    };
+    static const uint8_t query_close_kinds[] =
+    {
+        PARSE_KIND_MINUS,
+        PARSE_KIND_STAR,
+        PARSE_KIND_NUMBER,
+        PARSE_KIND_SEMI,
+        PARSE_KIND_R_BRACE,
+        PARSE_KIND_R_PAREN,
+        PARSE_KIND_R_PAREN,
+        PARSE_KIND_SEMI,
     };
     uint64_t total64 = 0;
     bool grouped = false;
@@ -8019,6 +8059,9 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
         const uint8_t operand = casts != NULL && edit != CHECK_DRIVER_EDIT_KEEP ? casts[token] : 0u;
         total64 += (operand & CHECK_DRIVER_CAST_OPERAND) != 0 ? 1u + ((operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0 ? 4u : 0u) +
                                                               ((operand & CHECK_DRIVER_CAST_OPERAND_LAST) != 0 ? 2u : 0u) : 0u;
+        const uint8_t query = incomplete != NULL && (operand & CHECK_DRIVER_CAST_OPERAND) != 0 ? incomplete[token] : 0;
+        total64 += (query & CHECK_DRIVER_QUERY_OPEN) != 0 ? ((operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0 ? 1u : BUSTER_ARRAY_LENGTH(query_open_kinds)) : 0;
+        total64 += (query & CHECK_DRIVER_QUERY_CLOSE) != 0 && (operand & CHECK_DRIVER_CAST_OPERAND_LAST) == 0 ? BUSTER_ARRAY_LENGTH(query_close_kinds) : 0;
         // An initializer adds its comma expression's punctuation and value. A condition's value is part of
         // the edit above, so its tail counts only `({`, the value's semicolon and `})`.
         const uint32_t tail_tokens = edit == CHECK_DRIVER_EDIT_DROP ? 6u : edit == CHECK_DRIVER_EDIT_CONDITION_VALUE ? 5u : 2u;
@@ -8221,6 +8264,22 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 // its last, at its.
                 static const uint8_t open_kinds[4] = { PARSE_KIND_L_PAREN, PARSE_KIND_TYPE, PARSE_KIND_R_PAREN, PARSE_KIND_L_PAREN };
                 static const uint32_t open_names[4] = { 0, C_NAME_VOID, 0, 0 };
+                const uint8_t query = incomplete != NULL ? incomplete[token] : 0;
+                const bool query_open = (query & CHECK_DRIVER_QUERY_OPEN) != 0;
+                const bool query_close = (query & CHECK_DRIVER_QUERY_CLOSE) != 0;
+                if (query_open && (operand & CHECK_DRIVER_CAST_OPERAND_FIRST) == 0)
+                {
+                    // Keep the retained statements' lexical block inside an unevaluated diagnostic compound.
+                    // Its final integer is synthetic: no type or side-effect warning belongs to that value.
+                    for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(query_open_kinds); b += 1)
+                    {
+                        view->tokens.kinds[written] = query_open_kinds[b];
+                        view->tokens.names[written] = query_open_names[b];
+                        view->tokens.sources[written] = parse_source_index(&original->tokens, token);
+                        view->tokens.flags[written] = 0;
+                        result->to_original[written++] = BUSTER_CHECK_NONE;
+                    }
+                }
                 // (`,` in a left-out initializer's, CHECK_DRIVER_CAST_TAIL.)
                 const uint8_t close_kinds[2] = { PARSE_KIND_R_PAREN, tail_last != BUSTER_CHECK_NONE ? PARSE_KIND_COMMA : PARSE_KIND_SEMI };
                 const uint32_t source = parse_source_index(&original->tokens, token);
@@ -8232,6 +8291,14 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                 }
                 for (uint32_t b = 0; (operand & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0 && b < 4; b += 1)
                 {
+                    if (query_open && b == 3)
+                    {
+                        view->tokens.kinds[written] = PARSE_KIND_SIZEOF;
+                        view->tokens.names[written] = C_NAME_SIZEOF;
+                        view->tokens.sources[written] = source;
+                        view->tokens.flags[written] = 0;
+                        result->to_original[written++] = BUSTER_CHECK_NONE;
+                    }
                     view->tokens.kinds[written] = open_kinds[b];
                     view->tokens.names[written] = open_names[b];
                     view->tokens.sources[written] = parse_source_index(&original->tokens, token);
@@ -8261,6 +8328,17 @@ static bool check_driver_rejected_view(CheckDriverRejectedView* result, const Pa
                     view->tokens.flags[written] = 0;
                     result->to_original[written] = BUSTER_CHECK_NONE;
                     written += 1;
+                }
+                if (query_close && (operand & CHECK_DRIVER_CAST_OPERAND_LAST) == 0)
+                {
+                    for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(query_close_kinds); b += 1)
+                    {
+                        view->tokens.kinds[written] = query_close_kinds[b];
+                        view->tokens.names[written] = b == 2 ? C_NAME_FUNC : 0;
+                        view->tokens.sources[written] = source;
+                        view->tokens.flags[written] = 0;
+                        result->to_original[written++] = BUSTER_CHECK_NONE;
+                    }
                 }
             }
             if (token == block_last)
@@ -8930,8 +9008,8 @@ static bool check_driver_rejected_edit(CheckDriverEditor* editor, uint32_t token
 
 // Whether a node of `role` (and token `kind`) is one an operand's error can sit under while its sibling operands are
 // built and kept (check_driver_rejected_operands): an evaluated operator's, a call's or its argument list's separator's,
-// a subscript's, a group's, a cast's, a member access's, a conditional's, or a return's. Not sizeof's or alignof's, whose operands clang doesn't evaluate,
-// nor a statement expression's.
+// a subscript's, a group's, a cast's, a member access's, a conditional's or a return's. Queries
+// and statement expressions require their own context-preserving recovery.
 static bool check_driver_operand_path_role(uint8_t role, uint8_t kind)
 {
     const bool unevaluated = kind == PARSE_KIND_SIZEOF;
@@ -8957,6 +9035,8 @@ enum
     CHECK_DRIVER_OPERAND_ERROR = 1,
     CHECK_DRIVER_OPERAND_PATH = 2,
     CHECK_DRIVER_OPERAND_STATEMENTS = 4,
+    CHECK_DRIVER_OPERAND_SELECTION = 8,
+    CHECK_DRIVER_OPERAND_SCOPE = 16,
 };
 
 typedef struct CheckDriverOperandSpans CheckDriverOperandSpans;
@@ -9043,7 +9123,7 @@ static bool check_driver_keep_operand(const Parser* parser, const CheckInput* in
         for (uint32_t at = first; at <= last; at += 1)
         {
             casts[at] |= CHECK_DRIVER_CAST_OPERAND;
-            incomplete[at] = 1;
+            incomplete[at] = CHECK_COMMON_VIEW_INCOMPLETE;
         }
         casts[first] |= CHECK_DRIVER_CAST_OPERAND_FIRST;
         casts[last] |= CHECK_DRIVER_CAST_OPERAND_LAST;
@@ -9077,6 +9157,7 @@ static bool check_driver_initializer_operands(const Parser* parser, const CheckI
             {
                 const uint32_t parent = parser->tree.parents[child];
                 if (parent >= first && parent < end && (marks[parent] & CHECK_DRIVER_OPERAND_PATH) != 0 &&
+                    (marks[parent] & CHECK_DRIVER_OPERAND_SELECTION) == 0 &&
                     (marks[child] & CHECK_DRIVER_OPERAND_PATH) == 0 &&
                     check_driver_operand_root_role(parser->tree.roles[child], parser->tokens.kinds[child]))
                 {
@@ -9101,10 +9182,11 @@ static bool check_driver_initializer_operands(const Parser* parser, const CheckI
 // each operand of an expression before it finds the expression's error, and gives its warnings (a call's -Wformat, a
 // comma's -Wunused-value, -Wself-assign), on either side of the error; the statement, left out, gave none. For each known
 // error `known[e]` in an expression statement the view leaves out whole (`{` `}`, from its first token to its `;`): the
-// path from the error's token to the statement's root, through evaluated operators alone (a call's argument list's
+// path from the error's token to the statement's root, through expression operators (a call's argument list's
 // separators are the call's); every subtree off it whose parent is on it, an expression holding no known error (`errors`)
-// and no part left out otherwise, is kept as its own `(void)(A);`. A `(void)` cast gives no warning of its own, and the
-// body holds an error, so that its reading runs no flow analysis, as clang's doesn't. Such an operand's tokens are
+// and no part left out otherwise, is kept as its own `(void)(A);`, or `(void)sizeof(A);` inside an unevaluated query.
+// A `(void)` cast gives no warning of its own, and the body holds an error, so that its reading runs no flow analysis,
+// as clang's doesn't. Such an operand's tokens are
 // `incomplete` (#1447): its full expression held the error and never completes, so the warnings clang gives as one completes
 // (CheckCompletedExpr's: -Wsign-compare, an implicit conversion's, -Wunsequenced) aren't its (CheckCommonView.incomplete).
 // Whether any is kept.
@@ -9113,6 +9195,33 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
 {
     const uint32_t count = parser->tokens.count;
     const uint64_t mark = scratch->length;
+    bool queries = false;
+    for (uint32_t token = 0; token < count; token += 1)
+    {
+        const uint32_t parent = parser->tree.parents[token];
+        if (parser->tokens.names[token] == C_NAME_BUILTIN_CHOOSE_EXPR && parent < count && parser->tree.roles[parent] == PARSE_ROLE_CLOSE_KEYWORD)
+        {
+            marks[parent] |= CHECK_DRIVER_OPERAND_SELECTION;
+        }
+        queries |= parser->tokens.kinds[token] == PARSE_KIND_SIZEOF;
+    }
+    // A choice's argument separators link from right to left. Mark them once so its other arms
+    // never become independent operands when an earlier statement is retained from its failed arm.
+    for (uint32_t token = count; token-- > 0;)
+    {
+        const uint32_t parent = parser->tree.parents[token];
+        if (parser->tree.roles[token] == PARSE_ROLE_SEPARATOR && parent < count)
+        {
+            marks[token] |= marks[parent] & CHECK_DRIVER_OPERAND_SELECTION;
+        }
+    }
+    uint8_t* contexts = queries ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count) : NULL;
+    uint32_t* context_path = contexts != NULL ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count) : NULL;
+    const bool ready = !queries || context_path != NULL;
+    if (context_path != NULL)
+    {
+        memset(contexts, 0, count);
+    }
     CheckDriverOperandSpans spans = { 0 };
     const bool replaced_condition = memchr(edits, CHECK_DRIVER_EDIT_CONDITION_VALUE, count) != NULL || memchr(edits, CHECK_DRIVER_EDIT_INCREMENT_VALUE, count) != NULL;
     bool condition_operands = false;
@@ -9139,7 +9248,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         const uint32_t token = known[e];
         uint32_t depth = 0;
         uint32_t node = token;
-        bool valid = token < count && edits[token] != CHECK_DRIVER_EDIT_KEEP;
+        bool valid = ready && token < count && edits[token] != CHECK_DRIVER_EDIT_KEEP;
         // The statement expressions whose last statement the path leaves, each its last statement's `;` (#1447): clang has
         // built their earlier statements, whose warnings it gives before the error.
         enum { CHECK_DRIVER_OPERAND_VALUES = 8 };
@@ -9152,7 +9261,11 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                    parser->tree.roles[node] != PARSE_ROLE_CLOSE_FOR &&
                    !(parser->tokens.kinds[node] == PARSE_KIND_EQUAL && owners[node] < count))
             {
-                valid = depth < CHECK_DRIVER_OPERAND_DEPTH && (node == token || check_driver_operand_path_role(parser->tree.roles[node], parser->tokens.kinds[node]));
+                const bool selection = parser->tree.roles[node] == PARSE_ROLE_CLOSE_KEYWORD &&
+                                       (marks[node] & CHECK_DRIVER_OPERAND_SELECTION) != 0 && value_count != 0;
+                const bool query = parser->tree.roles[node] == PARSE_ROLE_CLOSE_SIZEOF || parser->tokens.kinds[node] == PARSE_KIND_SIZEOF;
+                valid = depth < CHECK_DRIVER_OPERAND_DEPTH && (node == token || selection || query ||
+                        check_driver_operand_path_role(parser->tree.roles[node], parser->tokens.kinds[node]));
                 path[depth < CHECK_DRIVER_OPERAND_DEPTH ? depth : 0] = node;
                 depth += valid;
                 node = parser->tree.parents[node];
@@ -9307,6 +9420,7 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
             {
                 casts[brace] |= CHECK_DRIVER_CAST_OPERAND;
                 casts[block] |= CHECK_DRIVER_CAST_OPERAND;
+                marks[brace] |= CHECK_DRIVER_OPERAND_SCOPE;
             }
             if (statements && condition)
             {
@@ -9338,7 +9452,8 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
                 under |= path[p] == parent;
                 on |= path[p] == child;
             }
-            if (under && !on && check_driver_operand_root_role(parser->tree.roles[child], parser->tokens.kinds[child]))
+            if (under && !on && (marks[parent] & CHECK_DRIVER_OPERAND_SELECTION) == 0 &&
+                check_driver_operand_root_role(parser->tree.roles[child], parser->tokens.kinds[child]))
             {
                 const uint32_t first = check_driver_subtree_start(parser, low, child);
                 uint32_t last = child;
@@ -9357,7 +9472,25 @@ static bool check_driver_rejected_operands(const Parser* parser, const CheckInpu
         }
         casts[low < count ? low : count] |= tail ? CHECK_DRIVER_CAST_TAIL : 0u;
     }
-    kept |= indexed && indexed_initializers && check_driver_initializer_operands(parser, input, &spans, edits, marks, casts, incomplete);
+    kept |= ready && indexed && indexed_initializers && check_driver_initializer_operands(parser, input, &spans, edits, marks, casts, incomplete);
+    // Extracted operands and complete statement blocks keep their original query context. Reuse
+    // the warning reader's memoized contexts, including evaluated variable-array bounds, instead
+    // of climbing the original ancestors again for every retained token.
+    for (uint32_t token = 0; kept && context_path != NULL && token < count; token += 1)
+    {
+        const bool scope = (marks[token] & CHECK_DRIVER_OPERAND_SCOPE) != 0;
+        const bool first = (casts[token] & CHECK_DRIVER_CAST_OPERAND_FIRST) != 0;
+        if ((scope || first) && (casts[token] & CHECK_DRIVER_CAST_OPERAND) != 0)
+        {
+            const uint8_t context = check_warning_graph_void_context(input, parser, contexts, context_path, token);
+            const bool unevaluated = (context & CHECK_VOID_CONTEXT_UNEVALUATED) != 0 && (context & CHECK_VOID_CONTEXT_TRANSFORMED) == 0;
+            incomplete[token] |= unevaluated ? CHECK_DRIVER_QUERY_OPEN : 0;
+            if (scope && unevaluated)
+            {
+                incomplete[parser->tree.parents[token]] |= CHECK_DRIVER_QUERY_CLOSE;
+            }
+        }
+    }
     arena_pop_to(scratch, mark);
     return kept;
 }
@@ -9946,7 +10079,7 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     const bool edited = edits != NULL;
     // The view, where an error's part is left out; its mask is the bodies', each brace with the token before it.
     CheckDriverRejectedView view = { 0 };
-    const bool viewed = edited && check_driver_rejected_view(&view, unit, edits, casts, owners, arena, scratch);
+    const bool viewed = edited && check_driver_rejected_view(&view, unit, edits, casts, incomplete, owners, arena, scratch);
     // A repaired view's reading (CheckCommonView): its tokens are the view's through the edits.
     const CheckCommonView unit_view = check_common_view;
     check_common_view.to_unit = viewed && unit_view.complete != NULL ? view.to_original : NULL;
@@ -9955,11 +10088,11 @@ static CheckDriverRound check_driver_rejected_read(const Parser* unit, const Par
     for (uint32_t token = 0; view_incomplete != NULL && token <= view.parser.tokens.count; token += 1)
     {
         const uint32_t from = token < view.parser.tokens.count ? view.to_original[token] : BUSTER_CHECK_NONE;
-        view_incomplete[token] = from < count ? incomplete[from] : 0;
+        view_incomplete[token] = from < count ? incomplete[from] & CHECK_COMMON_VIEW_INCOMPLETE : CHECK_COMMON_VIEW_SYNTHETIC;
     }
     check_common_view.incomplete = view_incomplete;
     uint8_t* view_mask = viewed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)view.parser.tokens.count + 1) : NULL;
-    bool valid = !edited || view_mask != NULL;
+    bool valid = !edited || (view_mask != NULL && (incomplete == NULL || view_incomplete != NULL));
     // What the reading leaves out, in the unit's tokens: the bodies it masks and the parts its view drops.
     const uint8_t* left_bodies = mask;
     const uint8_t* left_parts = edits;

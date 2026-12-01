@@ -9578,15 +9578,34 @@ static void check_input_declarator_step(CheckInputReader* reader, CheckDeclarato
                         function->last_declaration = declaration;
                     }
                 }
-                valid = c_bindings_restore(&reader->bindings, frame->binding_mark, close);
-                reader->output->resource |= !valid;
+                // A standard list attached to the function chunk still sees its prototype's names.
+                // A following GNU list belongs to the declarator and is read after the scope closes.
+                uint32_t suffix = close + 1;
+                uint32_t chunk_end = suffix;
+                while (chunk_end < frame->end && parser->tokens.kinds[chunk_end] == PARSE_KIND_L_SQUARE &&
+                       check_input_attribute_starts(parser, chunk_end, frame->end))
+                {
+                    const uint32_t last = parser->tree.parents[chunk_end];
+                    if (last <= chunk_end || last >= frame->end)
+                    {
+                        break;
+                    }
+                    chunk_end = last + 1;
+                }
+                if (chunk_end > suffix)
+                {
+                    valid = check_input_read_attributes(reader, &suffix, chunk_end, &frame->attributes);
+                }
+                const bool restored = c_bindings_restore(&reader->bindings, frame->binding_mark, suffix > close + 1 ? suffix : close);
+                reader->output->resource |= !restored;
+                valid &= restored;
                 reader->prototype_depth -= 1;
                 for (uint32_t parameter = function->names; parameter != BUSTER_CHECK_NONE; parameter = check_sparse_get(reader->parameter_next, parameter))
                 {
                     reader->parameter_seen[parser->tokens.names[parameter]] = reader->parameter_previous[parameter];
                 }
                 reader->ignored[close] = true;
-                frame->cursor = close + 1;
+                frame->cursor = suffix;
                 frame->state = 1;
             }
             else if (i < close && parser->tokens.kinds[i] == PARSE_KIND_ELLIPSIS)
@@ -13456,6 +13475,18 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
                 reader->output->kr_parameter_count += valid ? parameter_count : 0;
             }
         }
+        CheckAttributeOrder order = {
+            .begin = declaration_group,
+            .completion = attribute_completion,
+            .parameter_completion = parameter_attribute_completion,
+            .prefix_end = common_attributes != NULL && common_attributes->count != 0 ? common_attributes->records[common_attributes->count - 1].end : 0,
+            .warning_begin = reader->warning_events.count,
+            .recovered_begin = reader->output->recovered_count,
+        };
+        if (common_attributes != NULL && common_attributes->unknown_end != NULL && common_attributes->unknown_end->end > order.prefix_end)
+        {
+            order.prefix_end = common_attributes->unknown_end->end;
+        }
         if (valid && attributes != 0)
         {
             const uint32_t format_parameters = is_typedef || identifier_list ? BUSTER_CHECK_NONE : function_list;
@@ -13701,15 +13732,10 @@ static void check_input_declaration(CheckInputReader* reader, uint32_t first)
             reader->subject_function_list = function && !is_typedef ? function_list : BUSTER_CHECK_NONE;
             reader->subject_identifier_list = identifier_list;
             const uint32_t attribute_begin = check_input_attribute_begin(parser, declaration_group, count);
-            CheckAttributeOrder order = {
-                .begin = declaration_group,
-                .completion = attribute_completion,
-                .parameter_completion = parameter_attribute_completion,
-            };
             valid = valid && check_input_attribute_subjects_ordered(reader, attributes, subjects, type, attribute_begin, name, &order);
             reader->attribute_parameters = 0;
             reader->subject_function_list = BUSTER_CHECK_NONE;
-            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_completion);
+            valid = valid && check_input_attribute_definition(reader, attributes, subject, attribute_completion, &order);
             // diagnose_if's and enable_if's conditions (#1447, c_check_condition.c), in the function's parameter scope, after the
             // ones its previous declaration has.
             if (valid && reader->condition_attributes && function && !is_typedef)
@@ -17806,6 +17832,10 @@ static __attribute__((noinline)) void check_input_expression_act(CheckInputReade
                 {
                     reader->output->resource = true;
                 }
+            }
+            if (op == CHECK_OP_SELECT && parser->tokens.kinds[token] == PARSE_KIND_EXTENSION)
+            {
+                graph->members[node] = BUSTER_CHECK_SELECT_EXTENSION;
             }
             if (op == CHECK_OP_MEMBER || op == CHECK_OP_ARROW)
             {

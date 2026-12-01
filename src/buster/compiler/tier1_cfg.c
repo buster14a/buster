@@ -36,7 +36,9 @@
 //    range of another value before it (tier1_cfg_body_hints, #2784), and a phi's first range there that the chain leaves
 //    unhinted takes an operand's register at the loop's entry (#2834), from the block that dominates the loop where that
 //    is a predecessor (#3479); where the loop has room, a value it reads keeps the place that entry gives it through
-//    such a body (tier1_cfg_loop_entries). Each value then stays where control from its
+//    such a body (tier1_cfg_loop_entries). Where a dispatch loop carries more values than their registers, the rarely
+//    used ones rest in their slots at its handlers' entries, and a rarely used counter the loop defines follows its first
+//    handler's entry around it (tier1_cfg_dispatches, #3824). Each value then stays where control from its
 //    definition brings it, and an edge moves what its own source block changed. A range live out of its block names the
 //    range whose opening is the value's place at its first successor's entry, where that one comes first (#2774): a
 //    value whose place there is its slot is the first the allocator evicts.
@@ -112,7 +114,9 @@
 // Below this many intervals a binary search is at most three steps, so a partial column spends its budget on wider values.
 #define BUSTER_TIER1_CFG_LOOKUP_WIDE 8u
 // At most this many values share one slot (tier1_cfg_share_slots): each merge checks every pair of the two slots' values.
-#define BUSTER_TIER1_CFG_SLOT_WEB 32u
+// sqlite3VdbeExec's opcode loop's largest web holds 43 once its step counter keeps a register (#3824): at 32, one of its
+// 32-bit loop phis and the latch's phi passing it took two slots, and the back edge copied one into the other each opcode.
+#define BUSTER_TIER1_CFG_SLOT_WEB 64u
 
 typedef enum Tier1CfgPlacement
 {
@@ -1534,12 +1538,27 @@ static void tier1_cfg_definition_hints(const Tier1CfgInput* input, const uint8_t
 // vector exit's registers, and the short call's edge, critical from a block with two successors, moved its values in
 // a block of its own: `jb header` became `jae vector; mov ...; jmp header`, a cycle at n = 1 to 3. The vector exit has
 // one successor, so that its moves, where it needs them, run at its end, once a call, after the vector loop.
-static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* entries, const uint32_t* offsets, Tier1CfgPieces* pieces)
+//
+// A dispatch loop's counter (`counters`, #3824, tier1_cfg_dispatches) takes neither: its ranges before its definition that
+// nothing hints, and its definition, name its first range at a handler's entry where that comes before them, which the
+// other handlers' entries take theirs from. sqlite3VdbeExec's step counter's chain led to a dead phi's range in its slot
+// before the loop, which every handler's entry then followed into memory, and the latch reloaded it each opcode.
+static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* entries, const uint32_t* offsets, const uint32_t* counters, Tier1CfgPieces* pieces)
 {
     for (uint32_t v = 0; v < input->value_count; v += 1)
     {
         const uint32_t defining = offsets[v] != offsets[v + 1] ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], input->definitions[v]) : BUSTER_TIER1_CFG_NONE;
-        for (uint32_t i = offsets[v]; defining != BUSTER_TIER1_CFG_NONE && i < defining; i += 1)
+        const uint32_t model = counters != 0 ? counters[v] : BUSTER_TIER1_CFG_NONE;
+        for (uint32_t i = offsets[v]; defining != BUSTER_TIER1_CFG_NONE && model != BUSTER_TIER1_CFG_NONE && i < defining; i += 1)
+        {
+            const bool open = i != model && pieces->hint_intervals[i] == BUSTER_TIER1_CFG_NONE && pieces->hints[i] == v && pieces->starts[model] < pieces->starts[i];
+            pieces->hint_intervals[i] = open ? model : pieces->hint_intervals[i];
+        }
+        if (defining != BUSTER_TIER1_CFG_NONE && model != BUSTER_TIER1_CFG_NONE && pieces->starts[model] < pieces->starts[defining])
+        {
+            pieces->hint_intervals[defining] = model;
+        }
+        for (uint32_t i = offsets[v]; defining != BUSTER_TIER1_CFG_NONE && model == BUSTER_TIER1_CFG_NONE && i < defining; i += 1)
         {
             uint32_t named = pieces->hint_intervals[i] == BUSTER_TIER1_CFG_NONE && pieces->hints[i] == v ? pieces->hint_intervals[defining] : BUSTER_TIER1_CFG_NONE;
             bool before = false;
@@ -2877,6 +2896,13 @@ struct Tier1CfgPrepared
     uint32_t* split_positions;
     uint32_t* split_values;
     uint32_t splits;
+    // A dispatch loop's ranges that may rest in their slots (#3824, tier1_cfg_dispatches): per interval, the dispatch from
+    // 1 at whose successor's entry it starts (0 for none); and per dispatch, the general ranges it carries out of its last
+    // position, a CSR, from which each assignment decides whether its problem crowds the dispatch (tier1_cfg_assign).
+    uint32_t* rest_dispatches;
+    uint32_t* carried_offsets;
+    uint32_t* carried;
+    uint32_t dispatch_count;
     uint64_t output_saved;
     uint64_t scratch_saved;
 };
@@ -2920,6 +2946,113 @@ static uint32_t tier1_cfg_wide_peak(const Tier1CfgInput* input, const Tier1CfgPi
     }
     arena_pop_to(scratch, mark);
     return peak;
+}
+
+// A dispatch loop's places (#3824): a block ending in a multiway branch with a successor laid out no later than it. Where
+// the general values without a recipe that it carries into its successors outnumber the registers they may take
+// together, as sqlite3VdbeExec's opcode loop's twelve do the seven it may keep them in, some of them wait in memory
+// around the loop, and which ones decides what each opcode pays. The handlers' entries took `encoding`'s first register
+// for it, which 36 uses in a few of the 155 handlers read, and loaded it on every dispatch edge; the step counter, which
+// only the loop's own blocks read, went to its slot instead: a store on every dispatch edge and a reload at the latch,
+// each opcode.
+//
+// Each dispatch's successors get its ordinal in `owners` (BUSTER_TIER1_CFG_NONE elsewhere; the one with more successors
+// where two share one) and its successor count in `fanouts`; each general value without a recipe a kind in `kinds`,
+// read where a range enters one of them (tier1_cfg_prepare_path):
+// - a value defined outside every loop, or a phi (TIER1_CFG_RESTING), with fewer uses than half the dispatch's successors
+//   (its definition's among them), is a candidate to rest in its slot at their entries, loaded where a handler reads it.
+//   Each assignment rests it there where its own problem crowds the dispatch (tier1_cfg_assign,
+//   Tier1AllocationInput.resting): the preparation serves two problems with different registers (tier1_cfg_column).
+//   One defined before the loop is then stored at its definition (tier1_cfg_definition_stores), so that its slot holds
+//   it on every path into the loop. Of sqlite3VdbeExec's 155 successors, any bound from 40 to 100 uses gave the same
+//   allocation; 25 left `encoding` (36 uses) in its register, and 250 rested aMem's 219 too, which most handlers read;
+// - a value the loop defines that is not a phi (TIER1_CFG_COUNTER), as rarely used, the step counter, takes at its
+//   definition and at every range before it, the latch's and the handlers', the place of its first range at a handler's
+//   entry (`counters`, tier1_cfg_body_hints), which the handlers' entries take from that one: one register around the
+//   loop, which the resting values leave free, and a store where a handler needs it, rather than one on every dispatch
+//   edge. Its slot can't serve, as a resting value's does: the loop writes it each time round. The bound leaves out a
+//   value that most handlers read, as luaV_execute's instruction word, whose places the handlers' own uses set.
+// The dispatches' count; with none, nothing is written. The arrays are scratch's.
+#define TIER1_CFG_RESTING 1u
+#define TIER1_CFG_COUNTER 2u
+static uint32_t tier1_cfg_dispatches(const Tier1CfgInput* input, const uint32_t* home, Arena* scratch, uint32_t** owners_out, uint32_t** fanouts_out, uint32_t** dispatches_out, uint8_t** kinds_out)
+{
+    const uint32_t blocks = input->block_count;
+    const uint32_t values = input->value_count;
+    const uint64_t mark = scratch->length;
+    // A dispatch's successors are read only where a block has that many: most functions have none.
+    uint32_t count = 0;
+    for (uint32_t b = 0; b < blocks; b += 1)
+    {
+        const bool wide = input->successor_offsets[b + 1] - input->successor_offsets[b] >= BUSTER_TIER1_CFG_MULTIWAY;
+        bool back = false;
+        for (uint32_t e = wide ? input->successor_offsets[b] : 0; wide && e < input->successor_offsets[b + 1]; e += 1)
+        {
+            back |= input->successors[e] <= b;
+        }
+        count += back ? 1 : 0;
+    }
+    uint32_t* owners = count != 0 ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* fanouts = count != 0 ? arena_push_array(scratch, (uint64_t)blocks + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    uint32_t* dispatches = count != 0 ? arena_push_array(scratch, (uint64_t)count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+    int32_t* depths = count != 0 ? arena_push_array(scratch, (uint64_t)blocks + 2, sizeof(int32_t), _Alignof(int32_t)) : 0;
+    uint8_t* kinds = count != 0 ? arena_push(scratch, (uint64_t)values + 1, 1) : 0;
+    const bool ready = owners != 0 && fanouts != 0 && dispatches != 0 && depths != 0 && kinds != 0;
+    uint32_t found = 0;
+    if (ready)
+    {
+        memset(owners, 0xff, ((uint64_t)blocks + 1) * sizeof(uint32_t));
+        memset(fanouts, 0, ((uint64_t)blocks + 1) * sizeof(uint32_t));
+        memset(depths, 0, ((uint64_t)blocks + 2) * sizeof(int32_t));
+        for (uint32_t b = 0; b < blocks; b += 1)
+        {
+            const uint32_t fanout = input->successor_offsets[b + 1] - input->successor_offsets[b];
+            bool back = false;
+            for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+            {
+                const uint32_t s = input->successors[e];
+                back |= s <= b;
+                depths[s] += s <= b ? 1 : 0;
+                depths[b + 1] -= s <= b ? 1 : 0;
+            }
+            const bool dispatch = back && fanout >= BUSTER_TIER1_CFG_MULTIWAY;
+            for (uint32_t e = dispatch ? input->successor_offsets[b] : 0; dispatch && e < input->successor_offsets[b + 1]; e += 1)
+            {
+                const uint32_t s = input->successors[e];
+                owners[s] = fanout > fanouts[s] ? found : owners[s];
+                fanouts[s] = fanout > fanouts[s] ? fanout : fanouts[s];
+            }
+            dispatches[found] = b;
+            found += dispatch ? 1 : 0;
+        }
+        // Per block, whether a backward edge in layout spans it; then each value's kind, a phi's first.
+        int32_t depth = 0;
+        for (uint32_t b = 0; b < blocks; b += 1)
+        {
+            depth += depths[b];
+            depths[b] = depth;
+        }
+        memset(kinds, 0, (uint64_t)values + 1);
+        for (uint32_t k = 0; k < input->phi_count; k += 1)
+        {
+            kinds[input->phi_values[k]] = TIER1_CFG_RESTING;
+        }
+        for (uint32_t v = 0; v < values; v += 1)
+        {
+            const bool general = input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && (input->rematerializable == 0 || input->rematerializable[v] == 0);
+            const bool looped = home[v] < blocks && depths[home[v]] != 0;
+            kinds[v] = !general ? 0 : kinds[v] == TIER1_CFG_RESTING || !looped ? TIER1_CFG_RESTING : TIER1_CFG_COUNTER;
+        }
+        *owners_out = owners;
+        *fanouts_out = fanouts;
+        *dispatches_out = dispatches;
+        *kinds_out = kinds;
+    }
+    else
+    {
+        arena_pop_to(scratch, mark);
+    }
+    return ready ? found : 0;
 }
 
 static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* output, Arena* scratch, Tier1CfgPrepared* prepared, bool force_sparse)
@@ -3256,6 +3389,18 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
         uint64_t split_count = 0;
         // The intervals' register hints (#2646), which tier1_cfg_argument_avoidance carries back along ties (#2823).
         uint8_t* argument_hints = 0;
+        // A dispatch loop's successors and values (#3824, tier1_cfg_dispatches): per interval, the dispatch, from 1, at
+        // whose successor's entry it may rest (`rest_dispatches`), and each counter's first range at one, which its other
+        // ranges follow (`counters`).
+        uint32_t* owners = 0;
+        uint32_t* fanouts = 0;
+        uint32_t* dispatches = 0;
+        uint8_t* kinds = 0;
+        const uint32_t dispatch_count = ready ? tier1_cfg_dispatches(input, home, scratch, &owners, &fanouts, &dispatches, &kinds) : 0;
+        uint32_t* rest_dispatches = 0;
+        uint32_t* counters = 0;
+        uint32_t* carried_offsets = 0;
+        uint32_t* carried = 0;
         for (uint32_t pass = 0; ready && pass < 2; pass += 1)
         {
             uint32_t* use_offsets = 0;
@@ -3279,6 +3424,14 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 pieces.split_positions = ready ? arena_push_array(scratch, split_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
                 pieces.split_values = ready ? arena_push_array(scratch, split_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
                 ready = ready && pieces.starts != 0 && pieces.ends != 0 && pieces.values != 0 && pieces.allowed != 0 && pieces.classes != 0 && pieces.remat != 0 && pieces.hints != 0 && pieces.hint_intervals != 0 && pieces.alternates != 0 && pieces.continuations != 0 && use_offsets != 0 && pieces.split_positions != 0 && pieces.split_values != 0;
+                rest_dispatches = ready && dispatch_count != 0 ? arena_push_array(output, interval_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+                counters = ready && dispatch_count != 0 ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+                ready = ready && (dispatch_count == 0 || (rest_dispatches != 0 && counters != 0));
+                if (ready && dispatch_count != 0)
+                {
+                    memset(rest_dispatches, 0, (interval_count + 1) * sizeof(uint32_t));
+                    memset(counters, 0xff, ((uint64_t)values + 1) * sizeof(uint32_t));
+                }
                 pieces.fill = ready;
             }
             if (ready)
@@ -3362,6 +3515,15 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                                     const bool anchored = !modeled && anchor != BUSTER_TIER1_CFG_NONE && exit_stamps[anchor] == v + 1;
                                     const uint32_t earlier = modeled ? entry_pieces[model] : anchored ? exit_pieces[anchor] | BUSTER_TIER1_ALLOCATE_HINT_EXIT : BUSTER_TIER1_CFG_NONE;
                                     tier1_cfg_piece(&pieces, input, v, from, to, piece == 0 && defined_here ? phi_hints[v] : v, earlier, piece != 0);
+                                    // A dispatch's successor's entry (#3824): a rarely used value may rest there, and a
+                                    // counter's first such range is its model.
+                                    if (pieces.fill && dispatch_count != 0 && entry && !defined_here && owners[b] != BUSTER_TIER1_CFG_NONE)
+                                    {
+                                        const uint64_t uses = input->use_offsets[v + 1] - input->use_offsets[v];
+                                        const bool rare = uses * 2 < fanouts[b];
+                                        rest_dispatches[pieces.count - 1] = kinds[v] == TIER1_CFG_RESTING && rare ? owners[b] + 1 : 0;
+                                        counters[v] = kinds[v] == TIER1_CFG_COUNTER && rare && counters[v] == BUSTER_TIER1_CFG_NONE ? (uint32_t)pieces.count - 1 : counters[v];
+                                    }
                                 }
                                 if (entry)
                                 {
@@ -3434,7 +3596,32 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 tier1_cfg_phi_exits(input, chosen, ups, firsts, dispatchers, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_operand_targets(input, phi_hints, ups, phis, candidate.value_interval_offsets, &pieces);
                 tier1_cfg_ties(input, phis, candidate.value_interval_offsets, &pieces);
-                tier1_cfg_body_hints(input, entries, candidate.value_interval_offsets, &pieces);
+                tier1_cfg_body_hints(input, entries, candidate.value_interval_offsets, counters, &pieces);
+                // Each dispatch's general ranges without a recipe at its last position whose values it carries into its
+                // successors, whose registers each assignment counts (tier1_cfg_assign).
+                uint32_t listed = 0;
+                for (uint32_t k = 0; k < dispatch_count; k += 1)
+                {
+                    listed += live.out_offsets[dispatches[k] + 1] - live.out_offsets[dispatches[k]];
+                }
+                carried_offsets = dispatch_count != 0 ? arena_push_array(output, (uint64_t)dispatch_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+                carried = dispatch_count != 0 ? arena_push_array(output, (uint64_t)listed + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+                ready = ready && (dispatch_count == 0 || (carried_offsets != 0 && carried != 0));
+                uint32_t carried_count = 0;
+                for (uint32_t k = 0; ready && k < dispatch_count; k += 1)
+                {
+                    const uint32_t d = dispatches[k];
+                    carried_offsets[k] = carried_count;
+                    for (uint32_t j = live.out_offsets[d]; j < live.out_offsets[d + 1]; j += 1)
+                    {
+                        const uint32_t v = live.out_values[j];
+                        const bool general = input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && (input->rematerializable == 0 || input->rematerializable[v] == 0);
+                        const uint32_t at = general ? tier1_cfg_piece_at(&pieces, candidate.value_interval_offsets[v], candidate.value_interval_offsets[v + 1], input->block_starts[d + 1] - 1) : BUSTER_TIER1_CFG_NONE;
+                        carried[carried_count] = at;
+                        carried_count += at != BUSTER_TIER1_CFG_NONE ? 1 : 0;
+                    }
+                    carried_offsets[k + 1] = carried_count;
+                }
                 tier1_cfg_loop_entries(input, entries, headers, &live, defined_offsets, defined, fixed_offsets, fixed_sorted, longest, candidate.value_interval_offsets, scratch, &pieces);
                 argument_hints = register_hints;
                 candidate.block_starts = input->block_starts;
@@ -3547,6 +3734,10 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
                 .split_positions = pieces.split_positions,
                 .split_values = pieces.split_values,
                 .splits = (uint32_t)pieces.splits,
+                .rest_dispatches = rest_dispatches,
+                .carried_offsets = carried_offsets,
+                .carried = carried,
+                .dispatch_count = dispatch_count,
                 .output_saved = output_saved,
                 .scratch_saved = scratch_saved,
             };
@@ -3652,17 +3843,54 @@ static void tier1_cfg_keep_unread_spills(const Tier1CfgInput* input, Tier1CfgAll
     }
 }
 
+// The ranges a problem rests in their slots (#3824, Tier1AllocationInput.resting), on `output`: the candidates of each
+// dispatch it crowds, whose carried ranges outnumber the registers they may take together under `allowed`, its column
+// (tier1_cfg_dispatches). Null where it crowds none; false where the arena is short.
+static bool tier1_cfg_resting(const Tier1CfgPrepared* prepared, const uint32_t* allowed, Arena* output, const uint8_t** resting_out)
+{
+    const uint32_t count = prepared->candidate.intervals.count;
+    uint8_t* crowded = prepared->dispatch_count != 0 ? arena_push(output, prepared->dispatch_count, 1) : 0;
+    bool crowds = false;
+    for (uint32_t k = 0; crowded != 0 && k < prepared->dispatch_count; k += 1)
+    {
+        uint32_t registers = 0;
+        for (uint32_t j = prepared->carried_offsets[k]; j < prepared->carried_offsets[k + 1]; j += 1)
+        {
+            registers |= allowed[prepared->carried[j]];
+        }
+        crowded[k] = prepared->carried_offsets[k + 1] - prepared->carried_offsets[k] > (uint32_t)__builtin_popcount(registers);
+        crowds |= crowded[k] != 0;
+    }
+    uint8_t* resting = crowds ? arena_push(output, (uint64_t)count + 1, 1) : 0;
+    bool rests = false;
+    for (uint32_t i = 0; resting != 0 && i < count; i += 1)
+    {
+        const uint32_t dispatch = prepared->rest_dispatches[i];
+        resting[i] = dispatch != 0 && crowded[dispatch - 1] != 0;
+        rests |= resting[i] != 0;
+    }
+    *resting_out = rests ? resting : 0;
+    return (prepared->dispatch_count == 0 || crowded != 0) && (!crowds || resting != 0);
+}
+
 // One assignment (3. above) over the prepared intervals, for `input`'s registers and `column`, the registers each
 // interval may take: null for the prepared column, the input the preparation was given; else tier1_cfg_column's for
-// another problem over the same values. Failure leaves the result unchanged; tier1_allocate restores the output arena.
+// another problem over the same values; with the ranges it rests (tier1_cfg_resting). Failure leaves the result unchanged
+// and restores the output arena.
 static Tier1CfgError tier1_cfg_assign(const Tier1CfgInput* input, const Tier1CfgPrepared* prepared, const uint32_t* column, Arena* output, Tier1CfgAllocation* result)
 {
+    const uint64_t mark = output->length;
     Tier1CfgAllocation candidate = prepared->candidate;
     candidate.intervals.allowed_registers = column != 0 ? column : candidate.intervals.allowed_registers;
     tier1_cfg_problem_registers(input, &candidate.intervals);
-    const Tier1AllocationError allocated = tier1_allocate(&candidate.intervals, output, &candidate.allocation);
+    const bool held = tier1_cfg_resting(prepared, candidate.intervals.allowed_registers, output, &candidate.intervals.resting);
+    const Tier1AllocationError allocated = held ? tier1_allocate(&candidate.intervals, output, &candidate.allocation) : TIER1_ALLOCATION_CAPACITY;
     const Tier1CfgError error = allocated == TIER1_ALLOCATION_OK ? TIER1_CFG_OK : allocated == TIER1_ALLOCATION_CONSTRAINT ? TIER1_CFG_CONSTRAINT : allocated == TIER1_ALLOCATION_INVALID ? TIER1_CFG_INVALID : TIER1_CFG_CAPACITY;
-    if (error == TIER1_CFG_OK)
+    if (error != TIER1_CFG_OK)
+    {
+        arena_pop_to(output, mark);
+    }
+    else
     {
         if (candidate.allocation.splits != 0)
         {
@@ -4509,6 +4737,7 @@ static __attribute__((unused)) bool tier1_cfg_taken(Tier1CfgError error, const T
 // prepared one). `*taken` says whether the verdict was taken, `*constraint` what it is.
 static Tier1CfgError tier1_cfg_assign_verdict(const Tier1CfgInput* input, const Tier1CfgPrepared* prepared, const uint32_t* column, const Tier1CfgInput* other, const uint32_t* other_column, Arena* output, Tier1CfgAllocation* result, bool* taken, bool* constraint)
 {
+    const uint64_t mark = output->length;
     Tier1CfgAllocation candidate = prepared->candidate;
     Tier1AllocationVerdict verdict = {
         .allowed_registers = other_column != 0 ? other_column : candidate.intervals.allowed_registers,
@@ -4519,9 +4748,15 @@ static Tier1CfgError tier1_cfg_assign_verdict(const Tier1CfgInput* input, const 
     {
         verdict.registers[c] = other->registers[c];
     }
-    const Tier1AllocationError allocated = tier1_allocate_verdict(&candidate.intervals, output, &verdict, &candidate.allocation);
+    // Each problem rests its own ranges (tier1_cfg_resting), the verdict's as its own assignment would.
+    const bool held = tier1_cfg_resting(prepared, candidate.intervals.allowed_registers, output, &candidate.intervals.resting) && tier1_cfg_resting(prepared, verdict.allowed_registers, output, &verdict.resting);
+    const Tier1AllocationError allocated = held ? tier1_allocate_verdict(&candidate.intervals, output, &verdict, &candidate.allocation) : TIER1_ALLOCATION_CAPACITY;
     const Tier1CfgError error = allocated == TIER1_ALLOCATION_OK ? TIER1_CFG_OK : allocated == TIER1_ALLOCATION_CONSTRAINT ? TIER1_CFG_CONSTRAINT : allocated == TIER1_ALLOCATION_INVALID ? TIER1_CFG_INVALID : TIER1_CFG_CAPACITY;
-    if (error == TIER1_CFG_OK)
+    if (error != TIER1_CFG_OK)
+    {
+        arena_pop_to(output, mark);
+    }
+    else
     {
         if (candidate.allocation.splits != 0)
         {
@@ -4726,7 +4961,7 @@ static __attribute__((unused)) uint32_t tier1_cfg_differs(const Tier1CfgInput* i
     same = same && tier1_cfg_same_column(a->hint_values, b->hint_values, count * 4) && tier1_cfg_same_column(a->hint_intervals, b->hint_intervals, count * 4) &&
            tier1_cfg_same_column(a->alternate_intervals, b->alternate_intervals, count * 4) && tier1_cfg_same_column(a->continuation_intervals, b->continuation_intervals, count * 4) &&
            tier1_cfg_same_column(a->rematerializable, b->rematerializable, count) && tier1_cfg_same_column(a->flags, b->flags, count) && tier1_cfg_same_column(a->hints, b->hints, count) &&
-           tier1_cfg_same_column(a->register_hints, b->register_hints, count);
+           tier1_cfg_same_column(a->register_hints, b->register_hints, count) && tier1_cfg_same_column(a->resting, b->resting, count);
     differs = same || differs != 0 ? differs : 3;
     same = same && tier1_cfg_same_column(a->use_offsets, b->use_offsets, (count + 1) * 4) && a->use_positions == b->use_positions && a->use_required == b->use_required;
     differs = same || differs != 0 ? differs : 4;
