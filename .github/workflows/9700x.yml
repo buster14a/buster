@@ -126,6 +126,7 @@ jobs:
       checker_bindings: ${{ steps.files.outputs.checker_bindings }}
       checker_binding_modes: ${{ steps.files.outputs.checker_binding_modes }}
       check_debug: ${{ steps.files.outputs.check_debug }}
+      sqlite_compare: ${{ steps.files.outputs.sqlite_compare }}
       sqlite_stable: ${{ steps.files.outputs.sqlite_stable }}
       check_debug_rows: ${{ steps.files.outputs.check_debug_rows }}
       files: ${{ steps.files.outputs.files }}
@@ -469,7 +470,7 @@ jobs:
       optimization: ${{ matrix.optimization }}
       hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}
       performance: ${{ needs.changes.outputs.performance }}
-      compare-sqlite: ${{ github.event_name == 'pull_request' && needs.changes.outputs.checker != 'false' }}
+      compare-sqlite: ${{ matrix.host_arch == 'vector' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.sqlite_compare != 'false' }}
       sqlite-stable: ${{ needs.changes.outputs.sqlite_stable == 'true' }}
 
   # The fuzz campaigns: libFuzzer with ASan, UBSan and leaks, each of the frontend, the ELF import's override and the

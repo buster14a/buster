@@ -156,6 +156,10 @@ nothing, since the queue tested it before it landed.
 
   all completed and successful. `qualification.c` reads the step's outcome
   (`COVERAGE_RESULT`); no other event runs the step.
+  The collector checks the complete declared job count across every API page
+  before emitting facts. Truncated or malformed pages and inconsistent totals
+  are incomplete evidence, retried within the existing bound before failing;
+  successful row verdicts cannot compensate for an omitted auxiliary job.
 - **Record and credit.** The coverage record has purpose `queue`, and its
   `pr_head` is the merge's second parent. The nightly's evidence glue, run
   listing and harvest accept the candidate's runs of the same commit. Once
@@ -468,17 +472,23 @@ there at a time, so everything takes one lock:
     passed, each built as the job builds it.
   - The file's count is this job's build's (`BUSTER_HOST_ARCH=znver5`) on this
     host. A toolchain's upgrade moves it, and states it the same way.
-- On a checker pull request, plain hosted vector shard 2 builds the first
-  parent of the tested merge while shard 1 builds the merge revision. Shard 2
-  compiles the same frozen `sqlite3.c` with both compilers and compares the
-  objects (#1572).
+- On checker pull requests and applicable merge-queue candidates, plain hosted
+  vector shard 2 builds the first parent of the tested merge while shard 1
+  builds the merge revision. Shard 2 compiles the same frozen `sqlite3.c` with
+  both compilers and compares the objects (#1572, #2029). The dedicated
+  `sqlite_compare` output selects checker changes and the comparison's own
+  workflow, selector, tool and fixture inputs. The native row does not repeat
+  it. A hotfix's queue candidate runs the same comparison even when its PR
+  qualification was bypassed.
   A change classified as diagnostic-only by `sqlite_stable` requires
   byte-identical objects. For other checker changes, a byte difference
   produces a GitHub warning with both file sizes. Growth or shrinkage
   greater than 10% of the base object's bytes fails the shard. This allows
   localized lowering changes such as #1376 while flagging large changes
   across the amalgamation. Run `bash tests/ci/compare-sqlite-objects.sh`
-  to check the size boundaries and the diagnostic-only rule.
+  to check the size boundaries and the diagnostic-only rule. The selector's
+  `--self-test` also verifies PR/candidate routing and rejects mutations that
+  disconnect the caller, comparison or tested-parent selection.
 - The 9700X placement benchmark ("Compare check-expressions with the pull
   request's base over placements", #1050) uses the same object check.
   Each compiler is linked at four within-page placements of
